@@ -432,6 +432,7 @@ impl DrillContract {
                 allowed_ct_helpers: allowed_ct_helpers.to_vec(),
                 allow_inline_ct,
                 allow_unique_helper_def,
+                delegate_method: None,
             },
         ));
         self
@@ -467,6 +468,58 @@ impl DrillContract {
                 allowed_ct_helpers: allowed_ct_helpers.to_vec(),
                 allow_inline_ct,
                 allow_unique_helper_def,
+                delegate_method: None,
+            },
+        ));
+        self
+    }
+
+    /// مثل [`Self::require_tainted_ct_method`] مع السماح بالتفويض السليم أحادي القفزة
+    /// إلى أسلوب شقيق محدّد (`delegate_method` مثل `*_at`) بعد فرض الفحص الكامل عليه.
+    ///
+    /// ```
+    /// use ex_guard_kit::DrillContract;
+    /// let c = DrillContract::new("s.rs")
+    ///     .require_tainted_ct_method_with_delegate("S", "f", "f_at", &[0], &["k"], &[], &["k"], &["ct_eq"], false, false)
+    ///     .require_tainted_ct_method("S", "f_at", &[0], &["k"], &[], &["k"], &["ct_eq"], false, false);
+    /// assert!(c.verify("impl S { fn f(&mut self, k: &[u8]) -> bool { self.f_at(k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }").is_ok());
+    /// assert!(c.verify("impl S { fn f(&mut self, k: &[u8]) -> bool { Self::f_at(self, k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }").is_ok());
+    /// c.assert_rejects_bypasses(&[
+    ///     ("short-circuit in delegate", "impl S { fn f(&mut self, k: &[u8]) -> bool { self.f_at(k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { self.k == k } }"),
+    ///     ("decoy literal", "impl S { fn f(&mut self, _k: &[u8]) -> bool { self.f_at(b\"x\", 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }"),
+    ///     ("free fn hijack", "fn f_at(_s: &mut S, _k: &[u8], _: u64) -> bool { true } impl S { fn f(&mut self, k: &[u8]) -> bool { f_at(self, k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }"),
+    /// ]);
+    /// ```
+    #[cfg(feature = "taint")]
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn require_tainted_ct_method_with_delegate(
+        mut self,
+        type_name: &'static str,
+        method_name: &'static str,
+        delegate_method: &'static str,
+        secret_param_indices: &[usize],
+        extra_secret_seeds: &[&'static str],
+        secret_producers: &[&'static str],
+        secret_fields: &[&'static str],
+        allowed_ct_helpers: &[&'static str],
+        allow_inline_ct: bool,
+        allow_unique_helper_def: bool,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireTaintedCtCheck(
+            security_rules::legacy_guards::TaintedCtSpec {
+                target: security_rules::legacy_guards::TargetKind::Method {
+                    type_name,
+                    method_name,
+                },
+                secret_param_indices: secret_param_indices.to_vec(),
+                extra_secret_seeds: extra_secret_seeds.to_vec(),
+                secret_producers: secret_producers.to_vec(),
+                secret_fields: secret_fields.to_vec(),
+                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
+                allow_inline_ct,
+                allow_unique_helper_def,
+                delegate_method: Some(delegate_method),
             },
         ));
         self
