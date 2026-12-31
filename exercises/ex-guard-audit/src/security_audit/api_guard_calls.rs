@@ -311,6 +311,10 @@ pub(super) fn record_finding_str(
     });
 }
 
+fn attrs_have_ignore_attr(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("ignore"))
+}
+
 /// Extracts all positive `assert_non_exhaustive`, `assert_newtype_private`, and
 /// `struct_all_fields_private` guard target type names from a Rust source/test file.
 #[must_use]
@@ -327,6 +331,7 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         findings: Vec::new(),
     };
     let mut test_roots: HashSet<Rc<str>> = HashSet::new();
+    let mut saw_any_test_fn = false;
     let mut call_graph: HashMap<Rc<str>, HashSet<String>> = HashMap::new();
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
@@ -352,7 +357,10 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         Item::Fn(f) => {
             let fn_id: Rc<str> = with_stripped_ident(&f.sig.ident, |s| Rc::from(s));
             if attrs_have_test_fn_attr(&f.attrs) {
-                test_roots.insert(Rc::clone(&fn_id));
+                saw_any_test_fn = true;
+                if !attrs_have_ignore_attr(&f.attrs) {
+                    test_roots.insert(Rc::clone(&fn_id));
+                }
             }
             let entry = call_graph.entry(fn_id).or_default();
             collect_direct_callees_in_block(&f.block, entry);
@@ -398,18 +406,18 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         _ => {}
     });
 
-    let reachable: Option<HashSet<String>> = if test_roots.is_empty() {
-        None
+    if saw_any_test_fn && test_roots.is_empty() {
+        return Vec::new();
+    }
+    let reachable: HashSet<String> = if test_roots.is_empty() {
+        call_graph.keys().map(|k| k.to_string()).collect()
     } else {
-        Some(collect_reachable_fns(&test_roots, &call_graph))
+        collect_reachable_fns(&test_roots, &call_graph)
     };
 
     walk_expanded_items(parsed, opts, &mut |item, _| match item {
         Item::Fn(f) => {
-            if reachable
-                .as_ref()
-                .is_none_or(|r| ident_in_stripped_string_set(&f.sig.ident, r))
-            {
+            if ident_in_stripped_string_set(&f.sig.ident, &reachable) {
                 collector.visit_block(&f.block);
             }
         }
@@ -421,9 +429,7 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             }
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
-                    && reachable
-                        .as_ref()
-                        .is_none_or(|r| ident_in_stripped_string_set(&m.sig.ident, r))
+                    && ident_in_stripped_string_set(&m.sig.ident, &reachable)
                 {
                     collector.visit_block(&m.block);
                 }
@@ -434,9 +440,7 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
                 if let TraitItem::Fn(m) = ti
                     && let Some(block) = &m.default
                     && !ident_in_raw(&m.sig.ident, GUARD_METHODS)
-                    && reachable
-                        .as_ref()
-                        .is_none_or(|r| ident_in_stripped_string_set(&m.sig.ident, r))
+                    && ident_in_stripped_string_set(&m.sig.ident, &reachable)
                 {
                     collector.visit_block(block);
                 }

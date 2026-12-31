@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import concurrent.futures
 import pathlib
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
+    CrateSymbolIndex,
     verify_authority_primitives_boundaries,
+    verify_bincode_ban_manifests,
     verify_canonical_auth_ownership,
+    verify_examples_readme_symbol_parity,
+    verify_exercise_readme_symbol_parity,
     verify_offline_lockfile_drift,
     verify_protocol_struct_encapsulation,
     verify_workspace_primitive_coverage,
@@ -23,8 +27,11 @@ from verifier.core import (
     rustc_worker_count,
 )
 from verifier.exercise_checks import (
+    verify_cross_level_challenge_anti_spoilers,
+    verify_cross_level_drill_anti_spoilers,
     verify_drill_file,
     verify_drill_stub_rejection_for_crates,
+    verify_lesson_exercise_anti_spoilers,
 )
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
@@ -186,6 +193,14 @@ def _error_matches_scope(
         return True
     if "level-06" in norm_levels and any(hint in prefix for hint in LEVEL06_SHARED_CRATE_HINTS):
         return True
+    if prefix in ("exercises/README.md", "examples/README.md"):
+        if any(f"`{crate}`" in err for crate in scoped_crates):
+            return True
+        if "level-06" in norm_levels and any(f"`{hint}`" in err for hint in LEVEL06_SHARED_CRATE_HINTS):
+            return True
+        return False
+    if LEVEL_DIR_NUM_RE.match(prefix):
+        return False
     return "/" not in prefix and not prefix.endswith((".rs", ".md", ".toml"))
 
 
@@ -195,33 +210,48 @@ def _run_scoped_level06_parity_guards(
     norm_levels: Set[str],
     scoped_crates: Set[str],
     errors: List[str],
+    *,
+    exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
-    """Run repo-wide Level 6 `.rs`/lesson guards scoped to `norm_levels`/`scoped_crates`."""
+    """Run repo-wide Level 6 `.rs`/lesson/manifest/README/anti-spoiler guards scoped to `norm_levels`/`scoped_crates`."""
     verify_no_option_unwrap_or_default_in_typestate_builders(
         repo_root, errors, lesson_files=lesson_files
     )
-    if not scoped_crates and "level-06" not in norm_levels:
-        return
     raw_errors: List[str] = []
-    verify_authority_primitives_boundaries(repo_root, raw_errors)
-    verify_canonical_auth_ownership(repo_root, raw_errors)
-    verify_unsafe_code_governance(repo_root, raw_errors)
-    verify_verifier_sealing_and_secret_derives(repo_root, raw_errors)
-    verify_token_issuer_secret_string_returns(repo_root, raw_errors)
-    verify_canonical_ed25519_key_guardrails(repo_root, raw_errors)
-    verify_ttl_store_consumer_hygiene(repo_root, raw_errors)
-    verify_monotonic_replay_watermark_guard(repo_root, raw_errors)
-    verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
-    verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
-    verify_protocol_struct_encapsulation(repo_root, raw_errors)
-    verify_canonical_encoder_no_panics(repo_root, raw_errors)
-    verify_single_global_alloc_harness(repo_root, raw_errors)
-    verify_level1_redaction_hardening(repo_root, raw_errors)
-    verify_workspace_primitive_coverage(repo_root, raw_errors)
-    verify_level06_crate_hygiene(repo_root, raw_errors)
-    verify_level12_backpressure_guard(repo_root, raw_errors)
-    verify_primitive_facade_guard(repo_root, raw_errors)
-    verify_curriculum_snippet_harness_coverage(repo_root, raw_errors)
+    if norm_levels or scoped_crates:
+        verify_bincode_ban_manifests(repo_root, raw_errors)
+        if snapshot_is_dir(repo_root / "exercises"):
+            verify_lesson_exercise_anti_spoilers(repo_root, raw_errors)
+            verify_cross_level_challenge_anti_spoilers(repo_root, raw_errors)
+            verify_cross_level_drill_anti_spoilers(repo_root, raw_errors)
+            verify_exercise_readme_symbol_parity(
+                repo_root, raw_errors, crate_symbols_cache=exercise_symbol_cache
+            )
+        if snapshot_is_dir(repo_root / "examples"):
+            verify_examples_readme_symbol_parity(
+                repo_root, raw_errors, example_symbols_cache=example_symbol_cache
+            )
+    if scoped_crates or "level-06" in norm_levels:
+        verify_authority_primitives_boundaries(repo_root, raw_errors)
+        verify_canonical_auth_ownership(repo_root, raw_errors)
+        verify_unsafe_code_governance(repo_root, raw_errors)
+        verify_verifier_sealing_and_secret_derives(repo_root, raw_errors)
+        verify_token_issuer_secret_string_returns(repo_root, raw_errors)
+        verify_canonical_ed25519_key_guardrails(repo_root, raw_errors)
+        verify_ttl_store_consumer_hygiene(repo_root, raw_errors)
+        verify_monotonic_replay_watermark_guard(repo_root, raw_errors)
+        verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
+        verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
+        verify_protocol_struct_encapsulation(repo_root, raw_errors)
+        verify_canonical_encoder_no_panics(repo_root, raw_errors)
+        verify_single_global_alloc_harness(repo_root, raw_errors)
+        verify_level1_redaction_hardening(repo_root, raw_errors)
+        verify_workspace_primitive_coverage(repo_root, raw_errors)
+        verify_level06_crate_hygiene(repo_root, raw_errors)
+        verify_level12_backpressure_guard(repo_root, raw_errors)
+        verify_primitive_facade_guard(repo_root, raw_errors)
+        verify_curriculum_snippet_harness_coverage(repo_root, raw_errors)
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
             errors.append(err)

@@ -432,6 +432,96 @@ class TestCliOnlyLevel(unittest.TestCase):
             self.assertTrue(any("l06 harness err" in e for e in errors), errors)
             self.assertFalse(any("l10 harness err" in e for e in errors), errors)
 
+    def test_only_level_runs_policy_extra_files_manifests_anti_spoilers_and_readme_parity(
+        self,
+    ) -> None:
+        from verifier.cli import scoped_level_phase
+        from verifier.cli.repo_phase import run_scoped_level_phase
+        from verifier.core import Stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            l06_ex = repo / "examples" / "level-06-web-security"
+            l06_ex.mkdir(parents=True)
+            (repo / "exercises").mkdir()
+            cargo_toml = l06_ex / "Cargo.toml"
+            cargo_toml.write_text(
+                '[package]\nname = "level-06-web-security"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[dependencies]\nbincode = "1.3"\n',
+                encoding="utf-8",
+            )
+            args = parse_cli_args(["--root", str(repo), "--only-level", "6", "--skip-compile"])
+            errors: list[str] = []
+            with (
+                mock.patch("verifier.cli.repo_phase._run_scoped_lockfile_freshness"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_static_guards"),
+                mock.patch("verifier.cli.repo_phase.verify_compile_fail_doctest_pins"),
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_bincode_ban_manifests",
+                    side_effect=lambda _r, errs: errs.append(
+                        "examples/level-06-web-security/Cargo.toml:5: bincode manifest ban"
+                    ),
+                ) as mock_bincode,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_lesson_exercise_anti_spoilers",
+                    side_effect=lambda _r, errs: errs.append(
+                        "level-06-web-and-application-security/01.md:1: anti-spoiler err"
+                    ),
+                ) as mock_lesson_spoilers,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_cross_level_challenge_anti_spoilers",
+                ) as mock_chal_spoilers,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_cross_level_drill_anti_spoilers",
+                ) as mock_drill_spoilers,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_exercise_readme_symbol_parity",
+                    side_effect=lambda _r, errs, **_kw: (
+                        errs.append(
+                            "exercises/README.md:10: exercise-symbol-drift lint: in exercise crate `ex-06-web-security`"
+                        ),
+                        errs.append(
+                            "exercises/README.md:20: exercise-symbol-drift lint: in exercise crate `ex-10-nostd-mmio`"
+                        ),
+                    ),
+                ) as mock_ex_readme,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_examples_readme_symbol_parity",
+                    side_effect=lambda _r, errs, **_kw: errs.append(
+                        "examples/README.md:12: example-symbol-drift lint: in example crate `level-06-web-security`"
+                    ),
+                ) as mock_examples_readme,
+            ):
+                run_scoped_level_phase(
+                    [],
+                    repo,
+                    args,
+                    errors,
+                    tmp_dir=repo,
+                    stats=Stats(),
+                    only_levels={"level-06"},
+                    policy_extra_files=[cargo_toml],
+                    exercise_symbol_cache={},
+                    example_symbol_cache={},
+                )
+
+            mock_bincode.assert_called_once()
+            mock_lesson_spoilers.assert_called_once()
+            mock_chal_spoilers.assert_called_once()
+            mock_drill_spoilers.assert_called_once()
+            mock_ex_readme.assert_called_once()
+            mock_examples_readme.assert_called_once()
+            self.assertTrue(any("bincode" in e for e in errors), errors)
+            self.assertTrue(any("anti-spoiler err" in e for e in errors), errors)
+            self.assertTrue(any("examples/README.md:12" in e for e in errors), errors)
+            self.assertFalse(any("ex-10-nostd-mmio" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

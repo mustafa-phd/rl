@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from verifier.core import (
     RUST2024_LEGACY_ADDR_OF_MACRO_RE, SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
     extract_all_fn_bodies, mask_spans,
@@ -12,7 +12,7 @@ from verifier.core import (
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, crate_id_for_rs_path, is_structural_only_rs_file,
-    lex_rust2024_via_audit, symbol_index_via_audit,
+    lex_rust2024_via_audit, strip_cfg_test_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
 
@@ -47,11 +47,29 @@ from .level11_security_guards import (
 )
 from .shared_primitive_deduplication import verify_shared_primitive_deduplication
 from .ffi_and_ed25519_guards import verify_ffi_foreign_mod_guardrails
+from .policy_alias_helpers import collect_preauth_heap_aliases
 
 
-def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str]]:
+def _heap_payload_label(ident: str, text: str, after_idx: int, aliases: Dict[str, str]) -> Optional[str]:
+    canonical = ident if ident in _PREAUTH_HEAP_PAYLOAD_TYPES else aliases.get(ident)
+    if canonical is None:
+        return None
+    if canonical == "Box":
+        return "Box<str>" if _match_generic_arg(text, after_idx, "str") else "Box<...>"
+    if canonical == "Vec":
+        return "Vec<u8>" if _match_generic_arg(text, after_idx, "u8") else "Vec<...>"
+    if canonical in _PREAUTH_GENERIC_HEAP_TYPES:
+        return f"{canonical}<...>"
+    return canonical
+
+
+def _find_heap_payload_offset_in_enum(
+    enum_code: str,
+    aliases: Optional[Dict[str, str]] = None,
+) -> Optional[Tuple[int, str]]:
     """Return `(offset, type_label)` of the first heap-allocated payload (`String`, `Box<str>`,
-    `Cow`, `Vec<u8>`) inside an enum's variant payloads."""
+    `Cow`, `Vec<u8>`, or transitive `use`/`type` alias) inside an enum's variant payloads."""
+    alias_map = aliases or {}
     n = len(enum_code)
     idx = 0
     angle_depth = 0
@@ -117,18 +135,9 @@ def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str
                     and not (look + 1 < n and enum_code[look + 1] == ":")
                 )
                 if not is_struct_field_name:
-                    if ident == "Box":
-                        if _match_generic_arg(enum_code, idx, "str"):
-                            return (ident_start, "Box<str>")
-                        return (ident_start, "Box<...>")
-                    if ident == "Vec":
-                        if _match_generic_arg(enum_code, idx, "u8"):
-                            return (ident_start, "Vec<u8>")
-                        return (ident_start, "Vec<...>")
-                    if ident in _PREAUTH_GENERIC_HEAP_TYPES:
-                        return (ident_start, f"{ident}<...>")
-                    if ident in _PREAUTH_HEAP_PAYLOAD_TYPES:
-                        return (ident_start, ident)
+                    label = _heap_payload_label(ident, enum_code, idx, alias_map)
+                    if label is not None:
+                        return (ident_start, label)
         else:
             idx += 1
     return None
@@ -137,22 +146,16 @@ def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str
 _TUPLE_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?!struct\b)")
 
 
-def _find_heap_payload_type_in_type_str(type_str: str) -> Optional[str]:
-    """Return heap payload type label if `type_str` contains an exact-identifier match in `_PREAUTH_HEAP_PAYLOAD_TYPES`."""
+def _find_heap_payload_type_in_type_str(
+    type_str: str,
+    aliases: Optional[Dict[str, str]] = None,
+) -> Optional[str]:
+    """Return heap payload type label if `type_str` contains a heap payload type or alias."""
+    alias_map = aliases or {}
     for m in RUST_IDENT_CAPTURE_RE.finditer(type_str):
-        ident = m.group(1)
-        if ident == "Box":
-            if _match_generic_arg(type_str, m.end(), "str"):
-                return "Box<str>"
-            return "Box<...>"
-        if ident == "Vec":
-            if _match_generic_arg(type_str, m.end(), "u8"):
-                return "Vec<u8>"
-            return "Vec<...>"
-        if ident in _PREAUTH_GENERIC_HEAP_TYPES:
-            return f"{ident}<...>"
-        if ident in _PREAUTH_HEAP_PAYLOAD_TYPES:
-            return ident
+        label = _heap_payload_label(m.group(1), type_str, m.end(), alias_map)
+        if label is not None:
+            return label
     return None
 
 
@@ -195,9 +198,14 @@ def verify_preauth_error_zero_alloc_guardrails(
     if not candidate_enums and not candidate_structs:
         return
 
+    lex = lex_rust2024_via_audit(filtered_raw)
+    code_no_attrs = mask_spans(lex.masked_code, lex.attr_spans)
+    non_test_code = strip_cfg_test_via_audit(filtered_raw)
+    non_test_lex = lex_rust2024_via_audit(non_test_code)
+    non_test_no_attrs = mask_spans(non_test_lex.masked_code, non_test_lex.attr_spans)
+    heap_aliases = collect_preauth_heap_aliases(non_test_no_attrs, _PREAUTH_HEAP_PAYLOAD_TYPES)
+
     if candidate_enums:
-        lex = lex_rust2024_via_audit(filtered_raw)
-        code_no_attrs = mask_spans(lex.masked_code, lex.attr_spans)
         line_ranges = lex.line_ranges
         num_lines = len(line_ranges)
 
@@ -207,7 +215,7 @@ def verify_preauth_error_zero_alloc_guardrails(
             enum_start_off = line_ranges[en.start_line - 1][0]
             enum_end_off = line_ranges[en.end_line - 1][1]
             enum_slice = code_no_attrs[enum_start_off:enum_end_off]
-            hit = _find_heap_payload_offset_in_enum(enum_slice)
+            hit = _find_heap_payload_offset_in_enum(enum_slice, heap_aliases)
             if hit is not None:
                 rel_hit, payload_ty = hit
                 line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
@@ -219,7 +227,7 @@ def verify_preauth_error_zero_alloc_guardrails(
 
     for st in candidate_structs:
         for field in st.fields:
-            payload_ty = _find_heap_payload_type_in_type_str(field.ty)
+            payload_ty = _find_heap_payload_type_in_type_str(field.ty, heap_aliases)
             if payload_ty is not None:
                 errors.append(
                     f"{rel_posix}:{st.start_line}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "

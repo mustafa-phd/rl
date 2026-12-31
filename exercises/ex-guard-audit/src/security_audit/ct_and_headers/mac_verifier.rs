@@ -108,6 +108,24 @@ fn expr_is_ct_cmp_result(
             Stmt::Expr(e, None) => expr_is_ct_cmp_result(e, ct_calls, ct_locals),
             _ => false,
         }),
+        Expr::Match(em) => {
+            expr_is_ct_cmp_result(&em.expr, ct_calls, ct_locals)
+                || em
+                    .arms
+                    .iter()
+                    .any(|arm| expr_is_ct_cmp_result(&arm.body, ct_calls, ct_locals))
+        }
+        Expr::If(ei) => {
+            expr_is_ct_cmp_result(&ei.cond, ct_calls, ct_locals)
+                || ei.then_branch.stmts.last().is_some_and(|s| match s {
+                    Stmt::Expr(e, None) => expr_is_ct_cmp_result(e, ct_calls, ct_locals),
+                    _ => false,
+                })
+                || ei
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, e)| expr_is_ct_cmp_result(e, ct_calls, ct_locals))
+        }
         _ => false,
     }
 }

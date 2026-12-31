@@ -8,6 +8,9 @@ from typing import List, Sequence
 from verifier.core import CodeBlock, extract_all_fn_bodies, find_struct_pub_fields, mask_spans
 from verifier.rust_audit import lex_rust2024_via_audit
 
+from .helpers.level06_appendix_helpers import has_raw_otp_eq as _has_raw_otp_eq_impl
+from .helpers.level06_appendix_helpers import reachable_fn_body_spans
+
 _LOGIN_FN_RE = re.compile(r"\bfn\s+login\s*(?:<[^>]*>)?\s*\(")
 _STEP_UP_FN_RE = re.compile(r"\bfn\s+step_up\s*(?:<[^>]*>)?\s*\(")
 _BOOL_PARAM_RE = re.compile(r":[^,)]*\bbool\b")
@@ -447,14 +450,16 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
         masked, raw = lex.masked_code, _mask_comment_spans(code, lex.comment_spans)
     else:
         masked, raw = code, raw_code
-    guard_matches = list(_COOKIE_OCTET_GUARD_RE.finditer(masked))
+    reachable_spans = reachable_fn_body_spans(masked, frozenset({"rot", "rotate_or_revoke"}))
+    in_scope = lambda pos: reachable_spans is None or any(s <= pos < e for s, e in reachable_spans)
+    guard_matches = [m for m in _COOKIE_OCTET_GUARD_RE.finditer(masked) if in_scope(m.start())]
     if guard_matches:
         return all(
             not _is_dead_closure_match(masked, m.start(), m.end())
             and not _has_logical_or_disjunction(_COOKIE_OCTET_GUARD_RE.sub("true", _extract_cookie_octet_predicate(raw, m.start(), m.end())))
             for m in guard_matches
         )
-    broad_matches = list(_COOKIE_OCTET_BROAD_RANGE_RE.finditer(masked))
+    broad_matches = [m for m in _COOKIE_OCTET_BROAD_RANGE_RE.finditer(masked) if in_scope(m.start())]
     if not broad_matches:
         return False
     return all(
@@ -465,15 +470,7 @@ def _has_strict_cookie_octet_guard(code: str, raw_code: str | None = None) -> bo
 
 
 def _has_raw_otp_eq(code: str) -> bool:
-    for m in _RAW_OTP_EQ_RE.finditer(code):
-        matched = m.group(0)
-        if "PartialEq::" in matched or ((".eq" in matched or ".ne" in matched) and "==" not in matched and "!=" not in matched):
-            return True
-        lhs, rhs = re.split(r"==|!=", matched, maxsplit=1)
-        if lhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS or rhs.strip().lstrip("&*") in _RAW_OTP_ALLOWED_RHS:
-            continue
-        return True
-    return False
+    return _has_raw_otp_eq_impl(code, _RAW_OTP_EQ_RE)
 
 
 def verify_l06_01_auth_machine(

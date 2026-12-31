@@ -3,8 +3,10 @@
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_guard_audit::{
-    AuditContext, ParsedSource, audit_api_guard_calls, audit_generic_zeroize_on_drop,
-    audit_level11_slsa_gate, audit_newtype_privacy, audit_prod_panics, audit_transport_typestate,
+    AuditContext, ParsedSource, audit_api_guard_calls, audit_constant_time_helpers,
+    audit_generic_zeroize_on_drop, audit_level11_slsa_gate, audit_mac_verifier_ct,
+    audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
+    audit_transport_typestate, audit_ttl_store_hygiene,
 };
 
 #[test]
@@ -312,4 +314,162 @@ fn include_concat_expands_contained_files_and_blocks_traversal() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn policy_ttl_catches_nested_bool_containers_and_ufcs_issuer_unwrap() {
+    let bad = r#"
+        type Cycle = (Cycle, u8);
+        pub struct CacheKeyPolicy {
+            pub flags: (u8, bool),
+            pub modes: Vec<bool>,
+            pub arr: [bool; 2],
+            pub cyc: Cycle,
+        }
+        pub fn split_jwt_parts(raw: &str, flags: &[bool]) -> usize { raw.len() + flags.len() }
+        pub struct HttpsIssuer(String);
+        impl HttpsIssuer {
+            pub fn host(&self) -> &str {
+                let _a = Result::unwrap(Ok::<&str, ()>(self.0.as_str()));
+                Option::expect(Some(self.0.as_str()), "missing")
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse_or_panic(bad);
+    let findings = audit_primitive_policy_enums(&AuditContext::new(&parsed));
+    let kinds_items: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f.kind, f.item_name.as_str()))
+        .collect();
+    assert!(
+        kinds_items.contains(&("policy_struct_raw_bool_field", "CacheKeyPolicy::flags")),
+        "{findings:?}"
+    );
+    assert!(
+        kinds_items.contains(&("policy_struct_raw_bool_field", "CacheKeyPolicy::modes")),
+        "{findings:?}"
+    );
+    assert!(
+        kinds_items.contains(&("policy_struct_raw_bool_field", "CacheKeyPolicy::arr")),
+        "{findings:?}"
+    );
+    assert!(
+        kinds_items.contains(&("policy_fn_raw_bool_param", "split_jwt_parts::flags")),
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .filter(|f| f.kind == "https_issuer_expect")
+            .count()
+            >= 2,
+        "expected >= 2 UFCS https_issuer_expect findings, got {findings:?}"
+    );
+
+    let good = r#"
+        pub enum ProxyTrust { Direct, Trusted }
+        pub struct CacheKeyPolicy { trust: Vec<ProxyTrust> }
+        pub struct HttpsIssuer(String);
+        impl HttpsIssuer {
+            pub fn host(&self) -> Result<&str, ()> { Ok(&self.0) }
+        }
+    "#;
+    let parsed_good = ParsedSource::parse_or_panic(good);
+    assert!(audit_primitive_policy_enums(&AuditContext::new(&parsed_good)).is_empty());
+}
+
+#[test]
+fn api_guard_calls_skips_ignored_tests_empty_roots_and_const_false_branches() {
+    let ignored_and_dead = r#"
+        #[test]
+        #[ignore = "not executed"]
+        fn skipped_guard_test() {
+            let p = ParsedSource::parse_or_panic("");
+            p.assert_non_exhaustive("lib.rs", "IgnoredEnum");
+        }
+
+        #[test]
+        fn active_test_with_dead_const_branches() {
+            let p = ParsedSource::parse_or_panic("");
+            if 1 == 2 {
+                p.assert_non_exhaustive("lib.rs", "DeadEqEnum");
+            }
+            while 2 + 2 != 4 {
+                p.assert_non_exhaustive("lib.rs", "DeadWhileEnum");
+            }
+            if 1 < 2 {
+                p.assert_non_exhaustive("lib.rs", "LiveConstTrueEnum");
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse_or_panic(ignored_and_dead);
+    let findings = audit_api_guard_calls(&AuditContext::new(&parsed).with_skip_cfg_test(false));
+    let names: Vec<&str> = findings.iter().map(|f| f.item_name.as_str()).collect();
+    assert_eq!(names, vec!["LiveConstTrueEnum"], "{findings:?}");
+
+    let only_ignored_tests = r#"
+        #[test]
+        #[ignore]
+        fn only_ignored(p: &ParsedSource) {
+            p.assert_non_exhaustive("lib.rs", "OrphanEnum");
+        }
+    "#;
+    let parsed_empty = ParsedSource::parse_or_panic(only_ignored_tests);
+    assert!(
+        audit_api_guard_calls(&AuditContext::new(&parsed_empty).with_skip_cfg_test(false))
+            .is_empty()
+    );
+}
+
+#[test]
+fn mac_verifier_closure_ct_and_ttl_consumer_close_ast_bypasses() {
+    let bad_mac = r#"
+        fn verify_mac_pair(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
+            let first = match a.ct_eq(b).into() {
+                true => true,
+                false => false,
+            };
+            let second = if c.len() == d.len() { c.ct_eq(d).into() } else { false };
+            first && second
+        }
+    "#;
+    let parsed_mac = ParsedSource::parse_or_panic(bad_mac);
+    let mac_findings = audit_mac_verifier_ct(&AuditContext::new(&parsed_mac));
+    assert!(
+        mac_findings
+            .iter()
+            .any(|f| f.kind == "mac_verifier_short_circuit_ct"),
+        "expected match/if-wrapped ct_eq short-circuit finding, got {mac_findings:?}"
+    );
+
+    let bad_iife = r#"
+        pub fn check_token(a: &[u8], b: &[u8]) -> bool {
+            (|x: &[u8], y: &[u8]| x.iter().zip(y).fold(0u8, |acc, (p, q)| acc | (p ^ q)) == 0)(a, b)
+        }
+    "#;
+    let parsed_iife = ParsedSource::parse_or_panic(bad_iife);
+    let ct_findings = audit_constant_time_helpers(&AuditContext::new(&parsed_iife));
+    assert!(
+        ct_findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
+        "expected inline IIFE XOR closure finding, got {ct_findings:?}"
+    );
+
+    let bad_ttl_free = r#"
+        pub struct Cache { store: KeyedTtlStore<Domain, ()> }
+        pub fn record_jti(jti: impl Into<String>) { let _ = jti.into(); }
+        pub fn record_nonce<S: Into<String>>(nonce: S) { let _ = nonce.into(); }
+        pub fn record_good(jti: &str) { let _ = jti; }
+    "#;
+    let parsed_ttl = ParsedSource::parse_or_panic(bad_ttl_free);
+    let ttl_findings = audit_ttl_store_hygiene(&AuditContext::new(&parsed_ttl));
+    let ttl_items: Vec<&str> = ttl_findings.iter().map(|f| f.item_name.as_str()).collect();
+    assert!(ttl_items.contains(&"record_jti::jti"), "{ttl_findings:?}");
+    assert!(
+        ttl_items.contains(&"record_nonce::nonce"),
+        "{ttl_findings:?}"
+    );
+    assert!(
+        !ttl_items.iter().any(|i| i.contains("record_good")),
+        "{ttl_findings:?}"
+    );
 }

@@ -338,51 +338,76 @@ pub(in crate::security_audit::extra_guards) fn audit_ttl_consumer_hygiene(
         findings,
     );
 
-    // 3) Reject public methods taking `impl Into<String>` or generic `S: Into<String>` for hashed key params.
+    // 3) Reject public methods and free functions taking `impl Into<String>` or generic `S: Into<String>` for hashed key params.
     let resolver = parsed.local_type_resolver();
+    let empty_generics = syn::Generics::default();
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
-    walk_expanded_items(parsed, opts, &mut |item, _| {
-        let Item::Impl(imp) = item else {
-            return;
-        };
-
-        let owner = type_root_ident_str(&imp.self_ty).unwrap_or_else(|| "impl".to_owned());
-        for ii in &imp.items {
-            if let ImplItem::Fn(m) = ii
-                && matches!(m.vis, syn::Visibility::Public(_))
-                && !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test)
-            {
-                with_raw_ident(&m.sig.ident, |mname| {
-                    for input in &m.sig.inputs {
-                        if let FnArg::Typed(pt) = input
-                            && let Pat::Ident(pi) = pt.pat.as_ref()
+    let check_sig = |sig: &syn::Signature,
+                     impl_generics: &syn::Generics,
+                     owner_prefix: Option<&str>,
+                     findings: &mut Vec<SecurityAuditFinding>| {
+        with_raw_ident(&sig.ident, |fname| {
+            for input in &sig.inputs {
+                if let FnArg::Typed(pt) = input
+                    && let Pat::Ident(pi) = pt.pat.as_ref()
+                {
+                    with_raw_ident(&pi.ident, |pname| {
+                        if TTL_HASHED_KEY_PARAMS.contains(&pname)
+                            && type_is_impl_into_string(
+                                &pt.ty,
+                                &sig.generics,
+                                impl_generics,
+                                resolver,
+                            )
                         {
-                            with_raw_ident(&pi.ident, |pname| {
-                                if TTL_HASHED_KEY_PARAMS.contains(&pname)
-                                    && type_is_impl_into_string(
-                                        &pt.ty,
-                                        &m.sig.generics,
-                                        &imp.generics,
-                                        resolver,
-                                    )
-                                {
-                                    findings.push(SecurityAuditFinding {
-                                        line: line_of(pt.span()),
-                                        kind: "ttl_hashed_key_impl_into_string",
-                                        item_name: format!("{owner}::{mname}::{pname}"),
-                                        detail: format!(
-                                            "public TTL method `{owner}::{mname}` takes `impl Into<String>` for hashed key `{pname}`; accept `&str` instead"
-                                        ),
-                                        audit: "ttl_store_hygiene",
-                                    });
-                                }
+                            let (item_name, detail) = match owner_prefix {
+                                Some(owner) => (
+                                    format!("{owner}::{fname}::{pname}"),
+                                    format!(
+                                        "public TTL method `{owner}::{fname}` takes `impl Into<String>` for hashed key `{pname}`; accept `&str` instead"
+                                    ),
+                                ),
+                                None => (
+                                    format!("{fname}::{pname}"),
+                                    format!(
+                                        "public TTL function `{fname}` takes `impl Into<String>` for hashed key `{pname}`; accept `&str` instead"
+                                    ),
+                                ),
+                            };
+                            findings.push(SecurityAuditFinding {
+                                line: line_of(pt.span()),
+                                kind: "ttl_hashed_key_impl_into_string",
+                                item_name,
+                                detail,
+                                audit: "ttl_store_hygiene",
                             });
                         }
-                    }
-                });
+                    });
+                }
+            }
+        });
+    };
+    walk_expanded_items(parsed, opts, &mut |item, _| match item {
+        Item::Impl(imp) => {
+            let owner = type_root_ident_str(&imp.self_ty).unwrap_or_else(|| "impl".to_owned());
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && matches!(m.vis, syn::Visibility::Public(_))
+                    && !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test)
+                {
+                    check_sig(&m.sig, &imp.generics, Some(&owner), findings);
+                }
             }
         }
+        Item::Fn(func) => {
+            if matches!(func.vis, syn::Visibility::Public(_))
+                && !is_skipped_attrs_cfg(&func.attrs, skip_cfg_test)
+            {
+                check_sig(&func.sig, &empty_generics, None, findings);
+            }
+        }
+        _ => {}
     });
 }

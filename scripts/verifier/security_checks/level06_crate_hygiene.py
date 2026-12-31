@@ -25,6 +25,7 @@ from verifier.snapshot import (
 )
 
 from .auth_extractor_encapsulation import verify_starter_policy_struct_allowlist_paths
+from .policy_alias_helpers import collect_preauth_heap_aliases
 from .rust_scan_utils import is_doc_comment, line_number_at, strip_comments_and_cfg_test
 
 _MODERN_AUTH_REL_DIR = "examples/level-06-web-security/src/modern_auth"
@@ -47,9 +48,35 @@ _DOC_ATTR_RE = re.compile(r"^#!?\[\s*doc\s*=")
 _EX06_MODERN_AUTH_REL_DIR = "exercises/ex-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_ROOT_REL = "exercises/ex-06-web-security/src/modern_auth.rs"
 _EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs")
-_WEAK_64BIT_DIGEST_RE = re.compile(r"\[\s*u8\s*;\s*8\s*\]")
-_UNBOUNDED_AUTH_MAP_RE = re.compile(r"\b(?:HashMap|HashSet)\s*(?:<|::)")
+_U8_ARRAY_LEN_RE = re.compile(r"\[\s*u8\s*;\s*([0-9][0-9A-Fa-f_xXoObB]*(?:_?usize)?)\s*\]")
+_UNBOUNDED_STD_COLLECTIONS = frozenset({"HashMap", "HashSet", "BTreeMap", "BTreeSet"})
+_UNBOUNDED_AUTH_MAP_RE = re.compile(r"\b(?:HashMap|HashSet|BTreeMap|BTreeSet)\s*(?:<|::)")
 _ADHOC_ZEROIZE_FN_RE = re.compile(r"\bfn\s+zeroize\s*\(")
+
+
+def _parse_rust_usize_literal(tok: str) -> Optional[int]:
+    """Parse a Rust integer literal (decimal, 0x, 0o, 0b, underscores, optional `usize` suffix)."""
+    s = tok.strip()
+    if s.endswith("usize"):
+        s = s[:-5]
+    s = s.replace("_", "")
+    if not s:
+        return None
+    try:
+        if s.startswith(("0x", "0X")):
+            return int(s, 16)
+        if s.startswith(("0o", "0O")):
+            return int(s, 8)
+        if s.startswith(("0b", "0B")):
+            return int(s, 2)
+        return int(s, 10)
+    except ValueError:
+        return None
+
+
+def _collect_unbounded_collection_aliases(prod_code: str) -> set[str]:
+    """Resolve file-level `use ... as Alias` and `type Alias = ...` bindings for unbounded std collections."""
+    return set(collect_preauth_heap_aliases(prod_code, _UNBOUNDED_STD_COLLECTIONS))
 
 
 def _span_within_any(start: int, end: int, exempt_spans: List[Tuple[int, int]]) -> bool:
@@ -309,7 +336,9 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
         rel_posix = snapshot_rel_posix(rs_file, repo_root)
         raw = snapshot_read_text(rs_file)
         prod_code = strip_comments_and_cfg_test(raw)
-        for match in _WEAK_64BIT_DIGEST_RE.finditer(prod_code):
+        for match in _U8_ARRAY_LEN_RE.finditer(prod_code):
+            if _parse_rust_usize_literal(match.group(1)) != 8:
+                continue
             line_no = line_number_at(prod_code, match.start())
             errors.append(
                 f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
@@ -319,13 +348,30 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
 
         if rs_file.name not in _EX06_HARDENED_AUTH_FILES:
             continue
+        reported_map_lines: set[int] = set()
         for match in _UNBOUNDED_AUTH_MAP_RE.finditer(prod_code):
             line_no = line_number_at(prod_code, match.start())
+            reported_map_lines.add(line_no)
             errors.append(
                 f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
                 f"Level 6 authentication stores in `{rs_file.name}` must use bounded "
-                "`MonotonicKeyedTtlStore` instead of unbounded `HashMap`/`HashSet`"
+                "`MonotonicKeyedTtlStore` instead of unbounded `HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`"
             )
+        unbounded_aliases = _collect_unbounded_collection_aliases(prod_code)
+        if unbounded_aliases:
+            alias_re = re.compile(
+                rf"\b(?:{'|'.join(re.escape(a) for a in sorted(unbounded_aliases))})\s*(?:<|::|[;,}})])"
+            )
+            for match in alias_re.finditer(prod_code):
+                line_no = line_number_at(prod_code, match.start())
+                if line_no in reported_map_lines:
+                    continue
+                reported_map_lines.add(line_no)
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
+                    f"Level 6 authentication stores in `{rs_file.name}` must use bounded "
+                    "`MonotonicKeyedTtlStore` instead of unbounded `HashMap`/`HashSet`/`BTreeMap`/`BTreeSet` (including aliases)"
+                )
         for match in _ADHOC_ZEROIZE_FN_RE.finditer(prod_code):
             line_no = line_number_at(prod_code, match.start())
             errors.append(
