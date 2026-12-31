@@ -168,7 +168,9 @@ println!(
 
 حساب `let is_full = self.entries.len() >= self.max_entries` قبل `match self.entries.entry(id)` يحقق شرطين معًا ببحث واحد: يبقى خطأ التكرار `Duplicate` دقيقًا للمفاتيح الموجودة، ويُرفض أي مفتاح جديد عند الامتلاء بـ `CapacityExceeded` **قبل** تخصيص `String` أو توسيع الجدول.
 
-طبّقنا النمط نفسه في `AuthStore` ([`auth.rs`](../examples/level-02-auth-fsm/src/auth.rs)) و`IncidentStore` ([`incident.rs`](../examples/level-02-auth-fsm/src/incident.rs)) ضمن [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
+في الحزمة المرجعية [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)، يطبّق `AuthStore` ([`auth.rs`](../examples/level-02-auth-fsm/src/auth.rs)) هذا السقف المغلق الفشل عبر `DEFAULT_MAX_IDENTITIES` (`10_000` هوية)، ويطبّقه `IncidentStore` ([`incident.rs`](../examples/level-02-auth-fsm/src/incident.rs)) عبر `DEFAULT_MAX_INCIDENTS` (`10_000` حادث).
+
+تحمي هاتان القيمتان الافتراضيتان خرائط الحزمة من استنزاف الذاكرة (`OOM DoS`)، مع إتاحة ضبط السقف صراحةً عبر `with_capacity(...)` دون السماح بنموّ غير مقيَّد.
 
 ---
 

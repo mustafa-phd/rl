@@ -404,6 +404,10 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 `high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
 
+ولكي لا يتمكّن طلب فاشل أو مفتاح مجهول من إفساد العلامة المائية بتقديمها مبكرًا، تُجهَّز العملية عبر [`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`) على غرار حارس الساعة في [`clock.rs`](../examples/ttl-store/src/clock.rs) (`PendingWatermarkGuard`). يحسب الحارس `effective_now` ويفحص السعة والمفتاح أولًا، ولا يقدّم العلامة المائية إلا داخل دوال `commit_*` المستهلِكة، بينما يُبقيها إسقاطه عند أي خطأ دون تعديل.
+
+وبالمثل لا يجوز تمرير نافذة الانحراف كعدد `u64` خام غير مقيَّد؛ لذلك يغلّفها [`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) داخل النوع `TotpMaxSkew` ذي الحقل الخاص. يفرض `TotpMaxSkew::try_new` سقف `MAX_TOTP_SKEW_STEPS` (`10` خطوات = `5` دقائق وفق `RFC 6238` §5.2) مع القيمة القياسية `TotpMaxSkew::DEFAULT` (خطوة واحدة = `±30` ثانية) ويرفض أي تجاوز مغلقًا بـ `TotpError::SkewOutOfBounds`.
+
 عند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
 
 الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`. انظر التنفيذ الرتيب بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs):
