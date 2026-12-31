@@ -7,10 +7,10 @@ use std::hash::{Hash, Hasher};
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
     FnBody, ParsedSource, ReachableEvent, attrs_is_false_in_prod, collect_alias_candidates,
-    ident_eq, ident_matches_with_aliases, walk_reachable_block,
+    ident_eq, ident_matches_with_aliases, type_root_ident, walk_reachable_block,
 };
 use ex_ast_core::shared::{StackIdentBuf, ident_to_owned_stripped, with_stripped_ident};
-use syn::{Expr, ImplItem, Item, Type, Visibility};
+use syn::{Expr, ImplItem, Item, Visibility};
 
 fn unwrap_parens_groups(mut expr: &Expr) -> &Expr {
     loop {
@@ -132,18 +132,6 @@ impl<T> HelperBucket<T> {
 
     fn iter(&self) -> impl Iterator<Item = &T> {
         std::iter::once(&self.first).chain(self.rest.iter())
-    }
-}
-
-fn type_root_ident(mut ty: &Type) -> Option<&syn::Ident> {
-    loop {
-        match ty {
-            Type::Group(g) => ty = &g.elem,
-            Type::Paren(p) => ty = &p.elem,
-            Type::Reference(r) => ty = &r.elem,
-            Type::Path(tp) => return tp.path.segments.last().map(|s| &s.ident),
-            _ => return None,
-        }
     }
 }
 

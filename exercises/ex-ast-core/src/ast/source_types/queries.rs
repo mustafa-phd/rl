@@ -244,7 +244,8 @@ impl ParsedSource {
                 trait_path.segments.last().is_some_and(|seg| {
                     ident_matches_with_aliases(&seg.ident, trait_name, self.use_aliases())
                 })
-            }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
+            }) && type_root_ident(&node.self_ty)
+                .is_some_and(|id| crate::ast::ident_eq(id, type_name))
         })
     }
 
@@ -264,7 +265,8 @@ impl ParsedSource {
                     ident_matches_with_aliases(&seg.ident, trait_name, self.use_aliases())
                         && path_args_have_type_root(&seg.arguments, type_arg)
                 })
-            }) && type_root_ident(&node.self_ty).as_deref() == Some(type_name)
+            }) && type_root_ident(&node.self_ty)
+                .is_some_and(|id| crate::ast::ident_eq(id, type_name))
         })
     }
 
@@ -289,12 +291,13 @@ impl ParsedSource {
             if !trait_matches {
                 return false;
             }
-            let Some(self_type_name) = type_root_ident(&node.self_ty) else {
+            let Some(self_type_ident) = type_root_ident(&node.self_ty) else {
                 return false;
             };
-            if self_type_name == wrapped_type_ident
-                || !self.struct_has_field_referencing_ident(&self_type_name, wrapped_type_ident)
-            {
+            if crate::shared::with_stripped_ident(self_type_ident, |self_type_name| {
+                self_type_name == wrapped_type_ident
+                    || !self.struct_has_field_referencing_ident(self_type_name, wrapped_type_ident)
+            }) {
                 return false;
             }
             node.items.iter().any(|item| {

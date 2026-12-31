@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use ex_guard_audit::SymbolIndex;
-use ex_guard_audit::json_mini::push_json_str;
+use crate::SymbolIndex;
+use crate::json_mini::push_json_str;
 
-use super::render::push_str_array;
+use super::push_str_array;
 
 fn push_line_range(out: &mut String, start_line: usize, end_line: usize) {
     let _ = write!(out, ",\"start_line\":{start_line},\"end_line\":{end_line}");

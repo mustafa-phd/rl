@@ -13,6 +13,7 @@ pub(super) fn serve_ndjson() -> Result<(), String> {
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     let mut line = String::new();
+    let mut out = String::new();
 
     loop {
         line.clear();
@@ -26,13 +27,13 @@ pub(super) fn serve_ndjson() -> Result<(), String> {
         if trimmed.is_empty() {
             continue;
         }
-        let json = run_batch_manifest(trimmed)?;
+        run_batch_manifest(trimmed, &mut out)?;
         debug_assert!(
-            !json.contains('\n') && !json.contains('\r'),
+            !out.contains('\n') && !out.contains('\r'),
             "NDJSON response must be strictly single-line"
         );
         if let Err(err) = writer
-            .write_all(json.as_bytes())
+            .write_all(out.as_bytes())
             .and_then(|()| writer.write_all(b"\n"))
             .and_then(|()| writer.flush())
         {

@@ -3,25 +3,29 @@
 //! يُستخدم داخل أداة `ex-guard-audit` لقراءة حزم الأوامر الدُفعية عبر `stdin`
 //! وإخراج نتائج التدقيق والاستعلام البنيوي بصيغة JSON حتمية.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
-/// قيمة JSON مصغّرة كافية لقراءة حزم الإدخال الدُفعية.
+/// قيمة JSON مصغّرة كافية لقراءة حزم الإدخال الدُفعية دون تخصيص سلاسل غير مُهرَّبة.
 #[derive(Clone, Debug, PartialEq)]
-pub enum JsonValue {
+pub enum JsonValue<'a> {
     Null,
     Bool(bool),
     Number(i64),
-    Str(String),
-    Array(Vec<JsonValue>),
-    Object(Vec<(String, JsonValue)>),
+    Str(Cow<'a, str>),
+    Array(Vec<JsonValue<'a>>),
+    Object(Vec<(Cow<'a, str>, JsonValue<'a>)>),
 }
 
-impl JsonValue {
+impl<'a> JsonValue<'a> {
     /// يعيد القيمة المرتبطة بمفتاح داخل كائن JSON إن وُجد.
     #[must_use]
-    pub fn get(&self, key: &str) -> Option<&JsonValue> {
+    pub fn get(&self, key: &str) -> Option<&JsonValue<'a>> {
         if let JsonValue::Object(entries) = self {
-            entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+            entries
+                .iter()
+                .find(|(k, _)| k.as_ref() == key)
+                .map(|(_, v)| v)
         } else {
             None
         }
@@ -31,7 +35,7 @@ impl JsonValue {
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         if let JsonValue::Str(s) = self {
-            Some(s.as_str())
+            Some(s.as_ref())
         } else {
             None
         }
@@ -49,7 +53,7 @@ impl JsonValue {
 
     /// يعيد شريحة العناصر إن كانت القيمة مصفوفة.
     #[must_use]
-    pub fn as_array(&self) -> Option<&[JsonValue]> {
+    pub fn as_array(&self) -> Option<&[JsonValue<'a>]> {
         if let JsonValue::Array(items) = self {
             Some(items.as_slice())
         } else {
@@ -58,8 +62,8 @@ impl JsonValue {
     }
 }
 
-/// يحلّل نص JSON إلى [`JsonValue`].
-pub fn parse_json(input: &str) -> Result<JsonValue, String> {
+/// يحلّل نص JSON إلى [`JsonValue`] مع استعارة السلاسل والمفاتيح غير المُهرَّبة مباشرةً من `input`.
+pub fn parse_json(input: &str) -> Result<JsonValue<'_>, String> {
     let mut parser = Parser {
         input,
         bytes: input.as_bytes(),
@@ -118,7 +122,7 @@ impl<'a> Parser<'a> {
         self.bytes.get(self.pos).copied()
     }
 
-    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, String> {
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue<'a>, String> {
         if depth > MAX_JSON_DEPTH {
             return Err("JSON nesting depth exceeded".to_owned());
         }
@@ -141,7 +145,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_lit(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, String> {
+    fn expect_lit(&mut self, lit: &[u8], val: JsonValue<'a>) -> Result<JsonValue<'a>, String> {
         if self.bytes[self.pos..].starts_with(lit) {
             self.pos += lit.len();
             Ok(val)
@@ -150,7 +154,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_number(&mut self) -> Result<JsonValue, String> {
+    fn parse_number(&mut self) -> Result<JsonValue<'a>, String> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
@@ -165,31 +169,46 @@ impl<'a> Parser<'a> {
             .map_err(|e| format!("invalid JSON integer `{s}`: {e}"))
     }
 
-    fn parse_string(&mut self) -> Result<String, String> {
+    fn parse_string(&mut self) -> Result<Cow<'a, str>, String> {
         if self.peek() != Some(b'"') {
             return Err(format!("expected '\"' at byte {}", self.pos));
         }
         self.pos += 1;
-        let mut out = String::new();
+        let start = self.pos;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b == b'"' {
+                let end = self.pos;
                 self.pos += 1;
-                return Ok(out);
+                return Ok(Cow::Borrowed(&self.input[start..end]));
             }
             if b == b'\\' {
+                let mut out = String::with_capacity(self.pos - start + 16);
+                out.push_str(&self.input[start..self.pos]);
                 self.parse_escape(&mut out)?;
-            } else {
-                let start = self.pos;
                 while self.pos < self.bytes.len() {
                     let c = self.bytes[self.pos];
-                    if c == b'"' || c == b'\\' {
-                        break;
+                    if c == b'"' {
+                        self.pos += 1;
+                        return Ok(Cow::Owned(out));
                     }
-                    self.pos += 1;
+                    if c == b'\\' {
+                        self.parse_escape(&mut out)?;
+                    } else {
+                        let seg_start = self.pos;
+                        while self.pos < self.bytes.len() {
+                            let ch = self.bytes[self.pos];
+                            if ch == b'"' || ch == b'\\' {
+                                break;
+                            }
+                            self.pos += 1;
+                        }
+                        out.push_str(&self.input[seg_start..self.pos]);
+                    }
                 }
-                out.push_str(&self.input[start..self.pos]);
+                return Err("unterminated JSON string".to_owned());
             }
+            self.pos += 1;
         }
         Err("unterminated JSON string".to_owned())
     }
@@ -248,7 +267,7 @@ impl<'a> Parser<'a> {
         u16::from_str_radix(s, 16).map_err(|e| format!("invalid hex escape `{s}`: {e}"))
     }
 
-    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, String> {
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue<'a>, String> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
@@ -270,7 +289,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, String> {
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue<'a>, String> {
         self.pos += 1;
         let mut entries = Vec::new();
         self.skip_ws();

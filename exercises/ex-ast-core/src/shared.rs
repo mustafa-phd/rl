@@ -8,7 +8,9 @@ pub use ident::{
     ident_to_owned, ident_to_owned_stripped, push_ident, push_stripped_ident, with_raw_ident,
     with_stripped_ident,
 };
-pub use type_resolver::{LocalTypeResolver, ModArena, ModId, ModTable};
+pub use type_resolver::{
+    LocalTypeResolver, ModArena, ModId, ModTable, attrs_have_derive_zeroize_on_drop,
+};
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};

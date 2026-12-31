@@ -1,6 +1,6 @@
 use super::*;
 
-fn finding_pairs(findings: &[JsonValue]) -> Vec<(&str, i64)> {
+fn finding_pairs<'a>(findings: &'a [JsonValue<'a>]) -> Vec<(&'a str, i64)> {
     findings
         .iter()
         .map(|f| {
@@ -14,7 +14,7 @@ fn finding_pairs(findings: &[JsonValue]) -> Vec<(&str, i64)> {
         .collect()
 }
 
-fn assert_unwrapped_batch_results(results: &[JsonValue]) {
+fn assert_unwrapped_batch_results(results: &[JsonValue<'_>]) {
     let ts_findings = results[0]
         .get("findings")
         .and_then(JsonValue::as_array)

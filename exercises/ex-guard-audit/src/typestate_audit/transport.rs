@@ -12,7 +12,7 @@ use syn::{
 
 use ex_ast_core::ast::{
     ItemWalkContext, ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only,
-    walk_expanded_items,
+    unwrap_transparent_type, walk_expanded_items,
 };
 use ex_ast_core::shared::{
     LocalTypeResolver, ident_eq_raw, ident_in_raw, ident_in_stripped_string_set, ident_to_owned,
@@ -409,16 +409,6 @@ fn sig_has_owned_path_challenged_param(sig: &syn::Signature) -> bool {
         FnArg::Typed(pat_ty) => is_owned_quic_path_challenged(&pat_ty.ty),
         FnArg::Receiver(_) => false,
     })
-}
-
-fn unwrap_transparent_type(mut ty: &Type) -> &Type {
-    loop {
-        match ty {
-            Type::Group(g) => ty = &g.elem,
-            Type::Paren(p) => ty = &p.elem,
-            _ => return ty,
-        }
-    }
 }
 
 fn is_owned_quic_path_challenged(ty: &Type) -> bool {

@@ -339,12 +339,15 @@ pub(crate) fn attrs_cfg_is_false_in_prod(attrs: &[Attribute]) -> bool {
 
 pub(super) fn foreign_item_eval_cfg(item: &ForeignItem) -> Result<CfgOutcome, String> {
     if let ForeignItem::Verbatim(ts) = item {
+        if ts.is_empty() {
+            return Ok(CfgOutcome::ALWAYS_TRUE);
+        }
         let parser = |input: ParseStream<'_>| -> syn::Result<Vec<Attribute>> {
             let attrs = input.call(Attribute::parse_outer)?;
             let _: TokenStream = input.parse()?;
             Ok(attrs)
         };
-        if let Ok(attrs) = parser.parse2(ts.clone()) {
+        if let Ok(attrs) = parser.parse_str(&ts.to_string()) {
             return eval_attrs_cfg(&attrs);
         }
         return Ok(CfgOutcome::ALWAYS_TRUE);

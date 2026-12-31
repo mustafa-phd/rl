@@ -1,5 +1,6 @@
 //! تحليل فروع `if` و`match` داخل تطبيقات `Drop` لتحديد التصفير غير المشروط للأسرار.
 
+use ex_ast_core::ast::pat_binds_ident;
 use syn::Block;
 
 use super::*;
@@ -233,12 +234,6 @@ fn expr_is_unit_increment_of(expr: &Expr, idx_name: &str) -> bool {
         },
         _ => false,
     }
-}
-
-fn pat_binds_ident(pat: &Pat, name: &str) -> bool {
-    let mut bound = Vec::new();
-    ex_ast_core::ast::collect_pat_idents(pat, &mut bound);
-    bound.iter().any(|b| b == name)
 }
 
 fn sum_expr_increments<'a>(

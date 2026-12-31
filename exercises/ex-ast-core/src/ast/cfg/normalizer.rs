@@ -212,9 +212,11 @@ impl CfgNormalizer {
                 ImplItem::Fn(m) => {
                     let shadows = with_raw_ident(&m.sig.ident, |mname| {
                         local_prod_fns.contains(mname)
-                            || self_ty
-                                .as_deref()
-                                .is_some_and(|st| pair_set_contains(scope_prod_methods, st, mname))
+                            || self_ty.is_some_and(|st| {
+                                crate::shared::with_stripped_ident(st, |st_name| {
+                                    pair_set_contains(scope_prod_methods, st_name, mname)
+                                })
+                            })
                     });
                     if shadows {
                         self.set_err(format!(

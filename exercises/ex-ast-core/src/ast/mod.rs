@@ -42,8 +42,8 @@ pub use macro_index::MacroIndex;
 pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_cursor_tokens, walk_macro_cursor_tokens, walk_macro_tokens, walk_token_stream_cursor};
 #[cfg(feature = "taint")]
 use pat_expr::path_ends_with;
-pub use pat_expr::{collect_pat_idents, pat_binds_ident};
-use pat_expr::{type_root_ident, unwrap_transparent_expr};
+use pat_expr::unwrap_transparent_expr;
+pub use pat_expr::{collect_pat_idents, pat_binds_ident, type_root_ident, unwrap_transparent_type};
 #[rustfmt::skip]
 pub use scope::{LexicalScopeStack, RefCellScopeGuard, ScopeGuard, ScopeStack, push_refcell_scope, with_dual_owner_scope, with_owner_scope, with_owner_scope_and_saved};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};

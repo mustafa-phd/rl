@@ -155,7 +155,7 @@ impl<'a> FnBody<'a> {
             let AstEvent::TypeArray(arr) = ev else {
                 return false;
             };
-            type_root_ident(&arr.elem).as_deref() == Some(elem_ty)
+            type_root_ident(&arr.elem).is_some_and(|id| ident_eq(id, elem_ty))
                 && expr_int_literal(&arr.len) == Some(len)
         })
     }

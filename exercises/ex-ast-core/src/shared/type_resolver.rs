@@ -99,7 +99,32 @@ impl<'a> LocalTypeResolver<'a> {
         self.lookup_entry_unqualified_fallback(name)
             .is_some_and(|e| e.derives_zeroize)
     }
+}
 
+/// يتحقق مما إذا كانت سمات عنصر تشتق `#[derive(ZeroizeOnDrop)]` مباشرةً أو عبر اسم مستعار في `use_table`.
+#[must_use]
+pub fn attrs_have_derive_zeroize_on_drop(
+    attrs: &[syn::Attribute],
+    use_table: &crate::index::UseAliasTable,
+) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.segments.last().is_some_and(|s| {
+                s.ident == "ZeroizeOnDrop" || use_table.ident_matches(&s.ident, "ZeroizeOnDrop")
+            }) {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
+impl<'a> LocalTypeResolver<'a> {
     /// يعيد حقول بنية أو تعداد محلي بالاسم إن وُجد (مع تفضيل النطاق الجذري أولًا).
     #[must_use]
     pub fn local_item_fields(&self, name: &str) -> Option<&[Cow<'a, Type>]> {

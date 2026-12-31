@@ -34,25 +34,6 @@ fn type_root_ident_str(ty: &Type) -> Option<String> {
     ex_ast_core::shared::extract_type_ident(ty).map(ToString::to_string)
 }
 
-fn has_derive_ident(attrs: &[syn::Attribute], target: &str) -> bool {
-    for attr in attrs {
-        if !attr.path().is_ident("derive") {
-            continue;
-        }
-        let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.segments.last().is_some_and(|s| s.ident == target) {
-                found = true;
-            }
-            Ok(())
-        });
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod as is_skipped_prod_attrs, item_attrs,
     visit_prod_mod_items as walk_items_prod,

@@ -54,7 +54,7 @@ impl IndexBuilder<'_> {
             sealed_mod_kind: None,
             in_fn_block: true,
         };
-        let mod_path_idx = self.intern_mod_path();
+        let mod_id = self.mod_arena.intern_mod_path(&self.mod_dir_stack);
         for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
             match stmt {
                 Stmt::Item(item) => {
@@ -69,7 +69,7 @@ impl IndexBuilder<'_> {
                         },
                         block_scope,
                         file_idx,
-                        mod_path_idx,
+                        mod_id,
                         alias_idx,
                     );
                     self.descend_into_item(

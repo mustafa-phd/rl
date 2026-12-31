@@ -3,14 +3,15 @@
 
 mod matcher;
 use matcher::{
-    MatcherElem, collect_nested_macro_calls_from_trees, parse_matcher_elems,
-    substitute_indexed_arm_trees, token_stream_to_vec,
+    MatcherElem, collect_nested_macro_calls_from_trees, macro_tokens_to_vec, parse_matcher_elems,
+    substitute_indexed_arm_trees,
 };
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use syn::Item;
 use syn::visit::{self, Visit};
 
@@ -22,7 +23,7 @@ use super::macros::{
 
 struct IndexedMacroArm {
     matcher_elems: Option<Vec<MatcherElem>>,
-    transcriber: TokenStream,
+    transcriber: Vec<TokenTree>,
 }
 
 /// فهرس حتمي لجميع تعريفات `macro_rules!` داخل ملف مصدر `syn::File`.
@@ -73,14 +74,18 @@ impl MacroIndex {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(arms.len());
-        let call_vec = token_stream_to_vec(&mac.tokens);
+        let call_vec = macro_tokens_to_vec(mac);
         for arm in arms {
             if let Some(expanded) = substitute_indexed_arm_trees(
                 arm.matcher_elems.as_deref(),
                 &arm.transcriber,
                 &call_vec,
             ) {
-                out.push(expanded.into_iter().collect());
+                let stream: TokenStream = match expanded {
+                    Cow::Owned(v) => v.into_iter().collect(),
+                    Cow::Borrowed(s) => s.iter().cloned().collect(),
+                };
+                out.push(stream);
             }
         }
         out
@@ -102,7 +107,7 @@ impl MacroIndex {
             return ControlFlow::Continue(());
         };
         let mut active = HashSet::new();
-        let call_vec = token_stream_to_vec(&mac.tokens);
+        let call_vec = macro_tokens_to_vec(mac);
         crate::shared::with_raw_ident(&last.ident, |name| {
             self.walk_named_invocation(name, &call_vec, 0, &mut active, f)
         })
@@ -149,7 +154,10 @@ impl MacroIndex {
                     continue;
                 };
                 let nested_calls = collect_nested_macro_calls_from_trees(&expanded_trees);
-                let expanded: TokenStream = expanded_trees.into_iter().collect();
+                let expanded: TokenStream = match expanded_trees {
+                    Cow::Owned(v) => v.into_iter().collect(),
+                    Cow::Borrowed(s) => s.iter().cloned().collect(),
+                };
                 flow = walk_macro_tokens_owned(expanded, MacroWalkOptions::FULL, depth + 1, f);
                 if flow.is_break() {
                     break;
@@ -194,7 +202,7 @@ impl MacroIndex {
         };
         let indexed = arms.into_iter().map(|arm: MacroRuleArm| IndexedMacroArm {
             matcher_elems: parse_matcher_elems(arm.matcher),
-            transcriber: arm.transcriber,
+            transcriber: arm.transcriber.into_iter().collect(),
         });
         self.defs
             .entry(ident.to_string())

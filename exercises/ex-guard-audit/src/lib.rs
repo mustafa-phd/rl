@@ -7,6 +7,8 @@
 #[cfg(any(feature = "safety", feature = "cli"))]
 pub mod audit_context;
 #[cfg(feature = "cli")]
+pub mod batch_render;
+#[cfg(feature = "cli")]
 mod cfg_test_spans;
 #[cfg(feature = "cli")]
 pub mod exercise_inspect;

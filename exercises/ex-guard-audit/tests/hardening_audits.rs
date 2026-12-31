@@ -4,6 +4,8 @@
 mod audit_guards_regressions;
 #[path = "audit_guards/guard_audit_regressions.rs"]
 mod guard_audit_regressions;
+#[path = "audit_guards/helper_dedup_guard.rs"]
+mod helper_dedup_guard;
 #[path = "audit_guards/hygiene_primitives_and_registry.rs"]
 mod hygiene_primitives_and_registry;
 

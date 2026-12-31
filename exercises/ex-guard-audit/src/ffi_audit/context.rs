@@ -44,10 +44,6 @@ impl<'a> FileFfiContext<'a> {
         }
     }
 
-    pub(super) fn intern_mod_path(&mut self, mod_path: &[String]) -> ModId {
-        self.mods.intern_mod_path(mod_path)
-    }
-
     pub(super) fn mod_path_of(&self, id: ModId) -> &[String] {
         self.mods.path_of(id)
     }

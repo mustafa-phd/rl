@@ -11,6 +11,7 @@ use super::{BlockOwner, ExpandedItemEntry, ItemRef, ScopeMeta, UseAliasTable};
 use crate::ast::ParsedSource;
 use crate::ast::cfg::attrs_is_test_only;
 use crate::ast::item_walker_helpers::{extract_path_attr, item_is_cfg_test};
+use crate::shared::{ModArena, ModId};
 
 pub(super) const MAX_TOTAL_EXPANDED_FILES: usize = 128;
 
@@ -26,7 +27,7 @@ pub(super) struct IndexBuilder<'src> {
     pub(super) entries: Vec<ExpandedItemEntry>,
     pub(super) owned_slices: Vec<Rc<[Item]>>,
     pub(super) alias_tables: Vec<UseAliasTable>,
-    pub(super) mod_paths: Vec<Vec<String>>,
+    pub(super) mod_arena: ModArena,
     pub(super) files: Vec<PathBuf>,
     pub(super) unresolved_includes: Vec<super::UnresolvedInclude>,
 }
@@ -36,22 +37,6 @@ impl IndexBuilder<'_> {
         let id = self.next_scope_id;
         self.next_scope_id += 1;
         id
-    }
-
-    pub(super) fn intern_mod_path(&mut self) -> usize {
-        if self.mod_dir_stack.is_empty() {
-            return 0;
-        }
-        if let Some(pos) = self
-            .mod_paths
-            .iter()
-            .position(|p| p.as_slice() == self.mod_dir_stack.as_slice())
-        {
-            return pos;
-        }
-        let idx = self.mod_paths.len();
-        self.mod_paths.push(self.mod_dir_stack.clone());
-        idx
     }
 
     pub(super) fn extend_aliases<'a>(
@@ -90,20 +75,15 @@ impl IndexBuilder<'_> {
         scope: ScopeMeta,
         file_idx: Option<usize>,
         alias_idx: usize,
-        mod_path_idx: usize,
+        mod_id: ModId,
     ) {
         let alias_idx = self.extend_aliases(alias_idx, items);
         for (idx, item) in items.iter().enumerate() {
             if self.skip_cfg_test && item_is_cfg_test(item) {
                 continue;
             }
-            let entry_idx = self.push_entry(
-                ItemRef::TopLevel(idx),
-                scope,
-                file_idx,
-                mod_path_idx,
-                alias_idx,
-            );
+            let entry_idx =
+                self.push_entry(ItemRef::TopLevel(idx), scope, file_idx, mod_id, alias_idx);
             self.descend_into_item(item, entry_idx, scope, file_idx, alias_idx, 0, 0);
         }
     }
@@ -120,7 +100,7 @@ impl IndexBuilder<'_> {
         file_depth: usize,
     ) {
         let alias_idx = self.extend_aliases(parent_alias_idx, items);
-        let mod_path_idx = self.intern_mod_path();
+        let mod_id = self.mod_arena.intern_mod_path(&self.mod_dir_stack);
         for (idx, item) in items.iter().enumerate() {
             if self.skip_cfg_test && item_is_cfg_test(item) {
                 continue;
@@ -129,7 +109,7 @@ impl IndexBuilder<'_> {
                 ItemRef::InMod { parent_entry, idx },
                 scope,
                 file_idx,
-                mod_path_idx,
+                mod_id,
                 alias_idx,
             );
             self.descend_into_item(
@@ -155,7 +135,7 @@ impl IndexBuilder<'_> {
         file_depth: usize,
     ) {
         let alias_idx = self.extend_aliases(parent_alias_idx, items.iter());
-        let mod_path_idx = self.intern_mod_path();
+        let mod_id = self.mod_arena.intern_mod_path(&self.mod_dir_stack);
         let slab: Rc<[Item]> = Rc::from(items);
         let slab_idx = self.owned_slices.len();
         self.owned_slices.push(Rc::clone(&slab));
@@ -170,7 +150,7 @@ impl IndexBuilder<'_> {
                 },
                 scope,
                 file_idx,
-                mod_path_idx,
+                mod_id,
                 alias_idx,
             );
             self.descend_into_item(
@@ -190,7 +170,7 @@ impl IndexBuilder<'_> {
         item_ref: ItemRef,
         scope: ScopeMeta,
         file_idx: Option<usize>,
-        mod_path_idx: usize,
+        mod_id: ModId,
         alias_table_idx: usize,
     ) -> usize {
         let entry_idx = self.entries.len();
@@ -203,7 +183,7 @@ impl IndexBuilder<'_> {
             sealed_mod_kind: scope.sealed_mod_kind,
             in_fn_block: scope.in_fn_block,
             file_idx,
-            mod_path_idx,
+            mod_id,
             alias_table_idx,
         });
         entry_idx

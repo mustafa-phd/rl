@@ -229,7 +229,7 @@ impl IndexBuilder<'_> {
             sealed_mod_kind: None,
             in_fn_block: enclosing.in_fn_block,
         };
-        let mod_path_idx = self.intern_mod_path();
+        let mod_id = self.mod_arena.intern_mod_path(&self.mod_dir_stack);
         let mut owned_batch: Vec<Item> = Vec::new();
         for stmt in &block.stmts {
             if let Stmt::Item(item) = stmt
@@ -263,7 +263,7 @@ impl IndexBuilder<'_> {
                             },
                             block_scope,
                             file_idx,
-                            mod_path_idx,
+                            mod_id,
                             alias_idx,
                         );
                         self.descend_into_item(
