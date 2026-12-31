@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "build_specs/external_blocks.rs"]
+mod external_blocks;
+
 use std::env;
 use std::path::PathBuf;
 
@@ -9,10 +12,12 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let lessons_dir = manifest_dir.join("../../level-11-reverse-engineering-and-hardening");
+    println!("cargo::rerun-if-changed=build_specs/external_blocks.rs");
 
     let mut specs = asm_and_side_channel_specs();
     specs.extend(linux_and_supply_chain_specs());
     specs.extend(expanded_security_specs());
+    specs.extend(external_blocks::specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 

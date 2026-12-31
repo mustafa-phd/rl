@@ -6,6 +6,9 @@ use level_01_basics::{longest_slice, safe_join_segment, safe_utf8_prefix, take_f
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/extra.rs"]
+mod extra;
+
 #[test]
 fn l11_extracted_constants_and_tuples_compute_total_timeout() {
     let (service, retries, total) = l11_constants_and_tuples::run();

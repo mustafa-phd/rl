@@ -7,6 +7,9 @@ use token_primitives::Hs256Key;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_blocks.rs"]
+mod external_blocks;
+
 #[test]
 fn l51_extracted_conditional_etag_enforces_strong_if_match_for_writes() {
     use l51_conditional_etag::{conditional_get, conditional_put};

@@ -50,6 +50,7 @@ ammonia = "4"
 anyhow = "1"
 arbitrary = { version = "1.5", features = ["derive"] }
 argon2 = "0.5"
+async-graphql = { version = "7", default-features = false }
 authority-primitives = { path = "authority-primitives" }
 axum = "0.8"
 base64ct = { version = "1.8", features = ["alloc"] }
@@ -84,6 +85,7 @@ quote = "1"
 rcgen = "0.13"
 redact-primitives = { path = "redact-primitives" }
 redb = "2"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rl-alloc-counter = { path = "rl-alloc-counter" }
 rl-snippet-harness = { path = "rl-snippet-harness" }

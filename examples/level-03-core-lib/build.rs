@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 use rl_snippet_harness::{SnippetSpec, emit_snippet_modules};
 
+mod build_specs {
+    pub(crate) mod external_and_extra;
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -13,6 +17,7 @@ fn main() {
     let mut specs = level3_specs();
     specs.extend(level3_extended_specs());
     specs.extend(principal_judgment_specs());
+    specs.extend(build_specs::external_and_extra::extra_specs());
     emit_snippet_modules(&repo_root, &out_dir, &specs);
 }
 

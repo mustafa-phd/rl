@@ -8,6 +8,9 @@ use level_03_core_lib::{FixedClock, filter_lines, is_expired, parse_port, percen
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_and_extra.rs"]
+mod external_and_extra;
+
 #[test]
 fn l31_extracted_emit_build_directives_rejects_empty_tag_and_formats_const() {
     l31_emit_build_directives::run();

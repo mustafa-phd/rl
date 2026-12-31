@@ -8,6 +8,9 @@ use level_08_performance::{BumpArena, sum_squares};
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/extra.rs"]
+mod extra;
+
 #[test]
 fn l81_extracted_cache_layout_snippets_behave_accurately() {
     l81_unique_sets_touched::run();

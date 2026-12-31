@@ -10,6 +10,9 @@ use level_10_nostd::xdp::XdpAction as CrateXdpAction;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_and_extra.rs"]
+mod external_and_extra;
+
 #[test]
 fn l101_extracted_line_buf_formats_within_stack_capacity_and_rejects_overflow() {
     l101_line_buf::main();
