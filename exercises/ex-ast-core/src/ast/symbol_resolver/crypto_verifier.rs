@@ -1,13 +1,59 @@
 //! فحص استدعاءات التحقق التشفيري القابلة للوصول وغير المظلَّلة مع اشتراط استخدام نتيجتها
 //! في فرع (`if`/`while`) أو `match` أو `?` أو `assert*!` أو قيمة إرجاع.
 
+use std::collections::HashMap;
+
 use syn::{Block, Expr, ExprCall, ExprMethodCall, ExprPath, Item, Stmt};
 
 use super::super::aliases::alias_resolves_to;
 use super::super::source::ParsedSource;
 use super::super::walker::{AstEvent, any_in_file};
-use super::{LexicalShadowScope, parsed_shadows_value_or_type};
-use crate::shared::{ident_eq_raw, unwrap_expr, with_stripped_ident};
+use super::{parsed_shadows_value_or_type, visit_item_shadow_idents};
+use crate::shared::{ident_eq_raw, ident_to_owned_stripped, unwrap_expr, with_stripped_ident};
+
+#[derive(Default)]
+struct VerifierScope {
+    frames: Vec<HashMap<String, bool>>,
+}
+
+impl VerifierScope {
+    fn enter(&mut self) {
+        self.frames.push(HashMap::new());
+    }
+
+    fn leave(&mut self) {
+        self.frames.pop();
+    }
+
+    fn insert(&mut self, name: String, is_verifier: bool) {
+        let clean = crate::shared::strip_raw_ident_str(&name);
+        if clean.is_empty() || clean == "_" {
+            return;
+        }
+        let owned = if clean.len() == name.len() {
+            name
+        } else {
+            clean.to_owned()
+        };
+        if let Some(frame) = self.frames.last_mut() {
+            let entry = frame.entry(owned).or_insert(false);
+            *entry |= is_verifier;
+        }
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        let clean = crate::shared::strip_raw_ident_str(name);
+        self.frames.iter().rev().any(|f| f.contains_key(clean))
+    }
+
+    fn is_verifier_var(&self, name: &str) -> bool {
+        let clean = crate::shared::strip_raw_ident_str(name);
+        self.frames
+            .iter()
+            .rev()
+            .any(|f| f.get(clean).copied().unwrap_or(false))
+    }
+}
 
 const ASSERT_MACROS: &[&str] = &[
     "assert",
@@ -29,7 +75,7 @@ fn parsed_defines_method(source: &ParsedSource, method: &str) -> bool {
 fn path_is_unshadowed_verifier(
     ep: &ExprPath,
     source: Option<&ParsedSource>,
-    shadows: &LexicalShadowScope,
+    scope: &VerifierScope,
     verifiers: &[&str],
 ) -> bool {
     let segs = &ep.path.segments;
@@ -45,7 +91,7 @@ fn path_is_unshadowed_verifier(
 
     if segs.len() == 1 && ep.qself.is_none() {
         return with_stripped_ident(&first_seg.ident, |first| {
-            if shadows.contains(first) {
+            if scope.is_shadowed(first) {
                 return false;
             }
             if let Some(src) = source {
@@ -81,7 +127,7 @@ fn path_is_unshadowed_verifier(
                     return false;
                 }
             } else {
-                if shadows.contains(first) {
+                if scope.is_shadowed(first) {
                     return false;
                 }
                 if source.is_some_and(|src| parsed_shadows_value_or_type(src, first)) {
@@ -136,20 +182,19 @@ fn eval_const_bool(expr: &Expr) -> Option<bool> {
 struct VerifierUseScan<'a> {
     source: Option<&'a ParsedSource>,
     verifiers: &'a [&'a str],
-    shadows: LexicalShadowScope,
-    verifier_vars: Vec<String>,
+    scope: VerifierScope,
     used: bool,
 }
 
 impl<'a> VerifierUseScan<'a> {
     fn is_verifier_var(&self, name: &str) -> bool {
-        self.verifier_vars.iter().any(|v| v == name)
+        self.scope.is_verifier_var(name)
     }
 
     fn call_is_verifier(&self, ec: &ExprCall) -> bool {
         matches!(
             unwrap_expr(&ec.func),
-            Expr::Path(ep) if path_is_unshadowed_verifier(ep, self.source, &self.shadows, self.verifiers)
+            Expr::Path(ep) if path_is_unshadowed_verifier(ep, self.source, &self.scope, self.verifiers)
         )
     }
 
@@ -222,22 +267,18 @@ impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
     }
 
     fn visit_block(&mut self, block: &'ast Block, tail_is_used: bool) {
-        let var_mark = self.verifier_vars.len();
-        crate::ast::with_owner_scope(
-            self,
-            |s| s.shadows.stack_mut(),
-            |this| {
-                for stmt in &block.stmts {
-                    if let Stmt::Item(item) = stmt
-                        && !matches!(item, Item::Const(_))
-                    {
-                        this.shadows.push_item_shadows(item);
-                    }
-                }
-                this.walk_block_default(block, tail_is_used);
-            },
-        );
-        self.verifier_vars.truncate(var_mark);
+        self.scope.enter();
+        for stmt in &block.stmts {
+            if let Stmt::Item(item) = stmt
+                && !matches!(item, Item::Const(_))
+            {
+                visit_item_shadow_idents(item, &mut |id| {
+                    self.scope.insert(ident_to_owned_stripped(id), false);
+                });
+            }
+        }
+        self.walk_block_default(block, tail_is_used);
+        self.scope.leave();
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt, tail_is_used: bool, is_tail: bool) {
@@ -254,11 +295,7 @@ impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
                 let mut bound = Vec::new();
                 super::super::collect_pat_idents(&loc.pat, &mut bound);
                 for name in bound {
-                    let clean = crate::shared::strip_raw_ident_str(&name).to_owned();
-                    if init_produces {
-                        self.verifier_vars.push(clean.clone());
-                    }
-                    self.shadows.push_name(clean);
+                    self.scope.insert(name, init_produces);
                 }
             }
             Stmt::Expr(expr, _) => {
@@ -359,8 +396,7 @@ pub fn block_has_used_crypto_verifier(
     let mut scan = VerifierUseScan {
         source,
         verifiers,
-        shadows: LexicalShadowScope::new(),
-        verifier_vars: Vec::new(),
+        scope: VerifierScope::default(),
         used: false,
     };
     scan.walk_block(block, true);
