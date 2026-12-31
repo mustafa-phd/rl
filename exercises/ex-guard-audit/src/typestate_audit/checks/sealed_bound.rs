@@ -9,7 +9,7 @@ use crate::typestate_audit::CrateTypestateContext;
 
 pub(in crate::typestate_audit) fn has_sealed_trait_bound(
     scope_id: usize,
-    sealed_index: &ScopeSealedIndex,
+    sealed_index: &ScopeSealedIndex<'_>,
     type_params: &[(String, Vec<&TypeParamBound>)],
     phantom_params: &[&str],
     aliases: &HashMap<String, Vec<String>>,

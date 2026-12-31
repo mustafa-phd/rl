@@ -335,20 +335,20 @@ pub(super) fn bounds_ref_any(
 }
 
 #[derive(Default)]
-pub(super) struct ScopeSealedData {
+pub(super) struct ScopeSealedData<'a> {
     sealed_pairs: HashMap<&'static str, HashSet<String>>,
     outer_traits: Vec<(String, Vec<BoundPathSummary>)>,
     sealed_uses: Vec<SealedUseImport>,
-    leak_check: crate::security::sealed::ScopeSealedLeakCheck,
+    leak_check: crate::security::sealed::ScopeSealedLeakCheck<'a>,
 }
 
 #[derive(Default)]
-pub(super) struct ScopeSealedIndex {
-    scopes: HashMap<usize, ScopeSealedData>,
+pub(super) struct ScopeSealedIndex<'a> {
+    scopes: HashMap<usize, ScopeSealedData<'a>>,
 }
 
-impl ScopeSealedIndex {
-    pub(super) fn from_parsed(parsed: &ParsedSource) -> Self {
+impl<'a> ScopeSealedIndex<'a> {
+    pub(super) fn from_parsed(parsed: &'a ParsedSource) -> Self {
         let mut index = Self::default();
         walk_expanded_items(
             parsed,

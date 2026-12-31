@@ -23,9 +23,9 @@ pub(super) enum QuicAliasKind {
     Other,
 }
 
-struct BodyAnalyzer {
+struct BodyAnalyzer<'a> {
     aliases: LexicalScopeStack<QuicAliasKind>,
-    fn_aliases: LexicalScopeStack<String>,
+    fn_aliases: LexicalScopeStack<&'a syn::Ident>,
     direct_mutates: bool,
     callees: HashSet<String>,
 }
@@ -51,12 +51,12 @@ pub(super) fn analyze_quic_body(
     (analyzer.direct_mutates, analyzer.callees)
 }
 
-impl BodyAnalyzer {
+impl<'a> BodyAnalyzer<'a> {
     fn in_scope(&mut self, f: impl FnOnce(&mut Self)) {
         ex_ast_core::ast::with_dual_owner_scope(self, |s| &mut s.aliases, |s| &mut s.fn_aliases, f);
     }
 
-    fn scan_block(&mut self, block: &Block) {
+    fn scan_block(&mut self, block: &'a Block) {
         self.in_scope(|this| {
             for stmt in &block.stmts {
                 match stmt {
@@ -100,7 +100,7 @@ impl BodyAnalyzer {
         }
     }
 
-    fn scan_expr(&mut self, expr: &Expr) {
+    fn scan_expr(&mut self, expr: &'a Expr) {
         match expr {
             Expr::Assign(ea) => {
                 if is_peer_addr_target(&ea.left, &self.aliases) {
@@ -156,16 +156,16 @@ impl BodyAnalyzer {
             }
             Expr::Call(ec) => {
                 if let Some(callee) = quic_associated_callee(&ec.func) {
-                    self.callees.insert(callee);
+                    self.callees.insert(ident_to_owned(callee));
                 } else if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                     && ep.qself.is_none()
                     && let Some(last) = ep.path.segments.last()
                 {
                     with_stripped_ident(&last.ident, |fname| {
                         if ep.path.segments.len() == 1
-                            && let Some(target) = self.fn_aliases.lookup_str_ref(fname)
+                            && let Some(target) = self.fn_aliases.lookup_str(fname)
                         {
-                            self.callees.insert(target.clone());
+                            self.callees.insert(ident_to_owned(target));
                         } else if ec
                             .args
                             .iter()
@@ -242,7 +242,7 @@ impl BodyAnalyzer {
         }
     }
 
-    fn scan_expr_children(&mut self, expr: &Expr) {
+    fn scan_expr_children(&mut self, expr: &'a Expr) {
         match expr {
             Expr::Tuple(et) => {
                 for elem in &et.elems {
@@ -387,7 +387,7 @@ fn is_peer_addr_target(expr: &Expr, aliases: &LexicalScopeStack<QuicAliasKind>) 
     )
 }
 
-fn quic_associated_callee(func: &Expr) -> Option<String> {
+fn quic_associated_callee(func: &Expr) -> Option<&syn::Ident> {
     let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
         return None;
     };
@@ -397,7 +397,7 @@ fn quic_associated_callee(func: &Expr) -> Option<String> {
     let len = ep.path.segments.len();
     let owner = &ep.path.segments[len - 2].ident;
     if owner == "Self" || owner == "QuicConnection" {
-        Some(ident_to_owned(&ep.path.segments[len - 1].ident))
+        Some(&ep.path.segments[len - 1].ident)
     } else {
         None
     }

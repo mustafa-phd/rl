@@ -259,7 +259,6 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                 && let Some(tname) = type_root_ident_str(&imp.self_ty)
             {
                 let line = line_of(imp.impl_token.span);
-                empty_impls.push((tname.clone(), line));
                 for gp in &imp.generics.params {
                     if let syn::GenericParam::Type(type_param) = gp {
                         with_stripped_ident(&type_param.ident, |pname| {
@@ -279,6 +278,7 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                         });
                     }
                 }
+                empty_impls.push((tname, line));
             }
         },
     );

@@ -7,9 +7,9 @@ use ex_ast_core::shared::ident_eq_raw;
 
 /// يتحقق مما إذا كانت شجرة `use` تسرب وحدة مختومة أو سمة مختومة (بما في ذلك globs والأسماء المستعارة).
 #[must_use]
-pub fn use_tree_leaks_sealed(
+pub fn use_tree_leaks_sealed<S: AsRef<str>>(
     tree: &UseTree,
-    target_mods: &[String],
+    target_mods: &[S],
     trait_name: &str,
     matched_mod: bool,
 ) -> bool {
@@ -18,12 +18,12 @@ pub fn use_tree_leaks_sealed(
             let matched = matched_mod
                 || target_mods
                     .iter()
-                    .any(|m| ident_eq_raw(&p.ident, m.as_str()));
+                    .any(|m| ident_eq_raw(&p.ident, m.as_ref()));
             use_tree_leaks_sealed(&p.tree, target_mods, trait_name, matched)
         }
         UseTree::Name(UseName { ident }) | UseTree::Rename(UseRename { ident, .. }) => {
             ident_eq_raw(ident, trait_name)
-                || target_mods.iter().any(|m| ident_eq_raw(ident, m.as_str()))
+                || target_mods.iter().any(|m| ident_eq_raw(ident, m.as_ref()))
                 || (matched_mod && ident_eq_raw(ident, "self"))
         }
         UseTree::Glob(_) => matched_mod,
@@ -75,17 +75,17 @@ impl SealedTraitGuard {
     }
 }
 
-/// مدقّق تسريب نطاق محلي يحتفظ بأشجار `pub use` الإنتاجية داخل نطاق واحد.
+/// مدقّق تسريب نطاق محلي يحتفظ بمراجع أشجار `pub use` الإنتاجية داخل نطاق واحد دون نسخ.
 #[derive(Clone, Default)]
-pub struct ScopeSealedLeakCheck {
-    pub_use_trees: Vec<UseTree>,
+pub struct ScopeSealedLeakCheck<'a> {
+    pub_use_trees: Vec<&'a UseTree>,
 }
 
-impl ScopeSealedLeakCheck {
+impl<'a> ScopeSealedLeakCheck<'a> {
     /// يسجّل تعليمة `Item::Use` إذا كانت عامة (أو مقيدة برؤية غير موروثة) وفي الإنتاج.
-    pub fn record_use(&mut self, item: &syn::ItemUse) {
+    pub fn record_use(&mut self, item: &'a syn::ItemUse) {
         if !attrs_is_false_in_prod(&item.attrs) && !matches!(item.vis, Visibility::Inherited) {
-            self.pub_use_trees.push(item.tree.clone());
+            self.pub_use_trees.push(&item.tree);
         }
     }
 
@@ -95,7 +95,7 @@ impl ScopeSealedLeakCheck {
         if self.pub_use_trees.is_empty() {
             return false;
         }
-        let target_mods = [mod_key.to_owned()];
+        let target_mods = [mod_key];
         self.pub_use_trees
             .iter()
             .any(|tree| use_tree_leaks_sealed(tree, &target_mods, trait_name, false))

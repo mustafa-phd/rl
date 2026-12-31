@@ -286,7 +286,7 @@ fn check_generic_typestate_struct(
     aliases: &HashMap<String, Vec<String>>,
     mod_path: &[String],
     zst_structs: &HashSet<String>,
-    sealed_index: &ScopeSealedIndex,
+    sealed_index: &ScopeSealedIndex<'_>,
     require_inline_mod: bool,
     crate_ctx: Option<&CrateTypestateContext>,
     has_generic_typestate: &mut bool,
