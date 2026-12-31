@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد البيانات الوصفية (`EXIF`/`GPS`) ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA` وكسر التفويض على مستوى الوظيفة (`BFLA`)).
 
-- **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
+- **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، و`Secret<T: Zeroize>` مع التصفير التلقائي عبر `Drop`/`ZeroizeOnDrop`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
 ## 0. الهجوم أولًا: استغلال المرجع المباشر غير الآمن للكائنات (`IDOR`) عبر المستأجرين ثم إغلاقه في `Axum`
 

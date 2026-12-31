@@ -16,7 +16,7 @@ use secret_primitives::SecretBuffer;
 /// - إذا بدأ بها لكن الجزء التالي ليس عددًا صحيحًا غير سالب (`u64`)، أعد `Err(400)` (طلب فاسد).
 /// - وإلا أعد `Ok(id)`.
 pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
-    todo!("implement parse_user_id")
+    todo!("استخرج معرّف المستخدم الرقمي من المسار في `parse_user_id` مع إعادة 404 أو 400 عند المخالفة")
 }
 
 /// يقرّر رمز حالة HTTP لطلب وارد مع عزل مسبار الصحة (`GET /health`) عن الضغط العكسي (`Backpressure`).
@@ -26,7 +26,7 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
 /// - أي طلب آخر عند بلوغ السعة (`in_flight >= max_concurrent`) يُرفَض فورًا بـ `503`.
 /// - عند توفر السعة: `GET /users/<id>` يُقيَّم عبر `parse_user_id` (`200` أو `400`)، وغير ذلك يعيد `404`.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
-    todo!("implement admit_request")
+    todo!("قرّر رمز الحالة في `admit_request` مع عزل `GET /health` عن حدود السعة وتطبيق الضغط العكسي `503`")
 }
 
 /// تصريح تزامن أحادي الملكية (`RAII`) يحرّر فتحة واحدة من [`ServerConcurrencyLimiter`] تلقائيًا عند الإسقاط (`Drop`).
@@ -75,7 +75,7 @@ impl ServerConcurrencyLimiter {
     /// إذا كان `in_flight < max_concurrent`، وإلا يعيد `None`.
     pub fn try_acquire(&self) -> Option<ConcurrencyPermit> {
         let _ = (&self.in_flight, self.max_concurrent);
-        todo!("implement ServerConcurrencyLimiter::try_acquire atomically")
+        todo!("احجز تصريح التزامن ذرّيًا في `ServerConcurrencyLimiter::try_acquire` دون سباق بيانات")
     }
 
     /// يقيّم طلبًا واردًا على مسار معيّن مقابل السقف المشترك على مستوى الخادم:
@@ -89,9 +89,7 @@ impl ServerConcurrencyLimiter {
         _path: &str,
     ) -> Result<Option<ConcurrencyPermit>, u16> {
         let _ = (&self.in_flight, self.max_concurrent);
-        todo!(
-            "implement ServerConcurrencyLimiter::admit_route with isolated GET /health and server-wide limit"
-        )
+        todo!("قيّم الطلب في `ServerConcurrencyLimiter::admit_route` مع عزل `GET /health` وفرض السقف العام على الخادم")
     }
 }
 
@@ -103,7 +101,7 @@ impl ServerConcurrencyLimiter {
 ///
 /// لماذا؟ فشل `/healthz` يُعيد تشغيل الحاوية، بينما فشل `/readyz` يُخرجها من موازن الأحمال مؤقتًا دون قتلها.
 pub fn probe_status(_path: &str, _db_ready: bool) -> u16 {
-    todo!("implement probe_status")
+    todo!("قيّم مسارات فحوصات السحابة `/healthz` و`/readyz` في `probe_status`")
 }
 
 // ============================================================================

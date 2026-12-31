@@ -70,17 +70,17 @@ impl EntityTag {
     /// - يجب أن تكون قيمة الوسم محاطة بعلامتَي اقتباس مزدوجتَين، وأن تلتزم جميع بايتاتها الداخلية
     ///   بقواعد `etagc` (`0x21`، أو `0x23..=0x7E`، أو `0x80..=0xFF`) لرفض علامات الاقتباس الداخلية والمسافات ومحارف التحكم.
     pub fn parse(_raw: &str) -> Option<Self> {
-        todo!("implement EntityTag::parse")
+        todo!("حلّل قيمة ETag وفق قواعد RFC 9110 وبايتات etagc")
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
     pub fn strong_eq(&self, _other: &Self) -> bool {
-        todo!("implement EntityTag::strong_eq")
+        todo!("نفّذ المقارنة القوية بين وسمَي ETag وفق RFC 9110")
     }
 
     /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة `tag` بغض النظر عن علم `weak`.
     pub fn weak_eq(&self, _other: &Self) -> bool {
-        todo!("implement EntityTag::weak_eq")
+        todo!("نفّذ المقارنة الضعيفة بين وسمَي ETag وفق RFC 9110")
     }
 }
 
@@ -90,7 +90,7 @@ impl EntityTag {
 /// - وإلا قسّم قائمة الوسوم بوعي علامات الاقتباس (قسّم على `','` **خارج** `"..."` فقط حتى لا تُفسَد
 ///   الوسوم المحتوية على فواصل مثل `"v1,a", W/"v2,b"`) وتحقّق من وجود أي تطابق بالمقارنة الضعيفة.
 pub fn is_not_modified(_if_none_match: &str, _current: &EntityTag) -> bool {
-    todo!("implement is_not_modified")
+    todo!("قسّم If-None-Match بوعي الاقتباسات وتحقق من التطابق الضعيف أو النجمة")
 }
 
 /// يقيّم ترويسة `If-Match` (المقارنة القوية) للتزامن التفاؤلي:
@@ -99,7 +99,7 @@ pub fn is_not_modified(_if_none_match: &str, _current: &EntityTag) -> bool {
 /// - وإلا قسّم القائمة بوعي علامات الاقتباس وتحقّق من تطابق أحد الوسوم بالمقارنة القوية
 ///   (يرفض الوسوم الضعيفة `W/"..."`)؛ وإلا أعد `Err(RestPatternError::PreconditionFailed)` (`412`).
 pub fn enforce_if_match(_if_match: &str, _current: &EntityTag) -> Result<(), RestPatternError> {
-    todo!("implement enforce_if_match")
+    todo!("قسّم If-Match بوعي الاقتباسات وتحقق من التطابق القوي أو أعد PreconditionFailed")
 }
 
 /// مؤشر ترقيم صفحات بالمفتاح (`Keyset Cursor`) بصيغة نصية حتمية `"<created_at_unix>:<id>"`.
@@ -117,7 +117,7 @@ impl KeysetCursor {
 
     /// يفك ترميز المؤشر من الصيغة `"<created_at_unix>:<id>"` ويرفض أي صيغة فاسدة بـ `InvalidCursor`.
     pub fn decode(_token: &str) -> Result<Self, RestPatternError> {
-        todo!("implement KeysetCursor::decode")
+        todo!("فكّ ترميز KeysetCursor وارفض أي صيغة غير صالحة بـ InvalidCursor")
     }
 }
 
@@ -148,5 +148,5 @@ pub fn paginate_keyset(
     _limit: usize,
     _max_limit: usize,
 ) -> Result<CursorPage<TimelineEvent>, RestPatternError> {
-    todo!("implement paginate_keyset")
+    todo!("نفّذ ترقيم المؤشر المحدود paginate_keyset وفق السقف والمؤشر السابق")
 }

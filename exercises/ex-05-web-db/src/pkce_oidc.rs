@@ -23,7 +23,7 @@ pub enum PkceError {
 /// - يجب أن ينتمي كل بايت إلى مجموعة أحرف `unreserved` (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`)؛
 ///   وإلا أعد `DisallowedByte(byte)` لأول بايت مخالف.
 pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
-    todo!("implement validate_pkce_verifier")
+    todo!("تحقّق من طول `code_verifier` وأحرفه المسموحة في `validate_pkce_verifier` وفق RFC 7636")
 }
 
 /// قارن تحدي `PKCE S256` المتوقّع مع المشتق بزمن ثابت (دون خروج مبكر عند تطابق الطول).
@@ -35,7 +35,7 @@ pub fn validate_pkce_verifier(_verifier: &str) -> Result<(), PkceError> {
 /// > قد يُحسّن مترجم LLVM الحلقة اليدوية إلى خروج مبكر (`early exit`) يكسر ثبات الزمن،
 /// > بينما يجب في الشيفرة الإنتاجية استخدام `subtle::ConstantTimeEq` (كما في `examples/level-05-web-db/src/auth.rs`).
 pub fn verify_pkce_challenge_ct(_expected_b64: &str, _derived_b64: &str) -> bool {
-    todo!("implement verify_pkce_challenge_ct")
+    todo!("قارن تحدّي PKCE S256 في `verify_pkce_challenge_ct` بزمن ثابت دون خروج مبكر")
 }
 
 /// مطالبة الجمهور (`aud`) في `OIDC ID Token` وفق RFC 7519 §4.1.3: نص مفرد أو قائمة نصوص.
@@ -309,7 +309,7 @@ pub fn validate_oidc_callback(
     _claims: &OidcClaims,
     _policy: &OidcValidationPolicy<'_>,
 ) -> Result<(), OidcError> {
-    todo!("implement validate_oidc_callback")
+    todo!("تحقّق من ثوابت رد نداء OIDC ومطالبات الهوية والوقت في `validate_oidc_callback`")
 }
 
 #[cfg(test)]

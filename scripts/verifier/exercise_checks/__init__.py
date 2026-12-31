@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Dict, Tuple
+import pathlib
+from typing import Dict, List, Tuple
 
 from verifier.lazy_facade import make_lazy_facade
 
@@ -72,8 +73,9 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'collect_exercise_todo_impl_methods', 'collect_exercise_todo_trait_methods',
         'discover_anti_spoiler_level_mappings', 'extract_free_fn_definitions',
         'extract_impl_method_definitions', 'extract_trait_method_definitions',
-        'verify_drill_comment_spoilers', 'verify_ex05_module_readme_parity',
+        'verify_ex05_module_readme_parity',
     ),
+    '.starter_arabic_parity': ('verify_starter_arabic_parity',),
     '.lesson_exercise_anti': (
         '_CHALLENGE_BACKTICK_RE', '_CHALLENGE_BARE_IDENT_CREATE_RE', '_CHALLENGE_BARE_PREFIX_RE',
         '_CHALLENGE_CREATE_FN_BEFORE_RE', '_CHALLENGE_DETAILS_OPEN_RE',
@@ -174,3 +176,12 @@ _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subproces
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(
     __name__, globals(), _EXPORTS, stdlib_exports=_STDLIB_EXPORTS
 )
+
+
+def verify_drill_comment_spoilers(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Run drill comment anti-spoiler checks plus starter `todo!()` Arabic parity checks."""
+    from .drill_comment_spoilers import verify_drill_comment_spoilers as _verify_spoilers
+    from .starter_arabic_parity import verify_starter_arabic_parity
+
+    _verify_spoilers(repo_root, errors)
+    verify_starter_arabic_parity(repo_root, errors)

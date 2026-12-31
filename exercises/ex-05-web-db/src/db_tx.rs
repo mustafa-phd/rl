@@ -90,17 +90,17 @@ impl LibsqlPositionalQuery {
 
     /// اربط قيمة نصية (`LibsqlParam::Text`) في الموضع التالي دون تعديل نص SQL.
     pub fn bind_text(self, _value: &str) -> Self {
-        todo!("implement LibsqlPositionalQuery::bind_text")
+        todo!("اربط القيمة النصية في `LibsqlPositionalQuery::bind_text` دون تعديل قالب SQL")
     }
 
     /// اربط قيمة عددية (`LibsqlParam::Int`) في الموضع التالي.
     pub fn bind_int(self, _value: i64) -> Self {
-        todo!("implement LibsqlPositionalQuery::bind_int")
+        todo!("اربط القيمة العددية في `LibsqlPositionalQuery::bind_int`")
     }
 
     /// اربط قيمة `NULL` (`LibsqlParam::Null`) في الموضع التالي.
     pub fn bind_null(self) -> Self {
-        todo!("implement LibsqlPositionalQuery::bind_null")
+        todo!("اربط قيمة `NULL` في `LibsqlPositionalQuery::bind_null`")
     }
 
     /// يتحقق من سلامة العناصر النائبة الموضعية (`?1`, `?2`, ...) في `self.sql` وتطابقها مع `self.params.len()`.
@@ -108,7 +108,7 @@ impl LibsqlPositionalQuery {
     /// **العقد وحالات الحافة:** يُرفَض الفهرس الصفري (`?0`) وأي فجوة في الترقيم (مثل `?1` و`?3` دون `?2`)
     /// وأي اختلاف بين أعلى فهرس وعدد المعاملات المربوطة بخطأ `DbTxError::PlaceholderMismatch`.
     pub fn validate_placeholders(&self) -> Result<(), DbTxError> {
-        todo!("implement LibsqlPositionalQuery::validate_placeholders")
+        todo!("تحقّق من العناصر النائبة `?1..` وتطابق عددها مع المعاملات في `LibsqlPositionalQuery::validate_placeholders`")
     }
 }
 
@@ -116,7 +116,7 @@ impl LibsqlPositionalQuery {
 /// `"INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id"`
 /// مع ربط `_name` في `?1` و `_role` في `?2` دون أي دمج نصي (`format!`).
 pub fn build_libsql_insert_item(_name: &str, _role: &str) -> LibsqlPositionalQuery {
-    todo!("implement build_libsql_insert_item")
+    todo!("ابنِ استعلام إدراج عنصر في `build_libsql_insert_item` باستخدام معاملات `?1` و`?2` دون دمج نصي")
 }
 
 // ============================================================================
@@ -141,7 +141,7 @@ pub enum PragmaCmd {
 /// **الثوابت الأمنية:** يجب أن يسبق `BusyTimeout(ms > 0)` أي `JournalModeWal` (`MissingBusyTimeoutBeforeWal`)،
 /// وتُرفَض المهلة الصفرية (`ZeroBusyTimeout`)، ويجب أن ينتهي التسلسل بتفعيل `ForeignKeys(true)` (`MissingForeignKeys`).
 pub fn validate_startup_pragmas(_cmds: &[PragmaCmd]) -> Result<(), DbTxError> {
-    todo!("implement validate_startup_pragmas")
+    todo!("تحقّق من ترتيب أوامر التهيئة في `validate_startup_pragmas`: مهلة موجبة قبل WAL وتفعيل `foreign_keys`")
 }
 
 /// سلوك بدء المعاملة في SQLite / `libsql`.
@@ -195,7 +195,7 @@ impl LockGuard<'_> {
     /// وإلا تُرقَّى المعاملة إلى `UpgradedReserved`.
     pub fn upgrade_to_write(&mut self) -> Result<(), DbTxError> {
         let _ = (self.coordinator, self.tx_id);
-        todo!("implement LockGuard::upgrade_to_write")
+        todo!("رقِّ المعاملة النشطة من `SHARED` إلى `RESERVED` في `LockGuard::upgrade_to_write` مع رصد `WriteUpgradeDeadlock`")
     }
 }
 
@@ -299,7 +299,7 @@ impl LockCoordinator {
         _behavior: TxBehavior,
     ) -> Result<WriterLockOutcome<'_>, DbTxError> {
         let _ = (&self.state, self.busy_timeout_ms);
-        todo!("implement LockCoordinator::begin")
+        todo!("ابدأ المعاملة في `LockCoordinator::begin` وفق `Deferred` أو `Immediate` وطابور الانتظار FIFO")
     }
 }
 
@@ -356,7 +356,7 @@ impl AcidKvLog {
     /// - عند فشل أي عنصر (مثل مفتاح مكرر)، يجب أن تتراجع المعاملة بالكامل دون حفظ جزئي.
     /// - عند نجاح الجميع، تُعتمَد الكتابات ذرّيًا.
     pub fn insert_batch_atomic(&mut self, _entries: &[(&str, &str)]) -> Result<(), DbTxError> {
-        todo!("implement AcidKvLog::insert_batch_atomic")
+        todo!("أدرج الدفعة ذرّيًا في `AcidKvLog::insert_batch_atomic` بحيث تتراجع المعاملة بالكامل عند أي خطأ")
     }
 }
 
@@ -375,12 +375,12 @@ impl AcidWriteTx<'_> {
     ///   أعد `Err(DbTxError::DuplicateKey(key.to_string()))` دون تعديل الحالة.
     /// - وإلا جهّز الزوج داخل المعاملة وأعد `Ok(())`.
     pub fn insert_unique(&mut self, _key: &str, _value: &str) -> Result<(), DbTxError> {
-        todo!("implement AcidWriteTx::insert_unique")
+        todo!("جهّز الزوج الفريد في `AcidWriteTx::insert_unique` مع رفض التكرار في المعتمد أو المجهَّز")
     }
 
     /// اعتمد جميع الكتابات المجهّزة ذرّيًا في `self.log.committed` دون تفعيل التراجع عند `Drop`.
     pub fn commit(self) {
-        todo!("implement AcidWriteTx::commit")
+        todo!("اعتمد جميع الكتابات المجهَّزة ذرّيًا في `AcidWriteTx::commit` وأوقِف التراجع عند `Drop`")
     }
 }
 

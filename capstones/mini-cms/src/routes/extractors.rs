@@ -1,9 +1,8 @@
-//! Typestate Axum extractors enforcing session-bound CSRF verification and RBAC capabilities
-//! at compile time (`CsrfActor`, `AuthorizedActor<C>`, `CsrfAuthorizedActor<C>`) — Stage 5 stubs.
+//! مستخرجات Axum للحالة النمطية التي تفرض التحقق من CSRF المقترن بالجلسة وصلاحيات RBAC
+//! وقت الترجمة (`CsrfActor` و`AuthorizedActor<C>` و`CsrfAuthorizedActor<C>`) — قوالب البدء للمرحلة 5.
 //!
-//! Shared non-stage primitives ([`ClientSourceIp`], [`EditScope`], [`PolicyActor`],
-//! [`Capability`], and all five capability markers) are re-exported from
-//! [`mini_cms_core::extractors`].
+//! تُعاد تصدير الأساسيات المشتركة ([`ClientSourceIp`] و[`EditScope`] و[`PolicyActor`]
+//! و[`Capability`] وعلامات القدرات الخمس) من [`mini_cms_core::extractors`].
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -54,8 +53,7 @@ impl PolicyActor for AuthenticatedActor {
     }
 }
 
-/// Axum extractor proving the caller has a valid session cookie AND a matching
-/// session-bound `x-csrf-token` header.
+/// مستخرج Axum يثبت أن المستدعي يملك ملف تعريف ارتباط جلسة صالحًا وترويسة `x-csrf-token` مطابقة مقترنة بالجلسة.
 #[derive(Debug)]
 pub struct CsrfActor {
     actor: AuthenticatedActor,
@@ -77,11 +75,11 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let _ = (parts, state);
-        todo!("Stage 5: extract AuthenticatedActor and verify session-bound x-csrf-token header")
+        todo!("المرحلة 5: استخرج `AuthenticatedActor` وتحقّق من ترويسة `x-csrf-token` المقترنة بالجلسة")
     }
 }
 
-/// Axum extractor proving the caller is authenticated AND holds capability `C`.
+/// مستخرج Axum يثبت أن المستدعي مصادَق عليه ويحمل القدرة `C`.
 #[derive(Debug)]
 pub struct AuthorizedActor<C: sealed::Sealed + Capability> {
     actor: AuthenticatedActor,
@@ -109,12 +107,11 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let _ = (parts, state);
-        todo!("Stage 5: extract AuthenticatedActor and project C::project(&actor)")
+        todo!("المرحلة 5: استخرج `AuthenticatedActor` وأسقط القدرة عبر `C::project(&actor)`")
     }
 }
 
-/// Axum extractor proving the caller is authenticated, passed CSRF verification,
-/// AND holds capability `C`.
+/// مستخرج Axum يثبت أن المستدعي مصادَق عليه واجتاز فحص CSRF ويحمل القدرة `C`.
 #[derive(Debug)]
 pub struct CsrfAuthorizedActor<C: sealed::Sealed + Capability> {
     actor: AuthenticatedActor,
@@ -143,22 +140,22 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let _ = (parts, state);
-        todo!("Stage 5: extract CsrfActor and project C::project(csrf_actor.actor())")
+        todo!("المرحلة 5: استخرج `CsrfActor` وأسقط القدرة عبر `C::project(csrf_actor.actor())`")
     }
 }
 
-/// JSON request extractor that maps domain deserialization failures (such as invalid [`crate::db::Slug`]
-/// values) and malformed JSON to [`CmsError::BadRequest`] (`400 Bad Request`).
+/// مستخرج طلب JSON يحوّل أخطاء التحقق النطاقية (مثل [`crate::db::Slug`] غير الصالح)
+/// وJSON الفاسد إلى [`CmsError::BadRequest`] (`400 Bad Request`).
 #[derive(Debug)]
 pub struct ValidatedJson<T>(T);
 
 impl<T> ValidatedJson<T> {
-    /// Borrows the validated deserialized payload.
+    /// يستعير الحمولة المفكّكة المحقَّقة.
     pub fn get(&self) -> &T {
         &self.0
     }
 
-    /// Consumes the extractor and returns the validated deserialized payload.
+    /// يستهلك المستخرج ويعيد الحمولة المفكّكة المحقَّقة.
     pub fn into_inner(self) -> T {
         self.0
     }
@@ -174,7 +171,7 @@ where
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let _ = (req, state);
         todo!(
-            "Stage 5: deserialize JSON body and map domain validation failures to CmsError::BadRequest"
+            "المرحلة 5: فكّ ترميز متن JSON وحوّل إخفاقات التحقق النطاقية إلى `CmsError::BadRequest`"
         )
     }
 }

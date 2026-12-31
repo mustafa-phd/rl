@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Runnable server binary for Mini-CMS (Stage 5 starter).
+//! الملف التنفيذي للخادم في مشروع Mini-CMS (قالب البدء للمرحلة 5).
 //!
-//! Server bootstrap configuration and listener wiring come from [`mini_cms_core::server`];
-//! complete [`shutdown_signal_with`] here in Stage 5.
+//! تأتي إعدادات تشغيل الخادم وربط المستمع من [`mini_cms_core::server`]؛
+//! أكمل [`shutdown_signal_with`] هنا في المرحلة 5.
 
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ where
     F2: std::future::Future<Output = ()>,
 {
     let _ = (ctrl_c_fut, terminate);
-    todo!("Stage 5: wait for SIGINT or SIGTERM without exiting if SIGINT registration fails")
+    todo!("المرحلة 5: انتظر إشارة `SIGINT` أو `SIGTERM` دون إنهاء الخادم إذا فشل تسجيل `SIGINT`")
 }
 
 #[cfg(test)]

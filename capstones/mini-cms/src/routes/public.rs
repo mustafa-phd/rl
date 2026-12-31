@@ -1,4 +1,4 @@
-//! Public SSR HTML, Headless JSON API, and sandboxed media serving handlers — Stage 5 stubs.
+//! معالجات صفحات SSR HTML العامة وواجهة JSON API وتقديم الوسائط المعزولة — قوالب البدء للمرحلة 5.
 
 use axum::extract::{Path, State};
 use axum::response::Response;
@@ -8,12 +8,12 @@ use crate::error::CmsError;
 use crate::routes::extractors::ClientSourceIp;
 
 pub(super) async fn healthz() -> Response {
-    todo!("Stage 5: return 200 OK JSON health response")
+    todo!("المرحلة 5: أعد استجابة JSON صحية برمز `200 OK`")
 }
 
 pub(super) async fn readyz(State(state): State<CmsAppState>) -> Result<Response, CmsError> {
     let _ = state;
-    todo!("Stage 5: verify database readiness and return 200 OK")
+    todo!("المرحلة 5: تحقّق من جاهزية قاعدة البيانات عبر `ping()` وأعد `200 OK`")
 }
 
 pub(super) async fn list_public_posts_html(
@@ -22,8 +22,8 @@ pub(super) async fn list_public_posts_html(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip);
     todo!(
-        "Stage 5: enforce per-IP rate limit (posts) via ClientSourceIp, \
-         render PostListTemplate with per-request CSP nonce, and set Cache-Control: no-store"
+        "المرحلة 5: طبّق حد المعدّل لكل IP لنطاق `posts` عبر `ClientSourceIp`، \
+         وصيّر `PostListTemplate` مع nonce مخصّص لكل طلب وترويسة `Cache-Control: no-store`"
     )
 }
 
@@ -34,9 +34,8 @@ pub(super) async fn get_public_post_html(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip, slug);
     todo!(
-        "Stage 5: enforce per-IP rate limit (post) via ClientSourceIp, \
-         resolve slug (301 redirect or PostPageTemplate HTML with per-request CSP nonce \
-         and Cache-Control: no-store)"
+        "المرحلة 5: طبّق حد المعدّل لكل IP لنطاق `post` عبر `ClientSourceIp`، \
+         وحلّ المعرّف النصي (`301` أو صفحة `PostPageTemplate` مع nonce للطلب وترويسة `Cache-Control: no-store`)"
     )
 }
 
@@ -46,8 +45,8 @@ pub(super) async fn list_public_contents_json(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip);
     todo!(
-        "Stage 5: enforce per-IP rate limit (api:list) via ClientSourceIp \
-         and return up to 50 published contents as JSON"
+        "المرحلة 5: طبّق حد المعدّل لكل IP لنطاق `api:list` عبر `ClientSourceIp` \
+         وأعد حتى 50 عنصرًا منشورًا بصيغة JSON"
     )
 }
 
@@ -58,8 +57,8 @@ pub(super) async fn get_public_content_json(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip, slug);
     todo!(
-        "Stage 5: enforce per-IP rate limit (api:get) via ClientSourceIp \
-         and resolve slug with ETag header or 301 redirect"
+        "المرحلة 5: طبّق حد المعدّل لكل IP لنطاق `api:get` عبر `ClientSourceIp` \
+         وحلّ المعرّف النصي مع ترويسة `ETag` أو إعادة توجيه `301`"
     )
 }
 
@@ -70,7 +69,7 @@ pub(super) async fn serve_media_asset(
 ) -> Result<Response, CmsError> {
     let _ = (state, source_ip, media_id);
     todo!(
-        "Stage 5: enforce per-IP rate limit (media) via ClientSourceIp \
-         and serve media bytes with X-Content-Type-Options: nosniff and CSP sandbox"
+        "المرحلة 5: طبّق حد المعدّل لكل IP لنطاق `media` عبر `ClientSourceIp` \
+         وقدّم بايتات الوسائط مع `X-Content-Type-Options: nosniff` وسياسة `CSP sandbox`"
     )
 }

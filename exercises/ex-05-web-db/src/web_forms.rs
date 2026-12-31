@@ -1,13 +1,24 @@
 //! التمرين 12 (درس 5.4): القوالب الآمنة (`HTML Auto-Escaping`)، رفع الملفات بالبايتات السحرية
 //! (`Magic Bytes`)، والجلسات الخادمية وتدوير معرّف الجلسة ضد تثبيت الجلسة (`Session Fixation`).
 //!
-//! يعمل هذا المختبر بصفر تبعيات خارجية وتحت `#![forbid(unsafe_code)]`، ويقابل الوحدات المرجعية
+//! يعمل هذا المختبر تحت `#![forbid(unsafe_code)]` باستخدام بدائيات الأمان المحلية
+//! (`secret-primitives` و`ttl-store` و`zeroize`)، ويقابل الوحدات المرجعية
 //! في `examples/level-05-web-db/src/{templates.rs,uploads.rs,sessions.rs}`.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use secret_primitives::SecretString;
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::MonotonicKeyedTtlStore;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+ttl_store::define_key_domains! {
+    /// نطاق معرّفات الجلسات الخادمية المُعمّاة في [`ServerSessionStore`].
+    pub(crate) SessionKeyDomain => b"ex05.web_forms.server_session",
+}
+
+/// السقف الافتراضي لعدد الجلسات النشطة في [`ServerSessionStore`].
+pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
 
 // ============================================================================
 // القسم 1: تهريب HTML التلقائي ومنع XSS في القوالب
@@ -275,6 +286,12 @@ pub enum SessionStoreError {
     InvalidSessionId,
     UnknownSession,
     Expired,
+    /// امتلاء سعة مخزن الجلسات (فشل مغلق).
+    CapacityExceeded,
+    /// فيض حسابي عند جمع `now_unix + ttl_secs` (فشل مغلق بدل التشبّع الصامت).
+    ClockOverflow,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
 }
 
 /// سياسة ملف تعريف ارتباط جلسة محصّنة (بحقول خاصة ومُنشئ مُحقَّق).
@@ -320,26 +337,52 @@ impl SessionCookiePolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct SessionEntry {
     subject: String,
+    #[zeroize(skip)]
     expires_at_unix: u64,
 }
 
-/// مخزن جلسات خادمي يفرض تدوير معرّف الجلسة عند تسجيل الدخول لمنع `Session Fixation`.
-#[derive(Debug)]
+/// مخزن جلسات خادمي محدود السعة وبمفاتيح مُعمّاة (`MonotonicKeyedTtlStore`)
+/// يفرض تدوير معرّف الجلسة عند تسجيل الدخول لمنع `Session Fixation`
+/// ويصفّر حالته تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
+#[derive(ZeroizeOnDrop)]
 pub struct ServerSessionStore {
+    #[zeroize(skip)]
     ttl_secs: u64,
-    entries: HashMap<String, SessionEntry>,
+    entries: MonotonicKeyedTtlStore<SessionKeyDomain, SessionEntry>,
+}
+
+impl fmt::Debug for ServerSessionStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerSessionStore")
+            .field("ttl_secs", &self.ttl_secs)
+            .field("active_sessions", &self.entries.len())
+            .finish()
+    }
 }
 
 impl ServerSessionStore {
+    /// ينشئ مخزن جلسات خادمي فارغ بالسعة الافتراضية ([`DEFAULT_MAX_SESSIONS`]) ومدة صلاحية `ttl_secs` (`>= 1`).
+    pub fn try_new(ttl_secs: u64) -> Result<Self, SessionStoreError> {
+        Self::try_with_capacity(ttl_secs, DEFAULT_MAX_SESSIONS)
+    }
+
+    /// ينشئ مخزن جلسات خادمي بسقف سعة صريح (فشل مغلق عند الامتلاء بـ [`SessionStoreError::CapacityExceeded`]).
+    pub fn try_with_capacity(ttl_secs: u64, max_entries: usize) -> Result<Self, SessionStoreError> {
+        let entries = MonotonicKeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+            .map_err(|_| SessionStoreError::RngUnavailable)?;
+        Ok(Self {
+            ttl_secs: ttl_secs.max(1),
+            entries,
+        })
+    }
+
     /// ينشئ مخزن جلسات خادمي فارغ بمدة صلاحية `ttl_secs` (تُضبط على `1` كحد أدنى).
     pub fn new(ttl_secs: u64) -> Self {
-        Self {
-            ttl_secs: ttl_secs.max(1),
-            entries: HashMap::new(),
-        }
+        Self::try_new(ttl_secs)
+            .expect("OS CSPRNG unavailable while initializing ServerSessionStore")
     }
 
     /// يعيد عدد الجلسات النشطة المخزَّنة حاليًا.
@@ -352,8 +395,15 @@ impl ServerSessionStore {
         self.entries.is_empty()
     }
 
+    /// يقلّم الجلسات المنتهية صلاحيتها عند `now_unix` ويعيد عدد الجلسات المُزالة.
+    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        self.entries.prune_expired(now_unix)
+    }
+
     /// ينشئ جلسة جديدة للمستخدم `subject` بمعرّف `session_id` (بطول لا يقل عن 16 بايت ASCII غير فارغ)
-    /// وتاريخ انتهاء `now_unix.saturating_add(self.ttl_secs)`.
+    /// وتاريخ انتهاء مُتحقَّق منه `now_unix.checked_add(self.ttl_secs)` (رافضًا الفيض بـ
+    /// [`SessionStoreError::ClockOverflow`]) مع تخزين المعرّف مُعمّىً داخل `MonotonicKeyedTtlStore`
+    /// والرفض بفشل مغلق بـ [`SessionStoreError::CapacityExceeded`] عند امتلاء السعة.
     pub fn create_session(
         &mut self,
         _session_id: &str,
@@ -361,7 +411,7 @@ impl ServerSessionStore {
         _now_unix: u64,
     ) -> Result<(), SessionStoreError> {
         let _ = (&mut self.entries, self.ttl_secs);
-        todo!("أنشئ جلسة خادمية جديدة بعد التحقق من subject وsession_id")
+        todo!("أنشئ جلسة خادمية مُعمّاة ومحدودة السعة مع فحص ClockOverflow")
     }
 
     /// يتحقق من وجود `session_id` وعدم انتهاء صلاحيتها (`now_unix < expires_at_unix`) ويعيد اسم المستخدم.
@@ -371,12 +421,13 @@ impl ServerSessionStore {
         _now_unix: u64,
     ) -> Result<&str, SessionStoreError> {
         let _ = &self.entries;
-        todo!("تحقق من صلاحية الجلسة وأعد subject")
+        todo!("تحقق من صلاحية الجلسة المُعمّاة وأعد subject")
     }
 
     /// يدوّر معرّف الجلسة عند تسجيل الدخول أو ترقية الصلاحيات:
-    /// يتحقق من صلاحية `old_id`، يحذفها فورًا من المخزن، ثم ينشئ جلسة جديدة بـ `new_id`
-    /// (رافضًا إعادة استخدام نفس المعرّف أو معرّف جديد قصير/موجود مسبقًا).
+    /// يتحقق من صلاحية `old_id` ومن عدم فيض `now_unix.checked_add(self.ttl_secs)` (`ClockOverflow`)،
+    /// يحذف `old_id` فورًا من المخزن، ثم ينشئ جلسة جديدة مُعمّاة بـ `new_id`
+    /// (رافضًا إعادة استخدام نفس المعرّف أو معرّف جديد قصير/موجود مسبقًا أو امتلاء السعة).
     pub fn rotate_session(
         &mut self,
         _old_id: &str,
@@ -384,13 +435,13 @@ impl ServerSessionStore {
         _now_unix: u64,
     ) -> Result<(), SessionStoreError> {
         let _ = (&mut self.entries, self.ttl_secs);
-        todo!("احذف المعرّف القديم فورًا وأصدر معرّفًا جديدًا لنفس المستخدم لمنع Session Fixation")
+        todo!("احذف المعرّف القديم فورًا وأصدر معرّفًا جديدًا مُعمّىً لنفس المستخدم مع فحص ClockOverflow")
     }
 
     /// يلغي الجلسة فورًا عند تسجيل الخروج.
     pub fn revoke_session(&mut self, _session_id: &str) -> Result<(), SessionStoreError> {
         let _ = &mut self.entries;
-        todo!("احذف الجلسة من المخزن وأعد UnknownSession إذا لم تكن موجودة")
+        todo!("احذف الجلسة المُعمّاة من المخزن وأعد UnknownSession إذا لم تكن موجودة")
     }
 }
 

@@ -1,6 +1,6 @@
-//! Stage 5: Production hardening primitives — session-bound `DomainHmacVerifier` CSRF tokens,
-//! bounded zero-allocation `RateLimiter`, and bounded atomic `IdempotencyStore`
-//! backed by `secret-primitives`, `token-primitives`, and `ttl-store` (starter stubs).
+//! المرحلة 5: أساسيات التحصين الإنتاجي — رموز CSRF المقترنة بالجلسة عبر `DomainHmacVerifier`،
+//! ومحدّد معدّل `RateLimiter` محدود بصفر تخصيصات، ومخزن `IdempotencyStore` محدود وذرّي
+//! بالاعتماد على `secret-primitives` و`token-primitives` و`ttl-store` (قوالب البدء).
 
 use axum::body::Bytes;
 use axum::http::HeaderValue;
@@ -16,39 +16,39 @@ ttl_store::define_key_domains! {
     pub IdempotencyDomain => b"mini-cms.idempotency.v1",
 }
 
-/// Header carrying the session-bound CSRF token on mutating admin requests.
+/// الترويسة الحاملة لرمز CSRF المقترن بالجلسة في طلبات الإدارة المعدِّلة للحالة.
 pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
 
-/// Default maximum keys tracked in the rate limiter.
+/// السقف الافتراضي لعدد المفاتيح المتتبَّعة في محدّد المعدّل.
 pub const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
-/// Default TTL in seconds for cached idempotency responses.
+/// مدة الصلاحية الافتراضية بالثواني لاستجابات عدم التكرار المخزَّنة مؤقتًا.
 pub const DEFAULT_IDEMPOTENCY_TTL_SECS: u64 = 3_600;
 
-/// Default TTL in seconds for an in-flight idempotency lease before automatic expiry.
+/// مدة الصلاحية الافتراضية بالثواني لعقد حجز عدم التكرار قيد التنفيذ قبل انتهائه تلقائيًا.
 pub const DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS: u64 = 60;
 
-/// Session-bound HMAC-SHA256 CSRF token issuer and constant-time verifier.
+/// مُصدِر ومدقّق زمن ثابت لرموز CSRF المقترنة بالجلسة عبر HMAC-SHA256.
 #[derive(Debug)]
 pub struct CsrfProtector {
     _private: (),
 }
 
 impl CsrfProtector {
-    /// Creates a new `CsrfProtector` with an OS CSPRNG secret key.
+    /// ينشئ [`CsrfProtector`] جديدًا بمفتاح سري عشوائي من نظام التشغيل.
     pub fn try_new() -> Result<Self, CmsError> {
-        todo!("Stage 5: initialize DomainHmacVerifier for CSRF tokens")
+        todo!("المرحلة 5: هيّئ `DomainHmacVerifier` لإصدار رموز CSRF والتحقق منها")
     }
 
-    /// Issues a deterministic session-bound CSRF token wrapped in [`SecretString`].
+    /// يصدر رمز CSRF حتميًا مقترنًا بالجلسة داخل [`SecretString`].
     pub fn issue_for_session(&self, session_id: &str) -> Result<SecretString, CmsError> {
         let _ = (session_id, token_primitives::base64url_encode);
         todo!(
-            "Stage 5: sign session_id with DomainHmacVerifier and Base64URL-encode as SecretString"
+            "المرحلة 5: وقّع `session_id` عبر `DomainHmacVerifier` ورمّزه بـ Base64URL داخل `SecretString`"
         )
     }
 
-    /// Verifies `provided_token` against `session_id` in constant time.
+    /// يتحقق من مطابقة `provided_token` مع `session_id` بزمن ثابت.
     pub fn verify_for_session(
         &self,
         session_id: &str,
@@ -56,20 +56,20 @@ impl CsrfProtector {
     ) -> Result<(), CmsError> {
         let _ = (session_id, provided_token);
         todo!(
-            "Stage 5: decode Base64URL token and verify constant-time HMAC via DomainHmacVerifier"
+            "المرحلة 5: فكّ ترميز رمز Base64URL وتحقّق من HMAC بزمن ثابت عبر `DomainHmacVerifier`"
         )
     }
 }
 
-/// Bounded fixed-window per-key rate limiter backed by `ttl_store::rate_limit::FixedWindowLimiter`
-/// with lock-free stack key blinding outside the mutex (zero heap allocation on check/hit/rejection).
+/// محدّد معدّل بنافذة ثابتة ومحدود السعة لكل مفتاح مبني فوق `ttl_store::rate_limit::FixedWindowLimiter`
+/// مع تعمية المفاتيح على المكدس خارج القفل (صفر تخصيصات كومة عند الفحص أو الرفض).
 #[derive(Debug)]
 pub struct RateLimiter {
     _private: (),
 }
 
 impl RateLimiter {
-    /// Creates a bounded rate limiter allowing at most `max_requests` per `window_secs` per key.
+    /// ينشئ محدّد معدّل محدود السعة يسمح بحد أقصى `max_requests` لكل `window_secs` لكل مفتاح.
     pub fn try_new(
         max_requests: u32,
         window_secs: u64,
@@ -82,38 +82,38 @@ impl RateLimiter {
             ttl_store::rate_limit::RateLimitError::RngUnavailable,
         );
         todo!(
-            "Stage 5: wrap ttl_store::rate_limit::FixedWindowLimiter::try_new(max_requests, window_secs, max_entries)"
+            "المرحلة 5: غلّف `ttl_store::rate_limit::FixedWindowLimiter::try_new(max_requests, window_secs, max_entries)`"
         )
     }
 
-    /// Checks and consumes one quota unit for `key`, returning [`CmsError::RateLimited`] on overflow.
+    /// يفحص ويستهلك وحدة حصة واحدة لـ `key`، ويعيد [`CmsError::RateLimited`] عند التجاوز.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         let _ = key;
-        todo!("Stage 5: delegate to FixedWindowLimiter::check_parts_at(&[key.as_bytes()], now)")
+        todo!("المرحلة 5: فوّض الفحص إلى `FixedWindowLimiter::check_parts_at(&[key.as_bytes()], now)`")
     }
 
-    /// Checks and consumes one quota unit for a multi-part composite key (`&[&[u8]]`)
-    /// with zero heap allocation by blinding the key parts on the stack before locking.
+    /// يفحص ويستهلك وحدة حصة واحدة لمفتاح مركَّب متعدد الأجزاء (`&[&[u8]]`)
+    /// بصفر تخصيصات كومة عبر تعمية الأجزاء على المكدس قبل القفل.
     pub fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         let _ = parts;
         todo!(
-            "Stage 5: delegate to FixedWindowLimiter::check_parts_at(parts, now) and map LimitExceeded to CmsError::RateLimited"
+            "المرحلة 5: فوّض إلى `FixedWindowLimiter::check_parts_at(parts, now)` وحوّل `LimitExceeded` إلى `CmsError::RateLimited`"
         )
     }
 
-    /// Returns the number of currently tracked rate-limit keys.
+    /// يعيد عدد مفاتيح حدّ المعدّل المتتبَّعة حاليًا.
     pub fn len(&self) -> usize {
-        todo!("Stage 5: return inner FixedWindowLimiter::len()")
+        todo!("المرحلة 5: أعد عدد المفاتيح المتتبَّعة من `FixedWindowLimiter::len()`")
     }
 
-    /// Returns `true` if no rate-limit keys are currently tracked.
+    /// يعيد `true` إذا لم توجد مفاتيح متتبَّعة حاليًا.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Returns the configured maximum number of tracked rate-limit keys.
+    /// يعيد السقف الأقصى المضبوط لعدد مفاتيح حدّ المعدّل المتتبَّعة.
     pub fn max_entries(&self) -> usize {
-        todo!("Stage 5: return inner FixedWindowLimiter::max_entries()")
+        todo!("المرحلة 5: أعد السقف الأقصى من `FixedWindowLimiter::max_entries()`")
     }
 }
 
@@ -123,8 +123,8 @@ impl mini_cms_core::extractors::RateLimitSink for RateLimiter {
     }
 }
 
-/// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
-/// and optional pre-validated `HeaderValue` `ETag` preserved on replay with zero heap allocations.
+/// استجابة JSON مخزَّنة مؤقتًا لمفتاح `Idempotency-Key` بحمولة `Bytes` صفرية النسخ
+/// وترويسة `ETag` اختيارية مفحوصة مسبقًا تُعاد عند التكرار بصفر تخصيصات كومة.
 #[derive(Debug, Clone)]
 pub struct CachedIdempotentResponse {
     pub status_code: u16,
@@ -132,29 +132,29 @@ pub struct CachedIdempotentResponse {
     pub etag: Option<HeaderValue>,
 }
 
-/// Direct type alias for the Mini-CMS route-scoped idempotency store over
-/// [`idempotency_primitives::IdempotencyStore`] without a local wrapper facade.
+/// اسم مستعار مباشر لمخزن عدم التكرار المقترن بالمسار فوق
+/// [`idempotency_primitives::IdempotencyStore`] دون طبقة واجهة زائدة.
 pub type CmsIdempotencyStore = IdempotencyStore<IdempotencyDomain, CachedIdempotentResponse>;
 
-/// Direct type alias for an in-flight Mini-CMS idempotency RAII lease.
+/// اسم مستعار مباشر لعقد حجز RAII قيد التنفيذ لمخزن عدم التكرار.
 pub type CmsIdempotencyLease<'a> =
     IdempotencyLease<'a, IdempotencyDomain, CachedIdempotentResponse>;
 
-/// Direct type alias for a Mini-CMS idempotency reservation decision.
+/// اسم مستعار مباشر لقرار الحجز في مخزن عدم التكرار.
 pub type CmsIdempotencyDecision<'a> =
     IdempotencyDecision<'a, IdempotencyDomain, CachedIdempotentResponse>;
 
-/// Creates a bounded [`CmsIdempotencyStore`] directly over `idempotency-primitives`.
+/// ينشئ [`CmsIdempotencyStore`] محدود السعة مباشرةً فوق `idempotency-primitives`.
 pub fn new_cms_idempotency_store(max_entries: usize) -> Result<CmsIdempotencyStore, CmsError> {
     let _ = (
         max_entries,
         idempotency_primitives::DEFAULT_INFLIGHT_TTL_SECS,
     );
-    todo!("Stage 5: build IdempotencyConfig and return IdempotencyStore::try_new(config)?")
+    todo!("المرحلة 5: ابنِ `IdempotencyConfig` وأعد `IdempotencyStore::try_new(config)?`")
 }
 
-/// Atomically reserves an `InFlight` lease or replays a `Completed` response for
-/// `(actor_id, route_scope, key)` verified against `payload_sha256`.
+/// يحجز ذرّيًا عقد `InFlight` أو يعيد تشغيل استجابة `Completed` للثلاثية
+/// `(actor_id, route_scope, key)` مع التحقق من مطابقة `payload_sha256`.
 pub fn reserve_cms_idempotency<'a>(
     store: &'a CmsIdempotencyStore,
     actor_id: &str,
@@ -164,6 +164,6 @@ pub fn reserve_cms_idempotency<'a>(
 ) -> Result<CmsIdempotencyDecision<'a>, CmsError> {
     let _ = (store, actor_id, route_scope, key, payload_sha256);
     todo!(
-        "Stage 5: call store.reserve_at(&[actor_id, route_scope, key], CtDigest32::new(payload_sha256), now)?"
+        "المرحلة 5: استدعِ `store.reserve_at(&[actor_id, route_scope, key], CtDigest32::new(payload_sha256), now)?`"
     )
 }

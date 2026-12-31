@@ -55,14 +55,14 @@
 
 ### مختبر البداية العملي (`exercises` — 65 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع [`secret-primitives`](../examples/secret-primitives/) (`SecretString` و`CtDigest32`، و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **65 اختبارًا** (`55` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع `secret-primitives` و`ttl-store` و`zeroize` (و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **65 اختبارًا** (`55` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
 
 #### التمارين الأساسية (1–12)
 
 قُسِّمت التمارين إلى وحدات مركّزة تحت `src/` (مع إعادة تصدير الواجهات العامة من [`src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)) لتقرأ كل مفهوم وتختبره بمعزل دون تشويش:
 
 - **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (المستخرجات، الضغط العكسي، `/healthz`/`/readyz`، و`EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي)، و[`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و`Pool` مع حارس `PoolGuard` لتخصيص الموارد المرتبط بعمر الكائن (RAII) عبر `Drop`).
-- **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و `AuthToken<State>`).
+- **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`)، و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (`RefreshTokenStore` و`JtiRevocationStore` بمفاتيح مُعمّاة وسقف سعة وتصفير تلقائي وفحص فيض الساعة و`AuthToken<State>`)، و[`auth_tokens_jwks.rs`](../exercises/ex-05-web-db/src/auth_tokens_jwks.rs) (حارس `JWT` و`JWKS`).
 - **التمرين 7 (`rest_patterns`):** فُصلت أخطاء REST في [`rest_patterns.rs`](../exercises/ex-05-web-db/src/rest_patterns.rs) (`RestPatternError`) عن وحدتَي [`idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs) (`IdempotencyStore` وتذكرة `IdempotencyLease` بنمط RAII التي تتراجع تلقائيًا عن القيد الجاري عبر `Drop` عند العودة المبكرة بـ `?` أو الذعر) و[`etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs) (`EntityTag` و`KeysetCursor`).
 
 وتغطّي الوحدات الخمس التالية البروتوكولات وواجهات البيانات والنماذج:
@@ -71,7 +71,7 @@
 - **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و `RequestBatchLoader`.
 - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
 - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، تنسيق `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED` عبر `LockCoordinator` وحارس القفل `LockGuard` الذي يحرّر الأقفال ويرقّي طابور `FIFO` تلقائيًا عبر `Drop`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
-- **التمرين 12 (`web_forms` — درس 5.4):** [`../exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) — تهريب قوالب HTML التلقائي (`escape_html_text` و`HtmlSafeText`)، فحص رفع الملفات بالبايتات السحرية والسقف (`MagicMime` و`UploadGuardPolicy`)، والجلسات الخادمية وتدوير معرّف الجلسة (`SessionCookiePolicy` و`ServerSessionStore`).
+- **التمرين 12 (`web_forms` — درس 5.4):** [`../exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) — تهريب قوالب HTML التلقائي (`escape_html_text` و`HtmlSafeText`)، فحص رفع الملفات بالبايتات السحرية والسقف (`MagicMime` و`UploadGuardPolicy`)، والجلسات الخادمية المحصَّنة (`SessionCookiePolicy` و`ServerSessionStore` بمفاتيح مُعمّاة وسقف سعة وتصفير تلقائي وفحص فيض الساعة).
 
 #### التدريبات التشخيصية ومشروع المرحلة
 

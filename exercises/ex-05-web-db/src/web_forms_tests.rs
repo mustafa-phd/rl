@@ -584,4 +584,16 @@ fn server_session_store_rotates_revokes_and_enforces_error_paths() {
         store.revoke_session("sid_never_existed_99"),
         Err(SessionStoreError::UnknownSession)
     );
+
+    // التحقق من ZeroizeOnDrop، السقف المحدود، تقليم TTL، وفيض الساعة (ClockOverflow)
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<ServerSessionStore>();
+    let mut bounded = ServerSessionStore::try_with_capacity(60, 2).unwrap();
+    bounded.create_session("sid_bounded_slot_001", "ali", 2_000).unwrap();
+    bounded.create_session("sid_bounded_slot_002", "sara", 2_000).unwrap();
+    assert_eq!(bounded.create_session("sid_bounded_slot_003", "omar", 2_010), Err(SessionStoreError::CapacityExceeded));
+    assert_eq!(bounded.create_session("sid_overflow_test_01", "ali", u64::MAX - 10), Err(SessionStoreError::ClockOverflow));
+    assert_eq!(bounded.rotate_session("sid_bounded_slot_001", "sid_rotated_ovf_001", u64::MAX - 10), Err(SessionStoreError::ClockOverflow));
+    assert_eq!(bounded.prune_expired(2_060), 2);
+    assert!(bounded.is_empty());
 }

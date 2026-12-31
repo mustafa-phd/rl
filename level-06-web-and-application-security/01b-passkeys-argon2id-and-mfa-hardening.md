@@ -404,7 +404,7 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 `high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
 
-نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر التنفيذ الرتيب في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
+نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر التنفيذ الرتيب المحدود بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
 
 ```rust
 use std::collections::HashMap;

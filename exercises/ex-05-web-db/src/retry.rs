@@ -9,7 +9,7 @@
 /// - عند `attempt >= 64` يجب ألّا يحدث `panic!` ولا التفاف؛ يُقَصّ الناتج عند `cap_ms`.
 /// - إذا كان `base_ms == 0` فالناتج `0` دائمًا.
 pub fn backoff_ms(_attempt: u32, _base_ms: u64, _cap_ms: u64) -> u64 {
-    todo!("implement backoff_ms")
+    todo!("احسب التراجع الأسي backoff_ms المقصوص بسقف cap_ms دون فيضان")
 }
 
 /// أخطاء استدعاء RPC المبسّطة لتمييز الأعطال المؤقتة عن الدائمة.
@@ -34,7 +34,7 @@ pub fn retry_idempotent<T, F>(_idempotent: bool, _max_retries: usize, _op: F) ->
 where
     F: FnMut() -> Result<T, RpcError>,
 {
-    todo!("implement retry_idempotent")
+    todo!("نفّذ سياسة إعادة المحاولة retry_idempotent للعمليات المتكافئة فقط عند Unavailable")
 }
 
 /// سمة خدمة مصغّرة تحاكي `tower::Service` بصفر تبعيات خارجية.
@@ -80,7 +80,7 @@ impl<S: MiniService> PrefixLayer<S> {
     /// (مثال: `PrefixLayer::new("v1/", EchoService).call("users.Get") == "v1/users.Get"`).
     pub fn apply(&mut self, _req: &str) -> String {
         let _ = (&self.prefix, &self.inner);
-        todo!("implement PrefixLayer::apply by delegating to self.inner and prepending self.prefix")
+        todo!("مرّر الطلب إلى self.inner وألصق self.prefix في بداية الاستجابة العائدة")
     }
 }
 
