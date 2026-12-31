@@ -7,7 +7,11 @@ import re
 from typing import List, Optional
 
 from verifier.core import strip_fenced_blocks_for_links
-from verifier.core.shared_patterns import ARABIC_WORD_RE, NUMBERED_H2_PREFIX_RE
+from verifier.core.shared_patterns import (
+    ARABIC_WORD_RE,
+    H2_HEADING_PREFIX_RE,
+    NUMBERED_H2_PREFIX_RE,
+)
 from verifier.snapshot import (
     get_active_snapshot,
     snapshot_is_file,
@@ -117,12 +121,26 @@ def verify_h2_numbering_continuity(
     rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
     prev_num: Optional[int] = None
     prev_line = 0
+    seen_unnumbered_h2 = False
     for line_no, line in strip_fenced_blocks_for_links(text):
         m = NUMBERED_H2_PREFIX_RE.match(line)
         if m is None:
+            if prev_num is None and H2_HEADING_PREFIX_RE.match(line):
+                seen_unnumbered_h2 = True
             continue
         num = int(m.group(1))
-        if prev_num is not None and num != prev_num + 1:
+        if prev_num is None:
+            if seen_unnumbered_h2 and num != 1:
+                errors.append(
+                    f"{rel}:{line_no}: h2-continuity lint: initial numbered H2 heading `## {num}.` "
+                    "after an unnumbered H2 heading must start at `## 1.` (expected `## 1.`)"
+                )
+            elif not seen_unnumbered_h2 and num > 1:
+                errors.append(
+                    f"{rel}:{line_no}: h2-continuity lint: initial numbered H2 heading `## {num}.` "
+                    "must start at `## 0.` or `## 1.` (expected `## 1.`)"
+                )
+        elif num != prev_num + 1:
             errors.append(
                 f"{rel}:{line_no}: h2-continuity lint: numbered H2 heading `## {num}.` "
                 f"breaks contiguous numbering after `## {prev_num}.` at line {prev_line} "

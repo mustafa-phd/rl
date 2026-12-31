@@ -207,7 +207,7 @@ fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
 
 يستخرج القناع `0x0F` النصفَين السفلي والعلوي لكل بايت من الـ 32 بايت، وتُقاطِع `_mm256_shuffle_epi8` نتيجتَي `lo_table` و`hi_table` بـ `AND` بحيث يبقى أي بايت هيكلي غير صفري؛ ثم يضغط `_mm256_movemask_epi8` مع التحويل الآمن `as u32` والعكس `!` النتيجةَ في قناع 32-بت واحد.
 
-للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
+للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/simd_ops_aarch64.rs`](../examples/level-08-performance/src/simd_ops_aarch64.rs) والمُستدعى عبر [`examples/level-08-performance/src/scanner/kernels.rs`](../examples/level-08-performance/src/scanner/kernels.rs)):
 
 ```rust
 #![forbid(unsafe_code)]
