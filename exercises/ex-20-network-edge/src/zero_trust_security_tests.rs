@@ -78,6 +78,13 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
         score_waf_anomaly("/comment?x=<SCRIPT>alert(1)</SCRIPT>", 256),
         Ok(5)
     );
+    // Mixed-case evasion payloads must be normalized case-insensitively
+    assert_eq!(score_waf_anomaly("/files/%2e%2E/etc/passwd", 256), Ok(5));
+    assert_eq!(score_waf_anomaly("/search?q=1 UnIoN SeLeCt 1", 256), Ok(5));
+    assert_eq!(
+        score_waf_anomaly("/comment?x=<ScRiPt>alert(1)</ScRiPt>", 256),
+        Ok(5)
+    );
     assert_eq!(
         score_waf_anomaly("/a%00.png", 256),
         Err(ZeroTrustDrillError::MalformedEncoding)

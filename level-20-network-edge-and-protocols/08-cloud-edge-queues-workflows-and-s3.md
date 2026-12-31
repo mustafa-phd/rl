@@ -46,7 +46,9 @@ println!("backpressure={backpressure_triggered}");
 **لماذا نفضّل رفض الإدخال عند السعة القصوى على التوسّع غير المحدود؟**
 بلوغ `queued >= capacity` يُطلق إشارة الضغط العكسي فورًا ليبطئ المنتج أو يعيد `503 Service Unavailable` بدل استنزاف ذاكرة الخادم وانهياره بالكامل.
 
-وعند تسليم رسالة لعامل، لا نعيد رمز إيجار بدائيًا (`u64`) يمكن نسخه أو تزويره؛ بل يعيد [`EdgeQueue::lease_next`](../examples/level-20-network-edge/src/cloud_primitives.rs) مقبض إيجار تآلفيًا ([`QueueLease`](../examples/level-20-network-edge/src/cloud_primitives.rs)) لا يقبل `Copy` ولا `Clone` وحقوله خاصة.
+وعند تسليم رسالة لعامل، لا نعيد رمز إيجار بدائيًا (`u64`) يمكن نسخه أو تزويره؛ بل تتحقق [`EdgeQueue::try_lease_next`](../examples/level-20-network-edge/src/cloud_primitives.rs) أولًا من مهلة الظهور عبر `FutureDeadline::after` لترفض بفشل مغلق (`CloudPrimitivesError::ClockOverflow`) إذا فاضت فوق `u64::MAX` دون إفساد الساعة.
+
+وبعد التحقق، تُصدر `try_lease_next` (ومغلّفها `EdgeQueue::lease_next`) مقبض إيجار تآلفيًا ([`QueueLease`](../examples/level-20-network-edge/src/cloud_primitives.rs)) لا يقبل `Copy` ولا `Clone` وحقوله خاصة.
 
 وتستهلك [`EdgeQueue::ack`](../examples/level-20-network-edge/src/cloud_primitives.rs) و[`EdgeQueue::nack`](../examples/level-20-network-edge/src/cloud_primitives.rs) هذا المقبض بالقيمة فيمنع المترجم الإقرار المكرّر أو التزوير في زمن التصريف، مع تقييد السعة عبر `BoundedTtlStore`.
 
@@ -247,7 +249,7 @@ struct S3ObjectVersion {
 }
 struct MultipartUploadGuard<'a> {
     active_multiparts: Option<&'a mut usize>,
-    committed: &'a mut Option<S3ObjectVersion>,
+    committed: Option<&'a mut Option<S3ObjectVersion>>,
     max_part_bytes: usize,
     max_object_bytes: usize,
     parts: BTreeMap<NonZeroU16, Vec<u8>>,
@@ -264,12 +266,13 @@ impl<'a> MultipartUploadGuard<'a> {
     }
     fn complete(mut self) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
         let active = self.active_multiparts.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
+        let committed = self.committed.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
         *active -= 1;
         let combined: Vec<u8> = self.parts.values().flatten().copied().collect();
         if combined.len() > self.max_object_bytes {
             return Err(CloudPrimitivesError::ObjectTooLarge);
         }
-        Ok(self.committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
+        Ok(committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
     }
 }
 impl Drop for MultipartUploadGuard<'_> {
@@ -282,7 +285,7 @@ impl Drop for MultipartUploadGuard<'_> {
 let mut active_multiparts = 1usize;
 let mut committed = None;
 let mut guard = MultipartUploadGuard {
-    active_multiparts: Some(&mut active_multiparts), committed: &mut committed,
+    active_multiparts: Some(&mut active_multiparts), committed: Some(&mut committed),
     max_part_bytes: 1_024, max_object_bytes: 4_096, parts: BTreeMap::new(),
 };
 guard.upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec()).unwrap();

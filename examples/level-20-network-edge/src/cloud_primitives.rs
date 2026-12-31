@@ -243,18 +243,30 @@ impl EdgeQueue {
         Ok(Some(id))
     }
 
+    fn is_active_lease_entry(entry: &StoredQueueEntry, lease: &QueueLease) -> bool {
+        entry.message.attempts > 0
+            && lease.lease_token != 0
+            && entry.lease_token == lease.lease_token
+    }
+
     /// يعيد مرجعًا للرسالة النشطة المرتبطة بمقبض الإيجار دون نقله.
     pub fn leased_message(&self, lease: &QueueLease) -> Option<&QueueMessage> {
-        self.messages.get(&lease.msg_id).map(|entry| &entry.message)
+        self.messages
+            .get(&lease.msg_id)
+            .filter(|entry| {
+                Self::is_active_lease_entry(entry, lease)
+                    && self
+                        .clock
+                        .current()
+                        .is_none_or(|wm| wm < entry.message.visible_at)
+            })
+            .map(|entry| &entry.message)
     }
 
     fn validate(&mut self, lease: &QueueLease, now: u64) -> Result<u64, CloudPrimitivesError> {
         let eff = self.clock.current().map_or(now, |wm| wm.max(now));
         let ok = self.messages.get(&lease.msg_id).is_some_and(|entry| {
-            entry.message.attempts > 0
-                && lease.lease_token != 0
-                && entry.lease_token == lease.lease_token
-                && eff < entry.message.visible_at
+            Self::is_active_lease_entry(entry, lease) && eff < entry.message.visible_at
         });
         ok.then(|| self.clock.observe(now))
             .ok_or(CloudPrimitivesError::InvalidLease {

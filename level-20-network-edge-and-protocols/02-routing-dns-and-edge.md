@@ -257,10 +257,14 @@ fn build_key_into<'a>(host: &str, path: &str, encoding: &str, out: &'a mut Strin
 
 let mut scratch = String::with_capacity(128);
 let cap_before = scratch.capacity();
-let first_key = build_key_into("CDN.Example", "/app.js", "br", &mut scratch).to_owned();
-let second_key = build_key_into("CDN.Example", "/style.css", "gzip", &mut scratch).to_owned();
-println!("first={first_key} second={second_key} same_cap={}", scratch.capacity() == cap_before);
-// first=11:cdn.example|7:/app.js|enc=br second=11:cdn.example|10:/style.css|enc=gzip same_cap=true
+let first_key = build_key_into("CDN.Example", "/app.js", "br", &mut scratch);
+println!("first={first_key}");
+// first=11:cdn.example|7:/app.js|enc=br
+let second_key = build_key_into("CDN.Example", "/style.css", "gzip", &mut scratch);
+println!("second={second_key}");
+// second=11:cdn.example|10:/style.css|enc=gzip
+println!("same_cap={}", scratch.capacity() == cap_before);
+// same_cap=true
 ```
 
 **لماذا يحقّق `build_key_into` صفر تخصيص في المسار الساخن؟**
@@ -356,6 +360,8 @@ println!("chain={short_chain:?} direct={direct_a:?} deep={too_deep:?}");
 أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/routing_dns_edge.rs`](../exercises/ex-20-network-edge/src/routing_dns_edge.rs)، وأصلح التدريب [`exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs`](../exercises/ex-20-network-edge/drills/02_bgp_rpki_typestate.rs) لفرض التحقق من أصل المسار وقت الترجمة.
 
 بعد اجتياز جميع الاختبارات، قارن حلك بالمرجع الكامل في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) (`BgpRoute` و`AnycastPop` و`CacheDirectives` و`RpkiState`) والوحدة الفرعية [`examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs`](../examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs) (`EdgeCache` و`CacheDecision`).
+
+كما تُعيد [`routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) تصدير أنواع التحقق الأمني لنطاقات DNS علنًا: `DnssecState` و`UnverifiedDnssec` و`VerifiedDnssec` و`DnssecSigningKey` و`DnssecRrset`.
 
 ---
 

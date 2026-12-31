@@ -370,14 +370,6 @@ impl QuicConnection {
                 pending: None,
             });
         };
-        let now = self.path_challenge_clock.observe(now_sec);
-        if now >= pending.expires_at {
-            self.pending_path_challenge = None;
-            return Err(PathMigrationError {
-                error: TransportError::InvalidPathResponse,
-                pending: None,
-            });
-        }
         let addr_ok = pending.candidate_addr == migration.candidate_addr;
         let tok_ok = constant_time_eq(
             migration.state.challenge_token.as_slice(),
@@ -389,13 +381,14 @@ impl QuicConnection {
                 pending: None,
             });
         }
-        if let Err(error) =
-            self.migrate_path(offered_cid, migration.candidate_addr, response_token, now)
-        {
-            return Err(PathMigrationError {
-                error,
-                pending: Some(migration),
-            });
+        if let Err(error) = self.migrate_path(
+            offered_cid,
+            migration.candidate_addr,
+            response_token,
+            now_sec,
+        ) {
+            let pending = self.pending_path_challenge.is_some().then_some(migration);
+            return Err(PathMigrationError { error, pending });
         }
         let QuicPathMigration {
             connection_id,
@@ -420,19 +413,18 @@ impl QuicConnection {
         let Some(pending) = &self.pending_path_challenge else {
             return Err(TransportError::InvalidPathResponse);
         };
-        let now = self.path_challenge_clock.observe(now_sec);
-        if now >= pending.expires_at {
+        let addr_ok = pending.candidate_addr == new_peer_addr;
+        let cid_ok = constant_time_eq(&offered_cid, &self.connection_id);
+        let tok_ok = constant_time_eq(&response_token, pending.token.as_slice());
+        if !(addr_ok & cid_ok & tok_ok) {
+            return Err(TransportError::InvalidPathResponse);
+        }
+        let effective_now = self.path_challenge_clock.effective_now(now_sec);
+        if effective_now >= pending.expires_at {
             self.pending_path_challenge = None;
             return Err(TransportError::InvalidPathResponse);
         }
-        if pending.candidate_addr != new_peer_addr {
-            return Err(TransportError::InvalidPathResponse);
-        }
-        let cid_ok = constant_time_eq(&offered_cid, &self.connection_id);
-        let tok_ok = constant_time_eq(&response_token, pending.token.as_slice());
-        if !(cid_ok & tok_ok) {
-            return Err(TransportError::InvalidPathResponse);
-        }
+        let _ = self.path_challenge_clock.observe(now_sec);
         self.pending_path_challenge = None;
         self.peer_addr = new_peer_addr;
         self.address_validated = true;

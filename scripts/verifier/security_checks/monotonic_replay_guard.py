@@ -25,11 +25,7 @@ _SESSION_REGISTRY_REL = "examples/session-primitives/src/registry.rs"
 _SESSION_COOKIE_REL = "examples/session-primitives/src/cookie.rs"
 
 # Allowlist / active-TTL / replay-protection consumers MUST clamp clocks upward via
-# MonotonicWatermark or MonotonicReplayStore so clock rollbacks cannot extend validity
-# or resurrect expired nonces/sessions/keys.
-# Denylist stores (such as JWT `RevocationList`) are intentionally excluded here and
-# verified by `verify_revocation_tombstone_and_denylist_clock_guard` instead, because
-# clamping a denylist clock upward causes fail-open revocation bypasses on rollback.
+# MonotonicWatermark or MonotonicReplayStore (denylists are checked separately).
 _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
     ("examples/level-05-web-db/src/sessions.rs", "BlindedSessionRegistry"),
     ("examples/session-primitives/src/registry.rs", "MonotonicKeyedTtlStore"),
@@ -42,6 +38,7 @@ _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
     ("examples/level-20-network-edge/src/rpc_mqtt.rs", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/ip_link.rs", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/ip_link/nat.rs", "MonotonicWatermark"),
+    ("examples/level-20-network-edge/src/http_edge/h2_reset.rs", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/cloud_primitives.rs", "MonotonicWatermark"),
     ("examples/idempotency-primitives/src/lib.rs", "MonotonicWatermark"),
 )
@@ -61,6 +58,7 @@ _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
     ("examples/level-20-network-edge/src/ip_link.rs", "NeighborCache", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/ip_link.rs", "DhcpLeaseTable", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/ip_link/nat.rs", "NatTable", "MonotonicWatermark"),
+    ("examples/level-20-network-edge/src/http_edge/h2_reset.rs", "Http2ResetGuard", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/cloud_primitives.rs", "EdgeQueue", "MonotonicWatermark"),
 )
 

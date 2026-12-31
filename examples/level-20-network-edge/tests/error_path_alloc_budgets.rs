@@ -3,13 +3,18 @@
 //! Zero-allocation error-path tests for Level 20 bounded cloud primitives.
 
 use level_20_network_edge::cloud_primitives::{
-    CloudPrimitivesError, S3BucketStore, WorkflowEngine, WorkflowLimits,
+    CloudPrimitivesError, S3BucketStore, SigV4Signer, WorkflowEngine, WorkflowLimits,
+    sign_presigned_s3_request,
 };
+use level_20_network_edge::ip_link::{
+    DhcpLeaseTable, DhcpMode, IpLinkError, MacAddr, NeighborCache,
+};
+use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosTracker, RpcMqttError};
 use level_20_network_edge::zero_trust_security::{
     AuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway, ZeroTrustError,
     canonicalize_waf_input,
 };
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
 
 struct NoopAuditSink;
@@ -141,6 +146,129 @@ fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
         let waf_err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
         assert_eq!(waf_err, Err(ZeroTrustError::MalformedEncoding));
     }
+
+    assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc();
+}
+
+fn assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc() {
+    // 1) DhcpLeaseTable reject paths (ClockOverflow, DhcpPoolExhausted, DhcpAddressFamilyMismatch)
+    let ip1 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    let mut dhcp = DhcpLeaseTable::new(vec![ip1]);
+    let _lease1 = dhcp
+        .allocate("client-1", DhcpMode::Ipv4Dora, 1_000, 60)
+        .unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("DhcpLeaseTable::allocate(clock_overflow)", || {
+            dhcp.allocate("client-2", DhcpMode::Ipv4Dora, u64::MAX, 60)
+        }),
+        Err(IpLinkError::ClockOverflow)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("DhcpLeaseTable::allocate(pool_exhausted)", || {
+            dhcp.allocate("client-2", DhcpMode::Ipv4Dora, 1_010, 60)
+        }),
+        Err(IpLinkError::DhcpPoolExhausted)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("DhcpLeaseTable::allocate(family_mismatch)", || {
+            dhcp.allocate("client-1", DhcpMode::Ipv6SarrStateful, 1_010, 60)
+        }),
+        Err(IpLinkError::DhcpAddressFamilyMismatch {
+            ip: ip1,
+            mode: DhcpMode::Ipv6SarrStateful,
+        })
+    );
+
+    // 2) NeighborCache reject paths (ClockOverflow, SpoofedNeighbor, TableCapacityExceeded)
+    let mut neighbors = NeighborCache::with_capacity(1, ttl_store::OverflowPolicy::RejectOnFull);
+    let mac1 = MacAddr::new_unicast([0x02, 0x00, 0x00, 0x00, 0x00, 0x01]).unwrap();
+    let mac2 = MacAddr::new_unicast([0x02, 0x00, 0x00, 0x00, 0x00, 0x02]).unwrap();
+    let ip2 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+    neighbors.pin_static(ip1, mac1).unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("NeighborCache::upsert_dynamic(clock_overflow)", || {
+            neighbors.upsert_dynamic(ip2, mac2, u64::MAX, 30)
+        }),
+        Err(IpLinkError::ClockOverflow)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("NeighborCache::upsert_dynamic(spoofed)", || {
+            neighbors.upsert_dynamic(ip1, mac2, 1_000, 30)
+        }),
+        Err(IpLinkError::SpoofedNeighbor { ip: ip1 })
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("NeighborCache::upsert_dynamic(full)", || {
+            neighbors.upsert_dynamic(ip2, mac2, 1_000, 30)
+        }),
+        Err(IpLinkError::TableCapacityExceeded { max_entries: 1 })
+    );
+
+    // 3) MqttQosTracker reject paths (ClockOverflow, InvalidQosTransition on puback/pubrec/pubcomp)
+    let mut mqtt = MqttQosTracker::new();
+    mqtt.publish_with_ttl(1, MqttQos::AtLeastOnce1, 1_000, 60)
+        .unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("MqttQosTracker::publish_with_ttl(clock_overflow)", || {
+            mqtt.publish_with_ttl(2, MqttQos::AtLeastOnce1, u64::MAX, 60)
+        }),
+        Err(RpcMqttError::ClockOverflow)
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("MqttQosTracker::on_puback(invalid_id)", || {
+            mqtt.on_puback(99, u64::MAX)
+        }),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 99 })
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("MqttQosTracker::on_pubrec(wrong_stage)", || {
+            mqtt.on_pubrec(1, u64::MAX)
+        }),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 1 })
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("MqttQosTracker::on_pubcomp(wrong_stage)", || {
+            mqtt.on_pubcomp(1, u64::MAX)
+        }),
+        Err(RpcMqttError::InvalidQosTransition { packet_id: 1 })
+    );
+
+    // 4) >16-header canonicalize_signed_headers reject path (zero heap allocation before Vec)
+    let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
+    let bad_headers = [
+        "h01",
+        "h02",
+        "h03",
+        "h04",
+        "h05",
+        "h06",
+        "h07",
+        "h08",
+        "h09",
+        "h10",
+        "h11",
+        "h12",
+        "h13",
+        "h14",
+        "h15",
+        "h16",
+        "h17;injected",
+    ];
+    let sigv4_err = ALLOC.assert_zero_allocs("sign_presigned_s3_request(>16_bad_headers)", || {
+        sign_presigned_s3_request(
+            &signer,
+            "20261227",
+            "eu-central-1",
+            "GET",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+            &bad_headers,
+            1_000,
+            1_600,
+        )
+    });
+    assert_eq!(sigv4_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 }
 
 rl_alloc_counter::allocation_budget_suite! {

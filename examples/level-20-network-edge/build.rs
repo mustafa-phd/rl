@@ -13,6 +13,8 @@ fn main() {
     let mut specs = core_specs();
     specs.extend(extended_specs());
     specs.extend(protocol_and_edge_specs());
+    specs.extend(wave42_to_45_specs_part1());
+    specs.extend(wave42_to_45_specs_part2());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
@@ -314,5 +316,226 @@ fn protocol_and_edge_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[("fn retry_delay_ms(", "pub(crate) fn retry_delay_ms(")])
         .with_module_and_run_from("let attempt_0_ms ="),
+    ]
+}
+
+fn wave42_to_45_specs_part1() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l202_build_key_into",
+            "02-routing-dns-and-edge.md",
+            &["fn build_key_into<"],
+        )
+        .with_replacements(&[("fn build_key_into<", "pub(crate) fn build_key_into<")])
+        .with_module_and_run_from("let mut scratch ="),
+        SnippetSpec::new(
+            "l204_conn_reset_guard",
+            "04-http-proxies-and-load-balancing.md",
+            &["struct ConnResetGuard {"],
+        )
+        .with_run_fn_return(
+            "(guard.active.get(), goaway_1, goaway_2, goaway_next_win)",
+            "(u32, bool, bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l204_route_l4_bucket",
+            "04-http-proxies-and-load-balancing.md",
+            &["fn route_l4_bucket("],
+        )
+        .with_replacements(&[
+            ("fn route_l4_bucket(", "pub(crate) fn route_l4_bucket("),
+            ("fn route_l7_pool(", "pub(crate) fn route_l7_pool("),
+        ])
+        .with_module_and_run_from("println!("),
+        SnippetSpec::new(
+            "l204_p2c_candidate",
+            "04-http-proxies-and-load-balancing.md",
+            &["struct BackendCandidate<'a> {"],
+        )
+        .with_run_fn_return("chosen", "&'static str"),
+        SnippetSpec::new(
+            "l204_ewma_quiz",
+            "04-http-proxies-and-load-balancing.md",
+            &["struct EwmaSample<'a> {"],
+        )
+        .with_run_fn_return(
+            "(winner, eject_second_of_five, eject_third_of_five)",
+            "(&'static str, bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l205_lpm_bucket_lookup",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn lpm_bucket_lookup<"],
+        )
+        .with_replacements(&[("fn lpm_bucket_lookup<", "pub(crate) fn lpm_bucket_lookup<")])
+        .with_module_and_run_from("let mut buckets:"),
+        SnippetSpec::new(
+            "l205_ipsec_udp_port",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn ipsec_udp_port("],
+        )
+        .with_replacements(&[("fn ipsec_udp_port(", "pub(crate) fn ipsec_udp_port(")])
+        .with_module_and_run_from("println!("),
+        SnippetSpec::new(
+            "l205_select_warp_transport",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn select_warp_transport("],
+        )
+        .with_replacements(&[(
+            "fn select_warp_transport(",
+            "pub(crate) fn select_warp_transport(",
+        )])
+        .with_module_and_run_from("println!("),
+        SnippetSpec::new(
+            "l205_route_warp",
+            "05-tls-pqc-and-tunnels.md",
+            &["fn route_warp("],
+        )
+        .with_replacements(&[("fn route_warp(", "pub(crate) fn route_warp(")])
+        .with_module_and_run_from("let pop_ip ="),
+    ]
+}
+
+fn wave42_to_45_specs_part2() -> Vec<SnippetSpec<'static>> {
+    vec![
+        SnippetSpec::new(
+            "l206_verified_permit",
+            "06-zero-trust-firewall-waf-and-gateway.md",
+            &["struct VerifiedPermit<'a> {"],
+        )
+        .with_run_fn_return("(unencrypted.is_some(), executed)", "(bool, String)"),
+        SnippetSpec::new(
+            "l206_is_valid_egress_target",
+            "06-zero-trust-firewall-waf-and-gateway.md",
+            &["fn is_valid_egress_target("],
+        )
+        .with_replacements(&[(
+            "fn is_valid_egress_target(",
+            "pub(crate) fn is_valid_egress_target(",
+        )])
+        .with_module_and_run_from("let https_ok ="),
+        SnippetSpec::new(
+            "l206_access_claim",
+            "06-zero-trust-firewall-waf-and-gateway.md",
+            &["struct AccessClaim<'a> {"],
+        )
+        .with_run_fn_return("(ok, cross_app, expired)", "(bool, bool, bool)"),
+        SnippetSpec::new(
+            "l206_assertion_window_quiz",
+            "06-zero-trust-firewall-waf-and-gateway.md",
+            &["fn assertion_window_valid("],
+        )
+        .with_replacements(&[(
+            "fn assertion_window_valid(",
+            "pub(crate) fn assertion_window_valid(",
+        )])
+        .with_module_and_run_from("let slight_skew ="),
+        SnippetSpec::new(
+            "l207_match_single_level",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["fn match_single_level("],
+        )
+        .with_replacements(&[(
+            "fn match_single_level(",
+            "pub(crate) fn match_single_level(",
+        )])
+        .with_module_and_run_from("let topic_filter ="),
+        SnippetSpec::new(
+            "l207_device_can_publish",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["fn device_can_publish("],
+        )
+        .with_replacements(&[(
+            "fn device_can_publish(",
+            "pub(crate) fn device_can_publish(",
+        )])
+        .with_module_and_run_from("println!("),
+        SnippetSpec::new(
+            "l207_mqtt_acl_quiz",
+            "07-rpc-grpc-xmlrpc-and-mqtt.md",
+            &["enum MqttRole<'a> {"],
+        )
+        .with_run_fn_return(
+            "(own_lwt, prefix_spoof, device_sys, ops_sys)",
+            "(bool, bool, bool, bool)",
+        ),
+        SnippetSpec::new(
+            "l208_s3_byte_limits",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["const DEFAULT_S3_MAX_OBJECT_BYTES:"],
+        )
+        .with_run_fn_return(
+            "(bucket.max_part_bytes, bucket.max_object_bytes)",
+            "(usize, usize)",
+        ),
+        SnippetSpec::new(
+            "l208_multipart_slot_guard",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["struct MultipartSlotGuard<'a> {"],
+        )
+        .with_run_fn_return("active_multiparts", "usize"),
+        SnippetSpec::new(
+            "l208_multipart_upload_guard",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["struct MultipartUploadGuard<'a> {"],
+        )
+        .with_replacements(&[
+            (
+                "enum CloudPrimitivesError {",
+                "pub(crate) enum CloudPrimitivesError {",
+            ),
+            (
+                "struct S3ObjectVersion {",
+                "pub(crate) struct S3ObjectVersion {",
+            ),
+            ("version_id: u64,", "pub(crate) version_id: u64,"),
+            ("bytes: Vec<u8>,", "pub(crate) bytes: Vec<u8>,"),
+            (
+                "struct MultipartUploadGuard<'a> {",
+                "pub(crate) struct MultipartUploadGuard<'a> {",
+            ),
+            (
+                "active_multiparts: Option<&'a mut usize>,",
+                "pub(crate) active_multiparts: Option<&'a mut usize>,",
+            ),
+            (
+                "committed: Option<&'a mut Option<S3ObjectVersion>>,",
+                "pub(crate) committed: Option<&'a mut Option<S3ObjectVersion>>,",
+            ),
+            (
+                "max_part_bytes: usize,",
+                "pub(crate) max_part_bytes: usize,",
+            ),
+            (
+                "max_object_bytes: usize,",
+                "pub(crate) max_object_bytes: usize,",
+            ),
+            (
+                "parts: BTreeMap<NonZeroU16, Vec<u8>>,",
+                "pub(crate) parts: BTreeMap<NonZeroU16, Vec<u8>>,",
+            ),
+            ("fn upload_part(", "pub(crate) fn upload_part("),
+            ("fn complete(", "pub(crate) fn complete("),
+        ])
+        .with_module_and_run_from("let mut active_multiparts = 1usize;"),
+        SnippetSpec::new(
+            "l208_verified_object_op",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["struct VerifiedObjectOp<'a> {"],
+        )
+        .with_run_fn_return(
+            "(too_long.is_some(), public_bucket.is_some(), target)",
+            "(bool, bool, String)",
+        ),
+        SnippetSpec::new(
+            "l208_canonical_query_quiz",
+            "08-cloud-edge-queues-workflows-and-s3.md",
+            &["fn canonical_query_and_ttl("],
+        )
+        .with_replacements(&[(
+            "fn canonical_query_and_ttl(",
+            "pub(crate) fn canonical_query_and_ttl(",
+        )])
+        .with_module_and_run_from("let ok = canonical_query_and_ttl("),
     ]
 }

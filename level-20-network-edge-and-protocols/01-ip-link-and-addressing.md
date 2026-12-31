@@ -211,6 +211,8 @@ println!("active_nat_sessions={active_count}");
 
 وفي التطبيق المرجعي داخل [`examples/level-20-network-edge/src/ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) و[`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs)، يُفوَّض تقليم السجلات المنتهية وإرجاع المنافذ والعناوين إلى `BoundedTtlStore::prune_expired_with` مع `MonotonicWatermark` دون تكرار كومات انتهاء يدوية.
 
+وقبل تثبيت أي طابع زمني جديد، تتحقق `NeighborCache` و`DhcpLeaseTable` في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و`NatTable` في [`nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) من صلاحية الموعد النهائي عبر `FutureDeadline::after`؛ فإذا فاضت المهلة فوق `u64::MAX` أو كانت صفرًا تغلق المسار بالخطأ `IpLinkError::ClockOverflow` دون إفساد الساعة.
+
 ### خطأ قريب
 
 إزاحة `u32` بمقدار `32` عند بادئة `/0` يرفضها المترجم أو تُسبّب ذعرًا عند التشغيل:

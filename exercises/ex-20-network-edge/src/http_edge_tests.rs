@@ -45,13 +45,17 @@ fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
         validate_http1_framing(&[("Content-Length", "abc")]),
         Err(HttpEdgeDrillError::InvalidContentLength)
     );
-    // RFC 9112 requires 1*DIGIT: signed "+10" or empty value must be rejected
+    // RFC 9112 requires 1*DIGIT: signed "+10", empty, or u64::MAX+1 overflow must be rejected
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "+10")]),
         Err(HttpEdgeDrillError::InvalidContentLength)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "")]),
+        Err(HttpEdgeDrillError::InvalidContentLength)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "18446744073709551616")]),
         Err(HttpEdgeDrillError::InvalidContentLength)
     );
     // Unsupported or duplicate Transfer-Encoding must be rejected
