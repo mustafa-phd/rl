@@ -267,12 +267,12 @@ println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>
 
 ```rust,compile_fail,E0038
 trait RawInspect {
-    fn decode<T>(&self, x: T); // دالة عامة لا يمكن وضعها في Vtable ثابت!
+    fn decode<T>(&self, input: T); // دالة عامة لا يمكن وضعها في Vtable ثابت!
 }
 
 // ❌ خطأ ترجمة E0038: سمة غير متوافقة مع التوجيه الديناميكي (Not Dyn-Compatible)
-fn inspect(v: &dyn RawInspect) {
-    let _ = v;
+fn inspect(inspector: &dyn RawInspect) {
+    let _ = inspector;
 }
 ```
 

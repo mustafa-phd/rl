@@ -143,8 +143,8 @@ fn write_reg(reg: &u32, val: u32) {
     }
 }
 
-let x = 0u32;
-write_reg(&x, 1);
+let register_value = 0u32;
+write_reg(&register_value, 1);
 ```
 
 **لماذا يفشل؟** تمرير `&u32` إلى `ptr::write_volatile` يخرق قواعد **تشارك المؤشرات (`Aliasing`)** ويرفضه المترجم (`E0308`)؛ وحتى ترقيته إلى `&mut u32` على عنوان MMIO فيزيائي تُعدّ **سلوكًا غير معرّف (`UB`)** (راجع ملحق التحصين أدناه).

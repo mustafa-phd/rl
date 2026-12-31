@@ -118,8 +118,8 @@ mod caller {
 
 ```rust
 // ❌ خطأ قريب (غياب `$crate::`): الاعتماد على مسار نسبي يفشل عند الاستدعاء من وحدة لا تستورد الدالة
-pub fn tag_value(v: u32) -> String {
-    format!("v={v}")
+pub fn tag_value(val: u32) -> String {
+    format!("v={val}")
 }
 macro_rules! broken_tagged {
     ($x:expr) => { tag_value($x) }; // ينقصها `$crate::tag_value($x)`!

@@ -146,7 +146,7 @@ pub extern "C" fn bad_export() -> i32 {
 }
 
 extern "C" {
-    fn abs(x: i32) -> i32;
+    fn abs(num: i32) -> i32;
 }
 
 static mut GLOBAL_STATE: u32 = 0;

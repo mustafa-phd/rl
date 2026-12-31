@@ -232,16 +232,16 @@ println!("nums={nums:?}");
 
 ### خطأ قريب (Near-Miss): استعارة متغيرة ثانية أثناء تقييم المعاملات (`E0499`)
 
-يسمح طور الحجز في الاستعارات ثنائية الطور بقراءات `&v` فقط أثناء تقييم الوسائط، ويرفض استعارة تعديل ثانية `&mut v` مثل `v.remove(0)`:
+يسمح طور الحجز في الاستعارات ثنائية الطور بقراءات `&nums` فقط أثناء تقييم الوسائط، ويرفض استعارة تعديل ثانية `&mut nums` مثل `nums.remove(0)`:
 
 ```rust
 // ❌ Two-Phase Borrows لا تسمح باستعارة &mut ثانية أثناء تقييم المعاملات
-let mut v = vec![1usize, 2];
-// خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
-v.push(v.remove(0));
+let mut nums = vec![1usize, 2];
+// خطأ ترجمة E0499: cannot borrow `nums` as mutable more than once at a time
+nums.push(nums.remove(0));
 ```
 
-**لماذا يفشل؟** طور الحجز يقبل قراءات `&v` فقط؛ أما `v.remove(0)` فيطلب `&mut v` ثانيةً. افصلها إلى سطرين: `let first = v.remove(0); v.push(first);`.
+**لماذا يفشل؟** طور الحجز يقبل قراءات `&nums` فقط؛ أما `nums.remove(0)` فيطلب `&mut nums` ثانيةً. افصلها إلى سطرين: `let first = nums.remove(0); nums.push(first);`.
 
 ### ب) كيف يستفيد محرّك التحسين `LLVM` من ضمان `noalias`؟
 

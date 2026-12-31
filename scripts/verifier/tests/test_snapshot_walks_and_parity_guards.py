@@ -16,6 +16,7 @@ from verifier.markdown_checks.index_and_manifest import (
     _verify_readme_study_week_sum,
     verify_index_and_manifest_parity,
 )
+from verifier.markdown_checks.parity_rules import verify_global_binding_clarity
 from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.snapshot import (
     RepoSnapshot,
@@ -149,6 +150,86 @@ class TestReadmeStudyWeekSumParity(unittest.TestCase):
         self.assertEqual(len(bad_errors), 1)
         self.assertIn("5.5–7", bad_errors[0])
         self.assertIn("6–8", bad_errors[0])
+
+
+class TestBindingClarityGuard(unittest.TestCase):
+    """Covers verify_global_binding_clarity enforcement on Near-Miss and compile_fail blocks."""
+
+    def test_rejects_single_letter_bindings_in_near_miss_and_compile_fail_blocks(self) -> None:
+        lesson_text = (
+            "# Sample Lesson\n\n"
+            "```rust\n"
+            "// ❌ Near-Miss block with single-letter binding\n"
+            "let mut v = vec![1usize, 2];\n"
+            "v.push(v.remove(0));\n"
+            "```\n\n"
+            "```rust,compile_fail,E0038\n"
+            "trait RawInspect {\n"
+            "    fn decode<T>(&self, x: T);\n"
+            "}\n"
+            "fn inspect(v: &dyn RawInspect) {\n"
+            "    let _ = v;\n"
+            "}\n"
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-sample.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(lesson_text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_global_binding_clarity(
+                lesson,
+                lesson_text,
+                root,
+                errors,
+                rel_posix="level-01-foundations/01-sample.md",
+            )
+            self.assertEqual(len(errors), 2)
+            self.assertIn("`v`", errors[0])
+            self.assertIn("`v`", errors[1])
+            self.assertIn("`x`", errors[1])
+
+    def test_allows_loop_indices_and_descriptive_names_in_near_miss_and_compile_fail(self) -> None:
+        lesson_text = (
+            "# Sample Lesson\n\n"
+            "```rust\n"
+            "// ❌ Near-Miss block using descriptive names and loop indices i, j, k\n"
+            "let mut nums = vec![1usize, 2];\n"
+            "for i in 0..2 {\n"
+            "    for j in 0..2 {\n"
+            "        for k in 0..2 {\n"
+            "            let _ = (i, j, k);\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+            "nums.push(nums.remove(0));\n"
+            "```\n\n"
+            "```rust,compile_fail,E0038\n"
+            "trait RawInspect {\n"
+            "    fn decode<T>(&self, input: T);\n"
+            "}\n"
+            "fn inspect(inspector: &dyn RawInspect) {\n"
+            "    let _ = inspector;\n"
+            "}\n"
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-sample.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(lesson_text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_global_binding_clarity(
+                lesson,
+                lesson_text,
+                root,
+                errors,
+                rel_posix="level-01-foundations/01-sample.md",
+            )
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

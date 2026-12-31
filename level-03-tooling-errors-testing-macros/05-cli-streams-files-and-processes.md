@@ -379,7 +379,7 @@ println!("{}", String::from_utf8(write_msg().unwrap()).unwrap());
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`rust-io`**.
-صحيح أن `BufWriter::drop` يحاول تفريغ المخزن تلقائيًا، لكن `Drop` **لا يستطيع إرجاع `Result`** فيتجاهل أخطاء القرص الممتلئ بصمت! استدعاء `w.flush()?` صراحةً يضمن التقاط أي خطأ I/O.
+صحيح أن `BufWriter::drop` يحاول تفريغ المخزن تلقائيًا، لكن `Drop` **لا يستطيع إرجاع `Result`** فيتجاهل أخطاء القرص الممتلئ بصمت! استدعاء `writer.flush()?` صراحةً يضمن التقاط أي خطأ I/O.
 
 </details>
 

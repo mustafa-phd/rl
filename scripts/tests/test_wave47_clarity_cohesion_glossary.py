@@ -87,7 +87,7 @@ class GlobalBindingClarityTests(unittest.TestCase):
         errs = self._run("level-02-ownership-types-generics/01-demo.md", md)
         self.assertEqual(errs, [])
 
-    def test_allows_descriptive_bindings_and_ignores_compile_fail_and_non_lesson(self) -> None:
+    def test_allows_descriptive_bindings_and_checks_compile_fail_while_ignoring_non_lesson(self) -> None:
         md = (
             "# Lesson\n\n"
             "```rust,compile_fail\n"
@@ -100,7 +100,9 @@ class GlobalBindingClarityTests(unittest.TestCase):
             "}\n"
             "```\n"
         )
-        self.assertEqual(self._run("level-04-concurrency-and-async/01-demo.md", md), [])
+        errs = self._run("level-04-concurrency-and-async/01-demo.md", md)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("`x`", errs[0])
         self.assertEqual(self._run("README.md", "```rust\nlet x = 1;\n```\n"), [])
 
 

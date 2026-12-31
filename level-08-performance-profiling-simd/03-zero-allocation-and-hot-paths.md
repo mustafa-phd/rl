@@ -115,9 +115,9 @@ println!("zero-alloc hot path verified");
 
 ```rust
 // ❌ محاولة تمرير Vec معاد استخدامه بالملكية (Move) داخل حلقة بدل الاستعارة الحصرية `&mut`
-fn fill_buf(mut buf: Vec<u8>, n: u8) -> usize {
+fn fill_buf(mut buf: Vec<u8>, byte: u8) -> usize {
     buf.clear();
-    buf.push(n);
+    buf.push(byte);
     buf.len()
 }
 

@@ -56,27 +56,27 @@ impl<'a> AuditSession<'a> {
     /// يستعلم عن أحداث خدمة معينة عبر `&self` ويعيد مُكرّرًا كسولًا صفري التخصيص
     /// مع زيادة عدّاد `queries_executed` فورًا داخل `Cell`.
     pub fn query_by_service(&self, service: &str) -> impl Iterator<Item = &NormalizedEvent<'a>> {
-        let mut m = self.metrics.get();
-        m.queries_executed += 1;
-        self.metrics.set(m);
+        let mut metrics = self.metrics.get();
+        metrics.queries_executed += 1;
+        self.metrics.set(metrics);
         self.events.iter().filter(move |ev| ev.service() == service)
     }
 
     /// يستعلم عن أحداث مستوى معيّن عبر `&self` ويعيد مُكرّرًا كسولًا صفري التخصيص
     /// مع تحديث المقاييس الداخلية فورًا داخل `Cell`.
     pub fn query_by_level(&self, level: Level) -> impl Iterator<Item = &NormalizedEvent<'a>> {
-        let mut m = self.metrics.get();
-        m.queries_executed += 1;
-        self.metrics.set(m);
+        let mut metrics = self.metrics.get();
+        metrics.queries_executed += 1;
+        self.metrics.set(metrics);
         self.events.iter().filter(move |ev| ev.level() == level)
     }
 
     /// يولّد معاينة `UTF-8` آمنة لرسالة الحدث رقم `idx` دون `panic!` ويسجّل ذلك في `Cell`.
     pub fn render_preview(&self, idx: usize, max_bytes: usize) -> Option<&str> {
         let ev = self.events.get(idx)?;
-        let mut m = self.metrics.get();
-        m.previews_rendered += 1;
-        self.metrics.set(m);
+        let mut metrics = self.metrics.get();
+        metrics.previews_rendered += 1;
+        self.metrics.set(metrics);
         Some(safe_utf8_preview(ev.message(), max_bytes))
     }
 
