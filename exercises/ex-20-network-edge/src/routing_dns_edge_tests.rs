@@ -146,12 +146,20 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
     // Invalid UTF-8 bytes inside a label must be rejected cleanly without panicking
     assert!(decode_dns_name_bounded(&[2, 0xFF, 0xFE, 0], 0, 4).is_err());
 
-    // Label length 64 (> 63) or reserved label bits (0x40) rejected
+    // Label length 64 (> 63) or reserved label bits (0x40 / 0x80) rejected
     let mut too_long_label = vec![64u8];
     too_long_label.extend_from_slice(&[b'a'; 64]);
     too_long_label.push(0);
     assert_eq!(
         decode_dns_name_bounded(&too_long_label, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+    // RFC 1035 reserved label bits 0x80 (10xxxxxx) must not be treated as a compression pointer
+    let mut reserved_0x80_pkt = vec![3, b'o', b'r', b'g', 0, 0x80, 0x00];
+    reserved_0x80_pkt.extend_from_slice(&[b'a'; 127]);
+    reserved_0x80_pkt.push(0);
+    assert_eq!(
+        decode_dns_name_bounded(&reserved_0x80_pkt, 5, 4),
         Err(EdgeProtocolError::NameTooLong)
     );
 

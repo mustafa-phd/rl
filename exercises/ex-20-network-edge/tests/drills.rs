@@ -534,8 +534,7 @@ fn add_wave3_probes(suite: DrillSuite) -> DrillSuite {
         )
 }
 
-#[test]
-fn drills_compile_and_pass() {
+fn build_drill_suite() -> DrillSuite {
     let suite = DrillSuite::new("ex_20", env!("CARGO_MANIFEST_DIR"))
         .add_lib_with_driver_contract(
             drill_contract("01_cgnat_private_pool.rs"),
@@ -575,7 +574,17 @@ fn drills_compile_and_pass() {
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
 
-    let suite = add_wave3_probes(add_wave2_probes(add_wave1_probes(suite)));
+    add_wave3_probes(add_wave2_probes(add_wave1_probes(suite)))
+}
+
+#[test]
+fn drills_compile_and_pass() {
+    build_drill_suite().run();
+}
+
+#[test]
+fn drill_harness_self_checks() {
+    let suite = build_drill_suite();
     let cases = drills_self_checks::negative_ast_cases();
     let case_refs: Vec<_> = cases
         .iter()
@@ -584,5 +593,6 @@ fn drills_compile_and_pass() {
     suite.assert_contract_self_checks(&case_refs);
     suite.assert_contract_bypasses(&drills_self_checks::mutator_bypass_cases());
     drills_self_checks::assert_extra_self_checks();
+    // Verify the learner's drills after self-checks so unsolved starters still fail-closed (0 passed).
     suite.run();
 }

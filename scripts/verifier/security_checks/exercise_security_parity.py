@@ -6,17 +6,10 @@ import pathlib
 import re
 from typing import List, Optional, Sequence
 from verifier.core import (
-    CANONICAL_PORT_REJECTION_VECTORS,
-    EX05_ALG_NONE_WHITESPACE_VECTORS,
-    EX05_JWKS_COOLDOWN_VECTORS,
-    EX05_OIDC_AZP_TEMPORAL_VECTORS,
-    EX09_TOKEN_LIFETIME_VECTORS,
-    EX10_NOSTD_PARITY_VECTORS,
-    EX11_HARDENING_PARITY_VECTORS,
-    TYPESTATE_LINT_ALLOW_FILE_RE,
-    TYPESTATE_LINT_ALLOW_RE,
-    parse_workspace_members,
-    extract_fenced_blocks,
+    CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS, EX05_JWKS_COOLDOWN_VECTORS,
+    EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS, EX10_NOSTD_PARITY_VECTORS,
+    EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE,
+    extract_fenced_blocks, parse_workspace_members, split_top_level_commas,
 )
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, classify_block, crate_id_for_rs_path, get_rust_symbol_index,
@@ -134,23 +127,19 @@ def _has_non_test_drop_impl(sym_idx: object, type_name: str) -> bool:
 
 
 def _has_copy_or_clone(masked: str, sym_idx: object, type_name: str) -> bool:
-    if any(
-        not imp.in_cfg_test and imp.trait_name in ("Copy", "Clone")
-        and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == type_name
-        for imp in sym_idx.impls
-    ):
+    if any(not imp.in_cfg_test and imp.trait_name in ("Copy", "Clone") and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == type_name for imp in sym_idx.impls):
         return True
-    pat = re.compile(rf"#\s*\[\s*derive\s*\([^)]*\b(?:Copy|Clone)\b[^)]*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*pub\s+struct\s+{re.escape(type_name)}\b", re.S)
-    return bool(pat.search(masked))
+    attr_pat = re.compile(rf"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(type_name)}\b", re.S)
+    return any(re.search(r"(?:#\s*\[\s*|,\s*)derive\s*\([^)]*\b(?:Copy|Clone)\b[^)]*\)", m.group(1), re.S) for m in attr_pat.finditer(masked))
+
+
+def _has_owned_param_type(params: str, ty_name: str) -> bool:
+    pat = re.compile(rf"(?:[A-Za-z_]\w*::)*{re.escape(ty_name)}")
+    return any(pat.fullmatch(re.sub(r"\s+", "", p.split(":", 1)[1])) for p in split_top_level_commas(params) if ":" in p)
 
 
 def _has_public_fields(sym_idx: object, type_name: str) -> bool:
-    return any(
-        f.visibility != "private"
-        for st in sym_idx.structs
-        if not st.in_cfg_test and st.name == type_name
-        for f in st.fields
-    )
+    return any(f.visibility != "private" for st in sym_idx.structs if not st.in_cfg_test and st.name == type_name for f in st.fields)
 
 
 def _verify_wave42_raii_and_affine_leases(
@@ -170,6 +159,8 @@ def _verify_wave42_raii_and_affine_leases(
             mp_code = lex_rust2024_via_audit(snapshot_read_text(mp_file)).masked_code
             if not _has_non_test_drop_impl(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must implement `Drop` for RAII multipart cleanup")
+            if _has_public_fields(mp_idx, "MultipartUploadGuard"):
+                errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must keep all fields private to protect RAII upload state")
             if re.search(r"\bfn\s+begin_multipart\b[^{]*->\s*Result\s*<\s*u64\b", mp_code, re.S):
                 errors.append(f"{mp_rel}: security-parity lint: `begin_multipart` must return `MultipartUploadGuard`, not raw `u64`")
             if re.search(r"\bfn\s+upload_part\s*\([^)]*:\s*u16\b", mp_code, re.S) or not re.search(r"\bfn\s+upload_part\s*\([^)]*\bNonZeroU16\b", mp_code, re.S):
@@ -187,10 +178,12 @@ def _verify_wave42_raii_and_affine_leases(
                 errors.append(f"{cp_rel}: security-parity lint: `QueueMessage` must not expose `pub lease_token: u64`; use affine `QueueLease`")
             if _has_copy_or_clone(cp_code, cp_idx, "QueueLease"):
                 errors.append(f"{cp_rel}: security-parity lint: affine `QueueLease` must not derive or implement `Copy`/`Clone`")
+            if _has_public_fields(cp_idx, "QueueLease"):
+                errors.append(f"{cp_rel}: security-parity lint: `QueueLease` must keep all fields private to prevent lease forgery")
             for fn_name in ("ack", "nack"):
                 m = re.search(rf"\bpub\s+fn\s+{fn_name}\s*\(([^)]*)\)", cp_code, re.S)
-                if m and ("QueueLease" not in m.group(1) or len(re.findall(r":\s*u64\b", m.group(1))) >= 2):
-                    errors.append(f"{cp_rel}: security-parity lint: `EdgeQueue::{fn_name}` must consume `QueueLease`, not raw `u64` lease tokens")
+                if m and (not _has_owned_param_type(m.group(1), "QueueLease") or len(re.findall(r":\s*u64\b", m.group(1))) >= 2):
+                    errors.append(f"{cp_rel}: security-parity lint: `EdgeQueue::{fn_name}` must consume `QueueLease` by value, not borrowed `&QueueLease` or raw `u64` lease tokens")
 
         h2_file = l20_src / "http_edge" / "h2_reset.rs"
         if snapshot_is_file(h2_file):
@@ -201,6 +194,8 @@ def _verify_wave42_raii_and_affine_leases(
             for ty in ("Http2StreamGuard", "Http2ResetGuard"):
                 if _has_copy_or_clone(h2_code, h2_idx, ty):
                     errors.append(f"{h2_rel}: security-parity lint: affine `{ty}` must not derive or implement `Copy`/`Clone`")
+                if _has_public_fields(h2_idx, ty):
+                    errors.append(f"{h2_rel}: security-parity lint: `{ty}` must keep all fields private to protect HTTP/2 stream accounting")
 
         ip_file = l20_src / "ip_link.rs"
         if snapshot_is_file(ip_file):
@@ -211,11 +206,14 @@ def _verify_wave42_raii_and_affine_leases(
             if _has_public_fields(ip_idx, "DhcpLease"):
                 errors.append(f"{ip_rel}: security-parity lint: `DhcpLease` must keep all fields private to prevent lease forgery")
 
-        http_file = l20_src / "http_edge.rs"
-        if snapshot_is_file(http_file):
-            http_rel, http_idx = rel_of(http_file), get_rust_symbol_index(http_file)
-            if _has_public_fields(http_idx, "BackendNode"):
-                errors.append(f"{http_rel}: security-parity lint: `BackendNode` must keep all fields private to protect hash-ring invariants")
+        for rel_sub, ty, reason in (
+            ("http_edge.rs", "BackendNode", "protect hash-ring invariants"),
+            ("zero_trust_security/gateway.rs", "ZeroTrustAccessToken", "prevent capability forgery"),
+            ("cloud_primitives/sigv4.rs", "S3PresignedEnvelope", "prevent capability forgery"),
+        ):
+            target = l20_src / rel_sub
+            if snapshot_is_file(target) and _has_public_fields(get_rust_symbol_index(target), ty):
+                errors.append(f"{rel_of(target)}: security-parity lint: `{ty}` must keep all fields private to {reason}")
 
     if scoped_crates is None or "ex-04-atomics" in scoped_crates:
         dq_file = repo_root / "exercises" / "ex-04-atomics" / "src" / "durable_queue.rs"
