@@ -37,6 +37,7 @@ pub fn is_valid_syscall_name(name: &str) -> bool {
 }
 
 /// أخطاء مخالفة سياسة العزل أو سلسلة التوريد.
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PolicyViolation<'a> {
     #[error("Linux capabilities must be dropped before running untrusted workloads")]

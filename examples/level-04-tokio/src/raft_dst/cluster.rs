@@ -12,6 +12,7 @@ use super::sim_kernel::{
 };
 
 /// أخطاء انتهاك ثوابت أمان Raft التي يرصدها [`SimCluster::verify_invariants`] دون إطلاق `panic!`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvariantViolation {
     #[error("Election Safety violated: term {term} has leaders {first_leader} and {second_leader}")]

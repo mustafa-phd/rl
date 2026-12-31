@@ -162,6 +162,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     ),
     '.c_snippet': ('verify_fenced_c_blocks',),
     '.capstone_parity': ('verify_mini_cms_starter_parity',),
+    '.example_error_enums': ('verify_example_error_enums_non_exhaustive',),
     '.exercise_clippy_matrix': (
         'build_exercises_clippy_matrix_commands',
         'verify_exercises_clippy_matrix',
