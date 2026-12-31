@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import Dict, List, Optional, Set
 
-from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
+from verifier.rust_audit import (
+    lex_rust2024_via_audit,
+    strip_cfg_test_via_audit,
+    strip_line_comments,
+    symbol_index_via_audit,
+)
 from verifier.snapshot import (
     get_active_snapshot,
     snapshot_is_file,
@@ -69,16 +74,6 @@ _VALID_SET_COOKIE_RET_RE = re.compile(
     r"^(?:(?:std|core)::result::)?Result\s*<\s*(?:[A-Za-z0-9_]+::)*SecretString\b"
 )
 
-# `#[derive(...)]` blocks preceding a `struct` or `enum` declaration.
-_ATTR_ITEM_RE = re.compile(
-    r"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
-    re.DOTALL,
-)
-_DERIVE_ATTR_RE = re.compile(r"#\s*\[\s*derive\s*\(([^)]*)\)\s*\]", re.DOTALL)
-_MANUAL_ZEROIZE_ON_DROP_RE = re.compile(
-    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z0-9_]+::)*ZeroizeOnDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
 # Silent fallback via `::try_new(...).unwrap_or_default()` defeating fail-closed config validation.
 _TRY_NEW_UNWRAP_OR_DEFAULT_RE = re.compile(
     r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*try_new\s*\([^;{}]*\)\s*\.\s*unwrap_or_default\s*\(\s*\)",
@@ -99,14 +94,177 @@ _EX05_VERIFY_SIG_RE = re.compile(
 )
 
 
-def _derived_traits(attr_block: str) -> set[str]:
-    traits: set[str] = set()
-    for m in _DERIVE_ATTR_RE.finditer(attr_block):
-        for raw_item in m.group(1).split(","):
-            tok = raw_item.strip()
-            if tok:
-                traits.add(tok.split("::")[-1].strip())
+def _normalize_rust_leaf_name(raw_name: str) -> str:
+    """Return the unqualified base identifier from a Rust path or generic type/trait name."""
+    return raw_name.split("<", 1)[0].split("::")[-1].strip()
+
+
+def _extract_derives_from_masked_attr(attr_masked: str) -> Set[str]:
+    """Extract derived trait leaf names from a masked `#[derive(...)]` or `#[cfg_attr(..., derive(...))]` span."""
+    traits: Set[str] = set()
+    idx = 0
+    length = len(attr_masked)
+    while idx < length:
+        pos = attr_masked.find("derive", idx)
+        if pos == -1:
+            break
+        if pos > 0 and (attr_masked[pos - 1].isalnum() or attr_masked[pos - 1] == "_"):
+            idx = pos + 6
+            continue
+        cursor = pos + 6
+        while cursor < length and attr_masked[cursor].isspace():
+            cursor += 1
+        if cursor >= length or attr_masked[cursor] != "(":
+            idx = pos + 6
+            continue
+        depth = 1
+        body_start = cursor + 1
+        cursor = body_start
+        while cursor < length and depth > 0:
+            ch = attr_masked[cursor]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            cursor += 1
+        if depth == 0:
+            for raw_item in attr_masked[body_start : cursor - 1].split(","):
+                leaf = _normalize_rust_leaf_name(raw_item)
+                if leaf:
+                    traits.add(leaf)
+        idx = cursor
     return traits
+
+
+def _collect_item_outer_attr_derives(
+    lex_masked: str,
+    attr_spans: tuple[tuple[int, int], ...],
+    line_ranges: tuple[tuple[int, int], ...],
+    start_line: int,
+    end_line: int,
+    keyword: str,
+    name: str,
+) -> Set[str]:
+    """Extract derives from outer attributes (`#[derive(...)]`, `#[cfg_attr(..., derive(...))]`) on a struct/enum."""
+    if not attr_spans or start_line < 1 or start_line > len(line_ranges):
+        return set()
+    item_start = line_ranges[start_line - 1][0]
+    clamped_end_line = min(max(end_line, start_line), len(line_ranges))
+    item_end = line_ranges[clamped_end_line - 1][1]
+    kw_match = re.search(rf"\b{keyword}\s+{re.escape(name)}\b", lex_masked[item_start:item_end])
+    attr_limit = (item_start + kw_match.start()) if kw_match is not None else item_end
+    derives: Set[str] = set()
+    for span_start, span_end in attr_spans:
+        if span_start < item_start:
+            continue
+        if span_start >= attr_limit:
+            break
+        derives.update(_extract_derives_from_masked_attr(lex_masked[span_start:span_end]))
+    return derives
+
+
+_SCALAR_NON_SECRET_TYPES: frozenset[str] = frozenset({
+    "bool", "u8", "u16", "u32", "u64", "u128", "usize",
+    "i8", "i16", "i32", "i64", "i128", "isize",
+})
+_AUDITED_BLINDED_DIGEST_CLONE_TYPES: frozenset[str] = frozenset({"BlindedKey"})
+
+
+def _is_arc_or_scalar_field_type(ty: str) -> bool:
+    """Return True if a normalized Rust field type is an `Arc<...>`, `PhantomData<...>`, or scalar primitive."""
+    compact = "".join(ty.split())
+    return (
+        compact in _SCALAR_NON_SECRET_TYPES
+        or compact.startswith(("Arc<", "std::sync::Arc<", "alloc::sync::Arc<", "PhantomData<", "std::marker::PhantomData<"))
+    )
+
+
+def _is_explicit_arc_clone_impl(
+    lex_masked: str,
+    line_ranges: tuple[tuple[int, int], ...],
+    start_line: int,
+    end_line: int,
+    struct_fields: Optional[tuple[object, ...]],
+) -> bool:
+    """Return True when a manual `impl Clone` only shares `Arc<...>` handles via `Arc::clone`."""
+    if start_line < 1 or start_line > len(line_ranges):
+        return False
+    clamped_end = min(max(end_line, start_line), len(line_ranges))
+    impl_body = lex_masked[line_ranges[start_line - 1][0] : line_ranges[clamped_end - 1][1]]
+    if "Arc::clone" not in impl_body:
+        return False
+    if struct_fields is not None:
+        return bool(struct_fields) and all(
+            _is_arc_or_scalar_field_type(getattr(f, "ty", "")) for f in struct_fields
+        )
+    return True
+
+
+def _collect_item_traits_via_ast(code: str, *, skip_cfg_test: bool) -> Dict[str, Set[str]]:
+    """Collect derived, `cfg_attr`-derived, and manually implemented traits per type via `ex-guard-audit`."""
+    sym_idx = symbol_index_via_audit(code)
+    lex = lex_rust2024_via_audit(code)
+    traits_by_type: Dict[str, Set[str]] = {}
+    struct_fields_by_name: Dict[str, tuple[object, ...]] = {}
+
+    for struct_sym in sym_idx.structs:
+        if skip_cfg_test and struct_sym.in_cfg_test:
+            continue
+        struct_fields_by_name[struct_sym.name] = struct_sym.fields
+        bucket = traits_by_type.setdefault(struct_sym.name, set())
+        for trait_name in struct_sym.derives:
+            leaf = _normalize_rust_leaf_name(trait_name)
+            if leaf:
+                bucket.add(leaf)
+        bucket.update(
+            _collect_item_outer_attr_derives(
+                lex.masked_code,
+                lex.attr_spans,
+                lex.line_ranges,
+                struct_sym.start_line,
+                struct_sym.end_line,
+                "struct",
+                struct_sym.name,
+            )
+        )
+
+    for enum_sym in sym_idx.enums:
+        if skip_cfg_test and enum_sym.in_cfg_test:
+            continue
+        bucket = traits_by_type.setdefault(enum_sym.name, set())
+        bucket.update(
+            _collect_item_outer_attr_derives(
+                lex.masked_code,
+                lex.attr_spans,
+                lex.line_ranges,
+                enum_sym.start_line,
+                enum_sym.end_line,
+                "enum",
+                enum_sym.name,
+            )
+        )
+
+    for impl_sym in sym_idx.impls:
+        if (skip_cfg_test and impl_sym.in_cfg_test) or not impl_sym.trait_name:
+            continue
+        self_ty = _normalize_rust_leaf_name(impl_sym.self_ty)
+        trait_leaf = _normalize_rust_leaf_name(impl_sym.trait_name)
+        if not self_ty or not trait_leaf:
+            continue
+        if trait_leaf == "Clone" and (
+            self_ty in _AUDITED_BLINDED_DIGEST_CLONE_TYPES
+            or _is_explicit_arc_clone_impl(
+                lex.masked_code,
+                lex.line_ranges,
+                impl_sym.start_line,
+                impl_sym.end_line,
+                struct_fields_by_name.get(self_ty),
+            )
+        ):
+            continue
+        traits_by_type.setdefault(self_ty, set()).add(trait_leaf)
+
+    return traits_by_type
 
 
 def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
@@ -145,13 +303,11 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     code = strip_line_comments(effective)
 
     if has_zeroize_clone:
-        manual_zod = {m.group(1) for m in _MANUAL_ZEROIZE_ON_DROP_RE.finditer(code)}
-        for m in _ATTR_ITEM_RE.finditer(code):
-            traits = _derived_traits(m.group(1))
-            item_name = m.group(2)
-            if "Clone" in traits and ("ZeroizeOnDrop" in traits or item_name in manual_zod):
+        traits_by_type = _collect_item_traits_via_ast(effective, skip_cfg_test=skip_cfg_test)
+        for item_name, traits in traits_by_type.items():
+            if "Clone" in traits and "ZeroizeOnDrop" in traits:
                 errors.append(
-                    f"{loc}: non-clone-secret lint: `{item_name}` derives `Clone` while "
+                    f"{loc}: non-clone-secret lint: `{item_name}` derives or implements `Clone` while "
                     "implementing `ZeroizeOnDrop`; duplicating secret-bearing types leaks "
                     "unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
                 )
@@ -278,7 +434,8 @@ def _verify_ex05_api_keys_parity(
         if snap is not None
         else snapshot_rel_posix(api_keys, repo_root)
     )
-    code = strip_line_comments(snapshot_read_text(api_keys))
+    raw_text = snapshot_read_text(api_keys)
+    code = strip_line_comments(raw_text)
 
     if not _EX05_API_KEY_RECORD_DROP_RE.search(code):
         errors.append(
@@ -291,9 +448,9 @@ def _verify_ex05_api_keys_parity(
             "implement `ZeroizeOnDrop`"
         )
 
-    for m in _ATTR_ITEM_RE.finditer(code):
-        item_name = m.group(2)
-        if item_name in ("ApiKeyRecord", "VerifiedApiKey") and "Clone" in _derived_traits(m.group(1)):
+    traits_by_type = _collect_item_traits_via_ast(raw_text, skip_cfg_test=False)
+    for item_name in ("ApiKeyRecord", "VerifiedApiKey"):
+        if "Clone" in traits_by_type.get(item_name, ()):
             errors.append(
                 f"{rel_posix}: security-parity lint: `{item_name}` in `ex-05-web-db` must not derive `Clone`"
             )

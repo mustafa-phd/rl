@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import List
+from typing import List, Optional
 from verifier.core import (CodeBlock, FN_MAIN_RE, MOD_SEALED_RE, extract_fenced_blocks, has_leading_vulnerable_marker)
-from verifier.rust_audit import strip_cfg_test_via_audit, strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit, strip_line_comments
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .shared_primitive_deduplication import (
@@ -106,6 +106,43 @@ _PER_ROUTE_CONTRAST_COMMENT_RE = re.compile(
 )
 
 
+_SERVICE_BUILDER_NEW_RE = re.compile(r"\bServiceBuilder::new\s*\(")
+
+
+def _find_per_route_concurrency_limit_offset(masked_code: str) -> Optional[int]:
+    """Return char offset of a per-route `.layer(...ConcurrencyLimitLayer...)` on a multi-route `Router::new()` chain."""
+    if not _CONCURRENCY_LIMIT_LAYER_RE.search(masked_code):
+        return None
+    offset = 0
+    for stmt in masked_code.split(";"):
+        stmt_len = len(stmt) + 1
+        if _CONCURRENCY_LIMIT_LAYER_RE.search(stmt) and _ROUTER_NEW_RE.search(stmt):
+            for router_match in _ROUTER_NEW_RE.finditer(stmt):
+                seg_start = router_match.start()
+                seg_end = len(stmt)
+                depth = 0
+                for idx in range(seg_start, len(stmt)):
+                    ch = stmt[idx]
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        if depth == 0:
+                            seg_end = idx
+                            break
+                        depth -= 1
+                sb_match = _SERVICE_BUILDER_NEW_RE.search(stmt, seg_start, seg_end)
+                if sb_match is not None:
+                    seg_end = sb_match.start()
+                segment = stmt[seg_start:seg_end]
+                if len(_ROUTER_ROUTE_CALL_RE.findall(segment)) < 2:
+                    continue
+                layer_match = _ROUTER_LAYER_CONCURRENCY_RE.search(segment)
+                if layer_match is not None:
+                    return offset + seg_start + layer_match.start()
+        offset += stmt_len
+    return None
+
+
 def verify_concurrency_limit_per_route_guardrail(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -124,26 +161,17 @@ def verify_concurrency_limit_per_route_guardrail(
         return
     if _PER_ROUTE_CONTRAST_COMMENT_RE.search(block.body):
         return
-
-    code_no_comments = strip_line_comments(block.body)
-    if not _CONCURRENCY_LIMIT_LAYER_RE.search(code_no_comments):
-        return
-    if _SERVER_WIDE_SERVICE_BUILDER_RE.search(code_no_comments):
+    if "ConcurrencyLimitLayer" not in block.body or "Router::new" not in block.body:
         return
 
-    for stmt in code_no_comments.split(";"):
-        if not _ROUTER_NEW_RE.search(stmt):
-            continue
-        if len(_ROUTER_ROUTE_CALL_RE.findall(stmt)) < 2:
-            continue
-        if _ROUTER_LAYER_CONCURRENCY_RE.search(stmt):
-            loc = f"{rel_posix}:{block.line_no}"
-            errors.append(
-                f"{loc}: concurrency-limit-per-route lint: multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
-                "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
-                "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
-            )
-            return
+    masked_code = lex_rust2024_via_audit(block.body).masked_code
+    if _find_per_route_concurrency_limit_offset(masked_code) is not None:
+        loc = f"{rel_posix}:{block.line_no}"
+        errors.append(
+            f"{loc}: concurrency-limit-per-route lint: multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
+            "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
+            "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
+        )
 
 
 def verify_rust_file_concurrency_limit_per_route(
@@ -168,30 +196,16 @@ def verify_rust_file_concurrency_limit_per_route(
         return
 
     prod_text = strip_cfg_test_via_audit(text)
-    code_no_comments = strip_line_comments(prod_text)
-    if not _CONCURRENCY_LIMIT_LAYER_RE.search(code_no_comments):
-        return
-    if _SERVER_WIDE_SERVICE_BUILDER_RE.search(code_no_comments):
-        return
-
-    offset = 0
-    for stmt in code_no_comments.split(";"):
-        stmt_len = len(stmt) + 1
-        if (
-            _ROUTER_NEW_RE.search(stmt)
-            and len(_ROUTER_ROUTE_CALL_RE.findall(stmt)) >= 2
-            and _ROUTER_LAYER_CONCURRENCY_RE.search(stmt)
-        ):
-            m = _ROUTER_LAYER_CONCURRENCY_RE.search(stmt)
-            line_no = code_no_comments.count("\n", 0, offset + (m.start() if m else 0)) + 1
-            errors.append(
-                f"{rel_posix}:{line_no}: concurrency-limit-per-route lint: multi-route "
-                "`Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
-                "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
-                "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
-            )
-            return
-        offset += stmt_len
+    masked_code = lex_rust2024_via_audit(prod_text).masked_code
+    hit_offset = _find_per_route_concurrency_limit_offset(masked_code)
+    if hit_offset is not None:
+        line_no = masked_code.count("\n", 0, hit_offset) + 1
+        errors.append(
+            f"{rel_posix}:{line_no}: concurrency-limit-per-route lint: multi-route "
+            "`Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
+            "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
+            "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
+        )
 
 
 _L05_FN_MAIN_RE = FN_MAIN_RE
