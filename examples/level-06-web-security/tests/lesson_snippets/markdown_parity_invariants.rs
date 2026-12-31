@@ -208,37 +208,16 @@ const SNIPPETS_TOML: &str = include_str!("../../snippets.toml");
 const LEVEL6_LESSONS: [(&str, &str); 12] = [
     ("01-authentication-identity-and-ato.md", L61_MD),
     ("01b-passkeys-argon2id-and-mfa-hardening.md", L61B_MD),
-    (
-        "01c-account-recovery-and-enterprise-identity.md",
-        L61C_MD,
-    ),
+    ("01c-account-recovery-and-enterprise-identity.md", L61C_MD),
     ("02-authorization-idor-and-data-exposure.md", L62_MD),
-    (
-        "02b-rbac-abac-rebac-and-policy-engines.md",
-        L62B_MD,
-    ),
+    ("02b-rbac-abac-rebac-and-policy-engines.md", L62B_MD),
     ("03-csrf-clickjacking-cors-and-cswsh.md", L63_MD),
-    (
-        "04-injection-xss-file-upload-and-parsing.md",
-        L64_MD,
-    ),
-    (
-        "05-protocol-ssrf-and-request-smuggling.md",
-        L65_MD,
-    ),
-    (
-        "05b-cache-poisoning-and-race-conditions.md",
-        L65B_MD,
-    ),
-    (
-        "05c-routing-webhooks-and-graphql-security.md",
-        L65C_MD,
-    ),
+    ("04-injection-xss-file-upload-and-parsing.md", L64_MD),
+    ("05-protocol-ssrf-and-request-smuggling.md", L65_MD),
+    ("05b-cache-poisoning-and-race-conditions.md", L65B_MD),
+    ("05c-routing-webhooks-and-graphql-security.md", L65C_MD),
     ("06-infrastructure-dos-and-patch-bypass.md", L66_MD),
-    (
-        "07-owasp-2020-2026-matrix-and-rust-defenses.md",
-        L67_MD,
-    ),
+    ("07-owasp-2020-2026-matrix-and-rust-defenses.md", L67_MD),
 ];
 
 fn unescape_toml_basic_string(raw: &str) -> String {

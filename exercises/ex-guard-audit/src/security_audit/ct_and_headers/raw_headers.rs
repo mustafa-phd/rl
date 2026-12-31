@@ -165,9 +165,9 @@ fn expr_resolves_to_verified_auth(
             }) {
                 return true;
             }
-            ep.path.get_ident().is_some_and(|id| {
-                with_stripped_ident(id, |name| verified_locals.contains(name))
-            })
+            ep.path
+                .get_ident()
+                .is_some_and(|id| with_stripped_ident(id, |name| verified_locals.contains(name)))
         }
         Expr::Call(ec) => {
             if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) {
@@ -200,13 +200,7 @@ fn expr_resolves_to_verified_auth(
             if ident_in_raw(
                 &mc.method,
                 &[
-                    "as_ref",
-                    "as_mut",
-                    "clone",
-                    "deref",
-                    "borrow",
-                    "unwrap",
-                    "expect",
+                    "as_ref", "as_mut", "clone", "deref", "borrow", "unwrap", "expect",
                 ],
             ) {
                 return expr_resolves_to_verified_auth(

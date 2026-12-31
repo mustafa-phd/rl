@@ -77,8 +77,9 @@ module = "l102b_i2c_mock"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn read_temp_raw<B: I2c>", "struct MockI2c"]
 auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "assert_eq!(read_temp_raw("
+replacements = [
+  ["#[test]\nfn mock_i2c_reads_temp_and_propagates_nack()", "pub(crate) fn run()"],
+]
 
 [[snippet]]
 module = "l102b_gauge_error"

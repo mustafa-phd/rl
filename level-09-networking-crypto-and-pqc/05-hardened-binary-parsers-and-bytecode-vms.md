@@ -471,11 +471,7 @@ assert_eq!(stack.pop(), Ok(42));
 ```rust,lib
 pub const CAP_EMIT: u32 = 1 << 0;
 enum DecodedInstr {
-    Halt,
-    Push(u8),
-    Jmp(u8),
-    Emit,
-    Jnz(u8),
+    Halt, Push(u8), Jmp(u8), Emit, Jnz(u8),
 }
 fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize)> {
     match *code.get(ip)? {
@@ -492,14 +488,18 @@ impl<'a> VerifiedProgram<'a> {
     pub(crate) fn from_verified(code: &'a [u8]) -> Self {
         Self(code)
     }
+    pub fn from_checked_bytecode(code: &'a [u8]) -> Result<Self, SandboxError> {
+        let mut ip = 0;
+        while ip < code.len() {
+            let (_, next_ip) = decode_instruction(code, ip).ok_or(SandboxError::MissingHalt)?;
+            ip = next_ip;
+        }
+        Ok(Self::from_verified(code))
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxError {
-    StackUnderflow,
-    StackOverflow,
-    MissingHalt,
-    CapabilityDenied,
-    OutOfFuel,
+    StackUnderflow, StackOverflow, MissingHalt, CapabilityDenied, OutOfFuel,
 }
 pub fn run_sandbox(program: &VerifiedProgram<'_>, fuel: u32, caps: u32)
     -> Result<(i64, usize), SandboxError> {

@@ -419,8 +419,8 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
         let resolved_name = resolve_alias_root_name(&tname, &type_aliases);
         let has_manual_drop =
             manual_drop_types.contains(&tname) || manual_drop_types.contains(&resolved_name);
-        let has_unscrubbed_drop =
-            unscrubbed_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&resolved_name);
+        let has_unscrubbed_drop = unscrubbed_drop_types.contains(&tname)
+            || unscrubbed_drop_types.contains(&resolved_name);
         let is_pure_wrapper =
             pure_wrappers.contains(&tname) || pure_wrappers.contains(&resolved_name);
         if (!has_manual_drop || has_unscrubbed_drop) && (is_ttl_consumer || !is_pure_wrapper) {

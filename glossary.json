@@ -592,6 +592,11 @@
           "display": "**`ELF64`** (صيغة الملفات التنفيذية والربط 64-بت)",
           "definition_ar": "الصيغة الثنائية القياسية للملفات التنفيذية والمكتبات المشتركة وتفريغات النواة على أنظمة Linux وUnix بمعمارية 64-بت.",
           "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
+        },
+        {
+          "display": "**NTFS**",
+          "definition_ar": "نظام الملفات القياسي في أنظمة `Windows` (*New Technology File System*)، ويدعم تدفقات البيانات البديلة (`ADS`) التي تُستغل في هجمات أسماء الملفات المرفوعة عبر المحرف `:`.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -799,6 +804,11 @@
           "display": "**`HTTP`** (بروتوكول نقل النص الفائق)",
           "definition_ar": "البروتوكول الأساسي لطلبات واستجابات الويب بين العميل والخادم (`HTTP/1.1` و`HTTP/2` و`HTTP/3`).",
           "level_link": "[المستوى 5](level-05-web-and-databases/README.md)"
+        },
+        {
+          "display": "**OWS**",
+          "definition_ar": "المسافات الاختيارية في ترويسات `HTTP` (*Optional Whitespace* — `RFC 9110` §5.6.3)، وتنحصر في المسافة العادية (`SP`) وعلامة الجدولة (`HTAB`) فقط دون غيرهما.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -5491,6 +5501,33 @@
         "اختطاف مسبق",
         "اختطاف استباقي",
         "الاستيلاء المسبق"
+      ]
+    },
+    {
+      "term": "NTFS",
+      "section": "systems",
+      "pattern": "NTFS",
+      "definition_ar": "نظام الملفات القياسي في أنظمة `Windows` (*New Technology File System*)، ويدعم تدفقات البيانات البديلة (`ADS`) التي تُستغل في هجمات أسماء الملفات المرفوعة عبر المحرف `:`.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "نظام ملفات `NTFS`",
+      "gloss_stems": [
+        "تدفقات",
+        "نظام ملفات",
+        "نظام الملفات"
+      ]
+    },
+    {
+      "term": "OWS",
+      "section": "web_db",
+      "pattern": "OWS",
+      "definition_ar": "المسافات الاختيارية في ترويسات `HTTP` (*Optional Whitespace* — `RFC 9110` §5.6.3)، وتنحصر في المسافة العادية (`SP`) وعلامة الجدولة (`HTAB`) فقط دون غيرهما.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "المسافات الاختيارية (`OWS`)",
+      "gloss_stems": [
+        "فراغات",
+        "الفراغات الطرفية",
+        "المسافات الاختيارية",
+        "مسافات اختيارية"
       ]
     }
   ]
