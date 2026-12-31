@@ -128,6 +128,16 @@ fn lesson_92b_and_93_external_specs() -> Vec<SnippetSpec<'static>> {
             "03-quantum-threats-and-post-quantum-crypto.md",
             &["pub fn build_hybrid_ikm("],
         ),
+        SnippetSpec::new(
+            "l91_ext_try_decode_zero_copy",
+            "01-binary-protocols-and-zero-copy.md",
+            &["pub fn try_decode_zero_copy("],
+        ),
+        SnippetSpec::new(
+            "l94_ext_bounded_frame_spec",
+            "04-fuzzing-and-supply-chain-hardening.md",
+            &["pub struct BoundedFrameSpec<'a>"],
+        ),
     ]
 }
 

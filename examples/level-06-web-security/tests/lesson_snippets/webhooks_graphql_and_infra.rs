@@ -97,7 +97,7 @@ fn l65c_webhooks_graphql_and_redirect_security_invariants() {
     cmac.update(b"evt_1");
     cmac.update(&(c_body.len() as u64).to_be_bytes());
     cmac.update(c_body);
-    let expected_hex = hex_encode(&cmac.finalize().into_bytes());
+    let expected_hex = hex_encode(&cmac.finalize().into_bytes()).expect("32-byte tag hex encodes");
     assert_eq!(c_ver.sign(ts, "evt_1", c_body).unwrap(), expected_hex);
     assert_eq!(
         c_ver.verify(ts + 20, ts, "evt_1", c_body, &expected_hex),

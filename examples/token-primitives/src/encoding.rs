@@ -50,11 +50,11 @@ pub fn try_hex_encode(bytes: &[u8]) -> Result<String, PrimitiveError> {
     Ok(out)
 }
 
-/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`) بسعة محصورة وقابلة للفشل.
 ///
-/// للتعامل الصريح مع أخطاء السعة أو الذاكرة يُفضَّل [`try_hex_encode`] أو [`hex_encode_into`].
-pub fn hex_encode(bytes: &[u8]) -> String {
-    try_hex_encode(bytes).unwrap_or_default()
+/// يمرّر الخطأ بفشل مغلق عبر [`try_hex_encode`] دون أي ابتلاع صامت؛ للترميز دون تخصيص كومة استخدم [`hex_encode_into`].
+pub fn hex_encode(bytes: &[u8]) -> Result<String, PrimitiveError> {
+    try_hex_encode(bytes)
 }
 
 /// يحسب بصمة `SHA-256` ست عشرية صغيرة الأحرف داخل مصفوفة مكدّسية `[u8; 64]` بصفر تخصيص كومة.
@@ -239,8 +239,11 @@ mod tests {
             try_hex_encode(&[0x00, 0x0f, 0xa5, 0xff]),
             Ok(String::from("000fa5ff"))
         );
-        assert_eq!(hex_encode(&[]), "");
-        assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+        assert_eq!(hex_encode(&[]), Ok(String::new()));
+        assert_eq!(
+            hex_encode(&[0x00, 0x0f, 0xa5, 0xff]),
+            Ok(String::from("000fa5ff"))
+        );
 
         assert_eq!(hex_decode_fixed::<0>(""), Some([]));
         assert_eq!(hex_decode_fixed::<0>("00"), None);

@@ -384,6 +384,18 @@ fn lesson_95_specs() -> Vec<SnippetSpec<'static>> {
         ])
         .with_module_and_run_from("let img = [0u8; 176];"),
         SnippetSpec::new(
+            "l95_host_emit",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["fn host_emit("],
+        )
+        .with_replacements(&[
+            ("#![forbid(unsafe_code)]\n", ""),
+            ("const CAP_EMIT: u32 =", "pub(crate) const CAP_EMIT: u32 ="),
+            ("enum HostEmitError {", "pub(crate) enum HostEmitError {"),
+            ("fn host_emit(", "pub(crate) fn host_emit("),
+        ])
+        .with_module_and_run_from("let mut output = [0i64; 2];"),
+        SnippetSpec::new(
             "l95_check_pt_load",
             "05-hardened-binary-parsers-and-bytecode-vms.md",
             &["fn check_pt_load("],
@@ -401,7 +413,7 @@ fn lesson_95_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l95_decode_instruction",
             "05-hardened-binary-parsers-and-bytecode-vms.md",
-            &["fn decode_instruction("],
+            &["fn decode_instruction(", "assert_eq!(decode_instruction("],
         )
         .with_replacements(&[
             ("enum DecodedInstr {", "pub(crate) enum DecodedInstr {"),
@@ -412,9 +424,59 @@ fn lesson_95_specs() -> Vec<SnippetSpec<'static>> {
         ])
         .with_module_and_run_from("assert_eq!(decode_instruction("),
         SnippetSpec::new(
+            "l95_verify_program",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["fn verify_program("],
+        )
+        .with_replacements(&[
+            ("enum DecodedInstr {", "pub(crate) enum DecodedInstr {"),
+            (
+                "fn decode_instruction(",
+                "pub(crate) fn decode_instruction(",
+            ),
+            (
+                "struct VerifiedProgram<'a>(&'a [u8]);",
+                "pub(crate) struct VerifiedProgram<'a>(&'a [u8]);",
+            ),
+            ("fn as_bytes(", "pub(crate) fn as_bytes("),
+            ("fn verify_program(", "pub(crate) fn verify_program("),
+        ])
+        .with_module_and_run_from("assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());"),
+        SnippetSpec::new(
+            "l95_vm_stack",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &[
+                "struct VmStack {",
+                "assert_eq!(stack.pop(), Err(SandboxError::StackUnderflow));",
+            ],
+        )
+        .with_replacements(&[
+            ("enum SandboxError {", "pub(crate) enum SandboxError {"),
+            ("struct VmStack {", "pub(crate) struct VmStack {"),
+            ("fn new() -> Self {", "pub(crate) fn new() -> Self {"),
+            ("fn push(", "pub(crate) fn push("),
+            ("fn pop(", "pub(crate) fn pop("),
+        ])
+        .with_module_and_run_from("let mut stack = VmStack::new();"),
+        SnippetSpec::new(
+            "l95_run_sandbox",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["pub fn run_sandbox("],
+        ),
+        SnippetSpec::new(
             "l95_validate_elf64_header",
             "05-hardened-binary-parsers-and-bytecode-vms.md",
             &["pub fn validate_elf64_header("],
+        ),
+        SnippetSpec::new(
+            "l95_locate_phdr_table",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["pub fn locate_phdr_table("],
+        ),
+        SnippetSpec::new(
+            "l95_summarize_pt_load",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["pub fn summarize_pt_load("],
         ),
     ]
 }

@@ -61,7 +61,7 @@ pub type SessionId = NonEmptySecretString<SessionIdDomain>;
 fn rotate_session_id() -> Result<SessionId, SessionError> {
     let mut raw_token = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *raw_token).map_err(|_| SessionError::RngFailed)?;
-    let rotated_id = hex_encode(raw_token.as_slice());
+    let rotated_id = hex_encode(raw_token.as_slice()).map_err(|_| SessionError::EmptySessionId)?;
     SessionId::new(rotated_id)
 }
 

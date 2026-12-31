@@ -120,11 +120,11 @@ Receive Buffer (&'a [u8]):
 |  hdr[0] | hdr[1]| Big-Endian|   &'a [u8] (0-copy)     |  next frame(s)... |
 +---------+-------+-----------+-------------------------+-------------------+
 |<----- 4-byte Header ------->|
-        +--> 1. split_at_checked(4)   -> Truncated if < 4B
-        +--> 2. version == 1          -> UnsupportedVersion
-        +--> 3. flags & !0x0F == 0    -> InvalidFlags (reserved bits)
-        +--> 4. len <= MAX_PAYLOAD    -> PayloadTooLarge(usize)
-        +--> 5. split_at_checked(len) -> Truncated if payload incomplete
+        +--> 1. split_at_checked(4)   -> HeaderShort if < 4B
+        +--> 2. version == 1          -> BadVersion
+        +--> 3. flags & !0x0F == 0    -> ReservedFlags (reserved bits)
+        +--> 4. len <= MAX_PAYLOAD    -> PayloadOverLimit
+        +--> 5. split_at_checked(len) -> PayloadShort if payload incomplete
 ```
 
 ---
@@ -136,6 +136,8 @@ Receive Buffer (&'a [u8]):
 **التشبيه:** الأمر يشبه **بوّابة جمارك تفحص جواز السفر ووزن الحقيبة قبل فتحها**: إن كان الجواز منتهيًا أو الوزن يتجاوز السقف، تُرفَض الحقيبة فورًا دون هدر وقت أو ذاكرة؛ ويتوقف التشبيه عند تيارات `TCP` الجزئية التي تحتاج تخزينًا مؤقتًا حتى تكتمل الترويسة.
 
 ```rust
+const MAX_PAYLOAD: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParseError {
     HeaderShort,
@@ -165,7 +167,7 @@ fn parse_frame(input: &[u8]) -> Result<(Frame<'_>, &[u8]), ParseError> {
     if (flags & !0x0F) != 0 {
         return Err(ParseError::ReservedFlags);
     }
-    if payload_len > 1024 {
+    if payload_len > MAX_PAYLOAD {
         return Err(ParseError::PayloadOverLimit);
     }
     let (payload, remaining) = rest
@@ -189,7 +191,7 @@ println!(
 // version=1 flags=4 payload=[111, 107, 33] remaining=[FF]
 ```
 
-**لماذا يحمي هذا الترتيب وتعداد `ParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `ParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`version == 1`) والأعلام المحجوزة وسقف `1024` بايتًا بحراس مستقلين قبل اقتطاع الحمولة في `Frame` والبايتات المتبقية بلا نسخ.
+**لماذا يحمي هذا الترتيب وتعداد `ParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `ParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`BadVersion`) والأعلام المحجوزة (`ReservedFlags`) وسقف `MAX_PAYLOAD` (`1024` بايتًا عبر `PayloadOverLimit`) قبل اقتطاع الحمولة في `Frame` أو إرجاع `PayloadShort` بلا نسخ.
 
 وللاطلاع على تصميم `FrameHeader` الإنتاجي ذي الحقول الخاصة في المثال المرجعي، راجع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
 
@@ -633,62 +635,75 @@ impl MiniDecoder {
 
 #### حراسة سعة المخزن ونهاية التدفق (`StreamBufferGuard`)
 
-بعد تأمين فحص الترويسة، نحتاج إلى بوابة مستقلّة تحرس المخزن المؤقّت أثناء تغذية البايتات الخام عبر `feed` وتتحقّق من نظافة الإغلاق عند نهاية التدفق عبر `finish`.
+بعد تأمين فحص الترويسة، نحتاج إلى بوابة مستقلّة تحرس المخزن المؤقّت أثناء تغذية البايتات الخام عبر `feed`، وتحرّك مؤشّر القراءة `pos` عبر `consume_frame` عند استهلاك كل إطار مكتمل، وتتحقّق من نظافة الإغلاق عند نهاية التدفق عبر `finish`.
 
-إذا تجاوز الحجم `4 + MAX_PAYLOAD` أو بقيت بايتات مبتورة غير مستهلكة عند `EOF`، يفرّغ `StreamBufferGuard` المخزن بـ `buf.clear()` ويسمّم الحالة فورًا (`BufferError::TruncatedAtEof` أو `BufferError::BodyTooLarge`) لمنع إعادة استخدام محلّل تالف:
+ومطابقةً لسلوك `FrameDecoder::push` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs)، ترفض `feed` أي دفعة تتجاوز سعة البايتات غير المقروءة (`4 + 1024` بايتًا) بـ `BufferError::BufferOverflow` **دون** تسميم الآلة حتى يتمكّن المستدعي من استهلاك الإطارات المتراكمة أولًا؛ أما بقاء بايتات مبتورة غير مستهلكة عند نهاية التدفق فيُفرّغ المخزن ويُسمّم الحالة فورًا (`BufferError::TruncatedAtEof`):
 
 ```rust,lib
 const MAX_FRAME_BYTES: usize = 4 + 1024;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferError {
     Poisoned,
-    BodyTooLarge,
+    BufferOverflow,
     TruncatedAtEof,
 }
-
 pub struct StreamBufferGuard {
     buf: Vec<u8>,
     pos: usize,
     poisoned: bool,
 }
-
 impl StreamBufferGuard {
     pub fn new() -> Self {
         Self { buf: Vec::new(), pos: 0, poisoned: false }
     }
-
-    fn poison(&mut self, error: BufferError) -> BufferError {
-        self.buf.clear();
-        self.pos = 0;
-        self.poisoned = true;
-        error
-    }
-
     pub fn feed(&mut self, chunk: &[u8]) -> Result<(), BufferError> {
         if self.poisoned {
             return Err(BufferError::Poisoned);
         }
-        if self.buf.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
-            return Err(self.poison(BufferError::BodyTooLarge));
+        let unread = self.buf.len().saturating_sub(self.pos);
+        if unread.saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+            return Err(BufferError::BufferOverflow);
+        }
+        if self.pos > 0 && self.buf.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+            self.buf.copy_within(self.pos.., 0);
+            self.buf.truncate(unread);
+            self.pos = 0;
         }
         self.buf.extend_from_slice(chunk);
         Ok(())
     }
-
+    pub fn consume_frame(&mut self, frame_len: usize) -> Result<Option<&[u8]>, BufferError> {
+        if self.poisoned {
+            return Err(BufferError::Poisoned);
+        }
+        let end = self.pos.checked_add(frame_len).ok_or(BufferError::BufferOverflow)?;
+        if end > self.buf.len() {
+            return Ok(None);
+        }
+        let start = self.pos;
+        self.pos = end;
+        Ok(Some(&self.buf[start..end]))
+    }
     pub fn finish(&mut self) -> Result<(), BufferError> {
         if self.poisoned {
             return Err(BufferError::Poisoned);
         }
         if self.pos == self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
             return Ok(());
         }
-        Err(self.poison(BufferError::TruncatedAtEof))
+        self.buf.clear();
+        self.pos = 0;
+        self.poisoned = true;
+        Err(BufferError::TruncatedAtEof)
     }
 }
 ```
 
-**لماذا نجمع قواعد التسمّم في آلة حالة صارمة؟** في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs) تتّحد مسؤوليتا فحص الترويسة (`MiniDecoder`) وحراسة المخزن ونهاية التدفق (`StreamBufferGuard`) داخل حالة واحدة: كل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
+**لماذا نجمع قواعد التسمّم والضغط الخلفي في آلة حالة صارمة؟** في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs) تتّحد مسؤوليتا فحص الترويسة (`MiniDecoder`) وحراسة المخزن ونهاية التدفق (`StreamBufferGuard`) داخل حالة واحدة.
+
+يطبّق `feed` ضغطًا خلفيًا قابلًا للاسترداد (`BufferOverflow` بلا تسميم) بينما يحرّك `consume_frame` المؤشّر `pos`، وتغلق `self.poison(...)` الآلة نهائيًا عند أي بتر عند نهاية التدفق أو خطأ ترويسة قاتل (`Fail-Closed`).
 
 تعيد الآلة إطارًا مملوكًا من نوع `OwnedFrame` وفق إصدار `PROTOCOL_VERSION` وبسقوف `MAX_FRAME_LEN` و`DEFAULT_DECODER_MAX_BUF` في [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
 

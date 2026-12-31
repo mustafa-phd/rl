@@ -54,11 +54,11 @@ use libfuzzer_sys::fuzz_target;
 fuzz_target!(|data: &[u8]| {
     // يضخ libFuzzer ملايين البايتات الموجَّهة بالتغطية لاختبار محلّل الصيغة نفسه
     // أي panic! أو OOM (نفاد الذاكرة) أو timeout (مهلة) يُحفظ تحت fuzz/artifacts/ كعطل
-    let _ = my_crate::parse_tlv_fast(data);
+    let _ = my_crate::parse_tlv(data);
 });
 ```
 
-**كيف يلتقط `libFuzzer` الأعطال ويحفظها؟** تلغي `#![no_main]` نقطة الدخول القياسية ليديرها `libFuzzer` ويمرّر كل عينة عبر `fuzz_target!` إلى `parse_tlv_fast`، فيُحفظ أي انهيار تلقائيًا تحت `fuzz/artifacts/` لتقليصه بـ `tmin` وتحويله لاختبار `#[test]`.
+**كيف يلتقط `libFuzzer` الأعطال ويحفظها؟** تلغي `#![no_main]` نقطة الدخول القياسية ليديرها `libFuzzer` ويمرّر كل عينة عبر `fuzz_target!` إلى `parse_tlv`، فيُحفظ أي انهيار تلقائيًا تحت `fuzz/artifacts/` لتقليصه بـ `tmin` وتحويله لاختبار `#[test]`.
 
 ---
 
@@ -137,7 +137,7 @@ println!("differential oracle matched 5 boundary samples");
 
 **المشكلة:** تنفيذ `cargo check` أو `cargo build` ليس آمنًا على تبعية غير موثوقة؛ إذ ينفّذ `build.rs` أو `proc-macro` شيفرة اعتباطية بصلاحياتك على خادم **التكامل المستمر (`CI` — Continuous Integration)**.
 
-**التشبيه:** بناء مشروع غير موثوق بـ `cargo check` يشبه **استدعاء مقاول مجهول لتركيب قفل وإعطائه مفتاح الخزنة مسبقًا**: يستطيع سكربت `build.rs` خبيث قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو حقن باب خلفي داخل `OUT_DIR`.
+**التشبيه:** بناء مشروع غير موثوق بـ `cargo check` يشبه **استدعاء مقاول مجهول لتركيب قفل وإعطائه مفتاح الخزنة مسبقًا**: يستطيع سكربت `build.rs` خبيث قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو حقن باب خلفي داخل **مجلد مخرجات البناء المؤقت (`OUT_DIR` — متغير بيئة يمرّره Cargo إلى `build.rs`)**.
 
 لذلك نبني أربع بوابات دفاع: `Cargo.lock --locked`، و `cargo-audit` للثغرات المعروفة (**`CVE`** — *Common Vulnerabilities and Exposures*)، و `cargo-deny` للسياسات، و `cargo-vet` للمراجعة البشرية الاستباقية.
 
@@ -312,7 +312,7 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 
 - **اختراق جدار الـ `MAC` (*Message Authentication Code*):** في توقيع الويب `JWS HS256` والرموز الأمنية `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
 - **مُطهّرات الذاكرة والتزامن (`Sanitizers`) في `rustc`:** يوفّر `rustc` (على `nightly`) كلًا من **`ASan`** (مفعَّل افتراضيًا في `cargo-fuzz`) لأخطاء الذاكرة في `unsafe` وواجهة الدوال الأجنبية `FFI`، و **`MSan`** لقراءة الذاكرة غير المهيَّأة، و **`LSan`** لتسريبات الذاكرة، و **`TSan`** أو **`loom`** لسباقات البيانات المتزامنة (مع ملاحظة أن نموذج الذاكرة في `loom` دقيق لـ `Relaxed`/`Acquire`/`Release`/`AcqRel` لكنه لا يُنمذج دلالات الترتيب الكلّي لـ `SeqCst` بشكل كامل في جميع التداخلات).
-- **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم مُفسّر Rust الرسمي **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر `UBSan` على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
+- **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم مُفسّر Rust الرسمي **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر **مُطهّر السلوك غير المعرّف (`UBSan` — *UndefinedBehaviorSanitizer*)** على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
 ### 3. العروض المستعارة، إعادة استخدام مخازن المسودة، وميزانيات التخصيص الصادقة

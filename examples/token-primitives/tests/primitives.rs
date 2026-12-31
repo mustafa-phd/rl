@@ -304,7 +304,10 @@ fn constant_time_dummy_helpers_always_return_false() {
 
 #[test]
 fn hex_and_base64_helpers_roundtrip_and_reject_malformed_inputs() {
-    assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+    assert_eq!(
+        hex_encode(&[0x00, 0x0f, 0xa5, 0xff]),
+        Ok(String::from("000fa5ff"))
+    );
     assert_eq!(
         hex_decode_fixed::<4>("000fa5ff"),
         Some([0x00, 0x0f, 0xa5, 0xff])

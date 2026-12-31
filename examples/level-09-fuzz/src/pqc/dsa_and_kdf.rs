@@ -70,26 +70,38 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
 
     assert!(pqc::verify_ml_dsa_65(vk, message, valid_context, &sig));
 
-    let mut tampered_msg = message.to_vec();
-    if let Some(first) = tampered_msg.first_mut() {
-        *first ^= 0x01;
+    let mut tampered_msg_buf = [0u8; 257];
+    let tampered_msg_len = if message.is_empty() {
+        tampered_msg_buf[0] = 0x01;
+        1
     } else {
-        tampered_msg.push(0x01);
-    }
+        tampered_msg_buf[..message.len()].copy_from_slice(message);
+        tampered_msg_buf[0] ^= 0x01;
+        message.len()
+    };
     assert!(!pqc::verify_ml_dsa_65(
         vk,
-        &tampered_msg,
+        &tampered_msg_buf[..tampered_msg_len],
         valid_context,
         &sig
     ));
 
-    let mut tampered_ctx = valid_context.to_vec();
-    if tampered_ctx.len() < 255 {
-        tampered_ctx.push(0x01);
+    let mut tampered_ctx_buf = [0u8; 255];
+    let tampered_ctx_len = if valid_context.len() < 255 {
+        tampered_ctx_buf[..valid_context.len()].copy_from_slice(valid_context);
+        tampered_ctx_buf[valid_context.len()] = 0x01;
+        valid_context.len() + 1
     } else {
-        tampered_ctx[0] ^= 0x01;
-    }
-    assert!(!pqc::verify_ml_dsa_65(vk, message, &tampered_ctx, &sig));
+        tampered_ctx_buf.copy_from_slice(valid_context);
+        tampered_ctx_buf[0] ^= 0x01;
+        255
+    };
+    assert!(!pqc::verify_ml_dsa_65(
+        vk,
+        message,
+        &tampered_ctx_buf[..tampered_ctx_len],
+        &sig
+    ));
 
     // جولة فك ترميز التوقيع الصالح والعبث بترميز التوقيع والبايتات الخام عبر Signature::<MlDsa65>::decode.
     let encoded = sig.encode();
@@ -275,7 +287,12 @@ pub fn fuzz_hmac_framing(data: &[u8]) {
         hmac_framing::DomainHmacVerifier::new(domain, "FuzzDomainVerifier", verifier_key);
     let other_verifier =
         hmac_framing::DomainHmacVerifier::new(other_domain, "FuzzOtherDomain", verifier_key);
-    assert_eq!(format!("{verifier:?}"), "FuzzDomainVerifier([REDACTED])");
+    let mut dbg_buf = [0u8; 64];
+    let mut dbg_cursor = std::io::Cursor::new(&mut dbg_buf[..]);
+    std::io::Write::write_fmt(&mut dbg_cursor, format_args!("{verifier:?}"))
+        .expect("redacted verifier debug label fits in 64 bytes");
+    let dbg_len = usize::try_from(dbg_cursor.position()).expect("cursor position fits in usize");
+    assert_eq!(&dbg_buf[..dbg_len], b"FuzzDomainVerifier([REDACTED])");
 
     let actual_dom_tag = verifier.compute_tag(parts_slice);
     let mut ref_dom_mac = Hmac::<Sha256>::new_from_slice(&verifier_key)

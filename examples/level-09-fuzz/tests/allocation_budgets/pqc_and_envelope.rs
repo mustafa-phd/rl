@@ -24,14 +24,14 @@ pub(crate) fn assert_pqc_hkdf_hmac_and_envelope_fuzz_budgets() {
     // 3) fuzz_hmac_framing
     let hmac_input = vec![0x5Cu8; 80];
     fuzz_hmac_framing(&hmac_input);
-    ALLOC.assert_max_allocs("fuzz_hmac_framing steady-state", AllocDelta::new(4, 2), || {
+    ALLOC.assert_max_allocs("fuzz_hmac_framing steady-state", AllocDelta::new(4, 0), || {
         fuzz_hmac_framing(&hmac_input)
     });
 
     // 4) fuzz_ml_dsa_65
     let dsa_input = vec![0x6Du8; 96];
     fuzz_ml_dsa_65(&dsa_input);
-    ALLOC.assert_max_allocs("fuzz_ml_dsa_65 steady-state", AllocDelta::new(16, 2), || {
+    ALLOC.assert_max_allocs("fuzz_ml_dsa_65 steady-state", AllocDelta::new(16, 0), || {
         fuzz_ml_dsa_65(&dsa_input)
     });
 

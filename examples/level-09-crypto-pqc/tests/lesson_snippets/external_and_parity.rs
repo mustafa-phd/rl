@@ -329,9 +329,26 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
         l93_ext_build_hybrid_ikm::build_hybrid_ikm(&SecretKeyBytes::new(x_sec), &[0u8; 32]),
         Err(l93_ext_build_hybrid_ikm::HybridIkmError::ZeroSharedSecret)
     );
+}
 
-    // 6) StreamBufferGuard feed() -> TruncatedAtEof reachability
+#[test]
+fn l91_stream_guard_and_l94_external_snippets_enforce_bounds() {
+    // StreamBufferGuard: non-poisoning BufferOverflow, consume_frame advancing pos, and EOF poisoning
     let mut guard = l91_stream_buffer_guard::StreamBufferGuard::new();
+    let oversized = vec![0xAAu8; 4 + 1025];
+    assert_eq!(
+        guard.feed(&oversized),
+        Err(l91_stream_buffer_guard::BufferError::BufferOverflow)
+    );
+    // Overflow must NOT poison the guard.
+    assert_eq!(guard.feed(&[0x01, 0x00, 0x00, 0x02, b'o', b'k']), Ok(()));
+    assert_eq!(
+        guard.consume_frame(6),
+        Ok(Some(&[0x01, 0x00, 0x00, 0x02, b'o', b'k'][..]))
+    );
+    assert_eq!(guard.consume_frame(1), Ok(None));
+    assert_eq!(guard.finish(), Ok(()));
+    // Trailing unconsumed bytes at EOF must poison.
     assert_eq!(guard.feed(&[0x01, 0x00]), Ok(()));
     assert_eq!(
         guard.finish(),
@@ -341,14 +358,166 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
         guard.feed(&[0x00]),
         Err(l91_stream_buffer_guard::BufferError::Poisoned)
     );
+}
 
-    // 7) Level 9.5 split VM decoder & ELF64 header validator snippets
+#[test]
+fn l95_split_vm_and_elf64_snippets_behavioral_coverage() {
+    // Level 9.5 split VM & ELF64 snippets (100% coverage)
+    l95_host_emit::run();
+    let mut emit_out = [0i64; 2];
+    let mut emit_len = 0usize;
+    assert_eq!(
+        l95_host_emit::host_emit(0, &mut emit_out, &mut emit_len, 1),
+        Err(l95_host_emit::HostEmitError::MissingCapability)
+    );
+    assert_eq!(
+        l95_host_emit::host_emit(l95_host_emit::CAP_EMIT, &mut emit_out, &mut emit_len, 10),
+        Ok(())
+    );
+    assert_eq!(
+        l95_host_emit::host_emit(l95_host_emit::CAP_EMIT, &mut emit_out, &mut emit_len, 20),
+        Ok(())
+    );
+    assert_eq!(
+        l95_host_emit::host_emit(l95_host_emit::CAP_EMIT, &mut emit_out, &mut emit_len, 30),
+        Err(l95_host_emit::HostEmitError::OutputBufferFull)
+    );
+
     l95_decode_instruction::run();
     assert_eq!(
         l95_decode_instruction::decode_instruction(&[9], 0),
         Some((l95_decode_instruction::DecodedInstr::Emit, 1))
     );
+    assert_eq!(
+        l95_decode_instruction::decode_instruction(&[11, 4], 0),
+        Some((l95_decode_instruction::DecodedInstr::Jnz(4), 2))
+    );
+    assert_eq!(l95_decode_instruction::decode_instruction(&[99], 0), None);
+
+    l95_verify_program::run();
+    assert!(l95_verify_program::verify_program(&[6, 3, 1, 9, 0]).is_none());
+    assert!(l95_verify_program::verify_program(&[0u8; 257]).is_none());
+    let verified = l95_verify_program::verify_program(&[1, 7, 11, 0, 0]).expect("valid Jnz");
+    assert_eq!(verified.as_bytes().len(), 5);
+
+    l95_vm_stack::run();
+    let mut stack = l95_vm_stack::VmStack::new();
+    assert_eq!(stack.pop(), Err(l95_vm_stack::SandboxError::StackUnderflow));
+    for val in 1..=4 {
+        assert_eq!(stack.push(val), Ok(()));
+    }
+    assert_eq!(
+        stack.push(5),
+        Err(l95_vm_stack::SandboxError::StackOverflow)
+    );
+    assert_eq!(stack.pop(), Ok(4));
+
+    let sandbox_prog = l95_verify_program::verify_program(&[1, 42, 1, 1, 11, 8, 1, 99, 1, 7, 9, 0])
+        .expect("valid sandbox program with Jnz and Emit");
+    let sandbox_wrapped = l95_run_sandbox::VerifiedProgram::from_verified(sandbox_prog.as_bytes());
+    assert_eq!(
+        l95_run_sandbox::run_sandbox(&sandbox_wrapped, 16, l95_run_sandbox::CAP_EMIT),
+        Ok((42, 1))
+    );
+    assert_eq!(
+        l95_run_sandbox::run_sandbox(&sandbox_wrapped, 16, 0),
+        Err(l95_run_sandbox::SandboxError::CapabilityDenied)
+    );
+    let loop_prog = l95_verify_program::verify_program(&[6, 0]).expect("valid self-loop Jmp");
+    let loop_wrapped = l95_run_sandbox::VerifiedProgram::from_verified(loop_prog.as_bytes());
+    assert_eq!(
+        l95_run_sandbox::run_sandbox(&loop_wrapped, 4, 0),
+        Err(l95_run_sandbox::SandboxError::OutOfFuel)
+    );
+}
+
+#[test]
+fn l95_split_elf64_and_l91_l94_external_snippets_behavioral_coverage() {
     assert!(l95_validate_elf64_header::validate_elf64_header(&[0u8; 64]).is_none());
+    let mut valid_elf = [0u8; 64];
+    valid_elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    valid_elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    valid_elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    valid_elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+    valid_elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    valid_elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(
+        l95_validate_elf64_header::validate_elf64_header(&valid_elf),
+        Some(l95_validate_elf64_header::Elf64HeaderInfo {
+            phdr_offset: 64,
+            phdr_entry_size: 56,
+            phdr_count: 2,
+        })
+    );
+
+    let phdr_img = [0u8; 176];
+    let good_hdr = l95_locate_phdr_table::Elf64HeaderInfo {
+        phdr_offset: 64,
+        phdr_entry_size: 56,
+        phdr_count: 2,
+    };
+    assert_eq!(
+        l95_locate_phdr_table::locate_phdr_table(&phdr_img, good_hdr).map(<[u8]>::len),
+        Some(112)
+    );
+    let overlapping_hdr = l95_locate_phdr_table::Elf64HeaderInfo {
+        phdr_offset: 32,
+        phdr_entry_size: 56,
+        phdr_count: 1,
+    };
+    assert_eq!(
+        l95_locate_phdr_table::locate_phdr_table(&phdr_img, overlapping_hdr),
+        None
+    );
+
+    let mut phdr_entry = [0u8; 56];
+    phdr_entry[0..4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    phdr_entry[4..8].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+    phdr_entry[8..16].copy_from_slice(&64u64.to_le_bytes()); // offset
+    phdr_entry[32..40].copy_from_slice(&128u64.to_le_bytes()); // filesz
+    phdr_entry[40..48].copy_from_slice(&256u64.to_le_bytes()); // memsz
+    assert_eq!(
+        l95_summarize_pt_load::summarize_pt_load(&phdr_entry, 256),
+        Some((1, 128))
+    );
+    phdr_entry[4..8].copy_from_slice(&7u32.to_le_bytes()); // PF_R | PF_W | PF_X (W^X violation)
+    assert_eq!(
+        l95_summarize_pt_load::summarize_pt_load(&phdr_entry, 256),
+        None
+    );
+
+    // 8) External-crate snippets: bytes (Lesson 9.1) and arbitrary (Lesson 9.4)
+    let mut bbuf = bytes::BytesMut::from(&[0x01u8, 0x05, 0x00, 0x02, b'o', b'k'][..]);
+    let decoded_frame = l91_ext_try_decode_zero_copy::try_decode_zero_copy(&mut bbuf, 1024)
+        .expect("valid bytes frame")
+        .expect("complete frame");
+    assert_eq!(&decoded_frame[..], b"ok");
+    assert!(bbuf.is_empty());
+    let mut bad_bbuf = bytes::BytesMut::from(&[0x01u8, 0x80, 0x00, 0x00][..]);
+    assert_eq!(
+        l91_ext_try_decode_zero_copy::try_decode_zero_copy(&mut bad_bbuf, 1024),
+        Err(l91_ext_try_decode_zero_copy::ZeroCopyFrameError::InvalidFlags)
+    );
+    assert!(bad_bbuf.is_empty());
+
+    let mut arb_in = arbitrary::Unstructured::new(&[0xFF, 0x02, b'a', b'b', b'c']);
+    let spec: l94_ext_bounded_frame_spec::BoundedFrameSpec<'_> =
+        arbitrary::Arbitrary::arbitrary(&mut arb_in).expect("arbitrary BoundedFrameSpec");
+    assert_eq!(spec.flags & !0x0F, 0);
+    assert!(spec.payload.len() <= 1024);
+    let mut empty_arb = arbitrary::Unstructured::new(&[]);
+    let empty_spec: l94_ext_bounded_frame_spec::BoundedFrameSpec<'_> =
+        arbitrary::Arbitrary::arbitrary(&mut empty_arb)
+            .expect("empty unstructured input yields zeroed empty BoundedFrameSpec");
+    assert_eq!(empty_spec.flags, 0);
+    assert!(empty_spec.payload.is_empty());
+
+    let oversized = vec![0xFFu8; 2048];
+    let mut big_arb = arbitrary::Unstructured::new(&oversized);
+    let big_spec: l94_ext_bounded_frame_spec::BoundedFrameSpec<'_> =
+        arbitrary::Arbitrary::arbitrary(&mut big_arb).expect("oversized arbitrary input");
+    assert_eq!(big_spec.flags & !0x0F, 0);
+    assert!(big_spec.payload.len() <= 1024);
 
     // Verify ErrorKind import used for clarity
     let mut buf = vec![0xAA; 4];
