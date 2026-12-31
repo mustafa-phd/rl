@@ -22,7 +22,6 @@ pub mod symbol_resolver;
 pub mod taint;
 pub mod walker;
 mod walker_queries;
-
 pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 #[rustfmt::skip]
 pub use aliases::{alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name};
@@ -46,7 +45,8 @@ use pat_expr::unwrap_transparent_expr;
 pub use pat_expr::{collect_pat_idents, pat_binds_ident, type_root_ident, unwrap_transparent_type};
 #[rustfmt::skip]
 pub use scope::{LexicalScopeStack, RefCellScopeGuard, ScopeGuard, ScopeStack, push_refcell_scope, with_dual_owner_scope, with_owner_scope, with_owner_scope_and_saved};
-pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
+#[rustfmt::skip]
+pub use source::{CallableIndex, CallableKind, CallableRef, FilteredAstView, ParsedBlock, ParsedSource};
 #[cfg(feature = "taint")]
 #[rustfmt::skip]
 pub use taint::{

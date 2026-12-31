@@ -1,17 +1,13 @@
 //! قواعد `DrillContract` القابلة لإعادة الاستخدام لفحوصات بوابات الاستدعاء الملوّث،
 //! وتظليل الرموز، والأقنعة خالية التفرّع، وحماية `Spectre v1`، والفحص ثابت الزمن بين الدوال.
 
-use std::collections::HashSet;
-
+use crate::reachability::reachable_callable_bodies;
 use crate::symbol_shadow::{
     FnDefPolicy, UseImportPolicy, check_fn_local_shadowing, check_symbol_shadowing,
 };
 use ex_ast_core::ast::{FnBody, ParsedSource};
 
-use super::{
-    check_black_box_shadowing, collect_item_fn_names, collect_safe_ct_helper_names,
-    fn_has_ct_eq_impl,
-};
+use super::{check_black_box_shadowing, collect_safe_ct_helper_names, fn_has_ct_eq_impl};
 
 #[derive(Clone, Copy)]
 pub(crate) enum TargetKind {
@@ -43,27 +39,9 @@ pub(crate) fn fn_or_local_callees_have_loop_early_exit(
     if body.has_loop_early_exit() {
         return true;
     }
-    let mut fn_names = Vec::new();
-    collect_item_fn_names(&parsed.file().items, &mut fn_names);
-    let mut visited: HashSet<&str> = HashSet::new();
-    fn dfs<'a>(
-        parsed: &ParsedSource,
-        cur: &FnBody<'_>,
-        fn_names: &'a [String],
-        visited: &mut HashSet<&'a str>,
-    ) -> bool {
-        for name in fn_names {
-            if cur.contains_call(name) && visited.insert(name.as_str()) {
-                for callee in parsed.fn_bodies(name) {
-                    if callee.has_loop_early_exit() || dfs(parsed, &callee, fn_names, visited) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-    dfs(parsed, body, &fn_names, &mut visited)
+    reachable_callable_bodies(parsed, body)
+        .iter()
+        .any(|(_, callee)| callee.has_loop_early_exit())
 }
 
 fn resolve_target<'a>(
@@ -141,6 +119,14 @@ pub(crate) fn eval_method_calls_guarded(
     method_name: &str,
     callees: &[&str],
 ) -> Result<(), String> {
+    check_symbol_shadowing(
+        parsed,
+        label,
+        callees,
+        FnDefPolicy::ForbidAllFnDefs,
+        UseImportPolicy::std_globs_and_paths(&[]),
+        "استدعِ الأساليب المطلوبة مباشرةً دون تعريف دوال وهمية أو إعادة تسمية استيرادات تظلّلها.",
+    )?;
     let body = parsed.unique_method_body(label, type_name, method_name)?;
     let method_label = format!("{type_name}::{method_name}");
     check_fn_local_shadowing(&body, &method_label, callees)?;
@@ -349,15 +335,9 @@ fn body_has_tainted_short_circuit(
     safe_refs: &[&str],
 ) -> bool {
     let only_verified_delegate_in_file = match (delegate_method, delegate_ok) {
-        (Some(delegate_name), true) => {
-            let mut local_fns = Vec::new();
-            collect_item_fn_names(&parsed.file().items, &mut local_fns);
-            !local_fns.iter().any(|name| {
-                name != delegate_name
-                    && !safe_refs.contains(&name.as_str())
-                    && body.contains_call(name)
-            })
-        }
+        (Some(delegate_name), true) => !parsed.callable_index().callable_names().any(|name| {
+            name != delegate_name && !safe_refs.contains(&name) && body.contains_call(name)
+        }),
         _ => false,
     };
     if only_verified_delegate_in_file {

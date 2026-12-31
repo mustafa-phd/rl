@@ -487,42 +487,25 @@ pub(crate) fn eval_gateway_ct_flows(
     Ok(())
 }
 
-pub(crate) fn collect_item_fn_names(items: &[syn::Item], out: &mut Vec<String>) {
-    for item in items {
-        match item {
-            syn::Item::Fn(item_fn) => out.push(item_fn.sig.ident.to_string()),
-            syn::Item::Impl(item_impl) => {
-                for impl_item in &item_impl.items {
-                    if let syn::ImplItem::Fn(method) = impl_item {
-                        out.push(method.sig.ident.to_string());
-                    }
-                }
-            }
-            syn::Item::Mod(item_mod) => {
-                if let Some((_, sub_items)) = &item_mod.content {
-                    collect_item_fn_names(sub_items, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 pub(crate) fn collect_safe_ct_helper_names(
     parsed: &ParsedSource,
     root_fn_name: &str,
 ) -> Vec<String> {
     let mut safe = vec!["ct_eq".to_string(), "constant_time_eq".to_string()];
-    let mut remaining = Vec::new();
-    collect_item_fn_names(&parsed.file().items, &mut remaining);
+    let mut remaining: Vec<String> = Vec::new();
+    for name in parsed.callable_index().callable_names() {
+        if name != root_fn_name
+            && !safe.iter().any(|existing| existing == name)
+            && !remaining.iter().any(|existing| existing == name)
+        {
+            remaining.push(name.to_owned());
+        }
+    }
     loop {
         let mut added = false;
         let mut next_remaining = Vec::with_capacity(remaining.len());
         for name in remaining {
-            if name == root_fn_name || safe.iter().any(|existing| existing == &name) {
-                continue;
-            }
-            let bodies = parsed.fn_bodies(&name);
+            let bodies: Vec<FnBody<'_>> = parsed.callables_named(&name).map(|c| c.body).collect();
             if bodies.is_empty() {
                 continue;
             }

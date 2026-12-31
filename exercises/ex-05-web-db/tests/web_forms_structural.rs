@@ -227,6 +227,36 @@ impl ServerSessionStore {
                 "let _ = session_id;",
             ),
         ),
+        (
+            "top-level dummy fn remove shadowing ServerSessionStore::revoke_session",
+            &format!(
+                "fn remove(_id: &str) -> Option<()> {{ Some(()) }}\n{}",
+                valid_upload_and_session.replace(
+                    "self.entries.remove(session_id).ok_or(SessionStoreError::UnknownSession)?;",
+                    "let _ = remove(session_id);",
+                )
+            ),
+        ),
+        (
+            "top-level dummy fn insert shadowing ServerSessionStore::rotate_session",
+            &format!(
+                "fn insert(_k: String, _v: ()) {{}}\n{}",
+                valid_upload_and_session.replace(
+                    "self.entries.insert(new_id.to_string(), SessionEntry { subject: entry.subject, expires_at_unix: now_unix + self.ttl_secs });",
+                    "insert(new_id.to_string(), ());",
+                )
+            ),
+        ),
+        (
+            "use alias shadowing remove in ServerSessionStore",
+            &format!(
+                "use core::convert::identity as remove;\n{}",
+                valid_upload_and_session.replace(
+                    "self.entries.remove(session_id).ok_or(SessionStoreError::UnknownSession)?;",
+                    "let _ = remove(session_id);",
+                )
+            ),
+        ),
     ]);
 }
 

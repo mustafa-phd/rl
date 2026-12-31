@@ -2,6 +2,7 @@
 //! واستعلامات الدوال والسمات والـ `use` والماكرو والاستدعاءات وStrict Provenance.
 
 mod cache;
+mod callable_index;
 mod queries;
 
 use cache::{
@@ -9,6 +10,7 @@ use cache::{
     infer_crate_root_from_canonical,
 };
 pub use cache::{FilteredAstView, MAX_CACHED_SOURCES};
+pub use callable_index::{CallableIndex, CallableKind, CallableRef};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -279,6 +281,19 @@ impl ParsedSource {
         self.ast.local_type_resolver.get_or_init(|| {
             crate::shared::LocalTypeResolver::from_file(&self.ast.file).into_owned()
         })
+    }
+
+    /// يعيد فهرس الدوال والأساليب القابلة للاستدعاء المبني كسولًا لمرة واحدة والمخبّأ عبر `OnceLock`.
+    #[must_use]
+    pub fn callable_index(&self) -> &CallableIndex {
+        self.ast
+            .callable_index
+            .get_or_init(|| CallableIndex::build(&self.ast.file))
+    }
+
+    /// يسترجع جميع العناصر الإنتاجية القابلة للاستدعاء التي تحمل الاسم `name` بزمن `O(1)`.
+    pub fn callables_named(&self, name: &str) -> impl Iterator<Item = CallableRef<'_>> + '_ {
+        self.callable_index().resolve_by_name(self.file(), name)
     }
 
     /// يعيد الفهرس الموسّع أحادي التمريرة المبني كسولًا لمرة واحدة لكل `(ParsedSource, skip_cfg_test)`.
