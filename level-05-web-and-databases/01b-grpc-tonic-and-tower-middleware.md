@@ -170,13 +170,13 @@ pub trait Layer<S> {
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tower = "0.5" و tokio = "1"]
 use std::{
-    convert::Infallible, future::Future, net::SocketAddr, pin::Pin,
-    task::{Context, Poll}, time::Duration,
+    convert::Infallible, future::Future, pin::Pin,
+    task::{Context, Poll},
 };
 use tonic::{
     Request, Response, Status, body::BoxBody, client::Grpc as ClientGrpc,
     codec::ProstCodec, codegen::http::{self, uri::PathAndQuery},
-    server::{Grpc as ServerGrpc, NamedService, UnaryService}, transport::{Endpoint, Server},
+    server::{Grpc as ServerGrpc, NamedService, UnaryService},
 };
 use tower::Service;
 
@@ -224,13 +224,7 @@ impl Service<http::Request<BoxBody>> for GreeterServer {
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let addr: SocketAddr = "127.0.0.1:50051".parse()?;
-    let server_task = tokio::spawn(async move {
-        Server::builder().add_service(GreeterServer).serve(addr).await
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
-    let mut client = ClientGrpc::new(channel);
+    let mut client = ClientGrpc::new(GreeterServer);
     client.ready().await?;
     let path = PathAndQuery::from_static(SAY_HELLO_PATH);
     let reply = client
@@ -242,7 +236,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?
         .into_inner();
     println!("reply={}", reply.text);
-    server_task.abort();
+    // reply=Hello, Nadia!
     Ok(())
 }
 ```
@@ -376,23 +370,30 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.call_count);
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
-use std::{convert::Infallible, net::SocketAddr, time::Duration};
-use tonic::{body::BoxBody, codegen::http, server::NamedService, transport::{Error, Server}};
+use std::{convert::Infallible, time::Duration};
+use tonic::{body::BoxBody, codegen::http, server::NamedService};
 use tower::{
-    buffer::BufferLayer, limit::ConcurrencyLimitLayer, timeout::TimeoutLayer, Service,
-    ServiceBuilder,
+    BoxError, Service, ServiceBuilder, buffer::BufferLayer,
+    limit::ConcurrencyLimitLayer, timeout::TimeoutLayer,
 };
-async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error> where
-    S: NamedService + Clone + Send + 'static
+
+fn build_grpc_stack<S>(
+    svc: S,
+) -> impl Service<http::Request<BoxBody>, Error = BoxError> + Clone
+where
+    S: NamedService
+        + Clone
+        + Send
+        + 'static
         + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
     S::Future: Send + 'static,
 {
-    let layers = ServiceBuilder::new()
+    ServiceBuilder::new()
         .layer(tower_http::trace::TraceLayer::new_for_grpc())
         .layer(TimeoutLayer::new(Duration::from_secs(3)))
         .layer(BufferLayer::new(128))
-        .layer(ConcurrencyLimitLayer::new(64));
-    Server::builder().layer(layers).add_service(svc).serve(addr).await
+        .layer(ConcurrencyLimitLayer::new(64))
+        .service(svc)
 }
 ```
 

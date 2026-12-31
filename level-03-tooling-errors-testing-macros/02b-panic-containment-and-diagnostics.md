@@ -270,7 +270,7 @@ fn parse_policy_port(raw: &str) -> Result<u16> {
 
 ## توقّع النتيجة
 
-ما قيمة `result` بعد تنفيذ الكتلة التالية؟
+ما قيمة `outcome` بعد تنفيذ الكتلة التالية؟
 
 ```rust
 use std::panic;
@@ -279,13 +279,14 @@ let result = panic::catch_unwind(|| {
     let nums = [10u32, 20];
     nums[0] + nums[1]
 });
-println!("ok={:?}", result.ok());
+let outcome = result.ok();
+println!("ok={outcome:?}");
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`ok=Some(30)`**؛ لأن الإغلاق لم يذعر، فعادت `catch_unwind` بـ `Ok(30)` ثم حوّلتها `.ok()` إلى `Some(30)`.
+سيطبع **`ok=Some(30)`**؛ لأن الإغلاق لم يذعر، فعادت `catch_unwind` بـ `Ok(30)` ثم نقلت `.ok()` القيمة إلى `outcome` على هيئة `Some(30)`.
 
 </details>
 

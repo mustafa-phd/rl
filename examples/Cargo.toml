@@ -57,12 +57,15 @@ base64ct = { version = "1.8", features = ["alloc"] }
 blake2 = { version = "0.11", features = ["zeroize"] }
 bounded-io-primitives = { path = "bounded-io-primitives" }
 bytes = "1"
+cap-std = "3"
 cc = "1"
 chacha20 = { version = "0.9", features = ["zeroize"] }
 checksum-primitives = { path = "checksum-primitives" }
 clap = { version = "4", features = ["derive"] }
 criterion = "0.5"
 ed25519-dalek = { version = "2", features = ["zeroize"] }
+embedded-hal = "1.0"
+embedded-hal-mock = { version = "0.11", default-features = false, features = ["eh1"] }
 getrandom = "0.4"
 graphql-guard-primitives = { path = "graphql-guard-primitives" }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
@@ -70,6 +73,7 @@ hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 http-body-util = "0.1"
 idempotency-primitives = { path = "idempotency-primitives" }
+landlock = "0.4"
 level-03-core-lib = { path = "level-03-core-lib" }
 level-03-derive = { path = "level-03-derive" }
 level-09-crypto-pqc = { path = "level-09-crypto-pqc" }
@@ -90,8 +94,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 rl-alloc-counter = { path = "rl-alloc-counter" }
 rl-snippet-harness = { path = "rl-snippet-harness" }
 rl-test-utils = { path = "rl-test-utils" }
+rustix = { version = "1", features = ["stdio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
+seccompiler = "0.5"
 secret-primitives = { path = "secret-primitives" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

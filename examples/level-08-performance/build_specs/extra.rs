@@ -48,11 +48,7 @@ fn extra_specs_part1() -> Vec<SnippetSpec<'static>> {
             "02-profiling-and-benchmarking.md",
             &["use criterion::{criterion_group, criterion_main, Criterion};", "fn sum_squares("],
         )
-        .with_replacements(&[
-            ("use criterion::{criterion_group, criterion_main, Criterion};", "use criterion::Criterion;"),
-            ("fn sum_squares(", "pub(crate) fn sum_squares("),
-            ("criterion_group!(benches, bench_sum);\ncriterion_main!(benches);", ""),
-        ]),
+        .with_replacements(&[("fn sum_squares(", "pub(crate) fn sum_squares(")]),
         SnippetSpec::new(
             "l83_scratch_buffer_reuse",
             "03-zero-allocation-and-hot-paths.md",

@@ -10,6 +10,7 @@ use axum::{
 use http_body_util::BodyExt;
 use std::collections::HashMap;
 use std::future::{Ready, ready};
+use std::marker::PhantomData;
 use std::task::{Context, Poll};
 use token_primitives::{ApiKeyPepper, compute_hs256_mac_pae};
 use tonic::server::UnaryService;
@@ -166,28 +167,26 @@ async fn l51b_external_grpc_prost_and_tower_blocks_work_in_process() {
         l51b_ext_greeter_server::SAY_HELLO_PATH,
         "/greeter.Greeter/SayHello"
     );
+    assert!(l51b_ext_greeter_server::run_demo().await.is_ok());
+
+    // Block 10: tonic + tower + tower-http build_grpc_stack middleware stack
+    let stacked = l51b_ext_serve_grpc::build_grpc_stack(l51b_ext_greeter_server::GreeterServer);
+    let grpc_resp = stacked
+        .oneshot(tonic::codegen::http::Request::new(tonic::body::empty_body()))
+        .await;
+    assert!(grpc_resp.is_ok());
 }
 
 #[tokio::test]
 async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
-    // Block 0: async-graphql QueryRoot::ok served over Axum Router::oneshot
+    // Block 0: async-graphql QueryRoot::ok served via real axum::Router + graphql_handler
     let schema0 = Schema::new(
         l51c_ext_graphql_axum_ok::QueryRoot,
         EmptyMutation,
         EmptySubscription,
     );
     let router0 = Router::new()
-        .route(
-            "/graphql",
-            post(
-                |State(schema): State<
-                    Schema<l51c_ext_graphql_axum_ok::QueryRoot, EmptyMutation, EmptySubscription>,
-                >,
-                 Json(req): Json<async_graphql::Request>| async move {
-                    Json(schema.execute(req).await)
-                },
-            ),
-        )
+        .route("/graphql", post(l51c_ext_graphql_axum_ok::graphql_handler))
         .with_state(schema0);
     let resp0 = router0
         .oneshot(
@@ -203,6 +202,33 @@ async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
     assert_eq!(resp0.status(), StatusCode::OK);
     let body0 = body_text(resp0).await;
     assert!(body0.contains(r#""ok":true"#), "unexpected body: {body0}");
+
+    // Block 8: per-request RequestBatchLoader handler via Axum Router::oneshot
+    let dl_schema = Schema::new(
+        l51c_ext_graphql_dataloader_handler::QueryRoot,
+        EmptyMutation,
+        EmptySubscription,
+    );
+    let dl_router = Router::new()
+        .route(
+            "/graphql",
+            post(l51c_ext_graphql_dataloader_handler::graphql_dataloader_handler),
+        )
+        .with_state(dl_schema);
+    let dl_resp = dl_router
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/graphql")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"query":"{ ping }"}"#))
+                .expect("dataloader graphql req"),
+        )
+        .await
+        .expect("dataloader graphql resp");
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let dl_body = body_text(dl_resp).await;
+    assert!(dl_body.contains(r#""ping":true"#), "unexpected ping: {dl_body}");
 
     // Block 1: SimpleObject User + QueryRoot::user(id)
     let schema1 = Schema::new(
@@ -284,7 +310,7 @@ async fn l52_l53_l54_external_db_auth_and_ammonia_blocks_work_offline() {
     let mac = compute_hs256_mac_pae(&key, &[b"token-envelope-v1", payload]);
     assert!(
         l53_ext_token_envelope_typestate::auth::verify(
-            l53_ext_token_envelope_typestate::auth::new_raw(),
+            l53_ext_token_envelope_typestate::auth::TokenEnvelope(PhantomData),
             &key,
             payload,
             mac.as_slice(),
@@ -293,7 +319,7 @@ async fn l52_l53_l54_external_db_auth_and_ammonia_blocks_work_offline() {
     );
     assert!(
         l53_ext_token_envelope_typestate::auth::verify(
-            l53_ext_token_envelope_typestate::auth::new_raw(),
+            l53_ext_token_envelope_typestate::auth::TokenEnvelope(PhantomData),
             &key,
             payload,
             &[0u8; 32],

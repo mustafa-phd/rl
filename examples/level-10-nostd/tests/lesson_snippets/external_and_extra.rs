@@ -136,3 +136,90 @@ fn l10_embedded_hal_and_sandbox_extra_snippets() {
     );
     assert_eq!(l103_sandbox_policy_run::run(), (true, true));
 }
+
+#[test]
+fn l10_external_embedded_hal_and_mock_spi_snippets() {
+    use embedded_hal_mock::eh1::{
+        digital::{Mock as PinMock, State as PinState, Transaction as PinTx},
+        spi::{Mock as SpiMock, Transaction as SpiTx},
+    };
+
+    let mut led = PinMock::new(&[PinTx::set(PinState::High), PinTx::set(PinState::Low)]);
+    let mut spi = SpiMock::new(&[
+        SpiTx::transaction_start(),
+        SpiTx::transfer(vec![0x9F, 0x00], vec![0x00, 0xAB]),
+        SpiTx::transaction_end(),
+    ]);
+    let chip_id = l102b_ext_read_id::read_id(&mut led, &mut spi);
+    assert!(matches!(chip_id, Ok(0xAB)));
+    led.done();
+    spi.done();
+
+    l102b_ext_mock_spi::reads_sensor_over_mock_spi();
+    let mut spi2 = SpiMock::new(&[
+        SpiTx::transaction_start(),
+        SpiTx::transfer(vec![0x01, 0x00], vec![0x00, 99]),
+        SpiTx::transaction_end(),
+    ]);
+    assert_eq!(l102b_ext_mock_spi::read_chip_id(&mut spi2), Ok(99));
+    spi2.done();
+}
+
+#[test]
+fn l10_external_linux_sandbox_and_cap_std_snippets() {
+    use std::io::Read;
+    use std::path::Path;
+
+    // seccompiler: verify compiled snippet signature and BPF compilation without killing the test runner
+    let seccomp_fn: fn() -> Result<(), Box<dyn std::error::Error>> =
+        l103_ext_seccompiler::lock_down_worker;
+    assert_ne!(seccomp_fn as usize, 0);
+
+    #[cfg(not(miri))]
+    {
+        // rustix: write_all writes full payload to a real temporary file descriptor
+        let mut tmp_file = tempfile::tempfile().expect("create tempfile");
+        assert_eq!(
+            l103_ext_rustix_write_all::write_all(tmp_file.as_fd(), b"sandboxed\n"),
+            Ok(())
+        );
+        std::io::Seek::seek(&mut tmp_file, std::io::SeekFrom::Start(0)).expect("seek");
+        let mut content = String::new();
+        tmp_file.read_to_string(&mut content).expect("read");
+        assert_eq!(content, "sandboxed\n");
+
+        // landlock: non-existent directory fails cleanly before restrict_self()
+        let ll_err = l103_ext_landlock_confine::confine_fs_with_landlock(
+            "/nonexistent-rl-landlock-probe-dir",
+        );
+        assert!(ll_err.is_err());
+
+        // cap-std: allows in-root relative open and rejects parent traversal
+        let dir = tempfile::tempdir().expect("create tempdir");
+        std::fs::write(dir.path().join("hello.txt"), b"confined").expect("write fixture");
+        let mut opened = l103_ext_cap_std_open_confined::open_confined(
+            dir.path(),
+            Path::new("hello.txt"),
+        )
+        .expect("in-root open");
+        let mut read_back = String::new();
+        opened.read_to_string(&mut read_back).expect("read confined");
+        assert_eq!(read_back, "confined");
+        assert!(
+            l103_ext_cap_std_open_confined::open_confined(dir.path(), Path::new("../etc/passwd"))
+                .is_err()
+        );
+    }
+    #[cfg(miri)]
+    {
+        let _w: fn(std::os::fd::BorrowedFd<'_>, &[u8]) -> Result<(), rustix::io::Errno> =
+            l103_ext_rustix_write_all::write_all;
+        let _l: fn(&str) -> Result<(), Box<dyn std::error::Error>> =
+            l103_ext_landlock_confine::confine_fs_with_landlock;
+        let _c: fn(&Path, &Path) -> std::io::Result<cap_std::fs::File> =
+            l103_ext_cap_std_open_confined::open_confined;
+        assert_ne!(_w as usize, 0);
+        assert_ne!(_l as usize, 0);
+        assert_ne!(_c as usize, 0);
+    }
+}

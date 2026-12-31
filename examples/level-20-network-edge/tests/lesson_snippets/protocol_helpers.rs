@@ -1,6 +1,7 @@
 use super::{
-    l202_classify_dns_label_byte, l202_prefers_first_route, l203_decode_varint_len,
-    l203_early_data_status, l203_remaining_amp_credit,
+    l202_classify_dns_label_byte, l202_prefers_first_route, l203_cwnd_reno_vs_cubic,
+    l203_decode_varint_len, l203_early_data_status, l203_quic_stream_deliverable,
+    l203_remaining_amp_credit, l203_tcp_handshake_isn,
 };
 
 #[test]
@@ -143,4 +144,11 @@ fn l203_extracted_early_data_status_enforces_rfc8470_425_on_mutating_methods() {
     assert_eq!(early_data_status("HEAD", false), 200);
     assert_eq!(early_data_status("POST", false), 200);
     assert_eq!(early_data_status("DELETE", false), 200);
+}
+
+#[test]
+fn l203_extracted_transport_core_snippets_verify_handshake_cwnd_and_streams() {
+    assert_eq!(l203_tcp_handshake_isn::main(), ((5_000, 1_001), true));
+    assert_eq!(l203_cwnd_reno_vs_cubic::run(), (50, 70));
+    assert_eq!(l203_quic_stream_deliverable::run(), 1);
 }

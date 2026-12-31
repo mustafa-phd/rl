@@ -16,8 +16,8 @@ fn web_api_and_grpc_specs() -> Vec<SnippetSpec<'static>> {
                 "async fn hello(Path(name): Path<String>)",
             ],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
+            ("#[tokio::main]", ""),
             ("async fn health()", "pub(crate) async fn health()"),
             ("async fn hello(", "pub(crate) async fn hello("),
         ]),
@@ -88,8 +88,8 @@ fn web_api_and_grpc_specs() -> Vec<SnippetSpec<'static>> {
             "01b-grpc-tonic-and-tower-middleware.md",
             &["async fn say_hello(request: Request<HelloRequest>)"],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
+            ("#[tokio::main]", ""),
             ("struct HelloRequest {", "pub(crate) struct HelloRequest {"),
             ("    name: String,", "    pub(crate) name: String,"),
             ("struct HelloReply {", "pub(crate) struct HelloReply {"),
@@ -122,15 +122,24 @@ fn web_api_and_grpc_specs() -> Vec<SnippetSpec<'static>> {
             "01b-grpc-tonic-and-tower-middleware.md",
             &["const SAY_HELLO_PATH: &str", "struct GreeterServer;"],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
-            ("transport::{Endpoint, Server},", ""),
+            ("#[tokio::main]", ""),
+            (
+                "async fn main() -> Result<(), Box<dyn std::error::Error>>",
+                "pub(crate) async fn run_demo() -> Result<(), Box<dyn std::error::Error>>",
+            ),
             ("const SAY_HELLO_PATH:", "pub(crate) const SAY_HELLO_PATH:"),
             ("struct HelloMsg {", "pub(crate) struct HelloMsg {"),
             ("    text: String,", "    pub(crate) text: String,"),
             ("struct GreeterUnary;", "pub(crate) struct GreeterUnary;"),
             ("struct GreeterServer;", "pub(crate) struct GreeterServer;"),
         ]),
+        SnippetSpec::new(
+            "l51b_ext_serve_grpc",
+            "01b-grpc-tonic-and-tower-middleware.md",
+            &["fn build_grpc_stack<S>(", "TraceLayer::new_for_grpc()"],
+        )
+        .with_replacements(&[("fn build_grpc_stack<S>(", "pub(crate) fn build_grpc_stack<S>(")]),
     ]
 }
 
@@ -139,13 +148,26 @@ fn graphql_db_auth_upload_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l51c_ext_graphql_axum_ok",
             "01c-graphql-in-rust-and-security.md",
-            &["use async_graphql_axum::GraphQL;", "async fn ok(&self) -> bool"],
+            &["async fn graphql_handler(", "async fn ok(&self) -> bool"],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
-            ("use async_graphql_axum::GraphQL;\n", ""),
-            ("use axum::{Router, routing::post_service};\n", ""),
+            ("#[tokio::main]", ""),
             ("struct QueryRoot;", "pub(crate) struct QueryRoot;"),
+            ("type AppSchema =", "pub(crate) type AppSchema ="),
+            ("async fn graphql_handler(", "pub(crate) async fn graphql_handler("),
+        ]),
+        SnippetSpec::new(
+            "l51c_ext_graphql_dataloader_handler",
+            "01c-graphql-in-rust-and-security.md",
+            &["async fn graphql_dataloader_handler(", "DataLoader::with_cache(load_authors"],
+        )
+        .with_replacements(&[
+            ("struct QueryRoot;", "pub(crate) struct QueryRoot;"),
+            ("type AppSchema =", "pub(crate) type AppSchema ="),
+            (
+                "async fn graphql_dataloader_handler(",
+                "pub(crate) async fn graphql_dataloader_handler(",
+            ),
         ]),
         SnippetSpec::new(
             "l51c_ext_graphql_simple_object",
@@ -194,8 +216,8 @@ fn graphql_db_auth_upload_specs() -> Vec<SnippetSpec<'static>> {
             "03-auth-oauth2-oidc-jwt-paseto.md",
             &["async fn me(State(expires_at): State<u64>"],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
+            ("#[tokio::main]", ""),
             ("fn now_unix()", "pub(crate) fn now_unix()"),
             ("async fn me(", "pub(crate) async fn me("),
         ]),
@@ -208,7 +230,7 @@ fn graphql_db_auth_upload_specs() -> Vec<SnippetSpec<'static>> {
             ("mod auth {", "pub(crate) mod auth {"),
             (
                 "pub struct TokenEnvelope<S: Stage>(PhantomData<fn() -> S>);",
-                "pub struct TokenEnvelope<S: Stage>(PhantomData<fn() -> S>);\n    pub fn new_raw() -> TokenEnvelope<Raw> { TokenEnvelope(PhantomData) }",
+                "pub struct TokenEnvelope<S: Stage>(pub(crate) PhantomData<fn() -> S>);",
             ),
         ]),
         SnippetSpec::new(
@@ -216,8 +238,8 @@ fn graphql_db_auth_upload_specs() -> Vec<SnippetSpec<'static>> {
             "03b-api-keys-and-modern-access-methods.md",
             &["const EXPECTED_KEY: &str", "async fn orders(headers: HeaderMap)"],
         )
-        .with_strip_tokio_main()
         .with_replacements(&[
+            ("#[tokio::main]", ""),
             ("const EXPECTED_KEY:", "pub(crate) const EXPECTED_KEY:"),
             ("async fn orders(", "pub(crate) async fn orders("),
         ]),
@@ -239,8 +261,10 @@ fn graphql_db_auth_upload_specs() -> Vec<SnippetSpec<'static>> {
             "04-templates-uploads-and-sessions.md",
             &["async fn greet(Query(params): Query<HashMap<String, String>>)"],
         )
-        .with_strip_tokio_main()
-        .with_replacements(&[("async fn greet(", "pub(crate) async fn greet(")]),
+        .with_replacements(&[
+            ("#[tokio::main]", ""),
+            ("async fn greet(", "pub(crate) async fn greet("),
+        ]),
         SnippetSpec::new(
             "l54_ext_ammonia_sanitize_demo",
             "04-templates-uploads-and-sessions.md",

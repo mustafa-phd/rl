@@ -27,14 +27,13 @@
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة التي سنستخدمها:
 - **`#[Object]` على `QueryRoot`:** يعلن أن الدوال غير المتزامنة بالداخل هي نقاط البداية (**المحلّلات / `Resolvers`**) التي يمكن للعميل استدعاؤها في استعلامه.
-- **`Schema::new(QueryRoot, EmptyMutation, EmptySubscription)`:** يجمع المخطط الكامل (بدون تعديلات أو اشتراكات حاليًا) ويربطه بمسار واحد `/graphql` في `Axum`.
-- **`async_graphql_axum::GraphQL::new(...)`:** يغلّف المخطط كخدمة `HTTP` جاهزة للاستقبال على المنفذ `4000`.
+- **`Schema::new(QueryRoot, EmptyMutation, EmptySubscription)`:** يجمع المخطط الكامل (بدون تعديلات أو اشتراكات حاليًا) ويُمرَّر كحالة مشتركة `State` لمسار واحد `/graphql` في `Axum`.
+- **`axum::Json` مع `schema.execute(req).await`:** يستقبل طلب `GraphQL` بصيغة `JSON`، ينفّذه عبر المحرّك، ويعيد الاستجابة مباشرةً عبر المنفذ `4000`.
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
-use async_graphql_axum::GraphQL;
-use axum::{routing::post_service, Router};
+// [خارجي: يتطلب async-graphql = "7" و axum = "0.8" و tokio = "1"]
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Request, Response, Schema};
+use axum::{Json, Router, extract::State, routing::post};
 
 struct QueryRoot;
 
@@ -45,17 +44,27 @@ impl QueryRoot {
     }
 }
 
+type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
+
+async fn graphql_handler(
+    State(schema): State<AppSchema>,
+    Json(req): Json<Request>,
+) -> Json<Response> {
+    Json(schema.execute(req).await)
+}
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let schema = Schema::new(QueryRoot, EmptyMutation, EmptySubscription);
-    let graphql_service = GraphQL::new(schema);
-    let router = Router::new().route("/graphql", post_service(graphql_service));
+    let router = Router::new()
+        .route("/graphql", post(graphql_handler))
+        .with_state(schema);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:4000").await?;
     axum::serve(listener, router).await
 }
 ```
 
-يُثبّت `Schema::new` عقد الاستعلامات كاملًا وقت البناء، ويربطه `post_service(graphql_service)` بمسار واحد `/graphql`؛ فلا يمرّ أي استعلام إلى `ok` قبل أن يتحقّق المحرّك من مطابقته للمخطط.
+يُثبّت `Schema::new` عقد الاستعلامات كاملًا وقت البناء، ويربطه `Router::new().route("/graphql", post(graphql_handler))` بمسار واحد `/graphql`؛ فلا يمرّ أي استعلام إلى `ok` قبل أن يتحقّق المحرّك من مطابقته للمخطط.
 
 ولإرجاع كائنات مركّبة بدل قيمة بدائية واحدة، نضيف السمة **`#[derive(SimpleObject)]`** على هيكل Rust عادي مثل `User` فيتحوّل تلقائيًا إلى نوع قابل لاختيار حقوله في `GraphQL`:
 
@@ -392,13 +401,11 @@ println!("queries={query_count}, cached={}", cache.len());
 3. **إدراج بفحص تجزئة واحد دون استنساخ مسبق:** في [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تعيد `DataLoaderCache::insert_and_get_ref` مرجع `Option<&V>` مباشرةً عبر فحص `HashMap::entry` واحد (`HashMapCache`) بدل الإدراج ثم إعادة تجزئة المفتاح بـ `get_ref`؛ فتمرّر `load_one_ref` المفتاح المستعار دون استنساخ مسبق وتملأ `load_many_into` الخانات فورًا بلا تمريرة بحث ثانية:
 
 ```rust
-// [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{
-    dataloader::{DataLoader, HashMapCache},
-    EmptyMutation, EmptySubscription, Object, Schema,
-};
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
-use axum::extract::State;
+// [خارجي: يتطلب async-graphql = "7" و axum = "0.8" و level-05-web-db]
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Request, Response, Schema};
+use axum::{Json, extract::State};
+use level_05_web_db::graphql_guard::{DataLoader, HashMapCache};
+use std::collections::HashMap;
 
 struct QueryRoot;
 
@@ -411,16 +418,20 @@ impl QueryRoot {
 
 type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
 
-async fn graphql_handler(
+fn load_authors(ids: &[u64]) -> HashMap<u64, String> {
+    ids.iter().map(|&id| (id, format!("author-{id}"))).collect()
+}
+
+async fn graphql_dataloader_handler(
     State(schema): State<AppSchema>,
-    request: GraphQLRequest,
-) -> GraphQLResponse {
-    let loader = DataLoader::with_cache((), tokio::spawn, HashMapCache::default());
-    schema.execute(request.into_inner().data(loader)).await.into()
+    Json(request): Json<Request>,
+) -> Json<Response> {
+    let loader = DataLoader::with_cache(load_authors, HashMapCache::<u64, String>::default());
+    Json(schema.execute(request.data(loader)).await)
 }
 ```
 
-يبقى `AppSchema` مشتركًا عبر `State(schema)` لأنه ثابت للقراءة فقط، بينما يُنشأ `DataLoader::with_cache(..., HashMapCache::default())` داخل `graphql_handler` لكل طلب على حدة ويُحقَن في سياق ذلك الطلب وحده؛ فيُسقط التخزين المؤقت تلقائيًا فور انتهاء الاستجابة دون أي تسرّب بين المستأجرين.
+يبقى `AppSchema` مشتركًا عبر `State(schema)` لأنه ثابت للقراءة فقط، بينما يُنشأ `DataLoader::with_cache(load_authors, HashMapCache::default())` داخل `graphql_dataloader_handler` لكل طلب على حدة ويُحقَن في سياق ذلك الطلب وحده عبر `request.data(loader)`؛ فيُسقط التخزين المؤقت تلقائيًا فور انتهاء الاستجابة دون أي تسرّب بين المستأجرين.
 
 ### خطأ قريب (Near-Miss): مشاركة ذاكرة التخزين المؤقت لـ `DataLoader` عبر جميع الطلبات (تسريب بين المستأجرين!)
 
