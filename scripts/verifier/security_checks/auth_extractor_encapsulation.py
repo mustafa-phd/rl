@@ -112,6 +112,69 @@ def verify_auth_extractor_encapsulation_guardrails(
                     "expose `pub` fields; keep inner fields private to prevent external forgery"
                 )
     _verify_projection_and_slug_boundary_guardrails(code, loc, errors)
+    _verify_policy_authority_capability_guardrails(code, loc, errors, sym_idx)
+
+
+_EVALUATE_ABAC_DELEGATE_RE = re.compile(r"\bevaluate_abac\s*\(")
+_CT_EQ_RE = re.compile(r"\.\s*ct_eq\s*\(|\bconstant_time_eq\b|\bverify_subject\b")
+
+
+def _verify_policy_authority_capability_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+    sym_idx: object,
+) -> None:
+    """Reject `Copy`/`Clone` on `PolicyAuthority` and authority-unverified `evaluate_abac`."""
+    if "PolicyAuthority" not in code and "evaluate_abac" not in code:
+        return
+    if not getattr(sym_idx, "parse_ok", False):
+        return
+    for st in sym_idx.structs:
+        if st.in_cfg_test or st.name != "PolicyAuthority":
+            continue
+        bad_derives = [d for d in st.derives if d in ("Copy", "Clone")]
+        if bad_derives:
+            joined = ", ".join(bad_derives)
+            errors.append(
+                f"{loc}: security-drift lint: `struct PolicyAuthority` must not derive "
+                f"`{joined}`; authority capabilities must be non-copyable and non-cloneable"
+            )
+    abac_fns = [
+        fn for fn in sym_idx.functions if not fn.in_cfg_test and fn.name == "evaluate_abac"
+    ]
+    if not abac_fns:
+        return
+    lex = lex_rust2024_via_audit(code)
+    masked = lex.masked_code
+    line_ranges = lex.line_ranges
+    for fn in abac_fns:
+        has_authority_binding = fn.owner in ("PolicyAuthority", "PolicyEvaluator") or any(
+            "PolicyAuthority" in pt or "PolicyEvaluator" in pt for pt in fn.param_types
+        )
+        if not has_authority_binding:
+            errors.append(
+                f"{loc}: security-drift lint: `fn evaluate_abac` must require a trusted "
+                "`PolicyAuthority` or `PolicyEvaluator` to prevent subject forgery"
+            )
+            continue
+        if 1 <= fn.start_line <= fn.end_line <= len(line_ranges):
+            fn_slice = masked[line_ranges[fn.start_line - 1][0] : line_ranges[fn.end_line - 1][1]]
+            open_brace = _find_async_fn_body_open_brace(fn_slice, 0)
+            body = (
+                extract_brace_body(fn_slice, open_brace, already_masked=True)
+                if open_brace is not None
+                else ""
+            ) or ""
+            delegates = fn.owner in ("PolicyAuthority", "PolicyEvaluator") and bool(
+                _EVALUATE_ABAC_DELEGATE_RE.search(body)
+            )
+            if not delegates and not (_CT_EQ_RE.search(body) and "UntrustedAuthority" in body):
+                errors.append(
+                    f"{loc}: security-drift lint: `fn evaluate_abac` must verify subject "
+                    "authority tags in constant time (`ct_eq`) and fail closed with "
+                    "`UntrustedAuthority`"
+                )
 
 
 def verify_session_auth_security_drift_guardrails(

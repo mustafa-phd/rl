@@ -14,9 +14,15 @@
 
 mod rebac;
 
+use secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed;
+use std::fmt;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
+use zeroize::ZeroizeOnDrop;
 
 pub use rebac::{EntityRef, RebacGraph, RebacScratch, Relation, RelationTuple};
+
+const AUTHORITY_TAG_DOMAIN: &[u8] = b"level06.policy.abac.subject.v1";
 
 /// الحد الأقصى الافتراضي لعمق اجتياز مخطط العلاقات في `ReBAC`.
 pub const DEFAULT_MAX_TRAVERSAL_DEPTH: usize = 8;
@@ -57,6 +63,12 @@ pub enum PolicyError {
     InvalidResource,
     #[error("entity kind must be non-empty and id must be non-zero")]
     InvalidEntity,
+    /// سمات الفاعل لم تصدر عن سلطة السياسة الموثوقة أو فشل التحقق التشفيري من وسمها.
+    #[error("subject attributes were not issued by the trusted policy authority")]
+    UntrustedAuthority,
+    /// تعذّر الحصول على عشوائية تشفيرية من مولّد نظام التشغيل عند تهيئة سلطة السياسة.
+    #[error("OS CSPRNG unavailable while initializing policy authority")]
+    RngUnavailable,
     #[error("policy authority or graph configuration is invalid")]
     InvalidConfig,
     #[error("access denied by default policy")]
@@ -64,10 +76,13 @@ pub enum PolicyError {
 }
 
 impl PolicyError {
-    /// يعيد رمز حالة HTTP الآمن المقابل لقرار الرفض (`404` للعبور بين المستأجرين، `403` للباقي).
+    /// يعيد رمز حالة HTTP الآمن المقابل لقرار الرفض:
+    /// `404` للعبور بين المستأجرين، `401` لسلطة غير موثوقة، `503` لتعذّر مولّد العشوائية، و`403` للباقي.
     pub const fn http_status_code(self) -> u16 {
         match self {
             Self::CrossTenantDenied => 404,
+            Self::UntrustedAuthority => 401,
+            Self::RngUnavailable => 503,
             Self::MissingCapability
             | Self::InsufficientClearance
             | Self::MfaRequired
@@ -205,25 +220,54 @@ pub enum NetworkTrust {
     Untrusted,
 }
 
-/// سلطة إصدار سمات الفاعل بحقول خاصة تمنع تزوير [`SubjectAttributes`] خارج بوابة المصادقة.
+/// سلطة إصدار سمات الفاعل غير قابلة للنسخ (`!Clone` / `!Copy`) ومفتاحها السري (256 بت)
+/// يُولَّد من مولّد العشوائية التشفيري لنظام التشغيل ويُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
 ///
 /// ```compile_fail,E0451
 /// use level_06_web_security::policy::PolicyAuthority;
-///
-/// let _forged = PolicyAuthority { issuer: "fake" };
+/// let _forged = PolicyAuthority { issuer: "fake", signing_key: [0u8; 32] };
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// ```compile_fail,E0382
+/// use level_06_web_security::policy::PolicyAuthority;
+/// let authority = PolicyAuthority::try_new("auth.example.com").unwrap();
+/// let _moved = authority;
+/// let _copied = authority;
+/// ```
+///
+/// ```compile_fail,E0599
+/// use level_06_web_security::policy::PolicyAuthority;
+/// let authority = PolicyAuthority::try_new("auth.example.com").unwrap();
+/// let _cloned = authority.clone();
+/// ```
+#[derive(ZeroizeOnDrop)]
 pub struct PolicyAuthority {
+    #[zeroize(skip)]
     issuer: &'static str,
+    signing_key: [u8; 32],
+}
+
+impl fmt::Debug for PolicyAuthority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PolicyAuthority")
+            .field("issuer", &self.issuer)
+            .field("signing_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl PolicyAuthority {
-    /// ينشئ سلطة إصدار بمعرّف مُصدِر غير فارغ.
+    /// ينشئ سلطة إصدار بمعرّف مُصدِر غير فارغ ومفتاح سري عشوائي (256 بت) من `OS CSPRNG`.
     pub fn try_new(issuer: &'static str) -> Result<Self, PolicyError> {
         if issuer.trim().is_empty() {
             return Err(PolicyError::InvalidConfig);
         }
-        Ok(Self { issuer })
+        let mut signing_key = [0u8; 32];
+        getrandom::fill(&mut signing_key).map_err(|_| PolicyError::RngUnavailable)?;
+        Ok(Self {
+            issuer,
+            signing_key,
+        })
     }
 
     /// يعيد معرّف المُصدِر المعتمد.
@@ -231,8 +275,35 @@ impl PolicyAuthority {
         self.issuer
     }
 
-    /// يُصدر [`SubjectAttributes`] موثَّقًا بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
-    pub const fn issue_subject(
+    fn compute_subject_tag(
+        &self,
+        user_id: u64,
+        tenant_id: u64,
+        role: PolicyRole,
+        clearance: Classification,
+        mfa_status: MfaStatus,
+    ) -> [u8; 32] {
+        let role_tag = [role as u8];
+        let clearance_tag = [clearance as u8];
+        let mfa_tag = [u8::from(matches!(mfa_status, MfaStatus::Verified))];
+        let (uid, tid) = (user_id.to_be_bytes(), tenant_id.to_be_bytes());
+        *compute_hs256_mac_length_prefixed(
+            &self.signing_key,
+            &[
+                AUTHORITY_TAG_DOMAIN,
+                self.issuer.as_bytes(),
+                &uid,
+                &tid,
+                &role_tag,
+                &clearance_tag,
+                &mfa_tag,
+            ],
+        )
+        .as_bytes()
+    }
+
+    /// يُصدر [`SubjectAttributes`] موثَّقًا بوسم تشفيري (32 بايت) بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
+    pub fn issue_subject(
         &self,
         user_id: u64,
         tenant_id: u64,
@@ -243,6 +314,8 @@ impl PolicyAuthority {
         if user_id == 0 || tenant_id == 0 {
             return Err(PolicyError::InvalidSubject);
         }
+        let authority_tag =
+            self.compute_subject_tag(user_id, tenant_id, role, clearance, mfa_status);
         Ok(SubjectAttributes {
             user_id,
             tenant_id,
@@ -250,25 +323,33 @@ impl PolicyAuthority {
             clearance,
             mfa_status,
             issuer: self.issuer,
+            authority_tag,
         })
+    }
+
+    /// يقيّم طلب تفويض `ABAC` مقابل هذه السلطة الموثوقة (واجهة مريحة تفوّض إلى [`evaluate_abac`]).
+    pub fn evaluate_abac(
+        &self,
+        subject: &SubjectAttributes,
+        resource: &ResourceAttributes,
+        action: Action,
+        env: &EnvironmentAttributes,
+    ) -> Result<PolicyDecision, PolicyError> {
+        evaluate_abac(self, subject, resource, action, env)
     }
 }
 
-/// سمات الفاعل (`Subject`) في نموذج `ABAC` بحقول خاصة لا تُصدَر إلا عبر [`PolicyAuthority::issue_subject`].
+/// سمات الفاعل (`Subject`) في نموذج `ABAC` بحقول خاصة ووسم سلطة تشفيري لا تُصدَر إلا عبر [`PolicyAuthority::issue_subject`].
 ///
 /// ```compile_fail,E0451
 /// use level_06_web_security::policy::{Classification, MfaStatus, PolicyRole, SubjectAttributes};
-///
 /// let _forged = SubjectAttributes {
-///     user_id: 1,
-///     tenant_id: 1,
-///     role: PolicyRole::Admin,
-///     clearance: Classification::Restricted,
-///     mfa_status: MfaStatus::Verified,
-///     issuer: "forged",
+///     user_id: 1, tenant_id: 1, role: PolicyRole::Admin,
+///     clearance: Classification::Restricted, mfa_status: MfaStatus::Verified,
+///     issuer: "forged", authority_tag: [0u8; 32],
 /// };
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SubjectAttributes {
     user_id: u64,
     tenant_id: u64,
@@ -276,6 +357,21 @@ pub struct SubjectAttributes {
     clearance: Classification,
     mfa_status: MfaStatus,
     issuer: &'static str,
+    authority_tag: [u8; 32],
+}
+
+impl fmt::Debug for SubjectAttributes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubjectAttributes")
+            .field("user_id", &self.user_id)
+            .field("tenant_id", &self.tenant_id)
+            .field("role", &self.role)
+            .field("clearance", &self.clearance)
+            .field("mfa_status", &self.mfa_status)
+            .field("issuer", &self.issuer)
+            .field("authority_tag", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl SubjectAttributes {
@@ -424,18 +520,33 @@ impl EnvironmentAttributes {
     }
 }
 
-/// يقيّم طلب تفويض `ABAC` وفق مبدأ الرفض الافتراضي:
+/// يقيّم طلب تفويض `ABAC` وفق مبدأ الرفض الافتراضي بعد التحقق التشفيري من ارتباط الفاعل بالسلطة الموثوقة:
+/// 0. التحقق ثابت الزمن (`subtle::ConstantTimeEq`) من وسم [`PolicyAuthority`] ومُعرّف المُصدِر (`UntrustedAuthority`).
 /// 1. عزل المستأجرين الإلزامي (`subject.tenant_id == resource.tenant_id`).
 /// 2. مستوى التصريح الأمني (`subject.clearance >= resource.classification`).
 /// 3. اشتراط `MFA` للوصول إلى موارد `Confidential`/`Restricted` أو لعمليات `Delete`.
 /// 4. اشتراط الشبكة المؤسسية وساعات العمل لعمليات التعديل أو الاعتماد أو الحذف على موارد `Restricted`.
 /// 5. فحص قفل المورد (`ResourceLockState::Locked`) لعمليات `Write` و`Approve` و`Delete` لغير `Admin`.
 pub fn evaluate_abac(
+    authority: &PolicyAuthority,
     subject: &SubjectAttributes,
     resource: &ResourceAttributes,
     action: Action,
     env: &EnvironmentAttributes,
 ) -> Result<PolicyDecision, PolicyError> {
+    let expected_tag = authority.compute_subject_tag(
+        subject.user_id,
+        subject.tenant_id,
+        subject.role,
+        subject.clearance,
+        subject.mfa_status,
+    );
+    let tag_valid = bool::from(subject.authority_tag.ct_eq(&expected_tag));
+    let issuer_valid = bool::from(subject.issuer.as_bytes().ct_eq(authority.issuer.as_bytes()));
+    if !(tag_valid && issuer_valid) {
+        return Err(PolicyError::UntrustedAuthority);
+    }
+
     if subject.tenant_id != resource.tenant_id {
         return Err(PolicyError::CrossTenantDenied);
     }

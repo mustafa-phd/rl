@@ -204,8 +204,27 @@ fn demo_policy_and_rebac() -> DemoResult {
         ResourceLockState::Unlocked,
     )?;
     let env = EnvironmentAttributes::new(ScheduleWindow::BusinessHours, NetworkTrust::Corporate);
-    let abac_decision = evaluate_abac(&subject, &resource, PolicyAction::Write, &env)?;
+    let abac_decision = evaluate_abac(&authority, &subject, &resource, PolicyAction::Write, &env)?;
     assert!(abac_decision.is_allowed());
+
+    let untrusted_authority = PolicyAuthority::try_new("auth.example.com")?;
+    let forged_admin = untrusted_authority.issue_subject(
+        7,
+        10,
+        PolicyRole::Admin,
+        Classification::Restricted,
+        MfaStatus::Verified,
+    )?;
+    assert!(
+        evaluate_abac(
+            &authority,
+            &forged_admin,
+            &resource,
+            PolicyAction::Delete,
+            &env
+        )
+        .is_err()
+    );
 
     let nadia = EntityRef::try_new("user", 1)?;
     let team_core = EntityRef::try_new("group", 10)?;

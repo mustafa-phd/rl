@@ -35,6 +35,21 @@ fn rbac_enforces_least_privilege_and_deny_by_default() {
     assert!(RbacPolicy::authorize(PolicyRole::Admin, Capability::DeleteDocument).is_ok());
 }
 
+fn issue_admin(
+    authority: &PolicyAuthority,
+    tenant_id: u64,
+) -> level_06_web_security::policy::SubjectAttributes {
+    authority
+        .issue_subject(
+            7,
+            tenant_id,
+            PolicyRole::Admin,
+            Classification::Restricted,
+            MfaStatus::Verified,
+        )
+        .unwrap()
+}
+
 #[test]
 fn abac_enforces_tenant_isolation_clearance_mfa_lock_approve_and_environment() {
     let authority = test_authority();
@@ -70,27 +85,20 @@ fn abac_enforces_tenant_isolation_clearance_mfa_lock_approve_and_environment() {
     )
     .unwrap();
 
+    let eval = |s, r, a, e| evaluate_abac(&authority, s, r, a, e);
     assert!(
-        evaluate_abac(&owner, &doc, Action::Write, &env_corp)
+        eval(&owner, &doc, Action::Write, &env_corp)
             .unwrap()
             .is_allowed()
     );
     assert!(
-        evaluate_abac(&reviewer, &doc, Action::Approve, &env_corp)
+        eval(&reviewer, &doc, Action::Approve, &env_corp)
             .unwrap()
             .is_allowed()
     );
 
-    let foreign_admin = authority
-        .issue_subject(
-            7,
-            99,
-            PolicyRole::Admin,
-            Classification::Restricted,
-            MfaStatus::Verified,
-        )
-        .unwrap();
-    let err = evaluate_abac(&foreign_admin, &doc, Action::Read, &env_corp).unwrap_err();
+    let foreign_admin = issue_admin(&authority, 99);
+    let err = eval(&foreign_admin, &doc, Action::Read, &env_corp).unwrap_err();
     assert_eq!(err, PolicyError::CrossTenantDenied);
     assert_eq!(err.http_status_code(), 404);
 
@@ -104,53 +112,97 @@ fn abac_enforces_tenant_isolation_clearance_mfa_lock_approve_and_environment() {
         )
         .unwrap();
     assert_eq!(
-        evaluate_abac(&no_mfa, &doc, Action::Read, &env_corp),
+        eval(&no_mfa, &doc, Action::Read, &env_corp),
         Err(PolicyError::MfaRequired)
     );
 
     let locked_doc = doc.with_lock_state(ResourceLockState::Locked);
     assert_eq!(
-        evaluate_abac(&owner, &locked_doc, Action::Write, &env_corp),
+        eval(&owner, &locked_doc, Action::Write, &env_corp),
         Err(PolicyError::ResourceLocked)
     );
     // Non-Admin Reviewer must be rejected with ResourceLocked on Action::Approve.
     assert_eq!(
-        evaluate_abac(&reviewer, &locked_doc, Action::Approve, &env_corp),
+        eval(&reviewer, &locked_doc, Action::Approve, &env_corp),
         Err(PolicyError::ResourceLocked)
     );
 
-    let admin = authority
-        .issue_subject(
-            7,
-            10,
-            PolicyRole::Admin,
-            Classification::Restricted,
-            MfaStatus::Verified,
-        )
-        .unwrap();
+    let admin = issue_admin(&authority, 10);
     assert!(
-        evaluate_abac(&admin, &locked_doc, Action::Approve, &env_corp)
+        eval(&admin, &locked_doc, Action::Approve, &env_corp)
             .unwrap()
             .is_allowed()
     );
 
     let restricted_doc = doc.with_classification(Classification::Restricted);
     assert_eq!(
-        evaluate_abac(&admin, &restricted_doc, Action::Delete, &env_off_hours),
+        eval(&admin, &restricted_doc, Action::Delete, &env_off_hours),
         Err(PolicyError::DeniedByDefault)
     );
-    assert!(evaluate_abac(&admin, &restricted_doc, Action::Delete, &env_corp).is_ok());
+    assert!(eval(&admin, &restricted_doc, Action::Delete, &env_corp).is_ok());
+}
+
+#[test]
+fn abac_rejects_subjects_minted_by_second_authority_and_zeroizes_key() {
+    rl_test_utils::assert_zeroize_on_drop::<PolicyAuthority>();
+    let authority_a = test_authority();
+    let authority_b = test_authority();
+    let env_corp =
+        EnvironmentAttributes::new(ScheduleWindow::BusinessHours, NetworkTrust::Corporate);
+    let doc = ResourceAttributes::try_new(
+        100,
+        10,
+        7,
+        Classification::Restricted,
+        ResourceLockState::Unlocked,
+    )
+    .unwrap();
+
+    // Subject minted by authority_b (even with identical issuer string) fails closed against authority_a.
+    let forged_admin = issue_admin(&authority_b, 10);
+    let err =
+        evaluate_abac(&authority_a, &forged_admin, &doc, Action::Delete, &env_corp).unwrap_err();
+    assert_eq!(err, PolicyError::UntrustedAuthority);
+    assert_eq!(err.http_status_code(), 401);
+    assert_eq!(
+        authority_a.evaluate_abac(&forged_admin, &doc, Action::Read, &env_corp),
+        Err(PolicyError::UntrustedAuthority)
+    );
+
+    // Untrusted authority check runs before cross-tenant check so forged subjects cannot probe tenants.
+    let forged_cross_tenant = issue_admin(&authority_b, 99);
+    assert_eq!(
+        evaluate_abac(
+            &authority_a,
+            &forged_cross_tenant,
+            &doc,
+            Action::Read,
+            &env_corp
+        ),
+        Err(PolicyError::UntrustedAuthority)
+    );
+
+    // Legitimate subject issued by authority_a succeeds; Debug redacts secrets and tags.
+    let legit_admin = issue_admin(&authority_a, 10);
+    assert!(
+        authority_a
+            .evaluate_abac(&legit_admin, &doc, Action::Delete, &env_corp)
+            .unwrap()
+            .is_allowed()
+    );
+    assert!(format!("{authority_a:?}").contains("[REDACTED]"));
+    assert!(format!("{legit_admin:?}").contains("[REDACTED]"));
 }
 
 #[test]
 fn authority_resource_and_entity_constructors_reject_invalid_inputs() {
     assert_eq!(
-        PolicyAuthority::try_new(""),
-        Err(PolicyError::InvalidConfig)
+        PolicyAuthority::try_new("").unwrap_err(),
+        PolicyError::InvalidConfig
     );
     assert_eq!(
-        PolicyAuthority::try_new("   "),
-        Err(PolicyError::InvalidConfig)
+        PolicyAuthority::try_new("   ").unwrap_err(),
+        PolicyError::InvalidConfig
     );
 
     let authority = test_authority();
@@ -212,6 +264,12 @@ fn authority_resource_and_entity_constructors_reject_invalid_inputs() {
     );
 }
 
+fn add_tuples(graph: &mut RebacGraph, tuples: &[(EntityRef, Relation, EntityRef)]) {
+    for &(subject, rel, object) in tuples {
+        graph.try_add_tuple(subject, rel, object).unwrap();
+    }
+}
+
 #[test]
 fn rebac_resolves_transitive_groups_and_folders_and_halts_on_cycles_or_depth() {
     let alice = EntityRef::try_new("user", 1).unwrap();
@@ -223,24 +281,17 @@ fn rebac_resolves_transitive_groups_and_folders_and_halts_on_cycles_or_depth() {
     let doc = EntityRef::try_new("doc", 500).unwrap();
 
     let mut graph = RebacGraph::new();
-    graph
-        .try_add_tuple(alice, Relation::MemberOf, team_eng)
-        .unwrap();
-    graph
-        .try_add_tuple(team_eng, Relation::MemberOf, org_core)
-        .unwrap();
-    graph
-        .try_add_tuple(org_core, Relation::MemberOf, team_eng)
-        .unwrap();
-    graph
-        .try_add_tuple(org_core, Relation::Editor, folder_root)
-        .unwrap();
-    graph
-        .try_add_tuple(folder_root, Relation::ParentOf, folder_sub)
-        .unwrap();
-    graph
-        .try_add_tuple(folder_sub, Relation::ParentOf, doc)
-        .unwrap();
+    add_tuples(
+        &mut graph,
+        &[
+            (alice, Relation::MemberOf, team_eng),
+            (team_eng, Relation::MemberOf, org_core),
+            (org_core, Relation::MemberOf, team_eng),
+            (org_core, Relation::Editor, folder_root),
+            (folder_root, Relation::ParentOf, folder_sub),
+            (folder_sub, Relation::ParentOf, doc),
+        ],
+    );
 
     assert!(
         graph
@@ -278,24 +329,17 @@ fn rebac_cyclic_graphs_do_not_falsely_trigger_depth_limit() {
     let doc = EntityRef::try_new("doc", 500).unwrap();
 
     let mut graph = RebacGraph::new();
-    graph
-        .try_add_tuple(user, Relation::MemberOf, group_a)
-        .unwrap();
-    graph
-        .try_add_tuple(group_a, Relation::MemberOf, group_b)
-        .unwrap();
-    graph
-        .try_add_tuple(group_b, Relation::MemberOf, group_a)
-        .unwrap();
-    graph
-        .try_add_tuple(folder_a, Relation::ParentOf, folder_b)
-        .unwrap();
-    graph
-        .try_add_tuple(folder_b, Relation::ParentOf, folder_a)
-        .unwrap();
-    graph
-        .try_add_tuple(folder_b, Relation::ParentOf, doc)
-        .unwrap();
+    add_tuples(
+        &mut graph,
+        &[
+            (user, Relation::MemberOf, group_a),
+            (group_a, Relation::MemberOf, group_b),
+            (group_b, Relation::MemberOf, group_a),
+            (folder_a, Relation::ParentOf, folder_b),
+            (folder_b, Relation::ParentOf, folder_a),
+            (folder_b, Relation::ParentOf, doc),
+        ],
+    );
 
     assert_eq!(
         graph.check_access(user, Relation::Viewer, doc, 2),
@@ -386,15 +430,14 @@ fn rebac_deduplicates_tuples_enforces_capacity_and_visited_node_budget() {
     // Visited node budget enforcement.
     let mut tiny_nodes = RebacGraph::try_with_limits(16, 3).unwrap();
     let g3 = EntityRef::try_new("group", 3).unwrap();
-    tiny_nodes
-        .try_add_tuple(u1, Relation::MemberOf, g1)
-        .unwrap();
-    tiny_nodes
-        .try_add_tuple(g1, Relation::MemberOf, g2)
-        .unwrap();
-    tiny_nodes
-        .try_add_tuple(g2, Relation::MemberOf, g3)
-        .unwrap();
+    add_tuples(
+        &mut tiny_nodes,
+        &[
+            (u1, Relation::MemberOf, g1),
+            (g1, Relation::MemberOf, g2),
+            (g2, Relation::MemberOf, g3),
+        ],
+    );
     assert_eq!(
         tiny_nodes.check_access(u1, Relation::Viewer, d1, 8),
         Err(PolicyError::GraphNodeBudgetExceeded)
@@ -428,13 +471,13 @@ fn rebac_direct_grant_priority_structural_isolation_min_visited_and_scratch_reus
     assert!(
         fanout
             .check_access(owner, Relation::Owner, doc, 4)
-            .expect("direct 0-hop Owner grant must succeed despite group fan-out")
+            .unwrap()
             .is_allowed()
     );
     assert!(
         fanout
             .check_access(owner, Relation::Viewer, doc, 0)
-            .expect("direct 0-hop Owner satisfies Viewer even at max_depth=0")
+            .unwrap()
             .is_allowed()
     );
 
@@ -442,12 +485,13 @@ fn rebac_direct_grant_priority_structural_isolation_min_visited_and_scratch_reus
     let folder = EntityRef::try_new("folder", 1).unwrap();
     let group = EntityRef::try_new("group", 100).unwrap();
     let mut structural = RebacGraph::new();
-    structural
-        .try_add_tuple(owner, Relation::MemberOf, group)
-        .unwrap();
-    structural
-        .try_add_tuple(folder, Relation::ParentOf, doc)
-        .unwrap();
+    add_tuples(
+        &mut structural,
+        &[
+            (owner, Relation::MemberOf, group),
+            (folder, Relation::ParentOf, doc),
+        ],
+    );
     assert_eq!(
         structural.check_access(owner, Relation::MemberOf, group, 4),
         Err(PolicyError::DeniedByDefault)
@@ -515,54 +559,26 @@ fn rebac_direct_grant_o1_lookup_with_thousands_of_grants_and_structural_isolatio
     );
 
     // Direct 0-hop hierarchy checks (Owner >= Editor >= Viewer) and denial for insufficient/outsider.
-    assert!(
-        graph
-            .check_access(owner_user, Relation::Owner, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert!(
-        graph
-            .check_access(owner_user, Relation::Editor, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert!(
-        graph
-            .check_access(owner_user, Relation::Viewer, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert!(
-        graph
-            .check_access(editor_user, Relation::Editor, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert!(
-        graph
-            .check_access(editor_user, Relation::Viewer, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert_eq!(
-        graph.check_access(editor_user, Relation::Owner, doc, 4),
-        Err(PolicyError::DeniedByDefault)
-    );
-    assert!(
-        graph
-            .check_access(viewer_user, Relation::Viewer, doc, 0)
-            .unwrap()
-            .is_allowed()
-    );
-    assert_eq!(
-        graph.check_access(viewer_user, Relation::Editor, doc, 4),
-        Err(PolicyError::DeniedByDefault)
-    );
-    assert_eq!(
-        graph.check_access(outsider, Relation::Viewer, doc, 4),
-        Err(PolicyError::DeniedByDefault)
-    );
+    for (u, rel) in [
+        (owner_user, Relation::Owner),
+        (owner_user, Relation::Editor),
+        (owner_user, Relation::Viewer),
+        (editor_user, Relation::Editor),
+        (editor_user, Relation::Viewer),
+        (viewer_user, Relation::Viewer),
+    ] {
+        assert!(graph.check_access(u, rel, doc, 0).unwrap().is_allowed());
+    }
+    for (u, rel) in [
+        (editor_user, Relation::Owner),
+        (viewer_user, Relation::Editor),
+        (outsider, Relation::Viewer),
+    ] {
+        assert_eq!(
+            graph.check_access(u, rel, doc, 4),
+            Err(PolicyError::DeniedByDefault)
+        );
+    }
 
     let t0 = Instant::now();
     for i in 0..20_000u64 {
