@@ -126,7 +126,7 @@ impl<T: Copy> HwReg<T> {
 
 **لماذا تتطلّب دورة التعديل `update(&mut self, f)`؟** تقرأ الدالة القيمة الحالية بـ `self.load()` وتطبّق القناع `f` (مثل `(val | 0b0110) & !0b0010`) ثم تكتب النتيجة بـ `self.store(...)` خلف وصول حصري `&mut self` لمنع تداخل الكتابات.
 
-> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` مع سمتَي `AccessMode` و`SealedWord` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
+> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` مع السمتين العامتين المختومتين `AccessMode` و`MmioWord` (المختومة داخليًا عبر `sealed::SealedWord` في الوحدة الخاصة `mod sealed`) بأوضاع الوصول (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `read` و`write` و`modify` و`set_bits` و`clear_bits` و`wait_ready` فوق `VolatileReg<T, M>` في [`ex-10-nostd-mmio` (`mmio.rs`)](../exercises/ex-10-nostd-mmio/src/mmio.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.

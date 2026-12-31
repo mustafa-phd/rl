@@ -2,11 +2,17 @@
 
 > **حزمة مرجعية للمقارنة بعد الحل:** يُوصى بإكمال مختبر البداية وتحدي الإنجاز غير المحلول [`ex-12-invariants`](../../exercises/ex-12-invariants/) أولًا، ثم الرجوع إلى هذه الحزمة المرجعية للمقارنة وتجربة أدوات التحقق الصوري (`proptest` / `Kani` / `Verus` / `Creusot`).
 
-تجمع هذه الحزمة طبقات التحقق الصوري في هندسة الأنظمة والأمن بلغة Rust ضمن `#![forbid(unsafe_code)]`، وتعتمد فقط على `tokio` (تبعية تشغيل) و `proptest` (تبعية تطوير في `dev-dependencies`)، بينما تُعامل أدوات البرهان الخارجية (**Kani** و **Verus** و **Creusot**) بوصفها مدقّقات اختيارية:
+تجمع هذه الحزمة طبقات التحقق الصوري في هندسة الأنظمة والأمن بلغة Rust، وتفرض `#![deny(unsafe_code)]` على جذر الحزمة مع تطبيق `#[forbid(unsafe_code)]` على كل وحدة باستثناء `src/slot_pool.rs` (التي تحصر `#[allow(unsafe_code)]` في عمليات `SlabStorage` الموثّقة).
+
+تعتمد الحزمة في `[dependencies]` على `rl-test-utils` و`secret-primitives` و`stack-buf-primitives` و`thiserror` و`tokio` و`zeroize` (مع `rl-snippet-harness` في `[build-dependencies]`)، وفي `[dev-dependencies]` على `hmac` و`proptest` و`rl-alloc-counter` و`rl-snippet-harness` و`rl-test-utils` و`sha2`، بينما تُعامل أدوات البرهان الخارجية (**Kani** و**Verus** و**Creusot**) بوصفها مدقّقات اختيارية:
 
 | المسار | الطبقة / الأداة | ما الذي يتحقق منه؟ |
 | --- | --- | --- |
-| `src/lib.rs` | `cargo test` + `proptest` + `#[cfg(kani)]` | `safe_midpoint`، `clamp_u32`، `saturating_discount`، `rle_encode`/`rle_decode`، إعادة تصدير `RingQueue<T, N>`، وآلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`) |
+| `src/lib.rs` | جذر الحزمة (`#![deny(unsafe_code)]`) | تعريف الوحدات وتطبيق `#[forbid(unsafe_code)]` عليها (عدا `slot_pool`)، وإعادة تصدير واجهات `math_rle` و`tx` و`handshake` و`RingQueue<T, N>` |
+| `src/math_rle.rs` | `cargo test` + `proptest` | الدوال الحسابية وضغط RLE (`safe_midpoint`، `clamp_u32`، `saturating_discount`، `encode_u32`/`decode_u32`، `normalize_spaces`، `rle_encode`/`rle_decode` و`RleDecodeError`) |
+| `src/tx.rs` | `cargo test` + `proptest` | آلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`) ومدقّق التوقيع `KeyedTxVerifier` |
+| `src/handshake.rs` | `cargo test` + `proptest` | آلة حالة المصافحة المختومة `Session<Phase>` (`Disconnected` -> `Handshaking` -> `Authenticated`) ومدقّق `HandshakeVerifier` عبر رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`) |
+| `src/kani_proofs.rs` | `#[cfg(kani)]` | حزم البرهان الصوري لـ Kani وعقود الدوال (`function-contracts` و`stubbing`) للتحقق من الثوابت وحدود النطاق |
 | `src/protocol.rs` | `proptest` + `#[cfg(kani)]` | محلّل إطارات ثنائية Big-Endian + `Fletcher-16` بتجميع `u32` مؤجّل الطيّ بصفر مسارات `panic!` |
 | `src/queue.rs` | `proptest` + `#[cfg(kani)]` | الطابور الحلقي `RingQueue<T, N>` (بما فيها `try_push_with` الكسولة) بثوابت الالتفاف والضغط العكسي وترتيب FIFO |
 | `src/slot_pool.rs` & `src/service.rs` & `src/fuzz.rs` | `Tokio` + محرك Fuzzing صفري التخصيص | حوض شريحة كومة متصلة واحدة (`SlabStorage` + `SlotIndex` بحجم 4 بايتات)، ونسخ حمولة خارج أقفال القائمة والطابور مع حارس ذعر، ومقبض `FrameLease` ملموس (`<= 32` بايتًا بلا `dyn`) لتحرير الموارد تلقائيًا بعمر الكائن (`RAII`)، وانتظار خالٍ من الاستئجار عبر `.await` + محرك Fuzzing صفري التخصيص |
