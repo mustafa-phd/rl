@@ -12,8 +12,9 @@ mod outcome;
 mod wrapper_guards;
 use analyzer::{analyze_block, analyze_expr};
 use branches::expr_is_proven_zero;
+use ex_ast_core::shared::is_compound_assign_op;
 use helpers::{DropHelperIndex, collect_drop_helpers};
-use outcome::{DropOutcome, FieldScrubState, is_compound_assign_op, merge_early_returns};
+use outcome::{DropOutcome, FieldScrubState, merge_early_returns};
 
 use std::collections::{HashMap, HashSet};
 

@@ -260,8 +260,8 @@ fn audit_registry_is_strictly_sorted_and_searchable_via_cli() {
         "batch-stdin must succeed on unknown audit probe, stderr: {}",
         String::from_utf8_lossy(&bad_out.stderr)
     );
-    let bad_json = parse_json(&String::from_utf8(bad_out.stdout).expect("utf8"))
-        .expect("parse unknown audit response");
+    let bad_stdout = String::from_utf8(bad_out.stdout).expect("utf8");
+    let bad_json = parse_json(&bad_stdout).expect("parse unknown audit response");
     let bad_findings = bad_json
         .get("results")
         .and_then(JsonValue::as_array)

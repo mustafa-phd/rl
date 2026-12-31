@@ -15,12 +15,10 @@ mod prepare;
 mod registry;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
-#[path = "ex_guard_audit/render_symbol_index.rs"]
-mod render_symbol_index;
 use batch::{push_batch_parse_errors, run_parsed_batch_checks};
 use prepare::{PreparedRequest, prepare_batch_requests};
 use registry::{CrateContextKind, find_audit};
-use render::*;
+use render::{BatchItemOutput, JsonFinding, render_batch_json};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -29,22 +27,10 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
+use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{
-    CrateStringAliasContext, CrateTypestateContext, ExerciseInspection, ParsedSource,
-    RustLexExport, SecurityAuditFinding, SymbolIndex,
+    CrateStringAliasContext, CrateTypestateContext, ParsedSource, SecurityAuditFinding,
 };
-
-#[derive(Debug, PartialEq, Eq)]
-struct JsonFinding<'a> {
-    file: &'a str,
-    line: usize,
-    kind: &'static str,
-    item_name: Cow<'static, str>,
-    forbidden_derives: Vec<String>,
-    detail: Rc<str>,
-    audit: &'static str,
-}
 
 fn main() -> ExitCode {
     match run() {
@@ -82,7 +68,9 @@ fn run() -> Result<(), String> {
             io::stdin()
                 .read_to_string(&mut raw_manifest)
                 .map_err(|e| format!("failed reading batch manifest from stdin: {e}"))?;
-            println!("{}", run_batch_manifest(&raw_manifest)?);
+            let mut out = String::new();
+            run_batch_manifest(&raw_manifest, &mut out)?;
+            println!("{out}");
             Ok(())
         }
         (false, true, false) => ndjson::serve_ndjson(),
@@ -134,20 +122,12 @@ fn push_security_findings<'a>(
 // Batch manifest mode (`--batch-stdin`)
 // ---------------------------------------------------------------------------
 
-struct BatchItemOutput<'a> {
-    id: &'a str,
-    findings: Vec<JsonFinding<'a>>,
-    exercise_inspect: Option<ExerciseInspection>,
-    lex: Option<&'a RustLexExport>,
-    symbol_index: Option<SymbolIndex>,
-}
-
 struct CrateAuditContexts<'a> {
     typestate: HashMap<&'a str, CrateTypestateContext>,
     string_aliases: HashMap<&'a str, CrateStringAliasContext<'a>>,
 }
 
-fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
+fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String> {
     let parse_calls_before = ParsedSource::__parse_call_count();
     let root_val = parse_json(raw_manifest)?;
     let request_id = root_val
@@ -289,5 +269,6 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     }
 
     let parse_calls = ParsedSource::__parse_call_count().saturating_sub(parse_calls_before);
-    Ok(render_batch_json(&outputs, parse_calls, request_id))
+    render_batch_json(&outputs, parse_calls, request_id, out);
+    Ok(())
 }

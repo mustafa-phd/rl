@@ -3,14 +3,15 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{LocalTypeResolver, ident_in_raw, with_raw_ident, with_stripped_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, attrs_have_derive_zeroize_on_drop, ident_in_raw, with_raw_ident,
+    with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
 
 use super::policy_ttl::{audit_ttl_consumer_hygiene, scan_empty_zeroize_on_drop_without_drop};
-use super::{
-    WalkNode, has_derive_ident, line_of, type_root_ident_str, walk_expanded_nodes_with_ctx,
-};
+use super::{WalkNode, line_of, type_root_ident_str, walk_expanded_nodes_with_ctx};
 use crate::security_audit::SecurityAuditFinding;
 use crate::security_audit::helpers::type_mentions_any_ident;
 
@@ -52,30 +53,6 @@ fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) ->
             .any(|it| use_tree_mentions_ttl_consumer(it, under_ttl_store)),
         syn::UseTree::Glob(_) => false,
     }
-}
-
-fn has_derive_zeroize_on_drop(attrs: &[syn::Attribute], walk_ctx: &ItemWalkContext<'_>) -> bool {
-    if has_derive_ident(attrs, "ZeroizeOnDrop") {
-        return true;
-    }
-    attrs.iter().any(|attr| {
-        if !attr.path().is_ident("derive") {
-            return false;
-        }
-        let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| walk_ctx.use_table.ident_matches(&s.ident, "ZeroizeOnDrop"))
-            {
-                found = true;
-            }
-            Ok(())
-        });
-        found
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -212,8 +189,9 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         if let Item::Struct(node) = item {
             with_raw_ident(&node.ident, |name| {
-                let has_zeroize_on_drop = has_derive_zeroize_on_drop(&node.attrs, walk_ctx)
-                    || manual_drop_types.contains(name);
+                let has_zeroize_on_drop =
+                    attrs_have_derive_zeroize_on_drop(&node.attrs, walk_ctx.use_table)
+                        || manual_drop_types.contains(name);
                 match &node.fields {
                     syn::Fields::Named(named) => {
                         for (idx, f) in named.named.iter().enumerate() {

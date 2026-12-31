@@ -26,7 +26,7 @@ use builder::IndexBuilder;
 
 use crate::ast::ParsedSource;
 use crate::ast::item_walker::ItemWalkContext;
-use crate::shared::LocalTypeResolver;
+use crate::shared::{LocalTypeResolver, ModArena, ModId};
 
 static EXPANSION_BUILD_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -127,7 +127,7 @@ pub(super) struct ExpandedItemEntry {
     pub(super) sealed_mod_kind: Option<&'static str>,
     pub(super) in_fn_block: bool,
     pub(super) file_idx: Option<usize>,
-    pub(super) mod_path_idx: usize,
+    pub(super) mod_id: ModId,
     pub(super) alias_table_idx: usize,
 }
 
@@ -144,7 +144,7 @@ pub struct ExpandedFileIndex {
     entries: Vec<ExpandedItemEntry>,
     owned_slices: Vec<Rc<[Item]>>,
     alias_tables: Vec<UseAliasTable>,
-    mod_paths: Vec<Vec<String>>,
+    mod_arena: ModArena,
     files: Vec<PathBuf>,
     unresolved_includes: Vec<UnresolvedInclude>,
 }
@@ -175,7 +175,7 @@ impl ExpandedFileIndex {
             entries: Vec::new(),
             owned_slices: Vec::new(),
             alias_tables: vec![UseAliasTable::new()],
-            mod_paths: vec![Vec::new()],
+            mod_arena: ModArena::new(),
             files,
             unresolved_includes: Vec::new(),
         };
@@ -187,13 +187,19 @@ impl ExpandedFileIndex {
             sealed_mod_kind: None,
             in_fn_block: false,
         };
-        builder.walk_top_level_slice(&parsed.file().items, root_scope, root_file_idx, 0, 0);
+        builder.walk_top_level_slice(
+            &parsed.file().items,
+            root_scope,
+            root_file_idx,
+            0,
+            ModId::ROOT,
+        );
         Self {
             skip_cfg_test,
             entries: builder.entries,
             owned_slices: builder.owned_slices,
             alias_tables: builder.alias_tables,
-            mod_paths: builder.mod_paths,
+            mod_arena: builder.mod_arena,
             files: builder.files,
             unresolved_includes: builder.unresolved_includes,
         }
@@ -273,7 +279,7 @@ impl ExpandedFileIndex {
                 in_sealed_mod: entry.in_sealed_mod,
                 sealed_mod_kind: entry.sealed_mod_kind,
                 current_file: entry.file_idx.map(|i| self.files[i].as_path()),
-                mod_path: &self.mod_paths[entry.mod_path_idx],
+                mod_path: self.mod_arena.path_of(entry.mod_id),
             };
             visitor(item, &ctx);
         }

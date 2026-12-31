@@ -34,7 +34,7 @@ impl<'a> FileFfiContext<'a> {
             if attrs_is_false_in_prod(a) || (skip_cfg_test && attrs_is_test_only(a)) {
                 return;
             }
-            let current_mod = self.intern_mod_path(walk_ctx.mod_path);
+            let current_mod = self.mods.intern_mod_path(walk_ctx.mod_path);
             match item {
                 Item::Struct(st) => {
                     let name = ident_to_owned_stripped(&st.ident);

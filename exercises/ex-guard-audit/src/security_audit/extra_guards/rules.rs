@@ -120,7 +120,7 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                 walk_prod_nodes(std::slice::from_ref(item), &mut |node| {
                     if let WalkNode::Macro(mac) = node
                         && macro_is_format(mac, ctx.aliases, local_aliases.as_ref())
-                        && format_macro_has_order_by_interpolation(&mac.tokens)
+                        && format_macro_has_order_by_interpolation(mac)
                     {
                         findings.push(SecurityAuditFinding {
                             line: line_of(mac.path.span()),

@@ -13,7 +13,8 @@ use syn::{
 
 use super::{ident_eq, ident_name};
 
-pub(super) fn unwrap_transparent_type(mut ty: &Type) -> &Type {
+#[must_use]
+pub fn unwrap_transparent_type(mut ty: &Type) -> &Type {
     loop {
         match ty {
             Type::Group(g) => ty = &g.elem,
@@ -59,11 +60,16 @@ pub(super) fn type_contains_reference_to(ty: &Type, type_name: &str, inside_ref:
     }
 }
 
-pub(super) fn type_root_ident(ty: &Type) -> Option<String> {
-    if let Type::Path(tp) = unwrap_transparent_type(ty) {
-        tp.path.segments.last().map(|seg| ident_name(&seg.ident))
-    } else {
-        None
+#[must_use]
+pub fn type_root_ident(mut ty: &Type) -> Option<&syn::Ident> {
+    loop {
+        match ty {
+            Type::Group(g) => ty = &g.elem,
+            Type::Paren(p) => ty = &p.elem,
+            Type::Reference(r) => ty = &r.elem,
+            Type::Path(tp) => return tp.path.segments.last().map(|seg| &seg.ident),
+            _ => return None,
+        }
     }
 }
 
@@ -228,7 +234,7 @@ pub(super) fn path_args_have_type_root(args: &PathArguments, type_name: &str) ->
     ab.args.iter().any(|arg| {
         matches!(
             arg,
-            GenericArgument::Type(ty) if type_root_ident(ty).as_deref() == Some(type_name)
+            GenericArgument::Type(ty) if type_root_ident(ty).is_some_and(|id| ident_eq(id, type_name))
         )
     })
 }

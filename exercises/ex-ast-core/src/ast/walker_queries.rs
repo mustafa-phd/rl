@@ -88,7 +88,7 @@ pub(super) fn collect_inherent_impls_in_file<'ast>(
     visit_file_item_refs(file, |item: AstItemRef<'ast>| {
         if let AstItemRef::ItemImpl(node) = item
             && node.trait_.is_none()
-            && type_root_ident(&node.self_ty).as_deref() == Some(target)
+            && type_root_ident(&node.self_ty).is_some_and(|id| ident_eq(id, target))
         {
             found.push(ImplQuery { item: node });
         }
@@ -108,7 +108,7 @@ pub(super) fn find_drop_impl_in_file<'ast>(file: &'ast File, target: &str) -> Op
                 .segments
                 .last()
                 .is_some_and(|seg| ident_eq(&seg.ident, "Drop"))
-            && type_root_ident(&node.self_ty).as_deref() == Some(target)
+            && type_root_ident(&node.self_ty).is_some_and(|id| ident_eq(id, target))
         {
             for impl_item in &node.items {
                 if let ImplItem::Fn(m) = impl_item
@@ -137,7 +137,7 @@ pub(super) fn has_other_drop_impl_in_file(file: &File, excluded: &str) -> bool {
                 .segments
                 .last()
                 .is_some_and(|seg| ident_eq(&seg.ident, "Drop"))
-            && type_root_ident(&node.self_ty).is_some_and(|name| name != excluded)
+            && type_root_ident(&node.self_ty).is_some_and(|id| !ident_eq(id, excluded))
         {
             found_other = true;
         }

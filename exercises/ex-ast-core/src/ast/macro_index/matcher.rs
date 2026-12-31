@@ -1,5 +1,7 @@
 //! مطابقة أذرع `macro_rules!` واستبدال المعاملات (`$name:frag`) واستخراج الاستدعاءات المتداخلة.
 
+use std::borrow::Cow;
+
 use proc_macro2::{Group, TokenStream, TokenTree};
 
 use crate::shared::StackIdentBuf;
@@ -33,8 +35,15 @@ fn token_trees_equal(a: &TokenTree, b: &TokenTree) -> bool {
     }
 }
 
-pub(super) fn token_stream_to_vec(stream: &TokenStream) -> Vec<TokenTree> {
-    stream.clone().into_iter().collect()
+pub(super) fn macro_tokens_to_vec(mac: &syn::Macro) -> Vec<TokenTree> {
+    mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+        let mut out = Vec::new();
+        while !input.is_empty() {
+            out.push(input.parse::<TokenTree>()?);
+        }
+        Ok(out)
+    })
+    .unwrap_or_default()
 }
 
 /// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.
@@ -176,20 +185,22 @@ fn match_arm_tokens<'a, 'b>(
     Some(bindings)
 }
 
-pub(super) fn substitute_indexed_arm_trees(
+pub(super) fn substitute_indexed_arm_trees<'a>(
     elems: Option<&[MatcherElem]>,
-    transcriber: &TokenStream,
+    transcriber: &'a [TokenTree],
     call_vec: &[TokenTree],
-) -> Option<Vec<TokenTree>> {
+) -> Option<Cow<'a, [TokenTree]>> {
     let bindings = match elems {
         Some(elems) => match_arm_tokens(elems, call_vec)?,
         None => Vec::new(),
     };
-    let owned = transcriber.clone();
     if bindings.is_empty() {
-        Some(owned.into_iter().collect())
+        Some(Cow::Borrowed(transcriber))
     } else {
-        Some(replace_metavars_to_trees(owned, &bindings))
+        Some(Cow::Owned(replace_metavars_from_slice(
+            transcriber,
+            &bindings,
+        )))
     }
 }
 
@@ -208,6 +219,39 @@ fn lookup_binding<'a>(
             .ok()
             .map(|idx| map[idx].1)
     }
+}
+
+fn replace_metavars_from_slice(
+    trees: &[TokenTree],
+    map: &[(&str, &[TokenTree])],
+) -> Vec<TokenTree> {
+    let mut out: Vec<TokenTree> = Vec::with_capacity(trees.len());
+    let mut idx = 0;
+    while idx < trees.len() {
+        match &trees[idx] {
+            TokenTree::Punct(p) if p.as_char() == '$' => {
+                if let Some(TokenTree::Ident(id)) = trees.get(idx + 1)
+                    && let Some(replacement) = lookup_binding(map, id)
+                {
+                    out.extend_from_slice(replacement);
+                    idx += 2;
+                    continue;
+                }
+                out.push(trees[idx].clone());
+            }
+            TokenTree::Group(g) => {
+                let inner: TokenStream = replace_metavars_to_trees(g.stream(), map)
+                    .into_iter()
+                    .collect();
+                let mut rebuilt = Group::new(g.delimiter(), inner);
+                rebuilt.set_span(g.span());
+                out.push(TokenTree::Group(rebuilt));
+            }
+            other => out.push(other.clone()),
+        }
+        idx += 1;
+    }
+    out
 }
 
 fn replace_metavars_to_trees(stream: TokenStream, map: &[(&str, &[TokenTree])]) -> Vec<TokenTree> {

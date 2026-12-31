@@ -44,60 +44,76 @@ fn contains_order_by_ws(s: &str) -> bool {
     false
 }
 
-fn collect_concat_literals(stream: proc_macro2::TokenStream, out: &mut String) {
-    let mut iter = stream.into_iter().peekable();
-    while let Some(tt) = iter.next() {
-        match tt {
-            proc_macro2::TokenTree::Literal(lit) => {
-                if let Ok(ls) =
-                    syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-                {
-                    out.push_str(&ls.value());
-                }
+fn collect_concat_literals_cursor(mut cursor: syn::buffer::Cursor<'_>, out: &mut String) {
+    while !cursor.eof() {
+        if let Some((lit, next)) = cursor.literal() {
+            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
+            {
+                out.push_str(&ls.value());
             }
-            proc_macro2::TokenTree::Ident(id) if id == "concat" => {
-                if matches!(iter.peek(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '!')
-                {
-                    iter.next();
-                    if let Some(proc_macro2::TokenTree::Group(g)) = iter.next() {
-                        collect_concat_literals(g.stream(), out);
-                    }
-                }
+            cursor = next;
+        } else if let Some((id, next)) = cursor.ident() {
+            if id == "concat"
+                && let Some((p, after_bang)) = next.punct()
+                && p.as_char() == '!'
+                && let Some((inner, _, _, after_group)) = after_bang.any_group()
+            {
+                collect_concat_literals_cursor(inner, out);
+                cursor = after_group;
+                continue;
             }
-            proc_macro2::TokenTree::Group(g) => collect_concat_literals(g.stream(), out),
-            _ => {}
+            cursor = next;
+        } else if let Some((inner, _, _, next)) = cursor.any_group() {
+            collect_concat_literals_cursor(inner, out);
+            cursor = next;
+        } else if let Some((_, next)) = cursor.token_tree() {
+            cursor = next;
+        } else {
+            break;
         }
     }
 }
 
-pub(super) fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::TokenStream) -> bool {
-    fn scan(stream: proc_macro2::TokenStream, has_order_by: &mut bool, has_brace: &mut bool) {
-        let mut iter = stream.into_iter().peekable();
-        while let Some(tt) = iter.next() {
-            match tt {
-                proc_macro2::TokenTree::Literal(lit) => {
-                    if let Ok(ls) =
-                        syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-                    {
-                        let val = ls.value();
-                        *has_brace |= val.contains('{');
-                        *has_order_by |= contains_order_by_ws(&val);
-                    }
+pub(super) fn format_macro_has_order_by_interpolation(mac: &syn::Macro) -> bool {
+    fn scan_cursor(
+        mut cursor: syn::buffer::Cursor<'_>,
+        has_order_by: &mut bool,
+        has_brace: &mut bool,
+    ) {
+        while !cursor.eof() {
+            if let Some((lit, next)) = cursor.literal() {
+                if let Ok(ls) =
+                    syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
+                {
+                    let val = ls.value();
+                    *has_brace |= val.contains('{');
+                    *has_order_by |= contains_order_by_ws(&val);
                 }
-                proc_macro2::TokenTree::Ident(id) if id == "concat" => {
-                    if matches!(iter.peek(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '!')
-                    {
-                        iter.next();
-                        if let Some(proc_macro2::TokenTree::Group(g)) = iter.next() {
-                            let mut joined = String::new();
-                            collect_concat_literals(g.stream(), &mut joined);
-                            *has_brace |= joined.contains('{');
-                            *has_order_by |= contains_order_by_ws(&joined);
-                        }
+                cursor = next;
+            } else if let Some((id, next)) = cursor.ident() {
+                if id == "concat"
+                    && let Some((p, after_bang)) = next.punct()
+                    && p.as_char() == '!'
+                    && let Some((inner, _, _, after_group)) = after_bang.any_group()
+                {
+                    let mut joined = String::new();
+                    collect_concat_literals_cursor(inner, &mut joined);
+                    *has_brace |= joined.contains('{');
+                    *has_order_by |= contains_order_by_ws(&joined);
+                    cursor = after_group;
+                    if *has_order_by && *has_brace {
+                        return;
                     }
+                    continue;
                 }
-                proc_macro2::TokenTree::Group(g) => scan(g.stream(), has_order_by, has_brace),
-                _ => {}
+                cursor = next;
+            } else if let Some((inner, _, _, next)) = cursor.any_group() {
+                scan_cursor(inner, has_order_by, has_brace);
+                cursor = next;
+            } else if let Some((_, next)) = cursor.token_tree() {
+                cursor = next;
+            } else {
+                break;
             }
             if *has_order_by && *has_brace {
                 return;
@@ -105,7 +121,12 @@ pub(super) fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::Toke
         }
     }
     let (mut has_order_by, mut has_brace) = (false, false);
-    scan(tokens.clone(), &mut has_order_by, &mut has_brace);
+    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+        input.step(|cursor| {
+            scan_cursor(*cursor, &mut has_order_by, &mut has_brace);
+            Ok(((), syn::buffer::Cursor::empty()))
+        })
+    });
     has_order_by && has_brace
 }
 
@@ -148,9 +169,10 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
             let _ = em
                 .mac
                 .parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                    let ts: proc_macro2::TokenStream = input.parse()?;
-                    collect_concat_literals(ts, &mut joined);
-                    Ok(())
+                    input.step(|cursor| {
+                        collect_concat_literals_cursor(*cursor, &mut joined);
+                        Ok(((), syn::buffer::Cursor::empty()))
+                    })
                 });
             contains_order_by_ws(&joined)
         }

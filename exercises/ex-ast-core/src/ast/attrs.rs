@@ -366,6 +366,9 @@ pub(super) fn attr_matches_unsafe(
 }
 
 pub(super) fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bool {
+    if ts.is_empty() {
+        return false;
+    }
     let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<bool> {
         let attrs = input.call(Attribute::parse_outer)?;
         if attrs_cfg_is_false_in_prod(&attrs) {
@@ -383,5 +386,5 @@ pub(super) fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bo
         }
         Ok(sig.unsafety.is_none() && sig.ident == fn_name)
     };
-    parser.parse2(ts.clone()).unwrap_or(false)
+    parser.parse_str(&ts.to_string()).unwrap_or(false)
 }

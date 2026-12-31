@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "audit_guards/json_ndjson_alloc_budgets.rs"]
+mod json_ndjson_alloc_budgets;
+
 use ex_guard_audit::{
     CrateTypestateContext, ParsedSource, SecurityAuditFinding, audit_anti_golfing,
     audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
@@ -456,65 +459,6 @@ fn audit_ctx(src: &ParsedSource) -> ex_guard_audit::AuditContext<'_> {
     ex_guard_audit::AuditContext::new(src).with_skip_cfg_test(true)
 }
 
-fn check_zero_alloc_hot_paths() {
-    use ex_ast_core::shared::{
-        ident_eq_raw, ident_in_raw, ident_in_string_set, ident_in_stripped_string_set,
-        push_stripped_ident, with_stripped_ident,
-    };
-    let span = proc_macro2::Span::call_site();
-    let (normal_id, raw_id) = (
-        syn::Ident::new("contains_key", span),
-        syn::Ident::new_raw("match", span),
-    );
-    let make_set = |items: &[&str]| -> std::collections::HashSet<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    };
-    let raw_set = make_set(&["contains_key", "r#match"]);
-    let stripped_set = make_set(&["contains_key", "match"]);
-    let mut scratch = String::with_capacity(64);
-    assert!(
-        ALLOC.assert_zero_allocs("ex_ast_core_stack_ident_helpers", || {
-            scratch.clear();
-            push_stripped_ident(&normal_id, &mut scratch);
-            scratch.push(':');
-            push_stripped_ident(&raw_id, &mut scratch);
-            with_stripped_ident(&normal_id, |s| s == "contains_key")
-                && with_stripped_ident(&raw_id, |s| s == "match")
-                && ident_eq_raw(&normal_id, "contains_key")
-                && ident_eq_raw(&raw_id, "match")
-                && ident_in_raw(&normal_id, &["insert", "contains_key"])
-                && ident_in_raw(&raw_id, &["if", "match"])
-                && ident_in_string_set(&normal_id, &raw_set)
-                && ident_in_string_set(&raw_id, &raw_set)
-                && ident_in_stripped_string_set(&normal_id, &stripped_set)
-                && ident_in_stripped_string_set(&raw_id, &stripped_set)
-                && scratch == "contains_key:match"
-        })
-    );
-
-    let clean = ParsedSource::parse(
-        "pub fn clean_branches(b: bool, m: u8) { if b { if m == 1 {} else {} } else {} match m { 0 => {} 1 => {} 2 => {} _ => {} } }",
-    )
-    .expect("parse clean branches");
-    let _ = audit_contains_key_before_insert(&audit_ctx(&clean));
-    let clean_findings = ALLOC.assert_zero_allocs("audit_contains_key_clean_branches_warm", || {
-        audit_contains_key_before_insert(&audit_ctx(&clean))
-    });
-    assert!(clean_findings.is_empty());
-
-    let ufcs = ParsedSource::parse(
-        "pub fn ufcs_non_map(x: &mut Custom) { let _ = Custom::contains_key(x, \"k\"); let _ = Custom::insert(x, \"k\", 1); }",
-    )
-    .expect("parse non-map ufcs");
-    let _ = audit_contains_key_before_insert(&audit_ctx(&ufcs));
-    let ufcs_findings = ALLOC.assert_max_allocs(
-        "audit_contains_key_non_map_ufcs_warm",
-        AllocDelta::new(8, 0),
-        || audit_contains_key_before_insert(&audit_ctx(&ufcs)),
-    );
-    assert!(ufcs_findings.is_empty());
-}
-
 fn check_realistic_finding_and_branching_audits() {
     let src = ParsedSource::parse(REALISTIC_FINDING_SAMPLE)
         .expect("parse realistic finding-producing sample");
@@ -562,7 +506,8 @@ fn check_realistic_finding_and_branching_audits() {
         || audit_level11_slsa_gate(&audit_ctx(&src)),
     );
     assert!(!slsa_findings.is_empty(), "expected slsa findings");
-    check_zero_alloc_hot_paths();
+    json_ndjson_alloc_budgets::check_zero_alloc_hot_paths();
+    json_ndjson_alloc_budgets::check_json_mini_and_ndjson_render_budgets();
 }
 
 rl_alloc_counter::allocation_budget_suite! {

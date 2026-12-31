@@ -351,7 +351,7 @@ impl<'a> FnBody<'a> {
                 return false;
             };
             if let Some(qself) = &ep.qself {
-                type_root_ident(&qself.ty).as_deref() == Some(type_name)
+                type_root_ident(&qself.ty).is_some_and(|id| ident_eq(id, type_name))
                     && ep
                         .path
                         .segments
@@ -374,7 +374,7 @@ impl<'a> FnBody<'a> {
                 return WalkAction::Continue;
             };
             let matched = if let Some(qself) = &ep.qself {
-                type_root_ident(&qself.ty).as_deref() == Some(type_name)
+                type_root_ident(&qself.ty).is_some_and(|id| ident_eq(id, type_name))
                     && ep
                         .path
                         .segments

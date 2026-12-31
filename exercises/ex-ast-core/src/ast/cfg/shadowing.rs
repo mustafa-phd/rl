@@ -197,7 +197,7 @@ fn format_path_segment_key(seg: &syn::PathSegment, out: &mut String) {
 }
 
 pub(super) fn impl_trait_and_self_key(imp: &ItemImpl) -> Option<(Option<String>, String)> {
-    let self_ty = type_root_ident(&imp.self_ty)?;
+    let self_ty = crate::ast::ident_name(type_root_ident(&imp.self_ty)?);
     let trait_name = imp.trait_.as_ref().and_then(|(_, path, _)| {
         path.segments.last().map(|s| {
             let mut key = String::new();
