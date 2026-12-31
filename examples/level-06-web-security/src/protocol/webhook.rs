@@ -114,7 +114,7 @@ impl WebhookVerifier {
             return Err(WebhookError::EmptyNonce);
         }
         let tag = self.compute_mac(timestamp, nonce, raw_body);
-        Ok(hex_encode(tag.as_slice()))
+        hex_encode(tag.as_slice()).map_err(|_| WebhookError::MalformedSignature)
     }
 
     /// يتحقق من صلاحية توقيع الـ `Webhook` وحداثته وعدم إعادة تشغيل `nonce`.

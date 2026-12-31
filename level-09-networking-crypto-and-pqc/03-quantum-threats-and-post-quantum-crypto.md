@@ -102,7 +102,7 @@ println!("hndl_urgent={}", hndl_urgent_today(10, 3, 12));
 
 ويتوقف هذا التشبيه عند الأبعاد الصغيرة مثل $2\times 2$ التي تُكسر بالبحث الشامل، بينما تستخدم `ML-KEM-768` كثيرات حدود بدرجة `256` ومصفوفة $3\times 3$ فوق $q = 3329$ (**التعلّم مع الخطأ على الوحدات `Module-LWE`**).
 
-**مثال عددي مصغّر (`LWE` فوق $\mathbb{Z}_{17}$):**
+**مثال عددي مصغّر (`LWE` فوق $\mathbb{Z}_{17}$ — حلقة الأعداد الصحيحة بباقي القسمة على `17`، أي `{0..16}`):**
 - المصفوفة العامة $\mathbf{A} = \begin{pmatrix} 3 & 5 \\ 7 & 2 \end{pmatrix}$، والمفتاح السري $\mathbf{s} = \begin{pmatrix} 4 \\ 6 \end{pmatrix}$، ومتجه الخطأ الصغير $\mathbf{e} = \begin{pmatrix} 1 \\ -1 \end{pmatrix}$.
 - بدون ضجيج: $\mathbf{A}\mathbf{s} \bmod 17 = \begin{pmatrix} 8 \\ 6 \end{pmatrix}$ ويمكن استخراج $\mathbf{s}$ فورًا بحذف غاوس بزمن $O(n^3)$.
 - بإضافة الضجيج نحصل على المفتاح العام $\mathbf{b} = (\mathbf{A}\mathbf{s} + \mathbf{e}) \bmod 17 = \begin{pmatrix} 9 \\ 5 \end{pmatrix}$، وهو ما يُفشل حذف غاوس تمامًا.
@@ -249,7 +249,7 @@ println!("client_share={client_share}B server_share={server_share}B");
 
 **التشبيه:** المُجمِّع الهجين يشبه **خزنة بقفلين مختلفين من مصنعين مستقلين**: لا تُفتح إلا بجمع مفتاحَي القفلين داخل **دالة اشتقاق مفاتيح (`KDF` — Key Derivation Function)** مثل `HKDF-SHA256` فوق **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>` (راجع الدرس 9.2 لآلية التصفير)؛ فتستخلص مرحلة `HKDF-Extract` أولًا **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)** بطول `32` بايتًا قبل توسيعه إلى مفتاح الجلسة.
 
-كما يُنقش رقم الغرفة وهوية الطرفين (معرّف الجناح [`SuiteId`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) والمفاتيح العامة و `ct`) على القالب، ثم تُتلف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
+كما يُنقش رقم الغرفة وهوية الطرفين (معرّف الجناح [`SuiteId`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) والمفاتيح العامة و `ct`، كلٌّ مسبوقٌ بطوله بصيغة **`u64 BE`** — عدد صحيح غير موقّع من 64 بت بترتيب البايت الأعلى قيمةً أولًا *Big-Endian*) على القالب، ثم تُتلف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
 
 ```text
   X25519 (Classical)               ML-KEM-768 (FIPS 203 PQC)
@@ -427,7 +427,7 @@ pub fn sign_and_verify_release() -> Result<(), MlDsaSignError> {
 **كيف يحمي التوقيع بالسياق والوضع المُحصَّن (`Hedged`)؟** يصفّر `SigningKey::<MlDsa65>` نفسه عبر `ZeroizeOnDrop`، وتمزج `sign_randomized` عشوائية `SysRng` لصدّ حقن الأعطال مع سياق `context` (`<= 255` بايتًا) فترفض `verify_with_context` أي سياق مختلف فورًا.
 
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs) و [`src/pqc/ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` و `fips_param_sizes` و `hybrid_x25519_mlkem768_fits_mtu` في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` و `fips_param_sizes` و `hybrid_x25519_mlkem768_fits_mtu` (فحص **أقصى وحدة نقل للشبكة MTU — *Maximum Transmission Unit***) في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---
 
@@ -512,7 +512,9 @@ impl HybridPolicy {
 
 ### 1. استخلاص `PRK` (`HKDF-Extract`) وتوسيع مفتاح الجلسة (`HKDF-Expand`) وفق `RFC 5869`
 
-يجمع المقطع التالي تغليف `ML-KEM-768` مع سرّ `X25519` داخل `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت، ثم ينفّذ مرحلتَي `RFC 5869` كاملتين: **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) لاستخلاص **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)**، تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لتوسيع مفتاح الجلسة مع ربط السياق والنص المغلّف:
+نبني تدفّق المُجمِّع الهجين الإنتاجي عبر ثلاث مراحل مترابطة في المقاطع الثلاثة التالية: تشغيل جولة تغليف وفكّ تغليف `ML-KEM-768` (`run_mlkem768_round`)، ثم دمج سرّ `X25519` مع السرّ ما بعد الكمّي داخل `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت (`build_hybrid_ikm`).
+
+وأخيرًا ننفّذ مرحلتَي `RFC 5869` كاملتين (`hkdf_extract_and_expand`): **`HKDF-Extract`** (`PRK = HMAC-SHA256(salt, IKM)`) لاستخلاص **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)** تليها **`HKDF-Expand`** (`OKM = HMAC-SHA256(PRK, info || 0x01)`) لتوسيع مفتاح الجلسة مع ربط السياق والنص المغلّف.
 
 نبدأ أولًا بالدالة `run_mlkem768_round` التي تولّد زوج مفاتيح `ML-KEM-768` وتنفّذ التغليف وفكّ التغليف وتتحقّق بزمن ثابت من تطابق السرّ وعدم صفريته، لتعيد النص المغلّف والسرّ المشترك داخل `Zeroizing<[u8; 32]>` قبل خطوة الدمج الهجين التالية:
 
@@ -607,10 +609,12 @@ pub fn hkdf_extract_and_expand(
     // المرحلة 2: HKDF-Expand — OKM = HMAC-SHA256(PRK, info || 0x01)
     let mut expander = Hmac::<Sha256>::new_from_slice(&prk[..])
         .expect("32-byte PRK is valid");
+    let context_len = u64::try_from(context.len()).expect("context length fits in u64");
+    let ciphertext_len = u64::try_from(ciphertext.len()).expect("ciphertext length fits in u64");
     expander.update(&HYBRID_SUITE_ID.to_be_bytes());
-    expander.update(&(context.len() as u64).to_be_bytes());
+    expander.update(&context_len.to_be_bytes());
     expander.update(context);
-    expander.update(&(ciphertext.len() as u64).to_be_bytes());
+    expander.update(&ciphertext_len.to_be_bytes());
     expander.update(ciphertext);
     expander.update(&[0x01]);
     FixedOutput::finalize_into(expander, (&mut *okm).into());
@@ -628,7 +632,7 @@ pub fn hkdf_extract_and_expand(
 ### 2. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
 
 - **الرفض الضمني (`Fujisaki-Okamoto` — أمان `IND-CCA2` ضد هجمات النص المشفّر المختار):** عند فكّ تغليف `ML-KEM` يُعاد التغليف داخليًا للتحقق؛ وفي حال التلاعب لا يُعاد خطأ صريح بل **سرّ زائف حتمي** لمنع هجمات التمييز (`Decryption Oracle`).
-- **فحوصات `FIPS 203 §7.2` و `§7.3`:** يُلزم `§7.2` بفحص كل معامل `12-bit` في مفتاح التغليف `ek` ليكون أصغر قطعيًا من $q = 3329$ (ورفض `[3329..4095]` فورًا). ويُلزم `§7.3` عند استيراد `dk` بالتحقق من تطابق بصمة `H(ek)` المضمَّنة مع تجزئة `ek`.
+- **فحوصات `FIPS 203 §7.2` و `§7.3`:** يُلزم `§7.2` بفحص كل معامل `12-bit` في **مفتاح التغليف (`ek` — *Encapsulation Key*)** ليكون أصغر قطعيًا من $q = 3329$ (ورفض `[3329..4095]` فورًا). ويُلزم `§7.3` عند استيراد **مفتاح فكّ التغليف (`dk` — *Decapsulation Key*)** بالتحقق من تطابق بصمة `H(ek)` المضمَّنة مع تجزئة `ek`.
 - **قناة `KyberSlash` الجانبية:** استخدام تعليمة القسمة الصحيحة (`/` أو `%`) أثناء ضغط/فكّ ضغط المعاملات يُسرّب المفتاح السري عبر التوقيت المتغير لتعليمة `DIV`؛ الحل الإلزامي هو استبدال القسمة بضرب **`Barrett`** أو **`Montgomery`** ثابت الزمن بلا تفرّع أو قسمة.
 
 ### 3. أوضاع `FIPS 204` (`Hedged`/`HashML-DSA`)، نقاط `X25519`، وميزانية `TCP`/`QUIC`

@@ -357,21 +357,32 @@ assert_eq!(decode_instruction(&[1], 0), None);
 ```rust
 const MAX_CODE_LEN: usize = 256;
 
-struct VerifiedProgram<'a>(&'a [u8]);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecodedInstr {
+    Halt,
+    Push(u8),
+    Jmp(u8),
+    Emit,
+    Jnz(u8),
+}
 
-fn decode_step(code: &[u8], ip: usize) -> Option<(Option<u8>, usize)> {
+fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize)> {
     let opcode = *code.get(ip)?;
     match opcode {
-        0 | 9 => Some((None, ip.checked_add(1)?)),
-        1 => {
-            let _immediate = *code.get(ip.checked_add(1)?)?;
-            Some((None, ip.checked_add(2)?))
-        }
-        6 | 11 => {
-            let target = *code.get(ip.checked_add(1)?)?;
-            Some((Some(target), ip.checked_add(2)?))
-        }
+        0 => Some((DecodedInstr::Halt, ip.checked_add(1)?)),
+        1 => Some((DecodedInstr::Push(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
+        6 => Some((DecodedInstr::Jmp(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
+        9 => Some((DecodedInstr::Emit, ip.checked_add(1)?)),
+        11 => Some((DecodedInstr::Jnz(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
         _ => None,
+    }
+}
+
+struct VerifiedProgram<'a>(&'a [u8]);
+
+impl<'a> VerifiedProgram<'a> {
+    fn as_bytes(&self) -> &'a [u8] {
+        self.0
     }
 }
 
@@ -385,8 +396,8 @@ fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
 
     while ip < code.len() {
         valid_starts[ip / 64] |= 1u64 << (ip % 64);
-        let (jump_target, next_ip) = decode_step(code, ip)?;
-        if let Some(target) = jump_target {
+        let (instr, next_ip) = decode_instruction(code, ip)?;
+        if let DecodedInstr::Jmp(target) | DecodedInstr::Jnz(target) = instr {
             let target_idx = usize::from(target);
             if target_idx >= code.len() {
                 return None;
@@ -402,7 +413,8 @@ fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
 
 // رفض القفز إلى منتصف معامل Push (الفهرس 3 داخل معامل التعليمة عند 2)
 assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());
-assert!(verify_program(&[1, 42, 1, 7, 9, 0]).is_some());
+let Some(verified) = verify_program(&[1, 42, 1, 7, 9, 0]) else { return };
+assert_eq!(verified.as_bytes().len(), 6);
 ```
 
 بمجرد مرور البرنامج عبر `verify_program` بنجاح، نمتلك برهانًا سكونيًا على أن كل قفز يستهدف بداية تعليمة صالحة داخل حدود الشيفرة، وأن أي بايتات غير معروفة أو مبتورة قد رُفضت مسبقًا.
@@ -452,59 +464,70 @@ assert_eq!(stack.pop(), Ok(42));
 
 #### المرحلة الرابعة: حلقة التنفيذ المحصَّنة بالوقود والصلاحيات (`run_sandbox`)
 
-رابعًا، نكتب حلقة التنفيذ **`run_sandbox`** التي لا تقبل شريحة بايتات خام `&[u8]` بل تشترط `&VerifiedProgram<'_>` الناتج من `verify_program`، وتفرض سقف الوقود `fuel` (`OutOfFuel`) وإنهاء البرنامج بـ `Halt` (`MissingHalt`).
+رابعًا، نكتب حلقة التنفيذ **`run_sandbox`** التي تستقبل شريحة البايتات المتحقَّق منها `verified.as_bytes()` الناتجة من `verify_program` (وفي الحزمة المرافقة تفرض `execute(&VerifiedProgram, ...)` هذا القيد على مستوى الأنواع)، وتفرض سقف الوقود `fuel` (`OutOfFuel`) وإنهاء البرنامج بـ `Halt` (`MissingHalt`).
 
-والأهم أنها تفحص قناع الصلاحية `(capabilities & CAP_EMIT) == 0` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية:
+والأهم أنها تفحص قناع الصلاحية `(caps & CAP_EMIT) == 0` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية:
 
 ```rust,lib
 pub const CAP_EMIT: u32 = 1 << 0;
-
 pub struct VerifiedProgram<'a>(&'a [u8]);
-
+impl<'a> VerifiedProgram<'a> {
+    pub fn from_verified(code: &'a [u8]) -> Self {
+        Self(code)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunError {
+pub enum SandboxError {
     StackUnderflow,
     StackOverflow,
     MissingHalt,
     CapabilityDenied,
     OutOfFuel,
 }
-
 pub fn run_sandbox(
-    program: &VerifiedProgram<'_>,
-    fuel: u32,
-    capabilities: u32,
-) -> Result<(i64, usize), RunError> {
+    program: &VerifiedProgram<'_>, fuel: u32, caps: u32,
+) -> Result<(i64, usize), SandboxError> {
+    let code = program.0;
     let mut slots = [0i64; 4];
     let mut sp = 0usize;
     let mut ip = 0usize;
     let mut emitted = 0usize;
-
     for _ in 0..fuel {
-        match *program.0.get(ip).ok_or(RunError::MissingHalt)? {
+        let opcode = *code.get(ip).ok_or(SandboxError::MissingHalt)?;
+        let next = ip.checked_add(1).ok_or(SandboxError::MissingHalt)?;
+        match opcode {
             0 => {
-                sp = sp.checked_sub(1).ok_or(RunError::StackUnderflow)?;
-                let top = *slots.get(sp).ok_or(RunError::StackUnderflow)?;
-                return Ok((top, emitted));
+                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
+                return Ok((*slots.get(sp).ok_or(SandboxError::StackUnderflow)?, emitted));
             }
             1 => {
-                let immediate = *program.0.get(ip + 1).ok_or(RunError::MissingHalt)?;
-                *slots.get_mut(sp).ok_or(RunError::StackOverflow)? = i64::from(immediate);
+                let imm = *code.get(next).ok_or(SandboxError::MissingHalt)?;
+                *slots.get_mut(sp).ok_or(SandboxError::StackOverflow)? = i64::from(imm);
                 sp += 1;
-                ip += 2;
+                ip = next.checked_add(1).ok_or(SandboxError::MissingHalt)?;
             }
+            6 => ip = usize::from(*code.get(next).ok_or(SandboxError::MissingHalt)?),
             9 => {
-                if (capabilities & CAP_EMIT) == 0 {
-                    return Err(RunError::CapabilityDenied);
+                if (caps & CAP_EMIT) == 0 {
+                    return Err(SandboxError::CapabilityDenied);
                 }
-                sp = sp.checked_sub(1).ok_or(RunError::StackUnderflow)?;
+                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
                 emitted += 1;
-                ip += 1;
+                ip = next;
             }
-            _ => return Err(RunError::MissingHalt),
+            11 => {
+                let target = usize::from(*code.get(next).ok_or(SandboxError::MissingHalt)?);
+                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
+                if *slots.get(sp).ok_or(SandboxError::StackUnderflow)? != 0 {
+                    ip = target;
+                } else {
+                    ip = next.checked_add(1).ok_or(SandboxError::MissingHalt)?;
+                }
+            }
+            _ => return Err(SandboxError::MissingHalt),
         }
     }
-    Err(RunError::OutOfFuel)
+    Err(SandboxError::OutOfFuel)
 }
 ```
 
@@ -669,7 +692,7 @@ pub fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> 
 3. **منع فيضان العناوين الافتراضية:** التحقق عبر `p_vaddr.checked_add(p_memsz)`.
 4. **عزل صفحات `4 KiB` ومنع تداخل الترويسة:** تقريب كل شريحة `PT_LOAD` غير فارغة إلى حدود `4 KiB` لرفض أي تداخل صفحي يكسر `W^X`.
 5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec` و`HeaderParseScratch`) وترتيب البايتات (`Endianness`):** يفرّغ الحارس في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) (مع `PAGE_SIZE_4K`) المخزن عند أي خطأ ما لم يُستدعَ `commit()`، ويمثّل `Elf64Header::endianness` الترتيب بـ `Endianness::{Little, Big}` عبر `read_u16_endian`/`read_u32_endian`/`read_u64_endian`.
-   - تصدّر [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) ناتج التنفيذ `VmOutput` وسقف `MAX_EMIT` ورموز التعليمات (`OP_HALT` و`OP_PUSH_U8` و`OP_PUSH_I64` و`OP_ADD` و`OP_SUB` و`OP_MUL` و`OP_DIV` و`OP_LOAD` و`OP_STORE` و`OP_JMP` و`OP_JZ` و`OP_HOST_EMIT`).
+   - تصدّر [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) ناتج التنفيذ `VmOutput` وسقف `MAX_EMIT` ورموز التعليمات (`OP_HALT` و`OP_PUSH_U8` و`OP_PUSH_I64` و`OP_ADD` و`OP_SUB` و`OP_MUL` و`OP_DIV` و`OP_LOAD` و`OP_STORE` و`OP_JMP` و`OP_JZ` و`OP_JNZ` و`OP_HOST_EMIT`).
 
 ---
 

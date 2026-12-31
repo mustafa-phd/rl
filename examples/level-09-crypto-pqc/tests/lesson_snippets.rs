@@ -14,10 +14,29 @@ const COMBINE_HYBRID_SNIPPET: &str =
 
 #[test]
 fn l91_extracted_parse_frame_enforces_version_flags_and_bounds() {
+    use l91_parse_frame::ParseError;
+
     l91_parse_frame::run();
-    assert!(l91_parse_frame::parse_frame(&[0x02, 0x00, 0x00, 0x00]).is_err());
-    assert!(l91_parse_frame::parse_frame(&[0x01, 0x10, 0x00, 0x00]).is_err());
-    assert!(l91_parse_frame::parse_frame(&[0x01, 0x00, 0x00, 0x05, 1, 2]).is_err());
+    assert_eq!(
+        l91_parse_frame::parse_frame(&[0x01, 0x00]),
+        Err(ParseError::HeaderShort)
+    );
+    assert_eq!(
+        l91_parse_frame::parse_frame(&[0x02, 0x00, 0x00, 0x00]),
+        Err(ParseError::BadVersion)
+    );
+    assert_eq!(
+        l91_parse_frame::parse_frame(&[0x01, 0x10, 0x00, 0x00]),
+        Err(ParseError::ReservedFlags)
+    );
+    assert_eq!(
+        l91_parse_frame::parse_frame(&[0x01, 0x00, 0x04, 0x01]),
+        Err(ParseError::PayloadOverLimit)
+    );
+    assert_eq!(
+        l91_parse_frame::parse_frame(&[0x01, 0x00, 0x00, 0x05, 1, 2]),
+        Err(ParseError::PayloadShort)
+    );
 }
 
 #[test]
@@ -478,7 +497,11 @@ fn l92b_extracted_validated_jwt_header_enforces_kid_and_header_b64() {
 
     l92b_validated_jwt_header::run();
     assert!(SafeJwtHeader::eddsa().with_kid("").is_none());
+    assert!(SafeJwtHeader::eddsa().with_kid(".").is_none());
     assert!(SafeJwtHeader::eddsa().with_kid("a..b").is_none());
+    assert!(SafeJwtHeader::eddsa().with_kid("a/b").is_none());
+    assert!(SafeJwtHeader::eddsa().with_kid("a b").is_none());
+    assert!(SafeJwtHeader::eddsa().with_kid("a\0b").is_none());
     let hdr = SafeJwtHeader::eddsa()
         .with_kid("ed-2026-v2")
         .expect("safe kid accepted");

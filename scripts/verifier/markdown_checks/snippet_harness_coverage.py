@@ -241,14 +241,26 @@ def _snippet_fingerprint(raw_block: str) -> str:
     return hashlib.blake2b(raw_block.encode("utf-8"), digest_size=8).hexdigest()
 
 
-def _is_runnable_block(first_non_empty: Optional[str]) -> bool:
-    if first_non_empty is None:
+def _first_effective_line(lines: List[str]) -> Optional[str]:
+    """Return the first non-empty line after skipping leading `#![...]` crate attributes."""
+    for ln in lines:
+        st = ln.strip()
+        if not st:
+            continue
+        if st.startswith("#![") and st.endswith("]"):
+            continue
+        return st
+    return None
+
+
+def _is_runnable_block(first_effective: Optional[str]) -> bool:
+    if first_effective is None:
         return True
-    if first_non_empty.startswith(("// ❌", "// [أداة:")):
+    if first_effective.startswith(("// ❌", "// [أداة:")):
         return False
     return not (
-        first_non_empty.startswith("// [خارجي:")
-        and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
+        first_effective.startswith("// [خارجي:")
+        and ("proc-macro" in first_effective or "trybuild" in first_effective)
     )
 
 
@@ -259,32 +271,25 @@ def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -
         for blk in get_parsed_markdown_doc(md_file, md_text).code_blocks:
             if blk.info.strip() not in ("rust", "rust,lib"):
                 continue
-            first_non_empty = next(
-                (st for ln in blk.body.splitlines() if (st := ln.strip())),
-                None,
-            )
+            first_effective = _first_effective_line(blk.body.splitlines())
             raw_block = blk.body if (not blk.body or blk.body.endswith("\n")) else (blk.body + "\n")
-            blocks.append((raw_block, _is_runnable_block(first_non_empty)))
+            blocks.append((raw_block, _is_runnable_block(first_effective)))
         return blocks
     blocks = []
     in_rust = False
     buf: List[str] = []
-    first_non_empty: Optional[str] = None
     for line in md_text.splitlines():
         stripped = line.strip()
         if not in_rust:
             if stripped in ("```rust", "```rust,lib"):
                 in_rust = True
                 buf = []
-                first_non_empty = None
         elif stripped == "```":
             in_rust = False
             raw_block = "\n".join(buf) + ("\n" if buf else "")
-            blocks.append((raw_block, _is_runnable_block(first_non_empty)))
+            blocks.append((raw_block, _is_runnable_block(_first_effective_line(buf))))
         else:
             buf.append(line)
-            if first_non_empty is None and stripped:
-                first_non_empty = stripped
     return blocks
 
 

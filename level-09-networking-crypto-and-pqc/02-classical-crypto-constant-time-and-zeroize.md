@@ -344,7 +344,7 @@ pub fn demo_kek_handle() -> Result<(u32, u32), KekHandleError> {
 }
 ```
 
-**لماذا يُفحص المقبض والمظروف محليًا قبل `KMS`؟** يرفض `KekHandle::new` القيم الصفرية بـ `KekHandleError` وتمنع خصوصية الحقول التزوير وقت الترجمة (`E0451`)، فتُرفض المظاريف المبدَّلة أو المتضخّمة (`1..=1024` بايتًا) محليًا قبل أي نداء خارجي.
+**لماذا يُفحص المقبض والمظروف محليًا قبل `KMS`؟** يرفض `KekHandle::new` القيم الصفرية بـ `KekHandleError` وتمنع خصوصية الحقول التزوير وقت الترجمة (`E0451`)، فتُرفض المظاريف المبدَّلة أو ذات `wrapped_dek` خارج النطاق الصالح (`1..=1024` بايتًا) محليًا قبل أي نداء خارجي.
 راجع تطبيق **الالتزام الرباعي بالمفتاح (`CMT-4`)** في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -580,7 +580,9 @@ pub fn open_in_place(
 
 خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*).
 
-وفق **Bellare & Hoang (EUROCRYPT 2022)**، يمنح اشتقاق `HKDF-SHA256` فوق `(dek, nonce)` وحده التزامًا أحاديًا بالمفتاح والـ `Nonce` فقط (**`CMT-1`**)؛ أما الالتزام الرباعي الحقيقي (**`CMT-4`**) فيربط وسم `key_commitment` (`32` بايتًا) في `HKDF-Expand` بالبيانات الوصفية الكاملة (`slot_id`، `key_version`، `record_id`، `wrapped_dek`) كما في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
+وفق **Bellare & Hoang (EUROCRYPT 2022)**، يعني الالتزام الأحادي (**`CMT-1`**) الالتزام بالمفتاح $K$ وحده (بحيث يتعذّر فكّ النص المشفّر نفسه تحت مفتاحين مختلفين $K_1 \neq K_2$)، بينما يعني الالتزام الرباعي (**`CMT-4`**) الالتزام بالمدخلات الأربعة مجتمعةً: المفتاح $K$ والـ `Nonce` $N$ والبيانات المرتبطة $A$ والنص الواضح $M$.
+
+وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) يُشتق وسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)` ويُربط داخل الـ `AAD` المهيكل (`slot_id`، `key_version`، `record_id`، `wrapped_dek`) مع وسم مصادقة النص المشفّر لتحقيق هذا الالتزام.
 
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 

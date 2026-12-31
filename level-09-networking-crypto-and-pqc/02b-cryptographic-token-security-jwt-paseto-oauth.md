@@ -27,10 +27,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let subject = std::str::from_utf8(plaintext.as_slice())?;
     let key_id = std::str::from_utf8(&footer)?;
     println!("sub={subject} kid={key_id}");
-    // sub=user-42 kid=k1
     let wrong_context = open_paseto_v4_local(&local_key, token.as_str(), b"evil");
     println!("wrong_context_rejected={}", wrong_context.is_err());
-    // wrong_context_rejected=true
     Ok(())
 }
 ```
@@ -107,9 +105,7 @@ pub enum KeyResolveError {
     KeyAlgorithmConflict,
 }
 pub fn resolve_key(
-    header_alg: PinnedAlg,
-    pinned_alg: PinnedAlg,
-    key_alg: Option<PinnedAlg>,
+    header_alg: PinnedAlg, pinned_alg: PinnedAlg, key_alg: Option<PinnedAlg>,
 ) -> Result<(), KeyResolveError> {
     if header_alg != pinned_alg {
         return Err(KeyResolveError::AlgorithmMismatch);
@@ -136,9 +132,9 @@ pub fn resolve_key(
 fn is_safe_kid(kid: &str) -> bool {
     let ok_len = (1..=128).contains(&kid.len());
     let no_dots = kid != "." && !kid.contains("..");
-    let ok_chars = kid.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-    });
+    let ok_chars = kid
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
     ok_len && no_dots && ok_chars
 }
 
@@ -175,9 +171,7 @@ PAE (Injective, LE64 length-prefixed):
 ```rust
 fn encode_pae(pieces: &[&[u8]]) -> Option<Vec<u8>> {
     let header_len = pieces.len().checked_mul(8)?.checked_add(8)?;
-    let total = pieces
-        .iter()
-        .try_fold(header_len, |acc, piece| acc.checked_add(piece.len()))?;
+    let total = pieces.iter().try_fold(header_len, |acc, piece| acc.checked_add(piece.len()))?;
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
@@ -187,10 +181,7 @@ fn encode_pae(pieces: &[&[u8]]) -> Option<Vec<u8>> {
     Some(out)
 }
 let Some(encoded_first) = encode_pae(&[b"ab", b"c"]) else { return };
-assert_ne!(
-    Some(encoded_first.as_slice()),
-    encode_pae(&[b"a", b"bc"]).as_deref(),
-);
+assert_ne!(Some(encoded_first.as_slice()), encode_pae(&[b"a", b"bc"]).as_deref());
 println!("injective LE64 PAE framing verified: len={}", encoded_first.len());
 // injective LE64 PAE framing verified: len=27
 ```
@@ -212,10 +203,7 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 وعند الحاجة إلى تحقق عام غير متماثل عبر Ed25519 (`sign_paseto_v4_public` و`verify_paseto_v4_public` في [`paseto/public.rs`](../examples/token-primitives/src/paseto/public.rs))، تتحقّق صيغة النقل من بادئة `"v4.public."` وتفصل آخر 64 بايتًا كتوقيع قبل التحقق من `PAE([header, msg, footer, implicit])`:
 
 ```rust
-fn split_paseto_v4_public<'a>(
-    header: &str,
-    body: &'a [u8],
-) -> Option<(&'a [u8], &'a [u8; 64])> {
+fn split_paseto_v4_public<'a>(header: &str, body: &'a [u8]) -> Option<(&'a [u8], &'a [u8; 64])> {
     if header != "v4.public." || body.len() < 64 {
         return None;
     }
@@ -367,6 +355,8 @@ println!("frame_aad_envelope len={}", m1.len());
 
 ## ملحق التحصين الإنتاجي: `jsonwebtoken`، `serde_json`، وبوابات الزمن الخمس (اختياري ويمكن تخطيه في القراءة الأولى)
 
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يغطي التحقق الصارم بـ `jsonwebtoken`، وفصل الترويسة المثبّتة `SafeJwtHeader` عن إثبات `ValidatedJwtHeader` أحادي التحليل، وداخليات `serde_json` وبوابات الزمن الخمس.
+
 ### 1. التحقق الصارم بـ `jsonwebtoken` (`v10+`) مع `Audience` وفحوصات الزمن
 
 نثبّت هنا `Algorithm::EdDSA` مع فحص `data.header` لرفض `jku`/`jwk`/`x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وتطبيع `typ` إلى `at+jwt` (`RFC 9068`)، وفحص أمان `kid` وبوابات الزمن الحتمية مقابل الساعة المحقونة `now_unix`.
@@ -416,17 +406,20 @@ pub fn verify_eddsa_jwt(token: &str, ed_der_key: &[u8], now_unix: u64) -> Result
         jsonwebtoken::decode::<Claims>(token, &DecodingKey::from_ed_der(ed_der_key), &validation)?;
     validate_eddsa_header(&token_data.header)?;
     let claims = token_data.claims;
-    if now_unix >= claims.exp.saturating_add(15) {
+    let leeway = validation.leeway;
+    if now_unix >= claims.exp.saturating_add(leeway) {
         return Err(Error::from(ErrorKind::ExpiredSignature));
     }
-    if claims.nbf > now_unix.saturating_add(15) {
+    if claims.nbf > now_unix.saturating_add(leeway) {
         return Err(Error::from(ErrorKind::ImmatureSignature));
     }
-    if claims.sub.trim().is_empty() || claims.iat > now_unix.saturating_add(15) {
+    if claims.sub.trim().is_empty() || claims.iat > now_unix.saturating_add(leeway) {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     if claims.iat >= claims.exp
-        || claims.nbf >= claims.exp || claims.exp.saturating_sub(claims.iat) > 900 {
+        || claims.nbf >= claims.exp
+        || claims.exp.saturating_sub(claims.iat) > 900
+    {
         return Err(Error::from(ErrorKind::InvalidToken));
     }
     Ok(claims)
@@ -451,7 +444,13 @@ impl SafeJwtHeader {
         Self { alg: "EdDSA", kid: None }
     }
     fn with_kid(mut self, kid: &'static str) -> Option<Self> {
-        if kid.is_empty() || kid.len() > 128 || kid.contains("..") {
+        if !(1..=128).contains(&kid.len()) || kid == "." || kid.contains("..") {
+            return None;
+        }
+        let ok_chars = kid
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        if !ok_chars {
             return None;
         }
         self.kid = Some(kid);
