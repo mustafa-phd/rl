@@ -20,7 +20,7 @@ use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, IF_MATCH};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use http_body_util::BodyExt;
 use mini_cms::auth::{Action, Role, can_perform, hash_password};
-use mini_cms::db::{CmsStore, ContentKind, Slug};
+use mini_cms::db::{CmsStore, ContentKind, PublicPostView, Slug};
 use mini_cms::error::CmsError;
 use mini_cms::hooks::HookRegistry;
 use mini_cms::media::{MediaFormat, MediaValidationError, strip_webp_metadata, validate_filename};
@@ -336,13 +336,59 @@ fn assert_stack_csp_and_sanitizer_budgets() {
         "render_markdown_safe with warm LazyLock sanitizer exceeded budget: {md_delta:?}"
     );
 
-    // 3. Warm SanitizedHtmlCache hit performs zero heap allocations.
+    // 3. Warm SanitizedHtmlCache::get and get_or_render hits perform zero heap allocations.
     let cache = SanitizedHtmlCache::default();
     let cached_v1 = cache.get_or_render("cnt_budget", 1, sample_md);
+    ALLOC.assert_zero_allocs("SanitizedHtmlCache::get warm hit", || {
+        let hit = cache.get("cnt_budget", 1).expect("warm cache entry");
+        assert_eq!(black_box(hit.as_str()), cached_v1.as_str());
+    });
     ALLOC.assert_zero_allocs("SanitizedHtmlCache::get_or_render warm hit", || {
         let hit = cache.get_or_render("cnt_budget", 1, sample_md);
         assert_eq!(black_box(hit.as_str()), cached_v1.as_str());
     });
+
+    // 4. Stack-buffered ETag and Location header formatting perform zero temporary String allocations.
+    let sample_view = PublicPostView::new(
+        "cnt_0123456789abcdef0123456789abcdef".to_owned(),
+        Slug::try_new("cached-public-post").unwrap(),
+        42,
+        "Cached Public Post".to_owned(),
+        String::new(),
+        "budget-author".to_owned(),
+    );
+    ALLOC.assert_zero_allocs(
+        "stack ETag formatting via PublicPostView::try_stack_etag",
+        || {
+            let etag = sample_view.try_stack_etag().unwrap();
+            assert_eq!(
+                black_box(etag.as_str()),
+                "\"cms-cnt_0123456789abcdef0123456789abcdef-v42\""
+            );
+        },
+    );
+    ALLOC.assert_max_allocs(
+        "ETag HeaderValue::from_bytes without intermediate String",
+        AllocDelta::new(1, 0),
+        || {
+            let etag = sample_view.try_stack_etag().unwrap();
+            let hv = HeaderValue::from_bytes(etag.as_bytes()).unwrap();
+            assert_eq!(black_box(hv.as_bytes()), etag.as_bytes());
+        },
+    );
+    ALLOC.assert_max_allocs(
+        "Location HeaderValue::from_bytes without intermediate String",
+        AllocDelta::new(1, 0),
+        || {
+            let prefix = b"/posts/";
+            let slug = sample_view.slug().as_bytes();
+            let mut buf = [0u8; 160];
+            buf[..prefix.len()].copy_from_slice(prefix);
+            buf[prefix.len()..prefix.len() + slug.len()].copy_from_slice(slug);
+            let hv = HeaderValue::from_bytes(&buf[..prefix.len() + slug.len()]).unwrap();
+            assert_eq!(black_box(hv.as_bytes()), b"/posts/cached-public-post");
+        },
+    );
 }
 
 fn assert_public_probes_and_cached_post_html_budgets() {
@@ -518,7 +564,7 @@ fn assert_cached_post_html_budgets(
         "cached GET /posts/:slug must allocate fewer heap blocks than a cold miss: warm={warm_delta:?}, cold={cold_delta:?}"
     );
     assert!(
-        warm_delta.allocs <= 70 && warm_delta.reallocs <= 10,
+        warm_delta.allocs <= 58 && warm_delta.reallocs <= 8,
         "cached GET /posts/:slug exceeded allocation budget: warm={warm_delta:?}, cold={cold_delta:?}"
     );
 
