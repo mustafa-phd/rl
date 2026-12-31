@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 
-use std::borrow::Cow;
-
 use ex_01_ownership::{
-    longest_slice, redact_secret_cow, safe_utf8_prefix, split_key_value, take_field,
+    longest_slice, redact_secret_into, safe_utf8_prefix, split_key_value, take_field,
 };
 rl_alloc_counter::allocation_budget_suite! {
     test ex_01_ownership_allocation_budgets {
@@ -17,7 +15,7 @@ rl_alloc_counter::allocation_budget_suite! {
     let kv = ALLOC.assert_zero_allocs("split_key_value", || {
         split_key_value(" region = eu-west-1 ")
     });
-    assert_eq!(kv, Some(("region", "eu-west-1")));
+    assert_eq!(kv, (true, "region", "eu-west-1"));
 
     let field = ALLOC.assert_zero_allocs("take_field", || {
         let mut cursor = "INFO|auth|ok";
@@ -25,9 +23,11 @@ rl_alloc_counter::allocation_budget_suite! {
     });
     assert_eq!(field, "INFO");
 
-    let clean = ALLOC.assert_zero_allocs("redact_secret_cow(clean)", || {
-        redact_secret_cow("user=alice action=login")
+    let mut scratch = String::with_capacity(64);
+    let clean = ALLOC.assert_zero_allocs("redact_secret_into(clean)", || {
+        redact_secret_into("user=alice action=login", &mut scratch)
     });
-    assert!(matches!(clean, Cow::Borrowed("user=alice action=login")));
+    assert!(!clean);
+    assert_eq!(scratch, "user=alice action=login");
 }
 }

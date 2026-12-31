@@ -326,8 +326,8 @@ pub fn assert_src_module_structural_guards() {
             .unique_fn_body("src/redaction.rs", stage_fn)
             .unwrap_or_else(|e| panic!("يجب وجود الدالة `{stage_fn}` في src/redaction.rs: {e}"));
         assert!(
-            body.sig_compact().contains("Cow<"),
-            "انتهاك القصّ الصفري في `src/redaction.rs::{stage_fn}`: يجب الإبقاء على نوع الإرجاع `Cow<'a, str>`"
+            body.sig_compact().contains("&mutString") && body.sig_compact().contains("->bool"),
+            "انتهاك صياغة المستوى 1 في `src/redaction.rs::{stage_fn}`: يجب الإبقاء على التوقيع الموضعي `(line: &str, out: &mut String) -> bool`"
         );
     }
 }

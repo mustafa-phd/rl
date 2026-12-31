@@ -1,14 +1,13 @@
 //! أمثلة المستوى 1 الخالصة (`level-01-basics`) — مكتبة ودوال مقتضبة بصياغة المستوى 1 فقط.
 //!
 //! لا تستخدم هذه الحزمة أي مفاهيم من المستويين 2 أو 3 (لا `struct`، لا `enum` مخصّص،
-//! لا `impl`، لا `trait`، لا `Cell`، لا `impl Iterator`، ولا محلّلات CLI معقّدة).
+//! لا `impl`، لا `trait`، لا `Option`، لا `Result`، لا `?`، لا `Cow`، لا `HashMap`).
 //!
 //! للمقارنة المتقدّمة بعد إتمام المستويات 1–3، راجع الحزم المرجعية العابرة للمستويات:
 //! `level-01-log-scanner` و`level-01-borrow-lab` و`redact-primitives` و`bounded-io-primitives`.
 
 #![forbid(unsafe_code)]
 
-use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 /// يعيد الشريحة الأطول بالبايتات بين `a` و`b` دون أي نسخ أو تخصيص.
@@ -20,42 +19,77 @@ pub fn longest_slice<'a>(a: &'a str, b: &'a str) -> &'a str {
 /// يعيد أطول بادئة `UTF-8` صالحة من `text` لا تتجاوز `max_bytes` بايتًا دون `panic!`.
 pub use redact_primitives::safe_utf8_prefix;
 
-/// يقسّم سطرًا بصيغة `"key=value"` إلى زوج `(&str, &str)` صفري النسخ عند أول `'='`.
-pub fn split_key_value(line: &str) -> Option<(&str, &str)> {
-    let (raw_key, raw_val) = line.split_once('=')?;
-    let key = raw_key.trim();
-    if key.is_empty() {
-        return None;
+/// يقسّم سطرًا بصيغة `"key=value"` إلى صف `(ok, key, value)` صفري النسخ عند أول `'='`.
+///
+/// يعيد `(false, "", "")` عند غياب `'='` أو فراغ المفتاح بعد إزالة المسافات.
+pub fn split_key_value(line: &str) -> (bool, &str, &str) {
+    let bytes = line.as_bytes();
+    let mut eq_idx = bytes.len();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            eq_idx = i;
+            break;
+        }
+        i += 1;
     }
-    Some((key, raw_val.trim()))
+    if eq_idx == bytes.len() {
+        return (false, "", "");
+    }
+    let key = line[..eq_idx].trim();
+    if key.is_empty() {
+        return (false, "", "");
+    }
+    let value = line[eq_idx + 1..].trim();
+    (true, key, value)
 }
 
 /// يستخرج الحقل التالي حتى الفاصل `sep` ويقدّم `cursor` لما بعده، محافظًا على العمر `'a`.
 pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
-    if let Some((head, tail)) = cursor.split_once(sep) {
-        *cursor = tail;
-        head
-    } else {
-        let rest = *cursor;
-        *cursor = "";
-        rest
+    let current = *cursor;
+    for (idx, ch) in current.char_indices() {
+        if ch == sep {
+            let head = &current[..idx];
+            *cursor = &current[idx + ch.len_utf8()..];
+            return head;
+        }
     }
+    *cursor = "";
+    current
 }
 
-/// يضمّ مقطعًا مفردًا آمنًا إلى `base` باستخدام `Path::components()` لمنع اجتياز المسار (`..`).
-pub fn safe_join_segment(base: &Path, segment: &str) -> Option<PathBuf> {
+/// يضمّ مقطعًا مفردًا آمنًا إلى `base` باستخدام `Path::components()` لمنع اجتياز المسار (`..`)،
+/// ويعيد `(true, full_path)` عند النجاح أو `(false, PathBuf::new())` عند الرفض.
+pub fn safe_join_segment(base: &Path, segment: &str) -> (bool, PathBuf) {
     if segment.is_empty() || segment.contains(['/', '\\']) {
-        return None;
+        return (false, PathBuf::new());
     }
-    let mut parts = Path::new(segment).components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(name)), None) => Some(base.join(name)),
-        _ => None,
+    let mut full = PathBuf::from(base);
+    let mut normal_count = 0usize;
+    for comp in Path::new(segment).components() {
+        match comp {
+            Component::Normal(name) => {
+                normal_count += 1;
+                if normal_count > 1 {
+                    return (false, PathBuf::new());
+                }
+                full.push(name);
+            }
+            _ => return (false, PathBuf::new()),
+        }
+    }
+    if normal_count == 1 {
+        (true, full)
+    } else {
+        (false, PathBuf::new())
     }
 }
 
-/// مثال مبسّط لـ `Cow<'a, str>`: يستعير السطر النظيف دون تخصيص عبر
-/// [`redact_primitives::redact_secrets`]، ولا يخصّص `String` إلا عند وجود سرّ في السطر.
-pub fn simple_redact_kv<'a>(line: &'a str) -> Cow<'a, str> {
-    redact_primitives::redact_secrets(line)
+/// يحجب الأسرار في السطر داخل المخزن `out` عبر [`redact_primitives::redact_secrets`]،
+/// ويعيد `true` إذا حدث حجب فعلي و`false` إذا كان السطر نظيفًا دون تخصيص إضافي عند وجود سعة كافية.
+pub fn simple_redact_kv(line: &str, out: &mut String) -> bool {
+    let masked = redact_primitives::redact_secrets(line);
+    let changed = masked.as_ref() != line;
+    out.push_str(masked.as_ref());
+    changed
 }

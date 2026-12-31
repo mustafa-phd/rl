@@ -180,6 +180,8 @@ fn lesson_2_4_cow_borrows_clean_paths_and_owns_normalized() {
     let many_slashes = normalize_slashes("//a/////b//");
     assert!(matches!(many_slashes, Cow::Owned(_)));
     assert_eq!(many_slashes, "/a/b/");
+
+    crate::redaction::tests::assert_cow_redaction_bridge_cases();
 }
 
 #[test]

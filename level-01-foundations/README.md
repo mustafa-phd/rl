@@ -44,7 +44,7 @@ cargo --version
 | **`1.1 – 1.3`** | `src/lesson_drills.rs` + `drills/01_move_and_borrow.rs` (14 سطرًا) + `append_without_cloning` | `examples/level-01-basics/` (`main.rs`) ثم `examples/level-01-log-scanner/` (مرجع موسّع) |
 | **`1.4`** | `src/lesson_drills.rs` + `drills/02_split_borrow.rs` (19 سطرًا) + `split_key_value`, `parse_kv_records`, `split_borrow_add` | `examples/level-01-basics/` (`ownership_and_slices`) ثم `examples/level-01-borrow-lab/` (`parser.rs` — مرجع موسّع) |
 | **`1.5`** | `drills/03_write_lifetimes.rs` (21 سطرًا) + `longest_slice`, `take_field`, `measure_transformed_local` | `examples/level-01-basics/` (`lifetimes_and_utf8`) ثم `examples/level-01-borrow-lab/` (`session.rs` — مرجع موسّع) |
-| **`1.6 – 1.7`** | `src/redaction.rs` (4 مراحل) + `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record` + `src/milestone.rs` | `examples/level-01-basics/` (`lifetimes_and_utf8`) ثم `examples/level-01-log-scanner/` + `normalize.rs` (مرجع موسّع) |
+| **`1.6 – 1.7`** | `src/redaction.rs` (4 مراحل) + `safe_utf8_prefix`, `safe_join`, `redact_secret_into`, `parse_and_redact_record` + `src/milestone.rs` | `examples/level-01-basics/` (`lifetimes_and_utf8`) ثم `examples/level-01-log-scanner/` + `normalize.rs` (مرجع موسّع) |
 | **`1.8`** | `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` + `push_ref`, `reborrow_and_append` | `examples/level-01-borrow-lab/` (`session.rs` — مرجع موسّع) |
 
 ---
@@ -73,9 +73,9 @@ cargo --version
 - **الحزمة ودليل التمارين:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) — اقرأ أولًا [`../exercises/ex-01-ownership/README.md`](../exercises/ex-01-ownership/README.md) (جدول المواصفات والتلميحات). فُصلت الحزمة إلى وحدات متدرّجة الصعوبة حتى تتقن كل قاعدة ذاكرة على حدة قبل دمجها في ماسح سجلات كامل (**23 اختبار بداية فاشلًا عمدًا** + **2 اختبار توثيق `compile_fail`** تنجح وقت الترجمة، بإجمالي **25 اختبارًا** عبر `cargo test`):
   1. **تثبيت الأساسيات لكل درس (`1.1–1.4` — 4 تدريبات):** عُزلت التمارين التمهيدية المبكرة في [`src/lesson_drills.rs`](../exercises/ex-01-ownership/src/lesson_drills.rs) حتى تتدرّب على التمرير والملكية دون تعقيد الماسح النهائي.
   2. **تشخيص أخطاء المترجم (5 تدريبات):** ملفات قصيرة في [`drills/`](../exercises/ex-01-ownership/drills/) (14–23 سطرًا لكل ملف — مثالية بعد الدروس `1.3`–`1.8`، يختبرها `drills_compile_and_pass` في `tests/drills.rs`).
-  3. **سلم حجب الأسرار المتدرّج (4 مراحل):** فُصلت خطوات الحجب في [`src/redaction.rs`](../exercises/ex-01-ownership/src/redaction.rs) لتمهّد تدريجيًا لكتابة `redact_secret_cow` بأقل تخصيص ممكن.
-  4. **التمارين الأساسية (11 اختبارًا):** تجمع [`src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs) 16 دالة تمرين في الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` و`safe_join` وحجب الأسرار بـ `Cow<'a, str>`.
-  5. **مشروع نهاية المستوى وميزانية التخصيص (3 اختبارات):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارتَي الماسح في اختبارين، ويتحقّق [`tests/allocation_budgets.rs`](../exercises/ex-01-ownership/tests/allocation_budgets.rs) من التزام المسارات الحرجة بميزانية التخصيص الصفرية.
+  3. **سلم حجب الأسرار المتدرّج (4 مراحل):** فُصلت خطوات الحجب في [`src/redaction.rs`](../exercises/ex-01-ownership/src/redaction.rs) لتمهّد تدريجيًا لكتابة `redact_secret_into` بإعادة استخدام مخزن `String` مستعار دون أي صياغة من المستويات اللاحقة (وتنتقل نسخة `Cow<'a, str>` إلى [`exercises/ex-02-typestate/src/redaction.rs`](../exercises/ex-02-typestate/src/redaction.rs) بعد دراسة الدرس 2.4).
+  4. **التمارين الأساسية (11 اختبارًا):** تجمع [`src/lib.rs`](../exercises/ex-01-ownership/src/lib.rs) 16 دالة تمرين بصياغة المستوى 1 الخالصة في الملكية والاستعارة ومدد الصلاحية وقصّ `UTF-8` و`safe_join` وحجب الأسرار في مخزن `&mut String`.
+  5. **مشروع نهاية المستوى وميزانية التخصيص (3 اختبارات):** يجمع [`src/milestone.rs`](../exercises/ex-01-ownership/src/milestone.rs) مهارتَي الماسح على دفعة سجلّات في الذاكرة ضمن اختبارين (وتنتقل نسخة القراءة من القرص إلى [`exercises/ex-03-errors-and-macros/src/log_scanner.rs`](../exercises/ex-03-errors-and-macros/src/log_scanner.rs))، ويتحقّق [`tests/allocation_budgets.rs`](../exercises/ex-01-ownership/tests/allocation_budgets.rs) من التخصيص الصفري.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership

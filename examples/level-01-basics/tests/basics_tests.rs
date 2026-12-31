@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use level_01_basics::{
@@ -21,10 +20,10 @@ fn longest_slice_and_safe_utf8_prefix_work_on_multibyte_text() {
 fn split_key_value_and_take_field_are_zero_copy() {
     assert_eq!(
         split_key_value("  role = engineer=lead "),
-        Some(("role", "engineer=lead"))
+        (true, "role", "engineer=lead")
     );
-    assert_eq!(split_key_value("=missing"), None);
-    assert_eq!(split_key_value("no_equals"), None);
+    assert_eq!(split_key_value("=missing"), (false, "", ""));
+    assert_eq!(split_key_value("no_equals"), (false, "", ""));
 
     let mut cursor = "INFO|auth|ok";
     assert_eq!(take_field(&mut cursor, '|'), "INFO");
@@ -34,21 +33,21 @@ fn split_key_value_and_take_field_are_zero_copy() {
 }
 
 #[test]
-fn safe_join_segment_blocks_traversal_and_simple_redact_uses_cow() {
+fn safe_join_segment_blocks_traversal_and_simple_redact_writes_into_buffer() {
     assert_eq!(
         safe_join_segment(Path::new("/var/log"), "app.log"),
-        Some(PathBuf::from("/var/log/app.log"))
+        (true, PathBuf::from("/var/log/app.log"))
     );
-    assert_eq!(safe_join_segment(Path::new("/var/log"), ""), None);
-    assert_eq!(safe_join_segment(Path::new("/var/log"), ".."), None);
-    assert_eq!(safe_join_segment(Path::new("/var/log"), "a/b.log"), None);
-    assert_eq!(safe_join_segment(Path::new("/var/log"), r"a\b.log"), None);
+    assert!(!safe_join_segment(Path::new("/var/log"), "").0);
+    assert!(!safe_join_segment(Path::new("/var/log"), "..").0);
+    assert!(!safe_join_segment(Path::new("/var/log"), "a/b.log").0);
+    assert!(!safe_join_segment(Path::new("/var/log"), r"a\b.log").0);
 
-    assert!(matches!(
-        simple_redact_kv("user=alice"),
-        Cow::Borrowed("user=alice")
-    ));
-    let masked = simple_redact_kv("SECRET=xyz");
-    assert!(matches!(masked, Cow::Owned(_)));
-    assert_eq!(masked, "SECRET=[REDACTED]");
+    let mut clean_buf = String::new();
+    assert!(!simple_redact_kv("user=alice", &mut clean_buf));
+    assert_eq!(clean_buf, "user=alice");
+
+    let mut masked_buf = String::new();
+    assert!(simple_redact_kv("SECRET=xyz", &mut masked_buf));
+    assert_eq!(masked_buf, "SECRET=[REDACTED]");
 }

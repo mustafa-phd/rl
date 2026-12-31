@@ -168,9 +168,13 @@ println!(
 
 حساب `let is_full = self.entries.len() >= self.max_entries` قبل `match self.entries.entry(id)` يحقق شرطين معًا ببحث واحد: يبقى خطأ التكرار `Duplicate` دقيقًا للمفاتيح الموجودة، ويُرفض أي مفتاح جديد عند الامتلاء بـ `CapacityExceeded` **قبل** تخصيص `String` أو توسيع الجدول.
 
-في الحزمة المرجعية [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)، يطبّق `AuthStore` ([`auth.rs`](../examples/level-02-auth-fsm/src/auth.rs)) هذا السقف المغلق الفشل عبر `DEFAULT_MAX_IDENTITIES` (`10_000` هوية)، ويطبّقه `IncidentStore` ([`incident.rs`](../examples/level-02-auth-fsm/src/incident.rs)) عبر `DEFAULT_MAX_INCIDENTS` (`10_000` حادث).
+في الحزمة المرجعية [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)، تُطبَّق سقوف السعة المغلقة الفشل عبر كل مخازن الذاكرة لمنع استنزاف الذاكرة (`OOM DoS`):
+- يقيّد `AuthStore` ([`auth.rs`](../examples/level-02-auth-fsm/src/auth.rs)) عدد الهويات عبر `DEFAULT_MAX_IDENTITIES` (`10_000` هوية).
+- يقيّد `IncidentStore` ([`incident.rs`](../examples/level-02-auth-fsm/src/incident.rs)) عدد الحوادث عبر `DEFAULT_MAX_INCIDENTS` (`10_000` حادث).
+- يقيّد `Task::new` ([`task.rs`](../examples/level-02-auth-fsm/src/task.rs)) عدد الوسوم الفريدة لكل مهمة عبر `DEFAULT_MAX_TAGS_PER_TASK` (`32` وسمًا)، بينما يقيّد `TaskIndex` عدد المهام والوسوم الموحَّدة عبر `DEFAULT_MAX_TASKS` (`10_000` مهمة) و`DEFAULT_MAX_INDEX_TAGS` (`10_000` وسم) قبل تعديل أي خريطة داخلية.
+- يقيّد `AuditLog` ([`audit.rs`](../examples/level-02-auth-fsm/src/audit.rs)) عدد أحداث التدقيق عبر `DEFAULT_MAX_AUDIT_EVENTS` (`10_000` حدث)، وتُعيد السمة `AuditSink::record` النوع `Result<(), AuthError>` ليفشل التسجيل مغلقًا عند امتلاء السجل.
 
-تحمي هاتان القيمتان الافتراضيتان خرائط الحزمة من استنزاف الذاكرة (`OOM DoS`)، مع إتاحة ضبط السقف صراحةً عبر `with_capacity(...)` دون السماح بنموّ غير مقيَّد.
+تحمي هذه السقوف الافتراضية جميع المجموعات من النموّ غير المقيَّد، مع إتاحة ضبط السقف صراحةً عبر `with_capacity(...)`.
 
 ---
 

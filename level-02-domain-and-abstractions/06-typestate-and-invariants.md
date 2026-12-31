@@ -282,7 +282,7 @@ println!("{:?}", pipe::LIVE);
 ## خطأ شائع
 
 > **الخطأ:** استخدام `type UserId = u64;` (خلافًا لـ [`examples/level-02-auth-fsm/src/domain.rs`](../examples/level-02-auth-fsm/src/domain.rs)) ظنًا أنه يمنع خلطه مع `TaskId`، أو كتابة `PhantomData<State>` تلقائيًا لكل `Typestate`.
-> **التصحيح:** `type` مجرد اسم مستعار مطابق تمامًا لـ `u64`؛ للتمييز الصارم كما في [`examples/level-02-auth-fsm/src/domain.rs`](../examples/level-02-auth-fsm/src/domain.rs) يجب تعريف `#[repr(transparent)] struct UserId(u64);`. ولحالات `Typestate` الوهمية فضّل `PhantomData<fn() -> State>`.
+> **التصحيح:** `type` مجرد اسم مستعار مطابق تمامًا لـ `u64`؛ للتمييز الصارم ومنع القيمة الصفرية كما في [`examples/level-02-auth-fsm/src/domain.rs`](../examples/level-02-auth-fsm/src/domain.rs) يجب تعريف `#[repr(transparent)] pub struct UserId(NonZeroU64);`. ولحالات `Typestate` الوهمية فضّل `PhantomData<fn() -> State>`.
 
 ## توقّع النتيجة
 

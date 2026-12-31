@@ -6,7 +6,7 @@
 //! لأن المترجم لا يستطيع معرفة حالة كل سجل مسبقًا، ولأن السجلات ذات الحالات المختلفة يجب أن تعيش
 //! معًا في المجموعة نفسها وتُدقَّق انتقالاتها عبر مصرف تدقيق خارجي (`&dyn AuditSink`).
 
-use crate::{AuditEvent, AuditSink, UserId};
+use crate::{AuditEvent, AuditSink, AuthError, UserId};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -166,6 +166,13 @@ impl IncidentRecord {
 /// السقف الافتراضي لعدد الحوادث المخزَّنة في [`IncidentStore`] لمنع استنزاف الذاكرة (`OOM DoS`).
 pub const DEFAULT_MAX_INCIDENTS: usize = 10_000;
 
+fn map_audit_error(err: AuthError) -> IncidentError {
+    match err {
+        AuthError::CapacityExceeded { max } => IncidentError::CapacityExceeded { max },
+        _ => IncidentError::CapacityExceeded { max: 0 },
+    }
+}
+
 /// مخزن حوادث أمنية يدير انتقالات الحالة وقت التشغيل (`Detected -> Triaged -> Contained -> Resolved`)
 /// بسقف سعة صارم مع فهرس ثانوي (`active_ids`) لاسترجاع الحوادث النشطة بترتيب حتمي دون مسح السجلات المغلقة.
 #[derive(Debug)]
@@ -228,11 +235,13 @@ impl IncidentStore {
                         max: self.max_incidents,
                     });
                 }
+                audit
+                    .record(AuditEvent::IncidentDetected { incident_id: id })
+                    .map_err(map_audit_error)?;
                 slot.insert(record);
                 self.active_ids.insert(id);
             }
         }
-        audit.record(AuditEvent::IncidentDetected { incident_id: id });
         Ok(())
     }
 
@@ -252,8 +261,10 @@ impl IncidentStore {
         let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
         match &record.status {
             IncidentStatus::Detected { .. } => {
+                audit
+                    .record(AuditEvent::IncidentTriaged { incident_id: id })
+                    .map_err(map_audit_error)?;
                 record.status = IncidentStatus::Triaged { analyst, severity };
-                audit.record(AuditEvent::IncidentTriaged { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {
@@ -273,8 +284,10 @@ impl IncidentStore {
         let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
         match &record.status {
             IncidentStatus::Triaged { .. } => {
+                audit
+                    .record(AuditEvent::IncidentContained { incident_id: id })
+                    .map_err(map_audit_error)?;
                 record.status = IncidentStatus::Contained { isolated_at_unix };
-                audit.record(AuditEvent::IncidentContained { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {
@@ -298,11 +311,13 @@ impl IncidentStore {
         let record = self.rows.get_mut(&id).ok_or(IncidentError::NotFound(id))?;
         match &record.status {
             IncidentStatus::Contained { .. } => {
+                audit
+                    .record(AuditEvent::IncidentResolved { incident_id: id })
+                    .map_err(map_audit_error)?;
                 record.status = IncidentStatus::Resolved {
                     root_cause: root_cause.to_owned(),
                 };
                 self.active_ids.remove(&id);
-                audit.record(AuditEvent::IncidentResolved { incident_id: id });
                 Ok(())
             }
             other => Err(IncidentError::InvalidTransition {

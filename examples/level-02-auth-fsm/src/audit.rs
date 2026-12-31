@@ -1,9 +1,12 @@
 //! أحداث التدقيق المهيكَلة ومصرف التدقيق الخارجي (`AuditSink` / `AuditLog`).
 
-use crate::domain::{TaskId, TaskStatus, UserId};
+use crate::domain::{AuthError, TaskId, TaskStatus, UserId};
 use crate::incident;
 use std::cell::{Ref, RefCell};
 use std::fmt;
+
+/// السقف الافتراضي لعدد أحداث التدقيق المحفوظة في [`AuditLog`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_AUDIT_EVENTS: usize = 10_000;
 
 /// حدث تدقيق مهيكَل صفري التخصيص (`Copy`) يغطي جميع انتقالات الجلسات والمهام والحوادث الأمنية.
 ///
@@ -67,27 +70,46 @@ impl fmt::Display for AuditEvent {
 /// سمة مصرف تدقيق (`AuditSink`) متوافقة مع `dyn` ومفصولة عن عمر الجلسة،
 /// بحيث تُحفظ محاولات المصادقة الفاشلة والناجحة حتى عند إسقاط `Session<Unauthenticated>`.
 pub trait AuditSink {
-    /// يسجّل حدث تدقيق واحدًا بنوع مهيكَل صفري التخصيص داخل المصرف الخارجي.
-    fn record(&self, event: AuditEvent);
+    /// يسجّل حدث تدقيق واحدًا بنوع مهيكَل صفري التخصيص داخل المصرف الخارجي،
+    /// ويفشل مغلقًا بـ [`AuthError::CapacityExceeded`] عند امتلاء سعة المصرف.
+    fn record(&self, event: AuditEvent) -> Result<(), AuthError>;
 }
 
-/// سجلّ تدقيق append-only في الذاكرة يعتمد على التعديل الداخلي (`RefCell`) ويبقى حيًا خارج عمر الجلسة.
-#[derive(Debug, Default)]
+/// سجلّ تدقيق append-only في الذاكرة بسقف سعة صارم يعتمد على التعديل الداخلي (`RefCell`)
+/// ويبقى حيًا خارج عمر الجلسة.
+#[derive(Debug)]
 pub struct AuditLog {
     events: RefCell<Vec<AuditEvent>>,
+    max_events: usize,
+}
+
+impl Default for AuditLog {
+    fn default() -> Self {
+        Self {
+            events: RefCell::new(Vec::new()),
+            max_events: DEFAULT_MAX_AUDIT_EVENTS,
+        }
+    }
 }
 
 impl AuditLog {
-    /// ينشئ سجلّ تدقيق فارغًا.
+    /// ينشئ سجلّ تدقيق فارغًا بالسعة القصوى الافتراضية ([`DEFAULT_MAX_AUDIT_EVENTS`]).
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// ينشئ سجلّ تدقيق بسعة محجوزة مسبقًا لتسجيل الأحداث بصفر تخصيصات على المسار الساخن.
-    pub fn with_capacity(capacity: usize) -> Self {
+    /// ينشئ سجلّ تدقيق بسعة محجوزة مسبقًا وسقف سعة صريح (`max_events`) يفشل مغلقًا عند الامتلاء
+    /// مع تسجيل الأحداث بصفر تخصيصات على المسار الساخن.
+    pub fn with_capacity(max_events: usize) -> Self {
         Self {
-            events: RefCell::new(Vec::with_capacity(capacity)),
+            events: RefCell::new(Vec::with_capacity(max_events)),
+            max_events,
         }
+    }
+
+    /// يعيد السقف الأقصى لعدد الأحداث المسموح بتسجيلها في هذا السجل.
+    pub const fn max_events(&self) -> usize {
+        self.max_events
     }
 
     /// يعيد عدد الأحداث المسجّلة.
@@ -129,7 +151,14 @@ impl AuditLog {
 }
 
 impl AuditSink for AuditLog {
-    fn record(&self, event: AuditEvent) {
-        self.events.borrow_mut().push(event);
+    fn record(&self, event: AuditEvent) -> Result<(), AuthError> {
+        let mut events = self.events.borrow_mut();
+        if events.len() >= self.max_events {
+            return Err(AuthError::CapacityExceeded {
+                max: self.max_events,
+            });
+        }
+        events.push(event);
+        Ok(())
     }
 }

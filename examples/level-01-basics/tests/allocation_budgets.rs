@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::borrow::Cow;
-
 use level_01_basics::{
     longest_slice, safe_utf8_prefix, simple_redact_kv, split_key_value, take_field,
 };
@@ -15,7 +13,7 @@ rl_alloc_counter::allocation_budget_suite! {
     assert!(prefix.len() <= 8);
 
     let kv = ALLOC.assert_zero_allocs("split_key_value", || split_key_value("user=alice"));
-    assert_eq!(kv, Some(("user", "alice")));
+    assert_eq!(kv, (true, "user", "alice"));
 
     let field = ALLOC.assert_zero_allocs("take_field", || {
         let mut cursor = "a,b,c";
@@ -23,16 +21,19 @@ rl_alloc_counter::allocation_budget_suite! {
     });
     assert_eq!(field, "a");
 
-    let borrowed = ALLOC.assert_zero_allocs("simple_redact_kv(non-sensitive)", || {
-        simple_redact_kv("user=alice")
+    let mut clean_buf = String::with_capacity(64);
+    let clean_changed = ALLOC.assert_zero_allocs("simple_redact_kv(non-sensitive)", || {
+        simple_redact_kv("user=alice", &mut clean_buf)
     });
-    assert!(matches!(borrowed, Cow::Borrowed("user=alice")));
+    assert!(!clean_changed);
+    assert_eq!(clean_buf, "user=alice");
 
-    let redacted =
+    let mut secret_buf = String::with_capacity(64);
+    let redacted_changed =
         ALLOC.assert_max_allocs("simple_redact_kv(sensitive)", AllocDelta::new(2, 1), || {
-            simple_redact_kv("token=super-secret-value")
+            simple_redact_kv("token=super-secret-value", &mut secret_buf)
         });
-    assert!(matches!(redacted, Cow::Owned(_)));
-    assert!(redacted.contains("[REDACTED]"));
+    assert!(redacted_changed);
+    assert!(secret_buf.contains("[REDACTED]"));
 }
 }

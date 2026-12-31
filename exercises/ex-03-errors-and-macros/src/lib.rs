@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli_framing;
+pub mod log_scanner;
 pub mod milestone;
 pub mod mutation_lab;
 pub mod panic_containment;
