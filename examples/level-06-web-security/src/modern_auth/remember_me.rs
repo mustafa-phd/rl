@@ -47,7 +47,7 @@ pub enum RememberMeError {
     RngUnavailable,
 }
 
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct RememberMeRecord {
     #[zeroize(skip)]
     user_id: u64,

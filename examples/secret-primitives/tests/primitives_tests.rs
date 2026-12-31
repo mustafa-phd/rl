@@ -182,7 +182,7 @@ fn ct_digest32_redacts_debug_zeroizes_and_uses_constant_time_equality() {
     assert_ne!(d_a, d_c);
 
     let mut set = HashSet::new();
-    assert!(set.insert(d_a.clone()));
+    assert!(set.insert(d_writer));
     assert!(!set.insert(d_b));
     assert!(set.contains(&d_a));
     assert!(!set.contains(&d_c));

@@ -11,7 +11,7 @@ use std::fmt;
 use std::hash::Hash;
 
 use crate::clock::MonotonicWatermark;
-use crate::entry::TtlEntryRef;
+use crate::entry::{TtlEntry, TtlEntryRef};
 use crate::store::{BoundedTtlStore, OverflowPolicy};
 
 /// أخطاء الفحص والتسجيل الذري في [`MonotonicReplayStore`].
@@ -141,6 +141,27 @@ where
         match self.store.entry_live_ref(key, watermark) {
             TtlEntryRef::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntryRef::Vacant(vacant) => vacant
+                .insert_deadline((), deadline)
+                .map(|_| watermark)
+                .map_err(|_| ReplayError::CapacityExceeded),
+        }
+    }
+
+    /// يتحقق ذريًا من عدم إعادة تشغيل مفتاح مملوك `key` (بما في ذلك المفاتيح غير القابلة للاستنساخ
+    /// مثل `CtDigest32`) ويسجّله لمدة `ttl_secs` ثانية انطلاقًا من العلامة الزمنية الرتيبة.
+    pub fn check_and_record_owned_with_ttl(
+        &mut self,
+        key: K,
+        raw_now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<u64, ReplayError> {
+        let (watermark, deadline) = self
+            .watermark
+            .try_observe_with_ttl(raw_now_unix, ttl_secs)
+            .map_err(|_| ReplayError::ExpiredDeadline)?;
+        match self.store.entry_live(key, watermark) {
+            TtlEntry::Occupied(_) => Err(ReplayError::Replayed),
+            TtlEntry::Vacant(vacant) => vacant
                 .insert_deadline((), deadline)
                 .map(|_| watermark)
                 .map_err(|_| ReplayError::CapacityExceeded),

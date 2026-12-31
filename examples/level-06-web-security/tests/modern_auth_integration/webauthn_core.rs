@@ -42,8 +42,15 @@ fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
     assert_eq!(key.last_sign_count(), 0);
     assert!(!key.is_synced_passkey());
     assert!(!key.is_frozen());
+    let empty_id_key = StoredPasskey::try_new(
+        7,
+        hw_key.verifying_key().to_bytes(),
+        0,
+        PasskeySyncState::DeviceBound,
+    )
+    .unwrap();
     assert_eq!(
-        verifier.register_credential("   ", key.clone()),
+        verifier.register_credential("   ", empty_id_key),
         Err(WebAuthnError::EmptyTokenOrParameter)
     );
     assert_eq!(

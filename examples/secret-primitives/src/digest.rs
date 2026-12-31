@@ -6,8 +6,17 @@ use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// بصمة أو تجزئة بطول 32 بايت (`HMAC-SHA256` / `SHA-256`) تُصفَّر تلقائيًا عند التحرير (`ZeroizeOnDrop`)،
-/// وتحجب محتواها في `Debug`، وتنفّذ `PartialEq` حصريًا عبر [`ConstantTimeEq`].
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+/// وتحجب محتواها في `Debug`، وتنفّذ `PartialEq` حصريًا عبر [`ConstantTimeEq`]، ولا تنفّذ `Clone`
+/// لحماية الملكية الأحادية للمادة السرية في الذاكرة:
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::CtDigest32;
+///
+/// let digest = CtDigest32::new([0xAA; 32]);
+/// // ❌ خطأ ترجمة E0599: CtDigest32 لا ينفّذ Clone لمنع استنساخ البصمات المصفَّرة في الذاكرة
+/// let _dup = digest.clone();
+/// ```
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct CtDigest32 {
     bytes: [u8; 32],
 }

@@ -45,7 +45,7 @@ impl fmt::Display for RateLimitError {
 impl Error for RateLimitError {}
 
 /// حالة عدّاد نافذة ثابتة (`window_start`, `count`) مُصفَّرة حتميًا عند الإسقاط.
-#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct FixedWindowCounter {
     window_start: u64,
     count: u32,
@@ -265,7 +265,7 @@ impl LockoutPolicy {
 }
 
 /// حالة إخفاق وقفل زمني لمفتاح واحد مُصفَّرة حتميًا عند الإسقاط.
-#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct LockoutWindowState {
     window_start: u64,
     failures: u32,

@@ -368,7 +368,7 @@ fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitiv
 }
 
 /// طلب رابط مسبق التوقيع بنمط `AWS SigV4` بحقول خاصة وتوقيع محجوب في `Debug`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PresignedS3Request {
     method: String,
     bucket: String,

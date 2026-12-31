@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_REMEMBER_ME_RECORDS: usize = 10_000;
 /// المهلة الافتراضية لصلاحية جلسة «تذكّرني» بالثواني (`30` يومًا).
 pub const DEFAULT_REMEMBER_ME_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 
-#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub(super) struct RememberMeRecord {
     #[allow(dead_code)]
     #[zeroize(skip)]

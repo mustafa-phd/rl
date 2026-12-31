@@ -14,6 +14,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use secret_primitives::{CtDigest32, SecretKeyBytes};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// الحد الأدنى لطول الجزء السري في مفتاح API (43 حرفًا تقابل 32 بايت Base64url = 256 بت).
 pub const MIN_SECRET_CHARS: usize = 43;
@@ -281,6 +282,16 @@ pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
 ///     let _ = &record.digest;
 /// }
 /// ```
+///
+/// `ApiKeyRecord` أحادي الملكية ولا يطبّق `Clone` حتى لا تتسرب نسخ إضافية من البصمة أو المالك:
+///
+/// ```compile_fail,E0599
+/// use ex_05_web_db::api_keys::ApiKeyRecord;
+///
+/// fn forbid_clone(record: ApiKeyRecord) {
+///     let _dup = record.clone();
+/// }
+/// ```
 pub struct ApiKeyRecord {
     key_id: Arc<str>,
     owner_id: String,
@@ -343,7 +354,16 @@ impl PartialEq for ApiKeyRecord {
 
 impl Eq for ApiKeyRecord {}
 
-/// هوية العميل بعد نجاح التحقق من مفتاح API.
+impl Drop for ApiKeyRecord {
+    fn drop(&mut self) {
+        self.digest.zeroize();
+        self.owner_id.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ApiKeyRecord {}
+
+/// هوية العميل بعد نجاح التحقق من مفتاح API باستعارة صفرية النسخ دون تخصيص كومة أو `Clone`.
 ///
 /// الحقول الداخلية خاصة لمنع تزوير [`VerifiedApiKey`] خارج [`ApiKeyStore::verify`]:
 ///
@@ -352,33 +372,44 @@ impl Eq for ApiKeyRecord {}
 /// use ex_05_web_db::api_keys::VerifiedApiKey;
 ///
 /// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع تزوير VerifiedApiKey خارج ApiKeyStore::verify
+/// let scopes = HashSet::new();
 /// let _forged = VerifiedApiKey {
-///     key_id: String::from("k-01"),
-///     owner_id: String::from("admin"),
-///     scopes: HashSet::new(),
+///     key_id: "k-01",
+///     owner_id: "admin",
+///     scopes: &scopes,
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedApiKey {
-    key_id: String,
-    owner_id: String,
-    scopes: HashSet<ApiKeyScope>,
+///
+/// `VerifiedApiKey` غير قابل للاستنساخ (`!Clone`) لمنع تكاثر قدرات التفويض خارج نطاق الاستعارة:
+///
+/// ```compile_fail,E0599
+/// use ex_05_web_db::api_keys::VerifiedApiKey;
+///
+/// fn forbid_clone(verified: VerifiedApiKey<'_>) {
+///     let _dup = verified.clone();
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct VerifiedApiKey<'a> {
+    key_id: &'a str,
+    owner_id: &'a str,
+    scopes: &'a HashSet<ApiKeyScope>,
 }
 
-impl VerifiedApiKey {
-    /// يعيد معرّف المفتاح الموثَّق (`key_id`).
-    pub fn key_id(&self) -> &str {
-        &self.key_id
+impl<'a> VerifiedApiKey<'a> {
+    /// يعيد معرّف المفتاح الموثَّق (`key_id`) باستعارة صفرية النسخ.
+    pub const fn key_id(&self) -> &'a str {
+        self.key_id
     }
 
-    /// يعيد معرّف مالك المفتاح الموثَّق (`owner_id`).
-    pub fn owner_id(&self) -> &str {
-        &self.owner_id
+    /// يعيد معرّف مالك المفتاح الموثَّق (`owner_id`) باستعارة صفرية النسخ.
+    pub const fn owner_id(&self) -> &'a str {
+        self.owner_id
     }
 
-    /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق.
-    pub fn scopes(&self) -> &HashSet<ApiKeyScope> {
-        &self.scopes
+    /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق باستعارة صفرية النسخ.
+    pub const fn scopes(&self) -> &'a HashSet<ApiKeyScope> {
+        self.scopes
     }
 }
 
@@ -388,6 +419,15 @@ pub struct ApiKeyStore {
     records: HashMap<Arc<str>, ApiKeyRecord>,
     max_entries: usize,
 }
+
+impl Drop for ApiKeyStore {
+    fn drop(&mut self) {
+        self.records.clear();
+        self.pepper.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for ApiKeyStore {}
 
 impl fmt::Debug for ApiKeyStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -496,7 +536,7 @@ impl ApiKeyStore {
         _raw_key: &str,
         _required_scope: &str,
         _now_unix: u64,
-    ) -> Result<VerifiedApiKey, ApiKeyError> {
+    ) -> Result<VerifiedApiKey<'_>, ApiKeyError> {
         let _ = (&self.pepper, &self.records, self.max_entries);
         todo!(
             "تحقّق من مفتاح API في `ApiKeyStore::verify` بترتيب MAC-first قبل فحص الإلغاء والانتهاء والنطاقات"

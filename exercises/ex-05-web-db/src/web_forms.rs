@@ -337,7 +337,7 @@ impl SessionCookiePolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct SessionEntry {
     subject: String,
     #[zeroize(skip)]

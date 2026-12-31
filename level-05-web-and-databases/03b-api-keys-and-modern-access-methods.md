@@ -258,6 +258,12 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 **لماذا يفشل وقت الترجمة؟** لأن المترجم يُصدر `E0451` فورًا عند محاولة تهيئة حقول خاصة من خارج `mod keys`، فيحمي ثوابت السجل بالأنواع لا بالانضباط اليدوي.
 
+### الملكية الأحادية للتصفير (`!Clone` + `ZeroizeOnDrop`) واستعارة الهوية صفرية النسخ
+
+اشتقاق `#[derive(Clone)]` على نوع يحمل بصمةً تشفيريةً ويطبّق `ZeroizeOnDrop` (مثل `CtDigest32` أو `ApiKeyRecord`) ينقض ضمان التصفير؛ لأن كل `.clone()` ينشئ نسخًا صامتة قد تعيش بعد انتهاء النطاق الأصلي.
+
+> **مرجع الحزمة والتمرين:** يُمنع `Clone` على `CtDigest32` و`ApiKeyRecord` (`compile_fail,E0599`) مع `Drop` و`ZeroizeOnDrop` في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) و[`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs)، ويعيد التحقق هويةً مستعارةً صفرية النسخ وغير قابلة للاستنساخ (`VerifiedApiKey<'a>`) دون تخصيص كومة.
+
 أصبح لدينا الآن نموذج متين لمفاتيح API؛ لكن متى نختار مفتاح API ومتى نحتاج أسلوب وصول أقوى؟ لنضع جميع الأساليب الحديثة جنبًا إلى جنب.
 
 ---
@@ -537,14 +543,14 @@ assert!(leases.is_usable("k03", 1300));
 
 هكذا تتكامل البوابتان دون تضخيم وحدة واحدة: تحرس `MiniVault` سقف السعة وشواهد الإلغاء، وتُعيد `prune_expired` السعة من المفاتيح المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة.
 
-- **التنفيذ الإنتاجي لمخزن المفاتيح:** راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ApiKeyStore` و`ParsedApiKey` و`VerifiedApiKey` وثوابت `DEFAULT_MAX_API_KEYS` و`MIN_API_KEY_SECRET_BYTES` و`ZeroizeOnDrop`) فوق `KeyedTtlStore` من [`ttl-store`](../examples/ttl-store/src/lib.rs).
+- **التنفيذ الإنتاجي وتكافؤ التمرين:** راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ApiKeyStore` و`ParsedApiKey` و`ApiKeyRecord` بـ `!Clone` و`ZeroizeOnDrop` و`VerifiedApiKey<'a>` وثوابت `DEFAULT_MAX_API_KEYS` و`MIN_API_KEY_SECRET_BYTES`) فوق `KeyedTtlStore` من [`ttl-store`](../examples/ttl-store/src/lib.rs)، وتمرين [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs).
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` مع `ApiKeyError::DuplicateKeyId` و`ApiKeyId` و`OwnerId` و`ApiKeyScope` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
 
 ---
 
-- اعتمد هيكلة مفاتيح API ثلاثية (**sk_live_<key_id>_<secret>**) بإنتروبيا `256-bit`، وأنواعًا محقَّقة (`EnvPrefix`/`ApiKeyId`/`OwnerId` في [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs))، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`.
+- اعتمد هيكلة مفاتيح API ثلاثية (**sk_live_<key_id>_<secret>**) بإنتروبيا `256-bit`، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة وملكية أحادية `!Clone` مع `ZeroizeOnDrop` وهوية مستعارة صفرية النسخ.
 - نفّذ التحقق دائمًا بترتيب **`MAC-First`** وبمقارنة ثابتة الزمن مع خطأ معتم (`InvalidKey`) ورفض نطاق صفريّ التخصيص (`ApiKeyError::MissingScope`)، ودوّر المفاتيح بلا توقف عبر **نافذة ازدواج نشطة** متزامنة مع `prune_expired`.
 - اختر أسلوب الوصول وفق نموذج التهديد: **`mTLS`/`SPIFFE`** للخدمات الداخلية، **`OAuth 2.0 + PKCE + DPoP`** للتطبيقات الحساسة، **`WebAuthn`/`Passkeys`** لتسجيل دخول البشر، وتوقيع **`HMAC` على البايتات الخام** لـ Webhooks.
 

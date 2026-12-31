@@ -61,10 +61,19 @@ impl From<IdempotencyError> for RestPatternError {
 }
 
 /// استجابة HTTP مخزّنة لإعادتها عند تكرار نفس `Idempotency-Key` بمشاركة خالية من النسخ عبر `Arc<[u8]>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct CachedResponse {
     pub status: u16,
     pub body: Arc<[u8]>,
+}
+
+impl Clone for CachedResponse {
+    fn clone(&self) -> Self {
+        Self {
+            status: self.status,
+            body: Arc::clone(&self.body),
+        }
+    }
 }
 
 impl CachedResponse {
@@ -114,15 +123,18 @@ fn validate_tenant_and_key<'a>(
     Ok((tenant, trimmed_key))
 }
 
-/// ينشئ مخزن تكافؤ مُبصَّم (`RestIdempotencyStore`) مباشرةً فوق `idempotency-primitives`.
+/// ينشئ مخزن تكافؤ مُبصَّم (`RestIdempotencyStore`) مباشرةً فوق `idempotency-primitives`
+/// بإخفاق مغلق (`Fail-Closed`) يرفض أي `ttl_secs == 0` أو `max_entries == 0` بدل التقليم الصامت.
 pub fn new_rest_idempotency_store(
     fingerprint_key: impl Into<SecretKeyBytes<32>>,
     ttl_secs: u64,
     max_entries: usize,
-) -> RestIdempotencyStore {
-    let config =
-        IdempotencyConfig::try_new(max_entries.max(1), ttl_secs.max(1)).unwrap_or_default();
-    FingerprintedIdempotencyStore::from_fingerprint_key(fingerprint_key, config)
+) -> Result<RestIdempotencyStore, RestPatternError> {
+    let config = IdempotencyConfig::try_new(max_entries, ttl_secs)?;
+    Ok(FingerprintedIdempotencyStore::from_fingerprint_key(
+        fingerprint_key,
+        config,
+    ))
 }
 
 /// يحجز `(tenant_id, key)` ذرّيًا عبر [`FingerprintedIdempotencyStore::reserve_fingerprinted_at`]

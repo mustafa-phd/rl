@@ -3,7 +3,7 @@ use subtle::ConstantTimeEq;
 
 #[test]
 fn idempotency_store_evicts_earliest_expiring_key_after_backward_clock_step() {
-    let store = new_rest_idempotency_store([0x77; 32], 600, 2);
+    let store = new_rest_idempotency_store([0x77; 32], 600, 2).unwrap();
     let body = br#"{"amount":75}"#;
 
     // k1 أُدرج في `inflight` عند t=2000 (ينتهي عند 2600)
@@ -64,7 +64,7 @@ fn idempotency_store_and_key_implement_zeroize_on_drop_and_redact_debug() {
     assert!(!key_debug.contains("222"));
     assert!(!key_debug.contains("DE"));
 
-    let store = new_rest_idempotency_store(key, 600, 16);
+    let store = new_rest_idempotency_store(key, 600, 16).unwrap();
     let store_debug = format!("{store:?}");
     assert!(store_debug.contains("[REDACTED]"));
     assert!(!store_debug.contains("222"));
@@ -74,7 +74,7 @@ fn idempotency_store_and_key_implement_zeroize_on_drop_and_redact_debug() {
 #[test]
 fn idempotency_store_streaming_fingerprint_matches_concatenated_and_blinds_composite_keys() {
     let key_bytes = [0x99u8; 32];
-    let store = new_rest_idempotency_store(key_bytes, 600, 16);
+    let store = new_rest_idempotency_store(key_bytes, 600, 16).unwrap();
     let body = br#"{"amount":1234,"currency":"USD"}"#;
 
     // 1) البصمة المتدفقة مطابقة بايتًا ببايت للترميز السابق المسبوق بالطول
@@ -117,7 +117,7 @@ fn idempotency_store_streaming_fingerprint_matches_concatenated_and_blinds_compo
 
 #[test]
 fn idempotency_replay_shares_cached_response_body_via_arc() {
-    let store = new_rest_idempotency_store([0xAA; 32], 600, 16);
+    let store = new_rest_idempotency_store([0xAA; 32], 600, 16).unwrap();
     let req_body = br#"{"amount":4200}"#;
 
     let lease = expect_proceed(begin_rest_idempotency(

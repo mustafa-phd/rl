@@ -160,7 +160,7 @@ impl<'a> S3PresignedWitness<'a, VerifiedS3Scope> {
 }
 
 /// طلب `S3` مسبق التوقيع وارد من الشبكة يحمل النطاق و`content_sha256` ونافذة الصلاحية ووسم `SigV4 HMAC`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct S3PresignedRequest<'a> {
     pub method: &'a str,
     pub bucket: &'a str,

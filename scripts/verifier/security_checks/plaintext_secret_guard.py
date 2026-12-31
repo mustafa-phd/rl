@@ -69,6 +69,45 @@ _VALID_SET_COOKIE_RET_RE = re.compile(
     r"^(?:(?:std|core)::result::)?Result\s*<\s*(?:[A-Za-z0-9_]+::)*SecretString\b"
 )
 
+# `#[derive(...)]` blocks preceding a `struct` or `enum` declaration.
+_ATTR_ITEM_RE = re.compile(
+    r"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.DOTALL,
+)
+_DERIVE_ATTR_RE = re.compile(r"#\s*\[\s*derive\s*\(([^)]*)\)\s*\]", re.DOTALL)
+_MANUAL_ZEROIZE_ON_DROP_RE = re.compile(
+    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z0-9_]+::)*ZeroizeOnDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+# Silent fallback via `::try_new(...).unwrap_or_default()` defeating fail-closed config validation.
+_TRY_NEW_UNWRAP_OR_DEFAULT_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*try_new\s*\([^;{}]*\)\s*\.\s*unwrap_or_default\s*\(\s*\)",
+    re.DOTALL,
+)
+
+_EX05_VERIFIED_API_KEY_STRUCT_RE = re.compile(
+    r"(?:(?:#\s*\[[^\]]*\]\s*)*)pub\s+struct\s+VerifiedApiKey\s*(<[^>]*>)?\s*\{([^}]*)\}",
+    re.DOTALL,
+)
+_EX05_API_KEY_RECORD_DROP_RE = re.compile(r"\bimpl\s+Drop\s+for\s+ApiKeyRecord\b")
+_EX05_API_KEY_RECORD_ZOD_RE = re.compile(
+    r"\bimpl\s+(?:[A-Za-z0-9_]+::)*ZeroizeOnDrop\s+for\s+ApiKeyRecord\b"
+)
+_EX05_VERIFY_SIG_RE = re.compile(
+    r"\bpub\s+fn\s+verify\s*\([^)]*\)\s*->\s*Result\s*<\s*VerifiedApiKey\s*<\s*'[A-Za-z0-9_]+\s*>\s*,\s*ApiKeyError\s*>",
+    re.DOTALL,
+)
+
+
+def _derived_traits(attr_block: str) -> set[str]:
+    traits: set[str] = set()
+    for m in _DERIVE_ATTR_RE.finditer(attr_block):
+        for raw_item in m.group(1).split(","):
+            tok = raw_item.strip()
+            if tok:
+                traits.add(tok.split("::")[-1].strip())
+    return traits
+
 
 def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     raw_code: str,
@@ -90,16 +129,40 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     has_format_braces = "format!" in raw_code and "{}" in raw_code
     has_len_bytes = ".len()" in raw_code and ("_bytes" in raw_code or "fn " in raw_code or has_format_braces)
     has_format_set_cookie = "format_set_cookie" in raw_code
+    has_zeroize_clone = "ZeroizeOnDrop" in raw_code and "Clone" in raw_code
+    has_try_new_fallback = "try_new" in raw_code and "unwrap_or_default" in raw_code
     if not (
         has_secret_key_tok
         or has_digest_tok
         or has_format_braces
         or has_len_bytes
         or has_format_set_cookie
+        or has_zeroize_clone
+        or has_try_new_fallback
     ):
         return
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
     code = strip_line_comments(effective)
+
+    if has_zeroize_clone:
+        manual_zod = {m.group(1) for m in _MANUAL_ZEROIZE_ON_DROP_RE.finditer(code)}
+        for m in _ATTR_ITEM_RE.finditer(code):
+            traits = _derived_traits(m.group(1))
+            item_name = m.group(2)
+            if "Clone" in traits and ("ZeroizeOnDrop" in traits or item_name in manual_zod):
+                errors.append(
+                    f"{loc}: non-clone-secret lint: `{item_name}` derives `Clone` while "
+                    "implementing `ZeroizeOnDrop`; duplicating secret-bearing types leaks "
+                    "unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
+                )
+
+    if has_try_new_fallback:
+        for m in _TRY_NEW_UNWRAP_OR_DEFAULT_RE.finditer(code):
+            ty_name = m.group(1)
+            errors.append(
+                f"{loc}: fail-closed-config lint: `{ty_name}::try_new(...).unwrap_or_default()` "
+                "silently masks invalid configuration; propagate `Result` fail-closed instead"
+            )
 
     if has_format_set_cookie:
         for match in _FORMAT_SET_COOKIE_FN_RE.finditer(code):
@@ -197,3 +260,61 @@ def _verify_ex05_session_cookie_parity(
                 f"{tests_rel}: security-parity lint: missing `format_set_cookie` injection "
                 f"rejection vector(s): {', '.join(missing_vecs)}"
             )
+
+
+def _verify_ex05_api_keys_parity(
+    ex05_src: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Assert `ex-05-web-db/src/api_keys.rs` enforces `Drop` + `ZeroizeOnDrop` on non-`Clone`
+    `ApiKeyRecord` and zero-copy borrowed non-`Clone` `VerifiedApiKey<'a>`."""
+    snap = get_active_snapshot(repo_root)
+    api_keys = ex05_src / "api_keys.rs"
+    if not snapshot_is_file(api_keys):
+        return
+    rel_posix = (
+        snap.rel_posix(api_keys)
+        if snap is not None
+        else snapshot_rel_posix(api_keys, repo_root)
+    )
+    code = strip_line_comments(snapshot_read_text(api_keys))
+
+    if not _EX05_API_KEY_RECORD_DROP_RE.search(code):
+        errors.append(
+            f"{rel_posix}: security-parity lint: `ApiKeyRecord` in `ex-05-web-db` must "
+            "implement `Drop` to zeroize `digest` and `owner_id`"
+        )
+    if not _EX05_API_KEY_RECORD_ZOD_RE.search(code):
+        errors.append(
+            f"{rel_posix}: security-parity lint: `ApiKeyRecord` in `ex-05-web-db` must "
+            "implement `ZeroizeOnDrop`"
+        )
+
+    for m in _ATTR_ITEM_RE.finditer(code):
+        item_name = m.group(2)
+        if item_name in ("ApiKeyRecord", "VerifiedApiKey") and "Clone" in _derived_traits(m.group(1)):
+            errors.append(
+                f"{rel_posix}: security-parity lint: `{item_name}` in `ex-05-web-db` must not derive `Clone`"
+            )
+
+    vm = _EX05_VERIFIED_API_KEY_STRUCT_RE.search(code)
+    if vm is None:
+        errors.append(
+            f"{rel_posix}: security-parity lint: missing `pub struct VerifiedApiKey<'a>` in `ex-05-web-db`"
+        )
+    else:
+        generics = (vm.group(1) or "").strip()
+        body = vm.group(2)
+        if "'" not in generics or "&'" not in body or re.search(r":\s*String\b", body):
+            errors.append(
+                f"{rel_posix}: security-parity lint: `VerifiedApiKey` in `ex-05-web-db` must "
+                "borrow zero-copy references (`VerifiedApiKey<'a>` with `&'a str` and `&'a HashSet<ApiKeyScope>`) "
+                "instead of allocating owned `String` fields"
+            )
+
+    if not _EX05_VERIFY_SIG_RE.search(code):
+        errors.append(
+            f"{rel_posix}: security-parity lint: `ApiKeyStore::verify` in `ex-05-web-db` must "
+            "return `Result<VerifiedApiKey<'_>, ApiKeyError>`"
+        )

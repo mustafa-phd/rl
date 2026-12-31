@@ -171,21 +171,20 @@ pub type ApiKeyEnv = EnvPrefix;
 /// جميع الحقول خاصة لمنع تزوير السجل أو كشف/تعديل البصمة والحالة مباشرة من خارج [`ApiKeyStore`]:
 ///
 /// ```compile_fail,E0451
-/// use std::collections::HashSet;
-/// use std::sync::Arc;
+/// use std::{collections::HashSet, sync::Arc};
 /// use level_05_web_db::api_keys::{ApiKeyRecord, ApiKeyStatus, CtDigest32, EnvPrefix};
-///
-/// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع بناء أو تعديل ApiKeyRecord خارج ApiKeyStore
 /// let _forged = ApiKeyRecord {
-///     key_id: Arc::from("k01"),
-///     owner_id: Arc::from("admin"),
-///     env_prefix: EnvPrefix::Live,
-///     digest: CtDigest32::from_writer(|out| out.fill(0)),
-///     scopes: Arc::new(HashSet::new()),
+///     key_id: Arc::from("k01"), owner_id: Arc::from("admin"), env_prefix: EnvPrefix::Live,
+///     digest: CtDigest32::from_writer(|out| out.fill(0)), scopes: Arc::new(HashSet::new()),
 ///     status: ApiKeyStatus::Active { expires_at_unix: None },
 /// };
 /// ```
-#[derive(Debug, Clone)]
+/// ولا ينفّذ `Clone` لحماية الملكية الأحادية لبصمة [`CtDigest32`] الخاضعة لـ `ZeroizeOnDrop`:
+/// ```compile_fail,E0599
+/// use level_05_web_db::api_keys::ApiKeyRecord;
+/// fn forbid_clone(record: ApiKeyRecord) { let _dup = record.clone(); }
+/// ```
+#[derive(Debug)]
 pub struct ApiKeyRecord {
     key_id: Arc<str>,
     owner_id: Arc<str>,

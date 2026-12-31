@@ -350,7 +350,7 @@ impl PolicyAuthority {
 ///     issuer: "forged", authority_tag: [0u8; 32],
 /// };
 /// ```
-#[derive(Clone, PartialEq, Eq, ZeroizeOnDrop)]
+#[derive(PartialEq, Eq, ZeroizeOnDrop)]
 pub struct SubjectAttributes {
     #[zeroize(skip)]
     user_id: u64,

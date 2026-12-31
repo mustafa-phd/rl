@@ -384,7 +384,7 @@ pub(super) mod access {
     }
 
     /// طلب وصول قصير العمر موقّع بـ `HMAC-SHA256` يربط `DevicePosture` وبصمة `mTLS` و`nbf` و`jti`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq)]
     pub struct SignedAccessRequest {
         principal: String,
         role: String,

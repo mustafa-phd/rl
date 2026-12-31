@@ -276,9 +276,9 @@ impl RecoveryService {
             let used_deadline = used_staged
                 .try_deadline(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs))
                 .map_err(|_| RecoveryError::InvalidTtl)?;
-            let old_digest = existing_digest.clone();
+            let old = existing_digest.as_slice();
             used_staged
-                .commit_insert_deadline(old_digest.as_slice(), Zeroizing::new(()), used_deadline)
+                .commit_insert_deadline(old, Zeroizing::new(()), used_deadline)
                 .map_err(|_| RecoveryError::CapacityExceeded)?;
             let _ = active_staged.commit_update_with_expiry(
                 &user_key,
