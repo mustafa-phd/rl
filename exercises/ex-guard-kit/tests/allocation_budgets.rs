@@ -100,6 +100,39 @@ fn check_taint_budgets() {
         || contract.verify_parsed(ct_src, &parsed),
     );
     assert!(res.is_ok(), "unexpected taint error: {res:?}");
+
+    let mut reach_src = String::with_capacity(8192);
+    for i in 0..220 {
+        use std::fmt::Write as _;
+        let _ = writeln!(
+            reach_src,
+            "fn unused_helper_{i}(x: usize) -> usize {{ x + {i} }}"
+        );
+    }
+    reach_src.push_str(
+        r#"
+        struct Engine;
+        impl Engine {
+            fn step_method(&self, x: usize) -> usize { leaf_helper(x) }
+            fn unused_method(&self, x: usize) -> usize { x }
+        }
+        fn leaf_helper(x: usize) -> usize { x.wrapping_add(1) }
+        fn mid_helper(e: &Engine, x: usize) -> usize { e.step_method(x) }
+        pub fn entry(e: &Engine, x: usize) -> usize { mid_helper(e, x) }
+        "#,
+    );
+    let parsed_reach = ParsedSource::parse(&reach_src).expect("parse reachability sample");
+    let entry_body = parsed_reach.fn_body("entry").expect("entry body");
+    let helpers = ALLOC.assert_max_allocs(
+        "reachable_private_helper_bodies_220_unused",
+        AllocDelta::new(48, 4),
+        || ex_guard_kit::reachable_private_helper_bodies(&parsed_reach, &entry_body),
+    );
+    let names: Vec<&str> = helpers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["mid_helper", "Engine::step_method", "leaf_helper"]
+    );
 }
 
 rl_alloc_counter::allocation_budget_suite! {

@@ -1,15 +1,14 @@
 //! مدقّق الزمن الثابت لدوّال التحقق من MAC/HMAC/التوقيع (`mac_verifier_ct`).
 
-use std::collections::HashSet;
-
 use ex_ast_core::ast::symbol_resolver::parsed_shadows_value_or_type;
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, collect_pat_idents,
+    ItemWalkOptions, LexicalScopeStack, ParsedSource, collect_pat_idents,
     has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
+    with_owner_scope,
 };
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
-    unwrap_expr_parens_groups, with_stripped_ident,
+    attrs_have_test_fn_attr, ident_in_raw, ident_to_owned_stripped, unwrap_expr_parens_groups,
+    with_stripped_ident,
 };
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Signature, Stmt, TraitItem};
@@ -58,7 +57,11 @@ const LAZY_COMBINATORS: &[&str] = &[
     "then",
 ];
 
-fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+fn expr_is_ct_cmp_result(
+    expr: &Expr,
+    ct_calls: &[&str],
+    ct_locals: &LexicalScopeStack<bool>,
+) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::Unary(eu) => expr_is_ct_cmp_result(&eu.expr, ct_calls, ct_locals),
         Expr::Reference(er) => expr_is_ct_cmp_result(&er.expr, ct_calls, ct_locals),
@@ -67,7 +70,7 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
-            .is_some_and(|id| ident_in_stripped_string_set(id, ct_locals)),
+            .is_some_and(|id| ct_locals.lookup(id) == Some(true)),
         Expr::Call(ec) => {
             let direct = matches!(
                 unwrap_expr_parens_groups(&ec.func),
@@ -173,7 +176,11 @@ fn stmt_contains_ct_call(stmt: &Stmt, ct_calls: &[&str]) -> bool {
     f.found
 }
 
-fn expr_is_ct_early_exit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+fn expr_is_ct_early_exit(
+    expr: &Expr,
+    ct_calls: &[&str],
+    ct_locals: &LexicalScopeStack<bool>,
+) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::If(ei) => {
             (expr_is_ct_cmp_result(&ei.cond, ct_calls, ct_locals)
@@ -227,14 +234,22 @@ fn expr_is_ct_early_exit(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
     }
 }
 
-fn block_is_ct_early_exit(block: &Block, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+fn block_is_ct_early_exit(
+    block: &Block,
+    ct_calls: &[&str],
+    ct_locals: &LexicalScopeStack<bool>,
+) -> bool {
     block
         .stmts
         .iter()
         .any(|s| stmt_is_ct_early_exit(s, ct_calls, ct_locals))
 }
 
-fn stmt_is_ct_early_exit(stmt: &Stmt, ct_calls: &[&str], ct_locals: &HashSet<String>) -> bool {
+fn stmt_is_ct_early_exit(
+    stmt: &Stmt,
+    ct_calls: &[&str],
+    ct_locals: &LexicalScopeStack<bool>,
+) -> bool {
     match stmt {
         Stmt::Expr(expr, _) => expr_is_ct_early_exit(expr, ct_calls, ct_locals),
         Stmt::Local(loc) => loc.init.as_ref().is_some_and(|init| {
@@ -249,40 +264,10 @@ fn stmt_is_ct_early_exit(stmt: &Stmt, ct_calls: &[&str], ct_locals: &HashSet<Str
     }
 }
 
-enum CtLocalUndo {
-    Inserted(String),
-    Removed(String),
-}
-
 struct CtShortCircuitVisitor<'a> {
     ct_calls: &'a [&'a str],
-    ct_locals: HashSet<String>,
-    undo_log: Vec<CtLocalUndo>,
+    ct_locals: LexicalScopeStack<bool>,
     found: bool,
-}
-
-impl CtShortCircuitVisitor<'_> {
-    fn insert_local(&mut self, name: String) {
-        if !self.ct_locals.contains(&name) {
-            self.ct_locals.insert(name.clone());
-            self.undo_log.push(CtLocalUndo::Inserted(name));
-        }
-    }
-
-    fn remove_local(&mut self, name: &str) {
-        if let Some(removed) = self.ct_locals.take(name) {
-            self.undo_log.push(CtLocalUndo::Removed(removed));
-        }
-    }
-
-    fn rewind_locals(&mut self, mark: usize) {
-        for entry in self.undo_log.drain(mark..).rev() {
-            match entry {
-                CtLocalUndo::Inserted(name) => _ = self.ct_locals.remove(&name),
-                CtLocalUndo::Removed(name) => _ = self.ct_locals.insert(name),
-            }
-        }
-    }
 }
 
 impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
@@ -292,43 +277,46 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         if self.found {
             return;
         }
-        let mark = self.undo_log.len();
-        for (idx, stmt) in block.stmts.iter().enumerate() {
-            if self.found {
-                break;
-            }
-            if stmt_is_ct_early_exit(stmt, self.ct_calls, &self.ct_locals)
-                && block.stmts[idx + 1..]
-                    .iter()
-                    .any(|s| stmt_contains_ct_call(s, self.ct_calls))
-            {
-                self.found = true;
-                break;
-            }
-            match stmt {
-                Stmt::Local(loc) => {
-                    if let Some(init) = &loc.init {
-                        self.visit_expr(&init.expr);
-                        if let Some((_, div)) = &init.diverge {
-                            self.visit_expr(div);
+        with_owner_scope(
+            self,
+            |s| &mut s.ct_locals,
+            |this| {
+                for (idx, stmt) in block.stmts.iter().enumerate() {
+                    if this.found {
+                        break;
+                    }
+                    if stmt_is_ct_early_exit(stmt, this.ct_calls, &this.ct_locals)
+                        && block.stmts[idx + 1..]
+                            .iter()
+                            .any(|s| stmt_contains_ct_call(s, this.ct_calls))
+                    {
+                        this.found = true;
+                        break;
+                    }
+                    match stmt {
+                        Stmt::Local(loc) => {
+                            if let Some(init) = &loc.init {
+                                this.visit_expr(&init.expr);
+                                if let Some((_, div)) = &init.diverge {
+                                    this.visit_expr(div);
+                                }
+                                if this.found {
+                                    break;
+                                }
+                                let is_ct = expr_is_ct_cmp_result(
+                                    &init.expr,
+                                    this.ct_calls,
+                                    &this.ct_locals,
+                                );
+                                this.ct_locals.bind_pat(&loc.pat, is_ct);
+                            }
                         }
-                        if self.found {
-                            break;
-                        }
-                        let mut idents = Vec::new();
-                        collect_pat_idents(&loc.pat, &mut idents);
-                        if expr_is_ct_cmp_result(&init.expr, self.ct_calls, &self.ct_locals) {
-                            idents.into_iter().for_each(|id| self.insert_local(id));
-                        } else {
-                            idents.iter().for_each(|id| self.remove_local(id));
-                        }
+                        Stmt::Expr(expr, _) => this.visit_expr(expr),
+                        Stmt::Item(_) | Stmt::Macro(_) => {}
                     }
                 }
-                Stmt::Expr(expr, _) => self.visit_expr(expr),
-                Stmt::Item(_) | Stmt::Macro(_) => {}
-            }
-        }
-        self.rewind_locals(mark);
+            },
+        );
     }
 
     fn visit_expr_binary(&mut self, eb: &'ast syn::ExprBinary) {
@@ -357,11 +345,8 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
             && ep.qself.is_none()
             && let Some(id) = ep.path.get_ident()
         {
-            if expr_is_ct_cmp_result(&ea.right, self.ct_calls, &self.ct_locals) {
-                self.insert_local(ident_to_owned_stripped(id));
-            } else {
-                with_stripped_ident(id, |name| self.remove_local(name));
-            }
+            let is_ct = expr_is_ct_cmp_result(&ea.right, self.ct_calls, &self.ct_locals);
+            self.ct_locals.bind(ident_to_owned_stripped(id), is_ct);
         }
     }
 
@@ -441,14 +426,16 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         if self.found {
             return;
         }
-        let mark = self.undo_log.len();
-        for pat in &ec.inputs {
-            let mut idents = Vec::new();
-            collect_pat_idents(pat, &mut idents);
-            idents.iter().for_each(|id| self.remove_local(id));
-        }
-        self.visit_expr(&ec.body);
-        self.rewind_locals(mark);
+        with_owner_scope(
+            self,
+            |s| &mut s.ct_locals,
+            |this| {
+                for pat in &ec.inputs {
+                    this.ct_locals.bind_pat(pat, false);
+                }
+                this.visit_expr(&ec.body);
+            },
+        );
     }
 }
 
@@ -535,8 +522,7 @@ fn check_mac_verifier_fn(
     } else {
         let mut ct_visitor = CtShortCircuitVisitor {
             ct_calls: &unshadowed_ct_calls,
-            ct_locals: HashSet::new(),
-            undo_log: Vec::new(),
+            ct_locals: LexicalScopeStack::new(),
             found: false,
         };
         ct_visitor.visit_block(block);

@@ -1,12 +1,15 @@
 //! مساعدات قابلية الوصول المشتركة: عدّ الاستدعاءات القابلة للوصول واجتياز الدوال المساعدة الخاصة.
 
-use std::collections::HashSet;
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
-    FnBody, ParsedSource, ReachableEvent, attrs_is_false_in_prod, ident_eq,
-    ident_matches_with_aliases, walk_reachable_block,
+    FnBody, ParsedSource, ReachableEvent, attrs_is_false_in_prod, collect_alias_candidates,
+    ident_eq, ident_matches_with_aliases, walk_reachable_block,
 };
+use ex_ast_core::shared::{StackIdentBuf, ident_to_owned_stripped, with_stripped_ident};
 use syn::{Expr, ImplItem, Item, Type, Visibility};
 
 fn unwrap_parens_groups(mut expr: &Expr) -> &Expr {
@@ -67,56 +70,136 @@ pub fn count_reachable_calls_in_source(
     count
 }
 
-fn type_root_name(mut ty: &Type) -> Option<String> {
+enum IdentKey {
+    Stack(StackIdentBuf),
+    Heap(String),
+}
+
+impl IdentKey {
+    fn from_ident(ident: &syn::Ident) -> Self {
+        let buf = StackIdentBuf::format_ident(ident);
+        if buf.as_stripped_str().is_some() {
+            Self::Stack(buf)
+        } else {
+            Self::Heap(ident_to_owned_stripped(ident))
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Stack(buf) => buf.as_stripped_str().unwrap_or(""),
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+impl Borrow<str> for IdentKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for IdentKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for IdentKey {}
+
+impl Hash for IdentKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+struct HelperBucket<T> {
+    first: T,
+    rest: Vec<T>,
+}
+
+impl<T> HelperBucket<T> {
+    fn new(first: T) -> Self {
+        Self {
+            first,
+            rest: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, item: T) {
+        self.rest.push(item);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        std::iter::once(&self.first).chain(self.rest.iter())
+    }
+}
+
+fn type_root_ident(mut ty: &Type) -> Option<&syn::Ident> {
     loop {
         match ty {
             Type::Group(g) => ty = &g.elem,
             Type::Paren(p) => ty = &p.elem,
             Type::Reference(r) => ty = &r.elem,
-            Type::Path(tp) => {
-                return tp.path.segments.last().map(|s| s.ident.to_string());
-            }
+            Type::Path(tp) => return tp.path.segments.last().map(|s| &s.ident),
             _ => return None,
         }
     }
 }
 
-fn collect_private_helper_candidates(
-    items: &[Item],
-    fn_names: &mut Vec<String>,
-    method_pairs: &mut Vec<(String, String)>,
-) {
-    for item in items {
-        match item {
-            Item::Fn(f) if !attrs_is_false_in_prod(&f.attrs) => {
-                if !matches!(f.vis, Visibility::Public(_)) {
-                    let name = f.sig.ident.to_string();
-                    if !fn_names.contains(&name) {
-                        fn_names.push(name);
-                    }
+struct PrivateHelperIndex<'a> {
+    free_fns: HashMap<IdentKey, HelperBucket<FnBody<'a>>>,
+    methods: HashMap<IdentKey, HelperBucket<(&'a syn::Ident, FnBody<'a>)>>,
+}
+
+impl<'a> PrivateHelperIndex<'a> {
+    fn build(items: &'a [Item]) -> Self {
+        let mut index = Self {
+            free_fns: HashMap::new(),
+            methods: HashMap::new(),
+        };
+        index.collect_items(items);
+        index
+    }
+
+    fn collect_items(&mut self, items: &'a [Item]) {
+        for item in items {
+            match item {
+                Item::Fn(f)
+                    if !attrs_is_false_in_prod(&f.attrs)
+                        && !matches!(f.vis, Visibility::Public(_)) =>
+                {
+                    let key = IdentKey::from_ident(&f.sig.ident);
+                    let body = FnBody::from_item_fn(f);
+                    self.free_fns
+                        .entry(key)
+                        .and_modify(|b| b.push(body))
+                        .or_insert_with(|| HelperBucket::new(body));
                 }
-            }
-            Item::Impl(imp) if !attrs_is_false_in_prod(&imp.attrs) => {
-                if let Some(ty_name) = type_root_name(&imp.self_ty) {
-                    for impl_item in &imp.items {
-                        if let ImplItem::Fn(m) = impl_item
-                            && !attrs_is_false_in_prod(&m.attrs)
-                            && !matches!(m.vis, Visibility::Public(_))
-                        {
-                            let pair = (ty_name.clone(), m.sig.ident.to_string());
-                            if !method_pairs.contains(&pair) {
-                                method_pairs.push(pair);
+                Item::Impl(imp) if imp.trait_.is_none() && !attrs_is_false_in_prod(&imp.attrs) => {
+                    if let Some(ty_ident) = type_root_ident(&imp.self_ty) {
+                        for impl_item in &imp.items {
+                            if let ImplItem::Fn(m) = impl_item
+                                && !attrs_is_false_in_prod(&m.attrs)
+                                && !matches!(m.vis, Visibility::Public(_))
+                            {
+                                let key = IdentKey::from_ident(&m.sig.ident);
+                                let entry = (ty_ident, FnBody::from_impl_fn(m));
+                                self.methods
+                                    .entry(key)
+                                    .and_modify(|b| b.push(entry))
+                                    .or_insert_with(|| HelperBucket::new(entry));
                             }
                         }
                     }
                 }
-            }
-            Item::Mod(m) if !attrs_is_false_in_prod(&m.attrs) => {
-                if let Some((_, sub_items)) = &m.content {
-                    collect_private_helper_candidates(sub_items, fn_names, method_pairs);
+                Item::Mod(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                    if let Some((_, sub_items)) = &m.content {
+                        self.collect_items(sub_items);
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
@@ -143,10 +226,12 @@ pub fn reachable_private_helper_bodies<'a>(
     parsed: &'a ParsedSource,
     root: &FnBody<'a>,
 ) -> Vec<(String, FnBody<'a>)> {
-    let mut fn_names = Vec::new();
-    let mut method_pairs = Vec::new();
-    collect_private_helper_candidates(&parsed.file().items, &mut fn_names, &mut method_pairs);
+    let index = PrivateHelperIndex::build(&parsed.file().items);
+    if index.free_fns.is_empty() && index.methods.is_empty() {
+        return Vec::new();
+    }
 
+    let aliases = parsed.use_aliases();
     let mut visited_blocks: HashSet<usize> = HashSet::new();
     visited_blocks.insert(std::ptr::from_ref(root.block()) as usize);
 
@@ -154,35 +239,69 @@ pub fn reachable_private_helper_bodies<'a>(
     let mut queue: Vec<FnBody<'a>> = vec![*root];
     let mut idx = 0usize;
 
+    let visit_callee = |callee_name: &str,
+                        visited_blocks: &mut HashSet<usize>,
+                        out: &mut Vec<(String, FnBody<'a>)>,
+                        queue: &mut Vec<FnBody<'a>>| {
+        if let Some(bucket) = index.free_fns.get(callee_name) {
+            for &body in bucket.iter() {
+                if visited_blocks.insert(std::ptr::from_ref(body.block()) as usize) {
+                    out.push((callee_name.to_owned(), body));
+                    queue.push(body);
+                }
+            }
+        }
+        if let Some(bucket) = index.methods.get(callee_name) {
+            for &(ty_ident, body) in bucket.iter() {
+                if visited_blocks.insert(std::ptr::from_ref(body.block()) as usize) {
+                    let label = with_stripped_ident(ty_ident, |ty_name| {
+                        format!("{ty_name}::{callee_name}")
+                    });
+                    out.push((label, body));
+                    queue.push(body);
+                }
+            }
+        }
+    };
+
     while idx < queue.len() {
         let cur = queue[idx];
         idx += 1;
 
-        for name in &fn_names {
-            if cur.contains_reachable_call_in_source(parsed, name) {
-                for body in parsed.fn_bodies(name) {
-                    if !body.is_pub()
-                        && visited_blocks.insert(std::ptr::from_ref(body.block()) as usize)
-                    {
-                        out.push((name.clone(), body));
-                        queue.push(body);
+        walk_reachable_block(cur.block(), 0, |ev, _| {
+            if let ReachableEvent::Expr(expr) = ev {
+                match expr {
+                    Expr::Call(ec) => {
+                        if let Expr::Path(ep) = unwrap_parens_groups(&ec.func)
+                            && let Some(seg) = ep.path.segments.last()
+                        {
+                            with_stripped_ident(&seg.ident, |name| {
+                                visit_callee(name, &mut visited_blocks, &mut out, &mut queue);
+                                if !aliases.is_empty() && aliases.contains_key(name) {
+                                    for cand in
+                                        collect_alias_candidates(name, aliases).into_iter().skip(1)
+                                    {
+                                        visit_callee(
+                                            cand,
+                                            &mut visited_blocks,
+                                            &mut out,
+                                            &mut queue,
+                                        );
+                                    }
+                                }
+                            });
+                        }
                     }
+                    Expr::MethodCall(mc) => {
+                        with_stripped_ident(&mc.method, |name| {
+                            visit_callee(name, &mut visited_blocks, &mut out, &mut queue);
+                        });
+                    }
+                    _ => {}
                 }
             }
-        }
-
-        for (ty_name, method_name) in &method_pairs {
-            if cur.contains_reachable_call_in_source(parsed, method_name) {
-                for body in parsed.method_bodies(ty_name, method_name) {
-                    if !body.is_pub()
-                        && visited_blocks.insert(std::ptr::from_ref(body.block()) as usize)
-                    {
-                        out.push((format!("{ty_name}::{method_name}"), body));
-                        queue.push(body);
-                    }
-                }
-            }
-        }
+            WalkAction::Continue
+        });
     }
 
     out

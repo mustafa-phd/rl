@@ -3,9 +3,7 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{
-    LocalTypeResolver, ident_in_raw, ident_to_owned_stripped, with_raw_ident, with_stripped_ident,
-};
+use ex_ast_core::shared::{LocalTypeResolver, ident_in_raw, with_raw_ident, with_stripped_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
 
@@ -288,18 +286,14 @@ fn path_panic_fn(
     ep: &syn::ExprPath,
     resolver: &LocalTypeResolver<'_>,
     walk_ctx: &ItemWalkContext<'_>,
-) -> Option<(usize, &'static str, String)> {
+) -> Option<(usize, &'static str, &'static str)> {
     let last = ep.path.segments.last()?;
     if walk_ctx.use_table.ident_matches(&last.ident, "panic_any")
         || walk_ctx
             .use_table
             .path_resolves_to(&ep.path, "panic", "panic_any")
     {
-        return Some((
-            line_of(last.ident.span()),
-            "prod_panic_call",
-            "panic_any".to_owned(),
-        ));
+        return Some((line_of(last.ident.span()), "prod_panic_call", "panic_any"));
     }
     let resolved_method = walk_ctx.use_table.resolved_ident_target(
         &last.ident,
@@ -337,7 +331,7 @@ fn path_panic_fn(
     if !is_option_or_result {
         return None;
     }
-    Some((line_of(last.ident.span()), kind, resolved_method.to_owned()))
+    Some((line_of(last.ident.span()), kind, resolved_method))
 }
 
 /// 4) فحص `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` في الشيفرة الإنتاجية (`prod_panics`).
@@ -347,54 +341,59 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
     let skip_cfg_test = ctx.skip_cfg_test();
     let resolver = parsed.local_type_resolver();
     let mut findings = Vec::new();
-    let mut seen: HashSet<(usize, &'static str, String)> = HashSet::new();
-    let mut push_unique = |line: usize, kind: &'static str, item_name: String, detail: String| {
-        if seen.insert((line, kind, item_name.clone())) {
-            findings.push(SecurityAuditFinding {
-                line,
-                kind,
-                item_name,
-                detail,
-                audit: "prod_panics",
-            });
-        }
-    };
+    let mut seen: HashSet<(usize, &'static str, &'static str)> = HashSet::new();
+    let mut push_unique =
+        |line: usize, kind: &'static str, key: &'static str, item_name: String, detail: String| {
+            if seen.insert((line, kind, key)) {
+                findings.push(SecurityAuditFinding {
+                    line,
+                    kind,
+                    item_name,
+                    detail,
+                    audit: "prod_panics",
+                });
+            }
+        };
     walk_expanded_nodes_with_ctx(parsed, skip_cfg_test, &mut |node, walk_ctx| match node {
         WalkNode::Expr(Expr::MethodCall(mc)) => {
-            let kind = if ident_in_raw(&mc.method, &["unwrap", "unwrap_err", "unwrap_unchecked"]) {
-                Some("prod_unwrap")
-            } else if ident_in_raw(&mc.method, &["expect", "expect_err"]) {
-                Some("prod_expect")
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
+            let matched = with_stripped_ident(&mc.method, |name| match name {
+                "unwrap" => Some(("prod_unwrap", "unwrap")),
+                "unwrap_err" => Some(("prod_unwrap", "unwrap_err")),
+                "unwrap_unchecked" => Some(("prod_unwrap", "unwrap_unchecked")),
+                "expect" => Some(("prod_expect", "expect")),
+                "expect_err" => Some(("prod_expect", "expect_err")),
+                _ => None,
+            });
+            if let Some((kind, method_name)) = matched {
                 push_unique(
                     line_of(mc.method.span()),
                     kind,
-                    ident_to_owned_stripped(&mc.method),
+                    method_name,
+                    method_name.to_owned(),
                     "production panic-prone method call".to_owned(),
                 );
             }
         }
         WalkNode::Expr(Expr::Call(ec)) => {
             if let Expr::Path(ep) = ec.func.as_ref()
-                && let Some((line, kind, item_name)) = path_panic_fn(ep, resolver, walk_ctx)
+                && let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx)
             {
                 push_unique(
                     line,
                     kind,
-                    item_name,
+                    method_name,
+                    method_name.to_owned(),
                     "production panic-prone UFCS call".to_owned(),
                 );
             }
         }
         WalkNode::Expr(Expr::Path(ep)) => {
-            if let Some((line, kind, item_name)) = path_panic_fn(ep, resolver, walk_ctx) {
+            if let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx) {
                 push_unique(
                     line,
                     kind,
-                    item_name,
+                    method_name,
+                    method_name.to_owned(),
                     "production panic-prone function value".to_owned(),
                 );
             }
@@ -408,6 +407,7 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
                 push_unique(
                     line_of(last.ident.span()),
                     "prod_panic_macro",
+                    resolved,
                     format!("{resolved}!"),
                     format!("production `{resolved}!` macro call"),
                 );

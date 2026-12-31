@@ -57,6 +57,28 @@ pub struct FnBody<'a> {
 }
 
 impl<'a> FnBody<'a> {
+    /// ينشئ [`FnBody`] مستعارًا مباشرةً من عنصر دالة [`syn::ItemFn`] دون نسخ.
+    #[must_use]
+    pub fn from_item_fn(item: &'a syn::ItemFn) -> Self {
+        Self {
+            vis: Some(&item.vis),
+            sig: Some(&item.sig),
+            attrs: &item.attrs,
+            block: &item.block,
+        }
+    }
+
+    /// ينشئ [`FnBody`] مستعارًا مباشرةً من عنصر أسلوب [`syn::ImplItemFn`] دون نسخ.
+    #[must_use]
+    pub fn from_impl_fn(item: &'a syn::ImplItemFn) -> Self {
+        Self {
+            vis: Some(&item.vis),
+            sig: Some(&item.sig),
+            attrs: &item.attrs,
+            block: &item.block,
+        }
+    }
+
     /// يعيد كتلة الـ AST الداخلية.
     pub fn block(&self) -> &'a Block {
         self.block
