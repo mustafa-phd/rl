@@ -124,7 +124,7 @@ def collect_example_crate_symbols(
     return index
 
 
-def _get_exercise_crate_symbols(
+def get_exercise_crate_symbols(
     repo_root: pathlib.Path,
     crate_name: str,
     cache: Optional[Dict[str, CrateSymbolIndex]] = None,
@@ -133,9 +133,12 @@ def _get_exercise_crate_symbols(
         return cache[crate_name]
     crate_dir = repo_root / "exercises" / crate_name
     syms = collect_exercise_crate_symbols(crate_dir) if snapshot_is_dir(crate_dir) else CrateSymbolIndex()
-    if cache is not None:
+    if isinstance(cache, dict):
         cache[crate_name] = syms
     return syms
+
+
+_get_exercise_crate_symbols = get_exercise_crate_symbols
 
 
 def get_example_crate_symbols(
@@ -151,7 +154,7 @@ def get_example_crate_symbols(
         if snapshot_is_dir(crate_dir)
         else CrateSymbolIndex()
     )
-    if cache is not None:
+    if isinstance(cache, dict):
         cache[crate_name] = syms
     return syms
 

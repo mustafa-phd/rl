@@ -340,6 +340,103 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     _store_rs_batch_results(snap, results, seen_entries, requests)
 
 
+def predecode_snapshot_symbol_indexes(snap: RepoSnapshot) -> int:
+    """Decode any lazily cached raw `dict` symbol indexes in `snap` into `RustSymbolIndex` objects."""
+    sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.get(snap)
+    if not sym_cache:
+        return 0
+    decoded_count = 0
+    for canon, entry in list(sym_cache.items()):
+        if isinstance(entry, dict):
+            sym_cache[canon] = _decode_symbol_index(entry)
+            decoded_count += 1
+    return decoded_count
+
+
+def _is_text_cfg_test_free(canon: str) -> bool:
+    """Return True if `canon` contains no `#[cfg(...)]` or `#[test]` attribute syntax."""
+    return (
+        "#[cfg(" not in canon
+        and "#[test" not in canon
+        and "::test]" not in canon
+        and "cfg_attr(" not in canon
+        and "# [" not in canon
+    )
+
+
+def _merge_extra_ast_requests(
+    extra_ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]],
+    rs_requests: List[Dict[str, object]],
+    rs_seen: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
+    sec_cache: Mapping[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
+) -> Tuple[
+    List[Dict[str, object]],
+    Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]],
+]:
+    """Merge `extra_ast_requests` into primary `rs_requests` where sound, returning residual batch items."""
+    if not extra_ast_requests:
+        return [], {}
+    rs_by_id = {str(r["id"]): r for r in rs_requests}
+    rs_req_by_canon: Dict[str, List[Dict[str, object]]] = {}
+    for (canon, _cid), (req_id, _orig) in rs_seen.items():
+        req_obj = rs_by_id.get(req_id)
+        if req_obj is not None and isinstance(req_obj.get("checks"), list) and "exercise_inspect" in req_obj["checks"]:
+            rs_req_by_canon.setdefault(canon, []).append(req_obj)
+
+    grouped: Dict[Tuple[str, bool, Optional[str]], Tuple[str, List[str]]] = {}
+    for code, checks, skip_cfg_test, crate_id in extra_ast_requests:
+        if not code or not checks:
+            continue
+        canon = _canonical_cache_key(code)
+        candidates = rs_req_by_canon.get(canon)
+        matched_rs = [
+            r for r in candidates
+            if crate_id is None or r.get("crate_id") == crate_id
+        ] if candidates else []
+        if matched_rs and (skip_cfg_test or _is_text_cfg_test_free(canon)):
+            for rs_req in matched_rs:
+                existing = rs_req["checks"]
+                if isinstance(existing, list):
+                    existing_set = set(existing)
+                    for chk in checks:
+                        if chk not in existing_set:
+                            existing.append(chk)
+                            existing_set.add(chk)
+            continue
+        missing: List[str] = []
+        for chk in checks:
+            ckey = canonical_ast_cache_key_for_check(canon, chk, False, True, skip_cfg_test, crate_id)
+            entry = sec_cache.get(ckey)
+            if entry is None or chk not in entry.executed_checks:
+                missing.append(chk)
+        if not missing:
+            continue
+        bucket = grouped.setdefault((canon, skip_cfg_test, crate_id), (code, []))[1]
+        for chk in missing:
+            if chk not in bucket:
+                bucket.append(chk)
+
+    extra_reqs: List[Dict[str, object]] = []
+    extra_meta: Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]] = {}
+    for (canon, skip_cfg_test, crate_id), (code, checks_list) in grouped.items():
+        req_id = f"exast:{len(extra_reqs)}"
+        extra_meta[req_id] = (canon, tuple(checks_list), skip_cfg_test, crate_id)
+        req: Dict[str, object] = {
+            "id": req_id,
+            "source": code,
+            "checks": checks_list,
+            "options": {
+                "require_inline_mod": False,
+                "check_sealed_unit_markers": True,
+                "skip_cfg_test": skip_cfg_test,
+            },
+        }
+        if crate_id is not None:
+            req["crate_id"] = crate_id
+        extra_reqs.append(req)
+    return extra_reqs, extra_meta
+
+
 def prewarm_snapshot_snippets(
     snap: RepoSnapshot,
     snippets: Sequence[str],
@@ -348,6 +445,7 @@ def prewarm_snapshot_snippets(
     include_rs_files: bool = True,
     structural_only_snippets: Sequence[str] = (),
     rs_crate_ids: Optional[Sequence[str]] = None,
+    extra_ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]] = (),
 ) -> None:
     """Batch-audit and batch-lex workspace `.rs` files (optional) and Markdown Rust snippets."""
     need_rs = include_rs_files and snap not in _SNAPSHOT_RS_BATCH_DONE
@@ -358,6 +456,9 @@ def prewarm_snapshot_snippets(
     insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
     sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
     sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
+    extra_reqs, extra_meta = _merge_extra_ast_requests(
+        extra_ast_requests, rs_requests, rs_seen, sec_cache
+    )
 
     snip_requests: List[Dict[str, object]] = []
     seen: Dict[str, Tuple[str, str, frozenset[str], bool]] = {}
@@ -383,7 +484,7 @@ def prewarm_snapshot_snippets(
                 "id": req_id, "source": snip, "checks": snip_checks,
                 "options": {"require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False},
             })
-    combined = rs_requests + snip_requests
+    combined = rs_requests + snip_requests + extra_reqs
     if not combined:
         if need_rs:
             _store_rs_batch_results(snap, {}, rs_seen, rs_requests, mark_full_done=(rs_crate_ids is None))
@@ -418,6 +519,19 @@ def prewarm_snapshot_snippets(
                     sec_cache, canon, dict_findings, want_exec,
                     require_inline_mod=True, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=None,
                 )
+    for req_id, (canon, checks_tuple, skip_cfg_test, crate_id) in extra_meta.items():
+        item = results.get(req_id)
+        if item:
+            store_ast_findings_by_check(
+                sec_cache,
+                canon,
+                [f for f in item.get("findings", []) if isinstance(f, dict)],
+                checks_tuple,
+                require_inline_mod=False,
+                check_sealed_unit_markers=True,
+                skip_cfg_test=skip_cfg_test,
+                crate_id=crate_id,
+            )
 
 
 @functools.lru_cache(maxsize=2048)

@@ -119,7 +119,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_SNAPSHOT_CRATE_DIR_CACHE', '_SNAPSHOT_LINK_TARGET_CACHE', '_collect_rust_dir_symbols',
         '_crate_dir_exists', 'extract_candidate_rust_symbols', '_extract_line_linked_targets',
         'extract_linked_exercise_crates', 'get_example_crate_symbols',
-        '_get_exercise_crate_symbols', '_index_rust_file_symbols',
+        'get_exercise_crate_symbols', '_get_exercise_crate_symbols', '_index_rust_file_symbols',
         '_resolve_markdown_link_target', 'symbol_exists_in_crate',
         'collect_example_crate_symbols', 'collect_exercise_crate_symbols',
     ),

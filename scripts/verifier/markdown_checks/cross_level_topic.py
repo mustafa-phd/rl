@@ -400,12 +400,14 @@ def _get_cached_heading_slugs(
     resolved = md_path if md_path.is_absolute() and ".." not in md_path.parts else snapshot_resolve(md_path)
     cached = heading_cache.get(resolved)
     if cached is not None:
-        heading_cache[md_path] = cached
+        if isinstance(heading_cache, dict):
+            heading_cache[md_path] = cached
         return cached
     content = text if text is not None else snapshot_read_text(resolved)
     slugs = extract_markdown_heading_slugs(content)
-    heading_cache[resolved] = slugs
-    heading_cache[md_path] = slugs
+    if isinstance(heading_cache, dict):
+        heading_cache[resolved] = slugs
+        heading_cache[md_path] = slugs
     return slugs
 
 

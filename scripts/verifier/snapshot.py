@@ -344,34 +344,40 @@ class RepoSnapshot:
     def get_parsed_markdown(
         self, path: pathlib.Path, text: Optional[str] = None
     ) -> ParsedMarkdownDoc:
-        """Return lazily cached `ParsedMarkdownDoc` keyed by `rel_posix` (or SHA-256 digest)."""
+        """Return lazily cached `ParsedMarkdownDoc` keyed by `rel_posix`, `text`, or SHA-256 digest."""
         rel = self._rel_posix(path)
         if text is None:
             text = self.read_text(path)
-        by_rel = self.get_cache("parsed_markdown")
-        by_digest = self.get_cache("parsed_markdown_by_digest")
+        by_rel, by_text, by_digest = (
+            self.get_cache("parsed_markdown"),
+            self.get_cache("parsed_markdown_by_text"),
+            self.get_cache("parsed_markdown_by_digest"),
+        )
         if rel is not None and self.text_by_rel.get(rel) == text:
             doc = by_rel.get(rel)
             if doc is None:
                 doc = parse_markdown_doc(rel, text, file_path=path)
-                by_rel[rel] = doc
-                by_digest[digest_text(text)] = doc
+                by_rel[rel] = by_text[text] = by_digest[digest_text(text)] = doc
             return doc.with_path(path, rel)
-        key = digest_text(text)
-        doc = by_digest.get(key)
-        if doc is None:
-            doc = parse_markdown_doc(rel or path.as_posix(), text, file_path=path)
-            by_digest[key] = doc
+        if (doc := by_text.get(text)) is None:
+            key = digest_text(text)
+            if (doc := by_digest.get(key)) is None:
+                doc = parse_markdown_doc(rel or path.as_posix(), text, file_path=path)
+                by_digest[key] = doc
+            by_text[text] = doc
         return doc.with_path(path, rel or path.as_posix())
 
     def get_parsed_markdown_for_text(self, text: str) -> ParsedMarkdownDoc:
-        """Return lazily cached `ParsedMarkdownDoc` keyed by SHA-256 digest of `text`."""
+        """Return lazily cached `ParsedMarkdownDoc` keyed by `text` (falling back to SHA-256 digest)."""
+        by_text = self.get_cache("parsed_markdown_by_text")
+        if (doc := by_text.get(text)) is not None:
+            return doc
         by_digest = self.get_cache("parsed_markdown_by_digest")
         key = digest_text(text)
-        doc = by_digest.get(key)
-        if doc is None:
+        if (doc := by_digest.get(key)) is None:
             doc = parse_markdown_doc("", text)
             by_digest[key] = doc
+        by_text[text] = doc
         return doc
 
 

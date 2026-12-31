@@ -33,6 +33,7 @@ COMPANION_INTERNAL_HELPER_OPT_OUT: frozenset[str] = frozenset(
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_WORD_TOKEN_RE = re.compile(r"\w+")
 _REF_LIFETIME_RE = re.compile(r"&\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s+")
 _GENERIC_LIFETIME_ONLY_RE = re.compile(r"<\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s*>")
 _LEADING_GENERIC_LIFETIME_RE = re.compile(r"<\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s*,\s*")
@@ -259,6 +260,7 @@ def check_companion_public_api_coverage(
     """Verify every non-exempt public type and `pub const` in mapped companion crates
     appears in the level's lessons, returning watched types and method signatures."""
     combined_level_text = "\n".join(level_texts)
+    level_tokens: Set[str] = set(_WORD_TOKEN_RE.findall(combined_level_text))
     companion_watched: Dict[str, Tuple[str, str]] = {}
     companion_methods: Dict[Tuple[str, str], List[CompanionMethodSignature]] = {}
 
@@ -266,14 +268,20 @@ def check_companion_public_api_coverage(
         api = collect_companion_public_api(src_rel, repo_root, generic_exempt)
         for type_name, (kind, rel_src) in sorted(api.types.items()):
             companion_watched.setdefault(type_name, (kind, rel_src))
-            if not re.search(rf"\b{re.escape(type_name)}\b", combined_level_text):
+            if type_name not in level_tokens and (
+                _WORD_TOKEN_RE.fullmatch(type_name)
+                or not re.search(rf"\b{re.escape(type_name)}\b", combined_level_text)
+            ):
                 errors.append(
                     f"{level_dir_rel}: companion-symbol-coverage lint: public {kind} "
                     f"`{type_name}` (from {rel_src}) is omitted from all lessons in "
                     f"`{level_dir_rel}`"
                 )
         for const_name, rel_src in sorted(api.consts.items()):
-            if not re.search(rf"\b{re.escape(const_name)}\b", combined_level_text):
+            if const_name not in level_tokens and (
+                _WORD_TOKEN_RE.fullmatch(const_name)
+                or not re.search(rf"\b{re.escape(const_name)}\b", combined_level_text)
+            ):
                 errors.append(
                     f"{level_dir_rel}: companion-symbol-coverage lint: public constant "
                     f"`{const_name}` (from {rel_src}) is omitted from all lessons in "

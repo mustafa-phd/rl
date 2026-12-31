@@ -6,11 +6,14 @@ import argparse
 import multiprocessing
 import os
 import pathlib
-from typing import Dict, List, Optional, Set, Tuple
+from types import MappingProxyType
+from typing import Dict, List, Mapping, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
     WorkspaceCargoCatalog,
+    get_example_crate_symbols,
+    get_exercise_crate_symbols,
     verify_fenced_c_blocks,
     verify_miri_block,
     verify_toml_block_split_debuginfo,
@@ -25,6 +28,7 @@ from verifier.core import (
 from verifier.markdown_checks import (
     MarkdownRuleContext,
     dispatch_markdown_rules,
+    extract_markdown_heading_slugs,
     verify_adjacent_fenced_blocks,
     verify_consecutive_rust_block_walls,
     verify_external_snippet_hygiene,
@@ -34,6 +38,7 @@ from verifier.markdown_checks import (
     verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_rust_block_length,
 )
+from verifier.rust_audit.crate_id_for import predecode_snapshot_symbol_indexes
 from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
     verify_concurrency_limit_per_route_guardrail,
@@ -43,10 +48,13 @@ from verifier.security_checks import (
     verify_typestate_compliance,
 )
 from verifier.snapshot import (
+    RepoSnapshot,
     get_active_snapshot,
     get_parsed_markdown_doc,
     is_course_track_dir,
     is_extended_teaching_markdown_path,
+    snapshot_is_dir,
+    snapshot_iterdir,
     snapshot_read_text,
     snapshot_rel_posix,
 )
@@ -63,11 +71,11 @@ def _verify_single_markdown_file(
     source_url_levels: Set[str],
     stats: Stats,
     errors: List[str],
-    heading_cache: Dict[pathlib.Path, Set[str]],
+    heading_cache: Mapping[pathlib.Path, Set[str]],
     ws_cargo_catalog: WorkspaceCargoCatalog,
     crate_features_map: Dict[str, Set[str]],
-    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
-    example_symbol_cache: Dict[str, CrateSymbolIndex],
+    exercise_symbol_cache: Mapping[str, CrateSymbolIndex],
+    example_symbol_cache: Mapping[str, CrateSymbolIndex],
     active_snap: object,
 ) -> List[CodeBlock]:
     pending_rust_blocks: List[CodeBlock] = []
@@ -181,6 +189,39 @@ def _verify_single_markdown_file(
 _FORK_MD_CTX: Optional[Tuple[object, ...]] = None
 
 
+def _prepopulate_pre_fork_caches(
+    active_snap: RepoSnapshot,
+    repo_root: pathlib.Path,
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    exercise_symbol_cache: Dict[str, CrateSymbolIndex],
+    example_symbol_cache: Dict[str, CrateSymbolIndex],
+) -> None:
+    """Populate Markdown docs, heading slugs, crate symbol caches, and decoded symbol indexes before fork()."""
+    for md_path in active_snap.md_files:
+        doc = active_snap.get_parsed_markdown(md_path)
+        if md_path not in heading_cache:
+            heading_cache[md_path] = extract_markdown_heading_slugs(doc.text)
+
+    examples_dir = repo_root / "examples"
+    if snapshot_is_dir(examples_dir):
+        for entry in snapshot_iterdir(examples_dir):
+            if snapshot_is_dir(entry) and entry.name not in example_symbol_cache:
+                get_example_crate_symbols(repo_root, entry.name, example_symbol_cache)
+
+    exercises_dir = repo_root / "exercises"
+    if snapshot_is_dir(exercises_dir):
+        for entry in snapshot_iterdir(exercises_dir):
+            if (
+                snapshot_is_dir(entry)
+                and entry.name not in exercise_symbol_cache
+                and not entry.name.startswith("ex-guard-")
+                and entry.name != "ex-ast-core"
+            ):
+                get_exercise_crate_symbols(repo_root, entry.name, exercise_symbol_cache)
+
+    predecode_snapshot_symbol_indexes(active_snap)
+
+
 def _fork_verify_markdown_file(
     md_file: pathlib.Path,
 ) -> Tuple[Stats, List[str], List[CodeBlock]]:
@@ -193,6 +234,9 @@ def _fork_verify_markdown_file(
         source_url_levels,
         ws_cargo_catalog,
         crate_features_map,
+        heading_cache_ro,
+        exercise_symbol_cache_ro,
+        example_symbol_cache_ro,
         active_snap,
     ) = _FORK_MD_CTX
     local_stats = Stats()
@@ -208,11 +252,11 @@ def _fork_verify_markdown_file(
         source_url_levels,  # type: ignore[arg-type]
         local_stats,
         local_errors,
-        {},
+        heading_cache_ro,  # type: ignore[arg-type]
         ws_cargo_catalog,  # type: ignore[arg-type]
         crate_features_map,  # type: ignore[arg-type]
-        {},
-        {},
+        exercise_symbol_cache_ro,  # type: ignore[arg-type]
+        example_symbol_cache_ro,  # type: ignore[arg-type]
         active_snap,
     )
     return local_stats, local_errors, local_pending
@@ -251,6 +295,14 @@ def run_markdown_files_phase(
         and active_snap is not None
     )
     if use_fork and active_snap is not None:
+        if run_standard:
+            _prepopulate_pre_fork_caches(
+                active_snap,
+                repo_root,
+                heading_cache,
+                exercise_symbol_cache,
+                example_symbol_cache,
+            )
         _FORK_MD_CTX = (
             lesson_set,
             repo_root,
@@ -259,6 +311,9 @@ def run_markdown_files_phase(
             source_url_levels,
             ws_cargo_catalog,
             crate_features_map,
+            MappingProxyType(heading_cache),
+            MappingProxyType(exercise_symbol_cache),
+            MappingProxyType(example_symbol_cache),
             active_snap,
         )
         try:
