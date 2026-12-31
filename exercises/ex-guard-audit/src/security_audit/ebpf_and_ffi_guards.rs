@@ -9,6 +9,7 @@ pub use ffi_unwind::audit_extern_c_requires_catch_unwind;
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use ex_ast_core::ast::{
     ItemWalkOptions, LexicalScopeStack, MacroIndex, MacroTokenItem, attrs_is_false_in_prod,
@@ -22,9 +23,59 @@ use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
 use taint::{
-    EbpfTaint, apply_ebpf_assign, bind_ebpf_pat, bind_ebpf_pat_opt, bind_pat_clean,
-    expr_is_data_tainted,
+    apply_ebpf_assign, bind_ebpf_pat, bind_ebpf_pat_opt, bind_pat_clean, expr_is_data_tainted,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum EbpfTaint {
+    Clean,
+    Tainted,
+    Tuple(Rc<Vec<EbpfTaint>>),
+}
+
+impl EbpfTaint {
+    pub(super) fn is_tainted(&self) -> bool {
+        matches!(self, Self::Tainted)
+    }
+
+    pub(super) fn is_clean(&self) -> bool {
+        match self {
+            Self::Clean => true,
+            Self::Tainted => false,
+            Self::Tuple(elems) => elems.iter().all(Self::is_clean),
+        }
+    }
+
+    pub(super) fn share(&self) -> Self {
+        match self {
+            Self::Clean => Self::Clean,
+            Self::Tainted => Self::Tainted,
+            Self::Tuple(elems) => Self::Tuple(Rc::clone(elems)),
+        }
+    }
+
+    pub(super) fn merge(mut self, other: Self) -> Self {
+        self.merge_in_place(other);
+        self
+    }
+
+    pub(super) fn merge_in_place(&mut self, other: Self) {
+        match (&mut *self, other) {
+            (Self::Tainted, _) | (_, Self::Clean) => {}
+            (_, Self::Tainted) => *self = Self::Tainted,
+            (Self::Clean, Self::Tuple(b)) => *self = Self::Tuple(b),
+            (Self::Tuple(a), Self::Tuple(b)) => {
+                let a = Rc::make_mut(a);
+                if b.len() > a.len() {
+                    a.resize(b.len(), Self::Clean);
+                }
+                for (slot, val) in a.iter_mut().zip(b.iter()) {
+                    slot.merge_in_place(val.share());
+                }
+            }
+        }
+    }
+}
 
 fn bind_cond_let_ebpf(
     cond: &Expr,

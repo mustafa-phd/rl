@@ -192,26 +192,51 @@ def _verify_atomic_self_verification_watermark_guard(
 
     api_keys_raw = snapshot_read_text(api_keys_path)
     api_keys_code = _sanitize_production_rust(api_keys_raw)
-    for fn_name in ("verify", "rotate_with_grace"):
-        fn_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, fn_name)
-        if fn_body is None:
-            continue
-        if "clock_watermark.observe(" not in fn_body or ".current(" in fn_body:
+
+    verify_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, "verify")
+    if verify_body is not None and (
+        "clock_watermark.observe(" not in verify_body or ".current(" in verify_body
+    ):
+        errors.append(
+            f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: `ApiKeyStore::verify` "
+            "must advance `self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
+        )
+
+    rotate_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, "rotate_with_grace")
+    if rotate_body is not None:
+        insert_body = _extract_fn_body_by_name(api_keys_raw, api_keys_code, "insert_new_key")
+        if not _rotate_with_grace_has_guarded_watermark(rotate_body, insert_body):
             errors.append(
                 f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
-                f"`ApiKeyStore::{fn_name}` must advance "
-                "`self.clock_watermark.observe(now_unix)` rather than reading `.current()`"
+                "`ApiKeyStore::rotate_with_grace` must stage `clock_watermark.stage(...)` "
+                "(or `clock_watermark.effective_now(...)`), validate `checked_add(...)` "
+                "before committing or calling `clock_watermark.observe(...)`, and never read `.current()`"
             )
-        if fn_name == "rotate_with_grace":
-            eff_pos = fn_body.find("clock_watermark.effective_now(")
-            chk_pos = fn_body.find("checked_add(")
-            obs_pos = fn_body.find("clock_watermark.observe(")
-            if eff_pos == -1 or chk_pos == -1 or obs_pos == -1 or not (eff_pos < chk_pos < obs_pos):
-                errors.append(
-                    f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: "
-                    "`ApiKeyStore::rotate_with_grace` must validate `checked_add` against "
-                    "`clock_watermark.effective_now(...)` before calling `clock_watermark.observe(...)`"
-                )
+
+
+def _rotate_with_grace_has_guarded_watermark(rotate_body: str, insert_body: str | None) -> bool:
+    if ".current(" in rotate_body:
+        return False
+    chk_pos = rotate_body.find("checked_add(")
+    if chk_pos == -1:
+        return False
+    obs_pos = rotate_body.find("clock_watermark.observe(")
+    eff_direct = rotate_body.find("clock_watermark.effective_now(")
+    if eff_direct != -1 and obs_pos != -1 and eff_direct < chk_pos < obs_pos:
+        return True
+    stage_pos = rotate_body.find("clock_watermark.stage(")
+    eff_staged = rotate_body.find(".effective_now(", stage_pos) if stage_pos != -1 else -1
+    if stage_pos == -1 or not (stage_pos < eff_staged < chk_pos) or (obs_pos != -1 and obs_pos < chk_pos):
+        return False
+    if rotate_body.find(".commit(", chk_pos) > chk_pos:
+        return True
+    insert_commits = (
+        insert_body is not None
+        and ".current(" not in insert_body
+        and "clock_watermark.stage(" in insert_body
+        and ".commit(" in insert_body
+    )
+    return rotate_body.find("insert_new_key(", chk_pos) > chk_pos and insert_commits
 
 
 def _extract_struct_body(text: str, struct_name: str) -> str | None:
@@ -220,20 +245,15 @@ def _extract_struct_body(text: str, struct_name: str) -> str | None:
     if match is None:
         return None
     n = len(text)
-    angle_depth = 0
-    paren_depth = 0
-    bracket_depth = 0
+    angle_depth = paren_depth = bracket_depth = 0
     tuple_body: str | None = None
     idx = match.end()
     while idx < n:
         ch = text[idx]
-        if ch == "<":
-            if paren_depth == 0 and bracket_depth == 0:
-                angle_depth += 1
-        elif ch == ">":
-            if paren_depth == 0 and bracket_depth == 0 and angle_depth > 0:
-                if idx == 0 or text[idx - 1] != "-":
-                    angle_depth -= 1
+        if ch == "<" and paren_depth == 0 and bracket_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and bracket_depth == 0 and angle_depth > 0 and (idx == 0 or text[idx - 1] != "-"):
+            angle_depth -= 1
         elif ch == "[":
             bracket_depth += 1
         elif ch == "]" and bracket_depth > 0:
@@ -272,18 +292,9 @@ def _struct_embeds_field_type(raw: str, prod_code: str, struct_name: str, requir
     return body is not None and bool(ident_re.search(body))
 
 
-def verify_revocation_tombstone_and_denylist_clock_guard(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Anti-regression guard for Level 5 fail-closed revocation invariants:
-    1. `ApiKeyStore::revoke` must detach TTL expiry via `occupied_entry` + `update_expiry(None)`
-       so revoked keys become permanent tombstones never evicted by `prune_expired`.
-    2. `RevocationList` (JWT denylist) must NOT clamp timestamps upward with `MonotonicWatermark`,
-       and must evaluate `is_revoked_at` / `revoke_until_inner` against unclamped `now_unix`."""
-    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
-        repo_root / _TTL_STORE_LIB_REL
-    )
+def verify_revocation_tombstone_and_denylist_clock_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Anti-regression guard for Level 5 fail-closed revocation invariants."""
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(repo_root / _TTL_STORE_LIB_REL)
     l5_crate_dir = repo_root / "examples" / "level-05-web-db"
 
     # 1) ApiKeyStore::revoke tombstone detachment guard.
@@ -347,18 +358,9 @@ def verify_revocation_tombstone_and_denylist_clock_guard(
         )
 
 
-def verify_level05_session_watermark_and_cookie_prefix_guard(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Anti-regression guard for Level 5 session verification and RFC 6265bis cookie prefixes:
-    1. `BlindedSessionRegistry::verify_status_blinded` must look up the session via `.get(...)`
-       BEFORE advancing the monotonic clock watermark via `.observe_time(...)`.
-    2. `session-primitives/src/cookie.rs` must enforce ASCII case-insensitive `__Host-` and
-       `__Secure-` checks via `validate_cookie_name_and_prefix`, and `sessions.rs` must reuse it."""
-    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
-        repo_root / _TTL_STORE_LIB_REL
-    )
+def verify_level05_session_watermark_and_cookie_prefix_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Anti-regression guard for Level 5 session verification and RFC 6265bis cookie prefixes."""
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(repo_root / _TTL_STORE_LIB_REL)
 
     # 1) Lookup-before-watermark guard in BlindedSessionRegistry::verify_status_blinded.
     registry_path = repo_root / _SESSION_REGISTRY_REL
@@ -374,12 +376,23 @@ def verify_level05_session_watermark_and_cookie_prefix_guard(
         else:
             get_pos = verify_body.find(".get(")
             observe_pos = verify_body.find(".observe_time(")
-            if get_pos == -1 or observe_pos == -1 or observe_pos < get_pos:
+            effective_pos = verify_body.find(".effective_now(")
+            pre_lookup = (observe_pos != -1 and observe_pos < get_pos) or (
+                effective_pos != -1 and effective_pos < get_pos
+            )
+            post_lookup = (
+                get_pos != -1
+                and (effective_pos > get_pos or observe_pos > get_pos)
+                and ".current(" not in verify_body
+                and ".watermark(" not in verify_body
+            )
+            if pre_lookup or not post_lookup:
                 errors.append(
                     f"{_SESSION_REGISTRY_REL}:1: session-watermark-lookup-guard lint: "
                     "`BlindedSessionRegistry::verify_status_blinded` must call "
-                    "`self.store.get(key)` BEFORE `self.store.observe_time(now_unix)` so unknown "
-                    "tokens cannot poison the monotonic watermark"
+                    "`self.store.get(key)` BEFORE evaluating monotonic time via "
+                    "`self.store.effective_now(now_unix)` (or post-lookup `.observe_time(...)`) "
+                    "so unknown tokens cannot poison the monotonic watermark"
                 )
     elif full_workspace:
         errors.append(
@@ -452,64 +465,40 @@ def verify_level05_session_watermark_and_cookie_prefix_guard(
                 )
 
 
-def verify_monotonic_replay_watermark_guard(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+def verify_monotonic_replay_watermark_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
     """Verify `ttl-store` provides `MonotonicWatermark`/`MonotonicReplayStore` and critical
     auth/replay/protocol consumers enforce monotonic watermark protection against clock rollback."""
     ttl_store_dir = repo_root / "examples" / "ttl-store"
     lib_path = repo_root / _TTL_STORE_LIB_REL
-    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(
-        lib_path
-    )
+    full_workspace = snapshot_is_file(repo_root / "examples" / "Cargo.toml") or snapshot_is_file(lib_path)
     require_ttl_store_files = full_workspace or snapshot_is_file(ttl_store_dir / "Cargo.toml")
 
-    clock_path = repo_root / _TTL_STORE_CLOCK_REL
-    if snapshot_is_file(clock_path):
-        clock_text = _sanitize_production_rust(snapshot_read_text(clock_path))
-        for struct_name in ("MonotonicWatermark", "AtomicMonotonicWatermark"):
-            if f"pub struct {struct_name}" not in clock_text:
-                errors.append(
-                    f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
-                    f"`ttl-store` must define `pub struct {struct_name}`"
-                )
-    elif require_ttl_store_files:
-        errors.append(
-            f"{_TTL_STORE_CLOCK_REL}:1: monotonic-replay-guard lint: "
-            "required `ttl-store` clock module is missing or renamed"
-        )
-
-    replay_path = repo_root / _TTL_STORE_REPLAY_REL
-    if snapshot_is_file(replay_path):
-        replay_text = _sanitize_production_rust(snapshot_read_text(replay_path))
-        if (
-            "pub struct MonotonicReplayStore" not in replay_text
-            or "MonotonicWatermark" not in replay_text
-        ):
-            errors.append(
-                f"{_TTL_STORE_REPLAY_REL}:1: monotonic-replay-guard lint: "
-                "`ttl-store` must define `pub struct MonotonicReplayStore` backed by `MonotonicWatermark`"
-            )
-    elif require_ttl_store_files:
-        errors.append(
-            f"{_TTL_STORE_REPLAY_REL}:1: monotonic-replay-guard lint: "
-            "required `ttl-store` replay module is missing or renamed"
-        )
-
-    if snapshot_is_file(lib_path):
-        lib_text = _sanitize_production_rust(snapshot_read_text(lib_path))
-        for symbol in ("MonotonicWatermark", "AtomicMonotonicWatermark", "MonotonicReplayStore"):
-            if symbol not in lib_text:
-                errors.append(
-                    f"{_TTL_STORE_LIB_REL}:1: monotonic-replay-guard lint: "
-                    f"`ttl-store` root must re-export `{symbol}`"
-                )
-    elif require_ttl_store_files:
-        errors.append(
-            f"{_TTL_STORE_LIB_REL}:1: monotonic-replay-guard lint: "
-            "required `ttl-store` root lib file is missing or renamed"
-        )
+    ttl_module_specs: Tuple[Tuple[str, str, Tuple[Tuple[str, str], ...]], ...] = (
+        (_TTL_STORE_CLOCK_REL, "clock module", (
+            ("pub struct MonotonicWatermark", "`ttl-store` must define `pub struct MonotonicWatermark`"),
+            ("pub struct AtomicMonotonicWatermark", "`ttl-store` must define `pub struct AtomicMonotonicWatermark`"),
+        )),
+        (_TTL_STORE_REPLAY_REL, "replay module", (
+            ("pub struct MonotonicReplayStore", "`ttl-store` must define `pub struct MonotonicReplayStore` backed by `MonotonicWatermark`"),
+            ("MonotonicWatermark", "`ttl-store` must define `pub struct MonotonicReplayStore` backed by `MonotonicWatermark`"),
+        )),
+        (_TTL_STORE_LIB_REL, "root lib file", (
+            ("MonotonicWatermark", "`ttl-store` root must re-export `MonotonicWatermark`"),
+            ("AtomicMonotonicWatermark", "`ttl-store` root must re-export `AtomicMonotonicWatermark`"),
+            ("MonotonicReplayStore", "`ttl-store` root must re-export `MonotonicReplayStore`"),
+        )),
+    )
+    for rel, label, checks in ttl_module_specs:
+        mod_path = repo_root / rel
+        if snapshot_is_file(mod_path):
+            mod_text = _sanitize_production_rust(snapshot_read_text(mod_path))
+            seen_msgs: set[str] = set()
+            for needle, msg in checks:
+                if needle not in mod_text and msg not in seen_msgs:
+                    seen_msgs.add(msg)
+                    errors.append(f"{rel}:1: monotonic-replay-guard lint: {msg}")
+        elif require_ttl_store_files:
+            errors.append(f"{rel}:1: monotonic-replay-guard lint: required `ttl-store` {label} is missing or renamed")
 
     for rel_path, required_type in _REQUIRED_MONOTONIC_CONSUMERS:
         target = repo_root / rel_path

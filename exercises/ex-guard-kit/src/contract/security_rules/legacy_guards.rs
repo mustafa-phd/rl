@@ -366,12 +366,10 @@ pub(crate) fn eval_tainted_ct_check(
     eval_tainted_ct_check_inner(parsed, label, spec, spec.target, spec.delegate_method)
 }
 
-fn eval_tainted_ct_check_inner(
+fn check_ct_helper_shadowing(
     parsed: &ParsedSource,
     label: &str,
     spec: &TaintedCtSpec,
-    target: TargetKind,
-    delegate_method: Option<&'static str>,
 ) -> Result<(), String> {
     let uses_black_box = spec.allow_inline_ct || spec.allowed_ct_helpers.contains(&"black_box");
     if uses_black_box {
@@ -388,37 +386,28 @@ fn eval_tainted_ct_check_inner(
         .copied()
         .filter(|&h| h != "black_box")
         .collect();
-    if !non_bb_helpers.is_empty() {
-        let allowed_two_seg: Vec<[&str; 2]> = non_bb_helpers
-            .iter()
-            .flat_map(|&h| [["crate", h], ["super", h]])
-            .collect();
-        let mut allowed_slices: Vec<&[&str]> =
-            allowed_two_seg.iter().map(|p| p.as_slice()).collect();
-        if non_bb_helpers.contains(&"constant_time_eq") {
-            allowed_slices.push(&["crate", "auth_access", "constant_time_eq"]);
-        }
-        check_symbol_shadowing(
-            parsed,
-            label,
-            &non_bb_helpers,
-            policy,
-            UseImportPolicy::std_globs_and_paths(&allowed_slices),
-            "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
-        )?;
+    if non_bb_helpers.is_empty() {
+        return Ok(());
     }
-    let (body, target_label) = resolve_target(parsed, label, target)?;
-    let mut local_guarded = Vec::with_capacity(spec.allowed_ct_helpers.len() + 2);
-    if spec.allow_inline_ct {
-        local_guarded.push("black_box");
+    let allowed_two_seg: Vec<[&str; 2]> = non_bb_helpers
+        .iter()
+        .flat_map(|&h| [["crate", h], ["super", h]])
+        .collect();
+    let mut allowed_slices: Vec<&[&str]> = allowed_two_seg.iter().map(|p| p.as_slice()).collect();
+    if non_bb_helpers.contains(&"constant_time_eq") {
+        allowed_slices.push(&["crate", "auth_access", "constant_time_eq"]);
     }
-    local_guarded.extend_from_slice(&spec.allowed_ct_helpers);
-    if let Some(delegate_name) = delegate_method {
-        local_guarded.push(delegate_name);
-    }
-    check_fn_local_shadowing(&body, &target_label, &local_guarded)?;
+    check_symbol_shadowing(
+        parsed,
+        label,
+        &non_bb_helpers,
+        policy,
+        UseImportPolicy::std_globs_and_paths(&allowed_slices),
+        "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
+    )
+}
 
-    let params = body.param_names();
+fn collect_tainted_ct_seeds<'a>(params: &'a [String], spec: &'a TaintedCtSpec) -> Vec<&'a str> {
     let mut seed_refs: Vec<&str> = Vec::with_capacity(
         spec.secret_param_indices
             .len()
@@ -436,6 +425,30 @@ fn eval_tainted_ct_check_inner(
             seed_refs.push(extra);
         }
     }
+    seed_refs
+}
+
+fn eval_tainted_ct_check_inner(
+    parsed: &ParsedSource,
+    label: &str,
+    spec: &TaintedCtSpec,
+    target: TargetKind,
+    delegate_method: Option<&'static str>,
+) -> Result<(), String> {
+    check_ct_helper_shadowing(parsed, label, spec)?;
+    let (body, target_label) = resolve_target(parsed, label, target)?;
+    let mut local_guarded = Vec::with_capacity(spec.allowed_ct_helpers.len() + 2);
+    if spec.allow_inline_ct {
+        local_guarded.push("black_box");
+    }
+    local_guarded.extend_from_slice(&spec.allowed_ct_helpers);
+    if let Some(delegate_name) = delegate_method {
+        local_guarded.push(delegate_name);
+    }
+    check_fn_local_shadowing(&body, &target_label, &local_guarded)?;
+
+    let params = body.param_names();
+    let seed_refs = collect_tainted_ct_seeds(&params, spec);
 
     let mut safe_owned: Vec<String> = spec
         .allowed_ct_helpers

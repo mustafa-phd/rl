@@ -190,8 +190,8 @@ fn check_ct_trait_default_and_nested_bypasses() {
 }
 
 #[cfg(feature = "taint")]
-fn check_reachability_and_loop_early_exit_hardening() {
-    use ex_guard_kit::{DrillContract, ParsedSource, reachable_private_helper_bodies};
+fn check_reachable_private_helper_bodies_hardening() {
+    use ex_guard_kit::{ParsedSource, reachable_private_helper_bodies};
 
     // 1. Private-module `pub fn`, trait-impl methods, macro calls, fn pointers, and closures
     //    passed to unknown helpers are all reachable via `reachable_private_helper_bodies`,
@@ -256,6 +256,11 @@ fn check_reachability_and_loop_early_exit_hardening() {
             "did not expect `{excluded}` in reachable_private_helper_bodies, got {names:?}"
         );
     }
+}
+
+#[cfg(feature = "taint")]
+fn check_loop_early_exit_dfs_hardening() {
+    use ex_guard_kit::DrillContract;
 
     // 2. Unified loop-early-exit DFS (`require_ct_eq_fn`) catches all 5 bypass forms.
     let ct_contract = DrillContract::new("ct_hardening.rs").require_ct_eq_fn("ct_eq");
@@ -339,6 +344,12 @@ fn check_reachability_and_loop_early_exit_hardening() {
             "#,
         ),
     ]);
+}
+
+#[cfg(feature = "taint")]
+fn check_reachability_and_loop_early_exit_hardening() {
+    check_reachable_private_helper_bodies_hardening();
+    check_loop_early_exit_dfs_hardening();
 }
 
 fn main() {
