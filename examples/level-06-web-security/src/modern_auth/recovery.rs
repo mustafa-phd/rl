@@ -48,6 +48,9 @@ pub enum RecoveryError {
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     #[error("OS CSPRNG unavailable while initializing recovery service")]
     RngUnavailable,
+    /// بلغ إصدار الجلسة `u64::MAX` ولا يمكن رفعه لإبطال الجلسات السابقة (فشل مغلق).
+    #[error("session version counter reached u64::MAX and cannot be incremented")]
+    SessionVersionExhausted,
 }
 
 mod sealed {
@@ -176,8 +179,22 @@ impl RecoveryService {
             .map_or(1, |version| **version)
     }
 
-    /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` عبر مخازن الرموز النشطة والمستهلَكة.
+    /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` عبر مخازن الرموز النشطة والمستهلَكة،
+    /// مع التحقق المسبق من عدم فيضان `DEFAULT_USED_TOKEN_TTL_SECS` قبل تقديم أي علامة مائية رتيبة.
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        let ttl = DEFAULT_USED_TOKEN_TTL_SECS;
+        if self.used_tokens.try_deadline_for(now_unix, ttl).is_err()
+            || self
+                .active_email_verifies
+                .try_deadline_for(now_unix, ttl)
+                .is_err()
+            || self
+                .active_password_resets
+                .try_deadline_for(now_unix, ttl)
+                .is_err()
+        {
+            return 0;
+        }
         self.used_tokens.prune_expired(now_unix)
             + self.active_email_verifies.prune_expired(now_unix)
             + self.active_password_resets.prune_expired(now_unix)
@@ -423,28 +440,31 @@ impl RecoveryService {
 
         let session_store_full = self.session_versions.len() >= self.session_versions.max_entries();
         let session_entry = self.session_versions.entry(&user_key);
-        if matches!(session_entry, TtlEntry::Vacant(_)) && session_store_full {
-            return Err(RecoveryError::CapacityExceeded);
-        }
+        let new_version = match &session_entry {
+            TtlEntry::Occupied(occ) => occ
+                .get()
+                .checked_add(1)
+                .ok_or(RecoveryError::SessionVersionExhausted)?,
+            TtlEntry::Vacant(_) => {
+                if session_store_full {
+                    return Err(RecoveryError::CapacityExceeded);
+                }
+                2u64
+            }
+        };
 
         used_staged
             .commit_insert_deadline(token_digest.as_slice(), Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
         let _ = active_staged.commit_remove(&user_key);
 
-        let new_version = match session_entry {
-            TtlEntry::Occupied(mut occ) => {
-                let version = occ.get_mut();
-                **version = version.saturating_add(1);
-                **version
-            }
+        match session_entry {
+            TtlEntry::Occupied(mut occ) => **occ.get_mut() = new_version,
             TtlEntry::Vacant(vac) => {
-                let bumped = 2u64;
-                vac.insert_permanent(Zeroizing::new(bumped))
+                vac.insert_permanent(Zeroizing::new(new_version))
                     .map_err(|_| RecoveryError::CapacityExceeded)?;
-                bumped
             }
-        };
+        }
 
         Ok(new_version)
     }
@@ -550,5 +570,30 @@ mod tests {
             recovery.complete_password_reset_at(pr2, after_used_ttl + 10),
             Err(RecoveryError::TokenRevokedOrUnknown)
         );
+    }
+
+    #[test]
+    fn complete_password_reset_rejects_u64_max_session_version_atomically() {
+        let mut recovery = RecoveryService::try_with_capacity(4).unwrap();
+        let user_id = 42u64;
+        let pr = recovery
+            .issue_password_reset_at(user_id, "pr-max-ver", 1_000, 120)
+            .unwrap();
+        recovery
+            .session_versions
+            .insert_permanent(&user_id.to_be_bytes(), Zeroizing::new(u64::MAX))
+            .unwrap();
+
+        assert_eq!(recovery.used_tokens_len(), 0);
+        assert_eq!(recovery.active_password_resets_len(), 1);
+        assert_eq!(
+            recovery.complete_password_reset_at(pr, 1_050),
+            Err(RecoveryError::SessionVersionExhausted)
+        );
+        assert_eq!(recovery.session_version(user_id), u64::MAX);
+        assert_eq!(recovery.used_tokens_len(), 0);
+        assert_eq!(recovery.active_password_resets_len(), 1);
+        assert_eq!(recovery.active_password_resets_watermark(), Some(1_000));
+        assert_eq!(recovery.used_tokens_watermark(), None);
     }
 }

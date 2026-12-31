@@ -13,8 +13,10 @@
 //! ```
 
 mod rebac;
+#[cfg(test)]
+mod tests;
 
-use secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed;
+use secret_primitives::{CtDigest32, hmac_framing::compute_hs256_mac_length_prefixed};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -282,12 +284,12 @@ impl PolicyAuthority {
         role: PolicyRole,
         clearance: Classification,
         mfa_status: MfaStatus,
-    ) -> [u8; 32] {
+    ) -> CtDigest32 {
         let role_tag = [role as u8];
         let clearance_tag = [clearance as u8];
         let mfa_tag = [u8::from(matches!(mfa_status, MfaStatus::Verified))];
         let (uid, tid) = (user_id.to_be_bytes(), tenant_id.to_be_bytes());
-        *compute_hs256_mac_length_prefixed(
+        compute_hs256_mac_length_prefixed(
             &self.signing_key,
             &[
                 AUTHORITY_TAG_DOMAIN,
@@ -299,7 +301,6 @@ impl PolicyAuthority {
                 &mfa_tag,
             ],
         )
-        .as_bytes()
     }
 
     /// يُصدر [`SubjectAttributes`] موثَّقًا بوسم تشفيري (32 بايت) بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
@@ -349,15 +350,21 @@ impl PolicyAuthority {
 ///     issuer: "forged", authority_tag: [0u8; 32],
 /// };
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, ZeroizeOnDrop)]
 pub struct SubjectAttributes {
+    #[zeroize(skip)]
     user_id: u64,
+    #[zeroize(skip)]
     tenant_id: u64,
+    #[zeroize(skip)]
     role: PolicyRole,
+    #[zeroize(skip)]
     clearance: Classification,
+    #[zeroize(skip)]
     mfa_status: MfaStatus,
+    #[zeroize(skip)]
     issuer: &'static str,
-    authority_tag: [u8; 32],
+    authority_tag: CtDigest32,
 }
 
 impl fmt::Debug for SubjectAttributes {
@@ -378,27 +385,21 @@ impl SubjectAttributes {
     pub const fn user_id(&self) -> u64 {
         self.user_id
     }
-
     pub const fn tenant_id(&self) -> u64 {
         self.tenant_id
     }
-
     pub const fn role(&self) -> PolicyRole {
         self.role
     }
-
     pub const fn clearance(&self) -> Classification {
         self.clearance
     }
-
     pub const fn mfa_status(&self) -> MfaStatus {
         self.mfa_status
     }
-
     pub const fn mfa_verified(&self) -> bool {
         matches!(self.mfa_status, MfaStatus::Verified)
     }
-
     pub const fn issuer(&self) -> &'static str {
         self.issuer
     }
@@ -408,7 +409,6 @@ impl SubjectAttributes {
 ///
 /// ```compile_fail,E0451
 /// use level_06_web_security::policy::{Classification, ResourceAttributes, ResourceLockState};
-///
 /// let _forged = ResourceAttributes {
 ///     resource_id: 0,
 ///     tenant_id: 0,

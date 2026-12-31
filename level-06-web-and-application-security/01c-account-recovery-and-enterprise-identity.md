@@ -291,6 +291,7 @@ use std::collections::{HashMap, HashSet};
 enum RedeemError {
     RevokedOrUnknown,
     AlreadyRedeemed,
+    SessionEpochExhausted,
 }
 
 fn redeem_mfa_reset(
@@ -303,15 +304,19 @@ fn redeem_mfa_reset(
     if live_tickets.get(&user_id) != Some(&ticket_id) {
         return Err(RedeemError::RevokedOrUnknown);
     }
-    if !consumed_tickets.insert(ticket_id) {
+    if consumed_tickets.contains(&ticket_id) {
         return Err(RedeemError::AlreadyRedeemed);
     }
+    let next_epoch = match session_epochs.get(&user_id) {
+        Some(&current_epoch) => current_epoch
+            .checked_add(1)
+            .ok_or(RedeemError::SessionEpochExhausted)?,
+        None => 2,
+    };
+    consumed_tickets.insert(ticket_id);
     live_tickets.remove(&user_id);
-    let next_epoch = session_epochs
-        .entry(user_id)
-        .and_modify(|epoch| *epoch = epoch.saturating_add(1))
-        .or_insert(2);
-    Ok(*next_epoch)
+    session_epochs.insert(user_id, next_epoch);
+    Ok(next_epoch)
 }
 
 let mut live_tickets = HashMap::from([(7, "ticket-2".to_string())]);
@@ -338,9 +343,24 @@ assert_eq!(
     ),
     Ok(2)
 );
+
+live_tickets.insert(9, "ticket-max".to_string());
+session_epochs.insert(9, u64::MAX);
+assert_eq!(
+    redeem_mfa_reset(
+        &mut live_tickets,
+        &mut consumed_tickets,
+        &mut session_epochs,
+        9,
+        "ticket-max".to_string()
+    ),
+    Err(RedeemError::SessionEpochExhausted)
+);
+assert!(live_tickets.contains_key(&9));
+assert!(!consumed_tickets.contains("ticket-max"));
 ```
 
-استخدام `saturating_add(1)` يمنع فيضان العدّاد، بينما تُسقط زيادة `epoch` كل الجلسات السابقة فورًا في عملية واحدة.
+نحسب `next_epoch` باستخدام `checked_add(1)` **قبل** تعديل `consumed_tickets` أو `live_tickets`، لأن استخدام `saturating_add(1)` عند بلوغ `u64::MAX` يُبقي `epoch` ثابتًا عند `u64::MAX` ويعيد نجاحًا وهميًا، فتظل الجلسات السابقة صالحة دون إبطال! الفشل المغلق عبر `RedeemError::SessionEpochExhausted` قبل أي تعديل يحافظ على ذرّية المخازن ويمنع إبطالًا صامتًا فاشلًا.
 
 ---
 

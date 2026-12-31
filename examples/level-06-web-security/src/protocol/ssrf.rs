@@ -330,4 +330,41 @@ mod tests {
             Err(SsrfError::BlockedIp)
         );
     }
+
+    #[test]
+    fn ssrf_guard_blocks_all_reserved_ipv4_and_ipv6_ranges() {
+        let public_pin = SocketAddr::from_str("93.184.216.34:443").unwrap();
+        for blocked in [
+            "0.0.0.1",
+            "192.0.0.1",
+            "192.88.99.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "2001::1",
+            "2001:2::1",
+            "2001:10::1",
+            "3fff::1",
+            "::ffff:0.0.0.1",
+            "::ffff:198.18.0.1",
+            "::ffff:240.0.0.1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_safe_ssrf_ip(ip), "expected {blocked} to be blocked");
+            let pin = SocketAddr::new(ip, 443);
+            assert_eq!(
+                validate_pinned_webhook_target("https://hooks.example.com/events", pin),
+                Err(SsrfError::BlockedIp),
+                "expected pinned socket {pin} to be blocked"
+            );
+            let url = match ip {
+                IpAddr::V4(v4) => format!("https://{v4}/events"),
+                IpAddr::V6(v6) => format!("https://[{v6}]/events"),
+            };
+            assert_eq!(
+                validate_pinned_webhook_target(&url, public_pin),
+                Err(SsrfError::BlockedIp),
+                "expected literal URL {url} to be blocked"
+            );
+        }
+    }
 }

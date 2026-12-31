@@ -50,7 +50,7 @@
 
 > تُنفَّذ الأوامر التالية من جذر المستودع. ابدأ بمختبر البداية `ex-06-web-security` ومشروع المرحلة قبل مراجعة الحزمة المرجعية `examples/level-06-web-security`.
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا فاشلًا عمدًا + 22 اختبار توثيق `compile_fail`، الإجمالي 58 اختبارًا)
+### 1. مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا فاشلًا عمدًا + 22 اختبار توثيق `compile_fail`، الإجمالي 58 اختبارًا)
 
 تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبار بداية فاشلًا عمدًا** (**34 وحدة**: 30 تمرينًا و[`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs)، مع `tests/drills.rs` و`tests/allocation_budgets.rs`) + **22 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **58 اختبارًا** عبر `cargo test`):
 

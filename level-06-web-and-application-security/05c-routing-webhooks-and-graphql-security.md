@@ -745,7 +745,9 @@ fn graphql_budget_rejects_depth_31_aliases_and_introspection() {
 - **الواجهة والسياسة والمكدّس:** يصدّر [`lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`is_blocked_introspection_field`)، وتحدّد [`policy.rs`](../examples/graphql-guard-primitives/src/policy.rs) سقوف `GraphQlGuardPolicy`، وتمنع [`stack.rs`](../examples/graphql-guard-primitives/src/stack.rs) (`HybridStack`) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) فيضان المكدس ودورات المقاطع.
 - **تحليل المستند (`document/`):** تنسّق [`document/mod.rs`](../examples/graphql-guard-primitives/src/document/mod.rs) (`validate_graphql_document`) التقطيع في [`document/lexer.rs`](../examples/graphql-guard-primitives/src/document/lexer.rs) والتحليل في [`document/parser.rs`](../examples/graphql-guard-primitives/src/document/parser.rs) و[`document/parser_args.rs`](../examples/graphql-guard-primitives/src/document/parser_args.rs).
 - **الساحة والشجرة والتفويض:** تخزّن [`document/arena.rs`](../examples/graphql-guard-primitives/src/document/arena.rs) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) العقد وتقيّمها [`document/eval.rs`](../examples/graphql-guard-primitives/src/document/eval.rs) (`evaluate_document`)، وتُعرّف [`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) الاسم المستعار `AuthIssuer` فوق `SessionAuthIssuer` لإصدار `ActorContext`.
+
 ---
+
 - ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط، وافحص طبقات فكّ الترميز لصدّ `/%5cevil.com` و`/%255cevil.com` و`/%09evil.com`.
 - احسب توقيع `Webhook` (`HMAC-SHA256`) **داخليًا من السرّ المخزَّن** على الحمولة المؤطّرة بالطول `(timestamp, nonce, raw_body)` دون قبول التوقيع المتوقَّع من المستدعي.
 - حصّن **`GraphQL`** بماسح واعٍ بالسلاسل والتعليقات يرفض استعلام عمق 31، وكشف دورات المقاطع بمكدس صريح، والتكلفة الضربية، وتفويض كل حقل عبر `ActorContext`.

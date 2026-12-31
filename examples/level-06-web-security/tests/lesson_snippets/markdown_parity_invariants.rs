@@ -10,6 +10,9 @@ const L61C_MD: &str = include_str!(
 const L62_MD: &str = include_str!(
     "../../../../level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md"
 );
+const L62B_MD: &str = include_str!(
+    "../../../../level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md"
+);
 const L63_MD: &str = include_str!(
     "../../../../level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md"
 );
@@ -68,6 +71,8 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
             && L61C_MD.contains("DeviceTokenVault")
             && L61C_MD
                 .contains("level_06_web_security::modern_auth::{RememberMeError, RememberMeStore}")
+            && L61C_MD.contains("SessionEpochExhausted")
+            && !L61C_MD.contains("epoch.saturating_add(1)")
     );
 
     assert!(!L62_MD.contains("rust,ignore"));
@@ -85,9 +90,25 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
             && L62_MD.contains("strip_jpeg_exif_metadata")
     );
 
+    assert!(!L62B_MD.contains("rust,ignore"));
+    assert!(
+        L62B_MD.contains("fn can_view_object")
+            && L62B_MD.contains("RebacError::DepthLimitExceeded")
+            && L62B_MD.contains("RebacError::NodeBudgetExceeded")
+            && L62B_MD.contains("PolicyAuthority")
+            && L62B_MD.contains("evaluate_abac")
+            && L62B_MD.contains("E0451")
+            && !L62B_MD.contains(".\n---")
+    );
+
     assert!(!L63_MD.contains("rust,ignore"));
     assert!(!L63_MD.contains("CVE-2026-28363") && !L63_MD.contains("ClawJacked"));
-    assert!(L63_MD.contains("frame_csrf_payload") && L63_MD.contains("CsrfGuard"));
+    assert!(
+        L63_MD.contains("frame_csrf_payload")
+            && L63_MD.contains("CsrfGuard")
+            && L63_MD.contains("checked_sub(500)")
+            && L63_MD.contains("StatusCode::CONFLICT")
+    );
     for port in [":0443", ":00080", ":+443"] {
         assert!(
             EX06_CSRF_SRC.contains(port),
@@ -107,7 +128,12 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
 #[test]
 fn l65_to_l67_markdown_parity_invariants() {
     assert!(!L65_MD.contains("rust,ignore"));
-    assert!(!L65_MD.contains("validate_h2_final") && !L65_MD.contains("مراجعة سريعة لصياغة Rust"));
+    assert!(
+        !L65_MD.contains("validate_h2_final")
+            && !L65_MD.contains("مراجعة سريعة لصياغة Rust")
+            && !L65_MD.contains("is_public_endpoint_ip")
+            && !L65_MD.contains("is_allowed_ip: fn(IpAddr) -> bool")
+    );
     assert!(
         L65_MD.contains("100.64.0.1")
             && L65_MD.contains("0x7f000001")
