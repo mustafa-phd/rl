@@ -79,7 +79,9 @@ pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
 /// يجزّئ كلمة المرور عبر **Argon2id** بملح عشوائي جديد بطول 128 بت من نظام التشغيل.
 pub fn hash_password(password: &str) -> Result<String, CmsError> {
     let _ = (password, argon2::Argon2::default);
-    todo!("المرحلة 2: افرض الحد الأدنى `MIN_PASSWORD_LEN` (>=10) وجزّئ كلمة المرور بصيغة `Argon2id PHC`")
+    todo!(
+        "المرحلة 2: افرض الحد الأدنى `MIN_PASSWORD_LEN` (>=10) وجزّئ كلمة المرور بصيغة `Argon2id PHC`"
+    )
 }
 
 /// يتحقق من كلمة مرور نصية مقابل تجزئة `Argon2id PHC` المخزَّنة.

@@ -459,8 +459,8 @@ pub(crate) fn assert_secret_and_totp_hardening_guards() {
     assert_eq!(guard.prune_expired(1_000), 0);
 
     let auth_src = include_str!("../../src/auth_access.rs");
-    let auth_ast = ex_guard_kit::ParsedSource::parse(auth_src)
-        .expect("src/auth_access.rs must parse cleanly");
+    let auth_ast =
+        ex_guard_kit::ParsedSource::parse(auth_src).expect("src/auth_access.rs must parse cleanly");
     assert!(
         auth_ast.struct_all_fields_private("Secret", &["0"]),
         "Secret<T> tuple field must remain private"

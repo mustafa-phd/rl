@@ -493,16 +493,12 @@ fn session_cookie_policy_enforces_host_prefix_and_security_flags() {
     let dev_policy =
         SessionCookiePolicy::try_new("dev_sid", CookieSameSite::Strict, false, 900).unwrap();
     let dev_header = dev_policy.format_set_cookie("opaque_token_dev_01").unwrap();
-    assert!(
-        dev_header
-            .as_str()
-            .starts_with("dev_sid=opaque_token_dev_01;")
-    );
-    assert!(dev_header.as_str().contains("Path=/"));
-    assert!(dev_header.as_str().contains("HttpOnly"));
-    assert!(!dev_header.as_str().contains("Secure"));
-    assert!(dev_header.as_str().contains("SameSite=Strict"));
-    assert!(dev_header.as_str().contains("Max-Age=900"));
+    let dev_raw = dev_header.as_str();
+    assert!(dev_raw.starts_with("dev_sid=opaque_token_dev_01;"));
+    assert!(!dev_raw.contains("Secure"));
+    for part in ["Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=900"] {
+        assert!(dev_raw.contains(part));
+    }
 }
 
 #[test]
@@ -512,26 +508,22 @@ fn server_session_store_rotates_revokes_and_enforces_error_paths() {
     let new_id = "sid_after_login_0002";
     let other_id = "sid_other_user_0003";
 
-    assert_eq!(
-        store.create_session(old_id, "", 1_000),
-        Err(SessionStoreError::EmptySubject)
-    );
-    assert_eq!(
-        store.create_session(old_id, "   ", 1_000),
-        Err(SessionStoreError::EmptySubject)
-    );
-    assert_eq!(
-        store.create_session("short_id_15byte", "ali", 1_000),
-        Err(SessionStoreError::InvalidSessionId)
-    );
-    assert_eq!(
-        store.create_session("sid_non_ascii_مفتاح", "ali", 1_000),
-        Err(SessionStoreError::InvalidSessionId)
-    );
-    assert_eq!(
-        store.create_session("sid with spaces 001", "ali", 1_000),
-        Err(SessionStoreError::InvalidSessionId)
-    );
+    for bad_subj in ["", "   "] {
+        assert_eq!(
+            store.create_session(old_id, bad_subj, 1_000),
+            Err(SessionStoreError::EmptySubject)
+        );
+    }
+    for bad_id in [
+        "short_id_15byte",
+        "sid_non_ascii_مفتاح",
+        "sid with spaces 001",
+    ] {
+        assert_eq!(
+            store.create_session(bad_id, "ali", 1_000),
+            Err(SessionStoreError::InvalidSessionId)
+        );
+    }
 
     store.create_session(old_id, "ali", 1_000).unwrap();
     store.create_session(other_id, "sara", 1_000).unwrap();
@@ -542,18 +534,12 @@ fn server_session_store_rotates_revokes_and_enforces_error_paths() {
         store.rotate_session("sid_missing_unknown1", new_id, 1_100),
         Err(SessionStoreError::UnknownSession)
     );
-    assert_eq!(
-        store.rotate_session(old_id, old_id, 1_100),
-        Err(SessionStoreError::InvalidSessionId)
-    );
-    assert_eq!(
-        store.rotate_session(old_id, "too_short", 1_100),
-        Err(SessionStoreError::InvalidSessionId)
-    );
-    assert_eq!(
-        store.rotate_session(old_id, other_id, 1_100),
-        Err(SessionStoreError::InvalidSessionId)
-    );
+    for bad_new_id in [old_id, "too_short", other_id] {
+        assert_eq!(
+            store.rotate_session(old_id, bad_new_id, 1_100),
+            Err(SessionStoreError::InvalidSessionId)
+        );
+    }
     assert_eq!(
         store.rotate_session(old_id, new_id, 1_300),
         Err(SessionStoreError::Expired)
@@ -576,24 +562,35 @@ fn server_session_store_rotates_revokes_and_enforces_error_paths() {
         store.verify_session(new_id, 1_200),
         Err(SessionStoreError::UnknownSession)
     );
-    assert_eq!(
-        store.revoke_session(new_id),
-        Err(SessionStoreError::UnknownSession)
-    );
-    assert_eq!(
-        store.revoke_session("sid_never_existed_99"),
-        Err(SessionStoreError::UnknownSession)
-    );
+    for missing_id in [new_id, "sid_never_existed_99"] {
+        assert_eq!(
+            store.revoke_session(missing_id),
+            Err(SessionStoreError::UnknownSession)
+        );
+    }
 
     // التحقق من ZeroizeOnDrop، السقف المحدود، تقليم TTL، وفيض الساعة (ClockOverflow)
     fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     assert_zeroize_on_drop::<ServerSessionStore>();
     let mut bounded = ServerSessionStore::try_with_capacity(60, 2).unwrap();
-    bounded.create_session("sid_bounded_slot_001", "ali", 2_000).unwrap();
-    bounded.create_session("sid_bounded_slot_002", "sara", 2_000).unwrap();
-    assert_eq!(bounded.create_session("sid_bounded_slot_003", "omar", 2_010), Err(SessionStoreError::CapacityExceeded));
-    assert_eq!(bounded.create_session("sid_overflow_test_01", "ali", u64::MAX - 10), Err(SessionStoreError::ClockOverflow));
-    assert_eq!(bounded.rotate_session("sid_bounded_slot_001", "sid_rotated_ovf_001", u64::MAX - 10), Err(SessionStoreError::ClockOverflow));
+    bounded
+        .create_session("sid_bounded_slot_001", "ali", 2_000)
+        .unwrap();
+    bounded
+        .create_session("sid_bounded_slot_002", "sara", 2_000)
+        .unwrap();
+    assert_eq!(
+        bounded.create_session("sid_bounded_slot_003", "omar", 2_010),
+        Err(SessionStoreError::CapacityExceeded)
+    );
+    assert_eq!(
+        bounded.create_session("sid_overflow_test_01", "ali", u64::MAX - 10),
+        Err(SessionStoreError::ClockOverflow)
+    );
+    assert_eq!(
+        bounded.rotate_session("sid_bounded_slot_001", "sid_rotated_ovf_001", u64::MAX - 10),
+        Err(SessionStoreError::ClockOverflow)
+    );
     assert_eq!(bounded.prune_expired(2_060), 2);
     assert!(bounded.is_empty());
 }

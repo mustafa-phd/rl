@@ -55,9 +55,7 @@ impl CsrfProtector {
         provided_token: &str,
     ) -> Result<(), CmsError> {
         let _ = (session_id, provided_token);
-        todo!(
-            "المرحلة 5: فكّ ترميز رمز Base64URL وتحقّق من HMAC بزمن ثابت عبر `DomainHmacVerifier`"
-        )
+        todo!("المرحلة 5: فكّ ترميز رمز Base64URL وتحقّق من HMAC بزمن ثابت عبر `DomainHmacVerifier`")
     }
 }
 
@@ -89,7 +87,9 @@ impl RateLimiter {
     /// يفحص ويستهلك وحدة حصة واحدة لـ `key`، ويعيد [`CmsError::RateLimited`] عند التجاوز.
     pub fn check(&self, key: &str) -> Result<(), CmsError> {
         let _ = key;
-        todo!("المرحلة 5: فوّض الفحص إلى `FixedWindowLimiter::check_parts_at(&[key.as_bytes()], now)`")
+        todo!(
+            "المرحلة 5: فوّض الفحص إلى `FixedWindowLimiter::check_parts_at(&[key.as_bytes()], now)`"
+        )
     }
 
     /// يفحص ويستهلك وحدة حصة واحدة لمفتاح مركَّب متعدد الأجزاء (`&[&[u8]]`)

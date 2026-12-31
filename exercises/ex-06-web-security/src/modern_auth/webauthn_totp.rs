@@ -1,8 +1,8 @@
 use super::ModernAuthError;
 use std::collections::HashMap;
 use std::fmt;
-use ttl_store::keyed::MonotonicKeyedTtlStore;
 use ttl_store::OverflowPolicy;
+use ttl_store::keyed::MonotonicKeyedTtlStore;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 ttl_store::define_key_domains! {

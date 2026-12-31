@@ -31,7 +31,9 @@ impl CmsStore {
         username: &str,
     ) -> Result<Option<UserIdentity>, CmsError> {
         let _ = username;
-        todo!("المرحلة 1: استعلم عن `UserIdentity` (`id, username, role, created_at`) عبر اسم المستخدم")
+        todo!(
+            "المرحلة 1: استعلم عن `UserIdentity` (`id, username, role, created_at`) عبر اسم المستخدم"
+        )
     }
 
     /// يبحث عن هوية مستخدم غير سرّية عبر المعرّف دون تحديد `password_hash`.

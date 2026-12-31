@@ -128,7 +128,11 @@ impl RefreshTokenStore {
     }
 
     /// يُصدر رمز تحديث ابتدائيًا بالمهلة الافتراضية ([`DEFAULT_REFRESH_TOKEN_TTL_SECS`]).
-    pub fn issue_family(&mut self, family_id: &str, initial_jti: &str) -> Result<(), RotationError> {
+    pub fn issue_family(
+        &mut self,
+        family_id: &str,
+        initial_jti: &str,
+    ) -> Result<(), RotationError> {
         self.issue_family_at(family_id, initial_jti, 0, DEFAULT_REFRESH_TOKEN_TTL_SECS)
     }
 
@@ -150,7 +154,11 @@ impl RefreshTokenStore {
 
     /// يعيد `true` إذا كان `jti` ملغًى صراحةً أو كانت عائلته ملغاة.
     pub fn is_revoked(&self, _jti: &str) -> bool {
-        let _ = (&self.jti_to_family, &self.revoked_jtis, &self.revoked_families);
+        let _ = (
+            &self.jti_to_family,
+            &self.revoked_jtis,
+            &self.revoked_families,
+        );
         todo!("تحقق مما إذا كان jti ملغًى صراحةً أو تنتمي عائلته إلى العائلات الملغاة")
     }
 

@@ -2,6 +2,7 @@
 //! UFCS (`XdpContext::data`), `Add::add`, الكتل، حقول الصفوف، سلاسل الإشارة وفك الإشارة، `if`/`match`، والماكروهات.
 
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use ex_ast_core::ast::{LexicalScopeStack, MacroIndex, MacroTokenItem};
 use ex_ast_core::shared::{
@@ -14,7 +15,7 @@ use syn::{BinOp, Block, Expr, Member, Pat, Stmt};
 pub(super) enum EbpfTaint {
     Clean,
     Tainted,
-    Tuple(Vec<EbpfTaint>),
+    Tuple(Rc<Vec<EbpfTaint>>),
 }
 
 impl EbpfTaint {
@@ -24,6 +25,14 @@ impl EbpfTaint {
 
     fn is_clean(&self) -> bool {
         matches!(self, Self::Clean)
+    }
+
+    fn share(&self) -> Self {
+        match self {
+            Self::Clean => Self::Clean,
+            Self::Tainted => Self::Tainted,
+            Self::Tuple(elems) => Self::Tuple(Rc::clone(elems)),
+        }
     }
 
     fn merge(mut self, other: Self) -> Self {
@@ -37,11 +46,12 @@ impl EbpfTaint {
             (_, Self::Tainted) => *self = Self::Tainted,
             (Self::Clean, Self::Tuple(b)) => *self = Self::Tuple(b),
             (Self::Tuple(a), Self::Tuple(b)) => {
+                let a = Rc::make_mut(a);
                 if b.len() > a.len() {
                     a.resize(b.len(), Self::Clean);
                 }
-                for (slot, val) in a.iter_mut().zip(b) {
-                    slot.merge_in_place(val);
+                for (slot, val) in a.iter_mut().zip(b.iter()) {
+                    slot.merge_in_place(val.share());
                 }
             }
         }
@@ -58,14 +68,14 @@ pub(super) fn call_is_ufcs_data(func: &Expr) -> bool {
     ident_eq_raw(&last.ident, "data") && (ep.qself.is_some() || ep.path.segments.len() >= 2)
 }
 
-pub(super) fn call_is_add_trait_method(func: &Expr) -> bool {
+fn call_is_trait_method(func: &Expr, method: &str, trait_name: &str) -> bool {
     let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
         return false;
     };
     let Some(last) = ep.path.segments.last() else {
         return false;
     };
-    if !ident_eq_raw(&last.ident, "add") {
+    if !ident_eq_raw(&last.ident, method) {
         return false;
     }
     ep.qself.is_some()
@@ -75,27 +85,15 @@ pub(super) fn call_is_add_trait_method(func: &Expr) -> bool {
             .iter()
             .rev()
             .skip(1)
-            .any(|seg| ident_eq_raw(&seg.ident, "Add"))
+            .any(|seg| ident_eq_raw(&seg.ident, trait_name))
+}
+
+pub(super) fn call_is_add_trait_method(func: &Expr) -> bool {
+    call_is_trait_method(func, "add", "Add")
 }
 
 pub(super) fn call_is_add_assign_trait_method(func: &Expr) -> bool {
-    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
-        return false;
-    };
-    let Some(last) = ep.path.segments.last() else {
-        return false;
-    };
-    if !ident_eq_raw(&last.ident, "add_assign") {
-        return false;
-    }
-    ep.qself.is_some()
-        || ep
-            .path
-            .segments
-            .iter()
-            .rev()
-            .skip(1)
-            .any(|seg| ident_eq_raw(&seg.ident, "AddAssign"))
+    call_is_trait_method(func, "add_assign", "AddAssign")
 }
 
 pub(super) fn expr_is_data_tainted(
@@ -164,9 +162,10 @@ fn assign_tuple_slot(slot: &mut EbpfTaint, path: &[usize], rhs: EbpfTaint, monot
         if rhs.is_clean() {
             return;
         }
-        *slot = EbpfTaint::Tuple(Vec::new());
+        *slot = EbpfTaint::Tuple(Rc::new(Vec::new()));
     }
     if let EbpfTaint::Tuple(elems) = slot {
+        let elems = Rc::make_mut(elems);
         if idx >= elems.len() {
             if rhs.is_clean() {
                 return;
@@ -213,7 +212,7 @@ fn apply_ebpf_assign_value(
         Expr::Tuple(et) => match rhs_taint {
             EbpfTaint::Tuple(elems) => {
                 for (idx, lhs_elem) in et.elems.iter().enumerate() {
-                    let slot = elems.get(idx).cloned().unwrap_or(EbpfTaint::Clean);
+                    let slot = elems.get(idx).map_or(EbpfTaint::Clean, EbpfTaint::share);
                     apply_ebpf_assign_value(lhs_elem, slot, tainted, monotonic);
                 }
             }
@@ -248,8 +247,9 @@ fn apply_ebpf_assign_opt(
             .iter()
             .map(|e| expr_taint_opt(e, tainted, macro_index, monotonic))
             .collect();
-        for (idx, lhs_elem) in lt.elems.iter().enumerate() {
-            let val = rhs_vals.get(idx).cloned().unwrap_or(EbpfTaint::Clean);
+        let mut rhs_iter = rhs_vals.into_iter();
+        for lhs_elem in &lt.elems {
+            let val = rhs_iter.next().unwrap_or(EbpfTaint::Clean);
             apply_ebpf_assign_value(lhs_elem, val, tainted, monotonic);
         }
         return;
@@ -292,8 +292,7 @@ fn expr_taint_opt(
         Expr::Cast(ec) => expr_taint_opt(&ec.expr, tainted, macro_index, monotonic),
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => tainted
             .lookup_ref(&ep.path.segments[0].ident)
-            .cloned()
-            .unwrap_or(EbpfTaint::Clean),
+            .map_or(EbpfTaint::Clean, EbpfTaint::share),
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             if expr_is_data_tainted_opt(&eb.left, tainted, macro_index, monotonic)
                 || expr_is_data_tainted_opt(&eb.right, tainted, macro_index, monotonic)
@@ -307,25 +306,20 @@ fn expr_taint_opt(
             apply_ebpf_assign_opt(&ea.left, &ea.right, tainted, macro_index, monotonic);
             EbpfTaint::Clean
         }
-        Expr::Tuple(et) => EbpfTaint::Tuple(
+        Expr::Tuple(et) => EbpfTaint::Tuple(Rc::new(
             et.elems
                 .iter()
                 .map(|e| expr_taint_opt(e, tainted, macro_index, monotonic))
                 .collect(),
-        ),
+        )),
         Expr::Field(ef) => {
             let Member::Unnamed(idx) = &ef.member else {
                 return EbpfTaint::Clean;
             };
             match expr_taint_opt(&ef.base, tainted, macro_index, monotonic) {
-                EbpfTaint::Tuple(mut elems) => {
-                    let i = idx.index as usize;
-                    if i < elems.len() {
-                        elems.swap_remove(i)
-                    } else {
-                        EbpfTaint::Clean
-                    }
-                }
+                EbpfTaint::Tuple(elems) => elems
+                    .get(idx.index as usize)
+                    .map_or(EbpfTaint::Clean, EbpfTaint::share),
                 EbpfTaint::Tainted => EbpfTaint::Tainted,
                 EbpfTaint::Clean => EbpfTaint::Clean,
             }
@@ -482,24 +476,22 @@ pub(super) fn bind_ebpf_pat(
     bind_ebpf_pat_opt(pat, init_expr, tainted, Some(macro_index));
 }
 
-fn bind_ebpf_taint_pat(pat: &Pat, taint: EbpfTaint, tainted: &mut LexicalScopeStack<EbpfTaint>) {
+fn bind_ebpf_taint_pat(pat: &Pat, taint: &EbpfTaint, tainted: &mut LexicalScopeStack<EbpfTaint>) {
     match pat {
         Pat::Type(pt) => bind_ebpf_taint_pat(&pt.pat, taint, tainted),
         Pat::Paren(pp) => bind_ebpf_taint_pat(&pp.pat, taint, tainted),
         Pat::Reference(pr) => bind_ebpf_taint_pat(&pr.pat, taint, tainted),
         Pat::Ident(pi) => {
+            tainted.bind(ident_to_owned_stripped(&pi.ident), taint.share());
             if let Some((_, sub)) = &pi.subpat {
-                tainted.bind(ident_to_owned_stripped(&pi.ident), taint.clone());
                 bind_ebpf_taint_pat(sub, taint, tainted);
-            } else {
-                tainted.bind(ident_to_owned_stripped(&pi.ident), taint);
             }
         }
         Pat::Tuple(pt) => match taint {
             EbpfTaint::Tuple(elems) => {
                 if let Some(rest_pos) = pt.elems.iter().position(|p| matches!(p, Pat::Rest(_))) {
                     for (p, val) in pt.elems.iter().take(rest_pos).zip(elems.iter()) {
-                        bind_ebpf_taint_pat(p, val.clone(), tainted);
+                        bind_ebpf_taint_pat(p, val, tainted);
                     }
                     for (p, val) in pt
                         .elems
@@ -508,11 +500,11 @@ fn bind_ebpf_taint_pat(pat: &Pat, taint: EbpfTaint, tainted: &mut LexicalScopeSt
                         .rev()
                         .zip(elems.iter().rev())
                     {
-                        bind_ebpf_taint_pat(p, val.clone(), tainted);
+                        bind_ebpf_taint_pat(p, val, tainted);
                     }
                 } else {
                     for (idx, p) in pt.elems.iter().enumerate() {
-                        let slot = elems.get(idx).cloned().unwrap_or(EbpfTaint::Clean);
+                        let slot = elems.get(idx).unwrap_or(&EbpfTaint::Clean);
                         bind_ebpf_taint_pat(p, slot, tainted);
                     }
                 }
@@ -523,7 +515,7 @@ fn bind_ebpf_taint_pat(pat: &Pat, taint: EbpfTaint, tainted: &mut LexicalScopeSt
         _ => match taint {
             EbpfTaint::Clean => bind_pat_clean(pat, tainted),
             EbpfTaint::Tainted => tainted.bind_pat_with(pat, |_| EbpfTaint::Tainted),
-            val @ EbpfTaint::Tuple(_) => tainted.bind_pat_with(pat, |_| val.clone()),
+            EbpfTaint::Tuple(_) => tainted.bind_pat_with(pat, |_| taint.share()),
         },
     }
 }
@@ -564,12 +556,12 @@ fn bind_ebpf_pat_opt(
                 }
             } else {
                 let taint = expr_taint_opt(init_expr, tainted, macro_index, false);
-                bind_ebpf_taint_pat(pat, taint, tainted);
+                bind_ebpf_taint_pat(pat, &taint, tainted);
             }
         }
         _ => {
             let taint = expr_taint_opt(init_expr, tainted, macro_index, false);
-            bind_ebpf_taint_pat(pat, taint, tainted);
+            bind_ebpf_taint_pat(pat, &taint, tainted);
         }
     }
 }

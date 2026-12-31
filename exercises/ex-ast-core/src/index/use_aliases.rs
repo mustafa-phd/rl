@@ -236,20 +236,11 @@ impl UseAliasTable {
                 if path.is_empty() {
                     return;
                 }
+                let target = child.get_or_insert_with(|| self.clone());
                 match leaf {
-                    UseLeaf::Name { local } => {
-                        child
-                            .get_or_insert_with(|| self.clone())
-                            .record_import(path, local);
-                    }
-                    UseLeaf::Rename { local } => {
-                        child
-                            .get_or_insert_with(|| self.clone())
-                            .record_rename(path, local);
-                    }
-                    UseLeaf::Glob => {
-                        child.get_or_insert_with(|| self.clone()).record_glob(path);
-                    }
+                    UseLeaf::Name { local } => target.record_import(path, local),
+                    UseLeaf::Rename { local } => target.record_rename(path, local),
+                    UseLeaf::Glob => target.record_glob(path),
                 }
             });
         }

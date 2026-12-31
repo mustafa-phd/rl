@@ -71,7 +71,9 @@ fn refresh_token_store_rotates_revokes_and_detects_reuse() {
 
     // السقف المحدود وفيض الساعة (ClockOverflow) وتقليم TTL
     let mut bounded = RefreshTokenStore::try_with_capacity(1).unwrap();
-    bounded.issue_family_at("fam-a", "rt-a1", 1_000, 60).unwrap();
+    bounded
+        .issue_family_at("fam-a", "rt-a1", 1_000, 60)
+        .unwrap();
     assert_eq!(
         bounded.issue_family_at("fam-b", "rt-b1", 1_010, 60),
         Err(RotationError::CapacityExceeded)
