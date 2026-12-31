@@ -30,6 +30,8 @@ pub mod contract;
 pub mod drills;
 #[cfg(feature = "mmio-guard")]
 pub mod mmio_guard;
+#[cfg(feature = "taint")]
+pub mod reachability;
 #[cfg(feature = "streaming")]
 pub mod streaming;
 #[cfg(feature = "taint")]
@@ -67,6 +69,8 @@ pub use ex_guard_audit::{
 };
 #[cfg(feature = "mmio-guard")]
 pub use mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
+#[cfg(feature = "taint")]
+pub use reachability::{count_reachable_calls_in_source, reachable_private_helper_bodies};
 #[cfg(feature = "streaming")]
 pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,

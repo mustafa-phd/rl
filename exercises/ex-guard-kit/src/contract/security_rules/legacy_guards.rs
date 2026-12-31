@@ -393,7 +393,8 @@ fn eval_tainted_ct_check_inner(
     target: TargetKind,
     delegate_method: Option<&'static str>,
 ) -> Result<(), String> {
-    if spec.allow_inline_ct {
+    let uses_black_box = spec.allow_inline_ct || spec.allowed_ct_helpers.contains(&"black_box");
+    if uses_black_box {
         check_black_box_shadowing(parsed, label)?;
     }
     let policy = if spec.allow_unique_helper_def {
@@ -401,20 +402,24 @@ fn eval_tainted_ct_check_inner(
     } else {
         FnDefPolicy::ForbidAllFnDefs
     };
-    let allowed_paths: Vec<[&str; 2]> = spec
+    let non_bb_helpers: Vec<&str> = spec
         .allowed_ct_helpers
         .iter()
-        .map(|&h| ["crate", h])
+        .copied()
+        .filter(|&h| h != "black_box")
         .collect();
-    let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
-    check_symbol_shadowing(
-        parsed,
-        label,
-        &spec.allowed_ct_helpers,
-        policy,
-        UseImportPolicy::std_globs_and_paths(&allowed_slices),
-        "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
-    )?;
+    if !non_bb_helpers.is_empty() {
+        let allowed_paths: Vec<[&str; 2]> = non_bb_helpers.iter().map(|&h| ["crate", h]).collect();
+        let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
+        check_symbol_shadowing(
+            parsed,
+            label,
+            &non_bb_helpers,
+            policy,
+            UseImportPolicy::std_globs_and_paths(&allowed_slices),
+            "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
+        )?;
+    }
     let (body, target_label) = resolve_target(parsed, label, target)?;
     let mut local_guarded = Vec::with_capacity(spec.allowed_ct_helpers.len() + 2);
     if spec.allow_inline_ct {

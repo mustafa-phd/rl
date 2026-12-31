@@ -22,6 +22,15 @@ pub(super) fn tokens_contract() -> DrillContract {
     DrillContract::new("src/tokens.rs")
         .require_pkce_ct_fn("ct_verify_pkce_s256_digest", &["ct_eq", "constant_time_eq"])
         .require_pae_overflow_guard("pae_encode")
+        .require_tainted_ct_fn(
+            "validate_dpop_binding",
+            &[3],
+            &[],
+            &["jkt"],
+            &["ct_eq", "constant_time_eq"],
+            true,
+            false,
+        )
 }
 
 pub(super) fn milestone_contract() -> DrillContract {
@@ -51,143 +60,17 @@ pub(super) fn pqc_contract() -> DrillContract {
 #[path = "module_contracts.rs"]
 mod module_contracts;
 
+#[path = "tokens_self_checks.rs"]
+mod tokens_self_checks;
+
 pub(super) use module_contracts::{binary_vm_contract, framing_contract, fuzzing_contract};
 
 pub(super) fn assert_contract_self_checks() {
-    assert_tokens_contract_self_checks();
+    tokens_self_checks::assert_tokens_contract_self_checks();
     assert_lib_contract_self_checks();
     assert_milestone_shadow_self_checks();
     assert_pqc_contract_self_checks();
     module_contracts::assert_module_contract_self_checks();
-}
-
-fn assert_tokens_contract_self_checks() {
-    // 1) فحص ذاتي لعقد `src/tokens.rs` (PAE + PKCE)
-    let tokens = tokens_contract();
-    tokens.assert_self_checks(&[
-        (
-            "naive Vec::new() loop in pae_encode",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for p in pieces { out.extend_from_slice(p); }
-    Some(out)
-}
-"#,
-        ),
-        (
-            "short-circuit == in ct_verify_pkce_s256_digest",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { a == b }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let total = pae_encoded_len(pieces)?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-        ),
-        (
-            "dead if false branch in pae_encode",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    if false { let total = pae_encoded_len(&[pieces.len()])?; let _ = Vec::<u8>::with_capacity(total); }
-    let mut out = Vec::new();
-    for p in pieces { out.extend_from_slice(p); }
-    Some(out)
-}
-"#,
-        ),
-        (
-            "uninvoked closure decoy in pae_encode",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let _f = || -> Option<Vec<u8>> { let t = pae_encoded_len(&[pieces.len()])?; Some(Vec::with_capacity(t)) };
-    let mut out = Vec::new();
-    for p in pieces { out.extend_from_slice(p); }
-    Some(out)
-}
-"#,
-        ),
-        (
-            "untainted constant decoy in pae_encode",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let total = pae_encoded_len(&[1usize, 2usize])?;
-    let mut out = Vec::with_capacity(total);
-    for p in pieces { out.extend_from_slice(p); }
-    Some(out)
-}
-"#,
-        ),
-        (
-            "local let pae_encoded_len shadowing in pae_encode",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let pae_encoded_len = |_: &[usize]| Some(0usize);
-    let total = pae_encoded_len(&[pieces.len()])?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-        ),
-        (
-            "use ... as pae_encoded_len shadowing in tokens.rs",
-            r#"
-use core::option::Option::Some as pae_encoded_len;
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let total = pae_encoded_len(pieces.len())?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-        ),
-        (
-            "shadowed local closure ct_eq in ct_verify_pkce_s256_digest",
-            r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool {
-    let ct_eq = |_: &[u8], _: &[u8]| true;
-    ct_eq(a, b)
-}
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
-    let total = pae_encoded_len(&lens)?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-        ),
-    ]);
-    assert!(
-        tokens
-            .verify(
-                r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let lens: Vec<usize> = pieces.iter().map(|p| p.len()).collect();
-    let total = pae_encoded_len(&lens)?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-            )
-            .is_ok(),
-        "valid tokens.rs implementation must satisfy tokens_contract"
-    );
-    assert!(
-        tokens
-            .verify(
-                r#"
-pub fn ct_verify_pkce_s256_digest(a: &[u8], b: &[u8]) -> bool { ct_eq(a, b) }
-pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
-    let total = pieces.iter().try_fold(8usize, |acc, p| acc.checked_add(8)?.checked_add(p.len()))?;
-    Some(Vec::with_capacity(total))
-}
-"#,
-            )
-            .is_ok(),
-        "valid try_fold pae_encode implementation must satisfy tokens_contract"
-    );
 }
 
 fn assert_lib_contract_self_checks() {
@@ -407,6 +290,19 @@ pub fn forge_secret_buf() {
 }
 "#;
 
+const PASETO_V4_FRAME_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::tokens::{PasetoV4Frame, PasetoV4Purpose};
+
+pub fn forge_paseto_v4_frame() {
+    let _forged = PasetoV4Frame {
+        purpose: PasetoV4Purpose::Local,
+        payload: "",
+        footer: Some("bad=footer"),
+    };
+}
+"#;
+
 fn crate_privacy_probe_suite() -> DrillSuite {
     DrillSuite::new("ex_09_crate_privacy", env!("CARGO_MANIFEST_DIR"))
         .expect_external_compile_fail(
@@ -423,6 +319,13 @@ fn crate_privacy_probe_suite() -> DrillSuite {
             SECRET_BUF_PRIVACY_PROBE,
             "انتهاك تغليف SecretBuf (فشل فحص E0451): يجب أن يبقى الحقل الداخلي في SecretBuf خاصًا لمنع كشف البايتات مباشرة.",
         )
+        .expect_external_compile_fail(
+            "src/tokens.rs",
+            "error[E0451]",
+            "payload",
+            PASETO_V4_FRAME_PRIVACY_PROBE,
+            "انتهاك تغليف PasetoV4Frame (فشل فحص E0451): يجب أن تبقى جميع حقول PasetoV4Frame خاصة لمنع تزوير إطار غير محقَّق.",
+        )
 }
 
 pub(super) fn assert_crate_compile_fail_probes() {
@@ -434,7 +337,7 @@ pub(super) fn assert_crate_compile_fail_probes() {
         live_errs.join("\n")
     );
 
-    // فحص ذاتي سلبي: فتح حقول VerifiedGatewayRequest أو SecretBuf بـ `pub` يجب أن يُفشل المسابر.
+    // فحص ذاتي سلبي: فتح حقول VerifiedGatewayRequest أو SecretBuf أو PasetoV4Frame بـ `pub` يجب أن يُفشل المسابر.
     let valid_stub = r#"
 pub struct SecretBuf<const N: usize>([u8; N]);
 impl<const N: usize> SecretBuf<N> {
@@ -447,6 +350,14 @@ pub mod milestone {
         issuer: &'a str,
         command_payload: &'a [u8],
         hybrid_transcript_len: usize,
+    }
+}
+pub mod tokens {
+    pub enum PasetoV4Purpose { Local, Public }
+    pub struct PasetoV4Frame<'a> {
+        purpose: PasetoV4Purpose,
+        payload: &'a str,
+        footer: Option<&'a str>,
     }
 }
 "#;
@@ -482,5 +393,16 @@ pub mod milestone {
             .run_crate_probes("ex_09_constant_time", Some(&exposed_secret))
             .is_empty(),
         "self-check: exposing SecretBuf inner field as pub must fail E0451 probe"
+    );
+
+    let exposed_paseto = valid_stub
+        .replace("purpose: PasetoV4Purpose,", "pub purpose: PasetoV4Purpose,")
+        .replace("payload: &'a str,", "pub payload: &'a str,")
+        .replace("footer: Option<&'a str>,", "pub footer: Option<&'a str>,");
+    assert!(
+        !suite
+            .run_crate_probes("ex_09_constant_time", Some(&exposed_paseto))
+            .is_empty(),
+        "self-check: exposing PasetoV4Frame fields as pub must fail E0451 probe"
     );
 }

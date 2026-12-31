@@ -328,7 +328,27 @@ pub enum PasetoV4Purpose {
     Public,
 }
 
+fn is_valid_base64url_no_pad(segment: &str) -> bool {
+    segment
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// إطار رمز `PASETO v4` محلَّل صفري النسخ (`v4.<purpose>.<payload>[.<footer>]`).
+///
+/// جميع الحقول خاصة ومحقَّقة عند البناء عبر [`PasetoV4Frame::try_new`] أو
+/// [`parse_paseto_v4_frame`] لمنع تزوير إطار بحمولة فارغة أو تذييل غير صالح عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use ex_09_constant_time::tokens::{PasetoV4Frame, PasetoV4Purpose};
+///
+/// // ❌ خطأ ترجمة E0451: حقول PasetoV4Frame خاصة ولا يمكن بناؤها مباشرة دون المرور عبر try_new
+/// let _forged = PasetoV4Frame {
+///     purpose: PasetoV4Purpose::Local,
+///     payload: "",
+///     footer: Some("bad=footer"),
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PasetoV4Frame<'a> {
     purpose: PasetoV4Purpose,
@@ -337,12 +357,32 @@ pub struct PasetoV4Frame<'a> {
 }
 
 impl<'a> PasetoV4Frame<'a> {
-    pub const fn new(purpose: PasetoV4Purpose, payload: &'a str, footer: Option<&'a str>) -> Self {
-        Self {
+    /// ينشئ إطار `PASETO v4` محقَّقًا مع رفض الحمولة الفارغة وأحرف خارج `Base64URL` بلا حشو
+    /// (`[A-Za-z0-9_-]`) والتذييل الفارغ أو المتجاوز [`MAX_PASETO_V4_FOOTER_BYTES`].
+    pub fn try_new(
+        purpose: PasetoV4Purpose,
+        payload: &'a str,
+        footer: Option<&'a str>,
+    ) -> Result<Self, PasetoFrameError> {
+        if payload.is_empty() {
+            return Err(PasetoFrameError::MissingPayload);
+        }
+        if !is_valid_base64url_no_pad(payload) {
+            return Err(PasetoFrameError::InvalidBase64Url);
+        }
+        if let Some(footer_str) = footer {
+            if footer_str.is_empty() || footer_str.len() > MAX_PASETO_V4_FOOTER_BYTES {
+                return Err(PasetoFrameError::InvalidFooter);
+            }
+            if !is_valid_base64url_no_pad(footer_str) {
+                return Err(PasetoFrameError::InvalidBase64Url);
+            }
+        }
+        Ok(Self {
             purpose,
             payload,
             footer,
-        }
+        })
     }
 
     pub const fn purpose(&self) -> PasetoV4Purpose {

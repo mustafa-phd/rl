@@ -79,9 +79,9 @@ cargo run --locked --manifest-path examples/Cargo.toml \
   -p level-09-crypto-pqc --example secure_session
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 59 اختبارًا فاشلًا عمدًا + 5 اختبارات توثيقية `compile_fail`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 59 اختبارًا فاشلًا عمدًا + 6 اختبارات توثيقية `compile_fail`)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **59 اختبارًا** (**42 اختبار وحدة** و **17 اختبار تكامل** تشمل `tokens_tests` و`drills` و`tlv_differential` و`allocation_budgets`)، مع **5 اختبارات توثيقية `compile_fail`** (`BoundedFrame` و`GatewayPolicy` و`VerifiedGatewayRequest` و`JwtPolicy` و`HybridSessionContext`) تغطّي التأطير الثنائي و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`milestone.rs`.
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **59 اختبارًا** (**42 وحدة** و**17 تكامل** تشمل `tokens_tests` و`drills` و`tlv_differential` و`allocation_budgets`)، مع **6 اختبارات توثيقية `compile_fail`** (`BoundedFrame` و`GatewayPolicy` و`VerifiedGatewayRequest` و`JwtPolicy` و`PasetoV4Frame` و`HybridSessionContext`) تغطّي التأطير و`ct_eq`/`ct_select` و`SecretBuf<N>` و`PQC` و`fuzz_parse_tlv` و`ELF64`/`VM` و`PAE`/`JWT`/`PKCE` و`milestone.rs`.
 
 ```bash
 cargo test --locked --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -103,7 +103,7 @@ cargo test --locked --manifest-path exercises/Cargo.toml -p ex-09-constant-time 
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 59 في `ex-09-constant-time` (**42 اختبار وحدة** و **17 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` و `tests/allocation_budgets.rs`) بالإضافة إلى اختبارات `compile_fail` التوثيقية الـ 5 دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 59 في `ex-09-constant-time` (**42 اختبار وحدة** و **17 اختبار تكامل** تشمل `tests/tokens_tests.rs` و `tests/drills.rs` و `tests/tlv_differential.rs` و `tests/allocation_budgets.rs`) بالإضافة إلى اختبارات `compile_fail` التوثيقية الـ 6 دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع اشتقاق المفاتيح (`HKDF`) فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.

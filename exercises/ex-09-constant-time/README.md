@@ -18,7 +18,7 @@
 | **9.3** | `src/pqc.rs` | مُجمِّع دخل `KDF` الهجين (`build_hybrid_kdf_input`)، أحجام معايير `NIST FIPS 203/204/205` (`fips_param_sizes`)، ميزانية أقصى وحدة نقل (`MTU`) عبر `hybrid_x25519_mlkem768_fits_mtu`، سياسة رفض التخفيض (`HybridPolicy::evaluate`)، وربط سياق خوارزمية التوقيع الرقمي الشبكي ما بعد الكمّي (`ML-DSA`) عبر `encode_ml_dsa_context_prefix` | `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --lib pqc::tests` |
 | **9.4** | `src/fuzzing.rs` | محلّل تيار ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` (`fuzz_parse_tlv`)، مؤشّر القراءة غير المهيكل المحدود (`UnstructuredCursor`)، ومحلّل قائمة حظر الحزم (`parse_crate_denylist`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --lib fuzzing::tests` |
 | **9.5** | `src/binary_vm.rs` | محلّل ترويسة صيغة الملفات التنفيذية والربط 64-بت (`ELF64`) عبر `parse_elf64_magic_and_class`، فحص شرائح `PT_LOAD` وسياسة منع التنفيذ (`NX`) و`W^X` عبر `validate_elf64_program_headers`، التحقق السكوني للبرنامج (`CheckedProgram::verify`)، وآلة المكدس المقاسة بالوقود مع القفزات وفيضان `Div` (`Vm::exec_bounded` و`Vm::exec_verified`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --lib binary_vm::tests` |
-| **مشروع المرحلة** | `src/milestone.rs` | بوابة التحقق المحصَّنة الكاملة (`verify_gateway_packet`) التي تجمع التأطير الثنائي، و`TLV`، و`JWT`، و`PAE`، وسياق الجلسة الهجينة، والمصادقة ثابتة الزمن | `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --lib milestone::tests` |
+| **مشروع المرحلة** | `src/milestone.rs` | بوابة التحقق المحصَّنة الكاملة (`verify_gateway_packet`) التي تجمع التأطير الثنائي، و`TLV`، و`JWT`، و`PAE`، وسياق الجلسة الهجينة، والمصادقة ثابتة الزمن (جميع الاختبارات الـ 12: 4 في `milestone_tests.rs` + 8 في `milestone_wire_tests.rs`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --lib milestone::` |
 
 ---
 
@@ -41,6 +41,11 @@
   ```bash
   cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --test tlv_differential
   ```
+  > **ملاحظة مهمة حول عقد الحساب الآمن (`src/framing.rs` و`src/fuzzing.rs` و`src/binary_vm.rs`):**
+  > تفحص عقود الوحدات كل دالة/أسلوب مطلوب **وجميع الدوال المساعدة الخاصة القابلة للوصول منه** ضد
+  > `.unwrap()` و`.expect()` و`panic!` و`as usize` والحساب غير المفحوص (`+`/`-`/`*`/`/`/`+=`/`-=`/`*=`/`/=`)
+  > — بما في ذلك عدّادات الحلقات ومؤشّرات القراءة والوقود؛ استخدم دائمًا `checked_*` أو `saturating_*`
+  > مع `usize::try_from`/`usize::from`.
 - **ميزانية التخصيص الصفري (`0 Heap Allocations`):**
   ```bash
   cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time --test allocation_budgets

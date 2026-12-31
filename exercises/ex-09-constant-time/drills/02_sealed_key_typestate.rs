@@ -9,7 +9,10 @@
 
 pub fn scrub_key_bytes(buf: &mut [u8]) {
     for slot in buf.iter_mut() {
-        *slot = std::hint::black_box(0);
+        // SAFETY: `slot` مرجع متغيّر صالح ومُحاذٍ لبايت واحد داخل شريحة `buf` طوال التكرار.
+        unsafe {
+            core::ptr::write_volatile(slot, 0);
+        }
     }
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }

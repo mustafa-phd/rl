@@ -1,10 +1,14 @@
 #![forbid(unsafe_code)]
 
 use ex_09_constant_time::{
-    DEFAULT_MAX_TOKEN_AGE_SECS, ElfError, Endianness, FrameError, JwtAudienceView, JwtClaimsView,
-    JwtHeaderView, JwtPolicy, Op, PROTOCOL_VERSION, SecretBuf, TlvError, TokenValidationError, Vm,
-    ct_eq, ct_select, ct_verify_pkce_s256_digest, fuzz_parse_tlv, parse_bounded_frame,
-    parse_elf64_magic_and_class, validate_jwt_claims, validate_jwt_header, zeroize_bytes,
+    DEFAULT_MAX_TOKEN_AGE_SECS, DpopProofView, ElfError, Endianness, FrameError, HybridPolicy,
+    JwtAccessHeaderView, JwtAudienceView, JwtClaimsView, JwtHeaderView, JwtPolicy, Op,
+    PROTOCOL_VERSION, PasetoV4Purpose, PqcScheme, QuicVarintError, SUITE_X25519_MLKEM768,
+    SecretBuf, TlvError, TokenValidationError, UnstructuredCursor, Vm, ct_eq, ct_select,
+    ct_verify_pkce_s256_digest, decode_quic_varint_canonical, decode_quic_varint_raw,
+    fips_param_sizes, fuzz_parse_tlv, hybrid_x25519_mlkem768_fits_mtu, parse_bounded_frame,
+    parse_elf64_magic_and_class, parse_paseto_v4_frame, validate_dpop_binding,
+    validate_eddsa_access_header, validate_jwt_claims, validate_jwt_header, zeroize_bytes,
 };
 fn build_valid_elf64_header() -> [u8; 64] {
     let mut raw = [0u8; 64];
@@ -143,5 +147,85 @@ rl_alloc_counter::allocation_budget_suite! {
         vm.exec_bounded(&vm_program, 16)
     });
     assert_eq!(vm_res, Ok(42));
+
+    let eddsa_hdr = JwtAccessHeaderView {
+        alg: "EdDSA",
+        typ: Some("application/at+jwt"),
+        kid: "ed25519-key-01",
+    };
+    let eddsa_res = ALLOC.assert_zero_allocs("validate_eddsa_access_header", || {
+        validate_eddsa_access_header(&eddsa_hdr, "ed25519-key-01")
+    });
+    assert_eq!(eddsa_res, Ok(()));
+
+    let paseto_frame = ALLOC
+        .assert_zero_allocs("parse_paseto_v4_frame", || {
+            parse_paseto_v4_frame("v4.public.payload_123.footer-456")
+        })
+        .expect("valid v4.public frame");
+    assert_eq!(paseto_frame.purpose(), PasetoV4Purpose::Public);
+    assert_eq!(paseto_frame.payload(), "payload_123");
+    assert_eq!(paseto_frame.footer(), Some("footer-456"));
+
+    let dpop_jkt = [0x5Au8; 32];
+    let dpop_proof = DpopProofView {
+        typ: "dpop+jwt",
+        htm: "POST",
+        htu: "https://api.example/orders",
+        jkt: &dpop_jkt,
+        iat: 2_000,
+    };
+    let dpop_res = ALLOC.assert_zero_allocs("validate_dpop_binding", || {
+        validate_dpop_binding(
+            &dpop_proof,
+            "POST",
+            "https://api.example/orders",
+            &dpop_jkt,
+            2_010,
+            30,
+        )
+    });
+    assert_eq!(dpop_res, Ok(()));
+
+    let (varint_raw, varint_rest) = ALLOC
+        .assert_zero_allocs("decode_quic_varint_raw", || {
+            decode_quic_varint_raw(&[0x40, 0x25, 0xFF])
+        })
+        .expect("valid raw QUIC varint");
+    assert_eq!(varint_raw, 37);
+    assert_eq!(varint_rest, &[0xFF]);
+
+    let varint_non_canon = ALLOC.assert_zero_allocs("decode_quic_varint_canonical", || {
+        decode_quic_varint_canonical(&[0x40, 0x25])
+    });
+    assert_eq!(varint_non_canon, Err(QuicVarintError::NonCanonical));
+
+    let cursor_bytes = [0xAA, 0x01, 0x02, 0x03, b'x', b'y', b'z'];
+    let (c_u8, c_u16, c_slice) = ALLOC.assert_zero_allocs("UnstructuredCursor", || {
+        let mut cursor = UnstructuredCursor::new(&cursor_bytes);
+        let b = cursor.take_u8();
+        let w = cursor.take_u16_be();
+        let s = cursor.take_bounded_bytes(8);
+        (b, w, s)
+    });
+    assert_eq!(c_u8, Some(0xAA));
+    assert_eq!(c_u16, Some(0x0102));
+    assert_eq!(c_slice, Some(&b"xyz"[..]));
+
+    let sizes = ALLOC.assert_zero_allocs("fips_param_sizes", || {
+        fips_param_sizes(PqcScheme::MlKem768)
+    });
+    assert_eq!(sizes.public_key, 1184);
+
+    let fits = ALLOC.assert_zero_allocs("hybrid_x25519_mlkem768_fits_mtu", || {
+        hybrid_x25519_mlkem768_fits_mtu(128, 1500)
+    });
+    assert!(fits);
+
+    let hybrid_policy = HybridPolicy::new(SUITE_X25519_MLKEM768, true, true, true);
+    let policy_res = ALLOC.assert_zero_allocs("HybridPolicy::evaluate", || {
+        hybrid_policy.evaluate()
+    });
+    assert_eq!(policy_res, Ok(()));
 }
 }
