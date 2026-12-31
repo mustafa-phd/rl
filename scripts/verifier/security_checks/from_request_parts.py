@@ -26,6 +26,8 @@ def verify_from_request_parts_raw_header_guardrails(
     masked_code: str,
     loc: str,
     errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Reject `impl FromRequestParts` blocks in `examples/` that trust raw `x-user-id` /
     `x-tenant-id` / `x-role` headers without calling `Actor::authenticate` / `AuthIssuer`
@@ -33,7 +35,9 @@ def verify_from_request_parts_raw_header_guardrails(
     headers) remain permitted."""
     if "FromRequestParts" not in masked_code:
         return
-    for finding in audit_ast_checks_via_audit(raw_text, ["from_request_parts"]):
+    for finding in audit_ast_checks_via_audit(
+        raw_text, ["from_request_parts"], skip_cfg_test=skip_cfg_test
+    ):
         line_no = finding.get("line", 1)
         detail = str(finding.get("detail", ""))
         if detail:
