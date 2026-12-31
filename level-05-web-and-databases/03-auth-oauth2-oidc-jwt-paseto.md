@@ -290,7 +290,7 @@ auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &
 - **هجوم `alg: "none"`:** يرسل المهاجم ترويسة تقول «لا يوجد توقيع»، فتقبلها المكتبة الساذجة بلا تحقق!
 - **خلط الخوارزميات (`RS256` ← `HS256`):** يغيّر المهاجم `alg` من توقيع غير متماثل (`RS256`) إلى توقيع متماثل (`HS256`) ويوقّع الرمز بالمفتاح **العام** المعروف للجميع، فيخدع الخادم ليستخدم المفتاح العام كسرّ مشترك!
 
-**الحل الإلزامي:** ثبّت الخوارزمية المسموحة صراحةً في إعدادات الخادم (مثل **خوارزمية التوقيع الرقمي بمنحنى إدواردز `Algorithm::EdDSA`**) وتجاهل ما يطلبه العميل، وتحقق دائمًا من `iss` و `aud` و `exp` و `nbf`. للمصفوفة الكاملة لهجمات `JWT`/`OAuth`/`ATO` راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+**الحل الإلزامي:** ثبّت الخوارزمية على الخادم (`Algorithm::EdDSA`) وتحقق من `iss` و `aud` و `exp` و `nbf`؛ وعند تحديث `JWKS` افحص `entries.len() > max_keys` قبل `HashMap::with_capacity` لرفض الحمولات المتضخمة بـ `TooManyKeys` دون مسح اللقطة السابقة. راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) لمصفوفة الهجمات.
 
 ### إلغاء رموز `JWT` بصفر تخصيصات (`Borrowed-Claim Revocation`)
 
@@ -579,7 +579,7 @@ println!("scope guard ok");
 
 ### خريطة وحدات `auth/` والتمارين
 
-- **تدوير المفاتيح (`auth/jwks.rs`):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwkAlgorithm` و`JwksProvider` و`JwksVerifier` و`JwksError` و`MonotonicClock` و`SystemMonotonicClock` وثابت `SUPPORTED_ALGORITHMS`).
+- **تدوير المفاتيح (`auth/jwks.rs`):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwkAlgorithm` و`JwksProvider` و`JwksVerifier` و`JwksError` و`MAX_JWKS_KEYS` و`MonotonicClock` و`SystemMonotonicClock` وثابت `SUPPORTED_ALGORITHMS`) مع فرض سقف `max_keys` قبل `HashMap::with_capacity`.
 - **توقيع `JWT` والتحقق من `OIDC`:** يتولى [`auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs) (`OidcIdClaims`) والتحقق في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256`) مع تفويض `verify_jwt_hs256` إلى [`examples/token-primitives/src/jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs).
 - **إعادة تصدير `PASETO`:** تعرّف [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) ثابت `PASETO_LOCAL_NONCE_LEN` وتعيد تصدير `seal_paseto_v4_local` و`open_paseto_v4_local` من [`examples/token-primitives/src/paseto/local.rs`](../examples/token-primitives/src/paseto/local.rs).
 - **وحدات `PKCE` والإلغاء:** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`) وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore` وسقف `DEFAULT_MAX_REVOCATION_ENTRIES`).
@@ -591,6 +591,6 @@ println!("scope guard ok");
 
 - ميّز دائمًا بين المصادقة (`401`) والتفويض (`403`)، واستخدم الساعة الحقيقية (`SystemTime::now()`) مع تأطير مسبوق الطول (`<len>:<value>`) وبوابة `TokenEnvelope` مختومة.
 - ثبّت خوارزمية `JWT` على الخادم عند التكامل مع `OAuth 2.0 + PKCE (S256)` و `OIDC` (مع ربط `(iss, sub)` و `state`/`nonce`)، وفضّل `PASETO v4` للرموز الداخلية.
-- في الإنتاج، قارن البصمات بزمن ثابت (`subtle::ConstantTimeEq`)، وحصّن تدوير `JWKS` بـ `Pre-Lookup Gate` و `Single-Flight` و `Cancel-Safety`، واحتفظ بإلغاء `jti` حتى `exp + leeway`.
+- في الإنتاج، قارن البصمات بزمن ثابت (`subtle::ConstantTimeEq`)، وحصّن تدوير `JWKS` بـ `Pre-Lookup Gate` وسقف `max_keys` قبل تخصيص الخريطة و`Single-Flight` و`Cancel-Safety`، واحتفظ بإلغاء `jti` حتى `exp + leeway`.
 
 **المصادر:** [RFC 6749 — OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749)، [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636)، [RFC 9700 — OAuth 2.0 Security BCP](https://datatracker.ietf.org/doc/html/rfc9700)، [RFC 9449 — DPoP](https://datatracker.ietf.org/doc/html/rfc9449)، [RFC 8705 — OAuth 2.0 mTLS](https://datatracker.ietf.org/doc/html/rfc8705)، [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html)، [RFC 7519 — JWT](https://datatracker.ietf.org/doc/html/rfc7519)، [PASETO Specification](https://paseto.io/)، [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/)، [`docs.rs/pasetors`](https://docs.rs/pasetors/)، [`docs.rs/oauth2`](https://docs.rs/oauth2/)، [`docs.rs/openidconnect`](https://docs.rs/openidconnect/)، [`docs.rs/axum-extra`](https://docs.rs/axum-extra/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **التالي:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) | **الدليل:** [دليل المستوى](./README.md)

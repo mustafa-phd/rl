@@ -104,18 +104,61 @@ println!("distinct={} left={left} right={right}", left != right);
 
 سبق كل حقل بطوله الصريح (`2:k1|1:s` مقابل `1:k|2:1s`) يلغي أي تصادم حدود بين الحقول المتجاورة؛ وفي البروتوكولات الثنائية (رموز أمنية مستقلة عن المنصة (`PASETO`) ومفاتيح API) يعمّم `PAE` المبدأ نفسه، لذا استعمل في الإنتاج `token_primitives::pae_encode` مع `subtle::ConstantTimeEq`.
 
-- **تدوير المفاتيح وإلغاء `jti` (`5.3`):** اعتمد إثبات الترويسة أحادي التحليل **`ValidatedJwtHeader`** (`SafeJwtHeader::eddsa()`), وبوابة فحص مسبقة (`Pre-Lookup Gate`), ولقطة بلا أقفال عبر `tokio::sync::watch`, وتحديث `Single-Flight` آمن للإلغاء (`Cancel-Safety`)، واحتفظ بقيد إلغاء `jti` حتى `exp + leeway` (`leeway <= 30s`).
+- **تدوير المفاتيح المقيّد بالسعة وإلغاء `jti` (`5.3`):** عند تحديث مجموعة مفاتيح الويب العامة بصيغة JSON (`JWKS`)، افحص `entries.len() > max_keys` قبل `HashMap::with_capacity` لمنع نفاد الذاكرة (OOM)، وارفض التضخم بـ `JwksError::TooManyKeys` دون مسح اللقطة السابقة في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) و[`auth_tokens_jwks.rs`](../exercises/ex-05-web-db/src/auth_tokens_jwks.rs)، مع `ValidatedJwtHeader` وإلغاء `jti` حتى `exp + leeway` (`leeway <= 30s`).
 - **تحصين القوالب والملفات والجلسات (`5.4`):** أضف ترويسات `Content-Security-Policy` و`X-Content-Type-Options: nosniff`، واضبط `DefaultBodyLimit` في `Axum` مع مهلتَين لكل جلسة (خمول ومطلقة).
 
 ---
 
-## مثال عملي: نافذة التدوير المزدوجة وبوابة السعة (`Dual-Active Window`)
+## مثال عملي: فحص السقف المسبق قبل `HashMap::with_capacity` وحفظ اللقطة السابقة
 
-**المشكلة:** كيف تدوّر مفاتيح `API` دون قطع طلبات العملاء النشطين مع منع تضخم مخزن المفاتيح إلى ما لا نهاية (`Memory DoS`)؟
+**المشكلة:** كيف تُحدّث خريطة مفاتيح `JWKS` من مصدر خارجي دون أن تتسبب حمولة متضخمة في تخصيص ذاكرة جامح (`OOM DoS`) أو مسح المفاتيح الصالحة العاملة حاليًا؟
 
-**التشبيه:** الأمر يشبه **تبديل أقفال مبنى مزدحم بوجود بوابتين مفتوحتين مؤقتًا** مع حد أقصى صارم لعدد البطاقات الفعالة داخل السجل؛ ويتوقف التشبيه لأن انتهاء النافذة في البرمجيات يبطل المفتاح القديم لحظيًا بدقة الثانية عبر الساعة النظامية.
+**التشبيه:** الأمر يشبه **فحص عدد الركاب على البوابة قبل حجز حافلة جديدة**: إذا تجاوز العدد السعة القصوى تُغلق البوابة فورًا (`TooManyKeys`) دون استئجار حافلة عملاقة ودون إنزال الركاب الموجودين أصلًا في الحافلة العاملة.
 
-عند تدوير مفاتيح API داخل مخزن محدود السعة (`KeyedTtlStore` مع `BlindedKey` و`ZeroizeOnDrop` في [`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs))، نتحقق أولًا من صلاحية المفتاح داخل نافذة السماح ومن عدم تجاوز سقف السجلات النشطة قبل قبول أي إصدار جديد:
+عند تحديث لقطة المفاتيح، نتحقق من `entries.len() > max_keys` **قبل** `HashMap::with_capacity(entries.len())`، ثم نبني الخريطة الجديدة في متغير محلي ولا نستبدل اللقطة النشطة إلا بعد نجاح البناء كاملًا:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshError {
+    EmptySet,
+    TooManyKeys { actual: usize, max: usize },
+}
+
+fn build_bounded_snapshot<'a>(
+    entries: &[(&'a str, &'a str)],
+    max_keys: usize,
+) -> Result<HashMap<&'a str, &'a str>, RefreshError> {
+    if entries.len() > max_keys {
+        return Err(RefreshError::TooManyKeys { actual: entries.len(), max: max_keys });
+    }
+    if entries.is_empty() {
+        return Err(RefreshError::EmptySet);
+    }
+    let mut next = HashMap::with_capacity(entries.len());
+    for &(kid, alg) in entries {
+        next.insert(kid, alg);
+    }
+    Ok(next)
+}
+
+let mut active = build_bounded_snapshot(&[("k1", "EdDSA")], 2).unwrap();
+let oversized = [("k1", "EdDSA"), ("k2", "EdDSA"), ("k3", "EdDSA")];
+assert_eq!(
+    build_bounded_snapshot(&oversized, 2),
+    Err(RefreshError::TooManyKeys { actual: 3, max: 2 })
+);
+// تبقى اللقطة السابقة سليمة ولم تُمسّ عند فشل التحديث
+assert_eq!(active.get("k1"), Some(&"EdDSA"));
+active = build_bounded_snapshot(&[("k1", "EdDSA"), ("k2", "EdDSA")], 2).unwrap();
+println!("active_keys={}", active.len());
+// active_keys=2
+```
+
+تقديم شرط `entries.len() > max_keys` على `HashMap::with_capacity` يمنع أي تخصيص كومة للحمولات المتضخمة ويعيد خطأ `Copy` مضمَّنًا على المكدس، بينما يضمن بناء `next` محليًا قبل الاستبدال بقاء اللقطة الصالحة (`active`) عاملةً دون انقطاع — وهو المبدأ نفسه المطبَّق في [`JwksVerifier`](../examples/level-05-web-db/src/auth/jwks.rs) و[`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
+
+وبالمثل، عند تدوير مفاتيح `API` داخل نافذة التدوير المزدوجة (`KeyedTtlStore` في [`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs))، نجمع بين بوابة السعة (`can_admit`) ونافذة الصلاحية (`in_rotation_window`) قبل إصدار أي مفتاح جديد:
 
 ```rust
 fn can_admit(active_count: usize, max_entries: usize) -> bool {
@@ -130,21 +173,22 @@ println!("admit={admit} overlap={overlap}");
 // admit=true overlap=true
 ```
 
-الجمع بين `can_admit` (قبل أي إدراج لمنع `Memory DoS`) و`in_rotation_window` (`new_start <= now < old_exp`) يضمن استمرارية التدوير دون انقطاع العملاء ودون السماح بتضخم المخزن.
+الجمع بين `can_admit` (قبل أي إدراج لمنع نفاد الذاكرة) و`in_rotation_window` (`new_start <= now < old_exp`) يضمن استمرارية التدوير دون انقطاع العملاء ودون السماح بتضخم المخزن.
 
-### خطأ قريب (Near-Miss): تجاهل سقف المخزن (`Memory DoS`)
+### خطأ قريب (Near-Miss): التخصيص بـ `with_capacity(entries.len())` قبل فحص السقف
 
-انظر ماذا يحدث عند إدراج مفاتيح جديدة دون فحص السقف الأقصى للمخزن؛ يتجاوز المخزن حدّه المسموح مباشرةً:
+انظر ماذا يحدث عند تمرير طول مدخل غير موثوق إلى `HashMap::with_capacity` أو إدراج عناصر دون فحص السقف مسبقًا؛ يتجاوز المخزن حدّه المسموح مباشرةً:
 
 ```rust
-// ❌ [runtime] السماح بالإدراج بلا سقف يسمح للمهاجم بتضخيم الذاكرة بلا حدود!
-let max_entries = 2usize;
-let mut keys = vec!["k01", "k02"];
-keys.push("k03"); // تجاوز السقف دون فحص!
-assert!(keys.len() <= max_entries, "unbounded store exceeded cap: {}", keys.len());
+// ❌ [runtime] التخصيص أو الإدراج دون فحص السقف مسبقًا يفتح باب استنزاف الذاكرة!
+let max_keys = 2usize;
+let incoming = ["k01", "k02", "k03"];
+let mut keys = Vec::with_capacity(incoming.len());
+keys.extend_from_slice(&incoming); // خصّص وأدرج قبل التحقق من السقف!
+assert!(keys.len() <= max_keys, "unbounded store exceeded cap: {}", keys.len());
 ```
 
-**لماذا يفشل؟** لأن تجاوز `max_entries` دون فحص يُسقط الخادم تحت ضغط الإصدارات؛ الحل هو إرجاع `CapacityExceeded` فور بلوغ السقف.
+**لماذا يفشل؟** لأن التحقق بعد التخصيص متأخر جدًا إذا أرسل المهاجم ملايين العناصر؛ الحل هو إرجاع `TooManyKeys` أو `CapacityExceeded` **قبل** أي `with_capacity` أو `insert`.
 
 ---
 

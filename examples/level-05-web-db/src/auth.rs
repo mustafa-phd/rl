@@ -60,7 +60,7 @@ pub use token_primitives::{
 };
 
 pub use jwks::{
-    JwkAlgorithm, JwkEntry, JwksError, JwksProvider, JwksVerifier, MonotonicClock,
+    JwkAlgorithm, JwkEntry, JwksError, JwksProvider, JwksVerifier, MAX_JWKS_KEYS, MonotonicClock,
     SystemMonotonicClock,
 };
 pub use jwt::{

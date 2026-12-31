@@ -165,6 +165,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.level11_vault_guard': ('verify_level11_vault_guard',),
     '.level20_exercise_parity': ('verify_level20_exercise_security_parity',),
     '.fail_closed_clock_guard': ('verify_fail_closed_clock_and_instant_guard',),
+    '.bounded_security_maps': ('verify_bounded_security_maps_guard',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(

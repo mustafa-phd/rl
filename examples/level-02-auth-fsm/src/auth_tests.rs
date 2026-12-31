@@ -54,3 +54,37 @@ fn branchless_verify_rejects_unknown_users_empty_tokens_and_dummy_spoofs_uniform
     );
     Ok(())
 }
+
+#[test]
+fn auth_store_enforces_max_identities_fail_closed_without_mutating_state() -> Result<(), AuthError>
+{
+    let u1 = UserId::new(1)?;
+    let u2 = UserId::new(2)?;
+    let u3 = UserId::new(3)?;
+    let mut store = AuthStore::with_capacity(2);
+    assert_eq!(store.max_identities(), 2);
+    assert!(store.is_empty());
+
+    store.register(u1, "alice", Role::Admin, "tok-1")?;
+    store.register(u2, "bob", Role::Editor, "tok-2")?;
+    assert_eq!(store.len(), 2);
+
+    // التكرار ما يزال يعيد DuplicateUser حتى عند امتلاء السجل
+    assert_eq!(
+        store.register(u1, "alice-dup", Role::Viewer, "tok-dup"),
+        Err(AuthError::DuplicateUser(u1))
+    );
+    // مستخدم ثالث يتجاوز السقف يُرفض بفشل مغلق دون مساس بالهويات القائمة
+    assert_eq!(
+        store.register(u3, "charlie", Role::Viewer, "tok-3"),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.verify(u1, "alice", "tok-1"), Ok(Role::Admin));
+    assert_eq!(store.verify(u2, "bob", "tok-2"), Ok(Role::Editor));
+    assert_eq!(
+        store.verify(u3, "charlie", "tok-3"),
+        Err(AuthError::InvalidCredentials)
+    );
+    Ok(())
+}
