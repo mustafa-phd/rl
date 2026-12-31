@@ -109,6 +109,42 @@ class CommonMarkSpacingTests(unittest.TestCase):
         errors = self._run_check("level-08-performance-profiling-simd/99-synthetic.md", text)
         self.assertEqual(errors, [])
 
+    def test_accepts_pipe_table_with_trailing_blank_line_details_or_inside_fence(self) -> None:
+        text = (
+            "# Title\n\n"
+            "| A | B |\n"
+            "| --- | --- |\n"
+            "| 1 | 2 |\n\n"
+            "Following paragraph.\n\n"
+            "<details>\n"
+            "<summary>Table</summary>\n\n"
+            "| X | Y |\n"
+            "| --- | --- |\n"
+            "| 3 | 4 |\n"
+            "</details>\n\n"
+            "```markdown\n"
+            "| Fenced | Table |\n"
+            "| --- | --- |\n"
+            "| a | b |\n"
+            "Immediate text inside fence is fine.\n"
+            "```\n"
+        )
+        errors = self._run_check("level-06-web-and-application-security/99-synthetic.md", text)
+        self.assertEqual(errors, [])
+
+    def test_rejects_pipe_table_missing_trailing_blank_line(self) -> None:
+        text = (
+            "# Title\n\n"
+            "| Model | Strength |\n"
+            "| --- | --- |\n"
+            "| ReBAC | Graph paths |\n"
+            "Prose immediately after table without blank line.\n"
+        )
+        errors = self._run_check("level-06-web-and-application-security/99-synthetic.md", text)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("MD058", errors[0])
+        self.assertIn(":5:", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

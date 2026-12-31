@@ -55,6 +55,16 @@ class TestWave48H2ContinuityAndLevel12Prose(unittest.TestCase):
             verify_h2_numbering_continuity(md, valid_from_1, root, errors_1)
             self.assertEqual(errors_1, [])
 
+            valid_after_unnumbered = (
+                "# درس\n\n"
+                "## مثال عملي: افتتاحية غير مرقّمة\n\n"
+                "## 1. البداية\n\n"
+                "## 2. المتابعة\n"
+            )
+            errors_after_unnumbered: list[str] = []
+            verify_h2_numbering_continuity(md, valid_after_unnumbered, root, errors_after_unnumbered)
+            self.assertEqual(errors_after_unnumbered, [])
+
     def test_h2_continuity_rejects_skipped_numbers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -65,6 +75,14 @@ class TestWave48H2ContinuityAndLevel12Prose(unittest.TestCase):
                 ("2->4", "# درس\n## 1. أ\n## 2. ب\n## مثال عملي\n## 4. ج\n", "expected `## 3.`"),
                 ("1->3", "# درس\n## 1. أ\n## مثال عملي\n## 3. ب\n", "expected `## 2.`"),
                 ("0->2", "# درس\n## 0. أ\n## مثال عملي\n## 2. ب\n", "expected `## 1.`"),
+                ("unnumbered->2", "# درس\n## مثال عملي\n## 2. أ\n## 3. ب\n", "expected `## 1.`"),
+                (
+                    "two-unnumbered->3",
+                    "# درس\n## مخطط\n## مثال عملي\n## 3. أ\n## 4. ب\n",
+                    "expected `## 1.`",
+                ),
+                ("unnumbered->0", "# درس\n## مثال عملي\n## 0. أ\n## 1. ب\n", "expected `## 1.`"),
+                ("bare-start-2", "# درس\n## 2. أ\n## 3. ب\n", "expected `## 1.`"),
             ):
                 errors: list[str] = []
                 verify_h2_numbering_continuity(md, text, root, errors)

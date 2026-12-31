@@ -6,6 +6,8 @@ Enforces CommonMark blank-line spacing across course lessons:
 - MD031: blank lines before and after top-level fenced code blocks (cleanly
   exempting blockquote-prefixed and list-indented fences, HTML wrappers, and
   HTML comments such as `<!-- verify: ... -->`).
+- MD058: trailing blank line after pipe tables (ignoring fenced code blocks
+  and closing `</details>` tags).
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ _HTML_WRAPPER_RE = re.compile(
     re.IGNORECASE,
 )
 _HTML_COMMENT_RE = re.compile(r"^\s*<!--.*-->\s*$")
+_TABLE_SEPARATOR_RE = re.compile(
+    r"^\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*$"
+)
 
 # Frozen per-file baseline for pre-existing untouched lessons outside the Wave 42
 # restoration scope. Any new MD022/MD031 violation in any file fails immediately,
@@ -56,7 +61,7 @@ def verify_commonmark_spacing(
     rel_posix: Optional[str] = None,
     doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
-    """Enforce `</summary>`, MD022 heading, and MD031 top-level code-fence spacing."""
+    """Enforce `</summary>`, MD022 heading, MD031 code-fence, and MD058 pipe-table spacing."""
     rel_str = rel_posix or (
         _s.rel_posix(file_path)
         if (_s := get_active_snapshot(repo_root)) is not None
@@ -70,11 +75,16 @@ def verify_commonmark_spacing(
     lines = parsed.lines
     n = len(lines)
     summary_errors: List[str] = []
+    table_errors: List[str] = []
     md_errors: List[str] = []
 
+    fenced_indices: set[int] = set()
     for block in parsed.code_blocks:
         open_idx = block.line_no - 1
         close_idx = block.end_line - 1
+        if 0 <= open_idx < n:
+            end_bound = min(close_idx + 1, n) if close_idx >= open_idx else n
+            fenced_indices.update(range(open_idx, end_bound))
         if 0 <= open_idx < n and lines[open_idx].startswith(("```", "~~~")):
             if open_idx > 0 and not _is_exempt_adjacent(lines[open_idx - 1]):
                 md_errors.append(
@@ -118,8 +128,30 @@ def verify_commonmark_spacing(
                 f"after heading '{stripped}'"
             )
 
-    # `</summary>` violations are never budgeted.
+    # MD058: require a trailing blank line after pipe tables (ignoring fences and `</details>`).
+    idx = 0
+    while idx < n:
+        if idx in fenced_indices or not lines[idx].lstrip().startswith("|"):
+            idx += 1
+            continue
+        start_idx = idx
+        while idx < n and idx not in fenced_indices and lines[idx].lstrip().startswith("|"):
+            idx += 1
+        end_idx = idx - 1
+        if end_idx > start_idx and any(
+            _TABLE_SEPARATOR_RE.match(lines[k]) for k in range(start_idx, end_idx + 1)
+        ):
+            if end_idx + 1 < n:
+                nxt = lines[end_idx + 1]
+                if nxt.strip() != "" and not _DETAILS_CLOSE_RE.match(nxt):
+                    table_errors.append(
+                        f"{rel_str}:{end_idx + 1}: commonmark-spacing (MD058): missing blank line "
+                        "after pipe table"
+                    )
+
+    # `</summary>` and MD058 pipe-table violations are never budgeted.
     errors.extend(summary_errors)
+    errors.extend(table_errors)
 
     budget = _LEGACY_MD022_MD031_BUDGET.get(rel_str, 0)
     if len(md_errors) > budget:
