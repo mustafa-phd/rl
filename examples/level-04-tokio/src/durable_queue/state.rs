@@ -394,26 +394,45 @@ pub(super) fn plan_claim_locked(inner: &StoreInner, now: Instant) -> Result<Clai
         }
     }
 
-    if candidate_id.is_none()
-        && let Some(&(run_at, id)) = inner.queued_index.first()
-        && run_at <= now
-    {
-        candidate_id = Some(id);
+    if candidate_id.is_none() {
+        for &(run_at, id) in &inner.queued_index {
+            if run_at > now {
+                break;
+            }
+            let Some(job) = inner.jobs.get(&id) else {
+                continue;
+            };
+            if job.attempts >= job.max_attempts.get() {
+                expired_dlq.push((id, job.max_attempts));
+            } else {
+                candidate_id = Some(id);
+                break;
+            }
+        }
     }
 
     if candidate_id.is_some() && inner.next_lease_token.checked_add(1).is_none() {
         return Err(StoreError::LeaseTokenExhausted);
     }
 
-    let candidate = candidate_id.and_then(|id| {
-        inner.jobs.get(&id).map(|job| ClaimCandidate {
-            id: job.id,
-            idempotency_key: Arc::clone(&job.idempotency_key),
-            payload: Arc::clone(&job.payload),
-            next_attempt: job.attempts + 1,
-            max_attempts: job.max_attempts,
-        })
-    });
+    let candidate = match candidate_id.and_then(|id| inner.jobs.get(&id)) {
+        Some(job) => {
+            let next_attempt = job.attempts.checked_add(1).ok_or_else(|| {
+                persistence_err(format!(
+                    "job {} attempts ({}) overflows u32 on claim",
+                    job.id, job.attempts
+                ))
+            })?;
+            Some(ClaimCandidate {
+                id: job.id,
+                idempotency_key: Arc::clone(&job.idempotency_key),
+                payload: Arc::clone(&job.payload),
+                next_attempt,
+                max_attempts: job.max_attempts,
+            })
+        }
+        None => None,
+    };
 
     Ok(ClaimPlan {
         orphaned_leased,

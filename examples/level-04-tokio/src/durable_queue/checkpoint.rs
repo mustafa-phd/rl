@@ -281,6 +281,23 @@ pub(super) fn decode_snapshot(
     )
 }
 
+fn validate_snapshot_job_attempts(
+    id: JobId,
+    status_tag: u8,
+    attempts: u32,
+    max_attempts: std::num::NonZeroU32,
+) -> Result<(), StoreError> {
+    match status_tag {
+        0 if attempts >= max_attempts.get() => Err(persistence_err(format!(
+            "snapshot queued job {id} has attempts ({attempts}) >= max_attempts ({max_attempts})"
+        ))),
+        1 if attempts == 0 || attempts > max_attempts.get() => Err(persistence_err(format!(
+            "snapshot leased job {id} has out-of-range attempts ({attempts}) for max_attempts ({max_attempts})"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn decode_snapshot_with_limits(
     bytes: &[u8],
     now_instant: Instant,
@@ -352,7 +369,9 @@ pub(super) fn decode_snapshot_with_limits(
         let max_attempts = reader.read_nonzero_u32("snapshot max_attempts")?;
         let run_at = try_epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms)?;
 
-        let status = match reader.read_u8()? {
+        let status_tag = reader.read_u8()?;
+        validate_snapshot_job_attempts(id, status_tag, attempts, max_attempts)?;
+        let status = match status_tag {
             0 => {
                 inner.queued_index.insert((run_at, id));
                 JobStatus::Queued

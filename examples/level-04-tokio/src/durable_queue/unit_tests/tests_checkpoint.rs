@@ -37,6 +37,7 @@ fn decode_snapshot_rejects_oversized_bytes_and_excessive_job_count() {
         .err()
         .expect("snapshot claiming job_count > MAX_SNAPSHOT_JOBS must fail closed");
     assert!(matches!(err_jobs, StoreError::Persistence(_)));
+    assert_decode_snapshot_enforces_attempt_bounds(now, now_ms);
 }
 
 #[test]
@@ -514,6 +515,7 @@ fn prune_terminal_ids_preserves_fifo_order_and_skips_active_jobs_and_tombstones(
     inner.prune_terminal_ids(&scratch.pruned_terminal_ids);
     assert!(inner.terminal_order.is_empty() && !inner.jobs.contains_key(&jid(3)));
     assert!(inner.jobs.contains_key(&jid(4)) && inner.jobs.contains_key(&jid(5)));
+    assert_plan_claim_locked_routes_exhausted_queued_jobs_to_dlq_without_overflow();
 }
 
 fn build_corrupted_timestamp_snapshot(

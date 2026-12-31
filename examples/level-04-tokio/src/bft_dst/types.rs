@@ -130,6 +130,15 @@ pub enum BftError {
     MismatchedProposalViews { view_a: View, view_b: View },
     #[error("equivocation requires two distinct blocks, got identical block {block_id}")]
     IdenticalEquivocationBlocks { block_id: BlockId },
+    #[error(
+        "replica {replica} already committed block {existing_block} in view {view}, rejecting conflicting commit block {conflicting_block}"
+    )]
+    ConflictingCommitQc {
+        replica: ReplicaId,
+        view: View,
+        existing_block: BlockId,
+        conflicting_block: BlockId,
+    },
 }
 
 /// يحسب `(quorum, max_byzantine_faults)` وفق معادلة BFT العامة (`f = (n - 1) / 3` و `quorum = n - f`).

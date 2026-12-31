@@ -353,9 +353,20 @@ fn honest_view_safety_check_detects_injected_conflicting_decision_and_qcs() {
         "conflicting Commit QCs for the same view must fail check_safety"
     );
 
-    // 3) حقن التزام متعارض على النسخة الصادقة 0 في الجولة 1: يجب أن يكشفه `check_safety`
-    //    وأن تعيد جولة `run_honest_view` اللاحقة `safety_preserved == false` (إثبات عدم التثبيت على true)
-    cluster.replicas[0].observe_commit_qc(&conflicting_commit_qc);
+    // 3) رفض شهادة الالتزام المتعارضة على النسخة الصادقة 0 مع الحفاظ على ثبات قرار الجولة 1،
+    //    ثم حقن تعارض مباشر في `committed` لإثبات أن `check_safety` و`run_honest_view` يكشفانه
+    assert_eq!(
+        cluster.replicas[0].observe_commit_qc(&conflicting_commit_qc),
+        Err(BftError::ConflictingCommitQc {
+            replica: r(0),
+            view: v(1),
+            existing_block: b(0xAA),
+            conflicting_block: b(0xBB),
+        })
+    );
+    assert_eq!(cluster.replicas[0].committed().get(&v(1)), Some(&b(0xAA)));
+
+    cluster.replicas[0].committed.insert(v(1), b(0xBB));
     assert!(
         !cluster.check_safety(&[]),
         "disagreement among honest replicas on view 1 must fail check_safety"

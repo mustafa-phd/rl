@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    BftConfigError, BlockId, EquivocationEvidence, Phase, QuorumCertificate, ReplicaId, SignerSet,
-    View, Vote,
+    BftConfigError, BftError, BlockId, EquivocationEvidence, Phase, QuorumCertificate, ReplicaId,
+    SignerSet, View, Vote,
 };
 
 /// سلوك النسخة في المحاكي: صادقة تتبع قواعد HotStuff أو بيزنطية تُرسل أصواتًا متعارضة.
@@ -178,10 +178,24 @@ impl BftReplica {
         })
     }
 
-    /// تُثبّت النسخة الالتزام بالكتلة عند استلام شهادة `Commit` صالحة ومكتملة النصاب.
-    pub fn observe_commit_qc(&mut self, commit_qc: &QuorumCertificate) {
-        if commit_qc.matches_cluster(Phase::Commit, self.quorum_size, self.node_count) {
-            self.committed.insert(commit_qc.view, commit_qc.block_id);
+    /// تُثبّت النسخة الالتزام بالكتلة عند استلام شهادة `Commit` صالحة ومكتملة النصاب،
+    /// مع الحفاظ على ثبات أول كتلة ملتزَم بها في كل جولة ورفض أي شهادة التزام متعارضة.
+    pub fn observe_commit_qc(&mut self, commit_qc: &QuorumCertificate) -> Result<bool, BftError> {
+        if !commit_qc.matches_cluster(Phase::Commit, self.quorum_size, self.node_count) {
+            return Ok(false);
+        }
+        match self.committed.get(&commit_qc.view) {
+            Some(&existing_block) if existing_block == commit_qc.block_id => Ok(false),
+            Some(&existing_block) => Err(BftError::ConflictingCommitQc {
+                replica: self.id,
+                view: commit_qc.view,
+                existing_block,
+                conflicting_block: commit_qc.block_id,
+            }),
+            None => {
+                self.committed.insert(commit_qc.view, commit_qc.block_id);
+                Ok(true)
+            }
         }
     }
 }
