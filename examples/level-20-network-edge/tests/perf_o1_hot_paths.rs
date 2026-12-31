@@ -581,3 +581,6 @@ fn l7_load_balancer_o1_hot_paths_and_incremental_ring_at_2k_backends() {
     assert!(mut_elapsed.as_secs() < 1);
     assert!(ring_elapsed.as_secs() < 1);
 }
+
+#[path = "perf_o1_hot_paths_extra/mod.rs"]
+mod extra;

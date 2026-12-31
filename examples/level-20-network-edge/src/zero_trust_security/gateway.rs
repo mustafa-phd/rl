@@ -1,7 +1,7 @@
 //! بوابة الخروج الآمنة (`Secure Web / DNS Gateway`) ومصرف التدقيق الحلقي محدود السعة.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::Ipv4Addr;
 
 /// تصنيف النطاقات في بوابة الخروج الآمنة (`Secure Web / DNS Gateway`).
@@ -69,11 +69,11 @@ impl AuditSink for BoundedRingAuditSink {
     }
 }
 
-/// بوابة خروج آمنة تطبّق سياسة النطاقات والمنافذ وتبث كل قرار إلى [`AuditSink`].
+/// بوابة خروج آمنة تطبّق سياسة النطاقات والمنافذ بزمن `O(1)` وتبث كل قرار إلى [`AuditSink`].
 #[derive(Debug, Clone)]
 pub struct OutboundGateway<S: AuditSink> {
-    blocked_suffixes: Vec<String>,
-    allowed_ports: Vec<u16>,
+    blocked_suffixes: HashSet<String>,
+    allowed_ports: HashSet<u16>,
     audit_sink: S,
 }
 
@@ -85,7 +85,7 @@ impl<S: AuditSink> OutboundGateway<S> {
                 .map(|s| s.trim_matches('.').to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect(),
-            allowed_ports,
+            allowed_ports: allowed_ports.into_iter().collect(),
             audit_sink,
         }
     }
@@ -133,12 +133,19 @@ impl<S: AuditSink> OutboundGateway<S> {
     }
 
     fn is_blocked_suffix(&self, normalized_domain: &str) -> bool {
-        self.blocked_suffixes.iter().any(|suffix| {
-            normalized_domain == suffix
-                || normalized_domain
-                    .strip_suffix(suffix.as_str())
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
+        if self.blocked_suffixes.is_empty() {
+            return false;
+        }
+        let mut candidate = normalized_domain;
+        loop {
+            if self.blocked_suffixes.contains(candidate) {
+                return true;
+            }
+            let Some((_, rest)) = candidate.split_once('.') else {
+                return false;
+            };
+            candidate = rest;
+        }
     }
 
     pub fn audit_sink(&self) -> &S {
