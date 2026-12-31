@@ -17,6 +17,71 @@ _L07_06_REL = "level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md"
 
 _NEVER_RETURN_RE = re.compile(r"\bfn\s+\w+[^{;]*->\s*!")
 _HANDROLLED_SPAN_STRUCT_RE = re.compile(r"\bstruct\s+Span\b")
+_MIRI_QUOTED_SOURCE_LINE_RE = re.compile(r"^\s*\d+\s*\|\s*(.+?)\s*$")
+_MIRI_CARET_ONLY_RE = re.compile(r"^[\^~\-\s]+$")
+_RUST_LINE_COMMENT_RE = re.compile(r"\s*//.*$")
+_STALE_L07_02_REF_RE = re.compile(r"\bx\s*=\s*20\b|\bp:\s*\*mut\s+i32\b")
+
+
+def _strip_rust_code_line(line: str) -> str:
+    return _RUST_LINE_COMMENT_RE.sub("", line).strip()
+
+
+def _check_stale_l07_02_refs(
+    text: str,
+    rel_posix: str,
+    lint_tag: str,
+    errors: List[str],
+) -> None:
+    for line_no, raw_line in enumerate(text.splitlines(), 1):
+        match = _STALE_L07_02_REF_RE.search(raw_line)
+        if match:
+            errors.append(
+                f"{rel_posix}:{line_no}: {lint_tag}: stale Lesson 7.2 identifier reference "
+                f"`{match.group(0)}` (use `target` / `raw_ptr` to match the Rust snippet)"
+            )
+
+
+def _check_l07_02_miri_source_parity(
+    blocks: list,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    last_rust_block = None
+    for block in blocks:
+        if is_rust_fence_info(block.info):
+            last_rust_block = block
+            continue
+        is_miri_block = (
+            "error: Undefined Behavior:" in block.body
+            and "does not exist in the borrow stack" in block.body
+        )
+        if not is_miri_block:
+            continue
+        if last_rust_block is None:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level07-02-regression lint: Miri diagnostic block "
+                "must follow the broken Rust snippet it reports on"
+            )
+            continue
+        rust_code_lines = {
+            norm
+            for raw in last_rust_block.body.splitlines()
+            if (norm := _strip_rust_code_line(raw))
+        }
+        for offset, miri_line in enumerate(block.body.splitlines(), 1):
+            m = _MIRI_QUOTED_SOURCE_LINE_RE.match(miri_line)
+            if not m:
+                continue
+            quoted = m.group(1).strip()
+            if not quoted or _MIRI_CARET_ONLY_RE.match(quoted):
+                continue
+            if quoted not in rust_code_lines:
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: level07-02-regression lint: "
+                    f"Miri diagnostic quotes `{quoted}` which does not match any statement "
+                    f"in the preceding Rust block (line {last_rust_block.line_no})"
+                )
 
 
 def verify_level07_regression_guards(
@@ -58,6 +123,9 @@ def verify_level07_regression_guards(
                 f"{rel_posix}: level07-02-regression lint: missing real verbatim Miri "
                 "Stacked Borrows diagnostic (`error: Undefined Behavior:` + borrow stack + invalidated)"
             )
+        else:
+            _check_l07_02_miri_source_parity(blocks, rel_posix, errors)
+        _check_stale_l07_02_refs(text, rel_posix, "level07-02-regression lint", errors)
         return
 
     if rel_posix == _L07_03_REL:
@@ -104,6 +172,7 @@ def verify_level07_regression_guards(
                 f"{rel_posix}: level07-05-regression lint: missing real verbatim "
                 "`ThreadSanitizer: data race` diagnostic report"
             )
+        _check_stale_l07_02_refs(text, rel_posix, "level07-05-regression lint", errors)
         return
 
     if rel_posix == _L07_06_REL:

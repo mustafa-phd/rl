@@ -9,6 +9,7 @@ from typing import Dict, List, Set, Optional
 from verifier.core import (
     DETAILS_CLOSE_TAG_RE,
     DETAILS_OPEN_TAG_RE,
+    INLINE_BACKTICK_SPAN_RE,
     SKIP_COMMENT_PREFIXES,
 )
 from verifier.parsers import is_rust_fence_info
@@ -28,6 +29,98 @@ _L20_SPACED_Q_VALID_RE = re.compile(
     r"(?:optional\s+)?whitespace\s+around\s+`?=`?\s+(?:in\s+`?q=`?\s+)?is\s+(?:valid|allowed))",
     re.I,
 )
+_PRINTLN_FMT_RE = re.compile(r'\bprintln!\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"')
+_FMT_LABEL_ANY_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)=\{(?:[A-Za-z_][A-Za-z0-9_]*)?(?::[^}]*)?\}"
+)
+_FMT_LABEL_NAMED_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)=\{[A-Za-z_][A-Za-z0-9_]*(?::[^}]*)?\}"
+)
+_QUOTED_STR_RE = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+_OUTPUT_KV_RE = re.compile(r"(?<![A-Za-z0-9_=:])([A-Za-z_][A-Za-z0-9_]*)=(?!=)([^\s`]+)")
+
+
+def _verify_predict_output_label_parity(
+    lines: List[str],
+    code_blocks: list,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Verify backticked `key=value` output in prediction `<details>` matches `println!` labels."""
+    sections: List[tuple[Set[int], List[tuple[int, str]]]] = []
+    in_predict = False
+    details_depth = 0
+    cur_prompt: Set[int] = set()
+    cur_details: List[tuple[int, str]] = []
+
+    for idx, raw in enumerate(lines, 1):
+        s = raw.strip()
+        if _PREDICT_HEADING_RE.match(s):
+            if in_predict:
+                sections.append((cur_prompt, cur_details))
+            in_predict = True
+            details_depth = 0
+            cur_prompt = set()
+            cur_details = []
+            continue
+        if in_predict and _H1_OR_H2_RE.match(s):
+            sections.append((cur_prompt, cur_details))
+            in_predict = False
+            details_depth = 0
+            continue
+        if not in_predict:
+            continue
+        if DETAILS_OPEN_TAG_RE.search(s):
+            details_depth += 1
+        if details_depth == 0:
+            cur_prompt.add(idx)
+        else:
+            cur_details.append((idx, raw))
+        if DETAILS_CLOSE_TAG_RE.search(s):
+            details_depth = max(0, details_depth - 1)
+    if in_predict:
+        sections.append((cur_prompt, cur_details))
+
+    for prompt_line_set, details_lines in sections:
+        if not prompt_line_set or not details_lines:
+            continue
+        prompt_keys: Set[str] = set()
+        for block in code_blocks:
+            if block.line_no not in prompt_line_set or not is_rust_fence_info(block.info):
+                continue
+            for fmt_m in _PRINTLN_FMT_RE.finditer(block.body):
+                fmt_str = fmt_m.group(1)
+                if not _FMT_LABEL_NAMED_RE.search(fmt_str):
+                    continue
+                for key_m in _FMT_LABEL_ANY_RE.finditer(fmt_str):
+                    prompt_keys.add(key_m.group(1))
+        if not prompt_keys:
+            continue
+
+        fenced_lines: Set[int] = {
+            ln
+            for block in code_blocks
+            for ln in range(block.line_no, block.end_line + 1)
+        }
+        for line_no, raw_line in details_lines:
+            if line_no in fenced_lines:
+                continue
+            for bt_m in INLINE_BACKTICK_SPAN_RE.finditer(raw_line):
+                span = bt_m.group(1)
+                if not span:
+                    continue
+                cleaned = _QUOTED_STR_RE.sub('""', span)
+                span_keys = {m.group(1) for m in _OUTPUT_KV_RE.finditer(cleaned)}
+                if not span_keys or not (span_keys & prompt_keys):
+                    continue
+                unknown = sorted(span_keys - prompt_keys)
+                if unknown:
+                    errors.append(
+                        f"{rel_posix}:{line_no}: predict-output-label-parity lint: "
+                        f"backticked `<details>` output `{span}` uses label(s) "
+                        f"{', '.join(f'`{k}`' for k in unknown)} not found in prompt `println!` "
+                        f"labels ({', '.join(f'`{k}`' for k in sorted(prompt_keys))})"
+                    )
 
 
 def _allowed_safety_comment_lines(body_lines: List[str], comment_lines: Set[int]) -> Set[int]:
@@ -103,7 +196,10 @@ def verify_predict_section_no_comment_spoilers(
     if not prompt_lines:
         return
 
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    code_blocks = get_parsed_markdown_doc(file_path, text).code_blocks
+    _verify_predict_output_label_parity(lines, code_blocks, rel_posix, errors)
+
+    for block in code_blocks:
         if block.line_no not in prompt_lines:
             continue
         if is_rust_fence_info(block.info):

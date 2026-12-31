@@ -78,6 +78,90 @@ class TestLevel07RegressionGuards(unittest.TestCase):
         verify_level07_regression_guards(path, good_md, root, errors)
         self.assertEqual(errors, [])
 
+    def test_l07_02_checks_miri_source_line_parity_and_stale_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / "level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md"
+            drifted_md = (
+                "| **`Unique`** | `&mut T` أو المالك `x` | مسموحة | مسموحة | تطردها |\n\n"
+                "```rust\n"
+                "let mut target: i32 = 10;\n"
+                "let raw_ptr: *mut i32 = &raw mut target; // (1)\n"
+                "target = 20; // (2)\n"
+                "unsafe {\n"
+                "    *raw_ptr = 30; // (3)\n"
+                "}\n"
+                "```\n\n"
+                "```text\n"
+                "error: Undefined Behavior: attempting a write access using <519> at alloc212[0x0],\n"
+                "       but that tag does not exist in the borrow stack for this location\n"
+                " --> src/main.rs:8:9\n"
+                "  |\n"
+                "8 |         *p = 30;\n"
+                "  |         ^^^^^^^ Undefined Behavior occurred here\n"
+                "help: <519> was created by a SharedReadWrite retag at offsets [0x0..0x4]\n"
+                "3 |     let p: *mut i32 = &raw mut x;\n"
+                "  |                       ^^^^^^^^^^\n"
+                "help: <519> was later invalidated at offsets [0x0..0x4] by a write access\n"
+                "4 |     x = 20;\n"
+                "  |     ^^^^^^\n"
+                "```\n"
+            )
+            errors: list[str] = []
+            verify_level07_regression_guards(path, drifted_md, root, errors)
+            self.assertTrue(any("*p = 30;" in e for e in errors))
+            self.assertTrue(any("let p: *mut i32 = &raw mut x;" in e for e in errors))
+            self.assertTrue(any("x = 20;" in e for e in errors))
+            self.assertTrue(any("stale Lesson 7.2 identifier reference" in e for e in errors))
+
+            aligned_md = (
+                "| **`Unique`** | `&mut T` أو المالك `x` | مسموحة | مسموحة | تطردها |\n\n"
+                "```rust\n"
+                "let mut target: i32 = 10;\n"
+                "let raw_ptr: *mut i32 = &raw mut target; // (1)\n"
+                "target = 20; // (2)\n"
+                "unsafe {\n"
+                "    *raw_ptr = 30; // (3)\n"
+                "}\n"
+                "```\n\n"
+                "```text\n"
+                "error: Undefined Behavior: attempting a write access using <519> at alloc212[0x0],\n"
+                "       but that tag does not exist in the borrow stack for this location\n"
+                " --> src/main.rs:8:9\n"
+                "  |\n"
+                "8 |         *raw_ptr = 30;\n"
+                "  |         ^^^^^^^^^^^^^ Undefined Behavior occurred here\n"
+                "help: <519> was created by a SharedReadWrite retag at offsets [0x0..0x4]\n"
+                "3 |     let raw_ptr: *mut i32 = &raw mut target;\n"
+                "  |                             ^^^^^^^^^^^^^^^\n"
+                "help: <519> was later invalidated at offsets [0x0..0x4] by a write access\n"
+                "4 |     target = 20;\n"
+                "  |     ^^^^^^^^^^^\n"
+                "```\n"
+            )
+            errors.clear()
+            verify_level07_regression_guards(path, aligned_md, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_l07_05_rejects_stale_l07_02_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / "level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md"
+            stale_md = (
+                "tracing_subscriber::fmt().init();\n"
+                "AddressSanitizer: heap-buffer-overflow\n"
+                "ThreadSanitizer: data race\n"
+                "الكتابة المباشرة `x = 20;` بعد اشتقاق `p: *mut i32`\n"
+            )
+            errors: list[str] = []
+            verify_level07_regression_guards(path, stale_md, root, errors)
+            self.assertTrue(any("stale Lesson 7.2 identifier reference" in e for e in errors))
+
+            clean_md = stale_md.replace("x = 20;", "target = 20;").replace("p: *mut i32", "raw_ptr: *mut i32")
+            errors.clear()
+            verify_level07_regression_guards(path, clean_md, root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
