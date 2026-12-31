@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
-use ex_05_web_db::api_keys::{ApiKeyError, ApiKeyRecord, ApiKeyScope, ApiKeyStore, EnvPrefix};
+use ex_05_web_db::api_keys::{
+    ApiKeyError, ApiKeyRecord, ApiKeyScope, ApiKeyStore, EnvPrefix, IssuedApiKey,
+};
 use ex_05_web_db::{admit_request, parse_user_id};
 rl_alloc_counter::allocation_budget_suite! {
     test ex_05_web_db_allocation_budgets {
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyRecord>();
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyStore>();
+    rl_test_utils::assert_zeroize_on_drop::<IssuedApiKey>();
 
     let parsed_ok = ALLOC.assert_zero_allocs("parse_user_id(valid)", || parse_user_id("/users/42"));
     assert_eq!(parsed_ok, Ok(42));
@@ -54,7 +57,7 @@ rl_alloc_counter::allocation_budget_suite! {
         )
         .unwrap();
     let verified = ALLOC.assert_zero_allocs("ApiKeyStore::verify (zero-copy)", || {
-        store.verify(&issued, "invoices:read", 1_000)
+        store.verify(issued.expose_once(), "invoices:read", 1_000)
     });
     let verified = verified.unwrap();
     assert_eq!(verified.key_id(), "k-alloc-1");

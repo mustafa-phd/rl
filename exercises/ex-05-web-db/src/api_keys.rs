@@ -13,30 +13,20 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use secret_primitives::{CtDigest32, SecretKeyBytes};
+use secret_primitives::{CtDigest32, SecretKeyBytes, SecretString};
+use ttl_store::AtomicMonotonicWatermark;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+mod crypto;
+
+pub use crypto::{EnvPrefix, ct_digest_eq, educational_keyed_digest};
+use crypto::{is_valid_key_id, is_valid_scope};
 
 /// الحد الأدنى لطول الجزء السري في مفتاح API (43 حرفًا تقابل 32 بايت Base64url = 256 بت).
 pub const MIN_SECRET_CHARS: usize = 43;
 
 /// السقف الافتراضي لعدد مفاتيح API المخزّنة في [`ApiKeyStore`].
 pub const DEFAULT_MAX_API_KEYS: usize = 10_000;
-
-/// يتحقق من أن `key_id` غير فارغ ويحتوي فقط على أحرف ASCII أبجدية رقمية أو `'-'`.
-fn is_valid_key_id(key_id: &str) -> bool {
-    !key_id.is_empty()
-        && key_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// يتحقق من أن نطاق صلاحية مفتاح API غير فارغ وخالٍ من محارف التحكّم والمسافات البيضاء.
-fn is_valid_scope(scope: &str) -> bool {
-    !scope.is_empty()
-        && !scope
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-}
 
 /// نطاق صلاحية مفتاح API محقَّق الصحة (غير فارغ وخالٍ من محارف التحكّم والمسافات) بنوع جديد مغلَّف.
 ///
@@ -114,44 +104,8 @@ pub enum ApiKeyError {
     MissingScope,
     /// امتلأت سعة المخزن (`len >= max_entries`).
     CapacityExceeded,
-}
-
-/// بادئة بيئة مفتاح API المعتمدة (`sk_live` أو `sk_test`) بنوع `Copy` بلا تخصيص كومة.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EnvPrefix {
-    Live,
-    Test,
-}
-
-impl EnvPrefix {
-    /// يعيد التمثيل النصي الثابت للبادئة.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Live => "sk_live",
-            Self::Test => "sk_test",
-        }
-    }
-
-    /// يحلّل بادئة البيئة النصية إلى [`EnvPrefix`] أو يعيد [`ApiKeyError::MalformedFormat`].
-    pub fn parse(raw: &str) -> Result<Self, ApiKeyError> {
-        match raw {
-            "sk_live" => Ok(Self::Live),
-            "sk_test" => Ok(Self::Test),
-            _ => Err(ApiKeyError::MalformedFormat),
-        }
-    }
-}
-
-impl fmt::Debug for EnvPrefix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl fmt::Display for EnvPrefix {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+    /// تجاوز حساب موعد انتهاء نافذة السماح حدود `u64::MAX` (فيضان زمني).
+    ClockOverflow,
 }
 
 /// حالة دورة حياة مفتاح API بنوع مغلق يمنع الحالات المتناقضة (نشط وملغًى معًا).
@@ -236,37 +190,6 @@ impl<'a> ParsedApiKey<'a> {
     pub const fn secret(&self) -> &'a str {
         self.secret
     }
-}
-
-/// يحسب بصمة تشفيرية أحادية الاتجاه (`HMAC-SHA256` أو `SHA-256` مفتاحي فوق ترميز **PAE** مسبوق الطول،
-/// بطول 32 بايت) تربط `pepper` مع `[env_prefix, key_id, secret]` بصفر تبعيات خارجية (يمكن الاستعانة بـ
-/// `crate::rest_patterns::StreamingSha256`).
-///
-/// **الثوابت الأمنية:**
-/// - **أحادية الاتجاه وعدم تسريب السر:** يجب ألّا تخزّن البصمة أو تسرّب أي مقاطع خام من `secret` أو `pepper`
-///   أو `key_id`، وأن تُظهر أثر الانهيار (`Avalanche`) عند تغيير بت واحد في أي مدخل.
-/// - **منع تصادم الحدود (PAE):** يجب أن تختلف البصمة بين `("ab", "c")` و`("a", "bc")` وعند تبديل `env_prefix` أو `pepper`.
-///
-/// > **ملاحظة إنتاجية:** في الإنتاج استخدم `HMAC-SHA256` القياسي مع `zeroize` كما في `examples/level-05-web-db/src/api_keys.rs`.
-pub fn educational_keyed_digest(
-    _pepper: &[u8; 32],
-    _env_prefix: &str,
-    _key_id: &str,
-    _secret: &str,
-) -> [u8; 32] {
-    todo!(
-        "احسب البصمة المفتاحية `educational_keyed_digest` فوق ترميز PAE مسبوق الطول لـ `[env_prefix, key_id, secret]`"
-    )
-}
-
-/// قارن بصمتَين بطول 32 بايت بزمن ثابت (دون خروج مبكر).
-///
-/// > **ملاحظة أمنية مهمة:** `std::hint::black_box` تلميح قياس أداء ولا يقدّم ضمانًا تشفيريًا رسميًا؛
-/// > وحلقة المقارنة اليدوية هنا مخصّصة لهذا التمرين الخالي من التبعيات فقط؛
-/// > قد يُحسّن مترجم LLVM الحلقة اليدوية إلى خروج مبكر (`early exit`) يكسر ثبات الزمن،
-/// > بينما يجب في الشيفرة الإنتاجية استخدام `subtle::ConstantTimeEq` (كما في `examples/level-05-web-db/src/api_keys.rs`).
-pub fn ct_digest_eq(_a: &[u8; 32], _b: &[u8; 32]) -> bool {
-    todo!("قارن البصمتين في `ct_digest_eq` بزمن ثابت دون خروج مبكر")
 }
 
 /// سجل مفتاح API المخزّن (بصمة فقط — دون تخزين السرّ الخام أبدًا).
@@ -413,11 +336,35 @@ impl<'a> VerifiedApiKey<'a> {
     }
 }
 
-/// مخزن مفاتيح API محدود السعة يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي وتدوير المفاتيح بلا توقف.
+/// مفتاح API خام يُسلَّم للمستخدم مرة واحدة فقط عند الإنشاء ولا يُخزَّن أبدًا في المخزن.
+/// يغلّف [`SecretString`] مع التصفير التلقائي عند الإسقاط (`ZeroizeOnDrop`) وحجب `Debug`.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct IssuedApiKey(SecretString);
+
+impl IssuedApiKey {
+    fn from_secret(secret: SecretString) -> Self {
+        Self(secret)
+    }
+
+    /// يعرض النص الخام للمفتاح عند لحظة الإصدار فقط.
+    pub fn expose_once(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for IssuedApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedApiKey([REDACTED])")
+    }
+}
+
+/// مخزن مفاتيح API محدود السعة يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي
+/// وحماية العلامة المائية الرتيبة (`AtomicMonotonicWatermark`) وتدوير المفاتيح بلا توقف.
 pub struct ApiKeyStore {
     pepper: SecretKeyBytes<32>,
     records: HashMap<Arc<str>, ApiKeyRecord>,
     max_entries: usize,
+    clock_watermark: AtomicMonotonicWatermark,
 }
 
 impl Drop for ApiKeyStore {
@@ -451,6 +398,7 @@ impl ApiKeyStore {
             pepper: SecretKeyBytes::new(pepper),
             records: HashMap::new(),
             max_entries,
+            clock_watermark: AtomicMonotonicWatermark::new(),
         }
     }
 
@@ -469,16 +417,24 @@ impl ApiKeyStore {
         self.max_entries
     }
 
-    /// يقلّم جميع المفاتيح النشطة التي انتهت صلاحيتها (`expires_at_unix <= now_unix`)
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.clock_watermark.current()
+    }
+
+    /// يقلّم جميع المفاتيح النشطة التي انتهت صلاحيتها (`expires_at_unix <= effective_now`)
+    /// بعد رصد `now_unix` عبر العلامة المائية الرتيبة (`self.clock_watermark.observe(now_unix)`)
     /// ويعيد عدد السجلات المُزالة (دون حذف السجلات الدائمة أو غير المنتهية).
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
-        let _ = (&self.records, self.max_entries);
+        let _ = (&self.records, self.max_entries, &self.clock_watermark);
         todo!(
             "قلّم المفاتيح النشطة المنتهية في `ApiKeyStore::prune_expired` وأعد عدد السجلات المُزالة"
         )
     }
 
-    /// يُصدر مفتاح API جديدًا ويخزّن بصمته فقط، ثم يعيد النص الخام `<env_prefix>_<key_id>_<secret>`.
+    /// يُصدر مفتاح API جديدًا ويخزّن بصمته فقط، ثم يعيد [`IssuedApiKey`] مغلَّفًا بـ [`SecretString`]
+    /// ومُصفَّرًا تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
     pub fn issue(
         &mut self,
         env_prefix: &str,
@@ -487,7 +443,7 @@ impl ApiKeyStore {
         secret: &str,
         scopes: &[ApiKeyScope],
         expires_at_unix: Option<u64>,
-    ) -> Result<String, ApiKeyError> {
+    ) -> Result<IssuedApiKey, ApiKeyError> {
         let env_prefix = EnvPrefix::parse(env_prefix)?;
         if !is_valid_key_id(key_id) {
             return Err(ApiKeyError::MalformedFormat);
@@ -518,7 +474,9 @@ impl ApiKeyStore {
                     scopes: scopes.iter().cloned().collect(),
                     status: ApiKeyStatus::Active { expires_at_unix },
                 });
-                Ok(format!("{env_str}_{key_id}_{secret}"))
+                Ok(IssuedApiKey::from_secret(SecretString::new(format!(
+                    "{env_str}_{key_id}_{secret}"
+                ))))
             }
         }
     }
@@ -528,29 +486,40 @@ impl ApiKeyStore {
     /// **الثوابت الأمنية والعقد:**
     /// - تحليل المفتاح أولًا (`MalformedFormat` / `WeakSecret`) ثم اشتقاق البصمة المرشّحة قبل كشف أي حالة سجل.
     /// - غياب `key_id` أو اختلاف `env_prefix` أو فشل مقارنة MAC ثابتة الزمن (`ct_digest_eq`) تُعيد جميعها
-    ///   الخطأ المعتم `InvalidKey` دون كشف وجود السجل أو إلغائه أو انتهائه أو نطاقاته (مع مقارنة وهمية عند غياب السجل).
-    /// - بعد ثبوت صحة البصمة والبادئة فقط: تُفحَص الحالة بالترتيب `Revoked` -> `Expired` (`now_unix >= exp`)
-    ///   -> `MissingScope`، وعند النجاح يُعاد `VerifiedApiKey`.
+    ///   الخطأ المعتم `InvalidKey` دون كشف وجود السجل أو إلغائه أو انتهائه أو نطاقاته ودون تعديل
+    ///   العلامة المائية الرتيبة (مع مقارنة وهمية عند غياب السجل).
+    /// - بعد ثبوت صحة البصمة والبادئة فقط: يُرصَد `now_unix` عبر `self.clock_watermark.observe(now_unix)`
+    ///   لمنع إحياء المفاتيح المنتهية عند تراجع الساعة، ثم تُفحَص الحالة بالترتيب
+    ///   `Revoked` -> `Expired` (`effective_now >= exp`) -> `MissingScope`، وعند النجاح يُعاد `VerifiedApiKey`.
     pub fn verify(
         &self,
         _raw_key: &str,
         _required_scope: &str,
         _now_unix: u64,
     ) -> Result<VerifiedApiKey<'_>, ApiKeyError> {
-        let _ = (&self.pepper, &self.records, self.max_entries);
+        let _ = (
+            &self.pepper,
+            &self.records,
+            self.max_entries,
+            &self.clock_watermark,
+        );
         todo!(
             "تحقّق من مفتاح API في `ApiKeyStore::verify` بترتيب MAC-first قبل فحص الإلغاء والانتهاء والنطاقات"
         )
     }
 
-    /// يدوّر مفتاحًا نشطًا بلا توقف عبر نافذة سماح (`grace_window_secs`) دون إتلاف المفتاح القديم عند أي فشل.
+    /// يدوّر مفتاحًا نشطًا بلا توقف عبر نافذة سماح (`grace_window_secs`) دون إتلاف المفتاح القديم
+    /// أو تلويث العلامة المائية عند أي فشل.
     ///
     /// **العقد وحالات الحافة:**
+    /// - جهّز الطابع الفعّال عبر `self.clock_watermark.stage(now_unix)` دون تثبيته قبل النجاح،
+    ///   واحسب نهاية نافذة السماح بـ `effective_now.checked_add(grace_window_secs)` مع إرجاع
+    ///   [`ApiKeyError::ClockOverflow`] عند الفيضان.
     /// - يرفض `old_key_id` غير الموجود (`UnknownKeyId`) أو الملغى (`Revoked`) أو المنتهي أصلًا (`Expired`).
     /// - يجب التحقق مسبقًا من صلاحية `new_key_id` (`MalformedFormat`/`DuplicateKeyId`) وقوة `new_secret`
     ///   (`WeakSecret`) وتوفر السعة (`CapacityExceeded`) قبل تعديل تاريخ انتهاء المفتاح القديم.
-    /// - عند النجاح يُقصَّر انتهاء المفتاح القديم إلى `min(old_exp, now_unix + grace_window_secs)` (بحساب مشبَع)
-    ///   ويُصدَر المفتاح الجديد بنفس البيئة والمالك والنطاقات وبلا تاريخ انتهاء.
+    /// - عند النجاح يُقصَّر انتهاء المفتاح القديم إلى `min(old_exp, grace_exp)`، وتُثبَّت العلامة المائية،
+    ///   ويُصدَر المفتاح الجديد داخل [`IssuedApiKey`] بنفس البيئة والمالك والنطاقات وبلا تاريخ انتهاء.
     pub fn rotate_with_grace(
         &mut self,
         _old_key_id: &str,
@@ -558,7 +527,7 @@ impl ApiKeyStore {
         _new_secret: &str,
         _now_unix: u64,
         _grace_window_secs: u64,
-    ) -> Result<String, ApiKeyError> {
+    ) -> Result<IssuedApiKey, ApiKeyError> {
         todo!(
             "دوّر المفتاح النشط في `ApiKeyStore::rotate_with_grace` ذرّيًا مع نافذة السماح بعد التحقق من جميع الشروط"
         )

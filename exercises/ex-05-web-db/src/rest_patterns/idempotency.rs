@@ -1,98 +1,14 @@
 use super::RestPatternError;
-use std::borrow::Borrow;
+use secret_primitives::CtDigest32;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fmt;
-use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use ttl_store::keyed::{BlindedKey, KeyedTtlStore};
+use ttl_store::{MonotonicWatermark, OverflowPolicy};
+use zeroize::ZeroizeOnDrop;
 
-/// سمة بحث مستعارة تتيح الاستعلام في `HashMap<ScopedIdempotencyKey, _>` عبر `(&str, &str)`
-/// دون أي تخصيص على الكومة قبل قرار الإدراج.
-trait ScopedKeyLookup {
-    fn as_pair(&self) -> (&str, &str);
-}
-
-/// مفتاح تكافؤ مركّب غير قابل للتعديل `(tenant_id, key)` مخزَّن في تخصيص `Arc<str>` واحد
-/// تتشاركه خريطة `entries` وتذكرة `IdempotencyLease`.
-#[derive(Clone)]
-pub(super) struct ScopedIdempotencyKey {
-    joined: Arc<str>,
-    tenant_len: usize,
-}
-
-impl ScopedIdempotencyKey {
-    pub(super) fn new(tenant: &str, key: &str) -> Self {
-        let mut buf = String::with_capacity(tenant.len() + key.len());
-        buf.push_str(tenant);
-        buf.push_str(key);
-        Self {
-            joined: Arc::from(buf),
-            tenant_len: tenant.len(),
-        }
-    }
-
-    fn as_pair(&self) -> (&str, &str) {
-        (
-            &self.joined[..self.tenant_len],
-            &self.joined[self.tenant_len..],
-        )
-    }
-}
-
-impl fmt::Debug for ScopedIdempotencyKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (tenant, key) = self.as_pair();
-        f.debug_tuple("ScopedIdempotencyKey")
-            .field(&tenant)
-            .field(&key)
-            .finish()
-    }
-}
-
-impl PartialEq for ScopedIdempotencyKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_pair() == other.as_pair()
-    }
-}
-
-impl Eq for ScopedIdempotencyKey {}
-
-impl Hash for ScopedIdempotencyKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_pair().hash(state);
-    }
-}
-
-impl ScopedKeyLookup for ScopedIdempotencyKey {
-    fn as_pair(&self) -> (&str, &str) {
-        self.as_pair()
-    }
-}
-
-impl ScopedKeyLookup for (&str, &str) {
-    fn as_pair(&self) -> (&str, &str) {
-        *self
-    }
-}
-
-impl PartialEq for dyn ScopedKeyLookup + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_pair() == other.as_pair()
-    }
-}
-
-impl Eq for dyn ScopedKeyLookup + '_ {}
-
-impl Hash for dyn ScopedKeyLookup + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_pair().hash(state);
-    }
-}
-
-impl<'a> Borrow<dyn ScopedKeyLookup + 'a> for ScopedIdempotencyKey {
-    fn borrow(&self) -> &(dyn ScopedKeyLookup + 'a) {
-        self
-    }
+ttl_store::define_key_domains! {
+    /// نطاق مفاتيح التكافؤ المعزولة بالمستأجر `(tenant_id, key)` في `ex-05-web-db::rest_patterns`.
+    pub(crate) IdempotencyKeyDomain => b"ex05.rest_patterns.idempotency_key",
 }
 
 /// دالة تجزئة `SHA-256` متدفقة نقية بـ `std` فقط (بصفر تخصيصات كومة وبصفر تبعيات خارجية)
@@ -316,7 +232,7 @@ impl StreamingSha256 {
 /// ```
 pub struct IdempotencyLease<'a> {
     pub(super) store: &'a IdempotencyStore,
-    pub(super) scoped_key: ScopedIdempotencyKey,
+    pub(super) blinded_key: BlindedKey<IdempotencyKeyDomain>,
     pub(super) generation: u64,
     pub(super) settled: bool,
 }
@@ -324,7 +240,7 @@ pub struct IdempotencyLease<'a> {
 impl fmt::Debug for IdempotencyLease<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdempotencyLease")
-            .field("scoped_key", &self.scoped_key)
+            .field("blinded_key", &self.blinded_key)
             .field("generation", &self.generation)
             .field("settled", &self.settled)
             .finish()
@@ -334,7 +250,7 @@ impl fmt::Debug for IdempotencyLease<'_> {
 impl PartialEq for IdempotencyLease<'_> {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self.store, other.store)
-            && self.scoped_key == other.scoped_key
+            && self.blinded_key == other.blinded_key
             && self.generation == other.generation
     }
 }
@@ -347,37 +263,37 @@ impl IdempotencyLease<'_> {
         self.generation
     }
 
-    /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `self.scoped_key` وطابق `self.generation`
+    /// يحفظ الاستجابة النهائية لسجل محجوز فقط إذا وُجد السجل لـ `self.blinded_key` وطابق `self.generation`
     /// وكانت حالته `EntryState::InFlight`، ويعلّم التذكرة كمستقرّة (`self.settled = true`) حتى لا يتراجع `Drop`؛
     /// وإلا يعيد `Err(RestPatternError::StaleLease)` دون تعديل أي سجل أحدث.
     pub fn complete(mut self, _response: CachedResponse) -> Result<(), RestPatternError> {
         self.settled = true;
-        let _ = (self.store, &self.scoped_key, self.generation, _response);
+        let _ = (self.store, &self.blinded_key, self.generation, _response);
         todo!("أكمل الحجز في IdempotencyLease::complete إذا طابق الجيل وكان جاريًا")
     }
 
-    /// يحرّر الحجز صراحةً عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `self.scoped_key`
+    /// يحرّر الحجز صراحةً عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `self.blinded_key`
     /// وطابق `self.generation` وكانت حالته `EntryState::InFlight`؛ وإلا يعيد `Err(RestPatternError::StaleLease)`.
     pub fn abort(mut self) -> Result<(), RestPatternError> {
         self.settled = true;
-        let _ = (self.store, &self.scoped_key, self.generation);
+        let _ = (self.store, &self.blinded_key, self.generation);
         todo!("حرّر الحجز في IdempotencyLease::abort إذا طابق الجيل وكان جاريًا")
     }
 }
 
 impl Drop for IdempotencyLease<'_> {
     /// عند إسقاط تذكرة غير مستقرّة (`!self.settled`)، يُحرّر حجز `EntryState::InFlight`
-    /// المطابق لنفس المفتاح والجيل تلقائيًا عبر `try_borrow_mut()` دون أي `panic!`.
+    /// المطابق لنفس المفتاح المُعمّى والجيل تلقائيًا عبر `try_borrow_mut()` دون أي `panic!`.
     fn drop(&mut self) {
         if self.settled {
             return;
         }
         if let Ok(mut state) = self.store.state.try_borrow_mut() {
-            let matches_in_flight = state.entries.get(&self.scoped_key).is_some_and(|rec| {
+            let matches_in_flight = state.entries.get(&self.blinded_key).is_some_and(|rec| {
                 rec.generation == self.generation && matches!(rec.state, EntryState::InFlight)
             });
             if matches_in_flight {
-                let _ = state.entries.remove(&self.scoped_key);
+                let _ = state.entries.remove(&self.blinded_key);
             }
         }
     }
@@ -405,40 +321,51 @@ enum EntryState {
     Completed(CachedResponse),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, ZeroizeOnDrop)]
 struct IdempotencyRecord {
-    request_fingerprint: [u8; 32],
-    expires_at_unix: u64,
+    request_fingerprint: CtDigest32,
+    #[zeroize(skip)]
     generation: u64,
+    #[zeroize(skip)]
     state: EntryState,
 }
 
 #[derive(Debug)]
 struct IdempotencyState {
-    entries: HashMap<ScopedIdempotencyKey, IdempotencyRecord>,
+    entries: KeyedTtlStore<IdempotencyKeyDomain, IdempotencyRecord>,
+    watermark: MonotonicWatermark,
     next_generation: u64,
 }
 
-/// مخزن `Idempotency-Key` معزول بالمستأجر (`(tenant_id, key)`) ومسيّج بتذكرة ملكية `RAII`
-/// ([`IdempotencyLease`]) بمهلة انتهاء `TTL` وسقف سعة وتعديل داخلي آمن عبر `RefCell`.
+/// مخزن `Idempotency-Key` معزول بالمستأجر بمفاتيح مُعمّاة (`KeyedTtlStore` مع `OverflowPolicy::RejectOnFull`)
+/// ومسيّج بتذكرة ملكية `RAII` ([`IdempotencyLease`]) بمهلة انتهاء `TTL` وعلامة مائية رتيبة
+/// ([`MonotonicWatermark`]) وبصمة طلب ثابتة الزمن ([`CtDigest32`]) وتعديل داخلي آمن عبر `RefCell`.
 #[derive(Debug)]
 pub struct IdempotencyStore {
     ttl_secs: u64,
-    max_entries: usize,
     state: RefCell<IdempotencyState>,
 }
 
 impl IdempotencyStore {
-    /// ينشئ مخزن تكافؤ بمدة صلاحية `ttl_secs` وسقف أقصى `max_entries`.
-    pub fn new(ttl_secs: u64, max_entries: usize) -> Self {
-        Self {
+    /// ينشئ مخزن تكافؤ بمفاتيح مُعمّاة بمدة صلاحية `ttl_secs` وسقف أقصى `max_entries` دون `panic!`.
+    pub fn try_new(ttl_secs: u64, max_entries: usize) -> Result<Self, RestPatternError> {
+        let entries = KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+            .map_err(|_| RestPatternError::RngUnavailable)?;
+        Ok(Self {
             ttl_secs,
-            max_entries,
             state: RefCell::new(IdempotencyState {
-                entries: HashMap::new(),
+                entries,
+                watermark: MonotonicWatermark::new(),
                 next_generation: 0,
             }),
-        }
+        })
+    }
+
+    /// ينشئ مخزن تكافؤ بمدة صلاحية `ttl_secs` وسقف أقصى `max_entries`
+    /// (يفضّل في الإنتاج استخدام [`IdempotencyStore::try_new`]).
+    pub fn new(ttl_secs: u64, max_entries: usize) -> Self {
+        Self::try_new(ttl_secs, max_entries)
+            .expect("OS CSPRNG unavailable while initializing IdempotencyStore")
     }
 
     /// عدد السجلات المخزّنة حاليًا.
@@ -451,25 +378,45 @@ impl IdempotencyStore {
         self.state.borrow().entries.is_empty()
     }
 
-    /// يحسب بصمة طلب متدفقة ثابتة الطول (`[u8; 32]`) عبر `SHA-256` مسبوق بالطول (`u64` بترتيب `Big-Endian`)
-    /// فوق `[method, path, body]` دون أي تخصيص لـ `Vec<u8>` بحجم الجسم.
-    pub fn request_fingerprint(method: &str, path: &str, body: &[u8]) -> [u8; 32] {
+    /// يعيد السقف الأقصى لعدد السجلات المسموح بتخزينها.
+    pub fn max_entries(&self) -> usize {
+        self.state.borrow().entries.max_entries()
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    pub fn watermark(&self) -> Option<u64> {
+        self.state.borrow().watermark.current()
+    }
+
+    #[cfg(test)]
+    pub(super) fn blind_key(&self, tenant_id: &str, key: &str) -> BlindedKey<IdempotencyKeyDomain> {
+        let parts = [tenant_id.as_bytes(), key.as_bytes()];
+        self.state.borrow().entries.blinder().blind_parts(&parts)
+    }
+
+    /// يحسب بصمة طلب متدفقة ثابتة الطول داخل [`CtDigest32`] عبر `SHA-256` مسبوق بالطول
+    /// (`u64` بترتيب `Big-Endian`) فوق `[method, path, body]` للمقارنة ثابتة الزمن والتصفير عند الإسقاط.
+    pub fn request_fingerprint(method: &str, path: &str, body: &[u8]) -> CtDigest32 {
         let mut hasher = StreamingSha256::new();
         hasher.update_length_prefixed(method.as_bytes());
         hasher.update_length_prefixed(path.as_bytes());
         hasher.update_length_prefixed(body);
-        hasher.finalize()
+        CtDigest32::new(hasher.finalize())
     }
 
-    /// يحجز `Idempotency-Key` معزولًا بـ `tenant_id` أو يعيد الاستجابة المخزّنة.
+    /// يحجز `Idempotency-Key` معزولًا بـ `tenant_id` (مُعمّى عبر `KeyedTtlStore`) أو يعيد الاستجابة المخزّنة.
     ///
     /// **العقد والثوابت:**
     /// - يرفض `tenant_id` أو `key` الفارغ/المسافات فقط (`EmptyTenantId` ثم `EmptyIdempotencyKey`).
-    /// - تُقلَّم السجلات المنتهية (`expires_at_unix <= now_unix`) قبل التحقق من التكرار أو السعة.
-    /// - لكل زوج `(tenant_id, key)` نشط: اختلاف بصمة الطلب (`method`/`path`/`body`) يُرفَض بـ `PayloadMismatch`،
-    ///   والطلب الجاري يُرفَض بـ `InFlightConflict`، والطلب المكتمل يُعاد عبر `IdempotencyDecision::Replay`.
+    /// - يُجهَّز الطابع الفعّال غير المتناقص عبر `state.watermark.stage(now_unix)` دون تثبيته قبل التحقق؛
+    ///   ويُحسب موعد الانتهاء بالجمع المُتحقَّق منه `effective_now.checked_add(self.ttl_secs)` مع إرجاع
+    ///   [`RestPatternError::ClockOverflow`] عند فيضان `u64::MAX` دون تلويث العلامة المائية.
+    /// - تُقلَّم السجلات المنتهية (`expires_at_unix <= effective_now`) قبل التحقق من التكرار أو السعة.
+    /// - لكل زوج `(tenant_id, key)` نشط: مقارنة بصمة الطلب [`CtDigest32`] بزمن ثابت؛
+    ///   اختلاف البصمة يُرفَض بـ `PayloadMismatch`، والطلب الجاري يُرفَض بـ `InFlightConflict`،
+    ///   والطلب المكتمل يُعاد عبر `IdempotencyDecision::Replay`.
     /// - عند غياب السجل: بلوغ السعة `max_entries` يُرفَض بـ `CapacityExceeded`، وإلا يُحجَز سجل جديد
-    ///   بجيل فريد وتنتهي صلاحيته عند `now_unix + ttl_secs` (بحساب مشبَع) وتُعاد تذكرة `RAII` أحادية النقل عبر `Proceed`.
+    ///   بجيل فريد وتُثبَّت العلامة المائية وتُعاد تذكرة `RAII` أحادية النقل عبر `Proceed`.
     pub fn begin(
         &self,
         _tenant_id: &str,
@@ -479,24 +426,19 @@ impl IdempotencyStore {
         _body: &[u8],
         _now_unix: u64,
     ) -> Result<IdempotencyDecision<'_>, RestPatternError> {
-        let lookup_pair = (_tenant_id, _key);
-        let lookup: &dyn ScopedKeyLookup = &lookup_pair;
         let state = self.state.borrow();
+        let key_parts = [_tenant_id.as_bytes(), _key.as_bytes()];
         let _ = (
             self.ttl_secs,
-            self.max_entries,
             state.next_generation,
-            state.entries.get(lookup),
-            ScopedIdempotencyKey::new,
+            state.watermark.current(),
+            state.entries.get(key_parts.as_slice()),
         );
-        let _ = state.entries.values().next().map(|rec| {
-            (
-                rec.request_fingerprint,
-                rec.expires_at_unix,
-                rec.generation,
-                &rec.state,
-            )
-        });
+        let _ = state
+            .entries
+            .values()
+            .next()
+            .map(|rec| (&rec.request_fingerprint, rec.generation, &rec.state));
         let _ = (
             EntryState::InFlight,
             EntryState::Completed(CachedResponse {

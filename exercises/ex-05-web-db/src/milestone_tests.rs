@@ -1,4 +1,5 @@
 use super::*;
+use crate::IssuedApiKey;
 use crate::JtiRevocationError;
 use crate::compute_claims_mac;
 use crate::grpc_web::{GrpcWebFrame, encode_grpc_web_frames};
@@ -17,7 +18,7 @@ fn valid_pragmas() -> [PragmaCmd; 4] {
     ]
 }
 
-fn build_gateway() -> (HardenedGateway, String) {
+fn build_gateway() -> (HardenedGateway, IssuedApiKey) {
     let mut gw = HardenedGateway::try_new(
         GatewayConfig::default(),
         API_PEPPER,
@@ -178,7 +179,7 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
         .unwrap();
 
     let api_auth = |scope: &str| GatewayAuth::ApiKey {
-        raw_key: api_key.as_str().into(),
+        raw_key: api_key.expose_once().into(),
         required_scope: scope.into(),
     };
     assert!(format!("{:?}", api_auth("orders:write")).contains("[REDACTED]"));
@@ -330,7 +331,7 @@ fn gateway_executes_idempotent_tx_replays_and_detects_payload_mismatch() {
         method: "POST".into(),
         path: "/orders.Service/Create".into(),
         auth: GatewayAuth::ApiKey {
-            raw_key: api_key.into(),
+            raw_key: api_key.expose_once().into(),
             required_scope: "orders:write".into(),
         },
         payload: GatewayPayload::GrpcWeb {

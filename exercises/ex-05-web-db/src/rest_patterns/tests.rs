@@ -1,5 +1,6 @@
-use super::idempotency::{ScopedIdempotencyKey, StreamingSha256};
+use super::idempotency::StreamingSha256;
 use super::*;
+use secret_primitives::CtDigest32;
 
 fn expect_proceed<'a>(
     decision: Result<IdempotencyDecision<'a>, RestPatternError>,
@@ -47,17 +48,21 @@ fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_a
         ]
     );
 
-    let fp1 = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":500}"#);
+    rl_test_utils::assert_zeroize_on_drop::<CtDigest32>();
+    let fp1: CtDigest32 =
+        IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":500}"#);
     let fp2 = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":500}"#);
     let fp_diff = IdempotencyStore::request_fingerprint("POST", "/payments", br#"{"amount":501}"#);
     assert_eq!(fp1, fp2);
     assert_ne!(fp1, fp_diff);
+    assert!(format!("{fp1:?}").contains("[REDACTED]"));
     assert_ne!(
         IdempotencyStore::request_fingerprint("PO", "ST/a", b"b"),
         IdempotencyStore::request_fingerprint("POST", "/a", b"b")
     );
 
-    let store = IdempotencyStore::new(600, 2);
+    let store = IdempotencyStore::try_new(600, 2).unwrap();
+    assert_eq!(store.max_entries(), 2);
     let body = br#"{"amount":500,"currency":"USD"}"#;
 
     // 1) رفض المستأجر أو المفتاح الفارغ
@@ -168,7 +173,7 @@ fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_ste
     let lease_k1 = expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_000));
     let duplicate_lease_k1 = IdempotencyLease {
         store: &store,
-        scoped_key: ScopedIdempotencyKey::new("tenant-a", "k1"),
+        blinded_key: store.blind_key("tenant-a", "k1"),
         generation: lease_k1.generation(),
         settled: false,
     };
@@ -177,17 +182,41 @@ fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_ste
         duplicate_lease_k1.complete(cached_resp(201, b"overwrite")),
         Err(RestPatternError::StaleLease)
     );
+    assert_eq!(store.watermark(), Some(2_000));
 
-    // 2) تراجع ساعة النظام إلى t=1500 (k2 ينتهي عند 2100 قبل k1 الذي ينتهي عند 2600)
-    let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1_500));
-
-    // عند t=2200 يُقلم k2 المنتهي وتُفتح خانة لـ k3 مع بقاء k1 حيًّا
-    let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2_200));
-    assert_replay_201(
-        store.begin("tenant-a", "k1", "POST", "/payments", body, 2_200),
-        b"resp-k1",
+    // 2) رفض فيضان الساعة عند u64::MAX و u64::MAX - 599 بـ ClockOverflow دون تلويث العلامة المائية
+    assert_eq!(
+        store.begin("tenant-a", "k-ovf1", "POST", "/payments", body, u64::MAX),
+        Err(RestPatternError::ClockOverflow)
     );
+    assert_eq!(
+        store.begin(
+            "tenant-a",
+            "k-ovf2",
+            "POST",
+            "/payments",
+            body,
+            u64::MAX - 599
+        ),
+        Err(RestPatternError::ClockOverflow)
+    );
+    assert_eq!(store.watermark(), Some(2_000));
+
+    // 3) تراجع ساعة النظام إلى t=1500 يُقيَّد بالعلامة المائية الرتيبة (effective_now = 2_000)
+    // فيحصل k2 على انتهاء 2_600 مثل k1 ولا يُحيي السجلات المنتهية بعد t=2_600.
+    let _lease_k2 = expect_proceed(store.begin("tenant-a", "k2", "POST", "/payments", body, 1_500));
+    assert_eq!(
+        store.begin("tenant-a", "k3", "POST", "/payments", body, 2_200),
+        Err(RestPatternError::CapacityExceeded)
+    );
+
+    // عند t=2600 يُقلم k1 و k2 المنتهيان وتُفتح خانة لـ k3، وتراجع الساعة إلى t=2100 لا يُحيي k1
+    let lease_k3 = expect_proceed(store.begin("tenant-a", "k3", "POST", "/payments", body, 2_600));
+    assert_eq!(store.watermark(), Some(2_600));
     assert_eq!(lease_k3.abort(), Ok(()));
+    let lease_k1_fresh =
+        expect_proceed(store.begin("tenant-a", "k1", "POST", "/payments", body, 2_100));
+    assert_eq!(lease_k1_fresh.abort(), Ok(()));
 }
 
 #[test]

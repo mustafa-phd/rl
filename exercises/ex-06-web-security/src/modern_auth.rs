@@ -491,9 +491,13 @@ mod webauthn_totp;
 #[cfg(test)]
 mod tests_ast_guards;
 #[cfg(test)]
+mod tests_ast_guards_webauthn;
+#[cfg(test)]
 mod tests_session;
 #[cfg(test)]
 mod tests_tokens;
+#[cfg(test)]
+mod tests_webauthn;
 
 pub use scoped_token::{
     DEFAULT_MAX_RECOVERY_ENTRIES, DEFAULT_RECOVERY_TOKEN_TTL_SECS, DEFAULT_USED_TOKEN_TTL_SECS,
@@ -504,6 +508,8 @@ pub use session_oauth::{
     DEFAULT_OAUTH_STATE_TTL_SECS, DEFAULT_REMEMBER_ME_TTL_SECS, OAuthMixUpGuard, RememberMeStore,
 };
 pub use webauthn_totp::{
-    AssertionInput, DEFAULT_MAX_TOTP_REPLAY_ENTRIES, FLAG_UP, FLAG_UV, PasskeyStatus,
-    PasskeySyncMode, StoredPasskey, TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
+    AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
+    DEFAULT_MAX_PENDING_CHALLENGES, DEFAULT_MAX_TOTP_REPLAY_ENTRIES, FLAG_UP, FLAG_UV,
+    PasskeyStatus, PasskeySyncState, StoredPasskey, TotpReplayGuard, UserVerificationRequirement,
+    WebAuthnVerifier,
 };
