@@ -2,10 +2,8 @@
 
 use std::fmt;
 
-use secret_primitives::CtDigest32;
 use ttl_store::keyed::{BlindedKey, KeyDomain};
 use ttl_store::{Clock, ClockError, FutureDeadline, TtlEntryRef};
-use zeroize::Zeroize;
 
 use crate::config::IdempotencyError;
 use crate::{CompletedEntry, IdempotencyStore};
@@ -47,7 +45,6 @@ impl<D: KeyDomain, V: Eq> Eq for IdempotencyDecision<'_, D, V> {}
 pub struct IdempotencyLease<'a, D: KeyDomain, V> {
     pub(crate) store: &'a IdempotencyStore<D, V>,
     pub(crate) blinded_key: BlindedKey<D>,
-    pub(crate) request_fingerprint: CtDigest32,
     pub(crate) generation: u64,
     pub(crate) settled: bool,
 }
@@ -56,7 +53,6 @@ impl<D: KeyDomain, V> fmt::Debug for IdempotencyLease<'_, D, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdempotencyLease")
             .field("blinded_key", &self.blinded_key)
-            .field("request_fingerprint", &self.request_fingerprint)
             .field("generation", &self.generation)
             .field("settled", &self.settled)
             .finish()
@@ -95,24 +91,23 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
         .ok_or(ClockError::ClockOverflow)?;
         guard.watermark.observe(effective_now);
         self.settled = true;
-        let owns_live_lease = match guard.inflight.occupied_entry(&self.blinded_key) {
+        let inflight_entry = match guard.inflight.occupied_entry(&self.blinded_key) {
             Some(occ) => {
                 let is_live = occ.expires_at_unix().is_none_or(|exp| exp > effective_now);
                 if is_live && occ.generation() == self.generation {
-                    let _ = occ.remove();
-                    true
+                    Some(occ.remove())
                 } else {
-                    false
+                    None
                 }
             }
-            None => false,
+            None => None,
         };
-        if !owns_live_lease {
+        let Some(inflight_entry) = inflight_entry else {
             return Err(IdempotencyError::StaleLease);
-        }
+        };
 
         let entry_value = CompletedEntry {
-            request_fingerprint: self.request_fingerprint.clone(),
+            request_fingerprint: inflight_entry.request_fingerprint,
             response,
         };
         match guard
@@ -171,6 +166,5 @@ impl<D: KeyDomain, V> Drop for IdempotencyLease<'_, D, V> {
                 let _ = occ.remove();
             }
         }
-        self.request_fingerprint.zeroize();
     }
 }

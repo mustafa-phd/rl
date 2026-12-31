@@ -20,7 +20,7 @@ from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, is_cour
 
 from .bounded_security_maps import verify_bounded_security_maps_guard
 from .level20_exercise_parity import verify_level20_exercise_security_parity
-from .plaintext_secret_guard import _verify_ex05_session_cookie_parity
+from .plaintext_secret_guard import _verify_ex05_api_keys_parity, _verify_ex05_session_cookie_parity
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
     _has_rust_fn_call_site, _read_rs_tree_text,
@@ -290,6 +290,7 @@ def verify_exercise_security_parity(
                     errors.append(f"{ex05_rel}: security-parity lint: missing {label} vector(s): {', '.join(missing_v)}")
             _verify_ex05_raii_drop_guards(ex05_src, repo_root, errors)
             _verify_ex05_session_cookie_parity(ex05_src, repo_root, errors)
+            _verify_ex05_api_keys_parity(ex05_src, repo_root, errors)
 
     _verify_l5_l6_hardening_parity(repo_root, errors, scoped_crates)
 

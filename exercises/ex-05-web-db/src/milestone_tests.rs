@@ -224,11 +224,11 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
         wrong_key,
         GatewayAuth::BearerToken {
             claims: tampered_sub,
-            mac: valid_mac.clone(),
+            mac: CtDigest32::new(*valid_mac.as_bytes()),
         },
         GatewayAuth::BearerToken {
             claims: tampered_roles,
-            mac: valid_mac.clone(),
+            mac: CtDigest32::new(*valid_mac.as_bytes()),
         },
         GatewayAuth::BearerToken {
             claims: tampered_exp,

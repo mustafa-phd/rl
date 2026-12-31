@@ -154,7 +154,7 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
                 let generation = vac
                     .insert_deadline(
                         InFlightEntry {
-                            request_fingerprint: request_fingerprint.clone(),
+                            request_fingerprint,
                         },
                         deadline,
                     )
@@ -163,7 +163,6 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
                 Ok(IdempotencyDecision::Proceed(IdempotencyLease {
                     store: self,
                     blinded_key,
-                    request_fingerprint,
                     generation,
                     settled: false,
                 }))

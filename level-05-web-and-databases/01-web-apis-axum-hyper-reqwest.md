@@ -406,7 +406,8 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 
 - **فصل `inflight` عن `completed` داخل `Mutex` واحد:** يُضبَط `inflight` فوق `BoundedTtlStore` بسياسة `OverflowPolicy::RejectOnFull` لحماية الطلبات الجارية، بينما يُضبَط `completed` بسياسة `OverflowPolicy::EvictSoonest` مع `MonotonicWatermark` حتى لا تُجيع الردود القديمة الكتابة الجديدة.
 - **تذكرة أحادية الملكية ومرتبطة برقم الجيل (`generation`):** يعيد `IdempotencyStore::reserve_at` (وكذلك `FingerprintedIdempotencyStore::reserve_fingerprinted_at` المستخدمة مباشرةً في `level-05-web-db` عبر `RestIdempotencyStore` دون هياكل تغليف مكرّرة) تذكرة `!Copy` و`!Clone` تُستهلَك عبر `complete_at` عند النجاح؛ وعند أي عودة بـ `?` أو ذعر (`panic`) يحرّر `Drop` القيد المطابق للجيل تلقائيًا، بالنهج نفسه الذي يعيد به حارس المجمّع الفتحة ويحرّر حارس القفل المعاملة.
-- **تعمية المفتاح وبصمة الحمولة بزمن ثابت:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder` من `ttl-store`، وتحسب `FingerprintedIdempotencyStore` بصمة `SHA-256` مفصولة النطاق ومُقارَنة بزمن ثابت عبر `CtDigest32` (`subtle::ConstantTimeEq`) مع حجب `Debug` وتصفير `ZeroizeOnDrop`.
+- **تعمية المفتاح وبصمة الحمولة أحادية الملكية:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder`، وتحسب `FingerprintedIdempotencyStore` بصمة `CtDigest32` (`!Clone` مع `ZeroizeOnDrop` وحجب `Debug`) وتنقلها من `inflight` إلى `completed` عند `complete_at` دون استنساخ.
+- **تهيئة مغلقة عند الإقلاع (`Fail-Closed`):** تعيد `new_rest_idempotency_store` النتيجة `Result<RestIdempotencyStore, RestPatternError>` عبر `IdempotencyConfig::try_new(max_entries, ttl_secs)?` لرفض `max_entries == 0` أو `ttl_secs == 0` صراحةً بدل `.max(1)` أو `.unwrap_or_default()`.
 
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
 

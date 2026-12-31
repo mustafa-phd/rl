@@ -99,7 +99,7 @@ pub enum UserVerificationRequirement {
 ///     status: PasskeyStatus::Active,
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {
     /// معرّف المستخدم المالك للمفتاح لمنع الربط العابر للحسابات.
     owner_user_id: u64,
@@ -220,7 +220,7 @@ fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct PendingChallenge {
     expected_user_id: u64,
     #[zeroize(skip)]

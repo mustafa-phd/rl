@@ -33,7 +33,7 @@ fn assert_replay_201(decision: Result<RestIdempotencyDecision<'_>, RestPatternEr
 
 #[test]
 fn idempotency_store_replays_identical_payload_and_rejects_mismatch_or_inflight() {
-    let store = new_rest_idempotency_store([0x11; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x11; 32], 600, 16).unwrap();
     let body = br#"{"amount":500,"currency":"USD"}"#;
 
     // 1) الطلب الأول يحجز المفتاح ذرّيًا ضمن نطاق المستأجر ويعيد تذكرة ملكية معتمة
@@ -106,7 +106,7 @@ fn idempotency_store_replays_identical_payload_and_rejects_mismatch_or_inflight(
 
 #[test]
 fn idempotency_store_isolates_tenants_and_rejects_empty_tenant_id() {
-    let store = new_rest_idempotency_store([0x22; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x22; 32], 600, 16).unwrap();
     let body_a = br#"{"amount":100,"currency":"USD"}"#;
     let body_b = br#"{"amount":999,"currency":"EUR"}"#;
 
@@ -205,7 +205,7 @@ fn idempotency_store_isolates_tenants_and_rejects_empty_tenant_id() {
 
 #[test]
 fn idempotency_store_enforces_max_entries_and_frees_capacity_after_expiry() {
-    let store = new_rest_idempotency_store([0x33; 32], 100, 2);
+    let store = new_rest_idempotency_store([0x33; 32], 100, 2).unwrap();
     let body = br#"{"amount":50}"#;
 
     // المكتمل k1 ينتقل إلى جدول `completed` ولا يجوّع جدول `inflight` (سعته 2)
@@ -287,7 +287,7 @@ fn idempotency_store_enforces_max_entries_and_frees_capacity_after_expiry() {
 
 #[test]
 fn idempotency_store_rejects_stale_complete_after_ttl_takeover() {
-    let store = new_rest_idempotency_store([0x44; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x44; 32], 600, 16).unwrap();
     let body = br#"{"amount":250}"#;
 
     // العامل A يبدأ الطلب ويتعثر بعد انتهاء TTL
@@ -328,7 +328,7 @@ fn idempotency_store_rejects_stale_complete_after_ttl_takeover() {
 
 #[test]
 fn idempotency_store_rejects_stale_abort_after_ttl_takeover() {
-    let store = new_rest_idempotency_store([0x55; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x55; 32], 600, 16).unwrap();
     let body = br#"{"amount":300}"#;
 
     // العامل A يبدأ الطلب ويتعثر بعد انتهاء TTL
@@ -371,8 +371,8 @@ fn idempotency_store_rejects_stale_abort_after_ttl_takeover() {
 
 #[test]
 fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion() {
-    let store = new_rest_idempotency_store([0x66; 32], 600, 16);
-    let other_store = new_rest_idempotency_store([0x67; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x66; 32], 600, 16).unwrap();
+    let other_store = new_rest_idempotency_store([0x67; 32], 600, 16).unwrap();
     let body = br#"{"amount":400}"#;
 
     // 1) إسقاط تذكرة غير مكتملة (RAII Drop) يحرّر الحجز تلقائيًا
@@ -430,7 +430,7 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
 
 #[test]
 fn begin_rest_idempotency_preserves_clock_overflow_without_leaking_inflight() {
-    let store = new_rest_idempotency_store([0x77; 32], 600, 16);
+    let store = new_rest_idempotency_store([0x77; 32], 600, 16).unwrap();
     let body = br#"{"amount":500}"#;
 
     let err = begin_rest_idempotency(
@@ -476,4 +476,21 @@ fn from_idempotency_error_preserves_clock_and_store_variants_with_error_source()
         source.downcast_ref::<IdempotencyError>(),
         Some(&IdempotencyError::InvalidConfig)
     );
+}
+
+#[test]
+fn new_rest_idempotency_store_fails_closed_on_zero_ttl_or_max_entries() {
+    assert_eq!(
+        new_rest_idempotency_store([0x88; 32], 0, 16).unwrap_err(),
+        RestPatternError::IdempotencyStore(IdempotencyError::InvalidConfig)
+    );
+    assert_eq!(
+        new_rest_idempotency_store([0x88; 32], 600, 0).unwrap_err(),
+        RestPatternError::IdempotencyStore(IdempotencyError::InvalidConfig)
+    );
+    assert_eq!(
+        new_rest_idempotency_store([0x88; 32], 0, 0).unwrap_err(),
+        RestPatternError::IdempotencyStore(IdempotencyError::InvalidConfig)
+    );
+    assert!(new_rest_idempotency_store([0x88; 32], 1, 1).is_ok());
 }

@@ -11,7 +11,7 @@ use rl_alloc_counter::{AllocDelta, assert_max_allocs, assert_zero_allocs};
 use super::ALLOC;
 
 pub(crate) fn assert_idempotency_store_zero_key_allocs() {
-    let store = new_rest_idempotency_store([0x5Au8; 32], 600, 64);
+    let store = new_rest_idempotency_store([0x5Au8; 32], 600, 64).unwrap();
     let body = br#"{"amount":100,"currency":"USD"}"#;
     let cached = CachedResponse::new(201, br#"{"payment_id":"pay_1"}"#.as_slice());
 

@@ -70,7 +70,7 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         check_s3_presigned_scope(&other_signer, &valid, "GET", "docs", "a/b.pdf", sha, 500),
         Err(CloudDrillError::InvalidSignature)
     );
-    let mut forged = valid.clone();
+    let mut forged = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
     let mut bad_sig = *forged.signature.as_bytes();
     bad_sig[0] ^= 0x01;
     forged.signature = CtDigest32::new(bad_sig);
@@ -89,7 +89,7 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
     );
 
     // Tampering with signed payload fields invalidates the MAC
-    let mut tampered_key = valid.clone();
+    let mut tampered_key = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
     tampered_key.key = "a/other.pdf";
     assert_eq!(
         check_s3_presigned_scope(

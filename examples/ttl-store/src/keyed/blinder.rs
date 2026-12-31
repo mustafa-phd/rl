@@ -147,7 +147,7 @@ impl<D: KeyDomain> BlindedKey<D> {
 impl<D: KeyDomain> Clone for BlindedKey<D> {
     fn clone(&self) -> Self {
         Self {
-            digest: self.digest.clone(),
+            digest: CtDigest32::new(*self.digest.as_bytes()),
             _domain: PhantomData,
         }
     }

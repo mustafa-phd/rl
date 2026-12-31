@@ -168,7 +168,7 @@ println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
 2. **نمط `Typestate` المختوم (`TokenEnvelope<Raw>` ← `TokenEnvelope<Checked>`):** بدل أن يعتمد أمانك على تذكّر استدعاء `verify()`، نجعل **مترجم Rust** يفرض ذلك قسرًا:
    - **`mod sealed`:** وحدة خاصة تمنع أي شيفرة خارجية من اختراع حالة جديدة لسمة `Stage`.
    - **`pub struct Raw(())` و `pub struct Checked(())` داخل `mod auth`:** علامتا حالة بحقل خاص يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع.
-   - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
+   - **`PhantomData<fn() -> S>` والملكية الأحادية (`!Clone`):** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط، ومع منع اشتقاق `Clone` على الرمز الموثَّق وبصمة `CtDigest32` (`ZeroizeOnDrop`) يُنقل الرمز أو يُستعار كقدرة خطية دون استنساخ نسخ غير مُصفَّرة.
 
 أولًا، نوقّع المطالبات فعليًا برمز مصادقة الرسالة **`HMAC-SHA256`** فوق تأطير **`PAE`** عبر `token-primitives` (يدعم أسماء المستخدمين التي تحتوي على `@` مثل البريد الإلكتروني) ونتحقّق منها بمقارنة ثابتة الزمن وساعة النظام الحية **`SystemTime::now()`**:
 
@@ -583,7 +583,7 @@ println!("scope guard ok");
 - **توقيع `JWT` والتحقق من `OIDC`:** يتولى [`auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs) (`OidcIdClaims`) والتحقق في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256`) مع تفويض `verify_jwt_hs256` إلى [`examples/token-primitives/src/jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs).
 - **إعادة تصدير `PASETO`:** تعرّف [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) ثابت `PASETO_LOCAL_NONCE_LEN` وتعيد تصدير `seal_paseto_v4_local` و`open_paseto_v4_local` من [`examples/token-primitives/src/paseto/local.rs`](../examples/token-primitives/src/paseto/local.rs).
 - **وحدات `PKCE` والإلغاء:** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`) وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore` وسقف `DEFAULT_MAX_REVOCATION_ENTRIES`).
-- **بوابة `Typestate`:** تحكم [`auth/typestate.rs`](../examples/level-05-web-db/src/auth/typestate.rs) انتقالات `AuthToken` عبر `TokenState` و`TokenClaims` و`Unverified` و`Verified` و`UnverifiedToken` و`VerifiedToken`.
+- **بوابة `Typestate`:** تحكم [`auth/typestate.rs`](../examples/level-05-web-db/src/auth/typestate.rs) انتقالات `AuthToken` عبر `TokenState` و`TokenClaims` و`Unverified` و`Verified` و`UnverifiedToken` و`VerifiedToken` (أحادي الملكية `!Clone`).
 - **حزم البدائيات المشتركة:** تفوّض الحزمة التوقيع إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)، وتصفير الأسرار إلى [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs)، ومخزن الإلغاء (`BoundedTtlStore` و`Clock` و`FutureDeadline`) إلى [`examples/ttl-store/src/lib.rs`](../examples/ttl-store/src/lib.rs).
 - **تمارين البداية:** طبّق التحقّق العملي في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
 

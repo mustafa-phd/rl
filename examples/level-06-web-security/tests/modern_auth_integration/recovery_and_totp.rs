@@ -392,20 +392,28 @@ fn bounded_ttl_store_supports_ct_digest32_without_ord() {
 
     let mut store: BoundedTtlStore<CtDigest32, ()> =
         BoundedTtlStore::new(2, OverflowPolicy::RejectOnFull);
-    let d1 = CtDigest32::new([0x11; 32]);
-    let d2 = CtDigest32::new([0x22; 32]);
-    let d3 = CtDigest32::new([0x33; 32]);
-
-    store.insert(d1.clone(), (), 1_100, 1_000).unwrap();
-    store.insert(d2.clone(), (), 1_200, 1_000).unwrap();
+    store
+        .insert(CtDigest32::new([0x11; 32]), (), 1_100, 1_000)
+        .unwrap();
+    store
+        .insert(CtDigest32::new([0x22; 32]), (), 1_200, 1_000)
+        .unwrap();
     assert_eq!(
-        store.insert(d3.clone(), (), 1_300, 1_050),
+        store.insert(CtDigest32::new([0x33; 32]), (), 1_300, 1_050),
         Err(CapacityExceeded)
     );
 
     // After d1 expires at 1_100, d3 fits.
-    store.insert(d3.clone(), (), 1_300, 1_100).unwrap();
-    assert_eq!(store.get_live(&d1, 1_100), None);
-    assert_eq!(store.get_live(&d2, 1_100), Some(&()));
-    assert_eq!(store.get_live(&d3, 1_100), Some(&()));
+    store
+        .insert(CtDigest32::new([0x33; 32]), (), 1_300, 1_100)
+        .unwrap();
+    assert_eq!(store.get_live(&CtDigest32::new([0x11; 32]), 1_100), None);
+    assert_eq!(
+        store.get_live(&CtDigest32::new([0x22; 32]), 1_100),
+        Some(&())
+    );
+    assert_eq!(
+        store.get_live(&CtDigest32::new([0x33; 32]), 1_100),
+        Some(&())
+    );
 }

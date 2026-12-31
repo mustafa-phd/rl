@@ -227,7 +227,18 @@ impl fmt::Debug for UnverifiedToken {
 /// // ❌ خطأ ترجمة E0451: الحقل `claims` خاص فلا يمكن تزوير VerifiedToken مباشرةً
 /// let _ = VerifiedToken { claims: forged };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// كما لا ينفّذ `Clone` للحفاظ على دلالة القدرة الأفينية (استعِر `&VerifiedToken` أو غلّفه بـ `Arc` عند الحاجة):
+///
+/// ```compile_fail,E0599
+/// use level_05_web_db::auth::VerifiedToken;
+///
+/// fn forbid_clone(token: VerifiedToken) {
+///     // ❌ خطأ ترجمة E0599: VerifiedToken لا ينفّذ Clone للحفاظ على دلالة القدرة الأفينية
+///     let _dup = token.clone();
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
 pub struct VerifiedToken {
     claims: TokenClaims,
 }

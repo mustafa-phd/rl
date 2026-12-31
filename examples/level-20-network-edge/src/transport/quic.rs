@@ -307,13 +307,15 @@ impl QuicConnection {
         let effective_now = self.redeemed_retry_tokens.effective_now(now_sec);
         let cur = self.issue_retry_token(peer_addr, effective_now);
         let prev = self.issue_retry_token(peer_addr, effective_now.saturating_sub(60));
-        let ok = constant_time_eq_choice(token.as_slice(), cur.as_slice())
-            | constant_time_eq_choice(token.as_slice(), prev.as_slice());
+        let cur_ok = constant_time_eq_choice(token.as_slice(), cur.as_slice());
+        let prev_ok = constant_time_eq_choice(token.as_slice(), prev.as_slice());
+        let ok = cur_ok | prev_ok;
         if !bool::from(ok) {
             return Err(TransportError::InvalidRetryToken);
         }
+        let matched_token = if bool::from(cur_ok) { cur } else { prev };
         self.redeemed_retry_tokens
-            .check_and_record_with_ttl(token, now_sec, QUIC_RETRY_REPLAY_WINDOW_SECS)
+            .check_and_record_owned_with_ttl(matched_token, now_sec, QUIC_RETRY_REPLAY_WINDOW_SECS)
             .map_err(|_| TransportError::InvalidRetryToken)?;
         self.peer_addr = peer_addr;
         self.address_validated = true;
