@@ -1,6 +1,8 @@
 //! مطالبات `JWT` المستعارة (`JwtClaimsRef`، `JwtAudienceRef`) وفك الترميز الصفري التخصيص مع خطّاف التحقق.
 
-use super::header::{deserialize_borrowed_str, deserialize_non_null_borrowed_str};
+use super::header::{
+    deserialize_borrowed_str, deserialize_borrowed_str_seq, deserialize_non_null_borrowed_str,
+};
 use super::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, InlineLabel, JwtAudience, JwtClaims, JwtError, JwtTemporalClaims,
     JwtTemporalPolicy, JwtValidationPolicy, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_u64,
@@ -96,21 +98,11 @@ impl<'de> serde::de::Visitor<'de> for BorrowedAudienceVisitor {
         Ok(JwtAudienceRef::Single(Cow::Owned(v)))
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: serde::de::SeqAccess<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(transparent)]
-        struct BorrowedElem<'a>(
-            #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
-        );
-
-        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(16));
-        while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
-            out.push(elem.0);
-        }
-        Ok(JwtAudienceRef::Multiple(out))
+        deserialize_borrowed_str_seq(seq).map(JwtAudienceRef::Multiple)
     }
 }
 

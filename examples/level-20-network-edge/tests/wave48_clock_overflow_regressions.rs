@@ -54,8 +54,8 @@ fn dhcp_lease_table_allocate_rejects_overflow_and_prevents_duplicate_leases() {
     let lease1 = table
         .allocate("client-1", DhcpMode::Ipv4Dora, 1_000, 60)
         .unwrap();
-    assert_eq!(lease1.ip, ip);
-    assert_eq!(lease1.expires_at, 1_060);
+    assert_eq!(lease1.ip(), ip);
+    assert_eq!(lease1.expires_at(), 1_060);
 
     // Overflowing and zero-duration timestamps must fail closed without evicting client-1.
     assert_eq!(
@@ -73,7 +73,7 @@ fn dhcp_lease_table_allocate_rejects_overflow_and_prevents_duplicate_leases() {
 
     // client-1's lease remains active and client-2 cannot obtain a duplicate lease.
     assert_eq!(
-        table.active_lease("client-1", 1_020).map(|l| l.ip),
+        table.active_lease("client-1", 1_020).map(|l| l.ip()),
         Some(ip)
     );
     assert_eq!(
@@ -85,8 +85,8 @@ fn dhcp_lease_table_allocate_rejects_overflow_and_prevents_duplicate_leases() {
     let lease2 = table
         .allocate("client-2", DhcpMode::Ipv4Dora, 1_060, 60)
         .unwrap();
-    assert_eq!(lease2.ip, ip);
-    assert_eq!(lease2.expires_at, 1_120);
+    assert_eq!(lease2.ip(), ip);
+    assert_eq!(lease2.expires_at(), 1_120);
 }
 
 #[test]

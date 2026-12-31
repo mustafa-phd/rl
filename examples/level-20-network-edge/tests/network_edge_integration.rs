@@ -108,12 +108,12 @@ fn dhcp_lease_table_and_cgnat_translation_handle_exhaustion_and_eim() {
     ]);
     let l1 = dhcp.allocate("sub-a", DhcpMode::Ipv4Dora, 0, 60).unwrap();
     let l2 = dhcp.allocate("sub-b", DhcpMode::Ipv4Dora, 0, 60).unwrap();
-    assert_ne!(l1.ip, l2.ip);
+    assert_ne!(l1.ip(), l2.ip());
     assert_eq!(
         dhcp.allocate("sub-c", DhcpMode::Ipv4Dora, 10, 60),
         Err(IpLinkError::DhcpPoolExhausted)
     );
-    assert!(dhcp.release("sub-a"));
+    assert!(dhcp.release(l1));
     assert!(dhcp.allocate("sub-c", DhcpMode::Ipv4Dora, 10, 60).is_ok());
 
     let mut cgnat = NatTable::new(

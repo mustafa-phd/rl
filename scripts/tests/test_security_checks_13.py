@@ -109,6 +109,72 @@ class TtlStoreConsumerHygieneTests(unittest.TestCase):
             verify_course.verify_ttl_store_consumer_hygiene(root, errors)
             self.assertEqual(errors, [])
 
+    def test_rejects_hand_rolled_expiry_heap_and_max_age_zero_clear_cookie(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "examples" / "demo-net"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "demo-net"\n[dependencies]\nttl-store = { workspace = true }\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text(
+                "use std::cmp::Reverse;\n"
+                "use std::collections::BinaryHeap;\n\n"
+                "pub struct BadTable {\n"
+                "    expiry_heap: BinaryHeap<Reverse<(u64, u64)>>,\n"
+                "}\n\n"
+                "impl BadTable {\n"
+                "    fn compact_expiry_heap(&mut self) {}\n"
+                "    pub fn clear_header() -> String {\n"
+                '        format!("sid=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_ttl_store_consumer_hygiene(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("hand-rolls a `BinaryHeap` expiry queue/compaction loop", joined)
+            self.assertIn("session-primitives-hygiene lint", joined)
+            self.assertIn("format_clear_cookie_header", joined)
+
+    def test_allows_non_expiry_binary_heap_and_session_primitives_clear_cookie(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            net_dir = root / "examples" / "demo-net"
+            (net_dir / "src").mkdir(parents=True)
+            (net_dir / "Cargo.toml").write_text(
+                '[package]\nname = "demo-net"\n[dependencies]\nttl-store.workspace = true\n',
+                encoding="utf-8",
+            )
+            (net_dir / "src" / "lib.rs").write_text(
+                "use std::cmp::Reverse;\n"
+                "use std::collections::BinaryHeap;\n\n"
+                "/// Doc comment mentioning Max-Age=0 is allowed.\n"
+                "pub struct ReadyQueue {\n"
+                "    ready_heap: BinaryHeap<Reverse<(u64, u64)>>,\n"
+                "}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn test_clear() -> &'static str {\n"
+                '        "sid=; Path=/; HttpOnly; Max-Age=0"\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self._write_example_src(
+                root,
+                "session-primitives",
+                "cookie.rs",
+                "pub fn format_clear_cookie_header() -> &'static str {\n"
+                '    "sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"\n'
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_ttl_store_consumer_hygiene(root, errors)
+            self.assertEqual(errors, [])
+
 class TestInvariantSecretZeroizeGuard(unittest.TestCase):
     def _write_example_src(
         self,

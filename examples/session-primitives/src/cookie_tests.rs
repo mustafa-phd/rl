@@ -48,3 +48,27 @@ fn validate_cookie_name_and_prefix_enforces_case_insensitive_host_and_secure_pre
     // Non-prefixed cookie names remain allowed with secure=false.
     assert_eq!(validate_cookie_name_and_prefix("dev_sid", false), Ok(()));
 }
+
+#[test]
+fn format_clear_cookie_header_validates_prefix_and_formats_exact_clearing_header() {
+    assert_eq!(
+        format_clear_cookie_header("__Host-session", CookieSameSite::Lax, false),
+        Err(CookieFormatError::InvalidHostPrefix)
+    );
+    assert_eq!(
+        format_clear_cookie_header("__Secure-session", CookieSameSite::Strict, false),
+        Err(CookieFormatError::InvalidSecurePrefix)
+    );
+    assert_eq!(
+        format_clear_cookie_header("bad;name", CookieSameSite::Lax, true),
+        Err(CookieFormatError::InvalidCookieName)
+    );
+    assert_eq!(
+        format_clear_cookie_header("__Host-session", CookieSameSite::Lax, true).unwrap(),
+        "__Host-session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+    );
+    assert_eq!(
+        format_clear_cookie_header("dev_sid", CookieSameSite::Strict, false).unwrap(),
+        "dev_sid=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+}

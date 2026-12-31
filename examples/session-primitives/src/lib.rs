@@ -10,7 +10,7 @@
 //!   تجريد محوّل جلسات مختوم وموحّد لسكّ رموز القدرة النطاقية دون تكرار `mod sealed` أو ماكروهات التغليف.
 
 mod adapter;
-mod cookie;
+pub mod cookie;
 mod registry;
 
 pub use self::adapter::{
@@ -18,8 +18,8 @@ pub use self::adapter::{
     SessionVerifier,
 };
 pub use self::cookie::{
-    CookieFormatError, CookieSameSite, CookieValue, format_set_cookie_header,
-    is_rfc6265_cookie_octet, validate_cookie_name_and_prefix,
+    CookieFormatError, CookieSameSite, CookieValue, format_clear_cookie_header,
+    format_set_cookie_header, is_rfc6265_cookie_octet, validate_cookie_name_and_prefix,
 };
 pub use self::registry::{
     BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS, SessionRegistryError,

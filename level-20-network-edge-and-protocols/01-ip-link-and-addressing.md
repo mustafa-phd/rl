@@ -152,8 +152,10 @@ println!(
 // early=false halfway=true
 ```
 
-**لماذا يبدأ التجديد عند نصف مدة الإيجار؟**
-انطلاق مؤقت التجديد الأول (`T1`) عند `lease_secs / 2` يمنح العميل هامشًا زمنيًا واسعًا للتواصل مع خادم `DHCP` وتجديد العقد قبل انتهائه، ما يمنع إسقاط الجلسات النشطة أو سحب العنوان فجأة عند انقطاع مؤقت للخادم.
+**لماذا يبدأ التجديد عند نصف مدة الإيجار، ولماذا نختم عقد الإيجار؟**
+انطلاق مؤقت التجديد الأول (`T1`) عند `lease_secs / 2` يمنح العميل هامشًا زمنيًا واسعًا لتجديد العقد قبل انتهائه، ما يمنع سحب العنوان فجأة عند انقطاع مؤقت للخادم.
+
+ولحماية عقود التخصيص من التزوير في التطبيق المرجعي ([`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs))، تُخفى حقول `DhcpLease` خلف دوال قراءة فقط مع منع `Clone`، ويستهلك `DhcpLeaseTable::release` المقبض بالملكية مع تفويض التقليم إلى `ttl_store::BoundedTtlStore::prune_expired_with`.
 
 ---
 
@@ -204,8 +206,10 @@ println!("active_nat_sessions={active_count}");
 // active_nat_sessions=2
 ```
 
-**لماذا نستخدم مقارنة صارمة (`expiry_secs > now_secs`)؟**
+**لماذا نستخدم مقارنة صارمة (`expiry_secs > now_secs`) ونوحّد التقليم عبر `ttl-store`؟**
 الجلسة التي بلغت لحظة انتهائها (`60`) أو تجاوزتها (`45`) لم تعد صالحة ويجب إسقاطها فورًا كي لا تستهلك فتحات الجدول المحدودة؛ وتُنجز هذه التصفية على الشريحة مباشرةً بزمن خطي محصور وصفر تخصيص على الكومة.
+
+وفي التطبيق المرجعي داخل [`examples/level-20-network-edge/src/ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) و[`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs)، يُفوَّض تقليم السجلات المنتهية وإرجاع المنافذ والعناوين إلى `BoundedTtlStore::prune_expired_with` مع `MonotonicWatermark` دون تكرار كومات انتهاء يدوية.
 
 ### خطأ قريب
 
@@ -262,8 +266,8 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بالمرجع الكامل:
 
 - **مفاتيح التوقيع الموحّدة في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey`.
-- **العنونة والطبقة الثانية في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، `NeighborState`، `IcmpMessage`، `Icmpv6Message`، `DhcpLease`، `DhcpLeaseTable`، و`DhcpMode`.
-- **ترجمة العناوين في [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs):** `FiveTuple`، `NatTable`، `TransportProto`، و`NatMode`.
+- **العنونة والطبقة الثانية في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، `NeighborState`، `IcmpMessage`، `Icmpv6Message`، عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
+- **ترجمة العناوين في [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs):** `FiveTuple`، `NatTable` (بتقليم `BoundedTtlStore::prune_expired_with`)، `TransportProto`، و`NatMode`.
 
 ---
 

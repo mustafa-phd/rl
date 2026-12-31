@@ -29,6 +29,7 @@ use mini_cms::security::{
     new_cms_idempotency_store, reserve_cms_idempotency,
 };
 use mini_cms::{CmsAppState, build_router, build_service};
+use rl_test_utils::media_fixtures::minimal_png;
 use serde_json::Value;
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
@@ -144,24 +145,6 @@ async fn login(app: &Router, username: &str, password: &str) -> (String, LoginRe
     let body = read_body_string(resp.into_body()).await;
     let parsed: LoginResponse = serde_json::from_str(&body).unwrap();
     (cookie_pair, parsed)
-}
-
-fn minimal_png() -> Vec<u8> {
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    for (tag, data) in [
-        (
-            b"IHDR",
-            [0u8, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0].as_slice(),
-        ),
-        (b"IEND", b"".as_slice()),
-    ] {
-        png.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        let crc_start = png.len();
-        png.extend_from_slice(tag);
-        png.extend_from_slice(data);
-        png.extend_from_slice(&media_primitives::crc32_ieee(&png[crc_start..]).to_be_bytes());
-    }
-    png
 }
 
 async fn create_post(
