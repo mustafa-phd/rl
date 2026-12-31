@@ -26,6 +26,7 @@ from typing import List, Tuple
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit,
     get_cfg_test_spans_via_audit,
+    lex_rust2024_via_audit,
 )
 from verifier.snapshot import (
     load_manifest,
@@ -55,7 +56,7 @@ _GUARD_TEST_PATH_PREFIXES = (
 )
 _WAVE_TEST_FILENAME_RE = re.compile(r"^wave.*\.rs$", re.IGNORECASE)
 _MANUAL_SCOPE_TOKEN_RE = re.compile(r"\b(?:enter_scope|leave_scope)\b")
-_IDENT_TO_STRING_RE = re.compile(r"\.ident\.to_string\(\)")
+_IDENT_TO_STRING_RE = re.compile(r"\.\s*ident\s*\.\s*to_string\s*\(\s*\)", re.S)
 _GUARD_TEST_REPO_PATH_RE = re.compile(
     r'"((?:examples|exercises|capstones|level-\d{2}-[^"/\s]+)/[^"\s]+\.(?:rs|md|toml))"'
 )
@@ -126,23 +127,25 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
                         "sets `test = false`; move unit tests into `exercises/ex-guard-audit/tests/`."
                     )
         has_scope_token = check_scope and ("enter_scope" in text or "leave_scope" in text)
-        has_ident_to_string = check_ident and ".ident.to_string()" in text
+        has_ident_to_string = check_ident and "ident" in text and "to_string" in text
         has_test_path_hint = check_test_paths and (
             ".rs" in text or ".md" in text or ".toml" in text
         )
         if not has_scope_token and not has_ident_to_string and not has_test_path_hint:
             continue
 
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            if has_scope_token:
-                match = _MANUAL_SCOPE_TOKEN_RE.search(line)
-                if match is not None:
-                    errors.append(
-                        f"{rel_posix}:{line_no}: forbidden manual `{match.group(0)}` outside "
-                        f"`{_ALLOWED_SCOPE_FILE}`; use RAII scope guards (`in_scope`, `push_scope`, "
-                        "`with_owner_scope`, `with_dual_owner_scope`, `with_owner_scope_and_saved`)."
-                    )
-            if has_ident_to_string and _IDENT_TO_STRING_RE.search(line) is not None:
+        lex = lex_rust2024_via_audit(text)
+        if has_scope_token:
+            for match in _MANUAL_SCOPE_TOKEN_RE.finditer(lex.masked_code):
+                line_no = line_number_at(text, match.start())
+                errors.append(
+                    f"{rel_posix}:{line_no}: forbidden manual `{match.group(0)}` outside "
+                    f"`{_ALLOWED_SCOPE_FILE}`; use RAII scope guards (`in_scope`, `push_scope`, "
+                    "`with_owner_scope`, `with_dual_owner_scope`, `with_owner_scope_and_saved`)."
+                )
+        if has_ident_to_string:
+            for match in _IDENT_TO_STRING_RE.finditer(lex.masked_code):
+                line_no = line_number_at(text, match.start())
                 errors.append(
                     f"{rel_posix}:{line_no}: forbidden `.ident.to_string()` outside "
                     f"`{_ALLOWED_IDENT_TO_STRING_FILE}`; use zero-alloc `ex_ast_core::shared` "
@@ -150,10 +153,13 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
                     "`ident_in_raw`, `ident_in_string_set`, `push_ident`, `push_stripped_ident`, "
                     "or explicit `ident_to_owned`)."
                 )
-            if has_test_path_hint:
-                for path_match in _GUARD_TEST_REPO_PATH_RE.finditer(line):
+        if has_test_path_hint:
+            for lit_start, lit_end in lex.literal_spans:
+                lit_text = text[lit_start:lit_end]
+                for path_match in _GUARD_TEST_REPO_PATH_RE.finditer(lit_text):
                     ref_rel = path_match.group(1)
                     if not snapshot_is_file(repo_root / ref_rel):
+                        line_no = line_number_at(text, lit_start + path_match.start())
                         errors.append(
                             f"{rel_posix}:{line_no}: stale repo-relative path `{ref_rel}` "
                             "does not exist on disk."

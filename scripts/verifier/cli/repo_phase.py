@@ -16,42 +16,14 @@ from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
-    verify_authority_primitives_boundaries,
-    verify_bincode_ban_manifests,
-    verify_canonical_auth_ownership,
-    verify_canonical_transport_hsm_ownership,
-    verify_capstone_manifest_hygiene,
-    verify_capstone_readme_security,
-    verify_ci_capstone_parity,
-    verify_ci_example_parity,
-    verify_ci_exercise_loom_parity,
-    verify_ci_shared_crate_parity,
     verify_compile_fail_doctest_pins,
-    verify_compile_fail_doctests, verify_example_error_enums_non_exhaustive,
-    verify_examples_readme_inventory, verify_examples_readme_symbol_parity,
-    verify_exercise_readme_symbol_parity,
+    verify_compile_fail_doctests,
     verify_exercises_clippy_matrix,
-    verify_ffi_c_interop_crates,
-    verify_manifest_split_debuginfo,
-    verify_mini_cms_starter_parity,
-    verify_protocol_struct_encapsulation,
     verify_rust_block,
-    verify_workflow_policy,
     verify_workspace_formatting,
-    verify_workspace_manifest_hygiene,
-    verify_workspace_primitive_coverage,
-)
-from verifier.cargo_checks.examples_readme_inventory import (
-    verify_examples_lesson_range_parity,
-    verify_examples_reverse_pub_mod_coverage,
-    verify_exercises_catalog_subcrate_parity,
 )
 from verifier.cargo_checks.lockfile_freshness import verify_offline_lockfile_drift
 from verifier.core import (
-    ACTIVE_NO_STD_RE,
-    CARGO_TOML_PACKAGE_NAME_RE,
-    EX_CRATE_LEVEL_RE,
-    LEVEL_DIR_NUM_RE,
     CodeBlock,
     Stats,
     normalize_level_prefixes,
@@ -62,7 +34,6 @@ from verifier.exercise_checks import (
     verify_cross_level_challenge_anti_spoilers,
     verify_cross_level_drill_anti_spoilers,
     verify_drill_comment_spoilers,
-    verify_drill_file,
     verify_drill_harness_guard_coverage,
     verify_drill_stub_rejection,
     verify_embedded_drill_solutions_and_l05_anti_spoilers,
@@ -71,15 +42,11 @@ from verifier.exercise_checks import (
     verify_exercise_compile_fail_probe_parity,
     verify_exercise_drills,
     verify_exercise_guard_anti_regression,
-    verify_exercise_readme_inventory,
     verify_exercise_structural_and_level3_parity,
-    verify_exercise_test_counts,
     verify_exercise_typestate_compile_fail_coverage,
-    verify_exercise_zero_dependency_claims,
     verify_lesson_challenge_self_spoilers,
     verify_lesson_challenge_solution_parity,
     verify_lesson_exercise_anti_spoilers,
-    verify_lesson_exercise_coverage,
     verify_lesson_prose_symbol_drift,
     verify_lesson_walkthrough_consistency,
     verify_level08_abi_and_anti_spoilers,
@@ -97,47 +64,24 @@ from verifier.markdown_checks import (
     verify_excluded_platform_domains,
     verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
-    verify_level08_level12_repo_regression_guards,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
 )
-from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
-    verify_bft_no_hardcoded_safety_preserved,
-    verify_canonical_ed25519_key_guardrails,
-    verify_canonical_encoder_no_panics,
-    verify_durable_persistent_honesty,
-    verify_examples_target_feature_safety,
     verify_exercise_security_parity,
-    verify_fail_closed_clock_and_instant_guard,
-    verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
-    verify_level05_pedagogical_security_parity,
-    verify_level06_crate_hygiene,
     verify_level11_vault_guard,
-    verify_level12_backpressure_guard,
-    verify_level1_redaction_hardening,
-    verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
-    verify_primitive_facade_guard,
-    verify_primitives_boilerplate_guard,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
-    verify_safe_raw_ptr_write_repo_guard,
-    verify_single_global_alloc_harness,
-    verify_stack_buf_and_zeroization_guardrails,
-    verify_token_issuer_secret_string_returns,
-    verify_ttl_store_consumer_hygiene,
-    verify_unsafe_code_governance,
-    verify_verifier_sealing_and_secret_derives,
 )
-from verifier.security_checks.capstone_duplication_guard import verify_capstone_duplication_guard
-from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
-from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
+
+from .guard_registry import build_full_repo_guard_tasks
 
 
 def run_rust_compile_phase(
@@ -416,8 +360,6 @@ def _build_repo_readonly_tasks(
         else ([*active_snap.doc_files, *active_snap.lesson_files] if active_snap is not None else lesson_files)  # type: ignore[attr-defined]
     )
     tasks: List[Callable[[List[str]], None]] = [
-        lambda errs: verify_level1_redaction_hardening(repo_root, errs),
-        lambda errs: verify_level05_pedagogical_security_parity(repo_root, errs),
         lambda errs: verify_lesson_challenge_self_spoilers(repo_root, errs),
         lambda errs: verify_lesson_challenge_solution_parity(repo_root, errs),
         lambda errs: verify_lesson_walkthrough_consistency(repo_root, errs),
@@ -426,70 +368,28 @@ def _build_repo_readonly_tasks(
         tasks.extend(_build_static_exercise_tasks(repo_root, tmp_dir, args.skip_compile))
     if args.skip_compile:
         tasks.append(lambda errs: verify_compile_fail_doctest_pins(repo_root, errs))
-    tasks.extend([
+    tasks.append(
         lambda errs: dispatch_repo_markdown_rules(
             repo_root, errs, all_files=effective_all_files, lesson_files=lesson_files
-        ),
-        lambda errs: verify_exercise_test_counts(repo_root, errs),
-        lambda errors: verify_lesson_exercise_coverage(repo_root, errors),
-        lambda errs: verify_exercise_readme_inventory(repo_root, errs),
-        lambda errs: verify_exercises_catalog_subcrate_parity(repo_root, errs),
-        lambda errs: verify_exercise_readme_symbol_parity(repo_root, errs, crate_symbols_cache=exercise_symbol_cache),
-        lambda errs: verify_examples_readme_inventory(repo_root, errs),
-        lambda errs: verify_examples_reverse_pub_mod_coverage(repo_root, errs),
-        lambda errs: verify_examples_lesson_range_parity(repo_root, errs),
-        lambda errs: verify_examples_readme_symbol_parity(repo_root, errs, example_symbols_cache=example_symbol_cache),
-        lambda errs: verify_workspace_primitive_coverage(repo_root, errs),
-        lambda errs: verify_authority_primitives_boundaries(repo_root, errs),
-        lambda errs: verify_example_error_enums_non_exhaustive(repo_root, errs),
-        lambda errs: verify_canonical_auth_ownership(repo_root, errs),
-        lambda errs: verify_canonical_transport_hsm_ownership(repo_root, errs),
-        lambda errs: verify_exercise_zero_dependency_claims(repo_root, errs),
-        lambda errs: verify_workspace_manifest_hygiene(repo_root, errs),
-    ])
+        )
+    )
     lockfile_task_idx = len(tasks)
     tasks.append(lambda errs: _run_cached_offline_lockfile_drift(repo_root, errs, active_snap))
     tasks.extend([
-        lambda errs: verify_capstone_manifest_hygiene(repo_root, errs),
-        lambda errs: verify_capstone_readme_security(repo_root, errs),
-        lambda errs: verify_bincode_ban_manifests(repo_root, errs),
-        lambda errs: verify_manifest_split_debuginfo(repo_root, errs),
-        lambda errs: verify_unsafe_code_governance(repo_root, errs),
-        lambda errs: verify_verifier_sealing_and_secret_derives(repo_root, errs),
         lambda errs: verify_no_duplicate_compile_fail_blocks(repo_root, errs, lesson_files=lesson_files),
         lambda errs: verify_no_near_duplicate_positive_blocks(repo_root, errs, lesson_files=lesson_files),
         lambda errs: verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errs),
-        lambda errs: verify_examples_target_feature_safety(repo_root, errs),
-        lambda errs: verify_single_global_alloc_harness(repo_root, errs),
-        lambda errs: verify_token_issuer_secret_string_returns(repo_root, errs),
-        lambda errs: verify_canonical_ed25519_key_guardrails(repo_root, errs),
-        lambda errs: verify_ttl_store_consumer_hygiene(repo_root, errs),
-        lambda errs: verify_monotonic_replay_watermark_guard(repo_root, errs),
-        lambda errs: verify_fail_closed_clock_and_instant_guard(repo_root, errs),
-        lambda errs: verify_invariant_secret_zeroize_guard(repo_root, errs),
-        lambda errs: verify_verifier_meta_lint(repo_root, errs),
-        lambda errs: verify_stack_buf_and_zeroization_guardrails(repo_root, errs),
-        lambda errs: verify_protocol_struct_encapsulation(repo_root, errs),
-        lambda errs: verify_canonical_encoder_no_panics(repo_root, errs),
-        lambda errs: verify_durable_persistent_honesty(repo_root, errs),
-        lambda errs: verify_bft_no_hardcoded_safety_preserved(repo_root, errs),
-        lambda errs: verify_safe_raw_ptr_write_repo_guard(repo_root, errs),
-        lambda errs: verify_guard_stack_hygiene(repo_root, errs),
-        lambda errs: verify_capstone_duplication_guard(repo_root, errs),
-        lambda errs: verify_primitive_facade_guard(repo_root, errs),
-        lambda errs: verify_primitives_boilerplate_guard(repo_root, errs),
-        lambda errs: verify_level06_crate_hygiene(repo_root, errs),
-        lambda errs: verify_level11_vault_guard(repo_root, errs),
-        lambda errs: verify_level12_backpressure_guard(repo_root, errs),
-        lambda errs: verify_level08_level12_repo_regression_guards(repo_root, errs),
-        lambda errs: verify_ci_example_parity(repo_root, errs),
-        lambda errs: verify_ci_capstone_parity(repo_root, errs),
-        lambda errs: verify_mini_cms_starter_parity(repo_root, errs),
-        lambda errs: verify_ffi_c_interop_crates(repo_root, errs),
-        lambda errs: verify_ci_exercise_loom_parity(repo_root, errs),
-        lambda errs: verify_ci_shared_crate_parity(repo_root, errs),
-        lambda errs: verify_workflow_policy(repo_root, errs),
     ])
+    # Registered repo guards (e.g. verify_fail_closed_clock_and_instant_guard(repo_root, errs),
+    # verify_lesson_exercise_coverage(repo_root, errors)) are dispatched via `guard_registry.py`.
+    tasks.extend(
+        build_full_repo_guard_tasks(
+            repo_root,
+            exercise_symbol_cache=exercise_symbol_cache,
+            example_symbol_cache=example_symbol_cache,
+            override_ns=globals(),
+        )
+    )
     return tasks, lockfile_task_idx
 
 

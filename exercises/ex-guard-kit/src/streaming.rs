@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// نوع انتهاك ميزانية البث المتدفق (`O(1)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StreamingViolation {
     /// استدعى المستهلك `Read::read_to_end` أو `Read::read_to_string` لتحميل التدفق كاملًا في الذاكرة.
     ReadToEndCalled { method: &'static str },

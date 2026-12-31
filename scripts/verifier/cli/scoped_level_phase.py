@@ -8,19 +8,9 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
-    verify_authority_primitives_boundaries,
-    verify_bincode_ban_manifests,
-    verify_canonical_auth_ownership,
-    verify_example_error_enums_non_exhaustive,
-    verify_examples_readme_symbol_parity,
-    verify_exercise_readme_symbol_parity,
     verify_offline_lockfile_drift,
-    verify_protocol_struct_encapsulation,
-    verify_workspace_manifest_hygiene,
-    verify_workspace_primitive_coverage,
 )
 from verifier.core import (
-    BRACKETED_RS_FILE_RE,
     EX_CRATE_LEVEL_RE,
     LEVEL06_SHARED_CRATE_HINTS,
     LEVEL_DIR_NUM_RE,
@@ -29,51 +19,45 @@ from verifier.core import (
     rustc_worker_count,
 )
 from verifier.exercise_checks import (
-    check_sloc_ceilings_zero_slack,
-    verify_cross_level_challenge_anti_spoilers,
-    verify_cross_level_drill_anti_spoilers,
-    verify_drill_comment_spoilers,
     verify_drill_file,
     verify_drill_stub_rejection_for_crates,
-    verify_exercise_test_counts,
-    verify_lesson_exercise_anti_spoilers,
-    verify_lesson_prose_symbol_drift,
 )
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
-    verify_curriculum_snippet_harness_coverage,
     verify_excluded_platform_domains,
     verify_let_underscore_drop_myth,
 )
-from verifier.meta_lint import verify_verifier_meta_lint
+from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.security_checks import (
-    verify_canonical_ed25519_key_guardrails,
-    verify_canonical_encoder_no_panics,
-    verify_fail_closed_clock_and_instant_guard,
-    verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
-    verify_level06_crate_hygiene,
-    verify_level12_backpressure_guard,
-    verify_level1_redaction_hardening,
-    verify_monotonic_replay_watermark_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
-    verify_primitive_facade_guard,
-    verify_primitives_boilerplate_guard,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
-    verify_single_global_alloc_harness,
-    verify_stack_buf_and_zeroization_guardrails,
-    verify_token_issuer_secret_string_returns,
-    verify_ttl_store_consumer_hygiene,
-    verify_unsafe_code_governance,
-    verify_verifier_sealing_and_secret_derives,
 )
-from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
-from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
+from verifier.snapshot import (
+    RUST_POLICY_WORKSPACE_ROOTS,
+    TOMLDecodeError,
+    load_manifest,
+    snapshot_glob_files,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_rs_entries,
+    snapshot_iterdir,
+    snapshot_read_text,
+)
+
+from .guard_registry import REPO_GUARD_BY_NAME, run_scoped_registered_guards
+
+
+def __getattr__(name: str) -> object:
+    spec = REPO_GUARD_BY_NAME.get(name)
+    if spec is not None:
+        return spec.fn
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _matching_exercise_crate_dirs(
@@ -181,13 +165,16 @@ def _run_scoped_exercise_static_guards(
             verify_course_exclusions(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
             verify_excluded_platform_domains(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
             verify_bincode_ban_markdown(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors)
-            verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors)
-            verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors)
-            verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors)
-            verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors)
-            verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
-            verify_json_redaction_validity(rs_file, rs_text, repo_root, errors)
+            verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            if not is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
+                verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+                verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+                rel_extra = pathlib.PurePosixPath(rel_posix)
+                if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
+                    verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
+            verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            verify_json_redaction_validity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
 
 
 def _error_matches_scope(
@@ -235,54 +222,22 @@ def _run_scoped_level06_parity_guards(
     exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
     example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
-    """Run repo-wide Level 6 `.rs`/lesson/manifest/README/anti-spoiler guards scoped to `norm_levels`/`scoped_crates`."""
+    """Run registered repo-wide guards scoped to `norm_levels`/`scoped_crates`."""
     verify_no_option_unwrap_or_default_in_typestate_builders(
         repo_root, errors, lesson_files=lesson_files
     )
     raw_errors: List[str] = []
-    if norm_levels or scoped_crates:
-        verify_bincode_ban_manifests(repo_root, raw_errors)
-        verify_workspace_manifest_hygiene(repo_root, raw_errors)
-        verify_guard_stack_hygiene(repo_root, raw_errors)
-        verify_verifier_meta_lint(repo_root, raw_errors)
-        verify_primitives_boilerplate_guard(repo_root, raw_errors)
-        if snapshot_is_dir(repo_root / "exercises"):
-            verify_lesson_exercise_anti_spoilers(repo_root, raw_errors)
-            verify_cross_level_challenge_anti_spoilers(repo_root, raw_errors)
-            verify_cross_level_drill_anti_spoilers(repo_root, raw_errors)
-            verify_drill_comment_spoilers(repo_root, raw_errors)
-            verify_lesson_prose_symbol_drift(repo_root, raw_errors)
-            verify_exercise_test_counts(repo_root, raw_errors)
-            raw_errors.extend(check_sloc_ceilings_zero_slack(repo_root))
-            verify_exercise_readme_symbol_parity(
-                repo_root, raw_errors, crate_symbols_cache=exercise_symbol_cache
-            )
-        if snapshot_is_dir(repo_root / "examples"):
-            verify_example_error_enums_non_exhaustive(repo_root, raw_errors)
-            verify_examples_readme_symbol_parity(
-                repo_root, raw_errors, example_symbols_cache=example_symbol_cache
-            )
-    if scoped_crates or "level-06" in norm_levels:
-        verify_authority_primitives_boundaries(repo_root, raw_errors)
-        verify_canonical_auth_ownership(repo_root, raw_errors)
-        verify_unsafe_code_governance(repo_root, raw_errors)
-        verify_verifier_sealing_and_secret_derives(repo_root, raw_errors)
-        verify_token_issuer_secret_string_returns(repo_root, raw_errors)
-        verify_canonical_ed25519_key_guardrails(repo_root, raw_errors)
-        verify_ttl_store_consumer_hygiene(repo_root, raw_errors)
-        verify_monotonic_replay_watermark_guard(repo_root, raw_errors)
-        verify_fail_closed_clock_and_instant_guard(repo_root, raw_errors)
-        verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
-        verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
-        verify_protocol_struct_encapsulation(repo_root, raw_errors)
-        verify_canonical_encoder_no_panics(repo_root, raw_errors)
-        verify_single_global_alloc_harness(repo_root, raw_errors)
-        verify_level1_redaction_hardening(repo_root, raw_errors)
-        verify_workspace_primitive_coverage(repo_root, raw_errors)
-        verify_level06_crate_hygiene(repo_root, raw_errors)
-        verify_level12_backpressure_guard(repo_root, raw_errors)
-        verify_primitive_facade_guard(repo_root, raw_errors)
-        verify_curriculum_snippet_harness_coverage(repo_root, raw_errors)
+    # Registered scoped guards (including verify_fail_closed_clock_and_instant_guard(repo_root, raw_errors))
+    # are dispatched via `guard_registry.py`.
+    run_scoped_registered_guards(
+        repo_root,
+        norm_levels,
+        scoped_crates,
+        raw_errors,
+        exercise_symbol_cache=exercise_symbol_cache,
+        example_symbol_cache=example_symbol_cache,
+        override_ns=globals(),
+    )
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
             errors.append(err)
