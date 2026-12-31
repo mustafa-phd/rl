@@ -51,6 +51,10 @@ struct PortPool {
 }
 
 impl PortPool {
+    fn has_available(&self) -> bool {
+        !self.recycled.is_empty() || self.next_fresh.is_some()
+    }
+
     fn allocate(&mut self) -> Result<u16, IpLinkError> {
         if let Some(port) = self.recycled.pop_front() {
             return Ok(port);
@@ -115,16 +119,32 @@ impl NatTable {
         {
             return Err(IpLinkError::DisallowedCgnatSource { ip: tuple.src_ip });
         }
-        let (now, deadline) = self
-            .clock
-            .try_observe_with_ttl(now_secs, self.idle_ttl_secs)
+        let pending = self.clock.stage(now_secs);
+        let effective_now = pending.effective_now();
+        let deadline = pending
+            .try_deadline(self.idle_ttl_secs.max(1))
             .map_err(|_| IpLinkError::ClockOverflow)?;
-        self.evict_expired(now);
         let key = InternalEndpoint {
             ip: tuple.src_ip,
             port: tuple.src_port,
             proto: tuple.proto,
         };
+        if self.by_internal.get_live(&key, effective_now).is_none()
+            && !self.ports[tuple.proto as usize].has_available()
+        {
+            let has_reusable_expired = self
+                .by_internal
+                .earliest_live_expiry()
+                .is_some_and(|exp| exp <= effective_now)
+                && self.by_internal.values().any(|binding| {
+                    binding.internal.proto == tuple.proto && binding.expires_at <= effective_now
+                });
+            if !has_reusable_expired {
+                return Err(IpLinkError::PortExhausted);
+            }
+        }
+        let now = pending.commit();
+        self.evict_expired(now);
         let expires_at = deadline.as_unix();
 
         let external_port = match self.by_internal.entry(key) {
@@ -150,8 +170,10 @@ impl NatTable {
                     external_port: port,
                     expires_at,
                 };
-                vac.insert_deadline(binding, deadline)
-                    .map_err(|_| IpLinkError::PortExhausted)?;
+                if vac.insert_deadline(binding, deadline).is_err() {
+                    self.ports[tuple.proto as usize].recycled.push_back(port);
+                    return Err(IpLinkError::PortExhausted);
+                }
                 self.by_external.insert((tuple.proto, port), binding);
                 port
             }
@@ -251,5 +273,43 @@ mod tests {
             .translate_outbound(flow, 1_010)
             .expect("valid timestamp still works");
         assert_eq!(next.src_port, first.src_port);
+    }
+
+    #[test]
+    fn nat_table_rolls_back_allocated_port_on_insert_deadline_failure() {
+        let mut nat = NatTable::new(
+            Ipv4Addr::new(198, 51, 100, 1),
+            NatMode::Pat,
+            10_000,
+            10_000,
+            60,
+        )
+        .expect("valid nat table");
+        // Force `vac.insert_deadline` to fail with `CapacityExceeded`.
+        nat.by_internal = BoundedTtlStore::new(0, OverflowPolicy::RejectOnFull);
+        let flow = FiveTuple {
+            src_ip: Ipv4Addr::new(10, 0, 0, 2),
+            src_port: 40_000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 443,
+            proto: TransportProto::Tcp,
+        };
+
+        assert_eq!(
+            nat.translate_outbound(flow, 1_000),
+            Err(IpLinkError::PortExhausted)
+        );
+        assert_eq!(
+            nat.ports[TransportProto::Tcp as usize].recycled.front(),
+            Some(&10_000)
+        );
+        assert!(nat.by_external.is_empty());
+
+        // Restoring capacity reuses the rolled-back port with zero port loss.
+        nat.by_internal = BoundedTtlStore::new(2, OverflowPolicy::RejectOnFull);
+        let translated = nat
+            .translate_outbound(flow, 1_001)
+            .expect("rolled-back port must be reusable");
+        assert_eq!(translated.src_port, 10_000);
     }
 }

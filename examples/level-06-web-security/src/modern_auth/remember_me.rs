@@ -286,12 +286,17 @@ impl RememberMeStore {
         })
     }
 
-    /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة
+    /// (أو `0` عند فيضان أفق الصلاحية دون تعديل العلامة المائية).
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
         let user_sessions = &mut self.user_sessions;
-        self.records.prune_expired_with(now_unix, |key, record| {
-            Self::remove_from_user_index(user_sessions, record.user_id, key);
-        })
+        self.records.prune_expired_with_horizon_and_callback(
+            now_unix,
+            DEFAULT_REMEMBER_ME_TTL_SECS,
+            |key, record| {
+                Self::remove_from_user_index(user_sessions, record.user_id, key);
+            },
+        )
     }
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.

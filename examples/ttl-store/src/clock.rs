@@ -241,6 +241,19 @@ impl MonotonicWatermark {
         Ok((candidate, deadline))
     }
 
+    /// يرصد `raw_now_unix` ويحدّث العلامة الرتيبة فقط إذا أمكن تمثيل أفق زمني قدره
+    /// `min_ttl_horizon.max(1)` دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_observe_with_horizon(
+        &mut self,
+        raw_now_unix: u64,
+        min_ttl_horizon: u64,
+    ) -> Result<u64, ClockError> {
+        self.try_observe_with_ttl(raw_now_unix, min_ttl_horizon)
+            .map(|(watermark, _)| watermark)
+    }
+
     /// يجهّز حارس تثبيت مرحليًا يحسب الطابع الفعّال دون تعديل العلامة المائية حتى استدعاء [`PendingWatermarkGuard::commit`].
     #[inline]
     pub fn stage(&mut self, raw_now_unix: u64) -> PendingWatermarkGuard<'_> {
@@ -372,6 +385,19 @@ impl AtomicMonotonicWatermark {
                 Err(actual) => current = actual,
             }
         }
+    }
+
+    /// يرصد `raw_now_unix` ذرّيًا ويحدّث العلامة الرتيبة فقط إذا أمكن تمثيل أفق زمني قدره
+    /// `min_ttl_horizon.max(1)` دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_observe_with_horizon(
+        &self,
+        raw_now_unix: u64,
+        min_ttl_horizon: u64,
+    ) -> Result<u64, ClockError> {
+        self.try_observe_with_ttl(raw_now_unix, min_ttl_horizon)
+            .map(|(watermark, _)| watermark)
     }
 
     /// يجهّز حارس تثبيت مرحليًا يحسب الطابع الفعّال دون تعديل العلامة المائية الذرّية حتى [`PendingAtomicWatermarkGuard::commit`].

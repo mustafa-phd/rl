@@ -393,19 +393,51 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.earliest_live_expiry()
     }
 
-    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` ويقلّم جميع السجلات المنتهية.
-    pub fn prune_expired(&mut self, raw_now_unix: u64) -> usize {
-        let watermark = self.watermark.observe(raw_now_unix);
+    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` فقط إذا أمكن تمثيل أفق `min_ttl_horizon.max(1)`
+    /// دون فيضان، ثم يقلّم جميع السجلات المنتهية؛ ويعيد `0` دون تعديل العلامة المائية عند الفيضان.
+    pub fn prune_expired_with_horizon(&mut self, raw_now_unix: u64, min_ttl_horizon: u64) -> usize {
+        let Ok(watermark) = self
+            .watermark
+            .try_observe_with_horizon(raw_now_unix, min_ttl_horizon)
+        else {
+            return 0;
+        };
         self.store.prune_expired(watermark)
     }
 
-    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` ويقلّم المنتهي مع استدعاء `on_remove`.
+    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` فقط إذا أمكن تمثيل أفق `min_ttl_horizon.max(1)`
+    /// دون فيضان، ثم يقلّم المنتهي مع استدعاء `on_remove`؛ ويعيد `0` دون تعديل العلامة المائية عند الفيضان.
+    pub fn prune_expired_with_horizon_and_callback<F>(
+        &mut self,
+        raw_now_unix: u64,
+        min_ttl_horizon: u64,
+        on_remove: F,
+    ) -> usize
+    where
+        F: FnMut(&BlindedKey<D>, V),
+    {
+        let Ok(watermark) = self
+            .watermark
+            .try_observe_with_horizon(raw_now_unix, min_ttl_horizon)
+        else {
+            return 0;
+        };
+        self.store.prune_expired_with(watermark, on_remove)
+    }
+
+    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` (مع حراسة أفق لا يقل عن ثانية واحدة)
+    /// ويقلّم جميع السجلات المنتهية، ويعيد `0` دون تعديل العلامة المائية عند الفيضان.
+    pub fn prune_expired(&mut self, raw_now_unix: u64) -> usize {
+        self.prune_expired_with_horizon(raw_now_unix, 1)
+    }
+
+    /// يحدّث العلامة المائية الرتيبة عند `raw_now_unix` (مع حراسة أفق لا يقل عن ثانية واحدة)
+    /// ويقلّم المنتهي مع استدعاء `on_remove`، ويعيد `0` دون تعديل العلامة المائية عند الفيضان.
     pub fn prune_expired_with<F>(&mut self, raw_now_unix: u64, on_remove: F) -> usize
     where
         F: FnMut(&BlindedKey<D>, V),
     {
-        let watermark = self.watermark.observe(raw_now_unix);
-        self.store.prune_expired_with(watermark, on_remove)
+        self.prune_expired_with_horizon_and_callback(raw_now_unix, 1, on_remove)
     }
 
     /// يعيد مدخلًا أحادي الفحص (`TtlEntry`) للمفتاح دون تقليم السجلات المنتهية.

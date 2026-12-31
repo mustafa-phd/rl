@@ -254,7 +254,10 @@ impl StatefulFirewall {
     }
 
     pub fn prune_expired(&mut self, now: u64) -> usize {
-        let now = self.clock.observe(now);
+        let horizon = self.idle_ttl_secs.max(self.linger_ttl_secs);
+        let Ok(now) = self.clock.try_observe_with_horizon(now, horizon) else {
+            return 0;
+        };
         self.conntrack.prune_expired(now)
     }
 

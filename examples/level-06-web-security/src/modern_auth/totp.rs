@@ -187,9 +187,11 @@ impl TotpReplayGuard {
         self.last_accepted_step.get(&user_key[..]).map(|v| **v)
     }
 
-    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند الخطوة `current_step` ويعيد عدد السجلات المُزالة.
+    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند الخطوة `current_step` ويعيد عدد السجلات المُزالة
+    /// (أو `0` عند فيضان أفق `MAX_TOTP_SKEW_STEPS + 1` دون تعديل العلامة المائية).
     pub fn prune_expired(&mut self, current_step: u64) -> usize {
-        self.last_accepted_step.prune_expired(current_step)
+        self.last_accepted_step
+            .prune_expired_with_horizon(current_step, MAX_TOTP_SKEW_STEPS + 1)
     }
 
     /// يعيد عدد سجلات المستخدمين المتتبَّعة حاليًا في الحارس.

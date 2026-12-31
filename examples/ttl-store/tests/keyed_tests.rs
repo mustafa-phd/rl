@@ -304,3 +304,41 @@ fn monotonic_keyed_ttl_store_occupied_entry_live_mutates_live_and_rejects_expire
     assert!(store.occupied_entry_live("sess-live", 1_010).is_none());
     assert!(store.is_empty());
 }
+
+#[test]
+fn monotonic_keyed_ttl_store_horizon_prune_rejects_overflow_without_mutating_watermark() {
+    use ttl_store::keyed::MonotonicKeyedTtlStore;
+
+    let mut store = MonotonicKeyedTtlStore::<TestReplayDomain, Zeroizing<u64>>::try_new(
+        4,
+        OverflowPolicy::RejectOnFull,
+    )
+    .expect("OS CSPRNG available");
+    store.insert("k1", Zeroizing::new(1), 1_060, 1_000).unwrap();
+
+    // Default prune_expired / prune_expired_with guard with a 1-second horizon.
+    let mut callback_hits = 0usize;
+    assert_eq!(store.prune_expired(u64::MAX), 0);
+    assert_eq!(
+        store.prune_expired_with(u64::MAX, |_, _| callback_hits += 1),
+        0
+    );
+    assert_eq!(store.prune_expired_with_horizon(u64::MAX - 59, 60), 0);
+    assert_eq!(
+        store.prune_expired_with_horizon_and_callback(u64::MAX - 59, 60, |_, _| callback_hits += 1),
+        0
+    );
+    assert_eq!(callback_hits, 0);
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 1);
+
+    // Normal pruning and subsequent writes continue working.
+    assert_eq!(
+        store.prune_expired_with_horizon_and_callback(1_060, 60, |_, _| callback_hits += 1),
+        1
+    );
+    assert_eq!(callback_hits, 1);
+    assert_eq!(store.watermark(), Some(1_060));
+    store.insert("k2", Zeroizing::new(2), 1_120, 1_060).unwrap();
+    assert_eq!(store.len(), 1);
+}

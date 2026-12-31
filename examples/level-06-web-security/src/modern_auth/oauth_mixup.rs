@@ -233,9 +233,11 @@ impl OAuthMixUpGuard {
         self.pending_states.watermark()
     }
 
-    /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة
+    /// (أو `0` عند فيضان أفق الصلاحية دون تعديل العلامة المائية).
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        self.pending_states.prune_expired(now_unix)
+        self.pending_states
+            .prune_expired_with_horizon(now_unix, DEFAULT_OAUTH_STATE_TTL_SECS)
     }
 
     /// يعيد عدد حالات `OAuth` المعلّقة المخزّنة حاليًا.
