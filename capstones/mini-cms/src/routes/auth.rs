@@ -1,4 +1,4 @@
-//! Authentication handlers (`POST /auth/login`, `POST /auth/logout`) — Stage 5 starter stubs.
+//! معالجات المصادقة (`POST /auth/login` و`POST /auth/logout`) — قوالب البدء للمرحلة 5.
 
 use axum::Json;
 use axum::extract::State;
@@ -10,13 +10,13 @@ use crate::error::CmsError;
 use crate::routes::LoginRequest;
 use crate::routes::extractors::{ClientSourceIp, CsrfActor};
 
-/// Non-PII sentinel actor and target identifier recorded in `audit_logs` when a login
-/// attempt targets an unknown username (never logs raw unknown usernames, passwords, or cookies).
+/// معرّف فاعل وهدف حارس خالٍ من البيانات الشخصية يُسجَّل في `audit_logs` عند محاولة
+/// دخول باسم مستخدم غير معروف (لا يسجّل أبدًا أسماء المستخدمين المجهولة أو كلمات المرور أو ملفات الارتباط).
 pub const UNKNOWN_LOGIN_ACTOR_ID: &str = "usr_unknown";
 
-/// Returns how many times the unknown-username dummy Argon2id verification path executed.
+/// يعيد عدد مرات تنفيذ مسار التحقق الوهمي لـ `Argon2id` لأسماء المستخدمين غير المعروفة.
 pub fn dummy_login_verification_count() -> u64 {
-    todo!("Stage 5: track dummy Argon2id verification counter for unknown usernames")
+    todo!("المرحلة 5: تتبّع عدّاد التحقق الوهمي لـ `Argon2id` لأسماء المستخدمين غير المعروفة")
 }
 
 pub(super) async fn login_handler(
@@ -47,5 +47,5 @@ pub(super) async fn logout_handler(
     csrf_actor: CsrfActor,
 ) -> Result<Response, CmsError> {
     let _ = (state, csrf_actor);
-    todo!("Stage 5: revoke session cookie and return 204 No Content with cleared cookie")
+    todo!("المرحلة 5: أبطل جلسة المستخدم وأعد `204 No Content` مع مسح ملف تعريف الارتباط")
 }

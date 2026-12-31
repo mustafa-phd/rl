@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Learner starter scaffold for the **Mini-CMS** capstone bridging Level 5
-//! (Web & Databases) and Level 6 (Web & Application Security) on Rust 2024 (`rustc 1.100.1+`).
+//! هيكل البدء للمتعلّم في المشروع الختامي **Mini-CMS** الذي يربط بين المستوى 5
+//! (الويب وقواعد البيانات) والمستوى 6 (أمن الويب والتطبيقات) على Rust 2024 (`rustc 1.100.1+`).
 //!
-//! Shared non-stage infrastructure lives in `mini-cms-core` and is re-exported here so all 7
-//! integration tests in `capstones/mini-cms-tests/` compile against stable public paths while
-//! stage implementations remain `todo!("Stage N: ...")` stubs.
+//! تعيش البنية التحتية المشتركة في `mini-cms-core` وتُعاد تصديرها هنا حتى تترجم جميع
+//! اختبارات التكامل السبعة في `capstones/mini-cms-tests/` مقابل واجهات عامة مستقرة بينما
+//! تبقى مراحل التنفيذ قوالب `todo!("المرحلة N: ...")`.
 
 pub mod auth;
 pub mod blocking;
@@ -38,7 +38,7 @@ use crate::templates::SanitizedHtmlCache;
 pub use mini_cms_core::{MAX_CONCURRENT_MEDIA_PREPARATIONS, MAX_CONCURRENT_PASSWORD_VERIFICATIONS};
 pub use routes::{build_router, build_service};
 
-/// Stage component type bundle for the starter [`CmsAppState`].
+/// حزمة أنواع مكوّنات المراحل لحالة البدء [`CmsAppState`].
 pub struct StarterComponents;
 
 impl CmsRuntimeComponents for StarterComponents {
@@ -84,7 +84,7 @@ impl CmsRuntimeComponents for StarterComponents {
     }
 }
 
-/// Shared application state wired into the Axum router behind a single [`Arc`].
+/// حالة التطبيق المشتركة المربوطة بموجّه Axum خلف [`Arc`] واحد.
 pub type CmsAppState = SharedAppState<StarterComponents>;
 
 impl FromRef<CmsAppState> for AuthContext {

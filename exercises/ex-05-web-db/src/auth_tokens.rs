@@ -1,35 +1,32 @@
 //! التمرين 6 (الجزء الثاني — درس 5.3): حارس ترويسة `JWT` وتدوير رموز التحديث وإلغاء `jti` و`JWKS` و`Typestate`.
 
-use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
+use ttl_store::OverflowPolicy;
+use ttl_store::keyed::MonotonicKeyedTtlStore;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
-#[non_exhaustive]
-pub enum JwtHeaderError {
-    /// محاولة استخدام `alg: none` (بأي حالة أحرف أو مسافات محيطة مثل `"none"` أو `"None"` أو `" none "`).
-    AlgNoneRejected,
-    /// الخوارزمية المعلنة في الترويسة لا تطابق الخوارزمية المثبّتة (`pinned_alg`).
-    AlgorithmMismatch,
-    /// غياب معرّف المفتاح `kid` أو عدم أمانه (`validate_safe_kid`) أو عدم وجوده ضمن قائمة المفاتيح المسموحة (`allowed_kids`).
-    InvalidKeyId,
+#[path = "auth_tokens_jwks.rs"]
+mod jwks;
+pub use jwks::{
+    JwksCache, JwksResolveError, JwtHeaderError, SUPPORTED_JWKS_ALGORITHMS, guard_jwt_header,
+    validate_safe_kid,
+};
+
+ttl_store::define_key_domains! {
+    pub(crate) RefreshFamilyDomain => b"ex05.auth_tokens.refresh_family",
+    pub(crate) RefreshJtiDomain => b"ex05.auth_tokens.refresh_jti",
+    pub(crate) RevokedJtiDomain => b"ex05.auth_tokens.revoked_jti",
+    pub(crate) RevokedFamilyDomain => b"ex05.auth_tokens.revoked_family",
+    pub(crate) JtiRevocationDomain => b"ex05.auth_tokens.jti_revocation",
 }
 
-/// حارس صارم لترويسة `JWT` يمنع هجمات خلط الخوارزميات (`Algorithm Confusion`) و`alg: none` وحقن `kid`.
-///
-/// **العقد والأولوية:**
-/// - تُرفَض `"none"` بأي حالة أحرف أو مسافات محيطة بـ `AlgNoneRejected`.
-/// - أي خوارزمية لا تطابق `pinned_alg` حرفيًا تُرفَض بـ `AlgorithmMismatch`.
-/// - غياب `kid` أو عدم أمانه (`validate_safe_kid`) أو عدم إدراجه في `allowed_kids` يُرفَض بـ `InvalidKeyId`.
-pub fn guard_jwt_header(
-    _alg: &str,
-    _pinned_alg: &str,
-    _kid: Option<&str>,
-    _allowed_kids: &[&str],
-) -> Result<(), JwtHeaderError> {
-    todo!("implement guard_jwt_header")
-}
+/// السقف الافتراضي لعدد قيود رموز التحديث النشطة في [`RefreshTokenStore`].
+pub const DEFAULT_MAX_REFRESH_ENTRIES: usize = 10_000;
+/// المهلة الافتراضية لصلاحية رمز التحديث بالثواني (7 أيام).
+pub const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+/// السقف الافتراضي لعدد قيود إلغاء `jti` النشطة في [`JtiRevocationStore`].
+pub const DEFAULT_MAX_REVOCATION_ENTRIES: usize = 10_000;
 
 /// أخطاء تدوير وإلغاء رموز التحديث (`Refresh Token Rotation`).
 #[non_exhaustive]
@@ -41,59 +38,142 @@ pub enum RotationError {
     Revoked,
     /// اكتُشفت إعادة استخدام رمز مُدوَّر سابقًا؛ يجب إلغاء العائلة كاملة فورًا.
     TokenReuseDetected,
+    /// امتلاء سعة مخزن رموز التحديث (فشل مغلق).
+    CapacityExceeded,
+    /// فيض حسابي في طابع انتهاء الصلاحية `now_unix + ttl_secs` (فشل مغلق).
+    ClockOverflow,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
 }
 
-/// مخزن في الذاكرة لتتبع عائلات رموز التحديث (`Refresh Token`) وإلغائها وكشف إعادة الاستخدام.
-#[derive(Debug, Default)]
+/// مخزن محدود السعة وواعٍ بالـ `TTL` لتتبع عائلات رموز التحديث (`Refresh Token`) وإلغائها وكشف إعادة الاستخدام مع التصفير عند الإسقاط (`ZeroizeOnDrop`).
+#[derive(ZeroizeOnDrop)]
 pub struct RefreshTokenStore {
-    /// الخريطة: `family_id -> active_jti` للرمز النشط حاليًا في كل عائلة.
-    active_by_family: HashMap<String, String>,
-    /// الخريطة: `jti -> family_id` لجميع الرموز الصادرة (النشطة والقديمة).
-    jti_to_family: HashMap<String, String>,
-    /// مجموعة `jti` الملغاة صراحةً.
-    revoked_jtis: HashSet<String>,
-    /// مجموعة العائلات الملغاة بالكامل بعد كشف إعادة الاستخدام.
-    revoked_families: HashSet<String>,
+    active_by_family: MonotonicKeyedTtlStore<RefreshFamilyDomain, Zeroizing<String>>,
+    jti_to_family: MonotonicKeyedTtlStore<RefreshJtiDomain, Zeroizing<String>>,
+    revoked_jtis: MonotonicKeyedTtlStore<RevokedJtiDomain, Zeroizing<()>>,
+    revoked_families: MonotonicKeyedTtlStore<RevokedFamilyDomain, Zeroizing<()>>,
+}
+
+impl fmt::Debug for RefreshTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RefreshTokenStore")
+            .field("active_families", &self.active_by_family.len())
+            .field("tracked_jtis", &self.jti_to_family.len())
+            .finish()
+    }
+}
+
+impl Default for RefreshTokenStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RefreshTokenStore {
-    /// ينشئ مخزنًا فارغًا.
+    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية ([`DEFAULT_MAX_REFRESH_ENTRIES`]).
+    pub fn try_new() -> Result<Self, RotationError> {
+        Self::try_with_capacity(DEFAULT_MAX_REFRESH_ENTRIES)
+    }
+
+    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق بـ [`RotationError::CapacityExceeded`]).
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RotationError> {
+        Ok(Self {
+            active_by_family: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| RotationError::RngUnavailable)?,
+            jti_to_family: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| RotationError::RngUnavailable)?,
+            revoked_jtis: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| RotationError::RngUnavailable)?,
+            revoked_families: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| RotationError::RngUnavailable)?,
+        })
+    }
+
+    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية.
     pub fn new() -> Self {
-        Self::default()
+        Self::try_new().expect("OS CSPRNG unavailable while initializing RefreshTokenStore")
     }
 
-    /// يُصدر رمز تحديث ابتدائيًا (`initial_jti`) لعائلة جلسة جديدة (`family_id`).
-    pub fn issue_family(&mut self, family_id: &str, initial_jti: &str) {
-        self.active_by_family
-            .insert(family_id.to_string(), initial_jti.to_string());
-        self.jti_to_family
-            .insert(initial_jti.to_string(), family_id.to_string());
+    /// يقلّم قيود رموز التحديث المنتهية عند `now_unix` ويعيد عدد القيود المُزالة.
+    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
+        self.active_by_family.prune_expired(now_unix)
+            + self.jti_to_family.prune_expired(now_unix)
+            + self.revoked_jtis.prune_expired(now_unix)
+            + self.revoked_families.prune_expired(now_unix)
     }
 
-    /// يلغي معرّف رمز واحد (`jti`) صراحةً.
-    pub fn revoke_jti(&mut self, _jti: &str) {
-        todo!("implement RefreshTokenStore::revoke_jti")
+    /// يُصدر رمز تحديث ابتدائيًا (`initial_jti`) لعائلة جديدة مع فحص `now_unix.checked_add(ttl_secs)` (`ClockOverflow`) وسقف السعة (`CapacityExceeded`).
+    pub fn issue_family_at(
+        &mut self,
+        _family_id: &str,
+        _initial_jti: &str,
+        _now_unix: u64,
+        _ttl_secs: u64,
+    ) -> Result<(), RotationError> {
+        let _ = (&mut self.active_by_family, &mut self.jti_to_family);
+        todo!("أصدر عائلة رمز تحديث جديدة محدودة السعة مع فحص ClockOverflow")
+    }
+
+    /// يُصدر رمز تحديث ابتدائيًا بالمهلة الافتراضية ([`DEFAULT_REFRESH_TOKEN_TTL_SECS`]).
+    pub fn issue_family(&mut self, family_id: &str, initial_jti: &str) -> Result<(), RotationError> {
+        self.issue_family_at(family_id, initial_jti, 0, DEFAULT_REFRESH_TOKEN_TTL_SECS)
+    }
+
+    /// يلغي معرّف رمز واحد (`jti`) صراحةً حتى `now_unix.checked_add(ttl_secs)`.
+    pub fn revoke_jti_at(
+        &mut self,
+        _jti: &str,
+        _now_unix: u64,
+        _ttl_secs: u64,
+    ) -> Result<(), RotationError> {
+        let _ = &mut self.revoked_jtis;
+        todo!("سجّل إلغاء jti بمدة صلاحية مُتحقَّق منها مع فحص ClockOverflow والسعة")
+    }
+
+    /// يلغي معرّف رمز واحد (`jti`) بالمهلة الافتراضية.
+    pub fn revoke_jti(&mut self, jti: &str) -> Result<(), RotationError> {
+        self.revoke_jti_at(jti, 0, DEFAULT_REFRESH_TOKEN_TTL_SECS)
     }
 
     /// يعيد `true` إذا كان `jti` ملغًى صراحةً أو كانت عائلته ملغاة.
     pub fn is_revoked(&self, _jti: &str) -> bool {
-        todo!("implement RefreshTokenStore::is_revoked")
+        let _ = (&self.jti_to_family, &self.revoked_jtis, &self.revoked_families);
+        todo!("تحقق مما إذا كان jti ملغًى صراحةً أو تنتمي عائلته إلى العائلات الملغاة")
     }
 
-    /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` مع كشف إعادة الاستخدام.
-    ///
-    /// **العقد والثوابت:**
-    /// - الرمز غير المسجَّل يُرفَض بـ `UnknownToken`، والرمز الملغى (أو المنتمي لعائلة ملغاة) يُرفَض بـ `Revoked`.
-    /// - تقديم رمز قديم غير نشط من عائلة صالحة يكشف إعادة الاستخدام (`TokenReuseDetected`) ويلغي العائلة بالكامل فورًا.
-    /// - عند النجاح يصبح `next_jti` هو الرمز النشط الوحيد للعائلة ويُسجَّل ضمنها.
-    pub fn rotate(&mut self, _presented_jti: &str, _next_jti: &str) -> Result<(), RotationError> {
+    /// يدوّر رمز تحديث نشطًا (`presented_jti`) إلى `next_jti` عند `now_unix` مع كشف إعادة الاستخدام وفحص `ClockOverflow` وسقف السعة.
+    pub fn rotate_at(
+        &mut self,
+        _presented_jti: &str,
+        _next_jti: &str,
+        _now_unix: u64,
+        _ttl_secs: u64,
+    ) -> Result<(), RotationError> {
         let _ = (
             &self.active_by_family,
             &self.jti_to_family,
             &self.revoked_jtis,
             &self.revoked_families,
         );
-        todo!("implement RefreshTokenStore::rotate")
+        todo!("دوّر رمز التحديث مع كشف إعادة الاستخدام وإلغاء العائلة وفحص ClockOverflow")
+    }
+
+    /// يدوّر رمز تحديث نشطًا بالمهلة الافتراضية.
+    pub fn rotate(&mut self, presented_jti: &str, next_jti: &str) -> Result<(), RotationError> {
+        self.rotate_at(presented_jti, next_jti, 0, DEFAULT_REFRESH_TOKEN_TTL_SECS)
     }
 }
 
@@ -110,6 +190,12 @@ pub enum JtiRevocationError {
         store_leeway_secs: u64,
         policy_leeway_secs: u64,
     },
+    /// امتلاء سعة قائمة الإلغاء (فشل مغلق).
+    CapacityExceeded,
+    /// فيض حسابي عند جمع `expires_at_unix + max_leeway_secs` (فشل مغلق بدل `saturating_add`).
+    ClockOverflow,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
 }
 
 /// السقف الأقصى الافتراضي لهامش انحراف الساعة المضاف لقائمة إلغاء `jti` وتحقق `OIDC` (30 ثانية).
@@ -118,28 +204,48 @@ pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
 /// السقف الأقصى الافتراضي الموحّد لعمر رمز `JWT`/`OIDC` بالثواني (3600 ثانية = ساعة واحدة).
 pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;
 
-/// مخزن في الذاكرة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء شامل لهامش الساعة (`TTL + leeway`) وتقليم دوري.
-#[derive(Debug)]
+/// مخزن محدود السعة لإلغاء رموز الوصول (`jti` Denylist) مع وقت انتهاء مُتحقَّق منه (`checked_add`) وتقليم دوري و`ZeroizeOnDrop`.
+#[derive(ZeroizeOnDrop)]
 pub struct JtiRevocationStore {
-    /// الخريطة: `jti -> retain_until_unix` (`expires_at_unix.saturating_add(max_leeway_secs)`).
-    entries: HashMap<String, u64>,
-    /// هامش انحراف الساعة المضاف تلقائيًا لحماية نافذة الإلغاء من بعث الرموز الملغاة.
+    entries: MonotonicKeyedTtlStore<JtiRevocationDomain, Zeroizing<u64>>,
+    #[zeroize(skip)]
     max_leeway_secs: u64,
+}
+
+impl fmt::Debug for JtiRevocationStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JtiRevocationStore")
+            .field("entries_len", &self.entries.len())
+            .field("max_leeway_secs", &self.max_leeway_secs)
+            .finish()
+    }
 }
 
 impl Default for JtiRevocationStore {
     fn default() -> Self {
-        Self {
-            entries: HashMap::new(),
-            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
-        }
+        Self::new()
     }
 }
 
 impl JtiRevocationStore {
+    /// ينشئ مخزن إلغاء فارغًا بالسعة والهامش الافتراضيين.
+    pub fn try_new() -> Result<Self, JtiRevocationError> {
+        Self::try_with_capacity(DEFAULT_MAX_REVOCATION_ENTRIES)
+    }
+
+    /// ينشئ مخزن إلغاء فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء).
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, JtiRevocationError> {
+        let entries = MonotonicKeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+            .map_err(|_| JtiRevocationError::RngUnavailable)?;
+        Ok(Self {
+            entries,
+            max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+        })
+    }
+
     /// ينشئ مخزن إلغاء فارغًا بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
     pub fn new() -> Self {
-        Self::default()
+        Self::try_new().expect("OS CSPRNG unavailable while initializing JtiRevocationStore")
     }
 
     /// ينشئ مخزن إلغاء فارغًا بهامش مخصّص لا يتجاوز `DEFAULT_JWT_MAX_LEEWAY_SECS` (يعيد `None` إذا تجاوز السقف).
@@ -147,8 +253,13 @@ impl JtiRevocationStore {
         if max_leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS {
             return None;
         }
+        let entries = MonotonicKeyedTtlStore::try_new(
+            DEFAULT_MAX_REVOCATION_ENTRIES,
+            OverflowPolicy::RejectOnFull,
+        )
+        .ok()?;
         Some(Self {
-            entries: HashMap::new(),
+            entries,
             max_leeway_secs,
         })
     }
@@ -168,19 +279,18 @@ impl JtiRevocationStore {
         self.entries.is_empty()
     }
 
-    /// يُلغي `jti` حتى `retain_until_unix = expires_at_unix.saturating_add(self.max_leeway_secs)`
-    /// (إذا وُجد قيد سابق يُحتفَظ بوقت الاحتفاظ الأطول) حتى لا يُبعَث الرمز أثناء نافذة هامش الساعة.
-    pub fn revoke_until(&mut self, _jti: &str, _expires_at_unix: u64) {
-        let _ = (&self.entries, self.max_leeway_secs);
-        todo!("implement JtiRevocationStore::revoke_until")
+    /// يُلغي `jti` حتى `retain_until_unix = expires_at_unix.checked_add(self.max_leeway_secs)`
+    /// (رافضًا الفيض بـ [`JtiRevocationError::ClockOverflow`] وامتلاء السعة بـ [`JtiRevocationError::CapacityExceeded`]).
+    pub fn revoke_until(
+        &mut self,
+        _jti: &str,
+        _expires_at_unix: u64,
+    ) -> Result<(), JtiRevocationError> {
+        let _ = (&mut self.entries, self.max_leeway_secs);
+        todo!("سجّل إلغاء jti بجمع مُتحقَّق منه checked_add ورفض ClockOverflow وCapacityExceeded")
     }
 
     /// يتحقق بفشل مغلق (`Fail-Closed`) مما إذا كان `jti` مسموحًا به عند `now_unix` مع سياسة `policy_leeway_secs`.
-    ///
-    /// **العقد وحالات الحافة:**
-    /// - إذا كان هامش احتفاظ المخزن أصغر من `policy_leeway_secs` يُرفَض الطلب فورًا بـ `LeewayMismatch` قبل أي فحص آخر.
-    /// - `jti` الفارغ أو المسافات فقط يُرفَض بـ `MissingJti`.
-    /// - يبقى أي `jti` ملغى مرفوضًا بـ `Revoked` طوال نافذة احتفاظه مع أخذ الإزاحة الخلفية للهامش بالحسبان دون فيضان سالب.
     pub fn check_allowed(
         &self,
         _jti: &str,
@@ -188,103 +298,13 @@ impl JtiRevocationStore {
         _policy_leeway_secs: u64,
     ) -> Result<(), JtiRevocationError> {
         let _ = (&self.entries, self.max_leeway_secs);
-        todo!("implement JtiRevocationStore::check_allowed")
+        todo!("تحقق من هامش السياسة وjti غير الفارغ وحالة الإلغاء بفشل مغلق")
     }
 
     /// يقلّم القيود التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`) ويعيد عدد القيود المُزالة.
-    ///
-    /// لا يجوز حذف القيد عند `expires_at_unix` وحده ما دام ضمن نافذة `max_leeway_secs`.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
-        let _ = (&self.entries, self.max_leeway_secs);
-        todo!("implement JtiRevocationStore::prune_expired")
-    }
-}
-
-/// قائمة الخوارزميات المسموحة مسبقًا لمفاتيح `JWKS` غير المتماثلة قبل أي بحث في ذاكرة التخزين المؤقت أو تحديث.
-pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];
-
-/// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JwksResolveError {
-    /// الخوارزمية المعلنة في الترويسة (`header_alg`) أو داخل مدخل `JWKS` غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS`.
-    UnsupportedAlgorithm,
-    /// معرّف المفتاح `kid` يحتوي محارف أو مسارات غير آمنة أو يتجاوز 128 بايت.
-    UnsafeKeyId,
-    /// معرّف المفتاح `kid` غير موجود حتى بعد محاولة التحديث أو أثناء فترة التبريد.
-    UnknownKeyId,
-    /// خوارزمية الترويسة (`alg`) لا تطابق الخوارزمية المثبّتة للمفتاح داخل `JWKS`.
-    AlgorithmMismatch,
-    /// فشل جلب مفاتيح `JWKS` من المصدر.
-    RefreshFailed,
-    /// عادت قائمة مفاتيح `JWKS` فارغة (`[]`)، فتُرفض دون مسح التخزين المؤقت الصالح.
-    EmptyJwks,
-    /// تحتوي استجابة `JWKS` أو الطلب على معرّف `kid` فارغ، فيُرفض دون مسح التخزين المؤقت الصالح.
-    EmptyKeyId,
-    /// تحتوي استجابة `JWKS` أو المفاتيح المبدئية على معرّف `kid` مكرر، فتُرفض دون مسح التخزين المؤقت الصالح.
-    DuplicateKeyId,
-}
-
-/// يتحقق نقيًا بـ `std` من أمان معرّف المفتاح `kid` قبل أي بحث أو تحديث `JWKS`:
-///
-/// - يرفض `kid` الفارغ بـ `Err(JwksResolveError::EmptyKeyId)`.
-/// - يرفض `"."` أو `".."` أو أي طول يتجاوز `128` بايت أو أي محرف خارج `[A-Za-z0-9._-]`
-///   (بما في ذلك `/` و`\` و`\0` والمسافات) بـ `Err(JwksResolveError::UnsafeKeyId)`.
-pub fn validate_safe_kid(_kid: &str) -> Result<(), JwksResolveError> {
-    todo!("implement validate_safe_kid")
-}
-
-/// ذاكرة تخزين مؤقت مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
-/// لمنع تضخيم الحرمان من الخدمة (`DoS Amplification`) عند إغراق `kid` عشوائية.
-#[derive(Debug)]
-pub struct JwksCache {
-    keys: HashMap<String, String>,
-    cooldown_secs: u64,
-    last_refresh_unix: Option<u64>,
-}
-
-impl JwksCache {
-    /// ينشئ ذاكرة تخزين مؤقت `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني بفشل مغلق (`Fail-Closed`).
-    ///
-    /// - يسمح بقائمة مبدئية فارغة (`&[]`) لبدء التشغيل الكسول.
-    /// - يرفض أي `kid` فارغ (`EmptyKeyId`) أو غير آمن (`UnsafeKeyId`) أو مكرر (`DuplicateKeyId`)،
-    ///   وأي خوارزمية مبدئية غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`).
-    pub fn try_new(
-        _initial_keys: &[(&str, &str)],
-        _cooldown_secs: u64,
-    ) -> Result<Self, JwksResolveError> {
-        todo!("implement JwksCache::try_new")
-    }
-
-    /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ ذاكرة تخزين مؤقت `JWKS` بفشل مغلق.
-    pub fn new(
-        initial_keys: &[(&str, &str)],
-        cooldown_secs: u64,
-    ) -> Result<Self, JwksResolveError> {
-        Self::try_new(initial_keys, cooldown_secs)
-    }
-
-    /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`.
-    ///
-    /// **الثوابت الأمنية والعقد:**
-    /// - **حارس ما قبل ذاكرة التخزين المؤقت والتبريد:** أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`)
-    ///   أو `kid` غير آمن (`EmptyKeyId`/`UnsafeKeyId`) يُرفَض قبل البحث في ذاكرة التخزين المؤقت أو استدعاء `refresh` أو استهلاك التبريد.
-    /// - **المسار السريع:** `kid` الموجود في ذاكرة التخزين المؤقت لا يستدعي `refresh` ويُفحَص ضد خوارزميته المثبّتة (`AlgorithmMismatch`).
-    /// - **المسار البطيء والتبريد:** عند غياب `kid` لا يُستدعى `refresh` ما لم تنقضِ `cooldown_secs` منذ آخر محاولة
-    ///   (`UnknownKeyId`). كل استدعاء لـ `refresh` يختم طابع التبريد حتى عند الفشل (`RefreshFailed`) أو الحمولة الفارغة
-    ///   (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`) دون المساس بالتخزين المؤقت السليم.
-    pub fn resolve_and_pin_alg<F>(
-        &mut self,
-        _kid: &str,
-        _header_alg: &str,
-        _now_unix: u64,
-        _refresh: F,
-    ) -> Result<(), JwksResolveError>
-    where
-        F: FnOnce() -> Option<Vec<(String, String)>>,
-    {
-        let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
-        todo!("implement JwksCache::resolve_and_pin_alg")
+        let _ = (&mut self.entries, self.max_leeway_secs);
+        todo!("قلّم قيود إلغاء jti المنتهية بعد انقضاء هامش الساعة")
     }
 }
 
@@ -380,7 +400,7 @@ impl AuthToken<Unverified> {
         _policy_leeway_secs: u64,
     ) -> Result<AuthToken<Verified>, JtiRevocationError> {
         let _ = (self.subject, self.jti, self._state);
-        todo!("implement AuthToken::verify")
+        todo!("تحقق من الرمز عبر JtiRevocationStore للانتقال إلى AuthToken<Verified>")
     }
 }
 
@@ -426,9 +446,7 @@ pub enum SignedTokenError {
 ///
 /// > **ملاحظة إنتاجية:** للتمرين الخالي من التبعيات فقط؛ في الإنتاج استخدم `HMAC-SHA256` أو `Ed25519`/`PASETO v4`.
 pub fn compute_claims_mac(_key: &[u8; 32], _claims: &TokenClaims) -> [u8; 32] {
-    todo!(
-        "implement compute_claims_mac covering sub, jti, roles, and exp with PAE length-prefixing"
-    )
+    todo!("احسب بصمة MAC بترميز PAE فوق sub وjti وroles وexp مربوطةً بالمفتاح")
 }
 
 /// رمز مصادقة موقَّع بنمط `Sealed Typestate` يربط الحالة المُتحقَّق منها (`Verified`)
@@ -520,7 +538,7 @@ impl SignedAuthToken<Unverified> {
         _policy_leeway_secs: u64,
     ) -> Result<SignedAuthToken<Verified>, SignedTokenError> {
         let _ = (self.claims, self.mac, self._state);
-        todo!("implement SignedAuthToken::verify")
+        todo!("تحقق من بصمة MAC بزمن ثابت ثم الصلاحية ثم قائمة إلغاء jti للانتقال إلى Verified")
     }
 }
 

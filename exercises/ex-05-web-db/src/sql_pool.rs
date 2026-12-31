@@ -41,12 +41,12 @@ impl PreparedQuery {
 
     /// اربط قيمة نصية (`SqlParam::Text`) كمعامل دون دمجها في قالب SQL.
     pub fn bind_text(self, _value: &str) -> Self {
-        todo!("implement PreparedQuery::bind_text")
+        todo!("اربط القيمة النصية داخل PreparedQuery دون دمجها في نص الاستعلام")
     }
 
     /// اربط قيمة عددية (`SqlParam::Int`) كمعامل.
     pub fn bind_int(self, _value: i64) -> Self {
-        todo!("implement PreparedQuery::bind_int")
+        todo!("اربط القيمة العددية داخل PreparedQuery كمعامل SQL")
     }
 }
 
@@ -59,7 +59,7 @@ impl PreparedQuery {
 /// - إذا وُجد `role`: أضف `SqlParam::Text(role)` والشرط `role = $<idx>`.
 /// - ادمج الشروط بـ `" AND "` مع ترقيم متسلسل يبدأ دائمًا من `$1`؛ وعند غياب الشرطين أعد `(String::new(), Vec::new())`.
 pub fn build_where_filter(_min_age: Option<i64>, _role: Option<&str>) -> (String, Vec<SqlParam>) {
-    todo!("implement build_where_filter")
+    todo!("ابنِ جملة WHERE معلَّمة بترقيم متسلسل يبدأ من $1 وفق الشروط المعطاة")
 }
 
 /// سجل عميل في جدول `customers` لتمرين ربط الجداول (`INNER JOIN` بـ Hash Join).
@@ -92,7 +92,7 @@ pub fn hash_inner_join_orders(
     _customers: &[CustomerRecord],
     _orders: &[OrderRecord],
 ) -> Vec<JoinedOrderRecord> {
-    todo!("implement hash_inner_join_orders using a HashMap build/probe phase")
+    todo!("نفّذ ربط INNER JOIN للطلبات مع العملاء بمرحلتَي البناء والاستعلام مع الحفاظ على الترتيب")
 }
 
 // ============================================================================
@@ -155,7 +155,7 @@ impl Pool {
     /// - وإلا زد `self.active` بمقدار `1` وأعد `Ok(PoolGuard { pool: self })`.
     pub fn acquire(&self) -> Result<PoolGuard<'_>, PoolError> {
         let _ = (self.active.get(), self.max_connections);
-        todo!("implement Pool::acquire")
+        todo!("احجز فتحة اتصال من Pool وأعد PoolGuard أو PoolError::Exhausted عند الامتلاء")
     }
 }
 

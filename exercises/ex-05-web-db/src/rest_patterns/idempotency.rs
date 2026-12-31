@@ -353,7 +353,7 @@ impl IdempotencyLease<'_> {
     pub fn complete(mut self, _response: CachedResponse) -> Result<(), RestPatternError> {
         self.settled = true;
         let _ = (self.store, &self.scoped_key, self.generation, _response);
-        todo!("implement IdempotencyLease::complete")
+        todo!("أكمل الحجز في IdempotencyLease::complete إذا طابق الجيل وكان جاريًا")
     }
 
     /// يحرّر الحجز صراحةً عند فشل عابر قبل تنفيذ الأثر الجانبي فقط إذا وُجد السجل لـ `self.scoped_key`
@@ -361,7 +361,7 @@ impl IdempotencyLease<'_> {
     pub fn abort(mut self) -> Result<(), RestPatternError> {
         self.settled = true;
         let _ = (self.store, &self.scoped_key, self.generation);
-        todo!("implement IdempotencyLease::abort")
+        todo!("حرّر الحجز في IdempotencyLease::abort إذا طابق الجيل وكان جاريًا")
     }
 }
 
@@ -505,6 +505,6 @@ impl IdempotencyStore {
             }),
         );
         drop(state);
-        todo!("implement IdempotencyStore::begin")
+        todo!("نفّذ IdempotencyStore::begin بعزل المستأجر وكشف التعارض والتقليم الدوري")
     }
 }

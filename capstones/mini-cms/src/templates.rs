@@ -1,5 +1,5 @@
-//! Safe HTML rendering with Askama auto-escaping, pulldown-cmark + ammonia
-//! Markdown sanitization, and per-request CSP nonces — Stage 3 starter stubs.
+//! تصيير HTML الآمن بالهروب التلقائي عبر Askama وتعقيم Markdown عبر `pulldown-cmark` + `ammonia`
+//! وتوليد رموز CSP العشوائية لكل طلب — قوالب البدء للمرحلة 3.
 
 use std::fmt;
 use std::ops::Deref;
@@ -10,38 +10,38 @@ use askama::Template;
 use crate::error::CmsError;
 pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce};
 
-/// Converts untrusted Markdown into strictly sanitized HTML using `pulldown-cmark` + `ammonia`.
+/// يحوّل نص Markdown غير الموثوق إلى HTML معقَّم بصرامة باستخدام `pulldown-cmark` و`ammonia`.
 pub fn render_markdown_safe(markdown: &str) -> String {
     let _ = (markdown, pulldown_cmark::Options::empty, ammonia::clean);
-    todo!("Stage 3: render Markdown with pulldown-cmark and sanitize HTML with ammonia")
+    todo!("المرحلة 3: صيّر Markdown عبر `pulldown-cmark` وعقّم الناتج عبر `ammonia`")
 }
 
-/// Generates a 128-bit cryptographically random Base64URL nonce for per-request CSP headers.
+/// يولّد nonce عشوائيًا تشفيريًا بطول 128 بت مرمّزًا بـ Base64URL لترويسات CSP لكل طلب.
 pub fn generate_csp_nonce() -> Result<CspNonce, CmsError> {
     let _ = (
         token_primitives::base64url_encode_into,
         CspNonce::from_array,
     );
-    todo!("Stage 3: generate 16 CSPRNG bytes and encode into a 22-byte stack CspNonce")
+    todo!("المرحلة 3: ولّد 16 بايتًا عشوائيًا من CSPRNG ورمّزها داخل `CspNonce` بطول 22 بايت على المكدس")
 }
 
-/// Builds a strict Content-Security-Policy header using a per-request nonce
-/// without `unsafe-inline` or `unsafe-eval`.
+/// يبني ترويسة `Content-Security-Policy` صارمة باستخدام nonce مخصّص لكل طلب
+/// دون `unsafe-inline` أو `unsafe-eval`.
 pub fn build_csp_header(nonce: &str) -> CspHeader {
     let _ = (nonce, CspHeader::try_from_nonce);
     todo!(
-        "Stage 3: format strict CSP header with script-src 'nonce-...' and frame-ancestors 'none' in a stack buffer"
+        "المرحلة 3: نسّق ترويسة CSP صارمة تتضمن `script-src 'nonce-...'` و`frame-ancestors 'none'` على المكدس"
     )
 }
 
-/// Shared pre-sanitized HTML body produced exclusively by [`render_markdown_safe`].
+/// متن HTML معقَّم مسبقًا ومشترك تُنتجه حصرًا دالة [`render_markdown_safe`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SanitizedHtml(Arc<str>);
 
 impl SanitizedHtml {
     pub fn from_markdown(markdown: &str) -> Self {
         let _ = markdown;
-        todo!("Stage 3: wrap render_markdown_safe(markdown) in Arc<str>")
+        todo!("المرحلة 3: غلّف ناتج `render_markdown_safe(markdown)` داخل `Arc<str>`")
     }
 
     pub fn as_str(&self) -> &str {
@@ -63,7 +63,7 @@ impl fmt::Display for SanitizedHtml {
     }
 }
 
-/// Bounded in-memory cache of pre-sanitized HTML keyed by `(content_id, version)` — starter stub.
+/// ذاكرة تخزين مؤقت محدودة في الذاكرة لمتن HTML المعقَّم مسبقًا مفهرَسة بـ `(content_id, version)` — قالب البدء.
 #[derive(Debug, Default)]
 pub struct SanitizedHtmlCache {
     _private: (),
@@ -77,16 +77,16 @@ impl SanitizedHtmlCache {
 
     pub fn get(&self, content_id: &str, version: i64) -> Option<SanitizedHtml> {
         let _ = (content_id, version);
-        todo!("Stage 3: look up cached sanitized HTML by (content_id, version)")
+        todo!("المرحلة 3: ابحث عن متن HTML المعقَّم المخزَّن مؤقتًا بالمفتاح `(content_id, version)`")
     }
 
     pub fn get_or_render(&self, content_id: &str, version: i64, body_md: &str) -> SanitizedHtml {
         let _ = (content_id, version, body_md);
-        todo!("Stage 3: return cached sanitized HTML or render and cache body_md")
+        todo!("المرحلة 3: أعد HTML المعقَّم من الذاكرة المؤقتة أو صيّر `body_md` وخزّنه مؤقتًا")
     }
 }
 
-/// Askama template for rendering a published post page.
+/// قالب Askama لتصيير صفحة منشور عام منشور.
 #[derive(Template)]
 #[template(path = "post.html")]
 pub struct PostPageTemplate<'a> {
@@ -99,7 +99,7 @@ pub struct PostPageTemplate<'a> {
 }
 
 impl<'a> PostPageTemplate<'a> {
-    /// Builds a `PostPageTemplate` by sanitizing the untrusted Markdown body at construction time.
+    /// يبني [`PostPageTemplate`] بتعقيم متن Markdown غير الموثوق عند الإنشاء.
     pub fn new(
         title: &'a str,
         slug: &'a str,
@@ -109,10 +109,10 @@ impl<'a> PostPageTemplate<'a> {
         csp_nonce: &'a str,
     ) -> Self {
         let _ = (title, slug, author_name, version, raw_markdown, csp_nonce);
-        todo!("Stage 3: sanitize raw_markdown and construct PostPageTemplate")
+        todo!("المرحلة 3: عقّم `raw_markdown` وأنشئ `PostPageTemplate`")
     }
 
-    /// Builds a `PostPageTemplate` from pre-sanitized shared HTML.
+    /// يبني [`PostPageTemplate`] من متن HTML مشترك معقَّم مسبقًا.
     pub fn from_sanitized(
         title: &'a str,
         slug: &'a str,
@@ -129,10 +129,10 @@ impl<'a> PostPageTemplate<'a> {
             sanitized_body_html,
             csp_nonce,
         );
-        todo!("Stage 3: construct PostPageTemplate from pre-sanitized HTML")
+        todo!("المرحلة 3: أنشئ `PostPageTemplate` من متن HTML المعقَّم مسبقًا")
     }
 
-    /// Renders the HTML page with Askama compile-time escaping.
+    /// يصيّر صفحة HTML مع الهروب التلقائي لـ Askama وقت الترجمة.
     pub fn render_html(&self) -> Result<String, CmsError> {
         let _ = (
             self.title,
@@ -142,18 +142,18 @@ impl<'a> PostPageTemplate<'a> {
             &self.sanitized_body_html,
             self.csp_nonce,
         );
-        todo!("Stage 3: render PostPageTemplate via askama::Template::render")
+        todo!("المرحلة 3: صيّر `PostPageTemplate` عبر `askama::Template::render`")
     }
 }
 
-/// Summary item for the public posts index page.
+/// عنصر ملخّص لصفحة فهرس المنشورات العامة.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostSummaryItem {
     pub slug: String,
     pub title: String,
 }
 
-/// Askama template for rendering the public posts list page.
+/// قالب Askama لتصيير صفحة قائمة المنشورات العامة.
 #[derive(Template)]
 #[template(path = "post_list.html")]
 pub struct PostListTemplate<'a> {
@@ -163,8 +163,8 @@ pub struct PostListTemplate<'a> {
 }
 
 impl PostListTemplate<'_> {
-    /// Renders the public posts list HTML page.
+    /// يصيّر صفحة HTML لقائمة المنشورات العامة.
     pub fn render_html(&self) -> Result<String, CmsError> {
-        todo!("Stage 3: render PostListTemplate via askama::Template::render")
+        todo!("المرحلة 3: صيّر `PostListTemplate` عبر `askama::Template::render`")
     }
 }

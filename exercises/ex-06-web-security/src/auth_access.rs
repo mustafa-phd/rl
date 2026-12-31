@@ -14,6 +14,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use secret_primitives::SecretString;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 // ============================================================================
 // التمرين 1 (درسا 6.1 و 6.3): المقارنة ثابتة الزمن لرموز CSRF و HMAC و OTP
@@ -378,12 +379,15 @@ pub fn authorize_tenant_resource(
 // التمرين 5 (درس 6.2): غلاف حجب الأسرار (Secret<T>)
 // ============================================================================
 
-/// غلاف آمن للأسرار (مفاتيح API، كلمات المرور، رموز الجلسات) يحجب القيمة في `Debug` و `Display`.
+/// غلاف آمن للأسرار (مفاتيح API، كلمات المرور، رموز الجلسات) يحجب القيمة في `Debug` و `Display`
+/// ويصفّر الذاكرة تلقائيًا عند الإسقاط (`Drop` + `ZeroizeOnDrop`).
 ///
 /// القواعد المطلوبة:
+/// - يشترط النوع الداخلي `T: Zeroize` لتصفير البايتات الحساسة حتميًا عند الإسقاط.
 /// - [`Secret::new`] يغلّف القيمة السرية دون فضحها.
 /// - [`Secret::expose_secret`] يعيد مرجعًا صريحًا `&T` عند الحاجة المقصودة فقط.
 /// - كلٌّ من `fmt::Debug` و `fmt::Display` يكتبان `"[REDACTED]"` دائمًا ولا يطبعان القيمة الداخلية أبدًا.
+/// - عند إسقاط [`Secret<T>`] يُستدعى `self.0.zeroize()` تلقائيًا داخل `Drop` مع تنفيذ `ZeroizeOnDrop`.
 ///
 /// محاولة بناء أو قراءة الحقل الداخلي مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
 /// ```compile_fail,E0451
@@ -393,10 +397,10 @@ pub fn authorize_tenant_resource(
 ///     Secret { 0: String::from("raw-secret") }
 /// }
 /// ```
-pub struct Secret<T>(#[allow(dead_code)] T);
+pub struct Secret<T: Zeroize>(#[allow(dead_code)] T);
 
-impl<T> Secret<T> {
-    /// يغلّف قيمة سرية لمنع تسريبها العرضي في السجلات.
+impl<T: Zeroize> Secret<T> {
+    /// يغلّف قيمة سرية لمنع تسريبها العرضي في السجلات وتصفيرها عند الإسقاط.
     pub fn new(_value: T) -> Self {
         todo!("أكمل Secret::new وفق المواصفة")
     }
@@ -407,13 +411,21 @@ impl<T> Secret<T> {
     }
 }
 
-impl<T> fmt::Debug for Secret<T> {
+impl<T: Zeroize> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> ZeroizeOnDrop for Secret<T> {}
+
+impl<T: Zeroize> fmt::Debug for Secret<T> {
     fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
         todo!("أكمل fmt::Debug لـ Secret وفق المواصفة")
     }
 }
 
-impl<T> fmt::Display for Secret<T> {
+impl<T: Zeroize> fmt::Display for Secret<T> {
     fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
         todo!("أكمل fmt::Display لـ Secret وفق المواصفة")
     }

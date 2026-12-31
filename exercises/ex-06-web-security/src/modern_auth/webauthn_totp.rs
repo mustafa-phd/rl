@@ -1,6 +1,17 @@
 use super::ModernAuthError;
 use std::collections::HashMap;
 use std::fmt;
+use ttl_store::keyed::MonotonicKeyedTtlStore;
+use ttl_store::OverflowPolicy;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
+
+ttl_store::define_key_domains! {
+    /// نطاق معرّفات المستخدمين في حارس منع إعادة استخدام `TOTP`.
+    pub(crate) TotpReplayDomain => b"ex06.modern_auth.totp_replay",
+}
+
+/// السقف الافتراضي لعدد سجلات منع إعادة تشغيل `TOTP` النشطة في الذاكرة.
+pub const DEFAULT_MAX_TOTP_REPLAY_ENTRIES: usize = 10_000;
 
 // ============================================================================
 // التمرين 2 (درس 6.1ب): مدقّق WebAuthn / Passkeys (WebAuthnVerifier)
@@ -226,28 +237,78 @@ impl WebAuthnVerifier {
 // التمرين 3 (درس 6.1ب): حارس منع إعادة استخدام TOTP (TotpReplayGuard)
 // ============================================================================
 
-/// حارس يمنع إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أي نافذة أقدم لكل مستخدم،
-/// ويفرض حدود انحراف زمني مشبَعة حول `current_step` لمنع قفل الحساب بقيم مثل `u64::MAX`.
-#[derive(Debug, Default)]
+/// حارس محدود السعة وواعٍ بانتهاء النافذة (`TTL`) والرتابة الزمنية (`MonotonicKeyedTtlStore`)
+/// يمنع إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أي نافذة أقدم لكل مستخدم،
+/// ويصفّر حالته تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
+#[derive(ZeroizeOnDrop)]
 pub struct TotpReplayGuard {
     #[allow(dead_code)]
-    last_accepted_step: HashMap<u64, u64>,
+    last_accepted_step: MonotonicKeyedTtlStore<TotpReplayDomain, Zeroizing<u64>>,
+}
+
+impl fmt::Debug for TotpReplayGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpReplayGuard")
+            .field("last_accepted_step", &self.last_accepted_step)
+            .finish()
+    }
+}
+
+impl Default for TotpReplayGuard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TotpReplayGuard {
-    /// ينشئ حارسًا جديدًا.
+    /// ينشئ حارسًا جديدًا بالسعة الافتراضية ([`DEFAULT_MAX_TOTP_REPLAY_ENTRIES`]) دون `panic!`.
+    pub fn try_new() -> Result<Self, ModernAuthError> {
+        Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
+    }
+
+    /// ينشئ حارسًا جديدًا بسقف سعة صريح (فشل مغلق عند الامتلاء بـ [`ModernAuthError::CapacityExceeded`]).
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, ModernAuthError> {
+        Ok(Self {
+            last_accepted_step: MonotonicKeyedTtlStore::try_new(
+                max_entries,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| ModernAuthError::RngUnavailable)?,
+        })
+    }
+
+    /// ينشئ حارسًا جديدًا بالسعة الافتراضية (يفضّل في الإنتاج استخدام [`TotpReplayGuard::try_new`]).
     pub fn new() -> Self {
-        Self::default()
+        Self::try_new().expect("OS CSPRNG unavailable while initializing TotpReplayGuard")
     }
 
     /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.
     pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
-        self.last_accepted_step.get(&user_id).copied()
+        let user_key = user_id.to_be_bytes();
+        self.last_accepted_step.get(&user_key[..]).map(|v| **v)
     }
 
-    /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف `[current_step - max_skew, current_step + max_skew]`
-    /// بحساب مشبَع يمنع الفيض (وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة)
-    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`ModernAuthError::TotpReplayDetected`]).
+    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند `current_step` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired(&mut self, current_step: u64) -> usize {
+        self.last_accepted_step.prune_expired(current_step)
+    }
+
+    /// يعيد عدد سجلات المستخدمين المتتبَّعة حاليًا في الحارس.
+    pub fn len(&self) -> usize {
+        self.last_accepted_step.len()
+    }
+
+    /// يعيد `true` إذا لم توجد أي سجلات متتبَّعة حاليًا.
+    pub fn is_empty(&self) -> bool {
+        self.last_accepted_step.is_empty()
+    }
+
+    /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف حول العلامة المائية الرتيبة
+    /// (`[effective_step - max_skew, effective_step + max_skew]` بحساب مشبَع يمنع الفيضان،
+    /// وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة)
+    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`ModernAuthError::TotpReplayDetected`])،
+    /// مع تسجيل انتهاء النافذة بجمع مُتحقَّق منه (`checked_add`) والرفض بفشل مغلق عند امتلاء السعة
+    /// ([`ModernAuthError::CapacityExceeded`]).
     pub fn accept_step(
         &mut self,
         _user_id: u64,

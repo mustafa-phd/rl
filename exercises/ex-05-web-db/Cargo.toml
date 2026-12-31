@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 secret-primitives.workspace = true
+ttl-store = { workspace = true, features = ["keyed"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 ex-guard-kit = { workspace = true, features = ["taint"] }

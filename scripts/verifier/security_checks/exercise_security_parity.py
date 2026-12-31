@@ -196,6 +196,30 @@ def _verify_wave42_raii_and_affine_leases(
                 errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::ack_lease` must consume `FencedLease`, not raw `u64`")
 
 
+def _verify_l5_l6_hardening_parity(repo_root: pathlib.Path, errors: List[str], scoped_crates: Optional[set[str]]) -> None:
+    """Enforce Zeroize/ZeroizeOnDrop, MonotonicKeyedTtlStore, and checked ClockOverflow in L5/L6 exercises."""
+    snap = get_active_snapshot(repo_root)
+    rel_of = lambda p: snap.rel_posix(p) if snap is not None else snapshot_rel_posix(p, repo_root)
+    if scoped_crates is None or "ex-06-web-security" in scoped_crates:
+        auth_rs = repo_root / "exercises" / "ex-06-web-security" / "src" / "auth_access.rs"
+        if snapshot_is_file(auth_rs):
+            rel, idx, code = rel_of(auth_rs), get_rust_symbol_index(auth_rs), lex_rust2024_via_audit(snapshot_read_text(auth_rs)).masked_code
+            if "struct Secret" in code and (not _has_non_test_drop_impl(idx, "Secret") or "ZeroizeOnDrop" not in code or not re.search(r"\bpub\s+struct\s+Secret\s*<\s*T\s*:\s*Zeroize\b", code)):
+                errors.append(f"{rel}: security-parity lint: `Secret<T: Zeroize>` must implement `Drop` (`zeroize()`) and `ZeroizeOnDrop`")
+        totp_rs = repo_root / "exercises" / "ex-06-web-security" / "src" / "modern_auth" / "webauthn_totp.rs"
+        if snapshot_is_file(totp_rs):
+            rel, code = rel_of(totp_rs), lex_rust2024_via_audit(snapshot_read_text(totp_rs)).masked_code
+            if "struct TotpReplayGuard" in code and ("MonotonicKeyedTtlStore" not in code or "ZeroizeOnDrop" not in code or re.search(r"\bhigh_water\s*:\s*HashMap\s*<", code)):
+                errors.append(f"{rel}: security-parity lint: `TotpReplayGuard` must use `MonotonicKeyedTtlStore` and `ZeroizeOnDrop` (not unbounded `HashMap`)")
+    if scoped_crates is None or "ex-05-web-db" in scoped_crates:
+        for rel_sub, guard_sym, names, bad_pat in (("web_forms.rs", "ServerSessionStore", "ServerSessionStore", r"\bsessions\s*:\s*HashMap\s*<|now_unix\.saturating_add\s*\(\s*ttl_secs\s*\)"), ("auth_tokens.rs", "RefreshTokenStore", "RefreshTokenStore/JtiRevocationStore", r"\b(?:records\s*:\s*HashMap\s*<\s*String\s*,\s*RefreshRecord|revoked\s*:\s*HashMap\s*<\s*String\s*,\s*u64)")):
+            target = repo_root / "exercises" / "ex-05-web-db" / "src" / rel_sub
+            if snapshot_is_file(target):
+                rel, code = rel_of(target), lex_rust2024_via_audit(snapshot_read_text(target)).masked_code
+                if guard_sym in code and (any(tok not in code for tok in ("MonotonicKeyedTtlStore", "ZeroizeOnDrop", "ClockOverflow")) or re.search(bad_pat, code)):
+                    errors.append(f"{rel}: security-parity lint: `{names}` must use `MonotonicKeyedTtlStore`, `ZeroizeOnDrop`, and checked `ClockOverflow`")
+
+
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -231,6 +255,8 @@ def verify_exercise_security_parity(
                     errors.append(f"{ex05_rel}: security-parity lint: missing {label} vector(s): {', '.join(missing_v)}")
             _verify_ex05_raii_drop_guards(ex05_src, repo_root, errors)
             _verify_ex05_session_cookie_parity(ex05_src, repo_root, errors)
+
+    _verify_l5_l6_hardening_parity(repo_root, errors, scoped_crates)
 
     if scoped_crates is None or "ex-09-constant-time" in scoped_crates:
         _verify_ex09_token_lifetime_parity(repo_root, errors)

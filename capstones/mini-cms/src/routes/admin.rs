@@ -1,4 +1,4 @@
-//! Authenticated Admin API handlers protected by typestate extractors — Stage 5 starter stubs.
+//! معالجات واجهة الإدارة المصادَق عليها والمحمية بمستخرجات الحالة النمطية — قوالب البدء للمرحلة 5.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -21,7 +21,7 @@ pub(super) async fn admin_create_content(
     req: ValidatedJson<CreateContentRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, headers, req);
-    todo!("Stage 5: create draft with Idempotency-Key + ETag replay and audit log")
+    todo!("المرحلة 5: أنشئ المسودة مع دعم إعادة التشغيل لـ `Idempotency-Key` و`ETag` وسجل التدقيق")
 }
 
 pub(super) async fn admin_update_content(
@@ -33,7 +33,7 @@ pub(super) async fn admin_update_content(
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers, req);
     todo!(
-        "Stage 5: parse If-Match ETag, match actor.projection() on EditScope, append revision, audit log"
+        "المرحلة 5: حلّل `If-Match ETag` وطابق `actor.projection()` مع `EditScope` ثم ألحق المراجعة وسجّل التدقيق"
     )
 }
 
@@ -45,7 +45,7 @@ pub(super) async fn admin_publish_content(
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers);
     todo!(
-        "Stage 5: replay Idempotency-Key, snapshot + before_publish hooks + optimistic publish + after_publish"
+        "المرحلة 5: أعد تشغيل `Idempotency-Key` واجلب اللقطة ونفّذ معترضات `before_publish` ثم النشر التفاؤلي و`after_publish`"
     )
 }
 
@@ -57,7 +57,7 @@ pub(super) async fn admin_rename_slug(
     req: ValidatedJson<RenameSlugRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers, req);
-    todo!("Stage 5: rename slug, record 301 redirect, and audit log")
+    todo!("المرحلة 5: بدّل المعرّف النصي `slug` وسجّل إعادة توجيه `301` وسجل التدقيق")
 }
 
 pub(super) async fn admin_upload_media(
@@ -81,12 +81,12 @@ pub(super) async fn admin_list_audit_logs(
     _actor: AuthorizedActor<CanReadAuditLogs>,
 ) -> Result<Response, CmsError> {
     let _ = state;
-    todo!("Stage 5: return recent audit logs (limit 100) for Admin")
+    todo!("المرحلة 5: أعد أحدث سجلات التدقيق (بحد 100) لدور `Admin`")
 }
 
-/// Parses an optimistic-locking `If-Match` header (`"cms-{content_id}-v{version}"`)
-/// with zero heap allocations on valid and mismatched inputs.
+/// يحلّل ترويسة `If-Match` للقفل التفاؤلي (`"cms-{content_id}-v{version}"`)
+/// بصفر تخصيصات كومة للمدخلات الصالحة وغير المطابقة.
 pub fn parse_if_match_version(headers: &HeaderMap, content_id: &str) -> Result<i64, CmsError> {
     let _ = (headers, content_id);
-    todo!("Stage 5: parse If-Match ETag via sequential strip_prefix with zero heap allocations")
+    todo!("المرحلة 5: حلّل `If-Match ETag` عبر `strip_prefix` متسلسل بصفر تخصيصات كومة")
 }

@@ -333,6 +333,7 @@ fn drills_compile_and_pass() {
     let bypasses = drills_self_checks::all_bypass_cases();
     suite.assert_contract_self_checks(&bypasses);
     drills_self_checks::assert_valid_cases();
+    drills_self_checks::assert_secret_and_totp_hardening_guards();
     assert_canary_injector_edge_cases();
     suite.run();
 }

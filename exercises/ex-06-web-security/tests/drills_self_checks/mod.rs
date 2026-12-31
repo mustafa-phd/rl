@@ -444,3 +444,41 @@ pub(crate) fn all_bypass_cases() -> Vec<(&'static str, &'static str, &'static st
     bypasses.extend(drill_04_bypasses());
     bypasses
 }
+
+pub(crate) fn assert_secret_and_totp_hardening_guards() {
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+    assert_zeroize_on_drop::<ex_06_web_security::Secret<String>>();
+    assert_zeroize_on_drop::<ex_06_web_security::TotpReplayGuard>();
+
+    let mut guard = ex_06_web_security::TotpReplayGuard::try_with_capacity(2)
+        .expect("TotpReplayGuard::try_with_capacity must initialize cleanly");
+    assert!(guard.is_empty());
+    assert_eq!(guard.len(), 0);
+    assert_eq!(guard.last_accepted_step(42), None);
+    assert_eq!(guard.prune_expired(1_000), 0);
+
+    let auth_src = include_str!("../../src/auth_access.rs");
+    let auth_ast = ex_guard_kit::ParsedSource::parse(auth_src)
+        .expect("src/auth_access.rs must parse cleanly");
+    assert!(
+        auth_ast.struct_all_fields_private("Secret", &["0"]),
+        "Secret<T> tuple field must remain private"
+    );
+    assert!(
+        auth_src.contains("impl<T: Zeroize> Drop for Secret<T>")
+            && auth_src.contains("self.0.zeroize()")
+            && auth_src.contains("impl<T: Zeroize> ZeroizeOnDrop for Secret<T>"),
+        "Secret<T> must require T: Zeroize and wipe memory in Drop + ZeroizeOnDrop"
+    );
+
+    let totp_src = include_str!("../../src/modern_auth/webauthn_totp.rs");
+    let _totp_ast = ex_guard_kit::ParsedSource::parse(totp_src)
+        .expect("src/modern_auth/webauthn_totp.rs must parse cleanly");
+    assert!(
+        totp_src.contains("MonotonicKeyedTtlStore<TotpReplayDomain, Zeroizing<u64>>")
+            && totp_src.contains("#[derive(ZeroizeOnDrop)]")
+            && totp_src.contains("OverflowPolicy::RejectOnFull"),
+        "TotpReplayGuard must use bounded MonotonicKeyedTtlStore with RejectOnFull and ZeroizeOnDrop"
+    );
+}

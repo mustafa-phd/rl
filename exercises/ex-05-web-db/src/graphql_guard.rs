@@ -443,7 +443,7 @@ pub fn validate_selection_tree(
     _roots: &[SelectionNode<'_>],
     _cfg: &QueryGuardConfig,
 ) -> Result<usize, GraphqlGuardError> {
-    todo!("implement validate_selection_tree")
+    todo!("افحص شجرة الاختيار في `validate_selection_tree` تكراريًا لفرض حجب الاستكشاف والعمق والأسماء المستعارة والتعقيد")
 }
 
 /// يفحص مخطط انتشار المقاطع (`Fragment Spreads`) ضد الدورات (`CyclicFragment`)
@@ -466,7 +466,7 @@ pub fn validate_fragment_graph(
     _graph: &HashMap<String, Vec<String>>,
     _max_expanded_nodes: usize,
 ) -> Result<usize, GraphqlGuardError> {
-    todo!("implement validate_fragment_graph")
+    todo!("افحص مخطط المقاطع في `validate_fragment_graph` تكراريًا لكشف الدورات وتضخّم المقاطع الماسية")
 }
 
 /// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) بعمق مكدس خيط ثابت `O(1)`
@@ -483,7 +483,7 @@ pub fn validate_fragment_graph(
 pub fn detect_cyclic_fragments(
     _graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {
-    todo!("implement detect_cyclic_fragments")
+    todo!("اكشف الدورات في مخطط المقاطع عبر `detect_cyclic_fragments` دون استدعاء عودي")
 }
 
 /// حارس تفويض على مستوى الحقل داخل الـ Resolver يقرأ النطاقات المختومة من [`ActorContext`].
@@ -496,7 +496,7 @@ pub fn require_field_scope(
     _required_scope: &str,
     _actor: &ActorContext<'_>,
 ) -> Result<(), GraphqlGuardError> {
-    todo!("implement require_field_scope")
+    todo!("افرض تفويض النطاق على مستوى الحقل في `require_field_scope` عبر `ActorContext`")
 }
 
 /// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + ذاكرة تخزين مؤقت إيجابي وسلبي لمنع `N+1`).
@@ -527,7 +527,7 @@ where
     /// (بترتيب أول ظهور ودون تكرار)، ويُخزَّن الغياب (`None`) في ذاكرة التخزين المؤقت لمنع إعادة الاستعلام عنه.
     pub fn load_many(&mut self, _keys: &[K]) -> Vec<Option<V>> {
         let _ = (&self.cache, &self.batch_fn, self.batch_calls);
-        todo!("implement RequestBatchLoader::load_many")
+        todo!("نفّذ `RequestBatchLoader::load_many` بتجميع المفاتيح الغائبة دون تكرار والتخزين المؤقت الإيجابي والسلبي")
     }
 
     /// عدد الاستدعاءات الفعلية لـ `batch_fn` (يثبت القضاء على `N+1`).

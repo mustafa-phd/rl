@@ -41,8 +41,11 @@ fn jwt_header_guard_pins_algorithm_and_rejects_alg_none() {
 
 #[test]
 fn refresh_token_store_rotates_revokes_and_detects_reuse() {
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<RefreshTokenStore>();
+
     let mut store = RefreshTokenStore::new();
-    store.issue_family("fam-1", "rt-1");
+    store.issue_family("fam-1", "rt-1").unwrap();
     assert!(!store.is_revoked("rt-1"));
 
     // تدوير صالح من rt-1 إلى rt-2
@@ -57,14 +60,31 @@ fn refresh_token_store_rotates_revokes_and_detects_reuse() {
     assert_eq!(store.rotate("rt-2", "rt-3"), Err(RotationError::Revoked));
 
     // الإلغاء الصريح لرمز منفرد
-    store.issue_family("fam-2", "rt-10");
-    store.revoke_jti("rt-10");
+    store.issue_family("fam-2", "rt-10").unwrap();
+    store.revoke_jti("rt-10").unwrap();
     assert!(store.is_revoked("rt-10"));
     assert_eq!(store.rotate("rt-10", "rt-11"), Err(RotationError::Revoked));
     assert_eq!(
         store.rotate("unknown-jti", "rt-12"),
         Err(RotationError::UnknownToken)
     );
+
+    // السقف المحدود وفيض الساعة (ClockOverflow) وتقليم TTL
+    let mut bounded = RefreshTokenStore::try_with_capacity(1).unwrap();
+    bounded.issue_family_at("fam-a", "rt-a1", 1_000, 60).unwrap();
+    assert_eq!(
+        bounded.issue_family_at("fam-b", "rt-b1", 1_010, 60),
+        Err(RotationError::CapacityExceeded)
+    );
+    assert_eq!(
+        bounded.issue_family_at("fam-ovf", "rt-ovf", u64::MAX - 5, 60),
+        Err(RotationError::ClockOverflow)
+    );
+    assert_eq!(
+        bounded.rotate_at("rt-a1", "rt-a2", u64::MAX - 5, 60),
+        Err(RotationError::ClockOverflow)
+    );
+    assert!(bounded.prune_expired(1_060) >= 1);
 }
 
 #[test]
@@ -108,8 +128,8 @@ fn jti_revocation_store_rejects_empty_and_revoked_and_prunes_expired() {
     );
 
     // إلغاء بـ TTL يحتفظ بالقيد طوال [exp, exp + 30) ولا يقلّمه عند exp وحده
-    store.revoke_until("jti-1", 1_100);
-    store.revoke_until("jti-2", 1_500);
+    store.revoke_until("jti-1", 1_100).unwrap();
+    store.revoke_until("jti-2", 1_500).unwrap();
     assert_eq!(store.len(), 2);
     assert_eq!(
         store.check_allowed("jti-1", 1_050, DEFAULT_JWT_MAX_LEEWAY_SECS),
@@ -161,15 +181,25 @@ fn jti_revocation_store_rejects_empty_and_revoked_and_prunes_expired() {
         Err(JtiRevocationError::Revoked)
     );
 
-    // حساب مشبع عند القرب من u64::MAX (لا فيضان)
-    store.revoke_until("jti-max", u64::MAX - 5);
+    // رفض فيض الساعة بفشل مغلق (ClockOverflow) وامتلاء السعة (CapacityExceeded) وZeroizeOnDrop
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<JtiRevocationStore>();
+
     assert_eq!(
-        store.check_allowed("jti-max", u64::MAX - 1, DEFAULT_JWT_MAX_LEEWAY_SECS),
-        Err(JtiRevocationError::Revoked)
+        store.revoke_until("jti-max", u64::MAX - 5),
+        Err(JtiRevocationError::ClockOverflow)
     );
-    assert_eq!(store.prune_expired(u64::MAX - 1), 1);
-    assert_eq!(store.prune_expired(u64::MAX), 1);
-    assert!(store.is_empty());
+    let mut bounded = JtiRevocationStore::try_with_capacity(1).unwrap();
+    bounded.revoke_until("jti-cap-1", 2_000).unwrap();
+    assert_eq!(
+        bounded.revoke_until("jti-cap-2", 2_000),
+        Err(JtiRevocationError::CapacityExceeded)
+    );
+    assert_eq!(
+        bounded.prune_expired(2_000 + DEFAULT_JWT_MAX_LEEWAY_SECS),
+        1
+    );
+    assert!(bounded.is_empty());
 }
 
 #[test]
@@ -199,7 +229,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     assert_eq!(verified.subject(), "alice");
     assert_eq!(verified.jti(), "jti-good");
 
-    store.revoke_until("jti-revoked", 2_000);
+    store.revoke_until("jti-revoked", 2_000).unwrap();
     assert_eq!(
         AuthToken::from_raw("alice", "jti-revoked").verify(
             &store,

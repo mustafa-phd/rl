@@ -173,7 +173,9 @@ fn gateway_probes_bypass_auth_and_reflect_readiness() {
 #[test]
 fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
     let (mut gw, api_key) = build_gateway();
-    gw.revocations_mut().revoke_until("jti-revoked", 2_000);
+    gw.revocations_mut()
+        .revoke_until("jti-revoked", 2_000)
+        .unwrap();
 
     let api_auth = |scope: &str| GatewayAuth::ApiKey {
         raw_key: api_key.as_str().into(),
