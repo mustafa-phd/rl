@@ -106,43 +106,11 @@ fn main() {
 
 ### أ) برنامج `XDP` الموحّد القابل للتشغيل (تمرير `ARP` و `IPv6` و `ICMP`)
 
-نبدأ أولًا بالنواة الحاسمة التي يعتمد عليها مدقّق `eBPF`: بنية حدث `DropEvent` بتخطيط `#[repr(C)]` وحقل حشو صريح `_pad: u8` (لمنع تسريب بايتات غير مهيّأة من النواة)، ودالة فحص الحدود `ptr_at` الموسومة بـ `#[inline(always)]`:
+نفصل برنامج النواة في `xdp-fw-ebpf` إلى طبقتين متكاملتين بلا أي تكرار: أولًا وحدة `packet_core` التي تعرّف `XdpParseError` وبنية الحدث `DropEvent` بتخطيط `#[repr(C)]` وحقل حشو صريح `_pad: u8` (لمنع تسريب بايتات غير مهيّأة من النواة)، وخريطتَي `BLOCKED_PORTS` و`DROP_EVENTS`، ودوال القراءة المضمّنة بـ `#[inline(always)]` (`ptr_at` و`read_at` و`read_be_u16`):
 
 ```rust
-// [خارجي: xdp-fw-ebpf/src/main.rs — النواة الأساسية لفحص حدود الحزمة]
-use aya_ebpf::programs::XdpContext;
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum XdpParseError {
-    OutOfBounds, InvalidIpv4, Truncated, NonInitialFragment,
-}
-#[repr(C)]
-pub struct DropEvent {
-    pub dst_port: u16,
-    pub proto: u8,
-    pub _pad: u8,
-}
-#[inline(always)]
-pub fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, XdpParseError> {
-    let start = ctx.data().checked_add(offset).ok_or(XdpParseError::OutOfBounds)?;
-    let end = start.checked_add(core::mem::size_of::<T>()).ok_or(XdpParseError::OutOfBounds)?;
-    if end > ctx.data_end() {
-        return Err(XdpParseError::OutOfBounds);
-    }
-    Ok(start as *const T)
-}
-```
-
-تُثبت `ptr_at` سلامة القراءة على سجل `PTR_TO_PACKET` نفسه عبر `checked_add` ومقارنة `end > ctx.data_end()` قبل أي إشارة مرجعية.
-كما يضمن تخطيط `#[repr(C)]` مع `_pad: u8` تطابق البايتات بين النواة وفضاء المستخدم دون تسريب حشو غير مهيّأ.
-الآن يجمع الملف الكامل التالي خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS` مع `try_xdp_firewall` ونقطة الدخول `#[xdp]` (**تمرير غير المفحوص `XDP_PASS`، وإسقاط المشوّه أو المحظور فقط**):
-
-<details>
-<summary>برنامج XDP الموحّد الكامل في xdp-fw-ebpf/src/main.rs (الخرائط، فحص الحدود، try_xdp_firewall، ونقطة الدخول #[xdp])</summary>
-
-```rust
-// [خارجي: xdp-fw-ebpf/src/main.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
-use aya_ebpf::bindings::xdp_action::{XDP_DROP, XDP_PASS};
-use aya_ebpf::macros::{map, xdp};
+// [خارجي: xdp-fw-ebpf/src/packet_core.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::macros::map;
 use aya_ebpf::maps::{HashMap, RingBuf};
 use aya_ebpf::programs::XdpContext;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -156,9 +124,9 @@ pub struct DropEvent {
     pub _pad: u8,
 }
 #[map]
-static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
+pub static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map]
-static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+pub static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 #[inline(always)]
 pub fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, XdpParseError> {
     let start = ctx.data().checked_add(offset).ok_or(XdpParseError::OutOfBounds)?;
@@ -177,6 +145,20 @@ pub fn read_at<const N: usize>(ctx: &XdpContext, offset: usize) -> Result<[u8; N
 pub fn read_be_u16(ctx: &XdpContext, offset: usize) -> Result<u16, XdpParseError> {
     Ok(u16::from_be_bytes(read_at::<2>(ctx, offset)?))
 }
+```
+
+تُثبت `ptr_at` سلامة القراءة على سجل `PTR_TO_PACKET` نفسه عبر `checked_add` ومقارنة `end > ctx.data_end()` قبل أي إشارة مرجعية، ويضمن تخطيط `#[repr(C)]` مع `_pad: u8` تطابق البايتات بين النواة وفضاء المستخدم دون تسريب حشو غير مهيّأ.
+
+ثانيًا، تستورد نقطة الدخول `xdp-fw-ebpf/src/main.rs` تلك النواة مباشرةً لتنفيذ `try_xdp_firewall` و`log_if_blocked` و`#[xdp]` (**تمرير غير المفحوص `XDP_PASS`، وإسقاط المشوّه أو المحظور فقط**):
+
+```rust
+// [خارجي: xdp-fw-ebpf/src/main.rs — #![no_std] + هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::bindings::xdp_action::{XDP_DROP, XDP_PASS};
+use aya_ebpf::macros::xdp;
+use aya_ebpf::programs::XdpContext;
+use crate::packet_core::{
+    BLOCKED_PORTS, DROP_EVENTS, DropEvent, XdpParseError, read_at, read_be_u16,
+};
 #[inline(always)]
 pub fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, XdpParseError> {
     if read_be_u16(ctx, 12)? != 0x0800 {
@@ -229,8 +211,6 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 ```
 
 **كيف تحمي هذه البنية النواة والشبكة معًا؟** تحمل كل دالة مساعدة `#[inline(always)]` دون مؤشّرات دوال ليبقى إثبات `PTR_TO_PACKET` مرئيًا للمدقّق؛ وتقرأ `try_xdp_firewall` إزاحة الشظية عبر `& 0x1FFF` وتمرّر غير `IPv4` وغير `TCP`/`UDP` بـ `Ok(XDP_PASS)` وتسقط المشوّه أو المحظور عبر `.unwrap_or(XDP_DROP)`.
-
-</details>
 
 ### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
 
@@ -469,7 +449,7 @@ assert_eq!(xdp_allow_or_drop(&valid_frame, 1500), XdpAction::Pass);
 نفصل تحليل الطبقات في الملحق إلى وحدتين واضحتين فوق `ptr_at` المضمّنة (`#[inline(always)]`): **أولًا `parse_l2_l3`** لتحليل ترويستَي `Ethernet` و`IPv4` وفحص الشظايا:
 
 ```rust
-// [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/main.rs]
+// [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/l2_l3.rs]
 use aya_ebpf::programs::XdpContext;
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum PacketParseError {
@@ -483,7 +463,7 @@ pub struct Ipv4Meta {
     pub is_more_fragments: bool,
 }
 #[inline(always)]
-fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, PacketParseError> {
+pub fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, PacketParseError> {
     let start = ctx.data().checked_add(offset).ok_or(PacketParseError::OutOfBounds)?;
     let end = start.checked_add(core::mem::size_of::<T>()).ok_or(PacketParseError::OutOfBounds)?;
     if end > ctx.data_end() {
@@ -526,24 +506,13 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<Ipv4Meta>, PacketParseErro
 
 استخراج `u16::from_be_bytes([ip_hdr[6], ip_hdr[7]]) & 0x1FFF` يعزل البتّات الـ 13 الدنيا لإزاحة الشظية عن أعلام `IPv4`.
 وتعيد الدالة `Ok(None)` لغير `IPv4` بدل إسقاط `ARP`/`IPv6`، مما يحمي حركة الشبكة الحيوية من الانقطاع.
-**ثانيًا `parse_udp_port` و`parse_l4_port`:** بعد استخراج `Ipv4Meta`، نفحص حدود ترويسة `TCP` (`data_offset` في `20..=rem`) أو `UDP` وفق `RFC 768` ونعيد `Ok(None)` للبروتوكولات غير المفحوصة مثل `ICMP`:
+
+**ثانيًا `parse_udp_port` و`parse_l4_port`:** بعد استخراج `Ipv4Meta`، تستورد وحدة طبقة النقل `PacketParseError` و`ptr_at` مباشرةً من `crate::l2_l3` لفحص حدود ترويسة `TCP` (`data_offset` في `20..=rem`) أو `UDP` وفق `RFC 768` وإعادة `Ok(None)` للبروتوكولات غير المفحوصة مثل `ICMP`:
 
 ```rust
-// [خارجي: تنفيذ parse_udp_port و parse_l4_port في xdp-fw-ebpf/src/main.rs]
+// [خارجي: تنفيذ parse_udp_port و parse_l4_port في xdp-fw-ebpf/src/l4.rs]
 use aya_ebpf::programs::XdpContext;
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum PacketParseError {
-    OutOfBounds, Truncated, InvalidUdpLength, InvalidTcpDataOffset,
-}
-#[inline(always)]
-fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, PacketParseError> {
-    let start = ctx.data().checked_add(offset).ok_or(PacketParseError::OutOfBounds)?;
-    let end = start.checked_add(core::mem::size_of::<T>()).ok_or(PacketParseError::OutOfBounds)?;
-    if end > ctx.data_end() {
-        return Err(PacketParseError::OutOfBounds);
-    }
-    Ok(start as *const T)
-}
+use crate::l2_l3::{PacketParseError, ptr_at};
 #[inline(always)]
 pub fn parse_udp_port(
     ctx: &XdpContext, offset: usize, rem: usize, is_more_fragments: bool,

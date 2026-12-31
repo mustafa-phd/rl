@@ -443,39 +443,7 @@ println!("late={late_submit:?}, drained={buffered}");
 
 ثم نفّذ محلّل ترويسة الإطار في [`exercises/ex-12-invariants/src/frame.rs`](../exercises/ex-12-invariants/src/frame.rs) والمشروع الكامل في [`exercises/ex-12-invariants/src/milestone.rs`](../exercises/ex-12-invariants/src/milestone.rs) وقارنه بـ [`examples/level-12-verification/`](../examples/level-12-verification/).
 
-قبل فتح الحل المجمّع الكامل، تأمّل النواة الأساسية لآلة الحالة المختومة المربوطة بالحمولة (`Order<S: State>`) التي تمنع تزوير التفويض أو تبديل `(seq, amt)` وقت الترجمة:
-
-```rust,lib
-pub mod order_state {
-    use core::marker::PhantomData;
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub trait State: sealed::Sealed {}
-    pub struct Pending(());
-    pub struct Authorized(());
-    impl sealed::Sealed for Pending {}
-    impl sealed::Sealed for Authorized {}
-    impl<T: sealed::Sealed> State for T {}
-    pub struct Order<S: State> {
-        seq: u64,
-        amt: u32,
-        _state: PhantomData<fn() -> S>,
-    }
-    impl Order<Pending> {
-        pub const fn new(seq: u64, amt: u32) -> Self {
-            Self { seq, amt, _state: PhantomData }
-        }
-    }
-    impl<S: State> Order<S> {
-        pub const fn payload(&self) -> (u64, u32) {
-            (self.seq, self.amt)
-        }
-    }
-}
-```
-
-لأن الحقلين `seq` و`amt` خاصّان و`mod sealed` مغلقة، لا يمكن ترقية `Order<Pending>` إلى `Order<Authorized>` إلا داخل بوابة التوقيع `ServerGate::verify`، وهو ما يجمعه الحل الكامل التالي مع `SettlementCore`:
+قبل فتح الحل المقترح أدناه، تحقّق في تصميمك أن الحقلين `seq` و`amt` خاصّان داخل `Order<S: State>` وأن `mod sealed` مغلقة على `Pending(())` و`Authorized(())`؛ فلا تملك أي شيفرة خارجية طريقًا لترقية `Order<Pending>` إلى `Order<Authorized>` إلا عبر بوابة التوقيع `ServerGate::verify`:
 
 <details>
 <summary>الحل المقترح</summary>

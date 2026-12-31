@@ -293,8 +293,12 @@ fn capstone_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l125_order_state",
             "05-capstone-principal-systems-architecture.md",
-            &["pub mod order_state {", "pub struct Order<S: State>"],
-        ),
+            &["pub mod capstone_gate {", "pub struct Order<S: State>"],
+        )
+        .with_replacements(&[
+            ("#![cfg_attr(not(test), no_std)]\n", ""),
+            ("#![forbid(unsafe_code)]\n", ""),
+        ]),
         SnippetSpec::new(
             "l125_shutdown_phase",
             "05-capstone-principal-systems-architecture.md",

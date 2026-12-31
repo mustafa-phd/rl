@@ -88,26 +88,12 @@ fn extra_specs_part1() -> Vec<SnippetSpec<'static>> {
 fn extra_specs_part2() -> Vec<SnippetSpec<'static>> {
     vec![
         SnippetSpec::new(
-            "l102b_ext_pressure_gauge",
+            "l102b_ext_opens_valve_above_limit",
             "02b-embedded-hal-drivers.md",
             &[
                 "pub struct PressureGauge<S, P> {",
-                "pub fn sample_and_flag(",
+                "fn opens_valve_only_above_limit()",
             ],
-        )
-        .with_first_match(),
-        SnippetSpec::new(
-            "l102b_ext_mock_spi_valve",
-            "02b-embedded-hal-drivers.md",
-            &[
-                "use level_10_nostd::hal::{OutputPin, SpiDevice};",
-                "pub struct MockValve",
-            ],
-        ),
-        SnippetSpec::new(
-            "l102b_ext_opens_valve_above_limit",
-            "02b-embedded-hal-drivers.md",
-            &["fn opens_valve_only_above_limit()"],
         )
         .with_replacements(&[
             (
@@ -115,8 +101,8 @@ fn extra_specs_part2() -> Vec<SnippetSpec<'static>> {
                 "pub(crate) fn opens_valve_only_above_limit() -> bool",
             ),
             (
-                "assert!(high_gauge.valve.is_open);",
-                "assert!(high_gauge.valve.is_open);\n    high_gauge.valve.is_open",
+                "assert!(high.valve.is_open);",
+                "assert!(high.valve.is_open);\n    high.valve.is_open",
             ),
         ]),
         SnippetSpec::new(
@@ -135,26 +121,26 @@ fn extra_specs_part2() -> Vec<SnippetSpec<'static>> {
             ),
         ]),
         SnippetSpec::new(
-            "l102b_spi_operation_tx",
-            "02b-embedded-hal-drivers.md",
-            &["pub enum Operation<'a>", "pub fn read_sensor_reg<"],
+            "l101_write_tag",
+            "01-no-std-and-alloc.md",
+            &["pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result"],
         )
-        .with_replacements(&[("#![no_std]\n", "")]),
+        .with_replacements(&[
+            ("#![cfg_attr(not(feature = \"std\"), no_std)]\n", ""),
+            ("#[cfg(feature = \"alloc\")]\nextern crate alloc;\n", ""),
+        ]),
         SnippetSpec::new(
             "l102b_spi_mock_tx_order",
             "02b-embedded-hal-drivers.md",
-            &["struct Op(&'static str);", "struct MockSpiTx("],
+            &["enum Operation<'a>", "fn read_sensor_reg<"],
         )
-        .with_run_fn_return(
-            "read_sensor_reg(&mut MockSpiTx(vec![]), 0x0F).0.len()",
-            "usize",
-        ),
-        SnippetSpec::new(
-            "l102b_i2c_trait_read_temp",
-            "02b-embedded-hal-drivers.md",
-            &["pub trait I2c {", "pub fn read_temp_raw<B: I2c>"],
-        )
-        .with_replacements(&[("#![no_std]\n", "")]),
+        .with_replacements(&[
+            ("enum SpiTxError {", "pub(crate) enum SpiTxError {"),
+            ("enum Operation<'a> {", "pub(crate) enum Operation<'a> {"),
+            ("trait SpiDeviceTx {", "pub(crate) trait SpiDeviceTx {"),
+            ("fn read_sensor_reg<", "pub(crate) fn read_sensor_reg<"),
+        ])
+        .with_module_and_run_from("let mut spi ="),
         SnippetSpec::new(
             "l102b_delay_ns_trait",
             "02b-embedded-hal-drivers.md",
@@ -168,7 +154,16 @@ fn extra_specs_part2() -> Vec<SnippetSpec<'static>> {
                 "struct MockPin(Vec<bool>);",
             ],
         )
-        .with_run_fn_return("pin.0", "Vec<bool>"),
+        .with_replacements(&[
+            (
+                "#[test]\nfn strobe_latch_emits_high_low_high()",
+                "pub(crate) fn run() -> Vec<bool>",
+            ),
+            (
+                "assert_eq!(pin.0, [true, false, true]);",
+                "assert_eq!(pin.0, [true, false, true]);\n    pin.0",
+            ),
+        ]),
         SnippetSpec::new(
             "l103_sandbox_policy_pub",
             "03-syscalls-and-sandboxing.md",

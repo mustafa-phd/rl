@@ -176,11 +176,6 @@ fn l101_l102_expanded_nostd_and_hal_snippets_execute_cleanly() {
     assert_eq!(cell.load(), 99);
 
     assert!(l102b_activate_alarm::main());
-    let gauge = l102b_gauge_error::PressureGauge {
-        spi: 1u8,
-        valve: 2u8,
-    };
-    assert_eq!((gauge.spi, gauge.valve), (1, 2));
     assert_eq!(
         l102b_gauge_error::GaugeError::<u8, u16>::Spi(7),
         l102b_gauge_error::GaugeError::Spi(7)
