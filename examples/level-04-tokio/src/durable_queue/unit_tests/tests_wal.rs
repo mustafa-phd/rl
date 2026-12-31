@@ -99,7 +99,7 @@ async fn mint_job_id_and_mint_lease_token_return_overflow_errors_at_u64_max() {
 #[tokio::test]
 async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
     let now = Instant::now();
-    let now_ms = now_epoch_ms();
+    let now_ms = try_now_epoch_ms().unwrap();
     let store = DurableJobStore::new();
     enqueue_fresh(&store, "snap:1", "payload-1", ATTEMPTS_3, now).await;
     let claimed = claim_some(&store, "worker-snap", Duration::from_secs(30), now).await;
@@ -138,6 +138,9 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
     tamper_and_resign(&|buf| {
         buf[16..24].copy_from_slice(&claimed.lease_token().get().to_le_bytes());
     });
+
+    assert_try_now_epoch_ms_fails_closed_before_unix_epoch();
+    assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps().await;
 }
 
 #[cfg(unix)]
@@ -396,4 +399,94 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
         &store, &db_path, &wal_path, policy, j1, j2, j3_active,
     )
     .await;
+}
+
+fn assert_try_now_epoch_ms_fails_closed_before_unix_epoch() {
+    let current_ms = try_now_epoch_ms().expect("host clock should be after UNIX_EPOCH");
+    assert!(current_ms > 0);
+
+    assert_eq!(system_time_to_epoch_ms(std::time::UNIX_EPOCH), Ok(0));
+
+    let pre_epoch = std::time::UNIX_EPOCH
+        .checked_sub(Duration::from_secs(1))
+        .expect("UNIX_EPOCH - 1s should be representable in SystemTime");
+    assert_eq!(
+        system_time_to_epoch_ms(pre_epoch),
+        Err(StoreError::ClockUnavailable)
+    );
+}
+
+async fn assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps() {
+    let now = Instant::now();
+    let now_ms = try_now_epoch_ms().unwrap();
+
+    // 1) التحويل المباشر يرفض u64::MAX بخطأ Persistence بدل panic!
+    let overflow_err = try_epoch_ms_to_instant(u64::MAX, now, now_ms)
+        .expect_err("u64::MAX target_ms must fail closed with StoreError::Persistence");
+    assert!(matches!(overflow_err, StoreError::Persistence(_)));
+
+    // 2) القيم الماضية والحالية والمستقبلية المعقولة تنجح بحتمية تامة
+    assert_eq!(try_epoch_ms_to_instant(now_ms, now, now_ms).unwrap(), now);
+    assert_eq!(
+        try_epoch_ms_to_instant(now_ms.saturating_sub(500), now, now_ms).unwrap(),
+        now
+    );
+    assert_eq!(
+        try_epoch_ms_to_instant(now_ms + 250, now, now_ms).unwrap(),
+        now + Duration::from_millis(250)
+    );
+
+    // 3) إعادة تشغيل WAL يحوي Enqueue بطابع run_at_ms = u64::MAX يفشل مغلقًا عبر open_with_policy
+    let dir = TempDirGuard::new("corrupt_wal_ts");
+    let enqueue_db = dir.join("bad_enqueue.snapshot");
+    let enqueue_wal = wal_path_for(&enqueue_db);
+    let bad_enqueue = SequencedWalEntry {
+        wal_seq: 1,
+        entry: WalEntry::Enqueue {
+            id: jid(1),
+            idempotency_key: Arc::from("wal:corrupt-run-at"),
+            payload: Arc::from("payload"),
+            max_attempts: ATTEMPTS_2,
+            run_at_ms: u64::MAX,
+        },
+    };
+    let frames = encode_wal_frames([&bad_enqueue]).unwrap();
+    append_wal_bytes_blocking(&enqueue_wal, &frames).unwrap();
+    let open_enqueue_err =
+        DurableJobStore::open_with_policy(&enqueue_db, CompactionPolicy::default())
+            .await
+            .err()
+            .expect("WAL replay with u64::MAX run_at_ms must return StoreError::Persistence");
+    assert!(matches!(open_enqueue_err, StoreError::Persistence(_)));
+
+    // 4) إعادة تشغيل WAL يحوي Claim بطابع locked_until_ms = u64::MAX يفشل مغلقًا عبر open_with_policy
+    let claim_db = dir.join("bad_claim.snapshot");
+    let claim_wal = wal_path_for(&claim_db);
+    let good_enqueue = SequencedWalEntry {
+        wal_seq: 1,
+        entry: WalEntry::Enqueue {
+            id: jid(1),
+            idempotency_key: Arc::from("wal:corrupt-claim"),
+            payload: Arc::from("payload"),
+            max_attempts: ATTEMPTS_2,
+            run_at_ms: now_ms,
+        },
+    };
+    let bad_claim = SequencedWalEntry {
+        wal_seq: 2,
+        entry: WalEntry::Claim {
+            id: jid(1),
+            owner: Arc::from("worker-corrupt"),
+            lease_token: ltok(1),
+            locked_until_ms: u64::MAX,
+            attempts: 1,
+        },
+    };
+    let claim_frames = encode_wal_frames([&good_enqueue, &bad_claim]).unwrap();
+    append_wal_bytes_blocking(&claim_wal, &claim_frames).unwrap();
+    let open_claim_err = DurableJobStore::open_with_policy(&claim_db, CompactionPolicy::default())
+        .await
+        .err()
+        .expect("WAL replay with u64::MAX locked_until_ms must return StoreError::Persistence");
+    assert!(matches!(open_claim_err, StoreError::Persistence(_)));
 }

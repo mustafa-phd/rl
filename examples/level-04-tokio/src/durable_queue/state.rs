@@ -1,7 +1,10 @@
 //! آلة الحالة في الذاكرة للطابور الدائم: الفهارس النشطة، تطبيق سجلات `WAL`، وتخطيط سحب المهام.
 
 use super::types::{JobId, JobRecord, JobStatus, LeaseToken, LeasedJob, StoreError};
-use super::wal::{SequencedWalEntry, WalBatch, WalEntry, epoch_ms_to_instant, instant_to_epoch_ms};
+use super::wal::{
+    SequencedWalEntry, WalBatch, WalEntry, instant_to_epoch_ms, persistence_err,
+    try_epoch_ms_to_instant,
+};
 use std::collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -275,8 +278,10 @@ impl StoreInner {
         now_instant: Instant,
         now_ms: u64,
     ) -> Result<(), StoreError> {
-        let resolve =
-            |ms: u64| live_instant.unwrap_or_else(|| epoch_ms_to_instant(ms, now_instant, now_ms));
+        let resolve = |ms: u64| match live_instant {
+            Some(instant) => Ok(instant),
+            None => try_epoch_ms_to_instant(ms, now_instant, now_ms),
+        };
         match entry {
             WalEntry::Enqueue {
                 id,
@@ -289,7 +294,7 @@ impl StoreInner {
                 idempotency_key,
                 payload,
                 max_attempts,
-                resolve(run_at_ms),
+                resolve(run_at_ms)?,
             )?,
             WalEntry::Claim {
                 id,
@@ -297,12 +302,12 @@ impl StoreInner {
                 lease_token,
                 locked_until_ms,
                 attempts,
-            } => self.apply_claim(id, owner, lease_token, attempts, resolve(locked_until_ms))?,
+            } => self.apply_claim(id, owner, lease_token, attempts, resolve(locked_until_ms)?)?,
             WalEntry::RenewLease {
                 id,
                 lease_token,
                 locked_until_ms,
-            } => self.apply_renew_lease(id, lease_token, resolve(locked_until_ms)),
+            } => self.apply_renew_lease(id, lease_token, resolve(locked_until_ms)?),
             WalEntry::AckCompleted { id, lease_token } => {
                 self.apply_ack_completed(id, lease_token);
             }
@@ -310,7 +315,7 @@ impl StoreInner {
                 id,
                 lease_token,
                 run_at_ms,
-            } => self.apply_requeue(id, lease_token, resolve(run_at_ms), false),
+            } => self.apply_requeue(id, lease_token, resolve(run_at_ms)?, false),
             WalEntry::DeadLetter {
                 id,
                 lease_token,
@@ -320,7 +325,7 @@ impl StoreInner {
                 id,
                 lease_token,
                 run_at_ms,
-            } => self.apply_requeue(id, lease_token, resolve(run_at_ms), true),
+            } => self.apply_requeue(id, lease_token, resolve(run_at_ms)?, true),
         }
         Ok(())
     }
@@ -473,7 +478,9 @@ impl StoreInner {
             return Ok(None);
         };
         let lease_token = self.peek_next_lease_token()?;
-        let locked_until = now + lease_duration;
+        let locked_until = now
+            .checked_add(lease_duration)
+            .ok_or_else(|| persistence_err("lease deadline overflows monotonic Instant"))?;
         let (claim_entry, leased) = build_claim_entry(cand, worker_id.into(), lease_token, 0);
         self.apply_wal_entry(claim_entry, Some(locked_until), now, 0)?;
         Ok(Some(leased))
@@ -502,7 +509,9 @@ impl StoreInner {
             && let Some(cand) = plan.candidate
         {
             let lease_token = self.peek_next_lease_token()?;
-            let locked_until = now + lease_duration;
+            let locked_until = now
+                .checked_add(lease_duration)
+                .ok_or_else(|| persistence_err("lease deadline overflows monotonic Instant"))?;
             let locked_until_ms = instant_to_epoch_ms(locked_until, now, now_ms);
             let wal_seq = self.wal_seq.saturating_add(1);
             let (entry, leased) =
@@ -528,7 +537,9 @@ impl StoreInner {
         }
         let leased_job = if let Some(cand) = plan.candidate {
             let lease_token = self.peek_next_lease_token()?;
-            let locked_until = now + lease_duration;
+            let locked_until = now
+                .checked_add(lease_duration)
+                .ok_or_else(|| persistence_err("lease deadline overflows monotonic Instant"))?;
             let locked_until_ms = instant_to_epoch_ms(locked_until, now, now_ms);
             next_seq = next_seq.saturating_add(1);
             let (entry, leased) =
