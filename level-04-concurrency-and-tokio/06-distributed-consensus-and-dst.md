@@ -194,7 +194,7 @@ for (label, cand, voter) in cases {
 
 ## تحدي
 
-اكتب دالة `honest_overlap(nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize) -> Option<usize>` تحسب الحدّ الأدنى المضمون للعقد الصادقة المشتركة بين نصابين داخل عنقود من `nodes` عقدة بوجود `byzantine` عقدة خبيثة (`overlap = (quorum_a + quorum_b).saturating_sub(nodes)`، ثم طرح `byzantine` وإرجاع `Some` فقط إن بقي `>= 1`). اختبرها على عنقود من `6` عقد مع `byzantine = 1`.
+اكتب دالة `honest_overlap(nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize) -> Option<usize>` تحسب الحدّ الأدنى المضمون للعقد الصادقة المشتركة بين نصابين داخل عنقود من `nodes` عقدة بوجود `byzantine` عقدة خبيثة (`overlap = quorum_a.saturating_sub(nodes - quorum_b)`، ثم طرح `byzantine` وإرجاع `Some` فقط إن بقي `>= 1`). اختبرها على عنقود من `6` عقد مع `byzantine = 1`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -206,7 +206,7 @@ fn honest_overlap(
     if quorum_a > nodes || quorum_b > nodes {
         return None;
     }
-    let overlap = (quorum_a + quorum_b).saturating_sub(nodes);
+    let overlap = quorum_a.saturating_sub(nodes - quorum_b);
     overlap.checked_sub(byzantine).filter(|&honest| honest >= 1)
 }
 assert_eq!(honest_overlap(6, 3, 3, 1), None);
@@ -217,7 +217,7 @@ println!("honest_overlap=(6,5,5,1)->{:?}", honest_overlap(6, 5, 5, 1));
 // honest_overlap=(6,5,5,1)->Some(3)
 ```
 
-يتحقق ثابت الأمان البيزنطي فقط إذا بقي بعد طرح `byzantine` من التقاطع الأدنى `(quorum_a + quorum_b).saturating_sub(nodes)` عقدة صادقة واحدة على الأقل، ولذلك ترفض `honest_overlap` الحالة `(6, 3, 3, 1)` بـ `None` وتعيد `Some(3)` للحالة `(6, 5, 5, 1)`.
+يتحقق ثابت الأمان البيزنطي فقط إذا بقي بعد طرح `byzantine` من التقاطع الأدنى `quorum_a.saturating_sub(nodes - quorum_b)` عقدة صادقة واحدة على الأقل، ولذلك ترفض `honest_overlap` الحالة `(6, 3, 3, 1)` بـ `None` وتعيد `Some(3)` للحالة `(6, 5, 5, 1)`.
 
 </details>
 

@@ -280,11 +280,11 @@ proptest! {
 
 ```rust
 // ❌ [runtime] خلط ترتيب البايتات يكسر Roundtrip؛ ينجح الصفر ويفشل أصغر مثال مضاد (1)
-fn encode_u32(v: u32) -> [u8; 4] {
-    v.to_be_bytes()
+fn encode_u32(value: u32) -> [u8; 4] {
+    value.to_be_bytes()
 }
-fn decode_u32_buggy(b: [u8; 4]) -> u32 {
-    u32::from_le_bytes(b) // خطأ: Little-Endian!
+fn decode_u32_buggy(bytes: [u8; 4]) -> u32 {
+    u32::from_le_bytes(bytes) // خطأ: Little-Endian!
 }
 
 assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // ينجح لأن [0, 0, 0, 0] متماثل!
@@ -300,7 +300,7 @@ assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغي�
 
 ## خطأ شائع
 
-> **الخطأ:** إعادة كتابة نفس منطق الدالة داخل الاختبار (`assert_eq!(add(a, b), a + b)`), أو الاعتماد على `any::<u32>()` وحده لاختبار `0` و `u32::MAX`.
+> **الخطأ:** إعادة كتابة نفس منطق الدالة داخل الاختبار (`assert_eq!(add(a, b), a + b)`)، أو الاعتماد على `any::<u32>()` وحده لاختبار `0` و `u32::MAX`.
 > **التصحيح:** اختبر **خصائص مستقلة** (Roundtrip، Idempotence، نموذج مرجعي Oracle)، ووزّن القيم الحدية صراحةً بـ `prop_oneof!`.
 
 ## توقّع النتيجة

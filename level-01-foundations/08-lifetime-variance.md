@@ -119,12 +119,12 @@ println!("hrtb_len={count}");
 
 ```rust
 // ❌ المستدعي يختار 'a من الخارج، فلا يمكن ربطها بمتغير محلي يُحرَّر داخل الدالة
-fn call_fixed<'a>(f: fn(&'a str) -> usize) -> usize {
+fn call_fixed<'a>(callback: fn(&'a str) -> usize) -> usize {
     let local = String::from("temp");
-    f(&local) // خطأ ترجمة E0597: `local` does not live long enough
+    callback(&local) // خطأ ترجمة E0597: `local` does not live long enough
 }
-fn byte_len(s: &str) -> usize {
-    s.len()
+fn byte_len(text: &str) -> usize {
+    text.len()
 }
 println!("{}", call_fixed(byte_len));
 ```
@@ -163,18 +163,18 @@ println!("final={text_ref}");
 
 ### خطأ قريب (Near-Miss): نقل `&mut T` عند غياب النوع المرجعي الصريح (`E0382`)
 
-إسناد `r: &mut String` إلى متغير جديد دون تصريح بنوع مرجعي ينقل `r` بدل إعادة استعارته:
+إسناد `text_ref: &mut String` إلى متغير جديد دون تصريح بنوع مرجعي ينقل `text_ref` بدل إعادة استعارته:
 
 ```rust
-// ❌ غياب النوع الصريح (&mut String) في `let moved = r;` ينقل r بدل إعادة استعارته!
+// ❌ غياب النوع الصريح (&mut String) في `let moved = text_ref;` ينقل text_ref بدل إعادة استعارته!
 let mut text = String::from("data");
-let r: &mut String = &mut text;
-let moved = r;    // نُقلت ملكية r هنا (Move)
+let text_ref: &mut String = &mut text;
+let moved = text_ref;    // نُقلت ملكية text_ref هنا (Move)
 moved.push_str("!");
-println!("{r}");  // خطأ ترجمة E0382: borrow of moved value: `r`
+println!("{text_ref}");  // خطأ ترجمة E0382: borrow of moved value: `text_ref`
 ```
 
-**لماذا يفشل؟** لأن `let moved = r;` لا تفرض نوعًا مرجعيًا، فينقل المترجم `r` كأي قيمة غير `Copy`؛ الحل هو `let moved = &mut *r;`.
+**لماذا يفشل؟** لأن `let moved = text_ref;` لا تفرض نوعًا مرجعيًا، فينقل المترجم `text_ref` كأي قيمة غير `Copy`؛ الحل هو `let moved = &mut *text_ref;`.
 
 ---
 

@@ -255,7 +255,7 @@ assert_eq!(got, (0, 0));
 
 ## توقّع النتيجة
 
-ما قيمة `x` بعد تنفيذ `try_update` عند تمرير قيمة أولية `10`؟
+ما قيمة `balance` بعد تنفيذ `try_update` عند تمرير قيمة أولية `10`؟
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};

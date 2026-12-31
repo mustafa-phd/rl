@@ -147,10 +147,6 @@ def verify_global_binding_clarity(
     parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     lint_tag = "level09-binding-clarity" if rel.startswith(_L09_PREFIX) else "binding-clarity"
     for block in parsed.rust_blocks:
-        if is_vulnerable_demo_block(block):
-            continue
-        if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
-            continue
         masked = lex_rust2024_via_audit(block.body).masked_code
         bad_bindings = _find_disallowed_single_letter_bindings(masked)
         if bad_bindings:
