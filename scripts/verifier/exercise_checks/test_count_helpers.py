@@ -96,7 +96,7 @@ UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(
 PAREN_SUBCOUNT_TERM_RE = re.compile(
     r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?(?:"
     r"\s*(?:"
-    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل|تخصيص)\b"
+    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل|تخصيص|توثيق|توثيقية|بداية)\b"
     r"|(?:`(?:loom|milestone|drills/)`|\b(?:loom|milestone)\b|\bdrills/)"
     r")"
     r"|\s*$"
@@ -179,71 +179,142 @@ def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
     return counts
 
 
+_CFG_FEATURE_TEST_RE = re.compile(
+    r"#\[\s*cfg\s*\(\s*feature\s*=[^)]+\)\s*\]\s*"
+    r"#\[\s*(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*::)*test\s*(?:\([^)]*\))?\s*\]"
+)
+_README_DOCTEST_COUNT_RE = re.compile(
+    r"(?:(?<![\d.])(?:\*\*|`)?(\d+)(?:\*\*|`)?\s+اختبار(?:ات|ًا)?\s+توثيق(?:ية)?"
+    r"|اختبارات\s+التوثيق\s+الـ\s*(\d+))"
+)
+_README_COMBINED_TOTAL_RE = re.compile(
+    r"(?:(?:الإجمالي|بإجمالي)\s*(?:\*\*)?(\d+)(?:\*\*)?(?:\s+(?:اختبارًا|اختبارات|اختبار))?(?:\s+(افتراضيًا))?"
+    r"|\s=\s*(?:\*\*)?(\d+)(?:\*\*)?\s+(?:(?:اختبارًا|اختبارات|اختبار)|(افتراضيًا)))"
+)
+
+
+def _count_crate_feature_gated_tests(crate_dir: pathlib.Path) -> int:
+    """Count `#[cfg(feature = "...")]` guarding `#[test]` across `src/` and `tests/`."""
+    total = 0
+    for subdir_name in ("src", "tests"):
+        subdir = crate_dir / subdir_name
+        if not snapshot_is_dir(subdir):
+            continue
+        for _rel, rs_file in snapshot_iter_rs_entries(subdir, crate_dir):
+            if snapshot_is_file(rs_file):
+                cleaned = mask_rust_literals(strip_line_comments(snapshot_read_text(rs_file)))
+                total += len(_CFG_FEATURE_TEST_RE.findall(cleaned))
+    return total
+
+
+def _valid_primary_totals(
+    actual_count: int, actual_doctest_count: int, default_count: Optional[int], line: str,
+) -> Set[int]:
+    valid = {actual_count}
+    if actual_doctest_count > 0:
+        valid.add(actual_count + actual_doctest_count)
+    if default_count is not None and "افتراضيًا" in line:
+        valid.add(default_count)
+        if actual_doctest_count > 0:
+            valid.add(default_count + actual_doctest_count)
+    return valid
+
+
+def _check_doctest_and_combined_counts(
+    member: str, actual_count: int, actual_doctest_count: int, default_count: Optional[int],
+    rel: str, line_no: int, line: str, errors: List[str],
+) -> None:
+    """Validate explicit doctest counts and combined totals in a README line."""
+    for m in _README_DOCTEST_COUNT_RE.finditer(line):
+        claimed = int(m.group(1) or m.group(2))
+        if claimed != actual_doctest_count:
+            errors.append(
+                f"{rel}:{line_no}: exercise-doctest-count lint: README claims "
+                f"{claimed} doctest(s) for '{member}', but `src/` has {actual_doctest_count}"
+            )
+    if actual_doctest_count <= 0:
+        return
+    combined = actual_count + actual_doctest_count
+    default_combined = (default_count + actual_doctest_count) if default_count is not None else None
+    for m in _README_COMBINED_TOTAL_RE.finditer(line):
+        claimed = int(m.group(1) or m.group(3))
+        is_default = bool(m.group(2) or m.group(4))
+        expected = default_combined if (is_default and default_combined is not None) else combined
+        if claimed != expected:
+            errors.append(
+                f"{rel}:{line_no}: exercise-combined-total lint: declared combined total "
+                f"for '{member}' ({claimed}) does not match tests+doctests on disk ({expected})"
+            )
+
+
 def _check_exercises_readme_count_row(
-    member: str,
-    actual_count: int,
-    exercises_readme_lines: Sequence[str],
-    errors: List[str],
+    member: str, actual_count: int, exercises_readme_lines: Sequence[str],
+    errors: List[str], actual_doctest_count: int = 0, default_count: Optional[int] = None,
 ) -> None:
     """Validate the declared test count row for `member` inside `exercises/README.md`."""
-    crate_row = next(
+    row_hit = next(
         (
-            line
-            for line in exercises_readme_lines
-            if line.lstrip().startswith("|")
-            and re.search(rf"\b{re.escape(member)}\b", line)
+            (idx + 1, line)
+            for idx, line in enumerate(exercises_readme_lines)
+            if line.lstrip().startswith("|") and re.search(rf"\b{re.escape(member)}\b", line)
         ),
         None,
     )
-    if crate_row is None:
+    if row_hit is None:
         return
+    row_line_no, crate_row = row_hit
+    valid_totals = _valid_primary_totals(actual_count, actual_doctest_count, default_count, crate_row)
     count_m = ARABIC_EXERCISE_COUNT_RE.search(crate_row)
     if not count_m:
         errors.append(
-            f"exercises/README.md: exercise-count lint: missing declared test count "
+            f"exercises/README.md:{row_line_no}: exercise-count lint: missing declared test count "
             f"for '{member}' (expected {actual_count})"
         )
     else:
         declared = int(count_m.group(1))
-        if declared != actual_count:
+        if declared not in valid_totals:
             errors.append(
-                f"exercises/README.md: exercise-count lint: declared test count for "
+                f"exercises/README.md:{row_line_no}: exercise-count lint: declared test count for "
                 f"'{member}' ({declared}) does not match #[test] count on disk ({actual_count})"
             )
-        if ADDITIVE_AFTER_COUNT_RE.match(
-            crate_row[count_m.end() :]
-        ) or ADDITIVE_CLAUSE_LINE_RE.search(crate_row):
+        if ADDITIVE_AFTER_COUNT_RE.match(crate_row[count_m.end() :]) or ADDITIVE_CLAUSE_LINE_RE.search(crate_row):
             errors.append(
-                f"exercises/README.md: exercise-count lint: additive test-count phrasing for "
+                f"exercises/README.md:{row_line_no}: exercise-count lint: additive test-count phrasing for "
                 f"'{member}' implies tests beyond total ({declared}); state clearly that the "
                 "total includes drills and milestone tests"
             )
+    _check_doctest_and_combined_counts(
+        member, actual_count, actual_doctest_count, default_count,
+        "exercises/README.md", row_line_no, crate_row, errors,
+    )
     for unit_int_m in UNIT_INTEGRATION_SUBCOUNT_RE.finditer(crate_row):
         sub_total = int(unit_int_m.group(1)) + int(unit_int_m.group(2))
         if sub_total != actual_count:
             errors.append(
-                f"exercises/README.md: exercise-count lint: parenthetical sub-count sum "
+                f"exercises/README.md:{row_line_no}: exercise-count lint: parenthetical sub-count sum "
                 f"for '{member}' ({unit_int_m.group(1)} + {unit_int_m.group(2)} = {sub_total}) "
                 f"does not match #[test] count on disk ({actual_count})"
             )
     for inner in _extract_parenthetical_groups(crate_row):
         sub_terms = _parse_plus_subcount_terms(inner)
-        if sub_terms is not None and sum(sub_terms) != actual_count:
+        if sub_terms is None:
+            continue
+        expected_sums = {(actual_count + actual_doctest_count) if "توثيق" in inner else actual_count}
+        if default_count is not None and "افتراضيًا" in inner:
+            expected_sums.add((default_count + actual_doctest_count) if "توثيق" in inner else default_count)
+        if sum(sub_terms) not in expected_sums:
             expr = " + ".join(str(v) for v in sub_terms)
             errors.append(
-                f"exercises/README.md: exercise-count lint: parenthetical sub-count sum "
-                f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
-                f"on disk ({actual_count})"
+                f"exercises/README.md:{row_line_no}: exercise-count lint: parenthetical sub-count sum "
+                f"for '{member}' ({expr} = {sum(sub_terms)}) does not match expected count "
+                f"on disk ({max(expected_sums)})"
             )
 
 
 def _check_level_readme_exercise_counts(
-    member: str,
-    actual_count: int,
-    effective_file_counts: Dict[str, Set[int]],
-    lvl_rel: str,
-    lvl_text: str,
-    errors: List[str],
+    member: str, actual_count: int, effective_file_counts: Dict[str, Set[int]],
+    lvl_rel: str, lvl_text: str, errors: List[str],
+    actual_doctest_count: int = 0, default_count: Optional[int] = None,
 ) -> None:
     """Validate exercise test counts and per-file sub-counts in a `level-NN-*/README.md`."""
     heading_m = re.search(r"^###\s+مختبر البداية العملي[^\n]*", lvl_text, re.M)
@@ -253,37 +324,45 @@ def _check_level_readme_exercise_counts(
             f"for '{member}' (expected {actual_count})"
         )
         return
-    count_m = ARABIC_EXERCISE_COUNT_RE.search(heading_m.group(0))
+    heading_line = heading_m.group(0)
+    heading_line_no = lvl_text.count("\n", 0, heading_m.start()) + 1
+    count_m = ARABIC_EXERCISE_COUNT_RE.search(heading_line)
     if not count_m:
         errors.append(
-            f"{lvl_rel}: exercise-count lint: missing declared test count in exercises heading "
+            f"{lvl_rel}:{heading_line_no}: exercise-count lint: missing declared test count in exercises heading "
             f"for '{member}' (expected {actual_count})"
         )
     else:
         declared = int(count_m.group(1))
-        if declared != actual_count:
+        if declared not in _valid_primary_totals(actual_count, actual_doctest_count, default_count, heading_line):
             errors.append(
-                f"{lvl_rel}: exercise-count lint: declared test count for '{member}' "
+                f"{lvl_rel}:{heading_line_no}: exercise-count lint: declared test count for '{member}' "
                 f"({declared}) does not match #[test] count on disk ({actual_count})"
             )
 
     for line_no, line in strip_fenced_blocks_for_links(lvl_text):
+        valid_totals = _valid_primary_totals(actual_count, actual_doctest_count, default_count, line)
         checklist_m = CHECKLIST_TOTAL_COUNT_RE.search(line)
         if checklist_m:
             checklist_declared = int(checklist_m.group(1))
-            if checklist_declared != actual_count:
+            if checklist_declared not in valid_totals:
                 errors.append(
                     f"{lvl_rel}:{line_no}: exercise-count lint: checklist total for '{member}' "
-                    f"({checklist_declared}) does not match #[test] count on disk ({actual_count})"
+                    f"({checklist_declared}) does not match test count on disk ({actual_count + actual_doctest_count})"
                 )
 
         is_lab_heading = bool(re.match(r"^\s*###\s+مختبر البداية العملي", line))
         mentions_member = bool(re.search(rf"\b{re.escape(member)}\b", line))
+        if mentions_member or checklist_m or is_lab_heading:
+            _check_doctest_and_combined_counts(
+                member, actual_count, actual_doctest_count, default_count,
+                lvl_rel, line_no, line, errors,
+            )
         if mentions_member:
             sum_m = INLINE_SUM_TOTAL_RE.search(line)
             if sum_m:
                 sum_declared = int(sum_m.group(1))
-                if sum_declared != actual_count:
+                if sum_declared not in valid_totals:
                     errors.append(
                         f"{lvl_rel}:{line_no}: exercise-count lint: declared total for '{member}' "
                         f"({sum_declared}) does not match #[test] count on disk ({actual_count})"
@@ -292,7 +371,7 @@ def _check_level_readme_exercise_counts(
                 contains_m = INLINE_CONTAINS_TOTAL_RE.search(line)
                 if contains_m:
                     inline_declared = int(contains_m.group(1))
-                    if inline_declared != actual_count:
+                    if inline_declared not in valid_totals:
                         errors.append(
                             f"{lvl_rel}:{line_no}: exercise-count lint: declared body total for "
                             f"'{member}' ({inline_declared}) does not match #[test] count on disk "
@@ -310,12 +389,17 @@ def _check_level_readme_exercise_counts(
         if mentions_member or checklist_m or is_lab_heading:
             for inner in _extract_parenthetical_groups(line):
                 sub_terms = _parse_plus_subcount_terms(inner)
-                if sub_terms is not None and sum(sub_terms) != actual_count:
+                if sub_terms is None:
+                    continue
+                expected_sums = {(actual_count + actual_doctest_count) if "توثيق" in inner else actual_count}
+                if default_count is not None and "افتراضيًا" in inner:
+                    expected_sums.add((default_count + actual_doctest_count) if "توثيق" in inner else default_count)
+                if sum(sub_terms) not in expected_sums:
                     expr = " + ".join(str(v) for v in sub_terms)
                     errors.append(
                         f"{lvl_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
-                        f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
-                        f"on disk ({actual_count})"
+                        f"for '{member}' ({expr} = {sum(sub_terms)}) does not match expected count "
+                        f"on disk ({max(expected_sums)})"
                     )
 
         for file_claim_m in FILE_TEST_SUBCOUNT_CLAIM_RE.finditer(line):
@@ -403,20 +487,22 @@ def _check_level_readme_compile_fail_counts(
 
 
 def _check_crate_readme_exercise_counts(
-    member: str,
-    actual_count: int,
-    effective_file_counts: Dict[str, Set[int]],
-    readme_rel: str,
-    readme_text: str,
-    errors: List[str],
+    member: str, actual_count: int, effective_file_counts: Dict[str, Set[int]],
+    readme_rel: str, readme_text: str, errors: List[str],
+    actual_doctest_count: int = 0, default_count: Optional[int] = None,
 ) -> None:
     """Validate declared total and per-file test counts in `exercises/ex-*/README.md`."""
     for line_no, line in strip_fenced_blocks_for_links(readme_text):
+        valid_totals = _valid_primary_totals(actual_count, actual_doctest_count, default_count, line)
+        _check_doctest_and_combined_counts(
+            member, actual_count, actual_doctest_count, default_count,
+            readme_rel, line_no, line, errors,
+        )
         is_heading = bool(re.match(r"^\s*#{1,6}\s+", line))
         if is_heading and ".rs`" not in line:
             for count_m in ARABIC_EXERCISE_COUNT_RE.finditer(line):
                 heading_declared = int(count_m.group(1))
-                if heading_declared != actual_count:
+                if heading_declared not in valid_totals and heading_declared != actual_doctest_count:
                     errors.append(
                         f"{readme_rel}:{line_no}: exercise-count lint: heading total for "
                         f"'{member}' ({heading_declared}) does not match #[test] count on disk "
@@ -426,17 +512,17 @@ def _check_crate_readme_exercise_counts(
         checklist_m = CHECKLIST_TOTAL_COUNT_RE.search(line)
         if checklist_m:
             checklist_declared = int(checklist_m.group(1))
-            if checklist_declared != actual_count:
+            if checklist_declared not in valid_totals:
                 errors.append(
                     f"{readme_rel}:{line_no}: exercise-count lint: checklist total for "
-                    f"'{member}' ({checklist_declared}) does not match #[test] count on disk "
-                    f"({actual_count})"
+                    f"'{member}' ({checklist_declared}) does not match test count on disk "
+                    f"({actual_count + actual_doctest_count})"
                 )
 
         sum_m = INLINE_SUM_TOTAL_RE.search(line)
         if sum_m:
             sum_declared = int(sum_m.group(1))
-            if sum_declared != actual_count:
+            if sum_declared not in valid_totals:
                 errors.append(
                     f"{readme_rel}:{line_no}: exercise-count lint: declared total for "
                     f"'{member}' ({sum_declared}) does not match #[test] count on disk "
@@ -446,7 +532,7 @@ def _check_crate_readme_exercise_counts(
             contains_m = INLINE_CONTAINS_TOTAL_RE.search(line)
             if contains_m:
                 inline_declared = int(contains_m.group(1))
-                if inline_declared != actual_count:
+                if inline_declared not in valid_totals:
                     errors.append(
                         f"{readme_rel}:{line_no}: exercise-count lint: declared body total for "
                         f"'{member}' ({inline_declared}) does not match #[test] count on disk "
@@ -465,12 +551,13 @@ def _check_crate_readme_exercise_counts(
         if is_heading or checklist_m or member in line:
             for inner in _extract_parenthetical_groups(line):
                 sub_terms = _parse_plus_subcount_terms(inner)
-                if sub_terms is not None and sum(sub_terms) != actual_count:
+                expected_sum = (actual_count + actual_doctest_count) if "توثيق" in inner else actual_count
+                if sub_terms is not None and sum(sub_terms) != expected_sum:
                     expr = " + ".join(str(v) for v in sub_terms)
                     errors.append(
                         f"{readme_rel}:{line_no}: exercise-count lint: parenthetical sub-count sum "
-                        f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
-                        f"on disk ({actual_count})"
+                        f"for '{member}' ({expr} = {sum(sub_terms)}) does not match expected count "
+                        f"on disk ({expected_sum})"
                     )
 
         for file_claim_m in FILE_TEST_SUBCOUNT_CLAIM_RE.finditer(line):

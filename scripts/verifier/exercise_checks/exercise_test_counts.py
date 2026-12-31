@@ -8,6 +8,9 @@ import pathlib
 import re
 import subprocess
 from typing import Dict, List, Optional, Sequence, Tuple
+from verifier.cargo_checks.examples_readme_inventory import (
+    collect_claimed_example_crates, count_crate_doctests, count_example_crate_tests_static,
+)
 from verifier.core import (
     EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, parse_workspace_members,
     first_diagnostic_line,
@@ -17,8 +20,8 @@ from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iterdi
 from .test_count_helpers import (
     _check_crate_readme_exercise_counts, _check_exercises_readme_count_row,
     _check_level_readme_compile_fail_counts, _check_level_readme_exercise_counts,
-    _count_crate_compile_fail_doctests, _count_crate_test_functions_by_file,
-    _resolve_effective_file_test_counts,
+    _count_crate_compile_fail_doctests, _count_crate_feature_gated_tests,
+    _count_crate_test_functions_by_file, _resolve_effective_file_test_counts,
 )
 
 
@@ -60,10 +63,18 @@ def verify_exercise_test_counts(
         )
         actual_count = sum(per_file_counts.values())
         actual_cf_count = _count_crate_compile_fail_doctests(crate_dir)
+        actual_doctest_count = count_crate_doctests(crate_dir)
+        feature_gated = _count_crate_feature_gated_tests(crate_dir)
+        default_count = (actual_count - feature_gated) if feature_gated > 0 else None
 
         if exercises_readme_lines:
             _check_exercises_readme_count_row(
-                member, actual_count, exercises_readme_lines, errors
+                member,
+                actual_count,
+                exercises_readme_lines,
+                errors,
+                actual_doctest_count=actual_doctest_count,
+                default_count=default_count,
             )
 
         crate_readme = crate_dir / "README.md"
@@ -77,6 +88,8 @@ def verify_exercise_test_counts(
                 crate_readme_rel,
                 crate_readme_text,
                 errors,
+                actual_doctest_count=actual_doctest_count,
+                default_count=default_count,
             )
             _check_level_readme_compile_fail_counts(
                 member,
@@ -101,6 +114,8 @@ def verify_exercise_test_counts(
             lvl_rel,
             lvl_text,
             errors,
+            actual_doctest_count=actual_doctest_count,
+            default_count=default_count,
         )
         _check_level_readme_compile_fail_counts(
             member,
@@ -329,3 +344,158 @@ def _verify_loom_starter_tests_fail(
             )
 
     stats.starter_loom_tests_failed = total_loom_failed
+
+
+_CARGO_LIST_TEST_RE = re.compile(r"^([^\s:][^\n]*?): test$", re.M)
+_TOML_FEATURES_HEADER_RE = re.compile(r"^\[features\]\s*$", re.M)
+_TOML_SECTION_HEADER_RE = re.compile(r"^\[[^\]]+\]\s*$", re.M)
+
+
+def _has_optional_non_default_features(cargo_toml: pathlib.Path) -> bool:
+    if not snapshot_is_file(cargo_toml):
+        return False
+    text = snapshot_read_text(cargo_toml)
+    m = _TOML_FEATURES_HEADER_RE.search(text)
+    if m is None:
+        return False
+    rest = text[m.end() :]
+    next_sec = _TOML_SECTION_HEADER_RE.search(rest)
+    block = rest[: next_sec.start()] if next_sec else rest
+    for raw in block.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if "=" in line and line.split("=", 1)[0].strip() != "default":
+            return True
+    return False
+
+
+def _run_cargo_test_list(
+    manifest: pathlib.Path,
+    pkg: str,
+    extra_args: Sequence[str],
+    env: Optional[Dict[str, str]] = None,
+) -> Tuple[int, List[str], str]:
+    cmd = ["cargo", "test"]
+    if snapshot_is_file(manifest.parent / "Cargo.lock"):
+        cmd.append("--locked")
+    cmd.extend(["--manifest-path", str(manifest), "-p", pkg, *extra_args, "--", "--list"])
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
+    except subprocess.TimeoutExpired:
+        return -1, [], "cargo test --list timed out after 180s"
+    return comp.returncode, _CARGO_LIST_TEST_RE.findall(comp.stdout), comp.stderr or comp.stdout
+
+
+def verify_live_cargo_test_inventory(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    verbose: bool = False,
+) -> None:
+    """Cross-check live `cargo test --locked -- --list` totals against static counts."""
+    exercises_manifest = repo_root / "exercises" / "Cargo.toml"
+    if snapshot_is_file(exercises_manifest):
+        for member in parse_workspace_members(exercises_manifest):
+            if "/" in member or not EX_CRATE_LEVEL_RE.match(member):
+                continue
+            crate_dir = repo_root / "exercises" / member
+            cargo_toml = crate_dir / "Cargo.toml"
+            if not snapshot_is_file(cargo_toml):
+                continue
+            static_tests = sum(_count_crate_test_functions_by_file(crate_dir).values())
+            static_docs = count_crate_doctests(crate_dir)
+            feature_gated = _count_crate_feature_gated_tests(crate_dir)
+            has_opt_features = _has_optional_non_default_features(cargo_toml)
+            has_loom = "cfg(loom)" in snapshot_read_text(cargo_toml)
+
+            rc_u, cargo_u, err_u = _run_cargo_test_list(exercises_manifest, member, ("--lib", "--tests"))
+            rc_d, cargo_d, err_d = _run_cargo_test_list(exercises_manifest, member, ("--doc",))
+            if rc_u != 0:
+                errors.append(
+                    f"exercises/{member}: cargo-test-inventory lint: `cargo test --lib --tests -- --list` "
+                    f"failed ({first_diagnostic_line(err_u)})"
+                )
+                continue
+            if rc_d != 0:
+                errors.append(
+                    f"exercises/{member}: cargo-test-inventory lint: `cargo test --doc -- --list` "
+                    f"failed ({first_diagnostic_line(err_d)})"
+                )
+                continue
+            if len(cargo_d) != static_docs:
+                errors.append(
+                    f"exercises/{member}: cargo-test-inventory lint: live `--doc` count "
+                    f"({len(cargo_d)}) does not match static doctest count ({static_docs})"
+                )
+            loom_count = 0
+            if has_loom:
+                base_rf = os.environ.get("RUSTFLAGS", "").strip()
+                loom_env = dict(os.environ, RUSTFLAGS=f"{base_rf} --cfg loom".strip())
+                rc_l, cargo_l, err_l = _run_cargo_test_list(
+                    exercises_manifest, member, ("--profile", "loom", "--tests"), env=loom_env
+                )
+                if rc_l != 0:
+                    errors.append(
+                        f"exercises/{member}: cargo-test-inventory lint: `cfg(loom)` `--list` "
+                        f"failed ({first_diagnostic_line(err_l)})"
+                    )
+                    continue
+                loom_count = len([t for t in cargo_l if "loom" in t.lower()])
+            if has_opt_features:
+                rc_af, cargo_af, err_af = _run_cargo_test_list(
+                    exercises_manifest, member, ("--all-features", "--lib", "--tests")
+                )
+                if rc_af != 0:
+                    errors.append(
+                        f"exercises/{member}: cargo-test-inventory lint: `--all-features --list` "
+                        f"failed ({first_diagnostic_line(err_af)})"
+                    )
+                    continue
+                expected_default = static_tests - feature_gated - loom_count
+                if len(cargo_u) != expected_default:
+                    errors.append(
+                        f"exercises/{member}: cargo-test-inventory lint: live default test count "
+                        f"({len(cargo_u)}) does not match static default count ({expected_default})"
+                    )
+                if len(cargo_af) + loom_count != static_tests:
+                    errors.append(
+                        f"exercises/{member}: cargo-test-inventory lint: live `--all-features` count "
+                        f"({len(cargo_af) + loom_count}) does not match static #[test] count ({static_tests})"
+                    )
+            elif len(cargo_u) + loom_count != static_tests:
+                errors.append(
+                    f"exercises/{member}: cargo-test-inventory lint: live test count "
+                    f"({len(cargo_u)} + {loom_count} loom = {len(cargo_u) + loom_count}) "
+                    f"does not match static #[test] count ({static_tests})"
+                )
+            if verbose:
+                print(
+                    f"  [OK cargo-test-inventory] exercises/{member}: "
+                    f"tests={len(cargo_u)}, loom={loom_count}, doc={len(cargo_d)}"
+                )
+
+    examples_manifest = repo_root / "examples" / "Cargo.toml"
+    if snapshot_is_file(examples_manifest):
+        for ex_crate in collect_claimed_example_crates(repo_root):
+            crate_dir = repo_root / "examples" / ex_crate
+            static_tests, static_docs = count_example_crate_tests_static(crate_dir)
+            rc_u, cargo_u, err_u = _run_cargo_test_list(examples_manifest, ex_crate, ("--lib", "--tests"))
+            rc_d, cargo_d, err_d = _run_cargo_test_list(examples_manifest, ex_crate, ("--doc",))
+            if rc_u != 0 or rc_d != 0:
+                detail = first_diagnostic_line(err_u if rc_u != 0 else err_d)
+                errors.append(
+                    f"examples/{ex_crate}: cargo-test-inventory lint: `cargo test -- --list` "
+                    f"failed ({detail})"
+                )
+                continue
+            if len(cargo_u) != static_tests or len(cargo_d) != static_docs:
+                errors.append(
+                    f"examples/{ex_crate}: cargo-test-inventory lint: live Cargo inventory "
+                    f"({len(cargo_u)} tests + {len(cargo_d)} doctests) does not match static count "
+                    f"({static_tests} tests + {static_docs} doctests)"
+                )
+            if verbose:
+                print(
+                    f"  [OK cargo-test-inventory] examples/{ex_crate}: "
+                    f"tests={len(cargo_u)}, doc={len(cargo_d)}"
+                )
+

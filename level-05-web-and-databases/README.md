@@ -53,9 +53,9 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 65 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 65 اختبارًا فاشلًا عمدًا + 20 اختبار توثيق `compile_fail`، الإجمالي 85 اختبارًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع `secret-primitives` و`ttl-store` و`zeroize` (و`ex-guard-kit`/`rl-test-utils` في `[dev-dependencies]`) وتضم **65 اختبارًا** (`55` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع `secret-primitives` و`ttl-store` و`zeroize` وتضم **65 اختبار بداية فاشلًا عمدًا** (`55` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`) + **20 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **85 اختبارًا** عبر `cargo test`):
 
 #### التمارين الأساسية (1–12)
 
@@ -109,7 +109,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --exam
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 65 (التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 85 (65 اختبار بداية: التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets` + 20 اختبار توثيق `compile_fail`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

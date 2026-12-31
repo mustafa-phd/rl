@@ -22,7 +22,7 @@
 ### كيف تدرس هذا المستوى
 
 1. **ادرس الدروس الـ 8 بالترتيب** (`2.1` حتى `2.7`) وتوقّف عند كل قسم «خطأ قريب» و«توقّع النتيجة» قبل متابعة الشرح.
-2. **نفّذ مختبر البداية غير المحلول** في [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (24 اختبارًا فاشلًا عمدًا): ابدأ بتمارين `src/lib.rs`، ثم أصلح **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، ثم أنجز مشروع المرحلة في `src/milestone.rs` وتحقق من ميزانية التخصيص في `tests/allocation_budgets.rs`.
+2. **نفّذ مختبر البداية غير المحلول** في [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (24 اختبار بداية فاشلًا عمدًا + 12 اختبار توثيق `compile_fail` تنجح وقت الترجمة، الإجمالي 36 اختبارًا): ابدأ بتمارين `src/lib.rs`، ثم أصلح **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، ثم أنجز مشروع المرحلة في `src/milestone.rs` وتحقق من ميزانية التخصيص في `tests/allocation_budgets.rs`.
 3. **قارن حلّك بالمرجع بعد الإتمام فقط:** راجع [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) واختبارات `compile_fail` فيه للمقارنة المعمارية بعد نجاح جميع اختباراتك.
 
 ---
@@ -58,9 +58,9 @@ cargo test --manifest-path examples/Cargo.toml -p level-02-auth-fsm
 cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 24 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 24 اختبارًا فاشلًا عمدًا + 12 اختبار توثيق `compile_fail`، الإجمالي 36 اختبارًا)
 
-- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **24 اختبارًا فاشلًا عمدًا** مقسّمةً إلى مسارات واضحة حتى تختبر كل نمط نوعي بمعزل قبل بناء خط النشر الكامل:
+- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **24 اختبار بداية فاشلًا عمدًا** + **12 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **36 اختبارًا** عبر `cargo test`) مقسّمةً إلى مسارات واضحة حتى تختبر كل نمط نوعي بمعزل قبل بناء خط النشر الكامل:
   - **التمارين الأساسية (18 اختبارًا للدروس `2.1`–`2.7`):** في [`src/lib.rs`](../exercises/ex-02-typestate/src/lib.rs) للتدرّب على `Newtype` وآلات الحالة المختومة وتصميم السمات والمكرّرات الكسولة.
   - **تدريبات تشخيص المترجم (5 ملفات):** في [`drills/`](../exercises/ex-02-typestate/drills/) يفحصها `drills_compile_and_pass` عبر سائق خارجي مملوك للاختبار لمنع التحايل.
   - **مشروع المرحلة وميزانية التخصيص (5 اختبارات):** 4 اختبارات في [`src/milestone.rs`](../exercises/ex-02-typestate/src/milestone.rs) لتوحيد الأنماط كلها في خط نشر وتدقيق متكامل، واختبار تكامل في [`tests/allocation_budgets.rs`](../exercises/ex-02-typestate/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الساخنة.
@@ -83,7 +83,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 24 في `ex-02-typestate` (التمارين الأساسية، `drills_compile_and_pass`، `milestone::tests::*`، و`tests/allocation_budgets.rs`) دون تعديل أي تأكيد اختبار.
+- [ ] تجتاز جميع الاختبارات الـ 36 في `ex-02-typestate` (24 اختبار بداية + 12 اختبار توثيق `compile_fail`؛ وتشمل التمارين الأساسية، `drills_compile_and_pass`، `milestone::tests::*`، و`tests/allocation_budgets.rs`) دون تعديل أي تأكيد اختبار.
 - [ ] تصلح ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-02-typestate/drills/` وتشرح سبب كل خطأ (`E0451`/`E0038`/`E0392`/`E0507`/`E0597`).
 - [ ] تصمّم آلة حالة `Typestate` داخل `mod` مع `mod sealed` وحقول خاصة و`PhantomData<fn() -> S>` دون تسريب `!Send` أو قيد `State: Debug` الزائف.
 - [ ] تختار بين `impl Trait` و`dyn Trait` (مع `where Self: Sized`)، وبين `HashMap` و`BTreeMap` و`BinaryHeap` بمبرر قياسي للأداء والذاكرة والأمن.
