@@ -134,18 +134,58 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
         self.check_parts_at(&[key.as_bytes()], now_unix)
     }
 
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    pub fn watermark(&self) -> Option<u64> {
+        self.buckets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watermark
+            .current()
+    }
+
     /// يفحص ويستهلك وحدة حصّة واحدة لمفتاح مركّب (`&[&[u8]]`) بتعمية على المكدّس خارج القفل
-    /// بصفر تخصيصات كومة عند المسار الدافئ والرفض.
+    /// بصفر تخصيصات كومة عند المسار الدافئ والرفض، مع تثبيت العلامة المائية فقط عند القبول.
     pub fn check_parts_at(&self, parts: &[&[u8]], now_unix: u64) -> Result<(), RateLimitError> {
         let blinded = self.blinder.blind_parts(parts);
         let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        let effective_now = guard.watermark.effective_now(now_unix);
-        let next_expiry = FutureDeadline::after(effective_now, self.window_secs)
-            .ok_or(RateLimitError::ClockOverflow)?;
-        guard.watermark.observe(effective_now);
-        guard.buckets.prune_expired(effective_now);
+        let state = &mut *guard;
+        let pending = state.watermark.stage(now_unix);
+        let effective_now = pending.effective_now();
+        let next_expiry = pending
+            .try_deadline(self.window_secs)
+            .map_err(|_| RateLimitError::ClockOverflow)?;
 
-        match guard.buckets.entry(blinded) {
+        if let Some(entry) = state.buckets.get_live(&blinded, effective_now) {
+            if effective_now.saturating_sub(entry.window_start) < self.window_secs
+                && entry.count >= self.max_requests
+            {
+                let retry_after_unix = FutureDeadline::after(entry.window_start, self.window_secs)
+                    .ok_or(RateLimitError::ClockOverflow)?
+                    .as_unix();
+                return Err(RateLimitError::LimitExceeded { retry_after_unix });
+            }
+        } else {
+            let max_entries = state.buckets.max_entries();
+            let has_capacity = max_entries > 0
+                && (state.buckets.len() < max_entries
+                    || state.buckets.get(&blinded).is_some()
+                    || state
+                        .buckets
+                        .earliest_live_expiry()
+                        .is_some_and(|exp| exp <= effective_now)
+                    || (state.buckets.overflow_policy() == OverflowPolicy::EvictSoonest
+                        && state.buckets.earliest_live_expiry().is_some()));
+            if !has_capacity {
+                return Err(RateLimitError::LimitExceeded {
+                    retry_after_unix: next_expiry.as_unix(),
+                });
+            }
+        }
+
+        let effective_now = pending.commit();
+        state.buckets.prune_expired(effective_now);
+
+        match state.buckets.entry(blinded) {
             TtlEntry::Occupied(mut occ) => {
                 let entry = occ.get_mut();
                 if effective_now.saturating_sub(entry.window_start) >= self.window_secs {

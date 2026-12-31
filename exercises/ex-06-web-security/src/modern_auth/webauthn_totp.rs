@@ -307,8 +307,10 @@ impl TotpReplayGuard {
     /// (`[effective_step - max_skew, effective_step + max_skew]` بحساب مشبَع يمنع الفيضان،
     /// وإلا [`TotpError::StepOutOfWindow`] دون تعديل الحالة)
     /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`TotpError::ReplayDetected`])،
-    /// مع تسجيل انتهاء النافذة بجمع مُتحقَّق منه (`checked_add`) والرفض بفشل مغلق عند امتلاء السعة
-    /// ([`TotpError::CapacityExceeded`]).
+    /// مع تسجيل انتهاء النافذة بجمع مُتحقَّق منه (`checked_add` باستخدام سقف البروتوكول
+    /// `MAX_TOTP_SKEW_STEPS + 1`؛ وعند فيضان `u64::MAX` مرّر `None` إلى
+    /// `commit_insert_optional_expiry` / `commit_update_with_expiry` لتخزينه كسجل دائم بدل الرفض)،
+    /// والرفض بفشل مغلق عند امتلاء السعة ([`TotpError::CapacityExceeded`]).
     pub fn accept_step(
         &mut self,
         _user_id: u64,

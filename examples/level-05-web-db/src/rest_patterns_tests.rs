@@ -318,7 +318,9 @@ fn idempotency_store_rejects_stale_complete_after_ttl_takeover() {
     let stale_resp_a = CachedResponse::new(500, br#"{"error":"stale_worker_a"}"#.as_slice());
     assert_eq!(
         store.complete_at(lease_a, stale_resp_a, 1000),
-        Err(IdempotencyError::StaleLease)
+        Err(idempotency_primitives::LeaseSettlementError::Idempotency(
+            IdempotencyError::StaleLease
+        ))
     );
     assert_replay_201(
         begin_rest_idempotency(&store, "tenant-a", "pay-1", "POST", "/payments", body, 1602),
@@ -354,7 +356,12 @@ fn idempotency_store_rejects_stale_abort_after_ttl_takeover() {
     ));
 
     // abort المتأخر من العامل A يُرفض بـ StaleLease ولا يحذف حجز العامل B
-    assert_eq!(store.abort(lease_a), Err(IdempotencyError::StaleLease));
+    assert_eq!(
+        store.abort(lease_a),
+        Err(idempotency_primitives::LeaseSettlementError::Idempotency(
+            IdempotencyError::StaleLease
+        ))
+    );
     assert_eq!(
         begin_rest_idempotency(&store, "tenant-a", "pay-2", "POST", "/payments", body, 1602),
         Err(RestPatternError::InFlightConflict)
@@ -403,25 +410,21 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
         body,
         1002,
     ));
-    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StaleLease وتُحرّر حجز المخزن الأصلي فورًا عند Drop
+    // محاولة إكمال التذكرة ضد مخزن آخر تُرفض بـ StoreMismatch وتُعيد التذكرة غير مستهلَكة دون تحرير قفل المخزن الأصلي
+    let recovered_lease = other_store
+        .complete_at(lease, CachedResponse::new(201, b"wrong".as_slice()), 1002)
+        .unwrap_err()
+        .into_lease()
+        .expect("expected StoreMismatch returning unconsumed lease");
+    assert_eq!(store.inflight_len(), 1);
     assert_eq!(
-        other_store.complete_at(lease, CachedResponse::new(201, b"wrong".as_slice()), 1002),
-        Err(IdempotencyError::StaleLease)
+        begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1003),
+        Err(RestPatternError::InFlightConflict)
     );
-    assert_eq!(store.inflight_len(), 0);
 
-    // بعد التحرير الفوري عبر Drop يمكن إعادة الحجز والإكمال بنجاح دون انتظار TTL
-    let lease2 = expect_proceed(begin_rest_idempotency(
-        &store,
-        "tenant-a",
-        "pay-3",
-        "POST",
-        "/payments",
-        body,
-        1003,
-    ));
+    // بعد استعادة التذكرة يمكن إكمالها بنجاح على المخزن الأصلي وإعادة الاستجابة
     let first_body = br#"{"payment_id":"pay_first"}"#;
-    complete_201(&store, lease2, first_body, 1003);
+    complete_201(&store, recovered_lease, first_body, 1003);
     assert_replay_201(
         begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1005),
         first_body,

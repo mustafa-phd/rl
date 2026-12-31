@@ -110,3 +110,118 @@ fn staged_ttl_op_drop_and_rejected_commits_preserve_watermark_and_live_entries()
     assert_eq!(store.watermark(), Some(1_200));
     assert!(store.is_empty());
 }
+
+#[test]
+fn monotonic_replay_store_rejected_calls_preserve_watermark_and_live_entries() {
+    use ttl_store::{MonotonicReplayStore, ReplayError};
+
+    let mut store: MonotonicReplayStore<String> = MonotonicReplayStore::new(2);
+    assert_eq!(store.check_and_record_until("k1", 1_000, 1_100), Ok(1_000));
+    assert_eq!(store.check_and_record_until("k2", 1_000, 1_200), Ok(1_000));
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // 1. Replayed key at a future timestamp (where k1 would otherwise expire) must NOT advance
+    // the watermark or prune k1.
+    assert_eq!(
+        store.check_and_record_with_ttl("k2", 1_150, 60),
+        Err(ReplayError::Replayed)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // 2. Replayed owned key also preserves watermark and entries.
+    assert_eq!(
+        store.check_and_record_owned_with_ttl("k2".to_owned(), 1_150, 60),
+        Err(ReplayError::Replayed)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // 3. Replayed check_and_record_until also preserves watermark and entries.
+    assert_eq!(
+        store.check_and_record_until("k2", 1_150, 1_300),
+        Err(ReplayError::Replayed)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // 4. CapacityExceeded at a later timestamp (before k1 expires) must NOT advance watermark.
+    assert_eq!(
+        store.check_and_record_with_ttl("k3", 1_050, 60),
+        Err(ReplayError::CapacityExceeded)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // 5. ExpiredDeadline must NOT advance watermark or prune k1.
+    assert_eq!(
+        store.check_and_record_until("k3", 1_150, 1_150),
+        Err(ReplayError::ExpiredDeadline)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 2);
+
+    // k1 is still live at t=1_050 because none of the rejected calls pruned it.
+    assert_eq!(
+        store.check_and_record_until("k1", 1_050, 1_300),
+        Err(ReplayError::Replayed)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+}
+
+#[test]
+fn fixed_window_limiter_rejected_calls_preserve_watermark_and_live_buckets() {
+    use ttl_store::rate_limit::{FixedWindowLimiter, RateLimitError};
+
+    let limiter = FixedWindowLimiter::<StagedTestDomain>::try_with_overflow_policy(
+        1,
+        100,
+        2,
+        OverflowPolicy::RejectOnFull,
+    )
+    .unwrap();
+
+    assert_eq!(limiter.check_at("alice", 1_000), Ok(()));
+    assert_eq!(limiter.check_at("bob", 1_020), Ok(()));
+    assert_eq!(limiter.watermark(), Some(1_020));
+    assert_eq!(limiter.len(), 2);
+
+    // 1. LimitExceeded for bob at t=1_110 (after alice's window at 1_100) must NOT advance
+    // watermark or prune alice's bucket.
+    assert_eq!(
+        limiter.check_at("bob", 1_110),
+        Err(RateLimitError::LimitExceeded {
+            retry_after_unix: 1_120,
+        })
+    );
+    assert_eq!(limiter.watermark(), Some(1_020));
+    assert_eq!(limiter.len(), 2);
+
+    // 2. CapacityExceeded (RejectOnFull) for charlie at t=1_050 must NOT advance watermark.
+    assert_eq!(
+        limiter.check_at("charlie", 1_050),
+        Err(RateLimitError::LimitExceeded {
+            retry_after_unix: 1_150,
+        })
+    );
+    assert_eq!(limiter.watermark(), Some(1_020));
+    assert_eq!(limiter.len(), 2);
+
+    // 3. ClockOverflow must NOT advance watermark or prune buckets.
+    assert_eq!(
+        limiter.check_at("charlie", u64::MAX),
+        Err(RateLimitError::ClockOverflow)
+    );
+    assert_eq!(limiter.watermark(), Some(1_020));
+    assert_eq!(limiter.len(), 2);
+
+    // Alice's bucket is still enforced at t=1_050 because nothing pruned it.
+    assert_eq!(
+        limiter.check_at("alice", 1_050),
+        Err(RateLimitError::LimitExceeded {
+            retry_after_unix: 1_100,
+        })
+    );
+    assert_eq!(limiter.watermark(), Some(1_020));
+}

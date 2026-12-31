@@ -149,16 +149,18 @@ impl WebhookVerifier {
         let blinded = self.blinder.blind(nonce);
 
         let mut guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
-        let effective_now = guard.store.observe_time(now_ordered);
+        let effective_now = guard.store.effective_now(now_ordered);
         if effective_now.abs_diff(ts_ordered) > self.max_skew_secs {
             return Err(WebhookError::StaleTimestamp);
         }
         let res = match expires_at_ordered {
             Some(exp) => guard
                 .store
-                .check_and_record_until(&blinded, effective_now, exp)
+                .check_and_record_until(&blinded, now_ordered, exp)
                 .map(|_| ()),
-            None => guard.store.check_and_record_permanent(&blinded),
+            None => guard.store.check_and_record_permanent(&blinded).map(|()| {
+                let _ = guard.store.observe_time(now_ordered);
+            }),
         };
         res.map_err(|err| match err {
             ReplayError::Replayed => WebhookError::ReplayedNonce,
@@ -267,5 +269,48 @@ mod tests {
             Err(WebhookError::StaleTimestamp)
         );
         assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
+    }
+
+    #[test]
+    fn rejected_replayed_or_stale_webhook_does_not_advance_watermark() {
+        let verifier = WebhookVerifier::try_with_config(vec![0xDEu8; 32], 300, 2).unwrap();
+        let body = br#"{"event":"invoice.paid"}"#;
+        let ts_initial = 1_760_000_000i64;
+        let sig_initial = verifier.sign(ts_initial, "nonce-a", body).unwrap();
+
+        assert_eq!(
+            verifier.verify(ts_initial, ts_initial, "nonce-a", body, &sig_initial),
+            Ok(())
+        );
+
+        // Replaying nonce-a with a later now_unix (+250s, still within max_skew=300s)
+        // must fail with ReplayedNonce WITHOUT advancing the monotonic watermark to +250s.
+        assert_eq!(
+            verifier.verify(ts_initial + 250, ts_initial, "nonce-a", body, &sig_initial),
+            Err(WebhookError::ReplayedNonce)
+        );
+
+        // A valid fresh webhook signed at ts_initial - 100s (within 300s of ts_initial,
+        // but outside 300s of ts_initial + 250s) must still succeed.
+        let ts_fresh = ts_initial - 100;
+        let sig_fresh = verifier.sign(ts_fresh, "nonce-b", body).unwrap();
+        assert_eq!(
+            verifier.verify(ts_initial, ts_fresh, "nonce-b", body, &sig_fresh),
+            Ok(())
+        );
+
+        // CapacityExceeded at a later now_unix (+200s) must also leave the watermark intact.
+        let sig_overflow = verifier.sign(ts_initial + 200, "nonce-c", body).unwrap();
+        assert_eq!(
+            verifier.verify(
+                ts_initial + 200,
+                ts_initial + 200,
+                "nonce-c",
+                body,
+                &sig_overflow
+            ),
+            Err(WebhookError::NonceCapacityExceeded)
+        );
+        assert_eq!(verifier.tracked_nonces_len().unwrap(), 2);
     }
 }

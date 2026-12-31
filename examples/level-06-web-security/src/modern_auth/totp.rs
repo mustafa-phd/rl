@@ -54,10 +54,10 @@ pub enum TotpError {
 ///
 /// الحقل الداخلي خاص لمنع تجاوز [`TotpMaxSkew::try_new`] وتمرير قيم انحراف غير محدودة:
 ///
-/// ```compile_fail,E0451
+/// ```compile_fail,E0423
 /// use level_06_web_security::modern_auth::TotpMaxSkew;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقل الخاص يمنع بناء TotpMaxSkew مباشرة بقيمة غير محقَّقة
+/// // ❌ خطأ ترجمة E0423: الحقل الخاص يمنع استدعاء مُنشئ الصف TotpMaxSkew مباشرة بقيمة غير محقَّقة
 /// let _forged = TotpMaxSkew(u64::MAX);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -157,7 +157,9 @@ impl TotpReplayGuard {
         }
 
         let user_key = user_id.to_be_bytes();
-        let expires_at = time_step.checked_add(skew).and_then(|s| s.checked_add(1));
+        let expires_at = time_step
+            .checked_add(MAX_TOTP_SKEW_STEPS)
+            .and_then(|s| s.checked_add(1));
 
         if let Some(prev) = staged.get_live(&user_key[..]) {
             let prev_step = **prev;
@@ -198,5 +200,48 @@ impl TotpReplayGuard {
     /// يعيد `true` إذا لم توجد أي سجلات متتبَّعة حاليًا.
     pub fn is_empty(&self) -> bool {
         self.last_accepted_step.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totp_replay_is_rejected_even_when_max_skew_increases_later() {
+        let mut guard = TotpReplayGuard::try_with_capacity(8).unwrap();
+        let skew_zero = TotpMaxSkew::try_new(0).unwrap();
+        let skew_one = TotpMaxSkew::try_new(1).unwrap();
+        let skew_max = TotpMaxSkew::try_new(MAX_TOTP_SKEW_STEPS).unwrap();
+
+        // Accept step 100 at t=100 with max_skew=0.
+        assert_eq!(guard.accept_step(42, 100, 100, skew_zero), Ok(()));
+        assert_eq!(guard.watermark(), Some(100));
+
+        // Replaying step 100 at t=101 with max_skew=1 must still be rejected as ReplayDetected
+        // because expiry is anchored to MAX_TOTP_SKEW_STEPS rather than the initial skew=0.
+        assert_eq!(
+            guard.accept_step(42, 100, 101, skew_one),
+            Err(TotpError::ReplayDetected {
+                last_accepted_step: 100,
+                received_step: 100,
+            })
+        );
+        assert_eq!(guard.watermark(), Some(100));
+
+        // Even at the upper protocol skew bound (t=110 with max_skew=MAX_TOTP_SKEW_STEPS),
+        // replaying step 100 must remain blocked.
+        assert_eq!(
+            guard.accept_step(42, 100, 100 + MAX_TOTP_SKEW_STEPS, skew_max),
+            Err(TotpError::ReplayDetected {
+                last_accepted_step: 100,
+                received_step: 100,
+            })
+        );
+        assert_eq!(guard.watermark(), Some(100));
+
+        // A strictly newer step within the window is accepted and advances the watermark.
+        assert_eq!(guard.accept_step(42, 101, 101, skew_one), Ok(()));
+        assert_eq!(guard.watermark(), Some(101));
     }
 }

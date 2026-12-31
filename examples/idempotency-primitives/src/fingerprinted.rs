@@ -12,6 +12,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     IdempotencyConfig, IdempotencyDecision, IdempotencyError, IdempotencyLease, IdempotencyStore,
+    LeaseSettlementError,
 };
 
 /// مخزن تكافؤ (`Idempotency-Key`) مزوّد ببصمة طلب مدمجة (`HMAC-SHA256` مسبوقة بالطول) فوق
@@ -143,28 +144,36 @@ impl<D: KeyDomain, V> FingerprintedIdempotencyStore<D, V> {
         self.inner.reserve_at(key, request_fingerprint, now_unix)
     }
 
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    pub fn watermark(&self) -> Option<u64> {
+        self.inner.watermark()
+    }
+
     /// يكمل حجزًا عند الطابع الزمني `now_unix`.
-    pub fn complete_at(
+    pub fn complete_at<'a>(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'a, D, V>,
         response: V,
         now_unix: u64,
-    ) -> Result<(), IdempotencyError> {
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         self.inner.complete_at(lease, response, now_unix)
     }
 
     /// يكمل حجزًا باستخدام الساعة الجدارية `clock`.
-    pub fn complete(
+    pub fn complete<'a>(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'a, D, V>,
         response: V,
         clock: &dyn Clock,
-    ) -> Result<(), IdempotencyError> {
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         self.inner.complete(lease, response, clock)
     }
 
     /// يُلغي حجزًا صراحةً.
-    pub fn abort(&self, lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
+    pub fn abort<'a>(
+        &self,
+        lease: IdempotencyLease<'a, D, V>,
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         self.inner.abort(lease)
     }
 
