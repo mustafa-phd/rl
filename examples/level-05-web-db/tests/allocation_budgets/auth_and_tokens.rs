@@ -1,4 +1,6 @@
-use level_05_web_db::api_keys::{ApiKeyPepper, compute_api_key_mac};
+use level_05_web_db::api_keys::{
+    ApiKeyId, ApiKeyPepper, ApiKeyScope, ApiKeyStore, EnvPrefix, OwnerId, compute_api_key_mac,
+};
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
     DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, Hs256Key,
@@ -17,6 +19,7 @@ use level_05_web_db::sessions::{
 use rl_alloc_counter::{
     AllocDelta, assert_allocs_eq, assert_exact_allocs, assert_max_allocs, assert_zero_allocs,
 };
+use session_primitives::{CookieSameSite, format_set_cookie_header};
 use token_primitives::{InlineLabel, JwtError};
 
 use super::ALLOC;
@@ -432,7 +435,22 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
 }
 
 fn assert_session_store_rotate_and_revoke_budgets() {
-    let config = SessionCookieConfig::hardened_default(600);
+    let config = assert_zero_allocs(&ALLOC, "SessionCookieConfig::hardened_default", || {
+        SessionCookieConfig::hardened_default(600)
+    });
+    let one = AllocDelta::new(1, 0);
+    for (ss, name, sec) in [
+        (CookieSameSite::Lax, "__Host-session", true),
+        (CookieSameSite::Lax, "dev_session", false),
+        (CookieSameSite::Strict, "__Host-session", true),
+        (CookieSameSite::Strict, "dev_session", false),
+    ] {
+        let h = assert_exact_allocs(&ALLOC, "format_set_cookie_header", one, || {
+            format_set_cookie_header(name, "sid_token.mac_token", ss, sec, 600)
+        });
+        assert!(h.unwrap().as_str().contains("; Max-Age=600"));
+    }
+
     let mut store =
         SessionStore::try_with_capacity(Hs256Key::new([0x4Bu8; 32]), config.clone(), 64).unwrap();
     let mut other_store =
@@ -492,12 +510,12 @@ fn assert_session_store_rotate_and_revoke_budgets() {
         });
     assert_eq!(unknown_revoke, Err(SessionError::UnknownSession));
 
-    // 3. Successful rotate_session performs bounded allocations (new sid_b64, Arc<str>,
-    //    signed cookie, and Set-Cookie header) with zero extra String allocation for old_sid.
-    let rotated = assert_max_allocs(
+    // 3. Successful rotate_session performs exact minimal allocations (signed cookie String and
+    //    Set-Cookie header String) with 0 reallocations and 0 intermediate base64 Strings.
+    let rotated = assert_exact_allocs(
         &ALLOC,
         "SessionStore::rotate_session success",
-        AllocDelta::new(5, 3),
+        AllocDelta::new(2, 0),
         || {
             store.rotate_session(
                 active.cookie_value(),
@@ -541,6 +559,30 @@ fn assert_session_store_rotate_and_revoke_budgets() {
     assert_eq!(expired_rotate.unwrap_err(), SessionError::Expired);
 }
 
+fn assert_api_key_issue_budget() {
+    let mut s = ApiKeyStore::try_with_capacity(ApiKeyPepper::new([0xA5u8; 32]), 64).unwrap();
+    let own = OwnerId::parse("owner-1").unwrap();
+    let sc = [ApiKeyScope::parse("payments:write").unwrap()];
+    let (env, exp) = (EnvPrefix::Live, Some(3_000));
+    for i in 0..8u8 {
+        let id = ApiKeyId::parse(&format!("warm{i:02}")).unwrap();
+        let w = Some(1_000 + u64::from(i));
+        let _ = s.issue(env, &id, &own, &[i + 1; 32], &sc, w);
+    }
+    assert_eq!(s.prune_expired(2_000), 8);
+    let (d2, d3) = (AllocDelta::new(2, 0), AllocDelta::new(3, 0));
+    let id1 = ApiKeyId::parse("s01").unwrap();
+    let k1 = assert_exact_allocs(&ALLOC, "ApiKeyStore::issue (0 scopes)", d2, || {
+        s.issue(env, &id1, &own, &[0x55; 32], &[], exp)
+    });
+    assert!(k1.unwrap().expose_once().starts_with("sk_live_s01_"));
+    let id2 = ApiKeyId::parse("s02").unwrap();
+    let k2 = assert_max_allocs(&ALLOC, "ApiKeyStore::issue (1 scope)", d3, || {
+        s.issue(env, &id2, &own, &[0x66; 32], &sc, exp)
+    });
+    assert!(k2.unwrap().expose_once().starts_with("sk_live_s02_"));
+}
+
 pub(crate) fn assert_preauth_error_rejections_zero_allocs() {
     use rl_test_utils::assert_copy_error;
     assert_copy_error::<GrpcWebError>();
@@ -551,4 +593,5 @@ pub(crate) fn assert_preauth_error_rejections_zero_allocs() {
     assert_preauth_grpc_web_rejections_zero_allocs();
     assert_preauth_jwks_and_revocation_rejections_zero_allocs();
     assert_session_store_rotate_and_revoke_budgets();
+    assert_api_key_issue_budget();
 }

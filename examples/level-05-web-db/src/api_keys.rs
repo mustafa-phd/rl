@@ -12,8 +12,10 @@ pub use secret_primitives::CtDigest32;
 use secret_primitives::SecretString;
 use subtle::ConstantTimeEq;
 pub use token_primitives::ApiKeyPepper;
+#[cfg(test)]
+use token_primitives::base64url_encode;
 use token_primitives::{
-    base64url_decoded_len_validated, base64url_encode, compute_hs256_mac_pae,
+    base64url_decoded_len_validated, base64url_encode_into, compute_hs256_mac_pae,
     constant_time_dummy_digest_eq,
 };
 use ttl_store::keyed::KeyedTtlStore;
@@ -24,6 +26,9 @@ use crate::key_domains::ApiKeyDomain;
 
 /// الحد الأدنى لإنتروبيا الجزء السري من مفتاح API (32 بايت = 256 بت).
 pub const MIN_API_KEY_SECRET_BYTES: usize = 32;
+
+/// الطول الثابت بالبايتات لترميز `Base64url` غير المبطَّن لسرّ طوله 32 بايت (`ceil(32 * 4 / 3) = 43`).
+const API_KEY_SECRET_B64_LEN: usize = 43;
 
 /// السقف الافتراضي لعدد مفاتيح API النشطة المخزّنة في [`ApiKeyStore`].
 pub const DEFAULT_MAX_API_KEYS: usize = 10_000;
@@ -351,9 +356,11 @@ impl ApiKeyStore {
             return Err(ApiKeyError::Expired);
         }
         let key_id_str = key_id.as_str();
-        let secret_b64 = Zeroizing::new(base64url_encode(secret_entropy));
+        let mut secret_b64_buf = Zeroizing::new([0u8; API_KEY_SECRET_B64_LEN]);
+        let secret_b64 = base64url_encode_into(secret_entropy, secret_b64_buf.as_mut())
+            .map_err(|_| ApiKeyError::MalformedFormat)?;
         let env_str = env_prefix.as_str();
-        let digest = compute_api_key_mac(&self.pepper, env_str, key_id_str, &secret_b64);
+        let digest = compute_api_key_mac(&self.pepper, env_str, key_id_str, secret_b64);
         let record = ApiKeyRecord {
             key_id: key_id.as_arc(),
             owner_id,
@@ -383,10 +390,14 @@ impl ApiKeyStore {
             },
         }
 
-        Ok(IssuedApiKey::from_secret(SecretString::new(format!(
-            "{env_str}_{key_id_str}_{}",
-            secret_b64.as_str()
-        ))))
+        let mut raw_key =
+            String::with_capacity(env_str.len() + 1 + key_id_str.len() + 1 + secret_b64.len());
+        raw_key.push_str(env_str);
+        raw_key.push('_');
+        raw_key.push_str(key_id_str);
+        raw_key.push('_');
+        raw_key.push_str(secret_b64);
+        Ok(IssuedApiKey::from_secret(SecretString::new(raw_key)))
     }
 
     /// يُصدر مفتاح API جديدًا من 32 بايت إنتروبيا (256-bit) بمدخلات محقَّقة الأنواع ويخزّن البصمة فقط.

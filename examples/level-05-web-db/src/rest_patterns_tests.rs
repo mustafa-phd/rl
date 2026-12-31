@@ -427,3 +427,53 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
         first_body,
     );
 }
+
+#[test]
+fn begin_rest_idempotency_preserves_clock_overflow_without_leaking_inflight() {
+    let store = new_rest_idempotency_store([0x77; 32], 600, 16);
+    let body = br#"{"amount":500}"#;
+
+    let err = begin_rest_idempotency(
+        &store,
+        "tenant-a",
+        "overflow-1",
+        "POST",
+        "/payments",
+        body,
+        u64::MAX,
+    )
+    .unwrap_err();
+    assert_eq!(err, RestPatternError::Clock(ClockError::ClockOverflow));
+    assert_eq!(store.inflight_len(), 0);
+}
+
+#[test]
+fn from_idempotency_error_preserves_clock_and_store_variants_with_error_source() {
+    use std::error::Error as _;
+
+    for clock_err in [
+        ClockError::ClockOverflow,
+        ClockError::BeforeUnixEpoch,
+        ClockError::Unavailable,
+    ] {
+        let mapped = RestPatternError::from(IdempotencyError::Clock(clock_err));
+        assert_eq!(mapped, RestPatternError::Clock(clock_err));
+        let source = mapped
+            .source()
+            .expect("RestPatternError::Clock must expose ClockError as Error::source");
+        assert_eq!(source.downcast_ref::<ClockError>(), Some(&clock_err));
+    }
+
+    let invalid_cfg = RestPatternError::from(IdempotencyError::InvalidConfig);
+    assert_eq!(
+        invalid_cfg,
+        RestPatternError::IdempotencyStore(IdempotencyError::InvalidConfig)
+    );
+    let source = invalid_cfg
+        .source()
+        .expect("RestPatternError::IdempotencyStore must expose IdempotencyError as Error::source");
+    assert_eq!(
+        source.downcast_ref::<IdempotencyError>(),
+        Some(&IdempotencyError::InvalidConfig)
+    );
+}
