@@ -1,10 +1,10 @@
 use super::super::*;
-use super::SimCluster;
+use super::{SimCluster, trigger_node_election};
 
 fn replicate_once(
     leader: &mut RaftNode<InMemoryStorage>,
     follower: &mut RaftNode<InMemoryStorage>,
-) -> (bool, u64) {
+) -> (bool, usize) {
     let args = leader
         .build_append_entries(follower.id())
         .expect("القائد يجب أن يبني رسالة AppendEntries للتابع");
@@ -21,7 +21,7 @@ fn raft_leader_does_not_commit_previous_term_entry_before_current_term_quorum() 
     let mut node2 = RaftNode::recover(2, 3, InMemoryStorage::new());
 
     // 1) انتخاب العقدة 0 قائدًا في الدورة 1 واقتراح قيد غير منسوخ بعد
-    let rpcs_t1 = node0.start_election();
+    let rpcs_t1 = trigger_node_election(&mut node0, 1);
     assert_eq!(rpcs_t1.len(), 2);
     let (_, vote_args_t1) = rpcs_t1
         .into_iter()
@@ -51,7 +51,7 @@ fn raft_leader_does_not_commit_previous_term_entry_before_current_term_quorum() 
         })
     );
 
-    let rpcs_t2 = node0.start_election();
+    let rpcs_t2 = trigger_node_election(&mut node0, 2);
     assert_eq!(rpcs_t2.len(), 2);
     let (_, vote_args_t2) = rpcs_t2
         .into_iter()
@@ -165,7 +165,7 @@ fn raft_single_node_elects_immediately_and_commits_proposals() {
     );
     assert_eq!(node.build_append_entries(0), None);
 
-    let rpcs = node.start_election();
+    let rpcs = trigger_node_election(&mut node, 3);
     assert!(
         rpcs.is_empty(),
         "عنقود العقدة الواحدة لا يُرسل طلبات RequestVote لأي أقران"

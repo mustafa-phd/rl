@@ -7,7 +7,7 @@
 **خريطة الدرس:** مختبر هجوم وإصلاح `BFLA` في `Axum` ← نموذج `RBAC` وفصل الأدوار عن القدرات ومشكلة انفجار الأدوار ← نموذج `ABAC` بسمات الفاعل والمورد والفعل والبيئة ← نموذج `ReBAC` وثلاثيات العلاقات واجتياز الرسم البياني المقيَّد ← مقارنة النماذج الثلاثة ← أخطاء قريبة (`Near-Miss`) ← ملحق محرّكات السياسات (`Cedar` و`OPA`) والنائب المرتبك ومحاذاة الأمان على مستوى الصف (`PostgreSQL RLS`).
 
 - **الحزمة المرجعية:** راجع محرّك السياسات في [`src/policy.rs`](../examples/level-06-web-security/src/policy.rs)، ومخطط `RebacGraph` في [`src/policy/rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs)، وعزل المستأجرين في [`src/access.rs`](../examples/level-06-web-security/src/access.rs).
-- **المختبر العملي:** طبّق تمارين التفويض في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`src/policy.rs`](../exercises/ex-06-web-security/src/policy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+- **المختبر العملي:** طبّق تمارين التفويض في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، وسلطة `PolicyAuthority` و`RbacPolicy` و`evaluate_abac` في [`src/policy.rs`](../exercises/ex-06-web-security/src/policy.rs)، ومخطط `RebacGraph` في [`src/policy/rebac.rs`](../exercises/ex-06-web-security/src/policy/rebac.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## 0. الهجوم أولًا: استغلال `BFLA` على خادم `Axum` وإغلاقه بالرفض الافتراضي
 

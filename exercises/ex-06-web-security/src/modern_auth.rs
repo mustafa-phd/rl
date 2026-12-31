@@ -34,7 +34,7 @@ ttl_store::define_key_domains! {
 }
 
 /// السعة المضمَّنة على المكدس لوسم خطأ مصادقة (`60` بايتًا) دون أي تخصيص كومة
-/// مع إبقاء حجم [`ModernAuthError`] ضمن سقف `128` بايت.
+/// مع إبقاء حجم [`OAuthMixUpError`] ضمن سقف `128` بايت.
 pub const INLINE_LABEL_CAP: usize = 60;
 
 /// وسم نصي قصير مضمَّن على المكدس (`Copy`, `std` فقط) يحفظ شريحة UTF-8 صالحة حتى `60` بايتًا
@@ -130,10 +130,10 @@ impl fmt::Debug for InlineLabel {
     }
 }
 
-/// أخطاء وحدة المصادقة الحديثة واسترداد الحسابات (صفرية التخصيص `Copy` عبر [`InlineLabel`]).
+/// أخطاء خدمة استرداد الحسابات ورموز النطاق ([`RecoveryService`]).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModernAuthError {
+pub enum RecoveryError {
     /// معرّف الرمز أو المعامل فارغ أو غير صالح.
     EmptyTokenOrParameter,
     /// تم استهلاك الرمز مسبقًا.
@@ -142,8 +142,185 @@ pub enum ModernAuthError {
     TokenRevokedOrUnknown,
     /// محاولة إصدار رمز استرداد أو تفعيل بمعرّف نشط مسبقًا.
     DuplicateRecoveryToken,
+    /// امتلاء سعة المخزن المحدود (فشل مغلق).
+    CapacityExceeded,
+    /// مهلة الصلاحية (`ttl_secs`) صفرية أو غير صالحة (فشل مغلق).
+    InvalidTtl,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
+}
+
+impl fmt::Display for RecoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyTokenOrParameter => f.write_str("token or parameter must not be empty"),
+            Self::TokenAlreadyConsumed => f.write_str("scoped token has already been consumed"),
+            Self::TokenRevokedOrUnknown => {
+                f.write_str("scoped token is revoked, superseded, or unknown to this service")
+            }
+            Self::DuplicateRecoveryToken => f.write_str("recovery token id is already active"),
+            Self::CapacityExceeded => f.write_str("recovery store capacity exceeded"),
+            Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+        }
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
+/// أخطاء مخزن «تذكّرني» ([`RememberMeStore`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RememberMeError {
+    /// صيغة ملف تعريف ارتباط «تذكّرني» غير صالحة (المتوقَّع `selector:validator` ضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`).
+    MalformedCookie,
+    /// معرّف `selector` مسجَّل مسبقًا.
+    DuplicateSelector,
+    /// معرّف `selector` غير معروف.
+    UnknownSelector,
+    /// محاولة تدوير ملف تعريف ارتباط «تذكّرني» بنفس `validator` الحالي (التدوير الذاتي مرفوض).
+    ValidatorReused,
+    /// امتلاء سعة المخزن المحدود (فشل مغلق).
+    CapacityExceeded,
+    /// كشف سرقة ملف تعريف ارتباط «تذكّرني» مع إبطال كل جلسات المستخدم.
+    TheftDetected { user_id: u64 },
+    /// مهلة الصلاحية (`ttl_secs`) صفرية أو غير صالحة (فشل مغلق).
+    InvalidTtl,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
+}
+
+impl fmt::Display for RememberMeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MalformedCookie => f.write_str("malformed remember-me cookie"),
+            Self::DuplicateSelector => f.write_str("remember-me selector is already registered"),
+            Self::UnknownSelector => f.write_str("unknown remember-me selector"),
+            Self::ValidatorReused => f.write_str("remember-me rotation must use a fresh validator"),
+            Self::CapacityExceeded => f.write_str("remember-me store capacity exceeded"),
+            Self::TheftDetected { user_id } => {
+                write!(f, "remember-me theft detected for user {user_id}")
+            }
+            Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+        }
+    }
+}
+
+impl std::error::Error for RememberMeError {}
+
+/// أخطاء حارس هجوم خلط مزوّدي `OAuth` ([`OAuthMixUpGuard`]) بصفر تخصيص كومة عبر [`InlineLabel`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthMixUpError {
+    /// معرّف الحالة أو المعامل فارغ أو غير صالح.
+    EmptyTokenOrParameter,
+    /// حالة تدفق `OAuth` غير معروفة أو مستهلَكة.
+    UnknownState,
+    /// حالة تدفق `OAuth` نشطة مسبقًا.
+    DuplicateState,
+    /// جلسة استدعاء `OAuth` لا تطابق الجلسة التي بدأت التدفق (`Login CSRF`).
+    SessionMismatch,
+    /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ.
+    MissingIssuer,
+    /// معرّف المصدِر `iss` غير صالح صيغيًا.
+    InvalidIssuer,
+    /// امتلاء سعة المخزن المحدود (فشل مغلق).
+    CapacityExceeded,
+    /// عدم تطابق معرّف المصدِر `iss` (`OAuth Mix-Up`) بوسم مضمَّن على المكدس دون تخصيص كومة.
+    IssuerMismatch {
+        expected: InlineLabel,
+        received: InlineLabel,
+    },
+    /// مهلة الصلاحية (`ttl_secs`) صفرية أو غير صالحة (فشل مغلق).
+    InvalidTtl,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
+}
+
+impl fmt::Display for OAuthMixUpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyTokenOrParameter => f.write_str("token or parameter must not be empty"),
+            Self::UnknownState => f.write_str("OAuth state is unknown or already consumed"),
+            Self::DuplicateState => f.write_str("OAuth state is already pending"),
+            Self::SessionMismatch => {
+                f.write_str("OAuth callback session does not match initiating session")
+            }
+            Self::MissingIssuer => f.write_str("missing RFC 9207 issuer (iss) parameter"),
+            Self::InvalidIssuer => f.write_str("invalid RFC 9207 issuer (iss) parameter"),
+            Self::CapacityExceeded => f.write_str("OAuth state store capacity exceeded"),
+            Self::IssuerMismatch { expected, received } => write!(
+                f,
+                "OAuth issuer mismatch (expected '{expected}', received '{received}')"
+            ),
+            Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+        }
+    }
+}
+
+impl std::error::Error for OAuthMixUpError {}
+
+/// أخطاء حارس منع إعادة استخدام `TOTP` ([`TotpReplayGuard`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TotpError {
+    /// الخطوة الزمنية لرمز `TOTP` خارج نافذة الانحراف المسموحة حول الوقت الحالي.
+    StepOutOfWindow {
+        current_step: u64,
+        max_skew: u64,
+        received_step: u64,
+    },
+    /// إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أقدم.
+    ReplayDetected {
+        last_accepted_step: u64,
+        received_step: u64,
+    },
+    /// امتلاء سعة مخزن منع الإعادة (فشل مغلق).
+    CapacityExceeded,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
+    RngUnavailable,
+}
+
+impl fmt::Display for TotpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StepOutOfWindow {
+                current_step,
+                max_skew,
+                received_step,
+            } => write!(
+                f,
+                "TOTP time step {received_step} is outside allowed skew window around {current_step} (+/- {max_skew})"
+            ),
+            Self::ReplayDetected {
+                last_accepted_step,
+                received_step,
+            } => write!(
+                f,
+                "TOTP replay detected (last={last_accepted_step}, received={received_step})"
+            ),
+            Self::CapacityExceeded => f.write_str("TOTP replay guard capacity exceeded"),
+            Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+        }
+    }
+}
+
+impl std::error::Error for TotpError {}
+
+/// أخطاء مدقّق `WebAuthn` / `Passkeys` ([`WebAuthnVerifier`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebAuthnError {
+    /// معرّف المفتاح أو التحدّي فارغ أو غير صالح.
+    EmptyTokenOrParameter,
+    /// صيغة الأصل (`origin`) غير صالحة.
+    InvalidOrigin,
     /// الأصل (`origin`) غير مطابق حرفيًا.
     OriginMismatch,
+    /// لا يُسمح بتأكيد عابر للأصول (`crossOrigin`).
+    CrossOriginNotAllowed,
     /// تجزئة `rpIdHash` غير مطابقة.
     RpIdHashMismatch,
     /// التحدّي غير معروف أو أُعيد استخدامه.
@@ -162,63 +339,34 @@ pub enum ModernAuthError {
     CredentialFrozen,
     /// المفتاح لا ينتمي إلى الحساب المطالَب به.
     CredentialOwnerMismatch,
+    /// امتلاء سعة مخزن التحدّيات أو المفاتيح (فشل مغلق).
+    CapacityExceeded,
     /// اشتباه في استنساخ مفتاح عتادي بسبب عدم تقدّم `signCount`.
     ClonedAuthenticatorSuspected {
         stored_count: u32,
         received_count: u32,
     },
-    /// الخطوة الزمنية لرمز `TOTP` خارج نافذة الانحراف المسموحة حول الوقت الحالي.
-    TotpStepOutOfWindow {
-        current_step: u64,
-        max_skew: u64,
-        received_step: u64,
-    },
-    /// إعادة استخدام رمز `TOTP` في نفس نافذة الـ 30 ثانية أو أقدم.
-    TotpReplayDetected {
-        last_accepted_step: u64,
-        received_step: u64,
-    },
-    /// صيغة ملف تعريف ارتباط «تذكّرني» غير صالحة (المتوقَّع `selector:validator` غير فارغين وضمن بايتات `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:`: `0x21`, `0x23..=0x2B`, `0x2D..=0x39`, `0x3C..=0x5B`, `0x5D..=0x7E`).
-    MalformedRememberMeCookie,
-    /// معرّف `selector` مسجَّل مسبقًا.
-    DuplicateRememberMeSelector,
-    /// معرّف `selector` غير معروف.
-    UnknownRememberMeSelector,
-    /// محاولة تدوير ملف تعريف ارتباط «تذكّرني» بنفس `validator` الحالي (التدوير الذاتي مرفوض).
-    RememberMeValidatorReused,
-    /// كشف سرقة ملف تعريف ارتباط «تذكّرني» مع إبطال كل جلسات المستخدم.
-    RememberMeTheftDetected { user_id: u64 },
-    /// حالة تدفق `OAuth` غير معروفة أو مستهلَكة.
-    UnknownOAuthState,
-    /// حالة تدفق `OAuth` نشطة مسبقًا.
-    DuplicateOAuthState,
-    /// جلسة استدعاء `OAuth` لا تطابق الجلسة التي بدأت التدفق (`Login CSRF`).
-    OAuthSessionMismatch,
-    /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ.
-    MissingIssuer,
-    /// عدم تطابق معرّف المصدِر `iss` (`OAuth Mix-Up`) بوسم مضمَّن على المكدس دون تخصيص كومة.
-    IssuerMismatch {
-        expected: InlineLabel,
-        received: InlineLabel,
-    },
-    /// امتلاء سعة أحد مخازن المصادقة أو الاسترداد المحدودة (فشل مغلق).
-    CapacityExceeded,
     /// مهلة الصلاحية (`ttl_secs`) صفرية أو غير صالحة (فشل مغلق).
     InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     RngUnavailable,
+    /// المفتاح العام المسجّل غير صالح.
+    InvalidPublicKey,
+    /// بيانات المصادِق (`authenticatorData`) غير صالحة.
+    MalformedAuthenticatorData,
+    /// بيانات العميل (`clientDataJSON`) غير صالحة.
+    MalformedClientData,
+    /// التوقيع الرقمي غير صالح.
+    InvalidSignature,
 }
 
-impl fmt::Display for ModernAuthError {
+impl fmt::Display for WebAuthnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyTokenOrParameter => f.write_str("token or parameter must not be empty"),
-            Self::TokenAlreadyConsumed => f.write_str("scoped token has already been consumed"),
-            Self::TokenRevokedOrUnknown => {
-                f.write_str("scoped token is revoked, superseded, or unknown to this service")
-            }
-            Self::DuplicateRecoveryToken => f.write_str("recovery token id is already active"),
+            Self::InvalidOrigin => f.write_str("invalid WebAuthn origin"),
             Self::OriginMismatch => f.write_str("WebAuthn origin mismatch"),
+            Self::CrossOriginNotAllowed => f.write_str("WebAuthn cross-origin assertion rejected"),
             Self::RpIdHashMismatch => f.write_str("WebAuthn rpIdHash mismatch"),
             Self::UnknownOrReplayedChallenge => {
                 f.write_str("WebAuthn challenge is unknown or already consumed")
@@ -238,6 +386,7 @@ impl fmt::Display for ModernAuthError {
             Self::CredentialOwnerMismatch => {
                 f.write_str("WebAuthn credential does not belong to claimed user")
             }
+            Self::CapacityExceeded => f.write_str("WebAuthn store capacity exceeded"),
             Self::ClonedAuthenticatorSuspected {
                 stored_count,
                 received_count,
@@ -245,52 +394,17 @@ impl fmt::Display for ModernAuthError {
                 f,
                 "cloned authenticator suspected (stored={stored_count}, received={received_count})"
             ),
-            Self::TotpStepOutOfWindow {
-                current_step,
-                max_skew,
-                received_step,
-            } => write!(
-                f,
-                "TOTP time step {received_step} is outside allowed skew window around {current_step} (+/- {max_skew})"
-            ),
-            Self::TotpReplayDetected {
-                last_accepted_step,
-                received_step,
-            } => write!(
-                f,
-                "TOTP replay detected (last={last_accepted_step}, received={received_step})"
-            ),
-            Self::MalformedRememberMeCookie => f.write_str("malformed remember-me cookie"),
-            Self::DuplicateRememberMeSelector => {
-                f.write_str("remember-me selector is already registered")
-            }
-            Self::UnknownRememberMeSelector => f.write_str("unknown remember-me selector"),
-            Self::RememberMeValidatorReused => {
-                f.write_str("remember-me rotation must use a fresh validator")
-            }
-            Self::RememberMeTheftDetected { user_id } => {
-                write!(f, "remember-me theft detected for user {user_id}")
-            }
-            Self::UnknownOAuthState => f.write_str("OAuth state is unknown or already consumed"),
-            Self::DuplicateOAuthState => f.write_str("OAuth state is already pending"),
-            Self::OAuthSessionMismatch => {
-                f.write_str("OAuth callback session does not match initiating session")
-            }
-            Self::MissingIssuer => f.write_str("missing RFC 9207 issuer (iss) parameter"),
-            Self::IssuerMismatch { expected, received } => {
-                write!(
-                    f,
-                    "OAuth issuer mismatch (expected '{expected}', received '{received}')"
-                )
-            }
-            Self::CapacityExceeded => f.write_str("authentication store capacity exceeded"),
             Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
             Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+            Self::InvalidPublicKey => f.write_str("invalid WebAuthn public key"),
+            Self::MalformedAuthenticatorData => f.write_str("malformed WebAuthn authenticatorData"),
+            Self::MalformedClientData => f.write_str("malformed WebAuthn clientDataJSON"),
+            Self::InvalidSignature => f.write_str("invalid WebAuthn assertion signature"),
         }
     }
 }
 
-impl std::error::Error for ModernAuthError {}
+impl std::error::Error for WebAuthnError {}
 
 /// يحسب بصمة `SHA-256` بطول `256` بت داخل [`CtDigest32`] لتخزين مدقّقات المصادقة ورموز الاسترداد
 /// ومقارنتها بزمن ثابت عبر `subtle::ConstantTimeEq` مع التصفير التلقائي عند الإسقاط.
@@ -341,5 +455,5 @@ pub use session_oauth::{
 };
 pub use webauthn_totp::{
     AssertionInput, FLAG_UP, FLAG_UV, PasskeyStatus, PasskeySyncMode, StoredPasskey,
-    TotpReplayGuard, UserVerificationPolicy, WebAuthnVerifier,
+    TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
 };

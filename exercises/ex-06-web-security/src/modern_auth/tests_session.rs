@@ -13,7 +13,7 @@ fn assert_remember_me_capacity_and_monotonic_ttl() {
     let mut store = RememberMeStore::try_with_capacity(2).unwrap();
     assert_eq!(
         store.issue_at(1, "sel-zero-ttl", "val-0", 1_000, 0).err(),
-        Some(ModernAuthError::InvalidTtl)
+        Some(RememberMeError::InvalidTtl)
     );
     let c1 = store.issue_at(1, "sel-cap-1", "val-c1", 1_000, 60).unwrap();
     let _c2 = store
@@ -22,7 +22,7 @@ fn assert_remember_me_capacity_and_monotonic_ttl() {
     assert_eq!(store.len(), 2);
     assert_eq!(
         store.issue_at(3, "sel-cap-3", "val-c3", 1_030, 60).err(),
-        Some(ModernAuthError::CapacityExceeded)
+        Some(RememberMeError::CapacityExceeded)
     );
 
     // Monotonic TTL expiry at t=1_060 and NTP clock-rollback non-revival at t=1_020.
@@ -30,13 +30,13 @@ fn assert_remember_me_capacity_and_monotonic_ttl() {
         store
             .verify_and_rotate_at(c1.as_str(), "val-c1-next", 1_060)
             .err(),
-        Some(ModernAuthError::UnknownRememberMeSelector)
+        Some(RememberMeError::UnknownSelector)
     );
     assert_eq!(
         store
             .verify_and_rotate_at(c1.as_str(), "val-c1-next", 1_020)
             .err(),
-        Some(ModernAuthError::UnknownRememberMeSelector)
+        Some(RememberMeError::UnknownSelector)
     );
     assert!(store.prune_expired(1_060) <= 1);
     let c3 = store.issue_at(3, "sel-cap-3", "val-c3", 1_060, 60).unwrap();
@@ -48,7 +48,7 @@ fn assert_oauth_capacity_and_monotonic_ttl() {
     let mut guard = OAuthMixUpGuard::try_with_capacity(2).unwrap();
     assert_eq!(
         guard.start_flow_at("st-zero", "sess-1", "https://idp-a.example.com", 1_000, 0),
-        Err(ModernAuthError::InvalidTtl)
+        Err(OAuthMixUpError::InvalidTtl)
     );
     guard
         .start_flow_at("st-cap-1", "sess-1", "https://idp-a.example.com", 1_000, 60)
@@ -65,7 +65,7 @@ fn assert_oauth_capacity_and_monotonic_ttl() {
     assert_eq!(guard.pending_states_len(), 2);
     assert_eq!(
         guard.start_flow_at("st-cap-3", "sess-3", "https://idp-a.example.com", 1_030, 60),
-        Err(ModernAuthError::CapacityExceeded)
+        Err(OAuthMixUpError::CapacityExceeded)
     );
 
     // Monotonic TTL expiry at t=1_060 and NTP clock-rollback non-revival at t=1_020.
@@ -76,7 +76,7 @@ fn assert_oauth_capacity_and_monotonic_ttl() {
             Some("https://idp-a.example.com"),
             1_060
         ),
-        Err(ModernAuthError::UnknownOAuthState)
+        Err(OAuthMixUpError::UnknownState)
     );
     assert_eq!(
         guard.verify_callback_at(
@@ -85,7 +85,7 @@ fn assert_oauth_capacity_and_monotonic_ttl() {
             Some("https://idp-a.example.com"),
             1_020
         ),
-        Err(ModernAuthError::UnknownOAuthState)
+        Err(OAuthMixUpError::UnknownState)
     );
     assert!(guard.prune_expired(1_060) <= 1);
     guard
@@ -133,15 +133,15 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
 
     assert_eq!(
         store.issue(42, "sel-laptop", "val-dup").err(),
-        Some(ModernAuthError::DuplicateRememberMeSelector)
+        Some(RememberMeError::DuplicateSelector)
     );
     assert_eq!(
         store.issue(42, "sel;bad", "val-ok").err(),
-        Some(ModernAuthError::MalformedRememberMeCookie)
+        Some(RememberMeError::MalformedCookie)
     );
     assert_eq!(
         store.issue(42, "sel-crlf", "val\r\nbad").err(),
-        Some(ModernAuthError::MalformedRememberMeCookie)
+        Some(RememberMeError::MalformedCookie)
     );
     for bad_part in [
         "",
@@ -155,17 +155,17 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
     ] {
         assert_eq!(
             store.issue(42, bad_part, "val-ok").err(),
-            Some(ModernAuthError::MalformedRememberMeCookie),
+            Some(RememberMeError::MalformedCookie),
             "selector {bad_part:?} must be rejected"
         );
         assert_eq!(
             store.issue(42, "sel-rfc-check", bad_part).err(),
-            Some(ModernAuthError::MalformedRememberMeCookie),
+            Some(RememberMeError::MalformedCookie),
             "validator {bad_part:?} must be rejected"
         );
         assert_eq!(
             store.verify_and_rotate(laptop.as_str(), bad_part).err(),
-            Some(ModernAuthError::MalformedRememberMeCookie),
+            Some(RememberMeError::MalformedCookie),
             "new_validator {bad_part:?} must be rejected"
         );
     }
@@ -181,19 +181,19 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
     ] {
         assert_eq!(
             store.verify_and_rotate(bad_cookie, "val-new").err(),
-            Some(ModernAuthError::MalformedRememberMeCookie),
+            Some(RememberMeError::MalformedCookie),
             "malformed cookie {bad_cookie:?} must be rejected"
         );
     }
     assert_eq!(
         store.verify_and_rotate(laptop.as_str(), "val-1").err(),
-        Some(ModernAuthError::RememberMeValidatorReused)
+        Some(RememberMeError::ValidatorReused)
     );
     assert_eq!(
         store
             .verify_and_rotate("sel-unknown:val-1", "val-new")
             .err(),
-        Some(ModernAuthError::UnknownRememberMeSelector)
+        Some(RememberMeError::UnknownSelector)
     );
 
     let (uid, rotated) = store.verify_and_rotate(laptop.as_str(), "val-2").unwrap();
@@ -209,7 +209,7 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         store
             .verify_and_rotate(laptop.as_str(), "val-attacker")
             .err(),
-        Some(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
+        Some(RememberMeError::TheftDetected { user_id: 42 })
     );
     assert_eq!(store.active_sessions_for_user(42), 0);
     assert_eq!(store.active_sessions_for_user(99), 1);
@@ -224,7 +224,7 @@ fn remember_me_store_rotates_validates_delimiters_and_revokes_all_on_theft() {
         store
             .verify_and_rotate(stale_tablet.as_str(), "val-old")
             .err(),
-        Some(ModernAuthError::RememberMeTheftDetected { user_id: 42 })
+        Some(RememberMeError::TheftDetected { user_id: 42 })
     );
     assert_eq!(store.active_sessions_for_user(42), 0);
     assert_eq!(store.active_sessions_for_user(99), 1);
@@ -253,7 +253,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
     ] {
         assert_eq!(
             guard.start_flow(state, session_id, expected_issuer),
-            Err(ModernAuthError::EmptyTokenOrParameter),
+            Err(OAuthMixUpError::EmptyTokenOrParameter),
             "start_flow({state:?}, {session_id:?}, {expected_issuer:?}) must reject empty/whitespace parameter"
         );
     }
@@ -276,7 +276,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
     assert!(!pending_debug.contains("sess-victim"));
     assert_eq!(
         guard.start_flow("st-1", "sess-victim", "https://idp-a.example.com"),
-        Err(ModernAuthError::DuplicateOAuthState)
+        Err(OAuthMixUpError::DuplicateState)
     );
     assert_eq!(
         guard.verify_callback("st-1", "sess-victim", Some("https://idp-a.example.com")),
@@ -284,7 +284,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
     );
     assert_eq!(
         guard.verify_callback("st-1", "sess-victim", Some("https://idp-a.example.com")),
-        Err(ModernAuthError::UnknownOAuthState)
+        Err(OAuthMixUpError::UnknownState)
     );
 
     guard
@@ -292,11 +292,11 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         .unwrap();
     assert_eq!(
         guard.verify_callback("st-csrf", "sess-evil", Some("https://idp-a.example.com")),
-        Err(ModernAuthError::OAuthSessionMismatch)
+        Err(OAuthMixUpError::SessionMismatch)
     );
     assert_eq!(
         guard.verify_callback("st-csrf", "sess-victim", Some("https://idp-a.example.com")),
-        Err(ModernAuthError::UnknownOAuthState)
+        Err(OAuthMixUpError::UnknownState)
     );
 
     guard
@@ -304,14 +304,14 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         .unwrap();
     assert_eq!(
         guard.verify_callback("st-2", "sess-victim", Some("https://idp-evil.example.com")),
-        Err(ModernAuthError::IssuerMismatch {
+        Err(OAuthMixUpError::IssuerMismatch {
             expected: InlineLabel::from("https://idp-a.example.com"),
             received: InlineLabel::from("https://idp-evil.example.com"),
         })
     );
     assert_eq!(
         guard.verify_callback("st-2", "sess-victim", Some("https://idp-a.example.com")),
-        Err(ModernAuthError::UnknownOAuthState)
+        Err(OAuthMixUpError::UnknownState)
     );
 
     guard
@@ -327,7 +327,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
             "sess-victim",
             Some("https://IDP-A.example.com/realms/prod"),
         ),
-        Err(ModernAuthError::IssuerMismatch {
+        Err(OAuthMixUpError::IssuerMismatch {
             expected: InlineLabel::from("https://idp-a.example.com/Realms/Prod"),
             received: InlineLabel::from("https://IDP-A.example.com/realms/prod"),
         })
@@ -342,7 +342,7 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
             "sess-victim",
             Some("https://idp-a.example.com/")
         ),
-        Err(ModernAuthError::IssuerMismatch {
+        Err(OAuthMixUpError::IssuerMismatch {
             expected: InlineLabel::from("https://idp-a.example.com"),
             received: InlineLabel::from("https://idp-a.example.com/"),
         })
@@ -353,14 +353,14 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
         .unwrap();
     assert_eq!(
         guard.verify_callback("st-3", "sess-victim", None),
-        Err(ModernAuthError::MissingIssuer)
+        Err(OAuthMixUpError::MissingIssuer)
     );
     guard
         .start_flow("st-ws", "sess-victim", "https://idp-a.example.com")
         .unwrap();
     assert_eq!(
         guard.verify_callback("st-ws", "sess-victim", Some("   ")),
-        Err(ModernAuthError::MissingIssuer)
+        Err(OAuthMixUpError::MissingIssuer)
     );
 
     assert_oauth_capacity_and_monotonic_ttl();

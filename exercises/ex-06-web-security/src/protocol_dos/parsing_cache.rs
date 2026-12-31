@@ -1,4 +1,3 @@
-use super::ProtocolError;
 use std::fmt;
 
 // ============================================================================
@@ -141,13 +140,33 @@ pub enum ProxyTrust {
     TrustedReverseProxy,
 }
 
-/// حالة مصادقة الاستجابة عند التحقق من ترويستَي `Cache-Control` و `Vary`.
+/// أخطاء سياسة التخزين المؤقت (`Web Cache Poisoning` / `Web Cache Deception`).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheError {
+    /// مخالفة سياسة الذاكرة المخبأة أو ترويسة `Cache-Control`/`Vary` غير صالحة.
+    CachePolicyViolation,
+}
+
+impl fmt::Display for CacheError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CachePolicyViolation => {
+                f.write_str("web cache poisoning or cache deception vector rejected")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CacheError {}
+
+/// حالة مصادقة/ظهور الاستجابة عند التحقق من ترويستَي `Cache-Control` و `Vary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseAuthState {
-    /// استجابة عامة غير مصادَق عليها قابلة للتخزين مع فرض تغطية `Vary`.
-    Unauthenticated,
+pub enum CacheVisibility {
     /// استجابة مصادَق عليها تتطلب `no-store` و `private` غير مقيَّدَين معًا.
     Authenticated,
+    /// استجابة عامة قابلة للتخزين مع فرض تغطية `Vary`.
+    Public,
 }
 
 /// سياسة تطبيع مفتاح التخزين المؤقت ومنع التسميم (`Web Cache Poisoning`) والخداع (`Web Cache Deception`)
@@ -247,7 +266,7 @@ impl<'a> CacheKeyPolicy<'a> {
 pub fn canonicalize_cache_key(
     _req: &CacheKeyRequest<'_>,
     _policy: &CacheKeyPolicy<'_>,
-) -> Result<String, ProtocolError> {
+) -> Result<String, CacheError> {
     todo!("أكمل canonicalize_cache_key وفق المواصفة")
 }
 
@@ -276,10 +295,10 @@ pub fn canonicalize_cache_key(
 /// 4. **قواعد الاستجابة غير المصادَق عليها (`auth_state == ResponseAuthState::Unauthenticated`):**
 ///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`، أو أن تحتوي على الرمز العام `*` (`Vary: *` أو `Vary: *, Accept-Encoding`) الذي يستوفي جميع الترويسات المؤثّرة وفق `RFC 9110 §12.5.5` و `RFC 9111 §4.1` بعد اجتياز تحليل `Vary` الصارم.
 pub fn validate_cache_response_headers(
-    _auth_state: ResponseAuthState,
+    _visibility: CacheVisibility,
     _cache_control: Option<&str>,
     _vary: Option<&str>,
     _influencing_headers: &[&str],
-) -> Result<(), ProtocolError> {
+) -> Result<(), CacheError> {
     todo!("أكمل validate_cache_response_headers وفق المواصفة")
 }

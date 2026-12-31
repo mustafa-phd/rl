@@ -1,4 +1,4 @@
-use super::ModernAuthError;
+use super::{TotpError, WebAuthnError};
 use std::collections::HashMap;
 use std::fmt;
 use ttl_store::OverflowPolicy;
@@ -43,7 +43,7 @@ pub enum PasskeyStatus {
 
 /// سياسة التحقق البيومتري/PIN من المستخدم (`UV`) التي يفرضها الخادم على التحدّي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UserVerificationPolicy {
+pub enum UserVerificationRequirement {
     /// يكفي وجود المستخدم (`UP`) دون اشتراط `UV`.
     Optional,
     /// يشترط الخادم وجود علم `FLAG_UV` إلى جانب `FLAG_UP`.
@@ -115,7 +115,7 @@ impl StoredPasskey {
     }
 }
 
-/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `UserVerificationPolicy`).
+/// مدخلات تأكيد `WebAuthn` القادمة من العميل (لا تحتوي سياسة الخادم `UserVerificationRequirement`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct AssertionInput<'a> {
     pub claimed_user_id: u64,
@@ -146,7 +146,7 @@ struct PendingChallenge {
     #[allow(dead_code)]
     expected_user_id: u64,
     #[allow(dead_code)]
-    uv_policy: UserVerificationPolicy,
+    uv_requirement: UserVerificationRequirement,
 }
 
 /// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
@@ -187,20 +187,20 @@ impl WebAuthnVerifier {
     /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
     pub fn register_credential(
         &mut self,
-        _cred_id: impl Into<String>,
+        _cred_id: &str,
         _key: StoredPasskey,
-    ) -> Result<(), ModernAuthError> {
+    ) -> Result<(), WebAuthnError> {
         todo!("أكمل register_credential وفق المواصفة")
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة [`UserVerificationPolicy`].
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة [`UserVerificationRequirement`].
     /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
     pub fn issue_challenge(
         &mut self,
-        _challenge: impl Into<String>,
+        _challenge: &str,
         _expected_user_id: u64,
-        _uv_policy: UserVerificationPolicy,
-    ) -> Result<(), ModernAuthError> {
+        _uv_requirement: UserVerificationRequirement,
+    ) -> Result<(), WebAuthnError> {
         todo!("أكمل issue_challenge وفق المواصفة")
     }
 
@@ -228,7 +228,7 @@ impl WebAuthnVerifier {
     /// 5. كشف الاستنساخ بـ `sign_count` وفق مواصفة W3C WebAuthn: اسمح بـ `0 -> 0` لأي مصادِق لا يطبّق عدّاد توقيع
     ///    (سواء `DeviceBound` أو `Synced`)، وإذا كان العدّاد المخزَّن غير صفري ولم يتقدّم (`stored > 0 && incoming <= stored`)
     ///    جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
-    pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+    pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
         todo!("أكمل verify_assertion وفق المواصفة")
     }
 }
@@ -262,18 +262,18 @@ impl Default for TotpReplayGuard {
 
 impl TotpReplayGuard {
     /// ينشئ حارسًا جديدًا بالسعة الافتراضية ([`DEFAULT_MAX_TOTP_REPLAY_ENTRIES`]) دون `panic!`.
-    pub fn try_new() -> Result<Self, ModernAuthError> {
+    pub fn try_new() -> Result<Self, TotpError> {
         Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
     }
 
-    /// ينشئ حارسًا جديدًا بسقف سعة صريح (فشل مغلق عند الامتلاء بـ [`ModernAuthError::CapacityExceeded`]).
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, ModernAuthError> {
+    /// ينشئ حارسًا جديدًا بسقف سعة صريح (فشل مغلق عند الامتلاء بـ [`TotpError::CapacityExceeded`]).
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, TotpError> {
         Ok(Self {
             last_accepted_step: MonotonicKeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
             )
-            .map_err(|_| ModernAuthError::RngUnavailable)?,
+            .map_err(|_| TotpError::RngUnavailable)?,
         })
     }
 
@@ -305,17 +305,17 @@ impl TotpReplayGuard {
 
     /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف حول العلامة المائية الرتيبة
     /// (`[effective_step - max_skew, effective_step + max_skew]` بحساب مشبَع يمنع الفيضان،
-    /// وإلا [`ModernAuthError::TotpStepOutOfWindow`] دون تعديل الحالة)
-    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`ModernAuthError::TotpReplayDetected`])،
+    /// وإلا [`TotpError::StepOutOfWindow`] دون تعديل الحالة)
+    /// وأكبر قطعًا من آخر خطوة مقبولة لهذا المستخدم (وإلا [`TotpError::ReplayDetected`])،
     /// مع تسجيل انتهاء النافذة بجمع مُتحقَّق منه (`checked_add`) والرفض بفشل مغلق عند امتلاء السعة
-    /// ([`ModernAuthError::CapacityExceeded`]).
+    /// ([`TotpError::CapacityExceeded`]).
     pub fn accept_step(
         &mut self,
         _user_id: u64,
         _time_step: u64,
         _current_step: u64,
         _max_skew: u64,
-    ) -> Result<(), ModernAuthError> {
+    ) -> Result<(), TotpError> {
         todo!("أكمل TotpReplayGuard::accept_step وفق المواصفة")
     }
 }

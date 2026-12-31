@@ -8,12 +8,23 @@ use std::thread;
 fn test_is_safe_ssrf_ip() {
     ex_guard_kit::ParsedSource::parse(include_str!("ssrf_graphql.rs"))
         .expect("ssrf_graphql.rs must parse cleanly")
-        .assert_non_exhaustive("src/protocol_dos/ssrf_graphql.rs", &["ProtocolError"])
-        .expect("حارس #[non_exhaustive] على ProtocolError");
+        .assert_non_exhaustive(
+            "src/protocol_dos/ssrf_graphql.rs",
+            &[
+                "ProtocolError",
+                "SsrfError",
+                "RedirectError",
+                "ReservationError",
+            ],
+        )
+        .expect("حارس #[non_exhaustive] على أخطاء ssrf_graphql");
     ex_guard_kit::ParsedSource::parse(include_str!("parsing_cache.rs"))
         .expect("parsing_cache.rs must parse cleanly")
-        .assert_non_exhaustive("src/protocol_dos/parsing_cache.rs", &["DosError"])
-        .expect("حارس #[non_exhaustive] على DosError");
+        .assert_non_exhaustive(
+            "src/protocol_dos/parsing_cache.rs",
+            &["DosError", "CacheError"],
+        )
+        .expect("حارس #[non_exhaustive] على DosError و CacheError");
 
     let blocked = [
         "127.0.0.1",
@@ -116,18 +127,18 @@ fn assert_host_level_numeric_ip_ssrf_pinning() {
     ] {
         assert_eq!(
             validate_pinned_webhook_target(blocked_url, public_pin_80),
-            Err(ProtocolError::SsrfBlockedIp),
+            Err(SsrfError::BlockedIp),
             "must block numeric/localhost SSRF URL even with public pin: {blocked_url}"
         );
     }
 
     assert_eq!(
         validate_pinned_webhook_target("https://hooks.example.com/events", private_pin_443),
-        Err(ProtocolError::SsrfBlockedIp)
+        Err(SsrfError::BlockedIp)
     );
     assert_eq!(
         validate_pinned_webhook_target("https://1.1.1.1/hook", public_pin_443),
-        Err(ProtocolError::SsrfPinnedIpMismatch)
+        Err(SsrfError::PinnedIpMismatch)
     );
     for invalid_url in [
         "ftp://hooks.example.com/events",
@@ -136,150 +147,104 @@ fn assert_host_level_numeric_ip_ssrf_pinning() {
     ] {
         assert_eq!(
             validate_pinned_webhook_target(invalid_url, public_pin_443),
-            Err(ProtocolError::SsrfInvalidUrl),
+            Err(SsrfError::InvalidUrl),
             "must reject invalid scheme/userinfo/port mismatch: {invalid_url}"
         );
     }
 
-    assert_eq!(
-        validate_pinned_webhook_target("https://93.184.216.34/hook", public_pin_443),
-        Ok(public_pin_443)
-    );
-    assert_eq!(
-        validate_pinned_webhook_target("https://hooks.example.com/events", public_pin_443),
-        Ok(public_pin_443)
-    );
+    let ok_ip =
+        validate_pinned_webhook_target("https://93.184.216.34/hook", public_pin_443).unwrap();
+    assert_eq!(ok_ip.pinned_addr(), public_pin_443);
+    assert_eq!(ok_ip.host(), "93.184.216.34");
+    let ok_host =
+        validate_pinned_webhook_target("https://hooks.example.com/events", public_pin_443).unwrap();
+    assert_eq!(ok_host.pinned_addr(), public_pin_443);
+    assert_eq!(ok_host.host(), "hooks.example.com");
 }
 
 #[test]
 fn test_validate_safe_redirect() {
     let allowed = ["app.example.com", "docs.example.com"];
-    assert!(validate_safe_redirect("/dashboard?tab=1", &allowed));
-    assert!(validate_safe_redirect(
-        "https://docs.example.com/security",
-        &allowed
-    ));
-    assert!(validate_safe_redirect(
-        "https://docs.example.com:443/security",
-        &allowed
-    ));
-    assert!(validate_safe_redirect(
-        "https://APP.EXAMPLE.COM/dashboard",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect("", &allowed));
-    assert!(!validate_safe_redirect(
+    assert_eq!(
+        validate_safe_redirect("/dashboard?tab=1", &allowed),
+        Ok("/dashboard?tab=1")
+    );
+    assert_eq!(
+        validate_safe_redirect("https://docs.example.com/security", &allowed),
+        Ok("https://docs.example.com/security")
+    );
+    assert_eq!(
+        validate_safe_redirect("https://docs.example.com:443/security", &allowed),
+        Ok("https://docs.example.com:443/security")
+    );
+    assert_eq!(
+        validate_safe_redirect("https://APP.EXAMPLE.COM/dashboard", &allowed),
+        Ok("https://APP.EXAMPLE.COM/dashboard")
+    );
+    for bad_target in [
+        "",
         "http://app.example.com/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect("//evil.com", &allowed));
-    assert!(!validate_safe_redirect("/\\evil.com", &allowed));
-    assert!(!validate_safe_redirect("/%5cevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%5Cevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%2f%2fevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%2fevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%2f%5cevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%255cevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%252f%252fevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%2525252561", &allowed));
-    assert!(!validate_safe_redirect("/%5", &allowed));
-    assert!(!validate_safe_redirect("/%ZZevil.com", &allowed));
-    assert!(!validate_safe_redirect("/%20//evil.com", &allowed));
-    assert!(!validate_safe_redirect("/%09/evil.com", &allowed));
-    assert!(!validate_safe_redirect("/%0d%0aSet-Cookie:a=1", &allowed));
-    assert!(!validate_safe_redirect("/%C2%85/evil.com", &allowed));
-    assert!(!validate_safe_redirect("/%C2%A0/evil.com", &allowed));
-    assert!(!validate_safe_redirect("/%E2%80%A8/evil.com", &allowed));
-    assert!(!validate_safe_redirect(
+        "//evil.com",
+        "/\\evil.com",
+        "/%5cevil.com",
+        "/%5Cevil.com",
+        "/%2f%2fevil.com",
+        "/%2fevil.com",
+        "/%2f%5cevil.com",
+        "/%255cevil.com",
+        "/%252f%252fevil.com",
+        "/%2525252561",
+        "/%5",
+        "/%ZZevil.com",
+        "/%20//evil.com",
+        "/%09/evil.com",
+        "/%0d%0aSet-Cookie:a=1",
+        "/%C2%85/evil.com",
+        "/%C2%A0/evil.com",
+        "/%E2%80%A8/evil.com",
         "https://app.example.com/path%C2%85",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com/path%C2%A0",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com/path%E2%80%A8",
-        &allowed
-    ));
-    assert!(validate_safe_redirect(
-        "/search?q=rust%20security&next=%2Fhome",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect("javascript:alert(1)", &allowed));
-    assert!(!validate_safe_redirect(
+        "javascript:alert(1)",
         "https://app.example.com@evil.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com%40evil.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com/%5cevil.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com?@evil.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://evil.com?app.example.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://evil.com#app.example.com",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:notaport/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:99999/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:0/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:0443/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:00080/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:+443/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:8080/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:8443/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com:/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect(
         "https://app.example.com\t/login",
-        &allowed
-    ));
-    assert!(!validate_safe_redirect("https://evil.com/login", &allowed));
+        "https://evil.com/login",
+    ] {
+        assert_eq!(
+            validate_safe_redirect(bad_target, &allowed),
+            Err(RedirectError::UnsafeRedirect),
+            "must reject unsafe redirect: {bad_target:?}"
+        );
+    }
+    assert_eq!(
+        validate_safe_redirect("/search?q=rust%20security&next=%2Fhome", &allowed),
+        Ok("/search?q=rust%20security&next=%2Fhome")
+    );
 
     // Bracketed IPv6 literals with implicit or explicit port 443
     let ipv6_allowed = ["[::1]", "[2001:db8::1]"];
-    assert!(validate_safe_redirect("https://[::1]/home", &ipv6_allowed));
-    assert!(validate_safe_redirect(
-        "https://[2001:db8::1]:443/home",
-        &ipv6_allowed
-    ));
+    assert_eq!(
+        validate_safe_redirect("https://[::1]/home", &ipv6_allowed),
+        Ok("https://[::1]/home")
+    );
+    assert_eq!(
+        validate_safe_redirect("https://[2001:db8::1]:443/home", &ipv6_allowed),
+        Ok("https://[2001:db8::1]:443/home")
+    );
     for bad_ipv6 in [
         "https://[::1]:8080/home",
         "https://[::2]/home",
@@ -288,8 +253,9 @@ fn test_validate_safe_redirect() {
         "https://[::1]extra/home",
         "https://::1/home",
     ] {
-        assert!(
-            !validate_safe_redirect(bad_ipv6, &ipv6_allowed),
+        assert_eq!(
+            validate_safe_redirect(bad_ipv6, &ipv6_allowed),
+            Err(RedirectError::UnsafeRedirect),
             "expected invalid/disallowed IPv6 redirect to be rejected: {bad_ipv6}"
         );
     }
@@ -405,11 +371,11 @@ fn test_idempotent_reservation_guard() {
 
     assert_eq!(
         guard.reserve("", 10),
-        Err(ProtocolError::InvalidReservation)
+        Err(ReservationError::InvalidReservation)
     );
     assert_eq!(
         guard.reserve("k0", 0),
-        Err(ProtocolError::InvalidReservation)
+        Err(ReservationError::InvalidReservation)
     );
 
     assert_eq!(
@@ -424,12 +390,12 @@ fn test_idempotent_reservation_guard() {
     // Reusing key with different amount must fail with conflict
     assert_eq!(
         guard.reserve("order-1", 20),
-        Err(ProtocolError::IdempotencyConflict)
+        Err(ReservationError::IdempotencyConflict)
     );
     // Overrun must fail cleanly
     assert_eq!(
         guard.reserve("order-2", 50),
-        Err(ProtocolError::LimitOverrun)
+        Err(ReservationError::LimitOverrun)
     );
 
     // Concurrent single-packet race simulation: only 1 of 4 threads can reserve remaining 40

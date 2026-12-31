@@ -6,7 +6,7 @@
 
 **خريطة الدرس:** هجوم `CSRF` عمليًا لسحب رصيد الضحية على خادم `Axum` وإغلاقه ← بوابة ترويسات بيانات الجلب الوصفية (`Fetch Metadata`) وحدود `Origin` أمام `Evilginx` ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم (أنماط `CSRF` واختطاف `WebSocket` عبر المواقع `CSWSH`).
 
-- **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
+- **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy` بأخطاء `CsrfError` المطبّعة بدل النصوص الفضفاضة) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
 ## 0. الهجوم أولًا: تنفيذ `CSRF` عابر للمواقع لسحب الرصيد ثم إغلاقه في `Axum`
 

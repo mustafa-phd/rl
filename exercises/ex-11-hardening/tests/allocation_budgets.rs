@@ -5,8 +5,9 @@ use ex_11_hardening::{
 };
 rl_alloc_counter::allocation_budget_suite! {
     test ex_11_hardening_allocation_budgets {
+    let pin = [0x5Au8; 32];
     let matched = ALLOC.assert_zero_allocs("verify_pinned_fingerprint(equal)", || {
-        verify_pinned_fingerprint(b"sha256-pin-01", b"sha256-pin-01")
+        verify_pinned_fingerprint(&pin, &pin)
     });
     assert!(matched);
 

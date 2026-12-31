@@ -161,106 +161,112 @@ fn isolation_policy_validates_baseline_and_seccomp_allowlist() {
 
 #[test]
 fn slsa_artifact_typestate_verifies_signature_builder_and_digest_before_deploy() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("provenance.rs"))
+        .expect("provenance.rs must parse cleanly");
+    ast.assert_newtype_private("src/provenance.rs", "VerifyingKey")
+        .expect("حارس خصوصية الحقل الداخلي على VerifyingKey");
+
     use rl_test_utils::assert_send_sync;
     assert_send_sync::<Artifact<Unverified>>();
     assert_send_sync::<Artifact<ProvenanceVerified>>();
 
     let trusted_key = [0x42u8; 32];
     let attacker_key = [0x99u8; 32];
-    let make_att =
-        |name: &'static str, builder: &'static str, sha: &'static str, key: &[u8; 32]| {
-            SlsaAttestation {
-                artifact_name: name,
-                expected_sha256: sha,
-                builder_id: builder,
-                signature_mac: sign_slsa_attestation(key, name, builder, sha),
-            }
-        };
+    let policy = TrustedRootPolicy::new(
+        "github-actions-slsa3",
+        VerifyingKey::from_bytes(trusted_key),
+    );
+    let payload = b"\x7fELF-edge-gw-v1";
+    let expected_digest = *secret_primitives::hmac_framing::compute_hs256_mac_framed(
+        &[0u8; 32],
+        SLSA_HMAC_DOMAIN,
+        &[payload.as_slice()],
+    )
+    .as_bytes();
+    let wrong_digest = [0x11u8; 32];
 
-    let att = make_att(
+    let make_signed = |name: &str, builder: &str, digest: [u8; 32], key: &[u8; 32]| {
+        SignedSlsaProvenance::new(
+            name,
+            digest,
+            builder,
+            sign_slsa_attestation(key, name, builder, &digest),
+        )
+    };
+
+    let signed = make_signed(
         "edge-gw",
         "github-actions-slsa3",
-        "e3b0c44298fc1c149afbf4c8996fb924",
+        expected_digest,
         &trusted_key,
     );
 
-    // 1. رفض ثنائي "backdoor" مزوّر بمفتاح مهاجم أو توقيع معدَّل حتى لو تطابقت كل السلاسل!
-    let forged_backdoor_att = make_att(
+    // 1. رفض ثنائي مزوّر بمفتاح مهاجم أو توقيع معدَّل حتى لو تطابقت كل السلاسل!
+    let forged_backdoor = make_signed(
         "backdoor",
         "github-actions-slsa3",
-        "deadbeefdeadbeefdeadbeefdeadbeef",
+        wrong_digest,
         &attacker_key,
     );
-    let backdoor = Artifact::new("backdoor", "deadbeefdeadbeefdeadbeefdeadbeef");
+    let backdoor = Artifact::new("backdoor", b"backdoor-bytes".to_vec());
     assert_eq!(
-        backdoor
-            .verify(&forged_backdoor_att, "github-actions-slsa3", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::InvalidSignature
+        backdoor.verify(&forged_backdoor, &policy).unwrap_err(),
+        PolicyViolation::InvalidSignature
     );
 
-    let mut tampered_att = att;
-    tampered_att.signature_mac[0] ^= 0x01;
+    let mut tampered_mac = *signed.signature_mac();
+    tampered_mac[0] ^= 0x01;
+    let tampered = SignedSlsaProvenance::new(
+        signed.artifact_name(),
+        *signed.expected_sha256(),
+        signed.builder_id(),
+        tampered_mac,
+    );
     assert_eq!(
-        Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924")
-            .verify(&tampered_att, "github-actions-slsa3", &trusted_key)
+        Artifact::new("edge-gw", payload.to_vec())
+            .verify(&tampered, &policy)
             .unwrap_err(),
-        ProvenanceError::InvalidSignature
+        PolicyViolation::InvalidSignature
     );
 
     // 2. التحقق بالترتيب بعد نجاح التوقيع: الاسم -> الباني الموثوق -> البصمة
-    let wrong_name = Artifact::new("other-service", "e3b0c44298fc1c149afbf4c8996fb924");
+    let wrong_name = Artifact::new("other-service", payload.to_vec());
     assert_eq!(
-        wrong_name
-            .verify(&att, "github-actions-slsa3", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::ArtifactNameMismatch
+        wrong_name.verify(&signed, &policy).unwrap_err(),
+        PolicyViolation::ArtifactNameMismatch {
+            expected: Cow::Borrowed("other-service"),
+            actual: Cow::Borrowed("edge-gw"),
+        }
     );
 
-    let bad_builder = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+    let other_policy =
+        TrustedRootPolicy::new("other-trusted-ci", VerifyingKey::from_bytes(trusted_key));
+    let bad_builder = Artifact::new("edge-gw", payload.to_vec());
     assert_eq!(
-        bad_builder
-            .verify(&att, "other-trusted-ci", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::UntrustedBuilder
+        bad_builder.verify(&signed, &other_policy).unwrap_err(),
+        PolicyViolation::UntrustedBuilder {
+            expected: Cow::Borrowed("other-trusted-ci"),
+            actual: Cow::Borrowed("github-actions-slsa3"),
+        }
     );
 
-    let empty_builder_att = make_att(
+    let bad_digest_signed = make_signed(
         "edge-gw",
-        "",
-        "e3b0c44298fc1c149afbf4c8996fb924",
+        "github-actions-slsa3",
+        wrong_digest,
         &trusted_key,
     );
-    let empty_builder_art = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+    let bad_digest = Artifact::new("edge-gw", payload.to_vec());
     assert_eq!(
-        empty_builder_art
-            .verify(&empty_builder_att, "", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::UntrustedBuilder
+        bad_digest.verify(&bad_digest_signed, &policy).unwrap_err(),
+        PolicyViolation::DigestMismatch
     );
 
-    let bad_digest = Artifact::new("edge-gw", "00000000000000000000000000000000");
-    assert_eq!(
-        bad_digest
-            .verify(&att, "github-actions-slsa3", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::DigestMismatch
-    );
-
-    let empty_att = make_att("edge-gw", "github-actions-slsa3", "", &trusted_key);
-    let empty_art = Artifact::new("edge-gw", "");
-    assert_eq!(
-        empty_art
-            .verify(&empty_att, "github-actions-slsa3", &trusted_key)
-            .unwrap_err(),
-        ProvenanceError::DigestMismatch
-    );
-
-    let raw = Artifact::new("edge-gw", "e3b0c44298fc1c149afbf4c8996fb924");
+    let raw = Artifact::new("edge-gw", payload.to_vec());
     let verified = raw
-        .verify(&att, "github-actions-slsa3", &trusted_key)
+        .verify(&signed, &policy)
         .expect("يجب أن ينجح التحقق عند صحة التوقيع وتطابق الاسم والباني والبصمة");
-    assert_eq!(verified.sha256(), "e3b0c44298fc1c149afbf4c8996fb924");
+    assert_eq!(verified.sha256_digest(), &expected_digest);
     assert_eq!(deploy_verified(&verified), "edge-gw");
 }
 

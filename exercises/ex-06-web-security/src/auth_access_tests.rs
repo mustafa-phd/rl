@@ -6,8 +6,8 @@ fn test_constant_time_eq() {
     let parsed = ex_guard_kit::ParsedSource::parse(raw)
         .expect("auth_access.rs must parse cleanly as Rust 2024 source");
     parsed
-        .assert_non_exhaustive("src/auth_access.rs", &["AuthError"])
-        .expect("حارس #[non_exhaustive] على AuthError");
+        .assert_non_exhaustive("src/auth_access.rs", &["EmailError", "SessionError"])
+        .expect("حارس #[non_exhaustive] على EmailError و SessionError");
     parsed
         .assert_newtype_private("src/auth_access.rs", "CanonicalEmail")
         .expect("حارس خصوصية الحقل الداخلي في CanonicalEmail");
@@ -81,7 +81,7 @@ fn test_canonical_email() {
     ] {
         assert_eq!(
             CanonicalEmail::parse(invalid),
-            Err(AuthError::InvalidEmail),
+            Err(EmailError::InvalidEmail),
             "must reject invalid email: {invalid:?}"
         );
     }
@@ -89,13 +89,13 @@ fn test_canonical_email() {
     let too_long_local = format!("{}@company.com", "a".repeat(65));
     assert_eq!(
         CanonicalEmail::parse(&too_long_local),
-        Err(AuthError::InvalidEmail)
+        Err(EmailError::InvalidEmail)
     );
 
     let too_long_label = format!("alice@{}.com", "b".repeat(64));
     assert_eq!(
         CanonicalEmail::parse(&too_long_label),
-        Err(AuthError::InvalidEmail)
+        Err(EmailError::InvalidEmail)
     );
 
     let max_len_email = format!(
@@ -123,7 +123,7 @@ fn test_canonical_email() {
     assert_eq!(too_long_total.len(), 255);
     assert_eq!(
         CanonicalEmail::parse(&too_long_total),
-        Err(AuthError::InvalidEmail)
+        Err(EmailError::InvalidEmail)
     );
 }
 
@@ -132,17 +132,17 @@ fn test_mfa_typestate_session() {
     for blank in ["", " ", "   ", "\t\n"] {
         assert_eq!(
             ConstantTimePasswordVerifier::new(blank).unwrap_err(),
-            AuthError::EmptySecret,
+            SessionError::EmptySecret,
             "ConstantTimePasswordVerifier::new must reject blank input {blank:?}"
         );
         assert_eq!(
             ConstantTimeOtpVerifier::new(blank).unwrap_err(),
-            AuthError::EmptySecret,
+            SessionError::EmptySecret,
             "ConstantTimeOtpVerifier::new must reject blank input {blank:?}"
         );
         assert_eq!(
             AuthSession::new(blank).unwrap_err(),
-            AuthError::EmptySessionId,
+            SessionError::EmptySessionId,
             "AuthSession::new must reject blank input {blank:?}"
         );
     }
@@ -172,7 +172,7 @@ fn test_mfa_typestate_session() {
             .expect("non-empty session id")
             .verify_password(&wrong_pwd, &pwd_verifier)
             .unwrap_err(),
-        AuthError::InvalidCredentials
+        SessionError::InvalidCredentials
     );
     assert_eq!(
         pwd_verifier.calls(),
@@ -202,7 +202,7 @@ fn test_mfa_typestate_session() {
     );
     assert_eq!(
         pwd_ok.verify_mfa(&wrong_otp, &mfa_verifier).unwrap_err(),
-        AuthError::InvalidMfaCode
+        SessionError::InvalidMfaCode
     );
     assert_eq!(
         mfa_verifier.calls(),

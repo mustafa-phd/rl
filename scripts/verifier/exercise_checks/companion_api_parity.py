@@ -7,6 +7,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from verifier.concept_manifest import LEVEL_DIR_NUM_RE
 from verifier.core import extract_fenced_blocks
 from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import (
@@ -14,6 +15,7 @@ from verifier.snapshot import (
     snapshot_is_dir,
     snapshot_is_file,
     snapshot_iter_rs_entries,
+    snapshot_iterdir,
     snapshot_rel_posix,
 )
 
@@ -34,6 +36,41 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _REF_LIFETIME_RE = re.compile(r"&\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s+")
 _GENERIC_LIFETIME_ONLY_RE = re.compile(r"<\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s*>")
 _LEADING_GENERIC_LIFETIME_RE = re.compile(r"<\s*'(?!static\b)[A-Za-z_][A-Za-z0-9_]*\s*,\s*")
+
+# Tightly bounded allowlist for pre-existing out-of-scope starter/reference drift
+# in levels not yet migrated to full parity. Levels 01-04, 06, 10-12 have zero entries.
+STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST: frozenset[Tuple[str, str, str]] = frozenset(
+    {
+        ("level-05", "", "paginate_keyset"),
+        ("level-05", "ApiKeyStore", "issue"),
+        ("level-05", "ApiKeyStore", "rotate_with_grace"),
+        ("level-05", "AuthToken", "from_raw"),
+        ("level-05", "EntityTag", "try_new"),
+        ("level-05", "GrpcWebCorsPolicy", "allow_credentials"),
+        ("level-05", "GrpcWebCorsPolicy", "allow_origin"),
+        ("level-05", "GrpcWebCorsPolicy", "try_new"),
+        ("level-05", "KeysetCursor", "encode"),
+        ("level-05", "RequestBatchLoader", "load_many"),
+        ("level-07", "", "ffi_inspect_cstr"),
+        ("level-07", "", "with_ffi_bytes"),
+        ("level-08", "", "update_positions_soa"),
+        ("level-20", "", "decode_proto_varint"),
+        ("level-20", "", "mqtt_topic_matches"),
+        ("level-20", "", "validate_http1_framing"),
+    }
+)
+
+STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
+    {
+        ("level-09", "FrameHeader"),
+    }
+)
+
+STARTER_REFERENCE_NON_CLONE_WITNESSES: frozenset[str] = frozenset(
+    {
+        "PolicyAuthority",
+    }
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -248,6 +285,10 @@ def check_companion_public_api_coverage(
                 if sig not in bucket:
                     bucket.append(sig)
 
+    _run_starter_reference_parity_for_level(
+        level_dir_rel, companion_srcs, repo_root, errors
+    )
+
     frozen_methods = {k: tuple(v) for k, v in companion_methods.items()}
     return companion_watched, frozen_methods
 
@@ -311,3 +352,162 @@ def check_lesson_method_signature_parity(
                     f"lesson {fn_kind_label} `{actual_desc}` diverges from "
                     f"companion crate signature {expected_desc}"
                 )
+
+
+def _collect_crate_parity_surface(
+    src_rel: str,
+    repo_root: pathlib.Path,
+) -> Tuple[
+    Dict[Tuple[str, str], List[CompanionMethodSignature]],
+    Dict[str, Tuple[Tuple[Tuple[Optional[str], str], ...], Tuple[str, ...], str]],
+    Dict[str, str],
+]:
+    """Collect public free/impl/associated signatures and struct/enum visibility facts."""
+    src_dir = repo_root / src_rel
+    if not snapshot_is_dir(src_dir):
+        return {}, {}, {}
+
+    fns: Dict[Tuple[str, str], List[CompanionMethodSignature]] = {}
+    structs: Dict[str, Tuple[Tuple[Tuple[Optional[str], str], ...], Tuple[str, ...], str]] = {}
+    enums: Dict[str, str] = {}
+
+    for rel_src, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
+        if not snapshot_is_file(rs_file):
+            continue
+        sym_idx = get_rust_symbol_index(rs_file)
+        for fn in sym_idx.functions:
+            if (
+                fn.visibility != "pub"
+                or fn.in_trait_impl
+                or fn.in_cfg_test
+                or fn.in_fn_body
+                or fn.is_deprecated
+            ):
+                continue
+            if fn.kind == "impl" and fn.owner:
+                owner = fn.owner
+            elif fn.kind == "free" and fn.name != "main":
+                owner = ""
+            else:
+                continue
+            sig = CompanionMethodSignature(
+                owner=owner,
+                name=fn.name,
+                param_types=normalize_method_param_types(fn.param_types),
+                return_type=normalize_type_expr(fn.return_type),
+                rel_src=rel_src,
+            )
+            bucket = fns.setdefault((owner, fn.name), [])
+            if sig not in bucket:
+                bucket.append(sig)
+
+        for st in sym_idx.structs:
+            if st.visibility != "pub" or st.in_cfg_test or st.in_fn_body or st.is_deprecated:
+                continue
+            fields_vis = tuple((f.name, f.visibility) for f in st.fields)
+            structs[st.name] = (fields_vis, st.derives, rel_src)
+
+        for en in sym_idx.enums:
+            if en.visibility != "pub" or en.in_cfg_test or en.in_fn_body or en.is_deprecated:
+                continue
+            enums[en.name] = rel_src
+
+    return fns, structs, enums
+
+
+def check_starter_to_reference_api_parity(
+    level_dir_rel: str,
+    exercise_src_rel: str,
+    reference_srcs: Sequence[str],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce starter-to-reference public signature and witness-visibility parity."""
+    m = LEVEL_DIR_NUM_RE.match(level_dir_rel)
+    level_prefix = f"level-{m.group(1)}" if m else level_dir_rel
+
+    ex_fns, ex_structs, ex_enums = _collect_crate_parity_surface(exercise_src_rel, repo_root)
+    ref_fns: Dict[Tuple[str, str], List[CompanionMethodSignature]] = {}
+    ref_structs: Dict[str, Tuple[Tuple[Tuple[Optional[str], str], ...], Tuple[str, ...], str]] = {}
+    for ref_src in reference_srcs:
+        r_fns, r_structs, _ = _collect_crate_parity_surface(ref_src, repo_root)
+        for key, sigs in r_fns.items():
+            bucket = ref_fns.setdefault(key, [])
+            for sig in sigs:
+                if sig not in bucket:
+                    bucket.append(sig)
+        ref_structs.update(r_structs)
+
+    for (owner, name), ex_sigs in sorted(ex_fns.items()):
+        expected_sigs = ref_fns.get((owner, name))
+        if not expected_sigs:
+            continue
+        if (level_prefix, owner, name) in STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST:
+            continue
+        for ex_sig in ex_sigs:
+            if any(
+                ex_sig.param_types == r.param_types and ex_sig.return_type == r.return_type
+                for r in expected_sigs
+            ):
+                continue
+            expected_desc = " | ".join(
+                f"`{r.format_signature()}` ({r.rel_src})" for r in expected_sigs
+            )
+            errors.append(
+                f"{ex_sig.rel_src}: starter-reference-signature-parity lint: "
+                f"starter `{ex_sig.format_signature()}` diverges from reference {expected_desc}"
+            )
+
+    for name, (ref_fields, _ref_derives, ref_rel) in sorted(ref_structs.items()):
+        if not ref_fields or not all(vis != "pub" for _, vis in ref_fields):
+            continue
+        if (level_prefix, name) in STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST:
+            continue
+        if name in ex_structs:
+            ex_fields, ex_derives, ex_rel = ex_structs[name]
+            pub_fields = [fname or "<tuple>" for fname, vis in ex_fields if vis == "pub"]
+            if pub_fields:
+                errors.append(
+                    f"{ex_rel}: starter-witness-visibility-parity lint: starter struct `{name}` "
+                    f"exposes public fields {pub_fields} while reference ({ref_rel}) keeps all fields private"
+                )
+            if name in STARTER_REFERENCE_NON_CLONE_WITNESSES and any(
+                d in ("Copy", "Clone") for d in ex_derives
+            ):
+                errors.append(
+                    f"{ex_rel}: starter-witness-visibility-parity lint: starter authority `{name}` "
+                    f"must not derive Copy/Clone (found {list(ex_derives)})"
+                )
+        elif name in ex_enums:
+            ex_rel = ex_enums[name]
+            errors.append(
+                f"{ex_rel}: starter-witness-visibility-parity lint: starter defines `{name}` as "
+                f"`pub enum` while reference ({ref_rel}) encapsulates it as a private-field struct"
+            )
+
+
+def _run_starter_reference_parity_for_level(
+    level_dir_rel: str,
+    companion_srcs: Sequence[str],
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Locate the paired `exercises/ex-NN-*/src` crate for `level_dir_rel` and run parity checks."""
+    m = LEVEL_DIR_NUM_RE.match(level_dir_rel)
+    if not m:
+        return
+    ref_srcs = [s for s in companion_srcs if s.startswith("examples/")]
+    if not ref_srcs:
+        return
+    exercises_root = repo_root / "exercises"
+    if not snapshot_is_dir(exercises_root):
+        return
+    prefix = f"ex-{m.group(1)}-"
+    for entry in sorted(snapshot_iterdir(exercises_root)):
+        if not snapshot_is_dir(entry) or not entry.name.startswith(prefix):
+            continue
+        ex_src = entry / "src"
+        if snapshot_is_dir(ex_src):
+            check_starter_to_reference_api_parity(
+                level_dir_rel, f"exercises/{entry.name}/src", ref_srcs, repo_root, errors
+            )

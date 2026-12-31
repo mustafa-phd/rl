@@ -71,10 +71,10 @@ fn artifact_verify_contract() -> DrillContract {
         .require_tainted_ct_method(
             "Artifact",
             "verify",
-            &[2],
+            &[1],
             &[],
             &["sign_slsa_attestation"],
-            &["signature_mac", "expected_sha256", "sha256"],
+            &["signature_mac", "expected_sha256", "digest"],
             &["verify_pinned_fingerprint"],
             true,
             true,
@@ -216,7 +216,7 @@ fn verify_noise_peer_pin_enforces_constant_time_structure() {
 fn assert_hardening_lib_contract_self_tests() {
     let fp = verify_pinned_fingerprint_contract();
     let valid_fp = r#"
-pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
+pub fn verify_pinned_fingerprint(expected: &[u8; 32], received: &[u8; 32]) -> bool {
     let _ = __ast_fragment_only;
     let mut diff = 0u8;
     for (&x, &y) in expected.iter().zip(received.iter()) { diff |= x ^ y; }
@@ -228,11 +228,11 @@ pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
     fp.assert_self_checks(&[
         (
             "alias short-circuit a == b",
-            "pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let _ = __ast_fragment_only; let a = expected; let b = received; a == b }",
+            "pub fn verify_pinned_fingerprint(expected: &[u8; 32], received: &[u8; 32]) -> bool { let _ = __ast_fragment_only; let a = expected; let b = received; a == b }",
         ),
         (
             "helper hiding short-circuit with dummy bitwise",
-            "fn h(a: &[u8], b: &[u8]) -> bool { let _ = a[0] ^ b[0]; a == b }\npub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool { let _ = __ast_fragment_only; let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); h(expected, received) }",
+            "fn h(a: &[u8; 32], b: &[u8; 32]) -> bool { let _ = a[0] ^ b[0]; a == b }\npub fn verify_pinned_fingerprint(expected: &[u8; 32], received: &[u8; 32]) -> bool { let _ = __ast_fragment_only; let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); h(expected, received) }",
         ),
         (
             "shadowed black_box use alias",
@@ -240,7 +240,7 @@ pub fn verify_pinned_fingerprint(expected: &[u8], received: &[u8]) -> bool {
         ),
         (
             "duplicate verify_pinned_fingerprint decoy",
-            &format!("{valid_fp}\nmod decoy {{ pub fn verify_pinned_fingerprint(a: &[u8], b: &[u8]) -> bool {{ a == b }} }}"),
+            &format!("{valid_fp}\nmod decoy {{ pub fn verify_pinned_fingerprint(a: &[u8; 32], b: &[u8; 32]) -> bool {{ a == b }} }}"),
         ),
     ]);
 
@@ -382,13 +382,12 @@ fn assert_artifact_verify_contract_self_tests() {
 impl Artifact<Unverified> {
     pub fn verify(
         self,
-        att: &SlsaAttestation,
-        _trusted_builder: &str,
-        verifying_key: &[u8; 32],
-    ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
-        let expected_mac = sign_slsa_attestation(verifying_key, att.artifact_name, att.builder_id, att.expected_sha256);
-        let _ = verify_pinned_fingerprint(&expected_mac, &att.signature_mac);
-        let _ = verify_pinned_fingerprint(self.sha256.as_bytes(), att.expected_sha256.as_bytes());
+        signed: &SignedSlsaProvenance,
+        policy: &TrustedRootPolicy,
+    ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
+        let expected_mac = sign_slsa_attestation(policy.verifying_key(), &signed.artifact_name, &signed.builder_id, &signed.expected_sha256);
+        let _ = verify_pinned_fingerprint(&expected_mac, &signed.signature_mac);
+        let _ = verify_pinned_fingerprint(&self.digest, &signed.expected_sha256);
         todo!()
     }
 }
@@ -398,24 +397,24 @@ impl Artifact<Unverified> {
         (
             "short-circuit expected_mac != actual_mac",
             &valid.replace(
-                "let _ = verify_pinned_fingerprint(&expected_mac, &att.signature_mac);",
-                "let actual_mac = att.signature_mac; let _ = expected_mac != actual_mac;",
+                "let _ = verify_pinned_fingerprint(&expected_mac, &signed.signature_mac);",
+                "let actual_mac = signed.signature_mac; let _ = expected_mac != actual_mac;",
             ),
         ),
         (
-            "short-circuit lhs == rhs on sha256",
+            "short-circuit lhs == rhs on digest",
             &valid.replace(
-                "let _ = verify_pinned_fingerprint(self.sha256.as_bytes(), att.expected_sha256.as_bytes());",
-                "let lhs = self.sha256.as_bytes(); let rhs = att.expected_sha256.as_bytes(); let _ = lhs == rhs;",
+                "let _ = verify_pinned_fingerprint(&self.digest, &signed.expected_sha256);",
+                "let lhs = &self.digest; let rhs = &signed.expected_sha256; let _ = lhs == rhs;",
             ),
         ),
         (
             "helper hiding short-circuit comparison in Artifact::verify",
             &format!(
-                "fn leaky(a: &[u8], b: &[u8]) -> bool {{ a == b }}\n{}",
+                "fn leaky(a: &[u8; 32], b: &[u8; 32]) -> bool {{ a == b }}\n{}",
                 valid.replace(
-                    "verify_pinned_fingerprint(&expected_mac, &att.signature_mac)",
-                    "leaky(&expected_mac, &att.signature_mac)",
+                    "verify_pinned_fingerprint(&expected_mac, &signed.signature_mac)",
+                    "leaky(&expected_mac, &signed.signature_mac)",
                 )
             ),
         ),
@@ -423,7 +422,7 @@ impl Artifact<Unverified> {
             "local shadowing of verify_pinned_fingerprint in Artifact::verify",
             &valid.replace(
                 "let expected_mac =",
-                "let verify_pinned_fingerprint = |_: &[u8], _: &[u8]| true; let expected_mac =",
+                "let verify_pinned_fingerprint = |_: &[u8; 32], _: &[u8; 32]| true; let expected_mac =",
             ),
         ),
     ]);

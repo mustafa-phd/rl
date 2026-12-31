@@ -21,12 +21,13 @@ mod tests_cache;
 mod tests_ssrf;
 
 pub use parsing_cache::{
-    CacheKeyPolicy, CacheKeyRequest, DosError, ProxyTrust, ResponseAuthState,
+    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, DosError, ProxyTrust,
     canonicalize_cache_key, check_decompression_budget, detect_dangling_cname, is_admin_path,
     parse_bounded_header, validate_cache_response_headers,
 };
 pub use ssrf_graphql::{
-    GraphQlLimits, GraphQlStats, IdempotentReservationGuard, ProtocolError, ReservationOutcome,
-    check_graphql_budget, is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4,
-    validate_pinned_webhook_target, validate_safe_redirect,
+    GraphQlLimits, GraphQlStats, IdempotentReservationGuard, PinnedWebhookTarget, ProtocolError,
+    RedirectError, ReservationError, ReservationOutcome, SsrfError, check_graphql_budget,
+    is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4, validate_pinned_webhook_target,
+    validate_safe_redirect,
 };

@@ -226,7 +226,7 @@ println!("honest_overlap=(6,5,5,1)->{:?}", honest_overlap(6, 5, 5, 1));
 </details>
 
 > **مختبر بداية عملي (`Starter Lab`) ومشروع المرحلة:** طبّق `raft_quorum` و `bft_quorum` و `ElectionSafetyTracker` و `seeded_dst_election_trace` في [`ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs).
-> ثم ابنِ `RaftNode<S>` بالتخزين الدائم (`RaftStorage`) ومحاكي `SimCluster` عبر 30 بذرة في [`ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs)، وأكمل [`ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
+> ثم ابنِ `RaftNode<S>` بالتخزين الدائم (`RaftStorage`) وفهارس `usize` وسجل `VecDeque<LogEntry>` وحقن الساعة والشبكة والعشوائية وسجل التتبّع في `start_election` مع محاكي `SimCluster` عبر 30 بذرة في [`ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs)، وأكمل [`ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
 
 ---
 

@@ -10,22 +10,28 @@ fn valid_vtable_bytes(align: u64) -> [u8; 24] {
 }
 
 const TRUSTED_SLSA_KEY: [u8; 32] = [0x42u8; 32];
+const TRUSTED_BUILDER: &str = "github-actions-slsa3";
+const ARTIFACT_SHA256_HEX: &str = "e3b0c44298fc1c149afbf4c8996fb924";
 
-fn sample_attestation() -> SlsaAttestation {
+fn sample_provenance() -> (SignedSlsaProvenance, TrustedRootPolicy) {
     let artifact_name = "edge-gw";
-    let expected_sha256 = "e3b0c44298fc1c149afbf4c8996fb924";
-    let builder_id = "github-actions-slsa3";
-    SlsaAttestation {
+    let expected_sha256 = [0x11u8; 32];
+    let provenance = SignedSlsaProvenance::new(
         artifact_name,
         expected_sha256,
-        builder_id,
-        signature_mac: crate::sign_slsa_attestation(
+        TRUSTED_BUILDER,
+        crate::sign_slsa_attestation(
             &TRUSTED_SLSA_KEY,
             artifact_name,
-            builder_id,
-            expected_sha256,
+            TRUSTED_BUILDER,
+            &expected_sha256,
         ),
-    }
+    );
+    let policy = TrustedRootPolicy::new(
+        TRUSTED_BUILDER,
+        crate::VerifyingKey::from_bytes(TRUSTED_SLSA_KEY),
+    );
+    (provenance, policy)
 }
 
 #[test]
@@ -53,19 +59,12 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
     assert_send_sync::<HardenedReleaseGate<Admitted>>();
     assert_eq!(std::mem::size_of::<Pending>(), 0);
 
-    let att = sample_attestation();
+    let (att, root_policy) = sample_provenance();
     let vtable = valid_vtable_bytes(8);
     let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-    let attested = HardenedReleaseGate::new("edge-gw", att.expected_sha256)
-        .attest(
-            &att,
-            "github-actions-slsa3",
-            &TRUSTED_SLSA_KEY,
-            &vtable,
-            trace,
-            "b7ad6b7169203331",
-        )
+    let attested = HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
+        .attest(&att, &root_policy, &vtable, trace, "b7ad6b7169203331")
         .expect("يجب أن تنجح مرحلة الإثبات مع مدخلات سليمة");
 
     assert_eq!(attested.vtable_header().align, 8);
@@ -121,70 +120,72 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
 
 #[test]
 fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
-    let att = sample_attestation();
-    let wrong_key = [0x99u8; 32];
+    let (att, root_policy) = sample_provenance();
+    let wrong_key_policy = TrustedRootPolicy::new(
+        TRUSTED_BUILDER,
+        crate::VerifyingKey::from_bytes([0x99u8; 32]),
+    );
+    let untrusted_policy = TrustedRootPolicy::new(
+        "untrusted",
+        crate::VerifyingKey::from_bytes(TRUSTED_SLSA_KEY),
+    );
     let good_vtable = valid_vtable_bytes(16);
     let bad_vtable = valid_vtable_bytes(6);
     let good_trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     assert_eq!(
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
             .attest(
                 &att,
-                "github-actions-slsa3",
-                &wrong_key,
+                &wrong_key_policy,
                 &good_vtable,
                 good_trace,
                 "b7ad6b7169203331"
             )
             .unwrap_err(),
-        GateError::Provenance(ProvenanceError::InvalidSignature)
+        GateError::Provenance(PolicyViolation::InvalidSignature)
     );
     assert_eq!(
-        HardenedReleaseGate::new("wrong-svc", att.expected_sha256)
-            .attest(
-                &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
-                &bad_vtable,
-                "bad",
-                "bad"
-            )
+        HardenedReleaseGate::new("wrong-svc", ARTIFACT_SHA256_HEX)
+            .attest(&att, &root_policy, &bad_vtable, "bad", "bad")
             .unwrap_err(),
-        GateError::Provenance(ProvenanceError::ArtifactNameMismatch)
+        GateError::Provenance(PolicyViolation::ArtifactNameMismatch {
+            expected: Cow::Borrowed("wrong-svc"),
+            actual: Cow::Borrowed("edge-gw"),
+        })
     );
     assert_eq!(
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
             .attest(
                 &att,
-                "untrusted",
-                &TRUSTED_SLSA_KEY,
+                &untrusted_policy,
                 &good_vtable,
                 good_trace,
                 "b7ad6b7169203331"
             )
             .unwrap_err(),
-        GateError::Provenance(ProvenanceError::UntrustedBuilder)
+        GateError::Provenance(PolicyViolation::UntrustedBuilder {
+            expected: Cow::Borrowed("untrusted"),
+            actual: Cow::Borrowed(TRUSTED_BUILDER),
+        })
     );
     assert_eq!(
         HardenedReleaseGate::new("edge-gw", "0000")
             .attest(
                 &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
+                &root_policy,
                 &good_vtable,
                 good_trace,
                 "b7ad6b7169203331"
             )
             .unwrap_err(),
-        GateError::Provenance(ProvenanceError::DigestMismatch)
+        GateError::Provenance(PolicyViolation::DigestMismatch)
     );
     assert_eq!(
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
             .attest(
                 &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
+                &root_policy,
                 &bad_vtable,
                 good_trace,
                 "b7ad6b7169203331"
@@ -193,11 +194,10 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
         GateError::InvalidVtableHeader
     );
     assert_eq!(
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
             .attest(
                 &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
+                &root_policy,
                 &good_vtable,
                 "invalid-header",
                 "b7ad6b7169203331"
@@ -206,11 +206,10 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
         GateError::InvalidTraceContext
     );
     assert_eq!(
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
             .attest(
                 &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
+                &root_policy,
                 &good_vtable,
                 good_trace,
                 "0000000000000000"
@@ -222,20 +221,13 @@ fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
 
 #[test]
 fn milestone_admit_rejects_isolation_and_cgroup_failures_without_partial_mutation() {
-    let att = sample_attestation();
+    let (att, root_policy) = sample_provenance();
     let vtable = valid_vtable_bytes(8);
     let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     let make_attested = || {
-        HardenedReleaseGate::new("edge-gw", att.expected_sha256)
-            .attest(
-                &att,
-                "github-actions-slsa3",
-                &TRUSTED_SLSA_KEY,
-                &vtable,
-                trace,
-                "b7ad6b7169203331",
-            )
+        HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
+            .attest(&att, &root_policy, &vtable, trace, "b7ad6b7169203331")
             .unwrap()
     };
 
@@ -281,21 +273,14 @@ fn milestone_admit_rejects_isolation_and_cgroup_failures_without_partial_mutatio
 
 #[test]
 fn milestone_spectre_lookup_and_rejected_token_still_zeroizes_buffer() {
-    let att = sample_attestation();
+    let (att, root_policy) = sample_provenance();
     let vtable = valid_vtable_bytes(8);
     let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00";
     let policy = IsolationPolicy::hardened_default();
     let mut cg = CgroupV2::new(16_384, 8);
 
-    let admitted = HardenedReleaseGate::new("edge-gw", att.expected_sha256)
-        .attest(
-            &att,
-            "github-actions-slsa3",
-            &TRUSTED_SLSA_KEY,
-            &vtable,
-            trace,
-            "1122334455667788",
-        )
+    let admitted = HardenedReleaseGate::new("edge-gw", ARTIFACT_SHA256_HEX)
+        .attest(&att, &root_policy, &vtable, trace, "1122334455667788")
         .unwrap()
         .admit(policy, &["read"], &mut cg, 2_048, 1)
         .unwrap();

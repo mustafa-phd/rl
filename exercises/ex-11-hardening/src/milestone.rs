@@ -17,8 +17,8 @@
 use std::fmt;
 
 use crate::{
-    Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, ProvenanceError,
-    SlsaAttestation, TraceparentHeader, Unvalidated, VtableHeader,
+    Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, SignedSlsaProvenance,
+    TraceparentHeader, TrustedRootPolicy, Unvalidated, VtableHeader,
 };
 
 mod sealed {
@@ -106,7 +106,7 @@ impl GateState for Admitted {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateError {
     /// فشل التحقق من إثبات مصدر `SLSA`.
-    Provenance(ProvenanceError),
+    Provenance(PolicyViolation<'static>),
     /// ترويسة `VtableHeader` غير صالحة (طول خاطئ أو محاذاة ليست قوة للعدد 2).
     InvalidVtableHeader,
     /// ترويسة `W3C traceparent` أو معرّف المقطع الفرعي غير صالح.
@@ -210,9 +210,9 @@ impl DispatchTokenVerifier {
         })
     }
 
-    /// يتحقق من الرمز المرشَّح مقابل البصمة المثبَّتة بزمن ثابت عبر [`crate::verify_pinned_fingerprint`].
+    /// يتحقق من الرمز المرشَّح مقابل البصمة المثبَّتة بزمن ثابت عبر `secret_primitives::constant_time_eq`.
     pub fn verify(&self, candidate: &[u8]) -> bool {
-        crate::verify_pinned_fingerprint(&self.pinned_token, candidate)
+        secret_primitives::constant_time_eq(&self.pinned_token, candidate)
     }
 }
 
@@ -303,14 +303,16 @@ impl HardenedReleaseGate<Pending> {
     /// 4. انقل القيمتين مباشرةً داخل `Attested { vtable, child_traceparent }` بلا `Option`.
     pub fn attest(
         self,
-        _attestation: &SlsaAttestation,
-        _trusted_builder: &str,
-        _verifying_key: &[u8; 32],
+        _signed: &SignedSlsaProvenance,
+        _policy: &TrustedRootPolicy,
         _vtable_bytes: &[u8],
         _incoming_traceparent: &str,
         _child_span_id: &str,
     ) -> Result<HardenedReleaseGate<Attested>, GateError> {
-        let _ = (&self.state, Artifact::new(self.artifact_name, self.sha256));
+        let _ = (
+            &self.state,
+            Artifact::new(self.artifact_name, self.sha256.as_bytes().to_vec()),
+        );
         todo!(
             "تحقق من توقيع SLSA وثوابته و VtableHeader و W3C traceparent قبل الانتقال إلى Attested"
         )

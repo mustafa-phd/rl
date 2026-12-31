@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-secret-primitives.workspace = true
+secret-primitives = { workspace = true, features = ["hmac-framing"] }
 sha2.workspace = true
 subtle.workspace = true
 ttl-store = { workspace = true, features = ["keyed"] }

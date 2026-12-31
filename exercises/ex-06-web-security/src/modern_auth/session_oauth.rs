@@ -1,4 +1,4 @@
-use super::{ModernAuthError, OAuthStateDomain, RememberMeSelectorDomain};
+use super::{OAuthMixUpError, OAuthStateDomain, RememberMeError, RememberMeSelectorDomain};
 use secret_primitives::{CtDigest32, SecretString};
 use std::fmt;
 use ttl_store::OverflowPolicy;
@@ -51,15 +51,15 @@ impl fmt::Debug for RememberMeStore {
 
 impl RememberMeStore {
     /// ينشئ مخزنًا فارغًا بالسعة الافتراضية (`DEFAULT_MAX_REMEMBER_ME_RECORDS`) دون `panic!`.
-    pub fn try_new() -> Result<Self, ModernAuthError> {
+    pub fn try_new() -> Result<Self, RememberMeError> {
         Self::try_with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
     }
 
     /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_records: usize) -> Result<Self, ModernAuthError> {
+    pub fn try_with_capacity(max_records: usize) -> Result<Self, RememberMeError> {
         Ok(Self {
             records: MonotonicKeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
-                .map_err(|_| ModernAuthError::RngUnavailable)?,
+                .map_err(|_| RememberMeError::RngUnavailable)?,
         })
     }
 
@@ -68,19 +68,19 @@ impl RememberMeStore {
     /// ارفض `selector` أو `validator` الفارغين أو المحتويين على أي بايت خارج قائمة سماح
     /// `cookie-octet` وفق RFC 6265 §4.1.1 باستثناء `:` (`0x21`, `0x23..=0x2B`, `0x2D..=0x39`,
     /// `0x3C..=0x5B`, `0x5D..=0x7E` — فيُرفض `"` و`,` و`\` و`;` و`:` ومسافات/تحكم و`0x7F` وغير ASCII)
-    /// بـ [`ModernAuthError::MalformedRememberMeCookie`]، وارفض تكرار `selector`
-    /// بـ [`ModernAuthError::DuplicateRememberMeSelector`] وامتلاء السعة بـ [`ModernAuthError::CapacityExceeded`].
+    /// بـ [`RememberMeError::MalformedCookie`]، وارفض تكرار `selector`
+    /// بـ [`RememberMeError::DuplicateSelector`] وامتلاء السعة بـ [`RememberMeError::CapacityExceeded`].
     pub fn issue(
         &mut self,
         _user_id: u64,
         _selector: &str,
         _validator: &str,
-    ) -> Result<SecretString, ModernAuthError> {
+    ) -> Result<SecretString, RememberMeError> {
         todo!("أكمل RememberMeStore::issue وفق المواصفة")
     }
 
     /// يُصدر ملف تعريف ارتباط `selector:validator` داخل [`SecretString`] بمهلة صلاحية صريحة
-    /// (`ttl_secs`) عند اللحظة `now_unix` مع رفض `ttl_secs == 0` بـ [`ModernAuthError::InvalidTtl`].
+    /// (`ttl_secs`) عند اللحظة `now_unix` مع رفض `ttl_secs == 0` بـ [`RememberMeError::InvalidTtl`].
     pub fn issue_at(
         &mut self,
         _user_id: u64,
@@ -88,22 +88,22 @@ impl RememberMeStore {
         _validator: &str,
         _now_unix: u64,
         _ttl_secs: u64,
-    ) -> Result<SecretString, ModernAuthError> {
+    ) -> Result<SecretString, RememberMeError> {
         todo!("أكمل RememberMeStore::issue_at وفق المواصفة")
     }
 
     /// يتحقق من ملف تعريف ارتباط `selector:validator`:
-    /// - يحلّل ملف تعريف الارتباط ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedRememberMeCookie`).
-    /// - يبحث بـ `selector` (`UnknownRememberMeSelector`).
+    /// - يحلّل ملف تعريف الارتباط ويتحقق من صلاحية `selector` و `validator` و `new_validator` (`MalformedCookie`).
+    /// - يبحث بـ `selector` (`UnknownSelector`).
     /// - يقارن تجزئة `SHA-256(validator)` مع [`CtDigest32`] بزمن ثابت عبر `subtle::ConstantTimeEq`.
-    /// - عند عدم التطابق: يُبطل **جميع** جلسات هذا المستخدم ويعيد `RememberMeTheftDetected { user_id }`.
-    /// - عند تطابق `new_validator` مع القيمة الحالية: يرفض التدوير الذاتي بـ `RememberMeValidatorReused` دون إبطال الجلسة.
+    /// - عند عدم التطابق: يُبطل **جميع** جلسات هذا المستخدم ويعيد `TheftDetected { user_id }`.
+    /// - عند تطابق `new_validator` مع القيمة الحالية: يرفض التدوير الذاتي بـ `ValidatorReused` دون إبطال الجلسة.
     /// - عند النجاح: يدوّر تجزئة `validator` إلى قيمة `new_validator` ويعيد `Ok((user_id, new_cookie))` داخل [`SecretString`].
     pub fn verify_and_rotate(
         &mut self,
         _cookie: &str,
         _new_validator: &str,
-    ) -> Result<(u64, SecretString), ModernAuthError> {
+    ) -> Result<(u64, SecretString), RememberMeError> {
         todo!("أكمل RememberMeStore::verify_and_rotate وفق المواصفة")
     }
 
@@ -114,7 +114,7 @@ impl RememberMeStore {
         _cookie: &str,
         _new_validator: &str,
         _now_unix: u64,
-    ) -> Result<(u64, SecretString), ModernAuthError> {
+    ) -> Result<(u64, SecretString), RememberMeError> {
         todo!("أكمل RememberMeStore::verify_and_rotate_at وفق المواصفة")
     }
 
@@ -185,37 +185,37 @@ impl fmt::Debug for OAuthMixUpGuard {
 
 impl OAuthMixUpGuard {
     /// ينشئ حارسًا جديدًا فارغًا بالسعة الافتراضية (`DEFAULT_MAX_PENDING_OAUTH_STATES`) دون `panic!`.
-    pub fn try_new() -> Result<Self, ModernAuthError> {
+    pub fn try_new() -> Result<Self, OAuthMixUpError> {
         Self::try_with_capacity(DEFAULT_MAX_PENDING_OAUTH_STATES)
     }
 
     /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_states: usize) -> Result<Self, ModernAuthError> {
+    pub fn try_with_capacity(max_states: usize) -> Result<Self, OAuthMixUpError> {
         Ok(Self {
             pending_states: MonotonicKeyedTtlStore::try_new(
                 max_states,
                 OverflowPolicy::RejectOnFull,
             )
-            .map_err(|_| ModernAuthError::RngUnavailable)?,
+            .map_err(|_| OAuthMixUpError::RngUnavailable)?,
         })
     }
 
     /// يسجّل بداية تدفق `OAuth` بمهلة الصلاحية الافتراضية بربط `state` بـ `session_id`
     /// والمصدِر المتوقَّع `expected_issuer`.
-    /// ارفض القيم الفارغة بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`]
-    /// وتكرار `state` النشط بـ [`ModernAuthError::DuplicateOAuthState`]
-    /// وامتلاء السعة بـ [`ModernAuthError::CapacityExceeded`].
+    /// ارفض القيم الفارغة بعد التشذيب بـ [`OAuthMixUpError::EmptyTokenOrParameter`]
+    /// وتكرار `state` النشط بـ [`OAuthMixUpError::DuplicateState`]
+    /// وامتلاء السعة بـ [`OAuthMixUpError::CapacityExceeded`].
     pub fn start_flow(
         &mut self,
         _state: &str,
         _session_id: impl Into<String>,
         _expected_issuer: impl Into<String>,
-    ) -> Result<(), ModernAuthError> {
+    ) -> Result<(), OAuthMixUpError> {
         todo!("أكمل OAuthMixUpGuard::start_flow وفق المواصفة")
     }
 
     /// يسجّل بداية تدفق `OAuth` بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`
-    /// مع رفض `ttl_secs == 0` بـ [`ModernAuthError::InvalidTtl`].
+    /// مع رفض `ttl_secs == 0` بـ [`OAuthMixUpError::InvalidTtl`].
     pub fn start_flow_at(
         &mut self,
         _state: &str,
@@ -223,12 +223,12 @@ impl OAuthMixUpGuard {
         _expected_issuer: impl Into<String>,
         _now_unix: u64,
         _ttl_secs: u64,
-    ) -> Result<(), ModernAuthError> {
+    ) -> Result<(), OAuthMixUpError> {
         todo!("أكمل OAuthMixUpGuard::start_flow_at وفق المواصفة")
     }
 
-    /// يستهلك `state` لمرة واحدة أولًا (`UnknownOAuthState`) حتى عند الفشل:
-    /// - يتحقق من تطابق `session_id` بزمن ثابت عبر `subtle::ConstantTimeEq` -> `OAuthSessionMismatch`.
+    /// يستهلك `state` لمرة واحدة أولًا (`UnknownState`) حتى عند الفشل:
+    /// - يتحقق من تطابق `session_id` بزمن ثابت عبر `subtle::ConstantTimeEq` -> `SessionMismatch`.
     /// - إذا كان `received_iss` يساوي `None` أو فارغًا بعد التشذيب -> `MissingIssuer`.
     /// - إذا لم يطابق `expected_issuer` حرفيًا (بما في ذلك الشرطة المائلة اللاحقة) -> `IssuerMismatch`.
     /// - وإلا يعيد `Ok(expected_issuer)`.
@@ -237,7 +237,7 @@ impl OAuthMixUpGuard {
         _state: &str,
         _session_id: &str,
         _received_iss: Option<&str>,
-    ) -> Result<String, ModernAuthError> {
+    ) -> Result<String, OAuthMixUpError> {
         todo!("أكمل OAuthMixUpGuard::verify_callback وفق المواصفة")
     }
 
@@ -249,7 +249,7 @@ impl OAuthMixUpGuard {
         _session_id: &str,
         _received_iss: Option<&str>,
         _now_unix: u64,
-    ) -> Result<String, ModernAuthError> {
+    ) -> Result<String, OAuthMixUpError> {
         todo!("أكمل OAuthMixUpGuard::verify_callback_at وفق المواصفة")
     }
 
