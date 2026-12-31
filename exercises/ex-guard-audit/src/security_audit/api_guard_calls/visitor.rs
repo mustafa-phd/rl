@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::shared::{
-    last_type_ident, strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren,
+    ident_in_stripped_string_set, ident_to_owned_stripped, last_type_ident,
+    unwrap_expr_ref_paren as unwrap_ref_paren, with_stripped_ident,
 };
 use syn::{BinOp, Block, Expr, Item, Pat, Stmt};
 
@@ -21,7 +22,7 @@ impl GuardCallCollector {
         let mut nested_fns: HashMap<String, &Block> = HashMap::new();
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Fn(f)) = stmt {
-                nested_fns.insert(strip_raw_ident(&f.sig.ident), &f.block);
+                nested_fns.insert(ident_to_owned_stripped(&f.sig.ident), &f.block);
             }
         }
         let mut called_nested: HashSet<String> = HashSet::new();
@@ -41,13 +42,13 @@ impl GuardCallCollector {
                         collect_direct_callees_in_expr(&init.expr, &mut called_nested);
                         self.visit_expr(&init.expr, init_ctx);
                         if let Pat::Ident(pi) = unwrap_pat_transparent(&loc.pat) {
-                            let local_id = strip_raw_ident(&pi.ident);
+                            let local_id = ident_to_owned_stripped(&pi.ident);
                             self.bind_local(&pi.ident, &init.expr);
                             let pending = self.extract_pending_bool_guards(&init.expr, false);
                             self.pending_bools.push((local_id.clone(), pending));
                             let is_sh_ty = match &loc.pat {
                                 Pat::Type(pt) => last_type_ident(&pt.ty).is_some_and(|id| {
-                                    self.shadow_types.contains(&strip_raw_ident(id))
+                                    ident_in_stripped_string_set(id, &self.shadow_types)
                                 }),
                                 _ => false,
                             };
@@ -81,84 +82,83 @@ impl GuardCallCollector {
     }
 
     fn visit_macro(&mut self, mac: &syn::Macro, ctx: VisitCtx) {
-        let mname = mac
-            .path
-            .segments
-            .last()
-            .map(|s| strip_raw_ident(&s.ident))
-            .unwrap_or_default();
-        if mname == "matches" {
-            let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(Expr, Pat)> {
-                let expr: Expr = input.parse()?;
-                let _comma: syn::Token![,] = input.parse()?;
-                let pat = Pat::parse_multi_with_leading_vert(input)?;
-                let _ = input.step(|cursor| {
-                    let mut rest = *cursor;
-                    while let Some((_, next)) = rest.token_tree() {
-                        rest = next;
-                    }
-                    Ok(((), rest))
-                });
-                Ok((expr, pat))
+        let Some(last_seg) = mac.path.segments.last() else {
+            return;
+        };
+        with_stripped_ident(&last_seg.ident, |mname| {
+            if mname == "matches" {
+                let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(Expr, Pat)> {
+                    let expr: Expr = input.parse()?;
+                    let _comma: syn::Token![,] = input.parse()?;
+                    let pat = Pat::parse_multi_with_leading_vert(input)?;
+                    let _ = input.step(|cursor| {
+                        let mut rest = *cursor;
+                        while let Some((_, next)) = rest.token_tree() {
+                            rest = next;
+                        }
+                        Ok(((), rest))
+                    });
+                    Ok((expr, pat))
+                };
+                if let Ok((expr, pat)) = mac.parse_body_with(parser) {
+                    let flip = pat_is_err_variant(&pat) || pat_is_bool_lit(&pat) == Some(false);
+                    let next_ctx = VisitCtx {
+                        asserted: ctx.asserted,
+                        negated: if flip { !ctx.negated } else { ctx.negated },
+                        discarded: false,
+                    };
+                    self.visit_expr(&expr, next_ctx);
+                }
+                return;
+            }
+            let Ok(args) = mac.parse_body_with(
+                syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
+            ) else {
+                return;
             };
-            if let Ok((expr, pat)) = mac.parse_body_with(parser) {
-                let flip = pat_is_err_variant(&pat) || pat_is_bool_lit(&pat) == Some(false);
+            let is_assert = matches!(mname, "assert" | "debug_assert");
+            if is_assert {
+                if let Some(first) = args.first() {
+                    self.visit_expr(
+                        first,
+                        VisitCtx {
+                            asserted: true,
+                            negated: ctx.negated,
+                            discarded: false,
+                        },
+                    );
+                }
+                for extra in args.iter().skip(1) {
+                    self.visit_expr(extra, VisitCtx::PLAIN);
+                }
+                return;
+            }
+            let is_eq = matches!(mname, "assert_eq" | "debug_assert_eq");
+            let is_ne = matches!(mname, "assert_ne" | "debug_assert_ne");
+            if (is_eq || is_ne) && args.len() >= 2 {
+                let a0 = &args[0];
+                let a1 = &args[1];
+                let b0 = expr_bool_lit(a0);
+                let b1 = expr_bool_lit(a1);
+                let has_bool_lit = b0.is_some() || b1.is_some();
+                let flip = (is_eq && (b0 == Some(false) || b1 == Some(false)))
+                    || (is_ne && (b0 == Some(true) || b1 == Some(true)));
                 let next_ctx = VisitCtx {
-                    asserted: ctx.asserted,
+                    asserted: has_bool_lit,
                     negated: if flip { !ctx.negated } else { ctx.negated },
                     discarded: false,
                 };
-                self.visit_expr(&expr, next_ctx);
+                self.visit_expr(a0, next_ctx);
+                self.visit_expr(a1, next_ctx);
+                for extra in args.iter().skip(2) {
+                    self.visit_expr(extra, VisitCtx::PLAIN);
+                }
+                return;
             }
-            return;
-        }
-        let Ok(args) = mac
-            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        let is_assert = matches!(mname.as_str(), "assert" | "debug_assert");
-        if is_assert {
-            if let Some(first) = args.first() {
-                self.visit_expr(
-                    first,
-                    VisitCtx {
-                        asserted: true,
-                        negated: ctx.negated,
-                        discarded: false,
-                    },
-                );
+            for arg in args {
+                self.visit_expr(&arg, VisitCtx::PLAIN);
             }
-            for extra in args.iter().skip(1) {
-                self.visit_expr(extra, VisitCtx::PLAIN);
-            }
-            return;
-        }
-        let is_eq = matches!(mname.as_str(), "assert_eq" | "debug_assert_eq");
-        let is_ne = matches!(mname.as_str(), "assert_ne" | "debug_assert_ne");
-        if (is_eq || is_ne) && args.len() >= 2 {
-            let a0 = &args[0];
-            let a1 = &args[1];
-            let b0 = expr_bool_lit(a0);
-            let b1 = expr_bool_lit(a1);
-            let has_bool_lit = b0.is_some() || b1.is_some();
-            let flip = (is_eq && (b0 == Some(false) || b1 == Some(false)))
-                || (is_ne && (b0 == Some(true) || b1 == Some(true)));
-            let next_ctx = VisitCtx {
-                asserted: has_bool_lit,
-                negated: if flip { !ctx.negated } else { ctx.negated },
-                discarded: false,
-            };
-            self.visit_expr(a0, next_ctx);
-            self.visit_expr(a1, next_ctx);
-            for extra in args.iter().skip(2) {
-                self.visit_expr(extra, VisitCtx::PLAIN);
-            }
-            return;
-        }
-        for arg in args {
-            self.visit_expr(&arg, VisitCtx::PLAIN);
-        }
+        });
     }
 
     fn visit_expr(&mut self, expr: &Expr, ctx: VisitCtx) {
@@ -175,13 +175,13 @@ impl GuardCallCollector {
             }
             Expr::Path(ep) if ep.qself.is_none() && ctx.asserted => {
                 if let Some(id) = ep.path.get_ident() {
-                    let name = strip_raw_ident(id);
-                    let matched: Vec<PendingBoolGuard> = self
-                        .pending_bools
-                        .iter()
-                        .rev()
-                        .find_map(|(k, v)| (k == &name).then(|| v.clone()))
-                        .unwrap_or_default();
+                    let matched: Vec<PendingBoolGuard> = with_stripped_ident(id, |name| {
+                        self.pending_bools
+                            .iter()
+                            .rev()
+                            .find_map(|(k, v)| (k == name).then(|| v.clone()))
+                            .unwrap_or_default()
+                    });
                     for g in matched {
                         if !(ctx.negated ^ g.inverted) {
                             for target in g.names {
@@ -247,46 +247,52 @@ impl GuardCallCollector {
     }
 
     fn visit_method_call(&mut self, mc: &syn::ExprMethodCall, ctx: VisitCtx) {
-        let mname = strip_raw_ident(&mc.method);
-        let recv_negated = matches!(mname.as_str(), "is_err" | "unwrap_err" | "expect_err");
-        let recv_checked = matches!(mname.as_str(), "unwrap" | "expect" | "is_ok");
-        let recv_ctx = VisitCtx {
-            asserted: if recv_negated { false } else { ctx.asserted },
-            negated: ctx.negated || recv_negated,
-            discarded: if recv_checked { false } else { ctx.discarded },
-        };
-        self.visit_expr(&mc.receiver, recv_ctx);
-        let executes_closure_arg = is_guard_registration_name(&mname);
-        for arg in &mc.args {
-            if executes_closure_arg && let Expr::Closure(clos) = unwrap_ref_paren(arg) {
-                self.visit_expr(&clos.body, VisitCtx::PLAIN);
-            } else {
-                self.visit_expr(arg, VisitCtx::PLAIN);
-            }
-        }
-        if !ctx.negated
-            && !self.shadow_methods.contains(&mname)
-            && !self.expr_is_shadow_receiver(&mc.receiver)
-        {
-            let line = mc.method.span().start().line.max(1);
-            if mname == "assert_non_exhaustive" && mc.args.len() >= 2 && !ctx.discarded {
-                for name in self.extract_str_list(&mc.args[1]) {
-                    self.record("non_exhaustive", name, line);
-                }
-            } else if mname == "type_has_non_exhaustive" && !mc.args.is_empty() && ctx.asserted {
-                for name in self.extract_str_list(&mc.args[0]) {
-                    self.record("non_exhaustive", name, line);
-                }
-            } else if mname == "assert_newtype_private" && mc.args.len() >= 2 && !ctx.discarded {
-                for name in self.extract_str_list(&mc.args[1]) {
-                    self.record("newtype_private", name, line);
-                }
-            } else if mname == "struct_all_fields_private" && !mc.args.is_empty() && ctx.asserted {
-                for name in self.extract_str_list(&mc.args[0]) {
-                    self.record("newtype_private", name, line);
+        with_stripped_ident(&mc.method, |mname| {
+            let recv_negated = matches!(mname, "is_err" | "unwrap_err" | "expect_err");
+            let recv_checked = matches!(mname, "unwrap" | "expect" | "is_ok");
+            let recv_ctx = VisitCtx {
+                asserted: if recv_negated { false } else { ctx.asserted },
+                negated: ctx.negated || recv_negated,
+                discarded: if recv_checked { false } else { ctx.discarded },
+            };
+            self.visit_expr(&mc.receiver, recv_ctx);
+            let executes_closure_arg = is_guard_registration_name(mname);
+            for arg in &mc.args {
+                if executes_closure_arg && let Expr::Closure(clos) = unwrap_ref_paren(arg) {
+                    self.visit_expr(&clos.body, VisitCtx::PLAIN);
+                } else {
+                    self.visit_expr(arg, VisitCtx::PLAIN);
                 }
             }
-        }
+            if !ctx.negated
+                && !self.shadow_methods.contains(mname)
+                && !self.expr_is_shadow_receiver(&mc.receiver)
+            {
+                let line = mc.method.span().start().line.max(1);
+                if mname == "assert_non_exhaustive" && mc.args.len() >= 2 && !ctx.discarded {
+                    for name in self.extract_str_list(&mc.args[1]) {
+                        self.record("non_exhaustive", name, line);
+                    }
+                } else if mname == "type_has_non_exhaustive" && !mc.args.is_empty() && ctx.asserted
+                {
+                    for name in self.extract_str_list(&mc.args[0]) {
+                        self.record("non_exhaustive", name, line);
+                    }
+                } else if mname == "assert_newtype_private" && mc.args.len() >= 2 && !ctx.discarded
+                {
+                    for name in self.extract_str_list(&mc.args[1]) {
+                        self.record("newtype_private", name, line);
+                    }
+                } else if mname == "struct_all_fields_private"
+                    && !mc.args.is_empty()
+                    && ctx.asserted
+                {
+                    for name in self.extract_str_list(&mc.args[0]) {
+                        self.record("newtype_private", name, line);
+                    }
+                }
+            }
+        });
     }
 
     fn visit_call_expr(&mut self, ec: &syn::ExprCall) {
@@ -297,8 +303,7 @@ impl GuardCallCollector {
             if let Expr::Path(ep) = unwrap_ref_paren(&ec.func)
                 && let Some(last) = ep.path.segments.last()
             {
-                let fname = strip_raw_ident(&last.ident);
-                executes_closure_arg = is_guard_registration_name(&fname);
+                executes_closure_arg = with_stripped_ident(&last.ident, is_guard_registration_name);
             }
             self.visit_expr(&ec.func, VisitCtx::PLAIN);
         }

@@ -7,7 +7,9 @@ use super::*;
 pub(super) use body_scan::{
     debug_impl_reads_secret_field, partial_eq_impl_has_short_circuit_secret_cmp,
 };
-use ex_ast_core::shared::{LocalTypeResolver, ident_to_owned, strip_raw_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_eq_raw, ident_to_owned, ident_to_owned_stripped, with_stripped_ident,
+};
 use secret_types::is_redacted;
 pub(super) use secret_types::{enum_raw_secret_info, struct_raw_secret_info, type_is_phantom_data};
 
@@ -43,7 +45,7 @@ pub(super) fn collect_guarded_structs_with_resolver(
                     .variants
                     .iter()
                     .flat_map(|v| {
-                        let v_name = strip_raw_ident(&v.ident);
+                        let v_name = ident_to_owned_stripped(&v.ident);
                         collect_field_type_refs(&v.fields, resolver)
                             .into_iter()
                             .map(move |(k, refs)| (format!("{v_name}::{k}"), refs))
@@ -128,7 +130,7 @@ fn collect_field_type_refs(fields: &Fields, resolver: &LocalTypeResolver<'_>) ->
             let key = f
                 .ident
                 .as_ref()
-                .map_or_else(|| i.to_string(), strip_raw_ident);
+                .map_or_else(|| i.to_string(), ident_to_owned_stripped);
             let mut refs = Vec::new();
             collect_type_idents(&f.ty, false, &mut refs);
             (key, refs)
@@ -171,9 +173,8 @@ pub(super) fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bo
                 (None, _) => true,
                 (Some(ty), None) => {
                     type_is_self(ty)
-                        || ex_ast_core::shared::last_type_ident(ty).is_some_and(|id| {
-                            ex_ast_core::shared::strip_raw_ident(id) == struct_name
-                        })
+                        || ex_ast_core::shared::last_type_ident(ty)
+                            .is_some_and(|id| ident_eq_raw(id, struct_name))
                 }
                 _ => false,
             }
@@ -191,16 +192,19 @@ pub(super) fn collect_safe_partial_eq_structs(
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")
-            && let Some(name) = ex_ast_core::shared::last_type_ident(&node.self_ty)
-                .map(ex_ast_core::shared::strip_raw_ident)
-            && let Some(info) = guarded_structs.get(&name)
-            && partial_eq_is_for_self(trait_path, &name)
+            && let Some(self_ident) = ex_ast_core::shared::last_type_ident(&node.self_ty)
         {
-            if partial_eq_impl_has_short_circuit_secret_cmp(node, info) {
-                unsafe_set.insert(name);
-            } else {
-                safe.insert(name);
-            }
+            with_stripped_ident(self_ident, |name| {
+                if let Some(info) = guarded_structs.get(name)
+                    && partial_eq_is_for_self(trait_path, name)
+                {
+                    if partial_eq_impl_has_short_circuit_secret_cmp(node, info) {
+                        unsafe_set.insert(name.to_owned());
+                    } else {
+                        safe.insert(name.to_owned());
+                    }
+                }
+            });
         }
     });
     safe.retain(|name| !unsafe_set.contains(name));
@@ -225,7 +229,9 @@ pub(super) fn field_access_is_secret(
         .is_none_or(|bases| expr_root_ident(&ef.base).is_some_and(|id| bases.contains(&id)));
     base_ok
         && match &ef.member {
-            Member::Named(id) => info.secret_fields.contains_key(&strip_raw_ident(id)),
+            Member::Named(id) => {
+                with_stripped_ident(id, |name| info.secret_fields.contains_key(name))
+            }
             Member::Unnamed(idx) => info.secret_fields.contains_key(&idx.index.to_string()),
         }
 }

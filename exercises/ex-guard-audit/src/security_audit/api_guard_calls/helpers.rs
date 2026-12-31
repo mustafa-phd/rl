@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren};
+use ex_ast_core::shared::{
+    ident_in_raw, ident_to_owned_stripped, unwrap_expr_ref_paren as unwrap_ref_paren,
+};
 use syn::{Block, Expr, Lit, Pat, Stmt};
 
 pub(super) fn expr_bool_lit(expr: &Expr) -> Option<bool> {
@@ -34,10 +36,7 @@ pub(super) fn unwrap_iter_receiver(mut expr: &Expr) -> &Expr {
         let cur = unwrap_ref_paren(expr);
         if let Expr::MethodCall(mc) = cur
             && mc.args.is_empty()
-            && matches!(
-                strip_raw_ident(&mc.method).as_str(),
-                "iter" | "into_iter" | "copied" | "cloned"
-            )
+            && ident_in_raw(&mc.method, &["iter", "into_iter", "copied", "cloned"])
         {
             expr = &mc.receiver;
             continue;
@@ -71,18 +70,12 @@ pub(super) fn pat_is_bool_lit(pat: &Pat) -> Option<bool> {
 pub(super) fn expr_is_panic_or_diverging(expr: &Expr) -> bool {
     match unwrap_ref_paren(expr) {
         Expr::Macro(em) => em.mac.path.segments.last().is_some_and(|s| {
-            matches!(
-                strip_raw_ident(&s.ident).as_str(),
-                "panic" | "unreachable" | "todo" | "unimplemented"
-            )
+            ident_in_raw(&s.ident, &["panic", "unreachable", "todo", "unimplemented"])
         }),
         Expr::Block(eb) => eb.block.stmts.iter().any(|s| match s {
             Stmt::Expr(e, _) => expr_is_panic_or_diverging(e),
             Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|s| {
-                matches!(
-                    strip_raw_ident(&s.ident).as_str(),
-                    "panic" | "unreachable" | "todo" | "unimplemented"
-                )
+                ident_in_raw(&s.ident, &["panic", "unreachable", "todo", "unimplemented"])
             }),
             _ => false,
         }),
@@ -115,9 +108,9 @@ pub(super) fn block_is_fail_closed_abort(block: &Block) -> bool {
     block.stmts.iter().any(|s| match s {
         Stmt::Expr(e, _) => expr_is_return_err(e) || expr_is_panic_or_diverging(e),
         Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|seg| {
-            matches!(
-                strip_raw_ident(&seg.ident).as_str(),
-                "panic" | "unreachable" | "todo" | "unimplemented"
+            ident_in_raw(
+                &seg.ident,
+                &["panic", "unreachable", "todo", "unimplemented"],
             )
         }),
         _ => false,
@@ -193,7 +186,7 @@ pub(super) fn collect_direct_callees_in_expr(expr: &Expr, out: &mut HashSet<Stri
             if let Expr::Path(ep) = unwrap_ref_paren(&ec.func)
                 && let Some(last) = ep.path.segments.last()
             {
-                out.insert(strip_raw_ident(&last.ident));
+                out.insert(ident_to_owned_stripped(&last.ident));
             } else if let Expr::Closure(clos) = unwrap_ref_paren(&ec.func) {
                 collect_direct_callees_in_expr(&clos.body, out);
             } else {
@@ -204,7 +197,7 @@ pub(super) fn collect_direct_callees_in_expr(expr: &Expr, out: &mut HashSet<Stri
             }
         }
         Expr::MethodCall(mc) => {
-            out.insert(strip_raw_ident(&mc.method));
+            out.insert(ident_to_owned_stripped(&mc.method));
             collect_direct_callees_in_expr(&mc.receiver, out);
             for arg in &mc.args {
                 collect_direct_callees_in_expr(arg, out);

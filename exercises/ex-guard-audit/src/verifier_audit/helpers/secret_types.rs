@@ -14,7 +14,9 @@ use crate::secret_taxonomy::{
     is_unconditional_non_secret_type_name,
 };
 use crate::security::secret::SecretTypeClassifier;
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, type_is_option};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_to_owned_stripped, type_is_option, with_stripped_ident,
+};
 
 fn name_looks_secret(name: &str) -> bool {
     is_secret_type_name(name)
@@ -38,24 +40,27 @@ fn type_is_raw_byte_payload(
     match inner_ty {
         Type::Array(ta) => resolver.type_is_ident_resolved(&ta.elem, "u8", visiting),
         Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            let id = strip_raw_ident(&last.ident);
-            if id == "Vec"
-                && let PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                ab.args.iter().any(|a| match a {
-                    GenericArgument::Type(i) => resolver.type_is_ident_resolved(i, "u8", visiting),
-                    _ => false,
-                })
-            } else if matches!(id.as_str(), "Option" | "Box")
-                && let PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                ab.args.iter().any(|a| match a {
-                    GenericArgument::Type(i) => type_is_raw_byte_payload(i, resolver, visiting),
-                    _ => false,
-                })
-            } else {
-                false
-            }
+            with_stripped_ident(&last.ident, |id| {
+                if id == "Vec"
+                    && let PathArguments::AngleBracketed(ab) = &last.arguments
+                {
+                    ab.args.iter().any(|a| match a {
+                        GenericArgument::Type(i) => {
+                            resolver.type_is_ident_resolved(i, "u8", visiting)
+                        }
+                        _ => false,
+                    })
+                } else if matches!(id, "Option" | "Box")
+                    && let PathArguments::AngleBracketed(ab) = &last.arguments
+                {
+                    ab.args.iter().any(|a| match a {
+                        GenericArgument::Type(i) => type_is_raw_byte_payload(i, resolver, visiting),
+                        _ => false,
+                    })
+                } else {
+                    false
+                }
+            })
         }
         _ => false,
     }
@@ -79,17 +84,24 @@ fn scan_fields_raw_secrets(
                         && type_is_raw_byte_payload(&field.ty, resolver, &mut HashSet::new()))
             },
             |id| {
-                let id_str = strip_raw_ident(id);
-                let field_is_secret = if strict_field_names {
-                    is_explicit_secret_name(&id_str)
-                } else {
-                    crate::secret_taxonomy::is_secret_field_name(&id_str)
-                };
-                field_is_secret
-                    || ((container_looks_secret
-                        || (container_has_strong_non_uncond
-                            && type_is_raw_byte_payload(&field.ty, resolver, &mut HashSet::new())))
-                        && !crate::secret_taxonomy::is_non_secret_metadata_or_public_field(&id_str))
+                with_stripped_ident(id, |id_str| {
+                    let field_is_secret = if strict_field_names {
+                        is_explicit_secret_name(id_str)
+                    } else {
+                        crate::secret_taxonomy::is_secret_field_name(id_str)
+                    };
+                    field_is_secret
+                        || ((container_looks_secret
+                            || (container_has_strong_non_uncond
+                                && type_is_raw_byte_payload(
+                                    &field.ty,
+                                    resolver,
+                                    &mut HashSet::new(),
+                                )))
+                            && !crate::secret_taxonomy::is_non_secret_metadata_or_public_field(
+                                id_str,
+                            ))
+                })
             },
         );
         let mut fk = RawSecretKind::default();
@@ -103,7 +115,7 @@ fn scan_fields_raw_secrets(
             let bare_key = field
                 .ident
                 .as_ref()
-                .map_or_else(|| idx.to_string(), strip_raw_ident);
+                .map_or_else(|| idx.to_string(), ident_to_owned_stripped);
             let key = match variant_prefix {
                 Some(v) => format!("{v}::{bare_key}"),
                 None => bare_key,
@@ -128,10 +140,15 @@ pub(in crate::verifier_audit) fn struct_raw_secret_info(
     is_verifier_impl: bool,
     resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
-    let struct_name = strip_raw_ident(&node.ident);
-    let looks_secret = name_looks_secret(&struct_name);
-    let is_uncond_non_secret = is_unconditional_non_secret_type_name(&struct_name);
-    let has_strong_non_uncond = has_strong_secret_type_word(&struct_name) && !is_uncond_non_secret;
+    let (looks_secret, is_uncond_non_secret, has_strong_non_uncond) =
+        with_stripped_ident(&node.ident, |struct_name| {
+            let is_uncond = is_unconditional_non_secret_type_name(struct_name);
+            (
+                name_looks_secret(struct_name),
+                is_uncond,
+                has_strong_secret_type_word(struct_name) && !is_uncond,
+            )
+        });
     let mut info = GuardedStructInfo::default();
     scan_fields_raw_secrets(
         &node.fields,
@@ -160,37 +177,43 @@ pub(in crate::verifier_audit) fn enum_raw_secret_info(
     is_verifier_impl: bool,
     resolver: &LocalTypeResolver<'_>,
 ) -> GuardedStructInfo {
-    let enum_name = strip_raw_ident(&node.ident);
-    let enum_looks_secret = name_looks_secret(&enum_name);
-    let enum_is_uncond = is_unconditional_non_secret_type_name(&enum_name);
-    let enum_has_strong_non_uncond = has_strong_secret_type_word(&enum_name) && !enum_is_uncond;
+    let (enum_looks_secret, enum_is_uncond, enum_has_strong_non_uncond) =
+        with_stripped_ident(&node.ident, |enum_name| {
+            let is_uncond = is_unconditional_non_secret_type_name(enum_name);
+            (
+                name_looks_secret(enum_name),
+                is_uncond,
+                has_strong_secret_type_word(enum_name) && !is_uncond,
+            )
+        });
     let mut info = GuardedStructInfo::default();
     for variant in &node.variants {
-        let variant_name = strip_raw_ident(&variant.ident);
-        let variant_looks_secret = if enum_is_uncond {
-            is_explicit_secret_name(&variant_name)
-        } else {
-            enum_looks_secret || name_looks_secret(&variant_name)
-        };
-        let variant_has_strong_non_uncond = enum_has_strong_non_uncond
-            || (has_strong_secret_type_word(&variant_name)
-                && !is_unconditional_non_secret_type_name(&variant_name));
-        scan_fields_raw_secrets(
-            &variant.fields,
-            Some(&variant_name),
-            variant_looks_secret,
-            variant_has_strong_non_uncond,
-            enum_is_uncond,
-            resolver,
-            &mut info,
-        );
+        with_stripped_ident(&variant.ident, |variant_name| {
+            let variant_looks_secret = if enum_is_uncond {
+                is_explicit_secret_name(variant_name)
+            } else {
+                enum_looks_secret || name_looks_secret(variant_name)
+            };
+            let variant_has_strong_non_uncond = enum_has_strong_non_uncond
+                || (has_strong_secret_type_word(variant_name)
+                    && !is_unconditional_non_secret_type_name(variant_name));
+            scan_fields_raw_secrets(
+                &variant.fields,
+                Some(variant_name),
+                variant_looks_secret,
+                variant_has_strong_non_uncond,
+                enum_is_uncond,
+                resolver,
+                &mut info,
+            );
+        });
     }
     if is_verifier_impl {
         info.secret_kind.has_owned = true;
         if info.secret_fields.is_empty() {
             info.secret_fields
                 .extend(node.variants.iter().flat_map(|v| {
-                    let v_name = strip_raw_ident(&v.ident);
+                    let v_name = ident_to_owned_stripped(&v.ident);
                     collect_field_type_refs(&v.fields, resolver)
                         .into_iter()
                         .map(move |(k, _)| (format!("{v_name}::{k}"), FIELD_SECRET))
@@ -245,32 +268,33 @@ fn classify_raw_secret_type_inner(
             out.record(under_ref, under_heap);
         }
         Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            let id = strip_raw_ident(&last.ident);
-            if id == "String" {
-                out.record(under_ref, true);
-            } else if id == "str" {
-                out.record(under_ref, under_heap);
-            } else if matches!(id.as_str(), "Vec" | "Option" | "Box" | "Arc" | "Rc")
-                && let PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                let child_heap = match id.as_str() {
-                    "Vec" | "Box" => true,
-                    "Option" => under_heap,
-                    _ => false,
-                };
-                for a in &ab.args {
-                    let GenericArgument::Type(i) = a else {
-                        continue;
+            with_stripped_ident(&last.ident, |id| {
+                if id == "String" {
+                    out.record(under_ref, true);
+                } else if id == "str" {
+                    out.record(under_ref, under_heap);
+                } else if matches!(id, "Vec" | "Option" | "Box" | "Arc" | "Rc")
+                    && let PathArguments::AngleBracketed(ab) = &last.arguments
+                {
+                    let child_heap = match id {
+                        "Vec" | "Box" => true,
+                        "Option" => under_heap,
+                        _ => false,
                     };
-                    if id == "Vec" && resolver.type_is_ident_resolved(i, "u8", visiting) {
-                        out.record(under_ref, true);
-                    } else {
-                        classify_raw_secret_type_inner(
-                            i, under_ref, child_heap, resolver, visiting, out,
-                        );
+                    for a in &ab.args {
+                        let GenericArgument::Type(i) = a else {
+                            continue;
+                        };
+                        if id == "Vec" && resolver.type_is_ident_resolved(i, "u8", visiting) {
+                            out.record(under_ref, true);
+                        } else {
+                            classify_raw_secret_type_inner(
+                                i, under_ref, child_heap, resolver, visiting, out,
+                            );
+                        }
                     }
                 }
-            }
+            });
         }
         _ => {}
     }

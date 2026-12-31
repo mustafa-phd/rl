@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::ScopeStack;
-use ex_ast_core::shared::{strip_raw_ident, unwrap_type_parens_groups};
+use ex_ast_core::shared::{
+    ident_to_owned_stripped, unwrap_type_parens_groups, with_stripped_ident,
+};
 use syn::{BinOp, Expr, FnArg, Lit, Pat, Stmt, Type, UnOp};
 
 use super::FileFfiContext;
@@ -69,8 +71,9 @@ impl LocalTypeEnv {
     }
 
     pub(super) fn lookup(&self, ident: &syn::Ident) -> ProvenType {
-        let name = strip_raw_ident(ident);
-        self.scopes.lookup_str(&name).unwrap_or(ProvenType::Unknown)
+        with_stripped_ident(ident, |name| {
+            self.scopes.lookup_str(name).unwrap_or(ProvenType::Unknown)
+        })
     }
 
     pub(super) fn bind_pat_unknown(&mut self, pat: &Pat) {
@@ -95,7 +98,7 @@ impl LocalTypeEnv {
     pub(super) fn bind_pat_with_type(&mut self, pat: &Pat, ty: ProvenType) {
         match pat {
             Pat::Ident(pi) => {
-                self.scopes.bind(strip_raw_ident(&pi.ident), ty);
+                self.scopes.bind(ident_to_owned_stripped(&pi.ident), ty);
             }
             Pat::Type(pt) => self.bind_pat_with_type(&pt.pat, ty),
             Pat::Paren(pp) => self.bind_pat_with_type(&pp.pat, ty),
@@ -144,33 +147,35 @@ fn classify_syn_type_inner(
             let Some(last) = tp.path.segments.last() else {
                 return ProvenType::Unknown;
             };
-            let name = strip_raw_ident(&last.ident);
-            if PRIMITIVE_INT_NAMES.contains(&name.as_str()) {
-                return ProvenType::PrimitiveInt;
-            }
-            if PRIMITIVE_FLOAT_NAMES.contains(&name.as_str()) {
-                return ProvenType::PrimitiveFloat;
-            }
-            if name == "bool" {
-                return ProvenType::Bool;
-            }
-            if name == "Option"
-                && let syn::PathArguments::AngleBracketed(ab) = &last.arguments
-                && ab.args.len() == 1
-                && let Some(syn::GenericArgument::Type(arg_ty)) = ab.args.first()
-            {
-                let inner_pt = classify_syn_type_inner(arg_ty, ctx, mod_path, visiting, depth + 1);
-                if matches!(
-                    inner_pt,
-                    ProvenType::PrimitiveInt
-                        | ProvenType::PrimitiveFloat
-                        | ProvenType::Bool
-                        | ProvenType::RawPtr
-                ) {
-                    return ProvenType::OptionPrimitive;
+            with_stripped_ident(&last.ident, |name| {
+                if PRIMITIVE_INT_NAMES.contains(&name) {
+                    return ProvenType::PrimitiveInt;
                 }
-            }
-            ProvenType::Unknown
+                if PRIMITIVE_FLOAT_NAMES.contains(&name) {
+                    return ProvenType::PrimitiveFloat;
+                }
+                if name == "bool" {
+                    return ProvenType::Bool;
+                }
+                if name == "Option"
+                    && let syn::PathArguments::AngleBracketed(ab) = &last.arguments
+                    && ab.args.len() == 1
+                    && let Some(syn::GenericArgument::Type(arg_ty)) = ab.args.first()
+                {
+                    let inner_pt =
+                        classify_syn_type_inner(arg_ty, ctx, mod_path, visiting, depth + 1);
+                    if matches!(
+                        inner_pt,
+                        ProvenType::PrimitiveInt
+                            | ProvenType::PrimitiveFloat
+                            | ProvenType::Bool
+                            | ProvenType::RawPtr
+                    ) {
+                        return ProvenType::OptionPrimitive;
+                    }
+                }
+                ProvenType::Unknown
+            })
         }
         _ => ProvenType::Unknown,
     }
@@ -255,9 +260,8 @@ fn infer_method_type(
     mod_path: &[String],
 ) -> ProvenType {
     let recv = infer_expr_type(&mc.receiver, env, ctx, mod_path);
-    let m = strip_raw_ident(&mc.method);
-    match recv {
-        ProvenType::RawPtr => match m.as_str() {
+    with_stripped_ident(&mc.method, |m| match recv {
+        ProvenType::RawPtr => match m {
             "is_null" | "is_aligned" => ProvenType::Bool,
             "cast"
             | "wrapping_offset"
@@ -272,7 +276,7 @@ fn infer_method_type(
             } else if m.starts_with("wrapping_")
                 || m.starts_with("saturating_")
                 || matches!(
-                    m.as_str(),
+                    m,
                     "swap_bytes"
                         | "rotate_left"
                         | "rotate_right"
@@ -301,7 +305,7 @@ fn infer_method_type(
             })
         }
         _ => ProvenType::Unknown,
-    }
+    })
 }
 
 fn infer_call_type(
@@ -319,7 +323,7 @@ fn infer_call_type(
     let Some(last) = ep.path.segments.last() else {
         return ProvenType::Unknown;
     };
-    match strip_raw_ident(&last.ident).as_str() {
+    with_stripped_ident(&last.ident, |name| match name {
         "null" | "null_mut" => ProvenType::RawPtr,
         "size_of" | "align_of" => ProvenType::PrimitiveInt,
         "Some" if ec.args.len() == 1 => {
@@ -337,7 +341,7 @@ fn infer_call_type(
             }
         }
         _ => ProvenType::Unknown,
-    }
+    })
 }
 
 pub(super) const fn operands_have_matching_primitive_or_ptr(l: ProvenType, r: ProvenType) -> bool {

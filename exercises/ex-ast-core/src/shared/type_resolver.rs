@@ -17,10 +17,7 @@ use syn::Type;
 pub use self::mod_table::ModTable;
 use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, own_local_items};
 pub use self::scope::{ModArena, ModId};
-use super::{
-    ident_eq_raw, strip_raw_ident, strip_raw_ident_str, unwrap_type_parens_groups,
-    with_stripped_ident,
-};
+use super::{ident_eq_raw, strip_raw_ident_str, unwrap_type_parens_groups, with_stripped_ident};
 
 /// معرّف العنصر المحلي ومسار وحدته وشريحة أنواع حقوله.
 pub type LocalItemFields<'s, 'a> = (usize, &'s [String], &'s [Cow<'a, Type>]);
@@ -351,7 +348,7 @@ impl<'a> LocalTypeResolver<'a> {
         let target = strip_raw_ident_str(param_ident);
         for param in &generics.params {
             if let syn::GenericParam::Type(tp) = param
-                && strip_raw_ident(&tp.ident) == target
+                && ident_eq_raw(&tp.ident, target)
                 && tp.bounds.iter().any(&mut pred)
             {
                 return true;
@@ -365,7 +362,7 @@ impl<'a> LocalTypeResolver<'a> {
                     && tp
                         .path
                         .get_ident()
-                        .is_some_and(|id| strip_raw_ident(id) == target)
+                        .is_some_and(|id| ident_eq_raw(id, target))
                     && pt.bounds.iter().any(&mut pred)
                 {
                     return true;
@@ -436,11 +433,9 @@ impl<'a> LocalTypeResolver<'a> {
                             ident_eq_raw(&seg.ident, target)
                                 || (tp.path.segments.len() == 1
                                     && !use_aliases.is_empty()
-                                    && crate::ast::alias_resolves_to(
-                                        &strip_raw_ident(&seg.ident),
-                                        target,
-                                        use_aliases,
-                                    ))
+                                    && with_stripped_ident(&seg.ident, |name| {
+                                        crate::ast::alias_resolves_to(name, target, use_aliases)
+                                    }))
                         })
                     }
                     _ => false,

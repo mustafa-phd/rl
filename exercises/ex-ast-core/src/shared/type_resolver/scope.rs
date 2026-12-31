@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::{GenericArgument, PathArguments, Type};
 
 use super::subst::{MAX_SUBST_DEPTH, TypeRewriter, rewrite_type_cow, substitute_type_params};
-use crate::shared::{strip_raw_ident, strip_raw_ident_str, with_stripped_ident};
+use crate::shared::{ident_to_owned_stripped, strip_raw_ident_str, with_stripped_ident};
 
 static NEXT_RESOLVER_ID: AtomicUsize = AtomicUsize::new(1);
 
@@ -386,7 +386,7 @@ impl<'a> AliasScope<'a> {
                     }
                     continue;
                 }
-                resolved.push(Cow::Owned(strip_raw_ident(&seg.ident)));
+                resolved.push(Cow::Owned(ident_to_owned_stripped(&seg.ident)));
             }
             if exact_ok
                 && let Some(scope) = self.scope_at(&resolved)

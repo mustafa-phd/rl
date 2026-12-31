@@ -10,7 +10,7 @@ use super::scope::{LocalItemEntry, ModId, TypeAliasDef, next_resolver_id};
 use crate::ast::MacroIndex;
 use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 use crate::shared::{
-    attrs_have_derive_ident, item_is_skipped_in_prod, strip_raw_ident, with_stripped_ident,
+    attrs_have_derive_ident, ident_to_owned_stripped, item_is_skipped_in_prod, with_stripped_ident,
 };
 
 impl<'a> LocalTypeResolver<'a> {
@@ -40,13 +40,13 @@ impl<'a> LocalTypeResolver<'a> {
             .iter()
             .filter_map(|p| match p {
                 syn::GenericParam::Type(tp) => Some((
-                    strip_raw_ident(&tp.ident),
+                    ident_to_owned_stripped(&tp.ident),
                     tp.default.as_ref().map(Cow::Borrowed),
                 )),
                 _ => None,
             })
             .collect();
-        let name = strip_raw_ident(&ty_item.ident);
+        let name = ident_to_owned_stripped(&ty_item.ident);
         let def = TypeAliasDef {
             id: next_resolver_id(),
             mod_id: current_mod,
@@ -85,7 +85,7 @@ impl<'a> LocalTypeResolver<'a> {
                     self.record_borrowed_alias(ty_item, local_fn_scope, current_mod);
                 }
                 Item::Struct(st) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&st.ident);
+                    let name = ident_to_owned_stripped(&st.ident);
                     let mod_map = self.struct_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
                         || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
@@ -103,7 +103,7 @@ impl<'a> LocalTypeResolver<'a> {
                     }
                 }
                 Item::Enum(en) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&en.ident);
+                    let name = ident_to_owned_stripped(&en.ident);
                     let mod_map = self.enum_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
                         || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
@@ -128,7 +128,7 @@ impl<'a> LocalTypeResolver<'a> {
                     if let Some((_, inner)) = &m.content {
                         let child_mod = self
                             .mods
-                            .intern_child(current_mod, strip_raw_ident(&m.ident));
+                            .intern_child(current_mod, ident_to_owned_stripped(&m.ident));
                         self.collect_items_borrowed(
                             inner,
                             pub_aliases_only,
@@ -261,7 +261,7 @@ impl<'a> LocalTypeResolver<'a> {
         if !can_expand {
             return;
         }
-        active_macros.insert(strip_raw_ident(&last.ident));
+        active_macros.insert(ident_to_owned_stripped(&last.ident));
         for stream in macro_index.expand_invocation_streams(mac) {
             if let Ok(file) = syn::parse2::<syn::File>(stream) {
                 self.collect_items_owned(
@@ -304,13 +304,14 @@ impl<'a> LocalTypeResolver<'a> {
                         .params
                         .into_iter()
                         .filter_map(|p| match p {
-                            syn::GenericParam::Type(tp) => {
-                                Some((strip_raw_ident(&tp.ident), tp.default.map(Cow::Owned)))
-                            }
+                            syn::GenericParam::Type(tp) => Some((
+                                ident_to_owned_stripped(&tp.ident),
+                                tp.default.map(Cow::Owned),
+                            )),
                             _ => None,
                         })
                         .collect();
-                    let name = strip_raw_ident(&ty_item.ident);
+                    let name = ident_to_owned_stripped(&ty_item.ident);
                     let def = TypeAliasDef {
                         id: next_resolver_id(),
                         mod_id: current_mod,
@@ -327,7 +328,7 @@ impl<'a> LocalTypeResolver<'a> {
                     }
                 }
                 Item::Struct(st) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&st.ident);
+                    let name = ident_to_owned_stripped(&st.ident);
                     let mod_map = self.struct_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&st.attrs, "ZeroizeOnDrop")
                         || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
@@ -345,7 +346,7 @@ impl<'a> LocalTypeResolver<'a> {
                     }
                 }
                 Item::Enum(en) if !pub_aliases_only => {
-                    let name = strip_raw_ident(&en.ident);
+                    let name = ident_to_owned_stripped(&en.ident);
                     let mod_map = self.enum_fields.entry(current_mod).or_default();
                     let derives_zeroize = attrs_have_derive_ident(&en.attrs, "ZeroizeOnDrop")
                         || mod_map.get(&name).is_some_and(|e| e.derives_zeroize);
@@ -370,7 +371,7 @@ impl<'a> LocalTypeResolver<'a> {
                     if let Some((_, inner)) = m.content {
                         let child_mod = self
                             .mods
-                            .intern_child(current_mod, strip_raw_ident(&m.ident));
+                            .intern_child(current_mod, ident_to_owned_stripped(&m.ident));
                         self.collect_items_owned(
                             inner,
                             pub_aliases_only,

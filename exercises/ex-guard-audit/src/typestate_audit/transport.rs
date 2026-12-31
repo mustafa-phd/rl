@@ -15,8 +15,8 @@ use ex_ast_core::ast::{
     walk_expanded_items,
 };
 use ex_ast_core::shared::{
-    LocalTypeResolver, ident_eq_raw, ident_in_raw, ident_to_owned, strip_raw_ident,
-    with_stripped_ident,
+    LocalTypeResolver, ident_eq_raw, ident_in_raw, ident_in_stripped_string_set, ident_to_owned,
+    ident_to_owned_stripped, with_stripped_ident,
 };
 
 use super::checks::type_mentions_ident;
@@ -106,7 +106,7 @@ pub fn audit_transport_typestate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
             && is_quic_connection_type(&imp.self_ty, resolver, walk_ctx)
             && let Some(last) = trait_path.segments.last()
         {
-            let tname = strip_raw_ident(&last.ident);
+            let tname = ident_to_owned_stripped(&last.ident);
             if let Some(targets) = walk_ctx.aliases.get(&tname) {
                 quic_traits.extend(targets.iter().cloned());
             }
@@ -260,8 +260,7 @@ fn collect_quic_trait_methods(
     quic_traits: &HashSet<String>,
     out: &mut Vec<QuicMethodInfo>,
 ) {
-    let trait_name = strip_raw_ident(&tr.ident);
-    let impl_for_quic = quic_traits.contains(&trait_name);
+    let impl_for_quic = ident_in_stripped_string_set(&tr.ident, quic_traits);
     for item in &tr.items {
         let TraitItem::Fn(m) = item else {
             continue;

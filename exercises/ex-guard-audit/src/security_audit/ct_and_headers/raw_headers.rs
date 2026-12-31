@@ -7,7 +7,10 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{
     ReachableEvent, alias_resolves_to, walk_macro_cursor_tokens, walk_reachable_block,
 };
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    ident_in_raw, ident_to_owned_stripped, last_type_ident, unwrap_expr_parens_groups,
+    with_stripped_ident,
+};
 use syn::{Block, Expr, ImplItem, Item, Stmt};
 
 use super::super::{
@@ -31,7 +34,7 @@ pub fn audit_from_request_parts_raw_headers(
         let Some(extractor_ident) = last_type_ident(&imp.self_ty) else {
             return;
         };
-        let extractor_name = strip_raw_ident(extractor_ident);
+        let extractor_name = ident_to_owned_stripped(extractor_ident);
         let mut found_headers: HashSet<&'static str> = HashSet::new();
         let mut has_auth_call = false;
         for ii in &imp.items {
@@ -131,16 +134,19 @@ fn scan_from_request_parts_block(
             if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) {
                 let len = ep.path.segments.len();
                 if len >= 2 {
-                    let prev = strip_raw_ident(&ep.path.segments[len - 2].ident);
-                    let last = strip_raw_ident(&ep.path.segments[len - 1].ident);
-                    let is_actor = prev == "Actor" || alias_resolves_to(&prev, "Actor", aliases);
-                    let is_issuer = ep.path.segments.iter().any(|s| {
-                        let name = strip_raw_ident(&s.ident);
-                        name == "AuthIssuer" || alias_resolves_to(&name, "AuthIssuer", aliases)
+                    let is_actor = with_stripped_ident(&ep.path.segments[len - 2].ident, |prev| {
+                        prev == "Actor" || alias_resolves_to(prev, "Actor", aliases)
                     });
-                    if (is_actor && (last == "authenticate" || last == "authenticate_at"))
-                        || is_issuer
-                    {
+                    let is_auth_fn = ident_in_raw(
+                        &ep.path.segments[len - 1].ident,
+                        &["authenticate", "authenticate_at"],
+                    );
+                    let is_issuer = ep.path.segments.iter().any(|s| {
+                        with_stripped_ident(&s.ident, |name| {
+                            name == "AuthIssuer" || alias_resolves_to(name, "AuthIssuer", aliases)
+                        })
+                    });
+                    if (is_actor && is_auth_fn) || is_issuer {
                         *has_auth_call = true;
                         return WalkAction::Break;
                     }
@@ -149,8 +155,7 @@ fn scan_from_request_parts_block(
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            let m = strip_raw_ident(&mc.method);
-            if m == "authenticate" || m == "authenticate_at" {
+            if ident_in_raw(&mc.method, &["authenticate", "authenticate_at"]) {
                 *has_auth_call = true;
                 return WalkAction::Break;
             }

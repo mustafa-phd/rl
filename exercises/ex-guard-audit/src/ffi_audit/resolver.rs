@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{ident_eq_raw, ident_in_raw, with_stripped_ident};
 use syn::{Path, PathArguments, Type, TypePath};
 
 use super::{FileFfiContext, LocalTypeInfo, ModId};
@@ -52,27 +52,57 @@ pub(super) enum ResolvedFfiPath<'a> {
 
 /// يتحقق مما إذا كان المسار متعدد المقاطع ينتمي صراحةً لبادئة قياسية مسموحة (`core`/`std`/`libc`).
 pub(super) fn is_allowlisted_std_type_path(path: &Path) -> bool {
-    let segs: Vec<String> = path
-        .segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect();
-    let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-    match refs.as_slice() {
-        [single] => path.leading_colon.is_none() && !single.is_empty(),
-        [
-            "core" | "std",
-            "ffi" | "primitive" | "option" | "ptr" | "num" | "mem" | "cell" | "marker",
-            _,
-        ] => true,
-        ["core" | "std", "os", "raw", _] => true,
-        ["core" | "std", "sync", "atomic", _] => true,
-        ["libc", _] => true,
-        [
-            "ffi" | "primitive" | "option" | "ptr" | "num" | "mem" | "cell" | "marker" | "atomic",
-            _,
-        ] if path.leading_colon.is_none() => true,
-        ["os", "raw", _] | ["sync", "atomic", _] if path.leading_colon.is_none() => true,
+    let mut segs = path.segments.iter();
+    match (
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+        segs.next(),
+    ) {
+        (Some(_), None, None, None, None) => path.leading_colon.is_none(),
+        (Some(s0), Some(_), None, None, None) => {
+            ident_eq_raw(&s0.ident, "libc")
+                || (path.leading_colon.is_none()
+                    && ident_in_raw(
+                        &s0.ident,
+                        &[
+                            "ffi",
+                            "primitive",
+                            "option",
+                            "ptr",
+                            "num",
+                            "mem",
+                            "cell",
+                            "marker",
+                            "atomic",
+                        ],
+                    ))
+        }
+        (Some(s0), Some(s1), Some(_), None, None) => {
+            (ident_in_raw(&s0.ident, &["core", "std"])
+                && ident_in_raw(
+                    &s1.ident,
+                    &[
+                        "ffi",
+                        "primitive",
+                        "option",
+                        "ptr",
+                        "num",
+                        "mem",
+                        "cell",
+                        "marker",
+                    ],
+                ))
+                || (path.leading_colon.is_none()
+                    && ((ident_eq_raw(&s0.ident, "os") && ident_eq_raw(&s1.ident, "raw"))
+                        || (ident_eq_raw(&s0.ident, "sync") && ident_eq_raw(&s1.ident, "atomic"))))
+        }
+        (Some(s0), Some(s1), Some(s2), Some(_), None) => {
+            ident_in_raw(&s0.ident, &["core", "std"])
+                && ((ident_eq_raw(&s1.ident, "os") && ident_eq_raw(&s2.ident, "raw"))
+                    || (ident_eq_raw(&s1.ident, "sync") && ident_eq_raw(&s2.ident, "atomic")))
+        }
         _ => false,
     }
 }
@@ -112,24 +142,25 @@ pub(super) fn resolve_ffi_type_path<'a>(
         return ResolvedFfiPath::Unknown;
     }
 
-    let id = strip_raw_ident(&last.ident);
-    if id == "Option" {
-        return ResolvedFfiPath::OptionArg(&last.arguments);
-    }
-    if id == "NonNull" {
-        return ResolvedFfiPath::NonNullArg(&last.arguments);
-    }
-    if id == "AtomicPtr" || id == "PhantomData" {
-        return ResolvedFfiPath::AtomicPtrOrPhantom(&last.arguments);
-    }
-    if FFI_TRANSPARENT_WRAPPERS.contains(&id.as_str()) {
-        return ResolvedFfiPath::TransparentWrapper(&last.arguments);
-    }
-    if FFI_NPO_NONZERO_TYPES.contains(&id.as_str()) {
-        return ResolvedFfiPath::NonZero;
-    }
-    if FFI_SAFE_PRIMITIVES.contains(&id.as_str()) {
-        return ResolvedFfiPath::Primitive;
-    }
-    ResolvedFfiPath::Unknown
+    with_stripped_ident(&last.ident, |id| {
+        if id == "Option" {
+            return ResolvedFfiPath::OptionArg(&last.arguments);
+        }
+        if id == "NonNull" {
+            return ResolvedFfiPath::NonNullArg(&last.arguments);
+        }
+        if id == "AtomicPtr" || id == "PhantomData" {
+            return ResolvedFfiPath::AtomicPtrOrPhantom(&last.arguments);
+        }
+        if FFI_TRANSPARENT_WRAPPERS.contains(&id) {
+            return ResolvedFfiPath::TransparentWrapper(&last.arguments);
+        }
+        if FFI_NPO_NONZERO_TYPES.contains(&id) {
+            return ResolvedFfiPath::NonZero;
+        }
+        if FFI_SAFE_PRIMITIVES.contains(&id) {
+            return ResolvedFfiPath::Primitive;
+        }
+        ResolvedFfiPath::Unknown
+    })
 }

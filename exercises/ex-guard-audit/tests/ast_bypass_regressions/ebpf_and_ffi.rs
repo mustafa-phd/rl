@@ -207,3 +207,168 @@ pub fn xdp_safe(ctx: &XdpContext) -> Option<usize> {
         "checked_add and untainted tuple field must pass: {valid_findings:?}"
     );
 }
+
+#[test]
+fn ebpf_unchecked_data_add_catches_tuple_rest_block_and_field_assign_bypasses() {
+    let bypasses = [
+        (
+            "tuple rest destructuring from bound tuple",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let pair = (0usize, ctx.data());
+    let (.., d) = pair;
+    d + 14
+}
+"#,
+        ),
+        (
+            "tuple rest prefix and suffix from bound triple",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let triple = (ctx.data(), 0usize, ctx.data_end());
+    let (d, ..) = triple;
+    d + 14
+}
+"#,
+        ),
+        (
+            "nested tuple rest destructuring",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let nested = ((0usize, ctx.data()), 1usize);
+    let ((.., d), ..) = nested;
+    d + 14
+}
+"#,
+        ),
+        (
+            "block-expression reassignment with semicolon",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut d = 0usize;
+    let _ = {
+        d = ctx.data();
+    };
+    d + 14
+}
+"#,
+        ),
+        (
+            "block-expression reassignment tail value",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let d = {
+        let mut inner = 0usize;
+        inner = ctx.data();
+        inner
+    };
+    d + 14
+}
+"#,
+        ),
+        (
+            "tuple field assignment",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut t = (0usize, 0usize);
+    t.1 = ctx.data();
+    t.1 + 14
+}
+"#,
+        ),
+        (
+            "nested tuple field assignment",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut t = ((0usize, 0usize), 0usize);
+    t.0.1 = ctx.data();
+    t.0.1 + 14
+}
+"#,
+        ),
+        (
+            "tuple destructuring assignment",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut a = 0usize;
+    let mut b = 0usize;
+    (a, b) = (0usize, ctx.data());
+    let _ = a;
+    b + 14
+}
+"#,
+        ),
+        (
+            "conditional block reassignment with clean else",
+            r#"
+pub fn xdp(ctx: &XdpContext, flag: bool) -> usize {
+    let d = {
+        let mut v = 0usize;
+        if flag {
+            v = ctx.data();
+        } else {
+            v = 0;
+        }
+        v
+    };
+    d + 14
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse ebpf bypass");
+        let findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed));
+        assert!(
+            findings.iter().any(|f| f.kind == "ebpf_unchecked_data_add"),
+            "eBPF bypass `{label}` must be flagged: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn ebpf_unchecked_data_add_allows_untainted_tuple_siblings_and_checked_add() {
+    // Positive controls: untainted sibling tuple slots and checked_add remain clean.
+    let valid_controls = [
+        (
+            "untainted sibling after tuple field assign",
+            r#"
+pub fn xdp_safe(ctx: &XdpContext) -> Option<usize> {
+    let mut t = (0usize, 0usize);
+    t.1 = ctx.data();
+    let _ok = t.0 + 4;
+    let next = t.1.checked_add(14)?;
+    if next > ctx.data_end() { None } else { Some(next) }
+}
+"#,
+        ),
+        (
+            "checked_add after tuple rest and block assign",
+            r#"
+pub fn xdp_safe(ctx: &XdpContext, flag: bool) -> Option<usize> {
+    let pair = (0usize, ctx.data());
+    let (clean, ..) = pair;
+    let _ok = clean + 4;
+    let mut d = 0usize;
+    let _ = {
+        if flag {
+            d = ctx.data();
+        }
+    };
+    let next = d.checked_add(14)?;
+    if next > ctx.data_end() { None } else { Some(next) }
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in valid_controls {
+        let parsed = ParsedSource::parse(src).expect("parse valid ebpf control");
+        let findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed));
+        assert!(
+            findings.is_empty(),
+            "eBPF positive control `{label}` must pass: {findings:?}"
+        );
+    }
+}

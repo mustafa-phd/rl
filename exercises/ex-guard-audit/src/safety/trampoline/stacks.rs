@@ -94,7 +94,7 @@ impl ActiveMacroStack {
             self.len += 1;
             true
         } else {
-            let owned = ex_ast_core::shared::strip_raw_ident(ident);
+            let owned = ex_ast_core::shared::ident_to_owned_stripped(ident);
             if self.overflow.iter().any(|s| s == &owned) {
                 return false;
             }

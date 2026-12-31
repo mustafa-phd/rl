@@ -8,7 +8,8 @@ use ex_ast_core::ast::{
     has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
 };
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, ident_in_raw, strip_raw_ident, unwrap_expr_parens_groups,
+    attrs_have_test_fn_attr, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
+    unwrap_expr_parens_groups, with_stripped_ident,
 };
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Signature, Stmt, TraitItem};
@@ -66,7 +67,7 @@ fn expr_is_ct_cmp_result(expr: &Expr, ct_calls: &[&str], ct_locals: &HashSet<Str
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
-            .is_some_and(|id| ct_locals.contains(&strip_raw_ident(id))),
+            .is_some_and(|id| ident_in_stripped_string_set(id, ct_locals)),
         Expr::Call(ec) => {
             let direct = matches!(
                 unwrap_expr_parens_groups(&ec.func),
@@ -356,11 +357,10 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
             && ep.qself.is_none()
             && let Some(id) = ep.path.get_ident()
         {
-            let name = strip_raw_ident(id);
             if expr_is_ct_cmp_result(&ea.right, self.ct_calls, &self.ct_locals) {
-                self.insert_local(name);
+                self.insert_local(ident_to_owned_stripped(id));
             } else {
-                self.remove_local(&name);
+                with_stripped_ident(id, |name| self.remove_local(name));
             }
         }
     }
@@ -499,13 +499,13 @@ fn check_mac_verifier_fn(
     parsed: &ParsedSource,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = strip_raw_ident(&sig.ident);
     if attrs_have_test_fn_attr(attrs)
-        || !is_mac_verifier_fn_name(&name)
+        || !with_stripped_ident(&sig.ident, is_mac_verifier_fn_name)
         || block_is_pure_stub(block)
     {
         return;
     }
+    let name = ident_to_owned_stripped(&sig.ident);
     let seeds = collect_sig_seed_idents(sig);
     let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
     let unshadowed_ct_calls: Vec<&str> = SAFE_CT_CALLS

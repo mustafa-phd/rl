@@ -5,7 +5,7 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_has_effective_ident_in_prod, attrs_is_false_in_prod,
     attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{attrs_have_test_fn_attr, strip_raw_ident};
+use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_to_owned_stripped};
 use syn::{Block, ImplItem, Item, Signature, TraitItem};
 
 use super::super::SecurityAuditFinding;
@@ -59,7 +59,7 @@ pub fn audit_extern_c_requires_catch_unwind(
         if !crate::ffi_audit::unwind::block_is_guarded_by_catch_unwind(
             sig, block, &ffi_ctx, mod_path,
         ) {
-            let name = strip_raw_ident(&sig.ident);
+            let name = ident_to_owned_stripped(&sig.ident);
             let detail = format!(
                 "ffi-unwind lint: `extern \"C\" fn {name}` must wrap its body in `std::panic::catch_unwind` to prevent unwinding across the FFI boundary"
             );

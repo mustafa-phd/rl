@@ -21,7 +21,7 @@ use crate::ast::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroWalkOptions, is_non_executing_builtin_macro,
     parse_macro_rules_arms_from_stream, walk_macro_tokens_from_depth, walk_macro_tokens_owned,
 };
-use crate::shared::{strip_raw_ident, with_stripped_ident};
+use crate::shared::{ident_to_owned_stripped, with_stripped_ident};
 
 impl IndexBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
@@ -213,7 +213,7 @@ impl IndexBuilder<'_> {
                 macro_index.contains(name) && !self.active_macros.iter().any(|s| s == name)
             });
             if matches_user_macro {
-                let macro_name = strip_raw_ident(&last.ident);
+                let macro_name = ident_to_owned_stripped(&last.ident);
                 self.active_macros.push(macro_name);
                 let mut produced_any = false;
                 for stream in macro_index.expand_invocation_streams(mac) {
@@ -329,7 +329,7 @@ pub(super) fn make_mod_child_scope(
     m: &syn::ItemMod,
     scope: ScopeMeta,
 ) -> (String, ScopeMeta) {
-    let clean_name = strip_raw_ident(&m.ident);
+    let clean_name = ident_to_owned_stripped(&m.ident);
     let is_non_public = !matches!(m.vis, syn::Visibility::Public(_));
     let sealed_kind = if is_non_public {
         match clean_name.as_str() {

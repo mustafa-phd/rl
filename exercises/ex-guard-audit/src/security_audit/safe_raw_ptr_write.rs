@@ -9,7 +9,8 @@ mod type_params;
 use crate::security::pointer::TypeResolutionCtx;
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
 use ex_ast_core::shared::{
-    LocalTypeResolver, last_type_ident, strip_raw_ident, unwrap_expr_parens_groups,
+    LocalTypeResolver, ident_eq_raw, ident_in_raw, last_type_ident, unwrap_expr_parens_groups,
+    with_stripped_ident,
 };
 use syn::{Block, Expr, ImplItem, Item, Stmt, UnOp};
 use taint_scope::TaintScope;
@@ -21,7 +22,7 @@ fn is_drop_impl(imp: &syn::ItemImpl) -> bool {
             && path
                 .segments
                 .last()
-                .is_some_and(|seg| strip_raw_ident(&seg.ident) == "Drop")
+                .is_some_and(|seg| ident_eq_raw(&seg.ident, "Drop"))
     })
 }
 
@@ -102,7 +103,6 @@ fn macro_uses_tainted_in_unsafe(
     let Some(last) = mac.path.segments.last() else {
         return false;
     };
-    let name = strip_raw_ident(&last.ident);
     let mut hit = false;
     let _ = walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
         let found = match item {
@@ -134,7 +134,7 @@ fn macro_uses_tainted_in_unsafe(
         return true;
     }
     let macro_index = parsed.macro_index();
-    if macro_index.contains(&name) {
+    if with_stripped_ident(&last.ident, |name| macro_index.contains(name)) {
         let mut expanded_hit = false;
         let _ = macro_index.walk_invoked_macro(mac, &mut |item| {
             let found = match item {
@@ -167,7 +167,7 @@ fn macro_uses_tainted_in_unsafe(
         });
         return expanded_hit;
     }
-    if BENIGN_OUTER_MACROS.contains(&name.as_str()) {
+    if ident_in_raw(&last.ident, BENIGN_OUTER_MACROS) {
         return false;
     }
     scope.macro_has_tainted(mac)
@@ -214,25 +214,26 @@ fn block_uses_tainted_in_unsafe(
                 Stmt::Item(Item::Impl(imp)) => {
                     let impl_ctx = TypeResolutionCtx::new(type_ctx.mod_path, Some(&imp.self_ty));
                     let drop_impl = is_drop_impl(imp);
-                    let self_name = last_type_ident(&imp.self_ty).map(strip_raw_ident);
-                    let exempt_receiver = self_name.as_deref().is_some_and(|name| {
-                        block.stmts.iter().any(|s| {
-                            matches!(
-                                s,
-                                Stmt::Item(Item::Struct(st))
-                                    if strip_raw_ident(&st.ident) == name
-                                        && struct_raw_ptr_fields_are_private(
-                                            st,
-                                            type_ctx.mod_path,
-                                            resolver,
-                                        )
-                            )
+                    let exempt_receiver = last_type_ident(&imp.self_ty).is_some_and(|self_id| {
+                        with_stripped_ident(self_id, |name| {
+                            block.stmts.iter().any(|s| {
+                                matches!(
+                                    s,
+                                    Stmt::Item(Item::Struct(st))
+                                        if ident_eq_raw(&st.ident, name)
+                                            && struct_raw_ptr_fields_are_private(
+                                                st,
+                                                type_ctx.mod_path,
+                                                resolver,
+                                            )
+                                )
+                            })
                         })
                     });
                     imp.items.iter().any(|ii| {
                         if let ImplItem::Fn(m) = ii
                             && m.sig.unsafety.is_none()
-                            && !(drop_impl && strip_raw_ident(&m.sig.ident) == "drop")
+                            && !(drop_impl && ident_eq_raw(&m.sig.ident, "drop"))
                         {
                             let mp = sig_raw_ptr_params(
                                 &m.sig,
@@ -290,19 +291,20 @@ fn propagate_call_taint(ec: &syn::ExprCall, scope: &mut TaintScope) {
         && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
         && let Some(last) = ep.path.segments.last()
     {
-        let callee = strip_raw_ident(&last.ident);
-        if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
-            scope.mark_assign_lhs_tainted(&ec.args[0]);
-        } else if callee == "swap" {
-            let a_tainted = scope.expr_references_tainted(&ec.args[0]);
-            let b_tainted = scope.expr_references_tainted(&ec.args[1]);
-            if a_tainted {
-                scope.mark_assign_lhs_tainted(&ec.args[1]);
-            }
-            if b_tainted {
+        with_stripped_ident(&last.ident, |callee| {
+            if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
                 scope.mark_assign_lhs_tainted(&ec.args[0]);
+            } else if callee == "swap" {
+                let a_tainted = scope.expr_references_tainted(&ec.args[0]);
+                let b_tainted = scope.expr_references_tainted(&ec.args[1]);
+                if a_tainted {
+                    scope.mark_assign_lhs_tainted(&ec.args[1]);
+                }
+                if b_tainted {
+                    scope.mark_assign_lhs_tainted(&ec.args[0]);
+                }
             }
-        }
+        });
     }
 }
 

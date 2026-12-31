@@ -67,9 +67,9 @@ fn expr_references_vault_secret(expr: &Expr, secret_locals: &HashSet<String>) ->
             match e {
                 Expr::Field(ef) if expr_base_is_self(&ef.base) => match &ef.member {
                     Member::Named(id) => {
-                        let raw = id.to_string();
-                        let name = strip_raw_ident_str(&raw);
-                        if name == "key" || is_secret_field_name(name) {
+                        if ex_ast_core::shared::with_stripped_ident(id, |name| {
+                            name == "key" || is_secret_field_name(name)
+                        }) {
                             found = true;
                         }
                     }
@@ -308,21 +308,20 @@ pub fn audit_level11_vault_xor(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                     }
                     AstEvent::Expr(e) => match e {
                         Expr::MethodCall(mc) => {
-                            let raw_m = mc.method.to_string();
-                            let method = strip_raw_ident_str(&raw_m);
-                            if matches!(method, "rotate_left" | "rotate_right") {
-                                has_rotate = true;
-                            } else if matches!(method, "bitxor" | "bitxor_assign") {
-                                has_xor = true;
-                                if expr_references_vault_secret(&mc.receiver, &secret_locals)
-                                    || mc
-                                        .args
-                                        .iter()
-                                        .any(|a| expr_references_vault_secret(a, &secret_locals))
-                                {
-                                    has_secret_xor = true;
+                            ex_ast_core::shared::with_stripped_ident(&mc.method, |method| {
+                                if matches!(method, "rotate_left" | "rotate_right") {
+                                    has_rotate = true;
+                                } else if matches!(method, "bitxor" | "bitxor_assign") {
+                                    has_xor = true;
+                                    if expr_references_vault_secret(&mc.receiver, &secret_locals)
+                                        || mc.args.iter().any(|a| {
+                                            expr_references_vault_secret(a, &secret_locals)
+                                        })
+                                    {
+                                        has_secret_xor = true;
+                                    }
                                 }
-                            }
+                            });
                         }
                         Expr::Call(ec) if call_is_bitxor(ec) => {
                             has_xor = true;

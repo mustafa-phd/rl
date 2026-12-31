@@ -298,7 +298,7 @@ fn walk_item_for_trampolines<'a>(
         }
         syn::Item::Mod(m) if descend_mods => {
             if let Some((_, items)) = &m.content {
-                mod_path.push(ex_ast_core::shared::strip_raw_ident(&m.ident));
+                mod_path.push(ex_ast_core::shared::ident_to_owned_stripped(&m.ident));
                 for sub in items {
                     walk_item_for_trampolines(sub, enclosing, mod_path, true, macro_depth, ctx);
                 }

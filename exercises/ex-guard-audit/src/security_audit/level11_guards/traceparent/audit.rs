@@ -16,7 +16,9 @@ use crate::security_audit::SecurityAuditFinding;
 fn is_parts_iter_receiver(expr: &Expr) -> bool {
     match unwrap_expr(expr) {
         Expr::Path(_) => expr_simple_ident(expr).as_deref() == Some("parts"),
-        Expr::MethodCall(mc) if matches!(mc.method.to_string().as_str(), "iter" | "into_iter") => {
+        Expr::MethodCall(mc)
+            if ex_ast_core::shared::ident_in_raw(&mc.method, &["iter", "into_iter"]) =>
+        {
             expr_simple_ident(&mc.receiver).as_deref() == Some("parts")
         }
         _ => false,
@@ -27,8 +29,8 @@ fn expr_requires_all_parts_nonzero(expr: &Expr) -> bool {
     let Expr::MethodCall(mc) = unwrap_expr(expr) else {
         return false;
     };
-    let mname = mc.method.to_string();
-    if !matches!(mname.as_str(), "all" | "any")
+    let is_all = ex_ast_core::shared::ident_eq_raw(&mc.method, "all");
+    if (!is_all && !ex_ast_core::shared::ident_eq_raw(&mc.method, "any"))
         || mc.args.len() != 1
         || !is_parts_iter_receiver(&mc.receiver)
     {
@@ -40,7 +42,7 @@ fn expr_requires_all_parts_nonzero(expr: &Expr) -> bool {
     let Some(param) = cl.inputs.first().and_then(pat_ident) else {
         return false;
     };
-    if mname == "all" {
+    if is_all {
         closure_body_checks_part_nonzero(&cl.body, &param)
     } else {
         closure_body_checks_part_zero(&cl.body, &param)

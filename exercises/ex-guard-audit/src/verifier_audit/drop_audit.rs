@@ -25,7 +25,7 @@ use super::{
     unwrap_expr,
 };
 use ex_ast_core::ast::ident_matches_with_aliases;
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{last_type_ident, with_stripped_ident};
 
 #[rustfmt::skip]
 const AUDITED_SECRET_TRAITS: &[&str] = &[
@@ -97,22 +97,25 @@ pub(super) fn audit_drop_scrubbing(
         if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
-            && let Some(name) = last_type_ident(&node.self_ty).map(strip_raw_ident)
+            && let Some(self_ident) = last_type_ident(&node.self_ty)
             && ident_matches_with_aliases(&last.ident, "Drop", aliases)
         {
-            let Some(info) = guarded.get(&name) else {
-                return;
-            };
-            if info.unwrapped_owned_fields().next().is_none() {
-                return;
-            }
-            let missing = drop_impl_unscrubbed_fields(file, &name, node, info, aliases, &helpers);
-            if missing.is_empty() {
-                result.unscrubbed_by_type.remove(&name);
-                result.scrubbed.insert(name);
-            } else {
-                result.unscrubbed_by_type.insert(name, missing);
-            }
+            with_stripped_ident(self_ident, |name| {
+                let Some(info) = guarded.get(name) else {
+                    return;
+                };
+                if info.unwrapped_owned_fields().next().is_none() {
+                    return;
+                }
+                let missing =
+                    drop_impl_unscrubbed_fields(file, name, node, info, aliases, &helpers);
+                if missing.is_empty() {
+                    result.unscrubbed_by_type.remove(name);
+                    result.scrubbed.insert(name.to_owned());
+                } else {
+                    result.unscrubbed_by_type.insert(name.to_owned(), missing);
+                }
+            });
         }
     });
 
@@ -390,11 +393,12 @@ impl<'a> DropEnv<'a> {
     }
 
     fn resolve_pat_secret_field(&self, path: &syn::Path, bare: &str) -> Option<&'a str> {
-        if let Some(last) = path.segments.last() {
-            let variant = strip_raw_ident(&last.ident);
-            if let Some(field) = self.owned_secret_field(&format!("{variant}::{bare}")) {
-                return Some(field);
-            }
+        if let Some(last) = path.segments.last()
+            && let Some(field) = with_stripped_ident(&last.ident, |variant| {
+                self.owned_secret_field(&format!("{variant}::{bare}"))
+            })
+        {
+            return Some(field);
         }
         self.owned_secret_field(bare)
     }
@@ -411,11 +415,12 @@ impl<'a> DropEnv<'a> {
             }
             Pat::Struct(ps) => {
                 for fp in &ps.fields {
-                    if let Member::Named(id) = &fp.member {
-                        let key = strip_raw_ident(id);
-                        if let Some(field) = self.resolve_pat_secret_field(&ps.path, &key) {
-                            self.bind_pat_to_field(&fp.pat, field);
-                        }
+                    if let Member::Named(id) = &fp.member
+                        && let Some(field) = with_stripped_ident(id, |key| {
+                            self.resolve_pat_secret_field(&ps.path, key)
+                        })
+                    {
+                        self.bind_pat_to_field(&fp.pat, field);
                     }
                 }
             }

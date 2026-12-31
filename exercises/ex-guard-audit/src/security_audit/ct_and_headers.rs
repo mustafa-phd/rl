@@ -23,8 +23,8 @@ use ex_ast_core::ast::{
     walk_reachable_block,
 };
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, strip_raw_ident,
-    unwrap_expr,
+    attrs_have_test_fn_attr, attrs_is_skipped_in_prod as is_skipped_prod_attrs, ident_eq_raw,
+    ident_in_raw, unwrap_expr, with_stripped_ident,
 };
 
 // ---------------------------------------------------------------------------
@@ -110,28 +110,24 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            let mname = strip_raw_ident(&mc.method);
-            if mname == "ct_eq" {
-                sig.has_method_ct_eq = true;
-            } else if mname == "conditional_select" || mname == "conditional_swap" {
-                sig.has_conditional_select_call = true;
-            }
+            with_stripped_ident(&mc.method, |mname| {
+                if mname == "ct_eq" {
+                    sig.has_method_ct_eq = true;
+                } else if mname == "conditional_select" || mname == "conditional_swap" {
+                    sig.has_conditional_select_call = true;
+                }
+            });
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::Path(ep)) => {
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| strip_raw_ident(&s.ident))
-                .collect();
-            if segs.len() >= 2 && segs[0] == "subtle" {
-                if segs[1] == "ConstantTimeEq" {
+            let segs = &ep.path.segments;
+            if segs.len() >= 2 && ident_eq_raw(&segs[0].ident, "subtle") {
+                if ident_eq_raw(&segs[1].ident, "ConstantTimeEq") {
                     sig.has_subtle_ct_eq_path = true;
-                } else if segs[1] == "ConditionallySelectable"
-                    || segs
-                        .last()
-                        .is_some_and(|l| l == "conditional_select" || l == "conditional_swap")
+                } else if ident_eq_raw(&segs[1].ident, "ConditionallySelectable")
+                    || segs.last().is_some_and(|l| {
+                        ident_in_raw(&l.ident, &["conditional_select", "conditional_swap"])
+                    })
                 {
                     sig.has_subtle_select_path = true;
                 }
@@ -148,51 +144,57 @@ fn classify_ct_call(
     aliases: &HashMap<String, Vec<String>>,
     sig: &mut CtBodySignals,
 ) {
-    let segs: Vec<String> = path
-        .segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect();
+    let segs = &path.segments;
+    let len = segs.len();
     let has_non_literal_arg = call.args.len() == 1 && !expr_is_pure_literal(&call.args[0]);
     if has_non_literal_arg {
-        if segs.len() >= 3
-            && matches!(segs[segs.len() - 3].as_str(), "std" | "core")
-            && segs[segs.len() - 2] == "hint"
-            && segs[segs.len() - 1] == "black_box"
+        if len >= 3
+            && ident_in_raw(&segs[len - 3].ident, &["std", "core"])
+            && ident_eq_raw(&segs[len - 2].ident, "hint")
+            && ident_eq_raw(&segs[len - 1].ident, "black_box")
         {
-            if path.leading_colon.is_some() && segs.len() == 3 {
+            if path.leading_colon.is_some() && len == 3 {
                 sig.has_abs_std_or_core_black_box = true;
-            } else if segs[segs.len() - 3] == "std" {
+            } else if ident_eq_raw(&segs[len - 3].ident, "std") {
                 sig.has_std_hint_black_box = true;
             } else {
                 sig.has_core_hint_black_box = true;
             }
-        } else if segs.len() == 2
-            && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
-            && segs[1] == "black_box"
+        } else if len == 2
+            && with_stripped_ident(&segs[0].ident, |s| {
+                s == "hint" || alias_resolves_to(s, "hint", aliases)
+            })
+            && ident_eq_raw(&segs[1].ident, "black_box")
         {
             sig.has_hint_black_box = true;
-        } else if segs.len() == 1
-            && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases))
+        } else if len == 1
+            && with_stripped_ident(&segs[0].ident, |s| {
+                s == "black_box" || alias_resolves_to(s, "black_box", aliases)
+            })
         {
             sig.has_bare_black_box = true;
         }
     }
 
     if let Some(last) = segs.last() {
-        if last == "conditional_select" || last == "conditional_swap" {
-            sig.has_conditional_select_call = true;
-            if segs.first().map(String::as_str) == Some("subtle") {
-                sig.has_subtle_select_path = true;
+        with_stripped_ident(&last.ident, |last_str| {
+            if last_str == "conditional_select" || last_str == "conditional_swap" {
+                sig.has_conditional_select_call = true;
+                if segs
+                    .first()
+                    .is_some_and(|s| ident_eq_raw(&s.ident, "subtle"))
+                {
+                    sig.has_subtle_select_path = true;
+                }
             }
-        }
-        if segs.len() == 1 || (segs.len() == 2 && segs[0] == "self") {
-            if last == "ct_eq" {
-                sig.direct_ct_calls.push("ct_eq");
-            } else if last == "constant_time_eq" {
-                sig.direct_ct_calls.push("constant_time_eq");
+            if len == 1 || (len == 2 && ident_eq_raw(&segs[0].ident, "self")) {
+                if last_str == "ct_eq" {
+                    sig.direct_ct_calls.push("ct_eq");
+                } else if last_str == "constant_time_eq" {
+                    sig.direct_ct_calls.push("constant_time_eq");
+                }
             }
-        }
+        });
     }
 }
 
@@ -214,7 +216,7 @@ fn signals_use_valid_black_box(sig: &CtBodySignals, imports: &CtImports) -> bool
 
 #[allow(clippy::too_many_arguments)]
 fn check_ct_fn(
-    name: String,
+    name: &str,
     line: usize,
     is_test: bool,
     block: &Block,
@@ -227,8 +229,8 @@ fn check_ct_fn(
     if is_test {
         return;
     }
-    let is_ct_eq = is_ct_equality_helper_name(&name);
-    let is_ct_select = is_ct_select_swap_helper_name(&name);
+    let is_ct_eq = is_ct_equality_helper_name(name);
+    let is_ct_select = is_ct_select_swap_helper_name(name);
     if !is_ct_eq && !is_ct_select {
         return;
     }
@@ -264,7 +266,7 @@ fn check_ct_fn(
                 audit: "security",
                 kind: "ct_eq_unhardened",
                 line,
-                item_name: name,
+                item_name: name.to_owned(),
                 detail,
             });
         }
@@ -279,7 +281,7 @@ fn check_ct_fn(
                 audit: "security",
                 kind: "ct_select_unhardened",
                 line,
-                item_name: name,
+                item_name: name.to_owned(),
                 detail,
             });
         }
@@ -298,17 +300,19 @@ fn check_ct_item_fn(
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let is_test = attrs_have_test_fn_attr(attrs);
-    check_ct_fn(
-        strip_raw_ident(ident),
-        ident.span().start().line,
-        is_test,
-        block,
-        aliases,
-        imports,
-        ct_eq_count,
-        constant_time_eq_count,
-        findings,
-    );
+    with_stripped_ident(ident, |name| {
+        check_ct_fn(
+            name,
+            ident.span().start().line,
+            is_test,
+            block,
+            aliases,
+            imports,
+            ct_eq_count,
+            constant_time_eq_count,
+            findings,
+        );
+    });
     if !is_test {
         closure_ct::check_ct_closures_in_block(block, aliases, imports, findings);
     }

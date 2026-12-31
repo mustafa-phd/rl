@@ -7,7 +7,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    LocalTypeResolver, ident_to_owned, strip_raw_ident, unwrap_type_parens_groups, with_raw_ident,
+    LocalTypeResolver, ident_to_owned, unwrap_type_parens_groups, with_raw_ident,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
@@ -109,11 +110,12 @@ fn type_is_impl_into_string(
             let Some(ident) = tp.path.get_ident() else {
                 return false;
             };
-            let param_name = strip_raw_ident(ident);
-            LocalTypeResolver::any_bound_for_type_param(sig_generics, &param_name, |b| {
-                bound_is_into_string(b, resolver)
-            }) || LocalTypeResolver::any_bound_for_type_param(impl_generics, &param_name, |b| {
-                bound_is_into_string(b, resolver)
+            with_stripped_ident(ident, |param_name| {
+                LocalTypeResolver::any_bound_for_type_param(sig_generics, param_name, |b| {
+                    bound_is_into_string(b, resolver)
+                }) || LocalTypeResolver::any_bound_for_type_param(impl_generics, param_name, |b| {
+                    bound_is_into_string(b, resolver)
+                })
             })
         }
         _ => false,
@@ -212,21 +214,22 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                     {
                         with_raw_ident(&m.sig.ident, |mname| {
                             walk_block_nodes(&m.block, true, &mut |node| {
-                                if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-                                    && matches!(
-                                        mc.method.to_string().as_str(),
-                                        "expect" | "unwrap" | "unwrap_unchecked"
-                                    )
-                                {
-                                    let method_name = mc.method.to_string();
-                                    findings.push(SecurityAuditFinding {
-                                        line: line_of(mc.method.span()),
-                                        kind: "https_issuer_expect",
-                                        item_name: format!("HttpsIssuer::{mname}"),
-                                        detail: format!(
-                                            "`impl HttpsIssuer` must return `Result` instead of calling `.{method_name}(...)`"
-                                        ),
-                                        audit: "primitive_policy_enums",
+                                if let WalkNode::Expr(Expr::MethodCall(mc)) = node {
+                                    with_stripped_ident(&mc.method, |method_name| {
+                                        if matches!(
+                                            method_name,
+                                            "expect" | "unwrap" | "unwrap_unchecked"
+                                        ) {
+                                            findings.push(SecurityAuditFinding {
+                                                line: line_of(mc.method.span()),
+                                                kind: "https_issuer_expect",
+                                                item_name: format!("HttpsIssuer::{mname}"),
+                                                detail: format!(
+                                                    "`impl HttpsIssuer` must return `Result` instead of calling `.{method_name}(...)`"
+                                                ),
+                                                audit: "primitive_policy_enums",
+                                            });
+                                        }
                                     });
                                 }
                             });
@@ -355,44 +358,46 @@ fn type_is_known_zeroizing_or_scalar(
             let Some(last) = tp.path.segments.last() else {
                 return false;
             };
-            let ident = strip_raw_ident(&last.ident);
-            if SAFE_SCALAR_AND_MARKER_TYPES.contains(&ident.as_str())
-                || KNOWN_ZEROIZING_WRAPPERS.contains(&ident.as_str())
-            {
-                return true;
-            }
-            if TRANSPARENT_WRAPPERS.contains(&ident.as_str()) {
-                let syn::PathArguments::AngleBracketed(ab) = &last.arguments else {
-                    return false;
-                };
-                let mut saw_type_arg = false;
-                for arg in &ab.args {
-                    if let syn::GenericArgument::Type(inner) = arg {
-                        saw_type_arg = true;
-                        if !type_is_known_zeroizing_or_scalar(
-                            inner,
-                            resolver,
-                            manual_drop_types,
-                            visiting,
-                        ) {
-                            return false;
-                        }
-                    }
-                }
-                return saw_type_arg;
-            }
-            if tp.path.segments.len() == 1 {
-                if manual_drop_types.contains(&ident) || resolver.has_derive_zeroize_on_drop(&ident)
+            with_stripped_ident(&last.ident, |ident| {
+                if SAFE_SCALAR_AND_MARKER_TYPES.contains(&ident)
+                    || KNOWN_ZEROIZING_WRAPPERS.contains(&ident)
                 {
                     return true;
                 }
-                if let Some(ok) = resolver.all_fields_satisfy(&ident, visiting, &mut |ft, v| {
-                    type_is_known_zeroizing_or_scalar(ft, resolver, manual_drop_types, v)
-                }) {
-                    return ok;
+                if TRANSPARENT_WRAPPERS.contains(&ident) {
+                    let syn::PathArguments::AngleBracketed(ab) = &last.arguments else {
+                        return false;
+                    };
+                    let mut saw_type_arg = false;
+                    for arg in &ab.args {
+                        if let syn::GenericArgument::Type(inner) = arg {
+                            saw_type_arg = true;
+                            if !type_is_known_zeroizing_or_scalar(
+                                inner,
+                                resolver,
+                                manual_drop_types,
+                                visiting,
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                    return saw_type_arg;
                 }
-            }
-            false
+                if tp.path.segments.len() == 1 {
+                    if manual_drop_types.contains(ident)
+                        || resolver.has_derive_zeroize_on_drop(ident)
+                    {
+                        return true;
+                    }
+                    if let Some(ok) = resolver.all_fields_satisfy(ident, visiting, &mut |ft, v| {
+                        type_is_known_zeroizing_or_scalar(ft, resolver, manual_drop_types, v)
+                    }) {
+                        return ok;
+                    }
+                }
+                false
+            })
         }
         _ => false,
     }

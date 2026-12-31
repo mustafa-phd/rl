@@ -4,8 +4,9 @@
 mod ident;
 mod type_resolver;
 pub use ident::{
-    StackIdentBuf, ident_eq_raw, ident_in_raw, ident_in_string_set, ident_to_owned,
-    ident_to_owned_stripped, push_ident, push_stripped_ident, with_raw_ident, with_stripped_ident,
+    StackIdentBuf, ident_eq_raw, ident_in_raw, ident_in_string_set, ident_in_stripped_string_set,
+    ident_to_owned, ident_to_owned_stripped, push_ident, push_stripped_ident, with_raw_ident,
+    with_stripped_ident,
 };
 pub use type_resolver::{LocalTypeResolver, ModArena, ModId, ModTable};
 
@@ -219,13 +220,12 @@ pub fn strip_raw_ident_str(ident: &str) -> &str {
 }
 
 /// يعيد اسم المعرّف بعد إزالة بادئة المعرّف الخام `r#` إن وُجدت.
+#[deprecated(
+    note = "use stack-buffered helpers (`with_stripped_ident`, `ident_eq_raw`, `ident_in_raw`) or explicit `ident_to_owned_stripped` for owned storage"
+)]
 #[must_use]
 pub fn strip_raw_ident(ident: &syn::Ident) -> String {
-    let mut raw = ident.to_string();
-    if raw.starts_with("r#") {
-        raw.drain(..2);
-    }
-    raw
+    ident_to_owned_stripped(ident)
 }
 
 fn attrs_have_derive_ident(attrs: &[Attribute], target: &str) -> bool {
@@ -321,11 +321,9 @@ pub fn type_is_option_with_aliases(ty: &Type, aliases: &HashMap<String, Vec<Stri
             let is_opt = ident_eq_raw(&seg.ident, "Option")
                 || (tp.path.segments.len() == 1
                     && !aliases.is_empty()
-                    && crate::ast::alias_resolves_to(
-                        &strip_raw_ident(&seg.ident),
-                        "Option",
-                        aliases,
-                    ));
+                    && with_stripped_ident(&seg.ident, |name| {
+                        crate::ast::alias_resolves_to(name, "Option", aliases)
+                    }));
             is_opt && matches!(seg.arguments, syn::PathArguments::AngleBracketed(_))
         }),
         _ => false,
@@ -373,7 +371,9 @@ pub fn type_is_ident_with_aliases(
             ident_eq_raw(&seg.ident, target)
                 || (tp.path.segments.len() == 1
                     && !aliases.is_empty()
-                    && crate::ast::alias_resolves_to(&strip_raw_ident(&seg.ident), target, aliases))
+                    && with_stripped_ident(&seg.ident, |name| {
+                        crate::ast::alias_resolves_to(name, target, aliases)
+                    }))
         }),
         _ => false,
     }

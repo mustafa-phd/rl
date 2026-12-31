@@ -178,7 +178,7 @@ fn has_signer_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
                     found = true;
                 }
                 if let Some(id) = last_type_ident(&imp.self_ty)
-                    && matches!(id.to_string().as_str(), "Signer" | "SigningKey")
+                    && ex_ast_core::shared::ident_in_raw(id, &["Signer", "SigningKey"])
                 {
                     found = true;
                 }
@@ -275,16 +275,18 @@ fn invalidate_mutated_locals(expr: &Expr, empty_locals: &mut HashSet<String>) {
         if let AstEvent::Expr(e) = ev {
             match e {
                 Expr::MethodCall(mc) => {
-                    if matches!(
-                        mc.method.to_string().as_str(),
-                        "push"
-                            | "extend"
-                            | "extend_from_slice"
-                            | "resize"
-                            | "write"
-                            | "write_all"
-                            | "copy_from_slice"
-                            | "append"
+                    if ex_ast_core::shared::ident_in_raw(
+                        &mc.method,
+                        &[
+                            "push",
+                            "extend",
+                            "extend_from_slice",
+                            "resize",
+                            "write",
+                            "write_all",
+                            "copy_from_slice",
+                            "append",
+                        ],
                     ) && let Some(id) = expr_simple_ident(&mc.receiver)
                     {
                         empty_locals.remove(&id);

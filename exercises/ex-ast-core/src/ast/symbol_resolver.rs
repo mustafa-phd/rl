@@ -297,7 +297,7 @@ impl LexicalShadowScope {
     }
 
     pub fn push_ident(&mut self, ident: &syn::Ident) {
-        self.push_name(crate::shared::strip_raw_ident(ident));
+        self.push_name(crate::shared::ident_to_owned_stripped(ident));
     }
 
     pub fn push_pat(&mut self, pat: &syn::Pat) {
@@ -389,14 +389,15 @@ pub fn type_resolves_to_primitive_alias_first(
                 let Some(last) = tp.path.segments.last() else {
                     return false;
                 };
-                let name = crate::shared::strip_raw_ident(&last.ident);
-                if tp.path.segments.len() == 1
-                    && (resolver.resolve_alias(&name).is_some()
-                        || resolver.local_item_fields(&name).is_some())
-                {
-                    return false;
-                }
-                name == target
+                crate::shared::with_stripped_ident(&last.ident, |name| {
+                    if tp.path.segments.len() == 1
+                        && (resolver.resolve_alias(name).is_some()
+                            || resolver.local_item_fields(name).is_some())
+                    {
+                        return false;
+                    }
+                    name == target
+                })
             }
             _ => false,
         }

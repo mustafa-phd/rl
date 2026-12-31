@@ -7,7 +7,7 @@ use ex_ast_core::ast::symbol_resolver::{
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, last_type_ident, strip_raw_ident, strip_raw_ident_str,
+    attrs_is_skipped_in_prod, ident_to_owned_stripped, last_type_ident, strip_raw_ident_str,
     with_stripped_ident,
 };
 use syn::spanned::Spanned;
@@ -190,7 +190,7 @@ fn collect_public_slsa_key_findings(
 ) {
     let mut report = |sig: &syn::Signature| {
         if let Some((param, line)) = caller_supplied_slsa_key_param(sig) {
-            let fn_name = strip_raw_ident(&sig.ident);
+            let fn_name = ident_to_owned_stripped(&sig.ident);
             let detail = format!(
                 "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
             );
@@ -355,7 +355,7 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     collect_public_slsa_key_findings(&parsed.file().items, skip_cfg_test, &mut findings);
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
         if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig, parsed) {
-            let fn_name = strip_raw_ident(&sig.ident);
+            let fn_name = ident_to_owned_stripped(&sig.ident);
             let detail = format!(
                 "slsa-caller-gate lint: function `{fn_name}` accepts caller-supplied boolean signature/verification bypass parameter `{param_name}: bool` without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature instead"
             );
@@ -425,7 +425,7 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             WalkAction::Continue
         });
         if let Some(line) = hit_line {
-            let fn_name = strip_raw_ident(&sig.ident);
+            let fn_name = ident_to_owned_stripped(&sig.ident);
             let detail = format!(
                 "slsa-caller-gate lint: SLSA/provenance gate `{fn_name}` promotes or verifies an artifact using only a caller-supplied boolean or plain string equality without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature bound to the artifact digest and issuer"
             );

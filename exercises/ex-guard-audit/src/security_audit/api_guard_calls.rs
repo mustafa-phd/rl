@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, collect_reachable_fns, last_type_ident, strip_raw_ident,
-    unwrap_expr_ref_paren as unwrap_ref_paren,
+    attrs_have_test_fn_attr, collect_reachable_fns, ident_in_raw, ident_in_stripped_string_set,
+    ident_to_owned_stripped, last_type_ident, unwrap_expr_ref_paren as unwrap_ref_paren,
+    with_stripped_ident,
 };
 use syn::{BinOp, Expr, ImplItem, Item, Pat, TraitItem};
 
@@ -85,25 +86,26 @@ impl GuardCallCollector {
         match unwrap_ref_paren(expr) {
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
-                    let name = strip_raw_ident(id);
-                    return self.shadow_types.contains(&name) || self.is_shadow_var(&name);
+                    return with_stripped_ident(id, |name| {
+                        self.shadow_types.contains(name) || self.is_shadow_var(name)
+                    });
                 }
                 ep.path
                     .segments
                     .last()
-                    .is_some_and(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident)))
+                    .is_some_and(|s| ident_in_stripped_string_set(&s.ident, &self.shadow_types))
             }
             Expr::Struct(es) => es
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident))),
+                .is_some_and(|s| ident_in_stripped_string_set(&s.ident, &self.shadow_types)),
             Expr::Call(ec) => {
                 if let Expr::Path(ep) = unwrap_ref_paren(&ec.func) {
                     ep.path
                         .segments
                         .iter()
-                        .any(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident)))
+                        .any(|s| ident_in_stripped_string_set(&s.ident, &self.shadow_types))
                 } else {
                     false
                 }
@@ -128,14 +130,11 @@ impl GuardCallCollector {
             Expr::Path(ep) if ep.qself.is_none() => ep
                 .path
                 .get_ident()
-                .and_then(|id| self.lookup_env(&strip_raw_ident(id)))
+                .and_then(|id| with_stripped_ident(id, |name| self.lookup_env(name)))
                 .map(<[String]>::to_vec)
                 .unwrap_or_default(),
             Expr::MethodCall(mc)
-                if matches!(
-                    strip_raw_ident(&mc.method).as_str(),
-                    "iter" | "into_iter" | "copied" | "cloned"
-                ) =>
+                if ident_in_raw(&mc.method, &["iter", "into_iter", "copied", "cloned"]) =>
             {
                 self.extract_str_list(&mc.receiver)
             }
@@ -148,10 +147,8 @@ impl GuardCallCollector {
             Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
                 self.extract_pending_bool_guards(&eu.expr, !inverted)
             }
-            Expr::MethodCall(mc) => {
-                let mname = strip_raw_ident(&mc.method);
-                if self.shadow_methods.contains(&mname)
-                    || self.expr_is_shadow_receiver(&mc.receiver)
+            Expr::MethodCall(mc) => with_stripped_ident(&mc.method, |mname| {
+                if self.shadow_methods.contains(mname) || self.expr_is_shadow_receiver(&mc.receiver)
                 {
                     return Vec::new();
                 }
@@ -178,7 +175,7 @@ impl GuardCallCollector {
                     }
                 }
                 Vec::new()
-            }
+            }),
             Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) && !inverted => {
                 let mut out = self.extract_pending_bool_guards(&eb.left, false);
                 out.extend(self.extract_pending_bool_guards(&eb.right, false));
@@ -203,23 +200,25 @@ impl GuardCallCollector {
             }
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
-                    let name = strip_raw_ident(id);
-                    if let Some(list) = self
-                        .pending_bools
-                        .iter()
-                        .rev()
-                        .find_map(|(k, v)| (k == &name).then_some(v))
-                    {
-                        return list
+                    return with_stripped_ident(id, |name| {
+                        if let Some(list) = self
+                            .pending_bools
                             .iter()
-                            .map(|g| PendingBoolGuard {
-                                kind: g.kind,
-                                names: g.names.clone(),
-                                line: g.line,
-                                inverted: g.inverted ^ inverted,
-                            })
-                            .collect();
-                    }
+                            .rev()
+                            .find_map(|(k, v)| (k == name).then_some(v))
+                        {
+                            return list
+                                .iter()
+                                .map(|g| PendingBoolGuard {
+                                    kind: g.kind,
+                                    names: g.names.clone(),
+                                    line: g.line,
+                                    inverted: g.inverted ^ inverted,
+                                })
+                                .collect();
+                        }
+                        Vec::new()
+                    });
                 }
                 Vec::new()
             }
@@ -230,7 +229,7 @@ impl GuardCallCollector {
     fn bind_local(&mut self, ident: &syn::Ident, expr: &Expr) {
         let vals = self.extract_str_list(expr);
         if !vals.is_empty() {
-            self.locals.push((strip_raw_ident(ident), vals));
+            self.locals.push((ident_to_owned_stripped(ident), vals));
         }
     }
 
@@ -252,7 +251,7 @@ impl GuardCallCollector {
                             })
                             .collect();
                         if !vals.is_empty() {
-                            self.locals.push((strip_raw_ident(&pi.ident), vals));
+                            self.locals.push((ident_to_owned_stripped(&pi.ident), vals));
                         }
                     }
                 }
@@ -306,17 +305,21 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         Item::Const(c) => {
             let vals = collector.extract_str_list(&c.expr);
             if !vals.is_empty() {
-                collector.consts.insert(strip_raw_ident(&c.ident), vals);
+                collector
+                    .consts
+                    .insert(ident_to_owned_stripped(&c.ident), vals);
             }
         }
         Item::Static(s) => {
             let vals = collector.extract_str_list(&s.expr);
             if !vals.is_empty() {
-                collector.consts.insert(strip_raw_ident(&s.ident), vals);
+                collector
+                    .consts
+                    .insert(ident_to_owned_stripped(&s.ident), vals);
             }
         }
         Item::Fn(f) => {
-            let fn_id = strip_raw_ident(&f.sig.ident);
+            let fn_id = ident_to_owned_stripped(&f.sig.ident);
             if attrs_have_test_fn_attr(&f.attrs) {
                 test_roots.insert(fn_id.clone());
             }
@@ -324,11 +327,11 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             collect_direct_callees_in_block(&f.block, entry);
         }
         Item::Impl(imp) => {
-            let self_name = last_type_ident(&imp.self_ty).map(strip_raw_ident);
+            let self_name = last_type_ident(&imp.self_ty).map(ident_to_owned_stripped);
             let is_trait_impl = imp.trait_.is_some();
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    let method_id = strip_raw_ident(&m.sig.ident);
+                    let method_id = ident_to_owned_stripped(&m.sig.ident);
                     if GUARD_METHODS.contains(&method_id.as_str()) {
                         if let Some(ref ty) = self_name {
                             collector.shadow_types.insert(ty.clone());
@@ -347,7 +350,7 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         Item::Trait(tr) => {
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti {
-                    let method_id = strip_raw_ident(&m.sig.ident);
+                    let method_id = ident_to_owned_stripped(&m.sig.ident);
                     if GUARD_METHODS.contains(&method_id.as_str()) {
                         collector.shadow_methods.insert(method_id.clone());
                     }
@@ -369,23 +372,26 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
 
     walk_expanded_items(parsed, opts, &mut |item, _| match item {
         Item::Fn(f) => {
-            let name = strip_raw_ident(&f.sig.ident);
-            if reachable.as_ref().is_none_or(|r| r.contains(&name)) {
+            if reachable
+                .as_ref()
+                .is_none_or(|r| ident_in_stripped_string_set(&f.sig.ident, r))
+            {
                 collector.visit_block(&f.block);
             }
         }
         Item::Impl(imp) => {
             let is_shadow_impl = last_type_ident(&imp.self_ty)
-                .is_some_and(|id| collector.shadow_types.contains(&strip_raw_ident(id)));
+                .is_some_and(|id| ident_in_stripped_string_set(id, &collector.shadow_types));
             if is_shadow_impl {
                 return;
             }
             for ii in &imp.items {
-                if let ImplItem::Fn(m) = ii {
-                    let name = strip_raw_ident(&m.sig.ident);
-                    if reachable.as_ref().is_none_or(|r| r.contains(&name)) {
-                        collector.visit_block(&m.block);
-                    }
+                if let ImplItem::Fn(m) = ii
+                    && reachable
+                        .as_ref()
+                        .is_none_or(|r| ident_in_stripped_string_set(&m.sig.ident, r))
+                {
+                    collector.visit_block(&m.block);
                 }
             }
         }
@@ -393,13 +399,12 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
                     && let Some(block) = &m.default
+                    && !ident_in_raw(&m.sig.ident, GUARD_METHODS)
+                    && reachable
+                        .as_ref()
+                        .is_none_or(|r| ident_in_stripped_string_set(&m.sig.ident, r))
                 {
-                    let name = strip_raw_ident(&m.sig.ident);
-                    if !GUARD_METHODS.contains(&name.as_str())
-                        && reachable.as_ref().is_none_or(|r| r.contains(&name))
-                    {
-                        collector.visit_block(block);
-                    }
+                    collector.visit_block(block);
                 }
             }
         }

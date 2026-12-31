@@ -10,7 +10,9 @@ use super::*;
 use ex_ast_core::ast::{
     ItemWalkOptions, alias_resolves_to, collect_alias_candidates, walk_expanded_items,
 };
-use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_to_owned_stripped, last_type_ident, with_stripped_ident,
+};
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
@@ -27,7 +29,7 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
             .with_fn_blocks(false),
         &mut |item, _| {
             if let Item::Const(c) = item {
-                file_consts.push(strip_raw_ident(&c.ident));
+                file_consts.push(ident_to_owned_stripped(&c.ident));
             }
         },
     );
@@ -37,47 +39,49 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
         ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
         &mut |item, ctx| {
             if let Item::Struct(node) = item {
-                let name = strip_raw_ident(&node.ident);
-                if name == "AppState" || name.ends_with("AppState") {
-                    let mut has_pub_field = false;
-                    for f in &node.fields {
-                        if !matches!(f.vis, syn::Visibility::Inherited) {
-                            has_pub_field = true;
-                        }
-                        if let Some(ident) = &f.ident {
-                            let fname = strip_raw_ident(ident);
-                            let is_secret_name =
-                                crate::secret_taxonomy::is_secret_field_name(&fname);
-                            if is_secret_name
-                                && type_index.type_contains_raw_secret(
-                                    &f.ty,
-                                    ctx.aliases,
-                                    ctx.mod_path,
-                                )
-                            {
-                                let ty_str = f.ty.to_token_stream().to_string();
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(f.span()),
-                                    kind: "app_state_raw_secret_field",
-                                    item_name: format!("{name}::{fname}"),
-                                    detail: format!(
-                                        "`{name}::{fname}` stores secret material in raw `{ty_str}`"
-                                    ),
-                                    audit: "app_state_and_order_by",
+                with_stripped_ident(&node.ident, |name| {
+                    if name == "AppState" || name.ends_with("AppState") {
+                        let mut has_pub_field = false;
+                        for f in &node.fields {
+                            if !matches!(f.vis, syn::Visibility::Inherited) {
+                                has_pub_field = true;
+                            }
+                            if let Some(ident) = &f.ident {
+                                with_stripped_ident(ident, |fname| {
+                                    let is_secret_name =
+                                        crate::secret_taxonomy::is_secret_field_name(fname);
+                                    if is_secret_name
+                                        && type_index.type_contains_raw_secret(
+                                            &f.ty,
+                                            ctx.aliases,
+                                            ctx.mod_path,
+                                        )
+                                    {
+                                        let ty_str = f.ty.to_token_stream().to_string();
+                                        findings.push(SecurityAuditFinding {
+                                            line: line_of(f.span()),
+                                            kind: "app_state_raw_secret_field",
+                                            item_name: format!("{name}::{fname}"),
+                                            detail: format!(
+                                                "`{name}::{fname}` stores secret material in raw `{ty_str}`"
+                                            ),
+                                            audit: "app_state_and_order_by",
+                                        });
+                                    }
                                 });
                             }
                         }
+                        if has_pub_field {
+                            findings.push(SecurityAuditFinding {
+                                line: line_of(node.ident.span()),
+                                kind: "app_state_pub_fields",
+                                item_name: name.to_owned(),
+                                detail: "AppState has public fields".to_owned(),
+                                audit: "app_state_and_order_by",
+                            });
+                        }
                     }
-                    if has_pub_field {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "app_state_pub_fields",
-                            item_name: name,
-                            detail: "AppState has public fields".to_owned(),
-                            audit: "app_state_and_order_by",
-                        });
-                    }
-                }
+                });
             }
             if !matches!(item, Item::Mod(_)) {
                 let mut local_aliases: Option<std::collections::HashMap<String, Vec<String>>> =
@@ -150,8 +154,9 @@ fn audit_policy_enum_item(
     aliases: &std::collections::HashMap<String, Vec<String>>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = strip_raw_ident(&node.ident);
-    let Some(&policy_name) = POLICY_ENUMS.iter().find(|&&p| p == name.as_str()) else {
+    let Some(policy_name) = with_stripped_ident(&node.ident, |name| {
+        POLICY_ENUMS.iter().copied().find(|&p| p == name)
+    }) else {
         return;
     };
     let missing_ne = !node
@@ -172,7 +177,7 @@ fn audit_policy_enum_item(
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_derives_deserialize",
-            item_name: name,
+            item_name: policy_name.to_owned(),
             detail: "policy enum derives `Deserialize`".to_owned(),
             audit: "primitive_policy_enums",
         });
@@ -181,14 +186,14 @@ fn audit_policy_enum_item(
             line,
             kind: "policy_enum_missing_non_exhaustive",
             detail: format!("policy enum `{policy_name}` missing `#[non_exhaustive]`"),
-            item_name: name,
+            item_name: policy_name.to_owned(),
             audit: "primitive_policy_enums",
         });
     } else if derives_de {
         findings.push(SecurityAuditFinding {
             line,
             kind: "policy_enum_derives_deserialize",
-            item_name: name,
+            item_name: policy_name.to_owned(),
             detail: "policy enum derives `Deserialize`".to_owned(),
             audit: "primitive_policy_enums",
         });
@@ -200,10 +205,10 @@ fn audit_issuer_struct_item(
     aliases: &std::collections::HashMap<String, Vec<String>>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = strip_raw_ident(&node.ident);
-    if !name.ends_with("Issuer") {
+    if !with_stripped_ident(&node.ident, |name| name.ends_with("Issuer")) {
         return;
     }
+    let name = ident_to_owned_stripped(&node.ident);
     let derives_debug =
         ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Debug", aliases);
     let derives_clone =
@@ -257,7 +262,7 @@ fn resolve_impl_target_names(
         &mut visiting,
         &mut |resolved, _, _| {
             if let Some(id) = last_type_ident(resolved) {
-                let clean = strip_raw_ident(id);
+                let clean = ident_to_owned_stripped(id);
                 for cand in collect_alias_candidates(&clean, aliases) {
                     out.push(cand.to_owned());
                 }
@@ -282,12 +287,14 @@ fn audit_policy_or_issuer_impl(
     let Some(last) = trait_path.segments.last() else {
         return;
     };
-    let tr_name = strip_raw_ident(&last.ident);
     let is_single = trait_path.segments.len() == 1;
-    let is_deserialize = tr_name == "Deserialize"
-        || (is_single && alias_resolves_to(&tr_name, "Deserialize", aliases));
-    let is_clone =
-        tr_name == "Clone" || (is_single && alias_resolves_to(&tr_name, "Clone", aliases));
+    let (is_deserialize, is_clone) = with_stripped_ident(&last.ident, |tr_name| {
+        let is_de = tr_name == "Deserialize"
+            || (is_single && alias_resolves_to(tr_name, "Deserialize", aliases));
+        let is_cl =
+            tr_name == "Clone" || (is_single && alias_resolves_to(tr_name, "Clone", aliases));
+        (is_de, is_cl)
+    });
     if !is_deserialize && !is_clone {
         return;
     }

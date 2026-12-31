@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use syn::{Item, UseTree};
 
 use crate::ast::aliases::alias_resolves_to;
-use crate::shared::{ident_eq_raw, strip_raw_ident};
+use crate::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_ident};
 
 /// نوع الورقة المستخلصة أثناء اجتياز شجرة `syn::UseTree`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ where
     ) {
         match tree {
             UseTree::Path(p) => {
-                prefix.push(strip_raw_ident(&p.ident));
+                prefix.push(ident_to_owned_stripped(&p.ident));
                 inner(&p.tree, prefix, visitor);
                 prefix.pop();
             }
@@ -56,7 +56,7 @@ where
                         visitor(prefix, UseLeaf::Name { local });
                     }
                 } else {
-                    prefix.push(strip_raw_ident(&n.ident));
+                    prefix.push(ident_to_owned_stripped(&n.ident));
                     let local = prefix.last().map_or("", String::as_str);
                     visitor(prefix, UseLeaf::Name { local });
                     prefix.pop();
@@ -66,14 +66,15 @@ where
                 if r.rename == "_" {
                     return;
                 }
-                let alias = strip_raw_ident(&r.rename);
-                if r.ident == "self" {
-                    visitor(prefix, UseLeaf::Rename { local: &alias });
-                } else {
-                    prefix.push(strip_raw_ident(&r.ident));
-                    visitor(prefix, UseLeaf::Rename { local: &alias });
-                    prefix.pop();
-                }
+                with_stripped_ident(&r.rename, |alias| {
+                    if r.ident == "self" {
+                        visitor(prefix, UseLeaf::Rename { local: alias });
+                    } else {
+                        prefix.push(ident_to_owned_stripped(&r.ident));
+                        visitor(prefix, UseLeaf::Rename { local: alias });
+                        prefix.pop();
+                    }
+                });
             }
             UseTree::Glob(_) => {
                 visitor(prefix, UseLeaf::Glob);
@@ -315,8 +316,9 @@ impl UseAliasTable {
         if self.renames.is_empty() {
             return false;
         }
-        let start = strip_raw_ident(ident);
-        alias_resolves_to(&start, target, &self.renames)
+        with_stripped_ident(ident, |start| {
+            alias_resolves_to(start, target, &self.renames)
+        })
     }
 
     /// يعيد أول هدف من `targets` يطابقه المعرّف `ident` مباشرةً أو عبر `use ... as Alias`.
@@ -352,26 +354,28 @@ impl UseAliasTable {
             return false;
         }
         if len >= 2 {
-            let p_seg = strip_raw_ident(&path.segments[len - 2].ident);
-            let l_seg = strip_raw_ident(&path.segments[len - 1].ident);
-            return l_seg == leaf && self.segment_resolves_to_name(&p_seg, parent);
+            return ident_eq_raw(&path.segments[len - 1].ident, leaf)
+                && with_stripped_ident(&path.segments[len - 2].ident, |p_seg| {
+                    self.segment_resolves_to_name(p_seg, parent)
+                });
         }
-        let single = strip_raw_ident(&path.segments[0].ident);
-        if let Some(paths) = self.imports.get(&single)
-            && paths.iter().any(|full| {
-                let mut parts = full.rsplit("::");
-                let Some(last) = parts.next() else {
-                    return false;
-                };
-                let Some(prev) = parts.next() else {
-                    return false;
-                };
-                last == leaf && self.segment_resolves_to_name(prev, parent)
-            })
-        {
-            return true;
-        }
-        single == leaf && self.glob_imports_suffix(&[parent])
+        with_stripped_ident(&path.segments[0].ident, |single| {
+            if let Some(paths) = self.imports.get(single)
+                && paths.iter().any(|full| {
+                    let mut parts = full.rsplit("::");
+                    let Some(last) = parts.next() else {
+                        return false;
+                    };
+                    let Some(prev) = parts.next() else {
+                        return false;
+                    };
+                    last == leaf && self.segment_resolves_to_name(prev, parent)
+                })
+            {
+                return true;
+            }
+            single == leaf && self.glob_imports_suffix(&[parent])
+        })
     }
 
     /// يعيد اسم المتغيّر إن كان المسار `path` يشير إلى أحد متغيّرات التعداد `enum_name`
@@ -383,31 +387,34 @@ impl UseAliasTable {
             return None;
         }
         if len >= 2 {
-            let p_seg = strip_raw_ident(&path.segments[len - 2].ident);
-            if self.segment_resolves_to_name(&p_seg, enum_name) {
-                return Some(strip_raw_ident(&path.segments[len - 1].ident));
+            let matches_parent = with_stripped_ident(&path.segments[len - 2].ident, |p_seg| {
+                self.segment_resolves_to_name(p_seg, enum_name)
+            });
+            if matches_parent {
+                return Some(ident_to_owned_stripped(&path.segments[len - 1].ident));
             }
             return None;
         }
-        let single = strip_raw_ident(&path.segments[0].ident);
-        if let Some(paths) = self.imports.get(&single) {
-            for full in paths {
-                let mut parts = full.rsplit("::");
-                if let (Some(var), Some(prev)) = (parts.next(), parts.next())
-                    && self.segment_resolves_to_name(prev, enum_name)
-                {
-                    return Some(var.to_owned());
+        with_stripped_ident(&path.segments[0].ident, |single| {
+            if let Some(paths) = self.imports.get(single) {
+                for full in paths {
+                    let mut parts = full.rsplit("::");
+                    if let (Some(var), Some(prev)) = (parts.next(), parts.next())
+                        && self.segment_resolves_to_name(prev, enum_name)
+                    {
+                        return Some(var.to_owned());
+                    }
                 }
             }
-        }
-        if self.glob_imports_suffix(&[enum_name])
-            && single
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase())
-        {
-            return Some(single);
-        }
-        None
+            if self.glob_imports_suffix(&[enum_name])
+                && single
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase())
+            {
+                return Some(single.to_owned());
+            }
+            None
+        })
     }
 }

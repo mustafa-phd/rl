@@ -7,7 +7,7 @@ use syn::{BinOp, Expr, ImplItem, ItemImpl, Member, Pat};
 use super::super::GuardedStructInfo;
 use super::{expr_root_ident, extend_pat_idents, field_access_is_secret, unwrap_expr};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{ident_in_raw, ident_in_stripped_string_set, with_stripped_ident};
 
 enum ScanMode<'a> {
     DebugRead(HashSet<String>),
@@ -53,10 +53,7 @@ impl SecretBodyScan<'_> {
             }
             AstEvent::ExprMethodCall(mc) => {
                 if matches!(self.mode, ScanMode::DebugRead(_))
-                    && matches!(
-                        mc.method.to_string().as_str(),
-                        "len" | "is_empty" | "capacity"
-                    )
+                    && ident_in_raw(&mc.method, &["len", "is_empty", "capacity"])
                     && mc.args.is_empty()
                 {
                     return WalkAction::SkipChildren;
@@ -86,7 +83,7 @@ impl SecretBodyScan<'_> {
                     && ep
                         .path
                         .get_ident()
-                        .is_some_and(|id| tainted.contains(&id.to_string()))
+                        .is_some_and(|id| ident_in_stripped_string_set(id, tainted))
                 {
                     self.found = true;
                     return WalkAction::Break;
@@ -97,7 +94,7 @@ impl SecretBodyScan<'_> {
                 let hit = matches!(self.mode, ScanMode::DebugRead(_))
                     && match pat {
                         Pat::Struct(ps) => ps.fields.iter().any(|fp| {
-                            matches!(&fp.member, Member::Named(id) if self.info.has_secret_pat_field(&ps.path, &strip_raw_ident(id)))
+                            matches!(&fp.member, Member::Named(id) if with_stripped_ident(id, |name| self.info.has_secret_pat_field(&ps.path, name)))
                                 && !matches!(fp.pat.as_ref(), Pat::Wild(_))
                         }),
                         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
@@ -201,7 +198,7 @@ fn collect_destructured_secret_idents(
             .iter()
             .for_each(|e| collect_destructured_secret_idents(e, info, out)),
         Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
-            if matches!(&fp.member, Member::Named(id) if info.has_secret_pat_field(&ps.path, &strip_raw_ident(id)))
+            if matches!(&fp.member, Member::Named(id) if with_stripped_ident(id, |name| info.has_secret_pat_field(&ps.path, name)))
             {
                 extend_pat_idents(&fp.pat, out);
             }

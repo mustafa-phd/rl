@@ -1,6 +1,6 @@
 //! القائمة البيضاء المغلقة للأساليب غير القابلة للذعر مقيَّدةً بنوع المستقبِل المُثبَت (`ProvenType`).
 
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::with_stripped_ident;
 use syn::{Expr, Lit, UnOp};
 
 use super::FileFfiContext;
@@ -130,19 +130,20 @@ pub(super) fn method_is_infallible(
     mod_path: &[String],
 ) -> bool {
     let recv = infer_expr_type(&mc.receiver, env, ctx, mod_path);
-    let n = strip_raw_ident(&mc.method);
-    if n == "clamp" {
-        return matches!(recv, ProvenType::PrimitiveInt | ProvenType::PrimitiveFloat)
-            && clamp_call_is_infallible(mc);
-    }
-    if PTR_INFALLIBLE_METHODS.contains(&n.as_str()) {
-        return recv == ProvenType::RawPtr;
-    }
-    if INT_INFALLIBLE_METHODS.contains(&n.as_str()) {
-        return recv == ProvenType::PrimitiveInt;
-    }
-    if OPTION_INFALLIBLE_METHODS.contains(&n.as_str()) {
-        return recv == ProvenType::OptionPrimitive;
-    }
-    false
+    with_stripped_ident(&mc.method, |n| {
+        if n == "clamp" {
+            return matches!(recv, ProvenType::PrimitiveInt | ProvenType::PrimitiveFloat)
+                && clamp_call_is_infallible(mc);
+        }
+        if PTR_INFALLIBLE_METHODS.contains(&n) {
+            return recv == ProvenType::RawPtr;
+        }
+        if INT_INFALLIBLE_METHODS.contains(&n) {
+            return recv == ProvenType::PrimitiveInt;
+        }
+        if OPTION_INFALLIBLE_METHODS.contains(&n) {
+            return recv == ProvenType::OptionPrimitive;
+        }
+        false
+    })
 }

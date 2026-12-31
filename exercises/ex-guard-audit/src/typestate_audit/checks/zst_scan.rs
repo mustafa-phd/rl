@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use ex_ast_core::shared::ident_in_string_set;
+
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use syn::{GenericArgument, Item, PathArguments, ReturnType, Type};
@@ -21,7 +23,7 @@ fn scan_cursor_for_struct_and_zst(
             if !*saw_struct && id == struct_name {
                 *saw_struct = true;
             }
-            if !*saw_zst && zst_structs.contains(&id.to_string()) {
+            if !*saw_zst && ident_in_string_set(&id, zst_structs) {
                 *saw_zst = true;
             }
             cursor = next;
