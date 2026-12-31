@@ -495,6 +495,91 @@ fn quorum_certificate_try_new_and_cluster_matching_reject_invalid_signers() {
         5,
     )
     .expect("valid for 5-node cluster");
-    replica.observe_commit_qc(&foreign_commit_qc);
+    assert_eq!(replica.observe_commit_qc(&foreign_commit_qc), Ok(false));
     assert!(replica.committed().is_empty());
+    assert_observe_commit_qc_preserves_first_commit_and_handles_idempotent_and_invalid_qcs();
+}
+
+fn assert_observe_commit_qc_preserves_first_commit_and_handles_idempotent_and_invalid_qcs() {
+    let mut replica =
+        BftReplica::try_new(r(0), ReplicaBehavior::Honest, 3, 4).expect("valid replica");
+
+    let commit_a = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xAA),
+        SignerSet::try_from([r(0), r(1), r(2)]).unwrap(),
+        3,
+        4,
+    )
+    .expect("valid commit QC for block A");
+    assert_eq!(replica.observe_commit_qc(&commit_a), Ok(true));
+    assert_eq!(replica.committed().get(&v(1)), Some(&b(0xAA)));
+
+    // إعادة استلام شهادة صالحة لنفس (view, block_id) عملية متكافئة (idempotent) تعيد Ok(false)
+    let commit_a_alt_signers = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xAA),
+        SignerSet::try_from([r(0), r(2), r(3)]).unwrap(),
+        3,
+        4,
+    )
+    .expect("valid duplicate commit QC for block A");
+    assert_eq!(replica.observe_commit_qc(&commit_a_alt_signers), Ok(false));
+    assert_eq!(replica.committed().get(&v(1)), Some(&b(0xAA)));
+
+    // شهادة Commit صالحة لكتلة مخالفة في نفس الجولة تُرفض بـ ConflictingCommitQc دون استبدال القرار الأول
+    let commit_b = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xBB),
+        SignerSet::try_from([r(0), r(1), r(3)]).unwrap(),
+        3,
+        4,
+    )
+    .expect("valid conflicting commit QC for block B");
+    assert_eq!(
+        replica.observe_commit_qc(&commit_b),
+        Err(BftError::ConflictingCommitQc {
+            replica: r(0),
+            view: v(1),
+            existing_block: b(0xAA),
+            conflicting_block: b(0xBB),
+        })
+    );
+    assert_eq!(replica.committed().get(&v(1)), Some(&b(0xAA)));
+
+    // الشهادات غير الصالحة (مرحلة Prepare أو نصاب ناقص أو موقّع أجنبي) تعيد Ok(false) دون تغيير الحالة
+    let wrong_phase = QuorumCertificate::try_new(
+        v(1),
+        Phase::Prepare,
+        b(0xCC),
+        SignerSet::try_from([r(0), r(1), r(2)]).unwrap(),
+        3,
+        4,
+    )
+    .expect("valid prepare QC");
+    let under_quorum = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xCC),
+        SignerSet::try_from([r(0), r(1)]).unwrap(),
+        2,
+        4,
+    )
+    .expect("valid for quorum=2 cluster");
+    let foreign_signer = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xCC),
+        SignerSet::try_from([r(0), r(1), r(4)]).unwrap(),
+        3,
+        5,
+    )
+    .expect("valid for 5-node cluster");
+    for invalid_qc in [&wrong_phase, &under_quorum, &foreign_signer] {
+        assert_eq!(replica.observe_commit_qc(invalid_qc), Ok(false));
+    }
+    assert_eq!(replica.committed().get(&v(1)), Some(&b(0xAA)));
 }

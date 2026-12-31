@@ -10,10 +10,10 @@ use super::checkpoint::{
     decode_snapshot_with_limits, encode_checkpoint_data_into, encode_snapshot,
     extract_checkpoint_data_into, open_store_blocking_with_limits,
 };
-use super::state::StoreInner;
+use super::state::{StoreInner, plan_claim_locked};
 use super::types::{
-    CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, JobId, JobStatus, LeaseToken, LeasedJob,
-    StoreError,
+    CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, JobId, JobRecord, JobStatus, LeaseToken,
+    LeasedJob, StoreError,
 };
 use super::wal::{
     SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WalEntry,
@@ -171,6 +171,128 @@ fn snapshot_fingerprint(store: &DurableJobStore) -> String {
         "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
         inner.next_id, inner.next_lease_token, inner.queued_index, inner.leased_index, by_key, jobs
     )
+}
+
+fn build_snapshot_with_attempts(
+    attempts: u32,
+    max_attempts: u32,
+    leased: bool,
+    now_ms: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(SNAPSHOT_MAGIC);
+    out.extend_from_slice(&2u64.to_le_bytes()); // next_id
+    out.extend_from_slice(&2u64.to_le_bytes()); // next_lease_token
+    out.extend_from_slice(&1u64.to_le_bytes()); // checkpoint_wal_seq
+    out.extend_from_slice(&1u64.to_le_bytes()); // job_count = 1
+
+    out.extend_from_slice(&1u64.to_le_bytes()); // id = 1
+    push_len_prefixed_str(&mut out, "attempts:bounds");
+    push_len_prefixed_str(&mut out, "payload");
+    out.extend_from_slice(&attempts.to_le_bytes());
+    out.extend_from_slice(&max_attempts.to_le_bytes());
+    out.extend_from_slice(&now_ms.to_le_bytes());
+    if leased {
+        out.push(1); // JobStatus::Leased
+        push_len_prefixed_str(&mut out, "worker-1");
+        out.extend_from_slice(&1u64.to_le_bytes()); // lease_token
+        out.extend_from_slice(&(now_ms + 1_000).to_le_bytes());
+    } else {
+        out.push(0); // JobStatus::Queued
+    }
+    let crc = crc32_ieee(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+fn assert_decode_snapshot_enforces_attempt_bounds(now: Instant, now_ms: u64) {
+    // 1) Queued: attempts == 0 مع max_attempts == 1 صالح، بينما attempts >= max_attempts يُرفض
+    let valid_queued = build_snapshot_with_attempts(0, 1, false, now_ms);
+    let decoded_queued = decode_snapshot(&valid_queued, now, now_ms)
+        .expect("queued job with attempts == 0 is valid");
+    assert_eq!(decoded_queued.jobs.get(&jid(1)).unwrap().attempts, 0);
+
+    for bad_attempts in [1, 3, u32::MAX] {
+        let bad_queued = build_snapshot_with_attempts(bad_attempts, 1, false, now_ms);
+        let err = decode_snapshot(&bad_queued, now, now_ms)
+            .err()
+            .expect("queued job with attempts >= max_attempts must fail closed");
+        assert!(matches!(err, StoreError::Persistence(_)));
+    }
+
+    // 2) Leased: 1..=max_attempts صالح (بما في ذلك الحد الأعلى attempts == max_attempts)،
+    //    بينما attempts == 0 أو attempts > max_attempts يُرفض
+    let valid_leased = build_snapshot_with_attempts(3, 3, true, now_ms);
+    let decoded_leased = decode_snapshot(&valid_leased, now, now_ms)
+        .expect("leased job with attempts == max_attempts is valid");
+    assert_eq!(decoded_leased.jobs.get(&jid(1)).unwrap().attempts, 3);
+
+    for bad_attempts in [0, 4, u32::MAX] {
+        let bad_leased = build_snapshot_with_attempts(bad_attempts, 3, true, now_ms);
+        let err = decode_snapshot(&bad_leased, now, now_ms)
+            .err()
+            .expect("leased job with attempts == 0 or > max_attempts must fail closed");
+        assert!(matches!(err, StoreError::Persistence(_)));
+    }
+}
+
+fn assert_plan_claim_locked_routes_exhausted_queued_jobs_to_dlq_without_overflow() {
+    let now = Instant::now();
+    let mut inner = StoreInner {
+        next_id: NonZeroU64::new(4).unwrap(),
+        ..Default::default()
+    };
+
+    let jobs = [
+        (jid(1), "exhausted:u32max", u32::MAX, NonZeroU32::MAX),
+        (jid(2), "exhausted:bound", 2, ATTEMPTS_2),
+        (jid(3), "claimable:fresh", 0, ATTEMPTS_2),
+    ];
+    for (id, key, attempts, max_attempts) in jobs {
+        let key_arc: Arc<str> = Arc::from(key);
+        inner.by_idempotency_key.insert(Arc::clone(&key_arc), id);
+        inner.queued_index.insert((now, id));
+        inner.jobs.insert(
+            id,
+            JobRecord {
+                id,
+                idempotency_key: key_arc,
+                payload: Arc::from("payload"),
+                status: JobStatus::Queued,
+                attempts,
+                max_attempts,
+                run_at: now,
+            },
+        );
+    }
+
+    let plan = plan_claim_locked(&inner, now)
+        .expect("exhausted Queued jobs including attempts == u32::MAX must not overflow");
+    assert_eq!(
+        plan.expired_dlq,
+        vec![(jid(1), NonZeroU32::MAX), (jid(2), ATTEMPTS_2)]
+    );
+    let cand = plan
+        .candidate
+        .expect("valid due Queued job after exhausted entries must still be selected");
+    assert_eq!(cand.id, jid(3));
+    assert_eq!(cand.next_attempt, 1);
+
+    let leased = inner
+        .apply_in_memory_claim("worker-1", Duration::from_secs(30), now)
+        .expect("in-memory claim must succeed")
+        .expect("valid due Queued job must be leased");
+    assert_eq!(leased.id(), jid(3));
+    assert_eq!(leased.attempt(), 1);
+    assert!(matches!(
+        inner.jobs.get(&jid(1)).unwrap().status,
+        JobStatus::DeadLetter { .. }
+    ));
+    assert!(matches!(
+        inner.jobs.get(&jid(2)).unwrap().status,
+        JobStatus::DeadLetter { .. }
+    ));
+    assert!(inner.queued_index.is_empty());
 }
 
 #[path = "unit_tests/tests_checkpoint.rs"]

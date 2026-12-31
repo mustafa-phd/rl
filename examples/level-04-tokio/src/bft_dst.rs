@@ -235,7 +235,7 @@ impl BftCluster {
                     node_count,
                 )?;
                 for replica in &mut self.replicas {
-                    replica.observe_commit_qc(&commit_qc);
+                    let _ = replica.observe_commit_qc(&commit_qc);
                 }
                 commit_qcs.try_push(commit_qc);
             }
@@ -403,7 +403,7 @@ impl BftCluster {
                 )?;
                 for &id in honest_splits[slot] {
                     if let Some(replica) = self.replicas.get_mut(id.get()) {
-                        replica.observe_commit_qc(&qc);
+                        let _ = replica.observe_commit_qc(&qc);
                     }
                 }
                 commit_qcs.try_push(qc);
