@@ -124,8 +124,9 @@ pub(super) async fn admin_update_content(
     actor: CsrfAuthorizedActor<CanEditPost>,
     Path(content_id): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<UpdateContentRequest>,
+    req: ValidatedJson<UpdateContentRequest>,
 ) -> Result<Response, CmsError> {
+    let req = req.into_inner();
     // Author is strictly scoped to own content at the SQL WHERE boundary (returns 404 on IDOR).
     let require_author = match actor.projection() {
         EditScope::Any => None,

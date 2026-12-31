@@ -12,7 +12,7 @@ use pulldown_cmark::{Options, Parser, html};
 use token_primitives::base64url_encode_into;
 
 use crate::error::CmsError;
-pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce};
+pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce, CspNonceError};
 
 /// Default maximum number of cached published posts in [`SanitizedHtmlCache`].
 pub const DEFAULT_HTML_CACHE_MAX_ENTRIES: usize = 256;
@@ -58,14 +58,8 @@ pub fn generate_csp_nonce() -> Result<CspNonce, CmsError> {
 /// Builds a strict `Content-Security-Policy` header forbidding `unsafe-inline`,
 /// `<object>`, and clickjacking (`frame-ancestors 'none'`) in a fixed stack buffer
 /// with zero heap allocations.
-pub fn build_csp_header(nonce: &str) -> CspHeader {
-    match CspHeader::try_from_nonce(nonce) {
-        Ok(header) => header,
-        Err(_) => panic!(
-            "CSP nonce exceeds fixed stack buffer capacity ({} > {CSP_NONCE_LEN})",
-            nonce.len()
-        ),
-    }
+pub fn build_csp_header(nonce: &CspNonce) -> CspHeader {
+    CspHeader::from_nonce(nonce)
 }
 
 /// Shared pre-sanitized HTML body produced exclusively by [`render_markdown_safe`].

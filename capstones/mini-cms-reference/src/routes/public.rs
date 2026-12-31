@@ -18,7 +18,9 @@ use crate::error::CmsError;
 use crate::media::{MEDIA_CSP_HEADER, MEDIA_NOSNIFF_HEADER};
 use crate::routes::ContentWithRevisionResponse;
 use crate::routes::extractors::ClientSourceIp;
-use crate::templates::{PostListTemplate, PostPageTemplate, build_csp_header, generate_csp_nonce};
+use crate::templates::{
+    CspNonce, PostListTemplate, PostPageTemplate, build_csp_header, generate_csp_nonce,
+};
 
 const HEALTHZ_JSON: &[u8] = br#"{"status":"ok"}"#;
 const READYZ_JSON: &[u8] = br#"{"status":"ready"}"#;
@@ -243,7 +245,7 @@ fn build_location_header(prefix: &str, slug: &str) -> Result<HeaderValue, CmsErr
     header.map_err(|_| CmsError::Internal(Cow::Borrowed("invalid redirect location")))
 }
 
-fn apply_html_security_headers(headers: &mut HeaderMap, nonce: &str) -> Result<(), CmsError> {
+fn apply_html_security_headers(headers: &mut HeaderMap, nonce: &CspNonce) -> Result<(), CmsError> {
     let csp = build_csp_header(nonce);
     headers.insert(
         CONTENT_SECURITY_POLICY,

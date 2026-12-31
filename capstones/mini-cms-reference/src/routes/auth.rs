@@ -17,7 +17,7 @@ use crate::CmsAppState;
 use crate::auth::{extract_session_cookie_from_headers, verify_password};
 use crate::blocking::BoundedBlockingExecutor;
 use crate::error::CmsError;
-use crate::routes::extractors::{ClientSourceIp, CsrfActor};
+use crate::routes::extractors::{ClientSourceIp, CsrfActor, ValidatedJson};
 use crate::routes::{LoginRequest, LoginResponse, request_id_from_headers};
 
 /// Precomputed static Argon2id PHC hash (`m=19456, t=2, p=1, v=19`) used for constant-cost
@@ -88,8 +88,9 @@ pub(super) async fn login_handler(
     State(state): State<CmsAppState>,
     source_ip: ClientSourceIp,
     headers: HeaderMap,
-    Json(mut req): Json<LoginRequest>,
+    req: ValidatedJson<LoginRequest>,
 ) -> Result<Response, CmsError> {
+    let mut req = req.into_inner();
     check_login_rate_limits(&state, source_ip, &req.username)?;
 
     let password = Zeroizing::new(std::mem::take(&mut req.password));

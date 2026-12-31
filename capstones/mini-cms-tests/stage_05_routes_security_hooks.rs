@@ -474,3 +474,5 @@ async fn publish_idempotency_and_forbidden_term_hook() {
 mod media_and_security;
 #[path = "stage_05_routes_security_hooks/public_caching.rs"]
 mod public_caching;
+#[path = "stage_05_routes_security_hooks/validated_json.rs"]
+mod validated_json;

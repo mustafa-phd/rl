@@ -1,6 +1,5 @@
 //! معالجات واجهة الإدارة المصادَق عليها والمحمية بمستخرجات الحالة النمطية — قوالب البدء للمرحلة 5.
 
-use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -29,7 +28,7 @@ pub(super) async fn admin_update_content(
     actor: CsrfAuthorizedActor<CanEditPost>,
     Path(content_id): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<UpdateContentRequest>,
+    req: ValidatedJson<UpdateContentRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (state, actor, content_id, headers, req);
     todo!(
