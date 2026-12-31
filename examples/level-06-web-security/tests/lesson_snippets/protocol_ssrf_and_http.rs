@@ -232,8 +232,9 @@ async fn l65_send_pinned_https_request_blocks_ssrf_and_verifies_real_reqwest_url
 
 #[test]
 fn l65_http1_and_chunked_smuggling_guards() {
-    use l65_chunked_body_iter::{ChunkParseError, ChunkedBodyIter};
+    use l65_chunked_body_iter::{ChunkParseError, ChunkedBodyIter, ChunkedDecodeLimits};
 
+    let limits = ChunkedDecodeLimits::default();
     l65_chunked_body_iter::run();
     for bad in [
         b"+4\r\nRust\r\n0\r\n\r\n".as_slice(),
@@ -241,17 +242,17 @@ fn l65_http1_and_chunked_smuggling_guards() {
         b" 4\r\nRust\r\n0\r\n\r\n".as_slice(),
         b"0x4\r\nRust\r\n0\r\n\r\n".as_slice(),
     ] {
-        assert!(ChunkedBodyIter::new(bad, 1024).next_chunk().is_err());
+        assert!(ChunkedBodyIter::new(bad, limits).next_chunk().is_err());
     }
     assert_eq!(
-        ChunkedBodyIter::new(b"", 1024).next_chunk(),
+        ChunkedBodyIter::new(b"", limits).next_chunk(),
         Err(ChunkParseError::TruncatedSize)
     );
     assert_eq!(
-        ChunkedBodyIter::new(b"4\r\nRu", 1024).next_chunk(),
+        ChunkedBodyIter::new(b"4\r\nRu", limits).next_chunk(),
         Err(ChunkParseError::TruncatedPayload)
     );
-    let mut eof_after = ChunkedBodyIter::new(b"4\r\nRust\r\n", 1024);
+    let mut eof_after = ChunkedBodyIter::new(b"4\r\nRust\r\n", limits);
     assert_eq!(eof_after.next_chunk(), Ok(Some(b"Rust".as_slice())));
     assert_eq!(eof_after.next_chunk(), Err(ChunkParseError::TruncatedSize));
 

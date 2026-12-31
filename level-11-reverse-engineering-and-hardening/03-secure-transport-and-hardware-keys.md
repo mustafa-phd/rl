@@ -94,36 +94,35 @@ fn main() -> Result<(), vault::VaultError> {
 }
 ```
 
-ثانيًا، نغلّف `HmacVault` ببنية `RateLimitedVault` تفرض مرجعًا حصريًا متغيّرًا `&mut self` في `sign` لحساب الحصة المستهلكة `ops` وإيقاف أي «عرّاف توقيع» قبل تجاوز `max_ops`:
+ثانيًا، نغلّف **`HmacVault`** تغليفًا ملموسًا غير عام (`RateLimitedVault`) بدل معامل نوع عام `V` قد يُمرِّر نوعًا لا يلتزم بعزل المفتاح أو بمقبض `VaultKeyRef`؛ فيضمن `RateLimitedVault::new(inner: HmacVault, max_ops: u32)` تصفير الخزنة تلقائيًا عبر `ZeroizeOnDrop`، وتفرض `sign(&mut self, ...)` مرجعًا حصريًا متغيّرًا لحساب الحصة المستهلكة `ops` وإيقاف أي «عرّاف توقيع» فور بلوغ `max_ops` بخطأ `VaultError::RateLimitExceeded`:
 
 ```rust
-// [خارجي: يتطلب حزمة zeroize والوحدة vault أعلاه]
+// [خارجي: يتطلب level_11_security و secret_primitives و zeroize]
+use level_11_security::vault::{HmacVault, VaultError, VaultKeyRef};
+use secret_primitives::CtDigest32;
 use zeroize::ZeroizeOnDrop;
 
 #[derive(ZeroizeOnDrop)]
-pub struct RateLimitedVault<V: zeroize::ZeroizeOnDrop> {
-    inner: V,
+pub struct RateLimitedVault {
+    inner: HmacVault,
     #[zeroize(skip)]
     ops: u32,
     #[zeroize(skip)]
     max_ops: u32,
 }
 
-impl<V: zeroize::ZeroizeOnDrop> RateLimitedVault<V> {
-    pub const fn new(inner: V, max_ops: u32) -> Self {
+impl RateLimitedVault {
+    pub const fn new(inner: HmacVault, max_ops: u32) -> Self {
         Self { inner, ops: 0, max_ops }
     }
 
-    pub fn sign_with<E, F>(&mut self, limit_err: E, sign_fn: F) -> Result<[u8; 32], E>
-    where
-        F: FnOnce(&V) -> Result<[u8; 32], E>,
-    {
+    pub fn sign(&mut self, handle: &VaultKeyRef, message: &[u8]) -> Result<CtDigest32, VaultError> {
         if self.ops >= self.max_ops {
-            return Err(limit_err);
+            return Err(VaultError::RateLimitExceeded);
         }
-        let digest = sign_fn(&self.inner)?;
+        let tag = self.inner.sign(handle, message)?;
         self.ops += 1;
-        Ok(digest)
+        Ok(tag)
     }
 }
 ```

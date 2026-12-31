@@ -276,16 +276,24 @@ pub fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
 
 رفض محارف التحكم و`?` و`#` و`\` ومقطع `..` داخل `validate_raw_prefix` يضمن ألا تتسرب بادئة معطوبة أو محاولة اجتياز مجلد أب إلى المسارات بعد إقلاع الخادم أصلًا.
 
-بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/` ورفض أي مقطع `..`:
+بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new(prefix: impl AsRef<str>)`**: قبول **`impl AsRef<str>`** بدل تضييق التوقيع إلى `&str` يتيح للمستدعي تمرير `&'static str` أو `String` أو `Arc<str>` بسلاسة دون إجباره على استعارة يدوية أو تخصيص إضافي، بينما يعيد `PrefixError` المهيكل سبب الرفض بدقة بين `InvalidByte` و`ParentDirSegment` قبل توحيد الشرطات:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct PrefixError;
+enum PrefixError {
+    InvalidByte,
+    ParentDirSegment,
+}
 struct PrefixLayer(String);
 impl PrefixLayer {
-    fn try_new(raw: &str) -> Result<Self, PrefixError> {
+    fn try_new(prefix: impl AsRef<str>) -> Result<Self, PrefixError> {
+        let raw = prefix.as_ref();
+        let bad = |byte: u8| byte.is_ascii_control() || matches!(byte, b' ' | b'?' | b'#' | b'\\');
+        if raw.bytes().any(bad) {
+            return Err(PrefixError::InvalidByte);
+        }
         if raw.split('/').any(|segment| segment == "..") {
-            return Err(PrefixError);
+            return Err(PrefixError::ParentDirSegment);
         }
         let trimmed = raw.trim_end_matches('/');
         let normalized = if trimmed.is_empty() || trimmed.starts_with('/') {
@@ -297,10 +305,12 @@ impl PrefixLayer {
     }
 }
 assert_eq!(PrefixLayer::try_new("/api/v1/").unwrap().0, "/api/v1");
-assert_eq!(PrefixLayer::try_new("/api/../admin").err(), Some(PrefixError));
+assert_eq!(PrefixLayer::try_new(String::from("api/v1/")).unwrap().0, "/api/v1");
+assert_eq!(PrefixLayer::try_new("/api/../admin").err(), Some(PrefixError::ParentDirSegment));
+assert_eq!(PrefixLayer::try_new("/api/v1?x=1").err(), Some(PrefixError::InvalidByte));
 ```
 
-يثبّت الباني `PrefixLayer::try_new` ثابتين معًا قبل استقبال أي طلب: لا يمكن إنشاء بادئة تحوي `..`، وتُوحَّد النهاية بـ `trim_end_matches('/')` بحيث لا تتضاعف الشرطات (`//`) عند دمج المسارات لاحقًا.
+يثبّت الباني `PrefixLayer::try_new` ثلاثة ثوابت معًا عند الإقلاع: قبول أي سلسلة عبر `impl AsRef<str>`، ورفض بايتات التحكم أو `?`/`#`/`\` أو مقطع `..` بخطأ مهيكل `PrefixError`، وتوحيد النهاية بـ `trim_end_matches('/')` بحيث لا تتضاعف الشرطات (`//`) عند دمج المسارات لاحقًا.
 
 ### 4.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
 

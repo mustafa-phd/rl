@@ -50,7 +50,7 @@ fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
     use l203_tcp_fsm::tcp_fsm::{TcpConnection, TransportError};
 
     l203_tcp_fsm::run();
-    let listener = TcpConnection::listen(5_000);
+    let listener = TcpConnection::listen(5_000, 65_535);
     let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
     assert_eq!(syn_ack, (5_000, 1_001));
     assert_eq!(syn_rcvd.next_expected_client_seq(), 1_001);
@@ -377,7 +377,7 @@ fn l20_companion_crate_parity_and_expanded_network_snippets() {
 
     let crate_listener = CrateTcpConn::listen(5_000, 65_535);
     let (_crate_syn, crate_syn_ack) = crate_listener.on_syn(1_000);
-    let snippet_listener = l203_tcp_fsm::tcp_fsm::TcpConnection::listen(5_000);
+    let snippet_listener = l203_tcp_fsm::tcp_fsm::TcpConnection::listen(5_000, 65_535);
     let (_snippet_syn, snippet_syn_ack) = snippet_listener.on_syn(1_000);
     assert_eq!(crate_syn_ack, snippet_syn_ack);
 }

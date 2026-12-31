@@ -232,11 +232,11 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 ## 2. مثال عملي: عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
 
-استرجاع فاتورة من مصفوفة عامة دون تغليفها بـ `TenantScoped<T>` أو باستخدام علم `admin: bool` خام يعرّضك لتمرير سجل لمستأجر آخر أو تزوير صلاحية المدير.
+استرجاع فاتورة من مصفوفة عامة دون تغليفها بـ `TenantScoped<T>`، أو الاكتفاء بفحص `tenant_id` دون ربط المورد بـ `owner_id`، يترك ثغرة **تصعيد أفقي (`IDOR` / `BOLA`)** تمكّن مستخدمًا عاديًا من قراءة فواتير زميله داخل المستأجر نفسه.
 
-`TenantScoped<T>` مثل خزنة أمانات في فندق لا تُفتح إلا ببطاقة الغرفة المطابقة لرقم الطابق (`tenant_id`)؛ حتى مدير الطابق لا يفتح خزائن طابق آخر. **حدّ التشبيه:** في قاعدة البيانات نُردف هذا العزل بسياسة **أمن مستوى الصفوف في PostgreSQL (`RLS` — Row-Level Security)**.
+`TenantScoped<T>` مثل خزنة أمانات في فندق لا تُفتح إلا ببطاقة تطابق رقم الطابق (`tenant_id`) ورقم الغرفة (`owner_id`) معًا — أو ببطاقة مدير الطابق نفسه (`Role::Admin`) دون أن تفتح خزائن أي طابق آخر. **حدّ التشبيه:** في قاعدة البيانات نُردف هذا العزل بسياسة **أمن مستوى الصفوف في PostgreSQL (`RLS` — Row-Level Security)**.
 
-نوحّد هنا `Actor` و`AuthIssuer` المختوم وغلاف **`TenantScoped<T>`** في وحدة واحدة، فلا يُبنى `Actor` إلا عبر `AuthIssuer::verify` ولا يُقرأ المورد إلا عند تطابق المستأجر:
+نوحّد هنا `Actor` و`AuthIssuer` المختوم وغلاف **`TenantScoped<T>`** في وحدة واحدة: يفرض الباني `TenantScoped::new(tenant_id, owner_id, inner)` ربط المورد بالمستأجر والمالك منذ لحظة إنشائه، وتفرّق `access` بدقة بين `AccessError::CrossTenantDenied` (اختلاف المستأجر) و`AccessError::Forbidden` (نفس المستأجر لكن الفاعل ليس المالك ولا `Role::Admin`):
 
 ```rust,lib
 pub mod tenant_vault {
@@ -248,6 +248,7 @@ pub mod tenant_vault {
 
     pub struct Actor {
         tenant_id: u64,
+        user_id: u64,
         role: Role,
     }
 
@@ -259,37 +260,37 @@ pub mod tenant_vault {
 
     pub struct AuthIssuer(());
     pub const ISSUER: AuthIssuer = AuthIssuer(());
-
     impl AuthIssuer {
         pub fn verify(&self, token: &str) -> Option<Actor> {
             match token {
-                "tok-admin-1" => Some(Actor { tenant_id: 1, role: Role::Admin }),
-                "tok-member-1" => Some(Actor { tenant_id: 1, role: Role::Member }),
+                "tok-admin-1" => Some(Actor { tenant_id: 1, user_id: 1, role: Role::Admin }),
+                "tok-member-1" => Some(Actor { tenant_id: 1, user_id: 10, role: Role::Member }),
                 _ => None,
             }
         }
     }
-
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AccessError {
         CrossTenantDenied,
+        Forbidden,
     }
-
     pub struct TenantScoped<T> {
         tenant_id: u64,
-        resource: T,
+        owner_id: u64,
+        inner: T,
     }
-
     impl<T> TenantScoped<T> {
-        pub fn new(tenant_id: u64, resource: T) -> Self {
-            Self { tenant_id, resource }
+        pub fn new(tenant_id: u64, owner_id: u64, inner: T) -> Self {
+            Self { tenant_id, owner_id, inner }
         }
-
         pub fn access(&self, actor: &Actor) -> Result<&T, AccessError> {
-            if self.tenant_id == actor.tenant_id {
-                Ok(&self.resource)
+            if actor.tenant_id != self.tenant_id {
+                return Err(AccessError::CrossTenantDenied);
+            }
+            if actor.user_id == self.owner_id || actor.role == Role::Admin {
+                Ok(&self.inner)
             } else {
-                Err(AccessError::CrossTenantDenied)
+                Err(AccessError::Forbidden)
             }
         }
     }

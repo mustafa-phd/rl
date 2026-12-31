@@ -212,7 +212,7 @@ replacements = [
 [[snippet]]
 module = "l113_ext_rate_limited_vault"
 lesson = "03-secure-transport-and-hardware-keys.md"
-needles = ["pub struct RateLimitedVault<V: zeroize::ZeroizeOnDrop>"]
+needles = ["pub struct RateLimitedVault {"]
 
 [[snippet]]
 module = "l113_ext_hmac_vault_verify"

@@ -314,23 +314,37 @@ pub fn derive_c2s_key(
 
 ```rust
 mod kms {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum KekHandleError {
+        ZeroSlotId,
+        ZeroKeyVersion,
+    }
     #[derive(Debug, PartialEq, Eq)]
     pub struct KekHandle {
         slot_id: u32,
         key_version: u32,
     }
     impl KekHandle {
-        pub fn new(slot_id: u32, key_version: u32) -> Option<Self> {
-            (slot_id > 0 && key_version > 0).then_some(Self { slot_id, key_version })
+        pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, KekHandleError> {
+            if slot_id == 0 {
+                return Err(KekHandleError::ZeroSlotId);
+            }
+            if key_version == 0 {
+                return Err(KekHandleError::ZeroKeyVersion);
+            }
+            Ok(Self { slot_id, key_version })
         }
     }
 }
-assert!(kms::KekHandle::new(0, 1).is_none());
-let Some(handle) = kms::KekHandle::new(2, 5) else { return };
+assert_eq!(kms::KekHandle::new(0, 1), Err(kms::KekHandleError::ZeroSlotId));
+assert_eq!(kms::KekHandle::new(2, 0), Err(kms::KekHandleError::ZeroKeyVersion));
+let Ok(handle) = kms::KekHandle::new(2, 5) else { return };
 assert_eq!(format!("{handle:?}"), "KekHandle { slot_id: 2, key_version: 5 }");
 ```
 
-**لماذا تبقى حقول `KekHandle` خاصة؟** إبقاء `slot_id` و`key_version` خاصين داخل `mod kms` يجبر كل بناء على المرور عبر `KekHandle::new` لرفض القيم الصفرية، مع غياب `Clone`/`Copy` لفرض ملكية واضحة.
+**لماذا نُرجع `Result<Self, KekHandleError>` بدل `Option<Self>` مع حقول خاصة؟** إبقاء `slot_id` و`key_version` خاصين داخل `mod kms` يجبر كل بناء على المرور عبر `KekHandle::new` (فيمنع التزوير وقت الترجمة بخطأ `E0451`)، مع غياب `Clone`/`Copy` لفرض ملكية واضحة للمقبض.
+
+كما يفصل الخطأ المهيكل `KekHandleError` بدقة بين فتحة عتادية غير مهيأة (`ZeroSlotId`) وإصدار مفتاح غير صالح (`ZeroKeyVersion`) لتشخيص الخلل محليًا قبل أي اتصال بالخزنة العتادية.
 
 وفي الحزمة المرافقة [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، يحتفظ `KekHandle` بالخصوصية نفسها ويكشف رقم الفتحة والإصدار للقراءة فقط عبر `slot_id()` و `key_version()`:
 
