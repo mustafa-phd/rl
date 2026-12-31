@@ -8,6 +8,9 @@ use level_20_network_edge::{ip_link::Ipv4Cidr, transport::TcpConnection as Crate
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/protocol_helpers.rs"]
+mod protocol_helpers;
+
 #[test]
 fn l201_extracted_ipv4_prefix_address_count_handles_edge_prefixes() {
     l201_ipv4_prefix_count::run();
@@ -20,6 +23,18 @@ fn l201_extracted_ipv4_prefix_address_count_handles_edge_prefixes() {
         Some(1)
     );
     assert_eq!(l201_ipv4_prefix_count::ipv4_prefix_address_count(33), None);
+
+    assert_eq!(l201_ipv4_prefix_count::ipv4_usable_host_count(32), Some(1));
+    assert_eq!(l201_ipv4_prefix_count::ipv4_usable_host_count(31), Some(2));
+    assert_eq!(
+        l201_ipv4_prefix_count::ipv4_usable_host_count(24),
+        Some(254)
+    );
+    assert_eq!(
+        l201_ipv4_prefix_count::ipv4_usable_host_count(0),
+        Some((1u64 << 32) - 2)
+    );
+    assert_eq!(l201_ipv4_prefix_count::ipv4_usable_host_count(33), None);
 }
 
 #[test]
@@ -322,6 +337,16 @@ fn l20_companion_crate_parity_and_expanded_network_snippets() {
     l203_is_in_time_wait::run();
     assert!(l203_is_in_time_wait::is_in_time_wait(100, 159, 30));
     assert!(!l203_is_in_time_wait::is_in_time_wait(100, 160, 30));
+    assert!(l203_is_in_time_wait::verify_syn_cookie(
+        0x4A2B_1000,
+        0x4A2B_1001
+    ));
+    assert!(!l203_is_in_time_wait::verify_syn_cookie(
+        0x4A2B_1000,
+        0x4A2B_9999
+    ));
+    assert!(l203_is_in_time_wait::verify_syn_cookie(u32::MAX, 0));
+    assert!(!l203_is_in_time_wait::verify_syn_cookie(u32::MAX, 1));
 
     assert_eq!(l204_ready_h3_streams::run(), 1);
     assert_eq!(l204_can_strip_header::run(), (false, true));

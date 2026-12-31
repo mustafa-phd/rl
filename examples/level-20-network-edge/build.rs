@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use rl_snippet_harness::{SnippetSpec, emit_snippet_modules};
 
+#[path = "build_specs/protocol_helpers.rs"]
+mod protocol_helpers;
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -15,6 +18,7 @@ fn main() {
     specs.extend(protocol_and_edge_specs());
     specs.extend(wave42_to_45_specs_part1());
     specs.extend(wave42_to_45_specs_part2());
+    specs.extend(protocol_helpers::specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 
