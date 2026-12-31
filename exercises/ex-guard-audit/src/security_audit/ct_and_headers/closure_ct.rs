@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_ast_core::shared::{strip_raw_ident, unwrap_expr};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, unwrap_expr, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
 
@@ -13,9 +15,9 @@ use super::{
 };
 use crate::security_audit::SecurityAuditFinding;
 
-fn pat_bound_ident(pat: &Pat) -> Option<String> {
+fn pat_bound_ident(pat: &Pat) -> Option<&syn::Ident> {
     match pat {
-        Pat::Ident(pi) => Some(strip_raw_ident(&pi.ident)),
+        Pat::Ident(pi) => Some(&pi.ident),
         Pat::Type(pt) => pat_bound_ident(&pt.pat),
         Pat::Paren(pp) => pat_bound_ident(&pp.pat),
         Pat::Reference(pr) => pat_bound_ident(&pr.pat),
@@ -58,22 +60,21 @@ fn scan_closure_ct_expr(
             WalkAction::Continue
         }
         AstEvent::Expr(Expr::MethodCall(mc)) => {
-            let mname = strip_raw_ident(&mc.method);
-            if mname == "ct_eq" {
-                sig.has_method_ct_eq = true;
-            } else if matches!(mname.as_str(), "fold" | "try_fold" | "reduce") {
-                *has_fold_or_bitor = true;
-            }
+            with_stripped_ident(&mc.method, |mname| {
+                if mname == "ct_eq" {
+                    sig.has_method_ct_eq = true;
+                } else if matches!(mname, "fold" | "try_fold" | "reduce") {
+                    *has_fold_or_bitor = true;
+                }
+            });
             WalkAction::Continue
         }
         AstEvent::Expr(Expr::Path(ep)) => {
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| strip_raw_ident(&s.ident))
-                .collect();
-            if segs.len() >= 2 && segs[0] == "subtle" && segs[1] == "ConstantTimeEq" {
+            let segs = &ep.path.segments;
+            if segs.len() >= 2
+                && ident_eq_raw(&segs[0].ident, "subtle")
+                && ident_eq_raw(&segs[1].ident, "ConstantTimeEq")
+            {
                 sig.has_subtle_ct_eq_path = true;
             }
             WalkAction::Continue
@@ -94,10 +95,9 @@ pub(super) fn check_ct_closures_in_block(
             && let Some(init) = &loc.init
             && let Some(cl) = unwrap_closure_expr(&init.expr)
         {
-            let bound_name = pat_bound_ident(&loc.pat);
-            let is_ct_named = bound_name
-                .as_deref()
-                .is_some_and(is_ct_equality_helper_name);
+            let bound_ident = pat_bound_ident(&loc.pat);
+            let is_ct_named =
+                bound_ident.is_some_and(|id| with_stripped_ident(id, is_ct_equality_helper_name));
             let mut sig = CtBodySignals::default();
             let mut has_fold_or_bitor = false;
             scan_closure_ct_expr(&cl.body, aliases, &mut sig, &mut has_fold_or_bitor);
@@ -107,7 +107,8 @@ pub(super) fn check_ct_closures_in_block(
             if !(uses_black_box || uses_subtle)
                 && (is_ct_named || (sig.has_xor && has_fold_or_bitor))
             {
-                let item_name = bound_name.unwrap_or_else(|| "<closure>".to_owned());
+                let item_name =
+                    bound_ident.map_or_else(|| "<closure>".to_owned(), ident_to_owned_stripped);
                 let line = loc.let_token.span().start().line;
                 let detail = format!(
                     "security-drift lint: closure-bound constant-time comparison `{item_name}` uses naive XOR-fold without `std::hint::black_box` or `subtle::ConstantTimeEq`"

@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use ex_ast_core::ast::{
     alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
-use ex_ast_core::shared::{LocalTypeResolver, last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
+    last_type_ident, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Fields, FnArg, Item, Visibility};
 
@@ -108,17 +111,17 @@ fn type_mentions_auth_domain(
                     .iter()
                     .any(|e| walk(e, aliases, resolver, def_mod, v)),
                 syn::Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-                    let id = strip_raw_ident(&seg.ident);
-                    AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
-                        || matches!(
-                            &seg.arguments,
-                            syn::PathArguments::AngleBracketed(ab)
-                                if ab.args.iter().any(|a| matches!(
-                                    a,
-                                    syn::GenericArgument::Type(arg_ty)
-                                        if walk(arg_ty, aliases, resolver, def_mod, v)
-                                ))
-                        )
+                    with_stripped_ident(&seg.ident, |id| {
+                        AUTH_DOMAIN_PREFIXES.iter().any(|p| id.starts_with(p))
+                    }) || matches!(
+                        &seg.arguments,
+                        syn::PathArguments::AngleBracketed(ab)
+                            if ab.args.iter().any(|a| matches!(
+                                a,
+                                syn::GenericArgument::Type(arg_ty)
+                                    if walk(arg_ty, aliases, resolver, def_mod, v)
+                            ))
+                    )
                 }),
                 _ => false,
             }
@@ -190,7 +193,14 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
     visit_all_fn_sigs_with_impl_and_cfg(parsed, skip_cfg_test, &mut |sig, impl_self_ty, ctx| {
         let aliases = ctx.aliases;
         let mod_path = ctx.mod_path;
-        let fn_name = strip_raw_ident(&sig.ident);
+        let (is_auth_fn, named_transition, is_scope_authz) =
+            with_stripped_ident(&sig.ident, |fn_name| {
+                (
+                    is_auth_fn_name(fn_name),
+                    is_auth_transition_fn_name(fn_name),
+                    is_scope_authz_fn_name(fn_name),
+                )
+            });
         let line = sig.ident.span().start().line;
         let returns_decision_or_auth =
             sig_returns_decision_or_auth(sig, aliases, resolver, mod_path);
@@ -202,7 +212,7 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         let inputs_have_auth_domain =
             sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
 
-        if (is_auth_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain)
+        if (is_auth_fn || returns_decision_or_auth || inputs_have_auth_domain)
             && !is_authoritative_verifier_ctor(sig, impl_self_ty, aliases)
         {
             for arg in &sig.inputs {
@@ -216,16 +226,17 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                             kind: "caller_expected_secret_param",
                             line,
                             item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
-                            detail: format!(
-                                "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
-                            ),
+                            detail: with_stripped_ident(&sig.ident, |fn_name| {
+                                format!(
+                                    "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
+                                )
+                            }),
                         });
                         break;
                     }
                 }
             }
         }
-        let named_transition = is_auth_transition_fn_name(&fn_name);
         if named_transition || returns_auth_domain || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
@@ -247,16 +258,18 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                             kind: "auth_raw_bool_transition",
                             line,
                             item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
-                            detail: format!(
-                                "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
-                            ),
+                            detail: with_stripped_ident(&sig.ident, |fn_name| {
+                                format!(
+                                    "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
+                                )
+                            }),
                         });
                         break;
                     }
                 }
             }
         }
-        if is_scope_authz_fn_name(&fn_name) || returns_decision_or_auth || inputs_have_auth_domain {
+        if is_scope_authz || returns_decision_or_auth || inputs_have_auth_domain {
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg
                     && let Some(pname) = pat_simple_ident(&pt.pat)
@@ -270,9 +283,11 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                             kind: "caller_scope_slice_param",
                             line,
                             item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
-                            detail: format!(
-                                "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
-                            ),
+                            detail: with_stripped_ident(&sig.ident, |fn_name| {
+                                format!(
+                                    "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
+                                )
+                            }),
                         });
                     }
                 }
@@ -288,8 +303,7 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
     // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs
     visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
-        let name = strip_raw_ident(&st.ident);
-        if !name.ends_with("Session") {
+        if !with_stripped_ident(&st.ident, |name| name.ends_with("Session")) {
             return;
         }
         let Fields::Named(named) = &st.fields else {
@@ -297,6 +311,7 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         };
         for field in &named.named {
             if type_is_refcell_vec_string(&field.ty, aliases, resolver, ctx.mod_path) {
+                let name = ident_to_owned_stripped(&st.ident);
                 let detail = format!(
                     "security-drift lint: `{name}` must not embed an ephemeral `RefCell<Vec<String>>` audit log field (makes Session `!Send + !Sync` and drops audit history on drop); use an external `AuditSink` instead"
                 );
@@ -327,13 +342,14 @@ pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         if let Some((None, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
         {
-            let tr_name = strip_raw_ident(&last.ident);
-            let is_deserialize = tr_name == "Deserialize"
-                || (trait_path.segments.len() == 1
-                    && alias_resolves_to(&tr_name, "Deserialize", aliases));
+            let is_deserialize = with_stripped_ident(&last.ident, |tr_name| {
+                tr_name == "Deserialize"
+                    || (trait_path.segments.len() == 1
+                        && alias_resolves_to(tr_name, "Deserialize", aliases))
+            });
             if is_deserialize {
                 if let Some(ty_ident) = last_type_ident(&imp.self_ty) {
-                    let ty_name = strip_raw_ident(ty_ident);
+                    let ty_name = ident_to_owned_stripped(ty_ident);
                     for cand in collect_alias_candidates(&ty_name, aliases) {
                         manual_deserialize_types.insert(cand.to_owned());
                     }
@@ -345,7 +361,7 @@ pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                     &mut visiting,
                     &mut |resolved, _| {
                         if let Some(id) = last_type_ident(resolved) {
-                            let clean = strip_raw_ident(id);
+                            let clean = ident_to_owned_stripped(id);
                             for cand in collect_alias_candidates(&clean, aliases) {
                                 manual_deserialize_types.insert(cand.to_owned());
                             }
@@ -361,10 +377,9 @@ pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
     let mut findings = Vec::new();
     visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
-        let name = strip_raw_ident(&st.ident);
         let is_deserializable =
             attrs_may_have_derive_with_aliases(&st.attrs, "Deserialize", aliases)
-                || manual_deserialize_types.contains(name.as_str());
+                || ident_in_stripped_string_set(&st.ident, &manual_deserialize_types);
         if !is_deserializable {
             return;
         }
@@ -376,6 +391,7 @@ pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                 .as_ref()
                 .is_some_and(|id| ex_ast_core::shared::ident_eq_raw(id, "trusted_builder"))
         }) {
+            let name = ident_to_owned_stripped(&st.ident);
             let detail = format!(
                 "security-drift lint: deserializable struct `{name}` must not define a self-attesting `trusted_builder` field; pin the trusted builder identity and verifying key on a non-`Deserialize` server trust root"
             );
@@ -402,11 +418,12 @@ fn type_is_zst_marker(
             syn::Expr::Lit(el) if matches!(&el.lit, syn::Lit::Int(li) if li.base10_digits() == "0")
         ),
         syn::Type::Path(tp) if tp.qself.is_none() => tp.path.segments.last().is_some_and(|seg| {
-            let name = strip_raw_ident(&seg.ident);
-            matches!(name.as_str(), "PhantomData" | "PhantomPinned")
-                || (tp.path.segments.len() == 1
-                    && (alias_resolves_to(&name, "PhantomData", aliases)
-                        || alias_resolves_to(&name, "PhantomPinned", aliases)))
+            with_stripped_ident(&seg.ident, |name| {
+                matches!(name, "PhantomData" | "PhantomPinned")
+                    || (tp.path.segments.len() == 1
+                        && (alias_resolves_to(name, "PhantomData", aliases)
+                            || alias_resolves_to(name, "PhantomPinned", aliases)))
+            })
         }),
         _ => false,
     }
@@ -419,11 +436,10 @@ fn struct_has_dto_derive(attrs: &[syn::Attribute]) -> bool {
         }
         let mut found = false;
         let _ = attr.parse_nested_meta(|meta| {
-            if let Some(last) = meta.path.segments.last() {
-                let name = strip_raw_ident(&last.ident);
-                if matches!(name.as_str(), "Serialize" | "Deserialize" | "Message") {
-                    found = true;
-                }
+            if let Some(last) = meta.path.segments.last()
+                && ident_in_raw(&last.ident, &["Serialize", "Deserialize", "Message"])
+            {
+                found = true;
             }
             Ok(())
         });
@@ -435,25 +451,23 @@ fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn
     if struct_has_dto_derive(&st.attrs) {
         return true;
     }
-    let name = strip_raw_ident(&st.ident);
-    if name.starts_with("CachePadded")
-        || name.ends_with("Request")
-        || name.ends_with("Response")
-        || name.ends_with("Config")
-        || name.ends_with("Options")
-        || name.ends_with("Settings")
-        || name.ends_with("Entry")
-    {
+    if with_stripped_ident(&st.ident, |name| {
+        name.starts_with("CachePadded")
+            || name.ends_with("Request")
+            || name.ends_with("Response")
+            || name.ends_with("Config")
+            || name.ends_with("Options")
+            || name.ends_with("Settings")
+            || name.ends_with("Entry")
+    }) {
         return true;
     }
     if let syn::Type::Path(tp) = ex_ast_core::shared::unwrap_type_parens_groups(&field.ty)
         && tp.qself.is_none()
         && let Some(last) = tp.path.segments.last()
+        && with_stripped_ident(&last.ident, |ty_name| ty_name.starts_with("Atomic"))
     {
-        let ty_name = strip_raw_ident(&last.ident);
-        if ty_name.starts_with("Atomic") {
-            return true;
-        }
+        return true;
     }
     false
 }
@@ -491,7 +505,7 @@ pub fn audit_newtype_privacy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             return;
         }
         if !matches!(only_field.vis, Visibility::Inherited) {
-            let name = strip_raw_ident(&st.ident);
+            let name = ident_to_owned_stripped(&st.ident);
             let detail = format!(
                 "newtype-privacy lint: public single-field {kind_label} struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
             );

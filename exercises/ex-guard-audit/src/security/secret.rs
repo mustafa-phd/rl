@@ -6,9 +6,7 @@ use std::collections::{HashMap, HashSet};
 use syn::{GenericArgument, PathArguments, ReturnType, Type, TypeParamBound};
 
 use ex_ast_core::ast::alias_resolves_to;
-use ex_ast_core::shared::{
-    LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups, with_stripped_ident,
-};
+use ex_ast_core::shared::{LocalTypeResolver, unwrap_type_parens_groups, with_stripped_ident};
 
 /// القائمة القانونية الموحّدة لمغلّفات الأسرار المحجوبة والمصفَّرة.
 pub const REDACTED_SECRET_WRAPPERS: &[&str] = &[
@@ -112,7 +110,9 @@ impl<'a> SecretTypeClassifier<'a> {
             Type::Path(tp)
                 if tp.qself.is_none()
                     && tp.path.segments.last().is_some_and(|last| {
-                        ident_is_or_aliases(&strip_raw_ident(&last.ident), "u8", aliases)
+                        with_stripped_ident(&last.ident, |name| {
+                            ident_is_or_aliases(name, "u8", aliases)
+                        })
                     })
         )
     }
@@ -437,14 +437,14 @@ impl<'a> SecretTypeClassifier<'a> {
                 let Some(last) = tp.path.segments.last() else {
                     return false;
                 };
-                let name = strip_raw_ident(&last.ident);
                 let is_single = tp.path.segments.len() == 1;
-                if name == "String"
-                    || name == "str"
-                    || (is_single
-                        && (alias_resolves_to(&name, "String", aliases)
-                            || alias_resolves_to(&name, "str", aliases)))
-                {
+                if with_stripped_ident(&last.ident, |name| {
+                    name == "String"
+                        || name == "str"
+                        || (is_single
+                            && (alias_resolves_to(name, "String", aliases)
+                                || alias_resolves_to(name, "str", aliases)))
+                }) {
                     return true;
                 }
                 if let Some((alias_key, def_mod, target)) =

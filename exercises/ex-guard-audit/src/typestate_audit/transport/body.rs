@@ -8,8 +8,8 @@ use std::ops::ControlFlow;
 
 use ex_ast_core::ast::{LexicalScopeStack, walk_macro_cursor_tokens};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned, is_compound_assign_op, pat_single_ident, strip_raw_ident,
-    unwrap_expr, unwrap_expr_parens_groups,
+    ident_eq_raw, ident_in_raw, ident_to_owned, ident_to_owned_stripped, is_compound_assign_op,
+    pat_single_ident, unwrap_expr, unwrap_expr_parens_groups, with_stripped_ident,
 };
 use syn::{Block, Expr, Member, Pat, PointerMutability, Stmt};
 
@@ -69,8 +69,9 @@ impl BodyAnalyzer {
                             if let Some(callee) = quic_associated_callee(&init.expr)
                                 && let Some((id, _)) = pat_single_ident(&local.pat)
                             {
-                                this.fn_aliases.bind(strip_raw_ident(id), callee);
-                                this.aliases.bind(strip_raw_ident(id), QuicAliasKind::Other);
+                                this.fn_aliases.bind(ident_to_owned_stripped(id), callee);
+                                this.aliases
+                                    .bind(ident_to_owned_stripped(id), QuicAliasKind::Other);
                             } else {
                                 let kind = expr_alias_kind(&init.expr, &this.aliases);
                                 bind_quic_pat(&local.pat, kind, &mut this.aliases);
@@ -112,11 +113,10 @@ impl BodyAnalyzer {
                     && ep.path.segments.len() == 1
                 {
                     let kind = expr_alias_kind(&ea.right, &self.aliases);
-                    self.aliases.assign_with(
-                        &strip_raw_ident(&ep.path.segments[0].ident),
-                        kind,
-                        |_, new_k| new_k != QuicAliasKind::Other,
-                    );
+                    with_stripped_ident(&ep.path.segments[0].ident, |name| {
+                        self.aliases
+                            .assign_with(name, kind, |_, new_k| new_k != QuicAliasKind::Other);
+                    });
                 }
             }
             Expr::Binary(eb) => {
@@ -141,14 +141,13 @@ impl BodyAnalyzer {
                 self.scan_expr(&er.expr);
             }
             Expr::MethodCall(mc) => {
-                let mname = ident_to_owned(&mc.method);
                 if is_peer_addr_target(&mc.receiver, &self.aliases)
-                    && SOCKET_ADDR_MUTATORS.contains(&mname.as_str())
+                    && ident_in_raw(&mc.method, SOCKET_ADDR_MUTATORS)
                 {
                     self.direct_mutates = true;
                 }
                 if is_conn_receiver(&mc.receiver, &self.aliases) {
-                    self.callees.insert(mname);
+                    self.callees.insert(ident_to_owned(&mc.method));
                 }
                 self.scan_expr(&mc.receiver);
                 for arg in &mc.args {
@@ -162,18 +161,19 @@ impl BodyAnalyzer {
                     && ep.qself.is_none()
                     && let Some(last) = ep.path.segments.last()
                 {
-                    let fname = strip_raw_ident(&last.ident);
-                    if ep.path.segments.len() == 1
-                        && let Some(target) = self.fn_aliases.lookup_str_ref(&fname)
-                    {
-                        self.callees.insert(target.clone());
-                    } else if ec
-                        .args
-                        .iter()
-                        .any(|arg| is_conn_receiver(arg, &self.aliases))
-                    {
-                        self.callees.insert(fname);
-                    }
+                    with_stripped_ident(&last.ident, |fname| {
+                        if ep.path.segments.len() == 1
+                            && let Some(target) = self.fn_aliases.lookup_str_ref(fname)
+                        {
+                            self.callees.insert(target.clone());
+                        } else if ec
+                            .args
+                            .iter()
+                            .any(|arg| is_conn_receiver(arg, &self.aliases))
+                        {
+                            self.callees.insert(fname.to_owned());
+                        }
+                    });
                 }
                 if call_is_mem_or_ptr_mutator(&ec.func)
                     && ec
@@ -321,7 +321,7 @@ fn bind_quic_pat(pat: &Pat, kind: QuicAliasKind, aliases: &mut LexicalScopeStack
         Pat::Paren(pp) => bind_quic_pat(&pp.pat, kind, aliases),
         Pat::Reference(pr) => bind_quic_pat(&pr.pat, kind, aliases),
         Pat::Ident(pi) => {
-            aliases.bind(strip_raw_ident(&pi.ident), kind);
+            aliases.bind(ident_to_owned_stripped(&pi.ident), kind);
             if let Some((_, sub)) = &pi.subpat {
                 bind_quic_pat(sub, kind, aliases);
             }

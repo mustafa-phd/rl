@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::fmt::{self, Write as _};
 use std::hash::BuildHasher;
 
-use super::{strip_raw_ident, strip_raw_ident_str};
+use super::strip_raw_ident_str;
 
 const STACK_IDENT_CAP: usize = 128;
 
@@ -124,6 +124,15 @@ pub fn ident_in_string_set<S: BuildHasher>(ident: &syn::Ident, set: &HashSet<Str
     with_raw_ident(ident, |raw| set.contains(raw))
 }
 
+/// يتحقق مما إذا كان اسم `syn::Ident` (بعد تجريد بادئة `r#`) موجودًا في `set` عبر فحص على المكدس دون تخصيص.
+#[must_use]
+pub fn ident_in_stripped_string_set<S: BuildHasher>(
+    ident: &syn::Ident,
+    set: &HashSet<String, S>,
+) -> bool {
+    with_stripped_ident(ident, |stripped| set.contains(stripped))
+}
+
 /// يُلحق النص الخام لـ `syn::Ident` مباشرةً داخل `out` عبر `fmt::Write` دون تخصيص سلسلة وسيطة.
 pub fn push_ident(ident: &syn::Ident, out: &mut String) {
     let _ = write!(out, "{ident}");
@@ -148,5 +157,9 @@ pub fn ident_to_owned(ident: &syn::Ident) -> String {
 /// استخدم هذه الدالة الصريحة فقط عندما يلزم تخزين سلسلة مملوكة طويلة الأمد بعد تجريد `r#`.
 #[must_use]
 pub fn ident_to_owned_stripped(ident: &syn::Ident) -> String {
-    strip_raw_ident(ident)
+    let mut raw = ident.to_string();
+    if raw.starts_with("r#") {
+        raw.drain(..2);
+    }
+    raw
 }

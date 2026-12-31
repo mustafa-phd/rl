@@ -1,6 +1,6 @@
 //! فحص حراسة `std::panic::catch_unwind` ومنع تظليلها عبر `use` أو `mod std`/`mod panic` أو مسارات مزيفة.
 
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{ident_in_raw, with_stripped_ident};
 use syn::{Expr, Item, Stmt};
 
 use super::FileFfiContext;
@@ -45,11 +45,8 @@ pub(super) fn call_is_safe_helper(
     let Some(last) = ep.path.segments.last() else {
         return false;
     };
-    let n = strip_raw_ident(&last.ident);
     let first_shadowed = ep.path.segments.first().is_some_and(|s| {
-        local_shadows
-            .iter()
-            .any(|sh| sh == &strip_raw_ident(&s.ident))
+        with_stripped_ident(&s.ident, |seg| local_shadows.iter().any(|sh| sh == seg))
     });
     if !first_shadowed && ctx.is_local_infallible_fn(&ep.path, mod_path) {
         return true;
@@ -58,21 +55,23 @@ pub(super) fn call_is_safe_helper(
     {
         return true;
     }
-    let prefixes = match n.as_str() {
-        "Ok" | "Err" => RESULT_HELPER_PREFIXES,
-        "Some" => OPTION_HELPER_PREFIXES,
-        "AssertUnwindSafe" => PANIC_HELPER_PREFIXES,
-        "null" | "null_mut" => PTR_HELPER_PREFIXES,
-        "size_of" | "align_of" => MEM_HELPER_PREFIXES,
-        _ => return false,
-    };
-    ex_ast_core::ast::symbol_resolver::path_matches_canonical(
-        ep,
-        prefixes,
-        &n,
-        ctx.parsed,
-        local_shadows,
-    )
+    with_stripped_ident(&last.ident, |n| {
+        let prefixes = match n {
+            "Ok" | "Err" => RESULT_HELPER_PREFIXES,
+            "Some" => OPTION_HELPER_PREFIXES,
+            "AssertUnwindSafe" => PANIC_HELPER_PREFIXES,
+            "null" | "null_mut" => PTR_HELPER_PREFIXES,
+            "size_of" | "align_of" => MEM_HELPER_PREFIXES,
+            _ => return false,
+        };
+        ex_ast_core::ast::symbol_resolver::path_matches_canonical(
+            ep,
+            prefixes,
+            n,
+            ctx.parsed,
+            local_shadows,
+        )
+    })
 }
 
 pub(super) fn is_genuine_catch_unwind(
@@ -242,10 +241,9 @@ fn is_catch_unwind_result_method(
     sh: UnwindShadow,
     local_shadows: &[String],
 ) -> bool {
-    let method = strip_raw_ident(&mc.method);
-    if !matches!(
-        method.as_str(),
-        "unwrap_or" | "map_or" | "ok" | "is_ok" | "is_err"
+    if !ident_in_raw(
+        &mc.method,
+        &["unwrap_or", "map_or", "ok", "is_ok", "is_err"],
     ) {
         return false;
     }

@@ -6,7 +6,7 @@ use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::index::UseAliasTable;
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, strip_raw_ident, strip_raw_ident_str, with_stripped_ident,
+    attrs_is_skipped_in_prod, ident_to_owned_stripped, strip_raw_ident_str, with_stripped_ident,
 };
 use syn::{Expr, ImplItem, Item, Lit, Stmt};
 
@@ -139,7 +139,7 @@ pub(super) fn check_fn_pae_and_dsse(
             }
         })
     {
-        let fn_name = strip_raw_ident(&sig.ident);
+        let fn_name = ident_to_owned_stripped(&sig.ident);
         let msg = format!(
             "slsa-unlinked-pae lint: `{fn_name}` accepts separate `payload` and `{pae}` slices and verifies `{pae}` directly; build DSSE PAE internally from `payload`"
         );
@@ -188,7 +188,7 @@ pub(super) fn check_fn_pae_and_dsse(
             WalkAction::Continue
         });
         if has_le || !has_dsse {
-            let fn_name = strip_raw_ident(&sig.ident);
+            let fn_name = ident_to_owned_stripped(&sig.ident);
             let msg = format!(
                 "dsse-encoder-framing lint: `{fn_name}` must encode lengths with `u64::to_be_bytes()` (not `to_le_bytes()`) inside `\"DSSEv1 \"` PAE framing"
             );
@@ -237,7 +237,7 @@ pub(super) fn check_fn_jwt_clock(
         WalkAction::Continue
     });
     if jwt_dec && (!no_exp || !no_nbf || on_nbf) {
-        let fn_name = strip_raw_ident(&sig.ident);
+        let fn_name = ident_to_owned_stripped(&sig.ident);
         let msg = format!(
             "jwt-split-clock lint: `{fn_name}` accepts `now_unix` while leaving wall-clock `validate_exp`/`validate_nbf` enabled in `jsonwebtoken::Validation`; set both to `false` and enforce claims against `now_unix`"
         );

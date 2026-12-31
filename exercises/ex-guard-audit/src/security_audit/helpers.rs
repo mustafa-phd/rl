@@ -75,28 +75,30 @@ pub(super) fn is_authoritative_verifier_ctor(
     if sig.receiver().is_some() {
         return false;
     }
-    let fn_name = ex_ast_core::shared::strip_raw_ident(&sig.ident);
-    let is_ctor_name = matches!(fn_name.as_str(), "new" | "try_new")
-        || fn_name.starts_with("with_")
-        || fn_name.starts_with("from_");
+    let is_ctor_name = ex_ast_core::shared::with_stripped_ident(&sig.ident, |fn_name| {
+        matches!(fn_name, "new" | "try_new")
+            || fn_name.starts_with("with_")
+            || fn_name.starts_with("from_")
+    });
     if !is_ctor_name {
         return false;
     }
     let Some(self_ident) = ex_ast_core::shared::last_type_ident(self_ty) else {
         return false;
     };
-    let self_name = ex_ast_core::shared::strip_raw_ident(self_ident);
-    let is_authoritative_type = self_name.ends_with("Verifier")
-        || self_name.ends_with("Store")
-        || self_name.ends_with("Issuer");
-    if !is_authoritative_type {
-        return false;
-    }
-    matches!(
-        &sig.output,
-        syn::ReturnType::Type(_, ret_ty)
-            if type_mentions_any_ident(ret_ty, &["Self", self_name.as_str()], aliases)
-    )
+    ex_ast_core::shared::with_stripped_ident(self_ident, |self_name| {
+        let is_authoritative_type = self_name.ends_with("Verifier")
+            || self_name.ends_with("Store")
+            || self_name.ends_with("Issuer");
+        if !is_authoritative_type {
+            return false;
+        }
+        matches!(
+            &sig.output,
+            syn::ReturnType::Type(_, ret_ty)
+                if type_mentions_any_ident(ret_ty, &["Self", self_name], aliases)
+        )
+    })
 }
 
 pub(super) fn impl_is_from_request_parts(
@@ -393,7 +395,12 @@ pub(super) fn impl_self_type_args_mention(ty: &Type, needle: &str) -> bool {
         return false;
     };
     ab.args.iter().any(|arg| {
-        matches!(arg, GenericArgument::Type(inner) if ex_ast_core::shared::last_type_ident(inner).is_some_and(|n| n.to_string().contains(needle)))
+        matches!(
+            arg,
+            GenericArgument::Type(inner)
+                if ex_ast_core::shared::last_type_ident(inner)
+                    .is_some_and(|n| ex_ast_core::shared::with_stripped_ident(n, |s| s.contains(needle)))
+        )
     })
 }
 

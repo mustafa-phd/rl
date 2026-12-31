@@ -46,6 +46,7 @@ pub(super) fn check_fn_body(
         resolver,
         skip_cfg_test,
         local_map_aliases: Vec::new(),
+        visiting: std::collections::HashSet::new(),
         key_to_id: HashMap::new(),
         seen_contains_key: HashMap::new(),
         undo_log: Vec::new(),
@@ -64,7 +65,9 @@ pub fn audit_contains_key_before_insert(
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut out = Vec::new();
     let resolver = parsed.local_type_resolver();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
     walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
         Item::Fn(f) => check_fn_body(
             &f.attrs,

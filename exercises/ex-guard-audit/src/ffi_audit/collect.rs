@@ -7,7 +7,7 @@ use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{ident_eq_raw, strip_raw_ident};
+use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped};
 use syn::Item;
 use syn::spanned::Spanned;
 
@@ -37,7 +37,7 @@ impl<'a> FileFfiContext<'a> {
             let current_mod = self.intern_mod_path(walk_ctx.mod_path);
             match item {
                 Item::Struct(st) => {
-                    let name = strip_raw_ident(&st.ident);
+                    let name = ident_to_owned_stripped(&st.ident);
                     let repr_ok = attrs_match(
                         &st.attrs,
                         "repr",
@@ -49,7 +49,7 @@ impl<'a> FileFfiContext<'a> {
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
                 Item::Enum(en) => {
-                    let name = strip_raw_ident(&en.ident);
+                    let name = ident_to_owned_stripped(&en.ident);
                     let repr_ok = attrs_match(
                         &en.attrs,
                         "repr",
@@ -65,7 +65,7 @@ impl<'a> FileFfiContext<'a> {
                     self.insert_local_type(current_mod, name, repr_ok, fields);
                 }
                 Item::Union(un) => {
-                    let name = strip_raw_ident(&un.ident);
+                    let name = ident_to_owned_stripped(&un.ident);
                     let repr_ok = attrs_match(
                         &un.attrs,
                         "repr",
@@ -90,7 +90,7 @@ impl<'a> FileFfiContext<'a> {
     }
 
     fn record_mod_shadow(&mut self, current_mod: ModId, ident: &syn::Ident) -> String {
-        let mn = strip_raw_ident(ident);
+        let mn = ident_to_owned_stripped(ident);
         let node = &mut self.mods[current_mod];
         node.shadowed_panic |= mn == "panic";
         node.shadowed_std |= mn == "std";
@@ -108,8 +108,7 @@ impl<'a> FileFfiContext<'a> {
                     .push((f.span().start().line, f.span().end().line));
             }
             Item::Fn(f) => {
-                let n = strip_raw_ident(&f.sig.ident);
-                if n == "catch_unwind" {
+                if ident_eq_raw(&f.sig.ident, "catch_unwind") {
                     self.mods[current_mod].shadowed_catch_unwind = true;
                 } else {
                     let mut ls = LexicalShadowScope::new();
@@ -129,7 +128,9 @@ impl<'a> FileFfiContext<'a> {
                         &mut ls,
                         &mut type_env,
                     ) {
-                        self.mods[current_mod].local_infallible_fns.insert(n);
+                        self.mods[current_mod]
+                            .local_infallible_fns
+                            .insert(ident_to_owned_stripped(&f.sig.ident));
                     }
                 }
             }

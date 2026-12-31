@@ -10,11 +10,19 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_expr};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_eq_raw, ident_to_owned_stripped, unwrap_expr, with_stripped_ident,
+};
 use syn::{Block, Expr, Item, Stmt, Type};
 
 use self::normalize::{is_map_type_name, normalize_key, normalize_receiver};
 use crate::security_audit::SecurityAuditFinding;
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum MapMethod {
+    ContainsKey,
+    Insert,
+}
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 struct KeyId(u32);
@@ -30,11 +38,25 @@ struct BranchDelta {
     live_entries: Vec<(KeyId, usize)>,
 }
 
+impl BranchDelta {
+    fn empty() -> Self {
+        Self {
+            removed_base_keys: HashSet::new(),
+            live_entries: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.removed_base_keys.is_empty() && self.live_entries.is_empty()
+    }
+}
+
 struct FnProbeState<'a> {
     aliases: &'a HashMap<String, Vec<String>>,
     resolver: &'a LocalTypeResolver<'static>,
     skip_cfg_test: bool,
     local_map_aliases: Vec<(String, bool)>,
+    visiting: HashSet<usize>,
     key_to_id: HashMap<(String, String), KeyId>,
     seen_contains_key: HashMap<KeyId, usize>,
     undo_log: Vec<UndoEntry>,
@@ -43,36 +65,38 @@ struct FnProbeState<'a> {
 }
 
 impl<'a> FnProbeState<'a> {
-    fn type_is_map(&self, ty: &Type) -> bool {
+    fn type_is_map(&mut self, ty: &Type) -> bool {
         let unwrapped = ex_ast_core::shared::unwrap_type_parens_groups(ty);
         if let Type::Path(tp) = unwrapped
             && tp.qself.is_none()
             && tp.path.segments.len() == 1
         {
-            let name = strip_raw_ident(&tp.path.segments[0].ident);
-            if let Some((_, is_map)) = self
-                .local_map_aliases
-                .iter()
-                .rev()
-                .find(|(k, _)| k == &name)
-            {
-                return *is_map;
+            let local_hit = with_stripped_ident(&tp.path.segments[0].ident, |name| {
+                self.local_map_aliases
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, is_map)| *is_map)
+            });
+            if let Some(is_map) = local_hit {
+                return is_map;
             }
         }
-        let mut visiting = HashSet::new();
-        self.resolver
-            .type_matches_resolved(unwrapped, &mut visiting, &mut |resolved, _| {
-                let Type::Path(tp) = resolved else {
-                    return false;
-                };
-                let single_seg = tp.qself.is_none() && tp.path.segments.len() == 1;
-                tp.path.segments.last().is_some_and(|s| {
-                    is_map_type_name(&strip_raw_ident(&s.ident), single_seg, self.aliases)
-                })
+        let aliases = self.aliases;
+        let resolver = self.resolver;
+        self.visiting.clear();
+        resolver.type_matches_resolved(unwrapped, &mut self.visiting, &mut |resolved, _| {
+            let Type::Path(tp) = resolved else {
+                return false;
+            };
+            let single_seg = tp.qself.is_none() && tp.path.segments.len() == 1;
+            tp.path.segments.last().is_some_and(|s| {
+                with_stripped_ident(&s.ident, |name| is_map_type_name(name, single_seg, aliases))
             })
+        })
     }
 
-    fn ident_resolves_to_map(&self, name: &str, single_seg: bool) -> bool {
+    fn ident_resolves_to_map(&mut self, name: &str, single_seg: bool) -> bool {
         if single_seg
             && let Some((_, is_map)) = self.local_map_aliases.iter().rev().find(|(k, _)| k == name)
         {
@@ -88,17 +112,23 @@ impl<'a> FnProbeState<'a> {
                 .is_some_and(|target| self.type_is_map(target))
     }
 
-    fn ufcs_map_method(&self, ep: &syn::ExprPath) -> Option<String> {
-        let method = strip_raw_ident(&ep.path.segments.last()?.ident);
-        if method != "contains_key" && method != "insert" {
+    fn ufcs_map_method(&mut self, ep: &syn::ExprPath) -> Option<MapMethod> {
+        let last = &ep.path.segments.last()?.ident;
+        let method = if ident_eq_raw(last, "contains_key") {
+            MapMethod::ContainsKey
+        } else if ident_eq_raw(last, "insert") {
+            MapMethod::Insert
+        } else {
             return None;
-        }
+        };
         if let Some(qself) = &ep.qself {
             return self.type_is_map(&qself.ty).then_some(method);
         }
         let n = ep.path.segments.len();
         (n >= 2
-            && self.ident_resolves_to_map(&strip_raw_ident(&ep.path.segments[n - 2].ident), n == 2))
+            && with_stripped_ident(&ep.path.segments[n - 2].ident, |ty_name| {
+                self.ident_resolves_to_map(ty_name, n == 2)
+            }))
         .then_some(method)
     }
 
@@ -137,6 +167,9 @@ impl<'a> FnProbeState<'a> {
     }
 
     fn rollback_branch(&mut self, mark: usize) -> BranchDelta {
+        if mark == self.undo_log.len() {
+            return BranchDelta::empty();
+        }
         let mut removed_base_keys = HashSet::new();
         let mut touched_keys = HashSet::new();
         for &entry in &self.undo_log[mark..] {
@@ -176,23 +209,25 @@ impl<'a> FnProbeState<'a> {
         self.rollback_branch(mark)
     }
 
-    fn apply_branch_deltas(&mut self, deltas: Vec<BranchDelta>, total_branches: usize) {
-        if total_branches == 0 {
+    fn apply_branch_deltas(&mut self, deltas: &[BranchDelta], total_branches: usize) {
+        if total_branches == 0 || deltas.is_empty() {
             return;
         }
-        let mut removed_counts: HashMap<KeyId, usize> = HashMap::new();
-        for delta in &deltas {
-            for &k in &delta.removed_base_keys {
-                *removed_counts.entry(k).or_insert(0) += 1;
+        if deltas.iter().any(|d| !d.removed_base_keys.is_empty()) {
+            let mut removed_counts: HashMap<KeyId, usize> = HashMap::new();
+            for delta in deltas {
+                for &k in &delta.removed_base_keys {
+                    *removed_counts.entry(k).or_insert(0) += 1;
+                }
             }
-        }
-        for (k, count) in removed_counts {
-            if count == total_branches {
-                let _ = self.remove_seen_key(k);
+            for (k, count) in removed_counts {
+                if count == total_branches {
+                    let _ = self.remove_seen_key(k);
+                }
             }
         }
         for delta in deltas {
-            for (k, line) in delta.live_entries {
+            for &(k, line) in &delta.live_entries {
                 self.insert_seen_key(k, line);
             }
         }
@@ -282,7 +317,7 @@ impl<'a> FnProbeState<'a> {
             Stmt::Item(Item::Type(ty_item)) => {
                 let is_map = self.type_is_map(&ty_item.ty);
                 self.local_map_aliases
-                    .push((strip_raw_ident(&ty_item.ident), is_map));
+                    .push((ident_to_owned_stripped(&ty_item.ident), is_map));
             }
             Stmt::Macro(sm) => self.visit_macro(&sm.mac),
             Stmt::Item(_) => {}
@@ -304,11 +339,10 @@ impl<'a> FnProbeState<'a> {
                 for arg in &mc.args {
                     self.visit_expr(arg);
                 }
-                let method = strip_raw_ident(&mc.method);
-                if method == "contains_key" && mc.args.len() == 1 {
+                if mc.args.len() == 1 && ident_eq_raw(&mc.method, "contains_key") {
                     let line = mc.method.span().start().line.max(1);
                     self.record_contains_key(&mc.receiver, &mc.args[0], line);
-                } else if method == "insert" && mc.args.len() == 2 {
+                } else if mc.args.len() == 2 && ident_eq_raw(&mc.method, "insert") {
                     self.record_insert(&mc.receiver, &mc.args[0]);
                 }
             }
@@ -319,30 +353,47 @@ impl<'a> FnProbeState<'a> {
             Expr::If(ei) => {
                 self.visit_expr(&ei.cond);
                 self.recording_depth += 1;
-                let mut deltas = vec![self.record_branch(|s| s.visit_block(&ei.then_branch))];
-                if let Some((_, eb)) = &ei.else_branch {
-                    deltas.push(self.record_branch(|s| s.visit_expr(eb)));
-                }
+                let then_delta = self.record_branch(|s| s.visit_block(&ei.then_branch));
+                let else_delta = ei
+                    .else_branch
+                    .as_ref()
+                    .map(|(_, eb)| self.record_branch(|s| s.visit_expr(eb)));
                 self.recording_depth -= 1;
-                self.apply_branch_deltas(deltas, 2);
+                match else_delta {
+                    Some(ed) => {
+                        if !then_delta.is_empty() || !ed.is_empty() {
+                            self.apply_branch_deltas(&[then_delta, ed], 2);
+                        }
+                    }
+                    None => {
+                        if !then_delta.is_empty() {
+                            self.apply_branch_deltas(&[then_delta], 2);
+                        }
+                    }
+                }
             }
             Expr::Match(em) => {
                 self.visit_expr(&em.expr);
                 if em.arms.is_empty() {
                     return;
                 }
-                let mut deltas = Vec::with_capacity(em.arms.len());
+                let mut deltas = Vec::new();
                 self.recording_depth += 1;
                 for arm in &em.arms {
-                    deltas.push(self.record_branch(|s| {
+                    let delta = self.record_branch(|s| {
                         if let Some((_, g)) = &arm.guard {
                             s.visit_expr(g);
                         }
                         s.visit_expr(&arm.body);
-                    }));
+                    });
+                    if !delta.is_empty() {
+                        deltas.push(delta);
+                    }
                 }
                 self.recording_depth -= 1;
-                self.apply_branch_deltas(deltas, em.arms.len());
+                if !deltas.is_empty() {
+                    self.apply_branch_deltas(&deltas, em.arms.len());
+                }
             }
             Expr::While(syn::ExprWhile { cond: e, body, .. })
             | Expr::ForLoop(syn::ExprForLoop { expr: e, body, .. }) => {
@@ -357,14 +408,14 @@ impl<'a> FnProbeState<'a> {
                 if let Expr::Path(ep) = unwrap_expr(&ec.func)
                     && let Some(method) = self.ufcs_map_method(ep)
                 {
-                    if method == "contains_key" && ec.args.len() == 2 {
+                    if method == MapMethod::ContainsKey && ec.args.len() == 2 {
                         let line = ep
                             .path
                             .segments
                             .last()
                             .map_or(1, |s| s.ident.span().start().line.max(1));
                         self.record_contains_key(&ec.args[0], &ec.args[1], line);
-                    } else if method == "insert" && ec.args.len() == 3 {
+                    } else if method == MapMethod::Insert && ec.args.len() == 3 {
                         self.record_insert(&ec.args[0], &ec.args[1]);
                     }
                 }

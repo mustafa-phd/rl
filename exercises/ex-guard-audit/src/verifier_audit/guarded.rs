@@ -67,14 +67,13 @@ impl GuardedStructInfo {
     }
 
     pub(super) fn has_secret_pat_field(&self, path: &syn::Path, bare_key: &str) -> bool {
-        if let Some(last) = path.segments.last() {
-            let variant = ex_ast_core::shared::strip_raw_ident(&last.ident);
-            if self
-                .secret_fields
-                .contains_key(&format!("{variant}::{bare_key}"))
-            {
-                return true;
-            }
+        if let Some(last) = path.segments.last()
+            && ex_ast_core::shared::with_stripped_ident(&last.ident, |variant| {
+                self.secret_fields
+                    .contains_key(&format!("{variant}::{bare_key}"))
+            })
+        {
+            return true;
         }
         self.secret_fields.contains_key(bare_key)
     }

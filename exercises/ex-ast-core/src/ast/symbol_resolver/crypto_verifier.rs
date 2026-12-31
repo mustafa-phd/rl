@@ -7,7 +7,7 @@ use super::super::aliases::alias_resolves_to;
 use super::super::source::ParsedSource;
 use super::super::walker::{AstEvent, any_in_file};
 use super::{LexicalShadowScope, parsed_shadows_value_or_type};
-use crate::shared::{strip_raw_ident, unwrap_expr};
+use crate::shared::{ident_eq_raw, unwrap_expr, with_stripped_ident};
 
 const ASSERT_MACROS: &[&str] = &[
     "assert",
@@ -20,8 +20,8 @@ const ASSERT_MACROS: &[&str] = &[
 
 fn parsed_defines_method(source: &ParsedSource, method: &str) -> bool {
     any_in_file(source.file(), |ev| match ev {
-        AstEvent::ImplItemFn(m) => strip_raw_ident(&m.sig.ident) == method,
-        AstEvent::TraitItemFn(m) => strip_raw_ident(&m.sig.ident) == method,
+        AstEvent::ImplItemFn(m) => ident_eq_raw(&m.sig.ident, method),
+        AstEvent::TraitItemFn(m) => ident_eq_raw(&m.sig.ident, method),
         _ => false,
     })
 }
@@ -32,60 +32,64 @@ fn path_is_unshadowed_verifier(
     shadows: &LexicalShadowScope,
     verifiers: &[&str],
 ) -> bool {
-    let segs: Vec<String> = ep
-        .path
-        .segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect();
+    let segs = &ep.path.segments;
     if segs.is_empty() {
         return false;
     }
-    let Some(first) = segs.first() else {
+    let Some(first_seg) = segs.first() else {
         return false;
     };
-    let Some(last) = segs.last() else {
+    let Some(last_seg) = segs.last() else {
         return false;
     };
 
     if segs.len() == 1 && ep.qself.is_none() {
-        if shadows.contains(first) {
-            return false;
-        }
-        if let Some(src) = source {
-            if parsed_shadows_value_or_type(src, first) {
+        return with_stripped_ident(&first_seg.ident, |first| {
+            if shadows.contains(first) {
                 return false;
             }
-            if let Some(targets) = src.use_aliases().get(first) {
-                return !targets.is_empty()
-                    && targets.iter().all(|t| {
-                        verifiers
-                            .iter()
-                            .any(|&v| alias_resolves_to(t, v, src.use_aliases()))
-                            && !parsed_shadows_value_or_type(src, t)
-                    });
+            if let Some(src) = source {
+                if parsed_shadows_value_or_type(src, first) {
+                    return false;
+                }
+                if let Some(targets) = src.use_aliases().get(first) {
+                    return !targets.is_empty()
+                        && targets.iter().all(|t| {
+                            verifiers
+                                .iter()
+                                .any(|&v| alias_resolves_to(t, v, src.use_aliases()))
+                                && !parsed_shadows_value_or_type(src, t)
+                        });
+                }
             }
-        }
-        return verifiers.iter().any(|&v| v == first);
+            verifiers.contains(&first)
+        });
     }
 
-    let matches_any = segs.iter().any(|s| verifiers.contains(&s.as_str()));
+    let matches_any = segs
+        .iter()
+        .any(|s| with_stripped_ident(&s.ident, |name| verifiers.contains(&name)));
     if !matches_any {
         return false;
     }
     if ep.qself.is_none() {
-        if matches!(first.as_str(), "self" | "super" | "crate") {
-            if source.is_some_and(|src| parsed_shadows_value_or_type(src, last)) {
-                return false;
+        return with_stripped_ident(&first_seg.ident, |first| {
+            if matches!(first, "self" | "super" | "crate") {
+                if with_stripped_ident(&last_seg.ident, |last| {
+                    source.is_some_and(|src| parsed_shadows_value_or_type(src, last))
+                }) {
+                    return false;
+                }
+            } else {
+                if shadows.contains(first) {
+                    return false;
+                }
+                if source.is_some_and(|src| parsed_shadows_value_or_type(src, first)) {
+                    return false;
+                }
             }
-        } else {
-            if shadows.contains(first) {
-                return false;
-            }
-            if source.is_some_and(|src| parsed_shadows_value_or_type(src, first)) {
-                return false;
-            }
-        }
+            true
+        });
     }
     true
 }
@@ -95,14 +99,15 @@ fn method_is_unshadowed_verifier(
     source: Option<&ParsedSource>,
     verifiers: &[&str],
 ) -> bool {
-    let method = strip_raw_ident(&mc.method);
-    if !verifiers.iter().any(|&v| v == method) {
-        return false;
-    }
-    if source.is_some_and(|src| parsed_defines_method(src, &method)) {
-        return false;
-    }
-    true
+    with_stripped_ident(&mc.method, |method| {
+        if !verifiers.contains(&method) {
+            return false;
+        }
+        if source.is_some_and(|src| parsed_defines_method(src, method)) {
+            return false;
+        }
+        true
+    })
 }
 
 fn eval_const_bool(expr: &Expr) -> Option<bool> {
@@ -164,7 +169,7 @@ impl<'a> VerifierUseScan<'a> {
             Expr::Path(ep) if ep.qself.is_none() => ep
                 .path
                 .get_ident()
-                .is_some_and(|id| self.is_verifier_var(&strip_raw_ident(id))),
+                .is_some_and(|id| with_stripped_ident(id, |name| self.is_verifier_var(name))),
             Expr::Paren(e) => self.expr_produces_verifier(&e.expr),
             Expr::Group(e) => self.expr_produces_verifier(&e.expr),
             Expr::Reference(e) => self.expr_produces_verifier(&e.expr),
@@ -326,7 +331,7 @@ impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
                 if ep
                     .path
                     .get_ident()
-                    .is_some_and(|id| self.is_verifier_var(&strip_raw_ident(id)))
+                    .is_some_and(|id| with_stripped_ident(id, |name| self.is_verifier_var(name)))
                 {
                     self.used = true;
                 }

@@ -7,8 +7,8 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use ex_ast_core::shared::{
-    LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, ident_to_owned, last_type_ident,
-    strip_raw_ident, with_stripped_ident,
+    LocalTypeResolver, ModArena, ModId, attrs_have_test_fn_attr, ident_eq_raw, ident_to_owned,
+    ident_to_owned_stripped, last_type_ident, with_stripped_ident,
 };
 use syn::{Block, ImplItem, Item, TraitItem};
 
@@ -95,7 +95,7 @@ pub fn audit_safe_raw_ptr_write(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
             private_structs
                 .entry(mod_id)
                 .or_default()
-                .insert(strip_raw_ident(&st.ident), is_priv);
+                .insert(ident_to_owned_stripped(&st.ident), is_priv);
         }
     });
     let mut findings = Vec::new();
@@ -123,7 +123,7 @@ pub fn audit_safe_raw_ptr_write(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
             );
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    if drop_impl && strip_raw_ident(&m.sig.ident) == "drop" {
+                    if drop_impl && ident_eq_raw(&m.sig.ident, "drop") {
                         continue;
                     }
                     check_safe_fn(

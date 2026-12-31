@@ -4,7 +4,9 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use ex_ast_core::ast::{LexicalScopeStack, any_expr_child, walk_macro_cursor_tokens};
-use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    ident_in_stripped_string_set, unwrap_expr_parens_groups, with_stripped_ident,
+};
 use syn::{Expr, Stmt, UnOp};
 
 /// نطاق تلويث للمعرّفات المشتقة من مؤشر خام مبني على [`LexicalScopeStack`].
@@ -27,7 +29,8 @@ impl TaintScope {
 
     fn is_ident_tainted(&self, ident: &syn::Ident) -> bool {
         self.stack.lookup(ident).unwrap_or_else(|| {
-            !self.outer_tainted.is_empty() && self.outer_tainted.contains(&strip_raw_ident(ident))
+            !self.outer_tainted.is_empty()
+                && ident_in_stripped_string_set(ident, &self.outer_tainted)
         })
     }
 
@@ -84,19 +87,21 @@ impl TaintScope {
         }
     }
 
-    fn taint_existing_or_outer(&mut self, name: String) {
-        if let Some(slot) = self.stack.lookup_str_mut(&name) {
-            *slot = true;
-        } else {
-            self.outer_tainted.insert(name);
-        }
+    fn taint_existing_or_outer(&mut self, ident: &syn::Ident) {
+        with_stripped_ident(ident, |name| {
+            if let Some(slot) = self.stack.lookup_str_mut(name) {
+                *slot = true;
+            } else {
+                self.outer_tainted.insert(name.to_owned());
+            }
+        });
     }
 
     pub(super) fn mark_assign_lhs_tainted(&mut self, lhs: &Expr) {
         match unwrap_expr_parens_groups(lhs) {
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
-                    self.taint_existing_or_outer(strip_raw_ident(id));
+                    self.taint_existing_or_outer(id);
                 }
             }
             Expr::Tuple(syn::ExprTuple { elems, .. })

@@ -3,24 +3,27 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::alias_resolves_to;
-use ex_ast_core::shared::{strip_raw_ident, unwrap_expr};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, unwrap_expr, with_stripped_ident,
+};
 use syn::{Block, Expr, Item, Pat, Path, Stmt, UseTree};
 
 pub(super) fn call_is_black_box_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {
-    let segs: Vec<String> = path
-        .segments
-        .iter()
-        .map(|s| strip_raw_ident(&s.ident))
-        .collect();
-    (segs.len() >= 3
-        && matches!(segs[segs.len() - 3].as_str(), "std" | "core")
-        && segs[segs.len() - 2] == "hint"
-        && segs[segs.len() - 1] == "black_box")
-        || (segs.len() == 2
-            && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
-            && segs[1] == "black_box")
-        || (segs.len() == 1
-            && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases)))
+    let segs = &path.segments;
+    let len = segs.len();
+    (len >= 3
+        && ident_in_raw(&segs[len - 3].ident, &["std", "core"])
+        && ident_eq_raw(&segs[len - 2].ident, "hint")
+        && ident_eq_raw(&segs[len - 1].ident, "black_box"))
+        || (len == 2
+            && with_stripped_ident(&segs[0].ident, |s| {
+                s == "hint" || alias_resolves_to(s, "hint", aliases)
+            })
+            && ident_eq_raw(&segs[1].ident, "black_box"))
+        || (len == 1
+            && with_stripped_ident(&segs[0].ident, |s| {
+                s == "black_box" || alias_resolves_to(s, "black_box", aliases)
+            }))
 }
 
 #[derive(Default)]
@@ -55,7 +58,7 @@ impl ShadowFlags {
 pub(super) fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut CtImports) {
     match tree {
         UseTree::Path(p) => {
-            prefix.push(strip_raw_ident(&p.ident));
+            prefix.push(ident_to_owned_stripped(&p.ident));
             walk_ct_use(&p.tree, prefix, out);
             prefix.pop();
         }
@@ -65,14 +68,17 @@ pub(super) fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Ct
             }
         }
         UseTree::Name(n) => {
-            let name = strip_raw_ident(&n.ident);
-            classify_ct_import(prefix, &name, &name, out);
+            with_stripped_ident(&n.ident, |name| {
+                classify_ct_import(prefix, name, name, out);
+            });
         }
         UseTree::Rename(r) => {
             if r.rename != "_" {
-                let name = strip_raw_ident(&r.ident);
-                let alias = strip_raw_ident(&r.rename);
-                classify_ct_import(prefix, &name, &alias, out);
+                with_stripped_ident(&r.ident, |name| {
+                    with_stripped_ident(&r.rename, |alias| {
+                        classify_ct_import(prefix, name, alias, out);
+                    });
+                });
             }
         }
         UseTree::Glob(_) => {
@@ -118,12 +124,9 @@ fn classify_ct_import(prefix: &[String], leaf: &str, alias: &str, out: &mut CtIm
 }
 
 pub(super) fn is_stub_macro_path(path: &Path) -> bool {
-    path.segments.last().is_some_and(|last| {
-        matches!(
-            strip_raw_ident(&last.ident).as_str(),
-            "todo" | "unimplemented"
-        )
-    })
+    path.segments
+        .last()
+        .is_some_and(|last| ident_in_raw(&last.ident, &["todo", "unimplemented"]))
 }
 
 pub(super) fn expr_is_pure_stub(expr: &Expr) -> bool {
@@ -268,7 +271,7 @@ pub fn is_ct_select_swap_helper_name(name: &str) -> bool {
 pub(super) fn pat_discards_value(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
-        Pat::Ident(pi) => strip_raw_ident(&pi.ident).starts_with('_'),
+        Pat::Ident(pi) => with_stripped_ident(&pi.ident, |s| s.starts_with('_')),
         Pat::Type(pt) => pat_discards_value(&pt.pat),
         Pat::Paren(pp) => pat_discards_value(&pp.pat),
         Pat::Reference(pr) => pat_discards_value(&pr.pat),

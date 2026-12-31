@@ -187,7 +187,7 @@ fn expr_is_all_zero_method_on(expr: &Expr, target: Option<&str>) -> bool {
     let Expr::MethodCall(inner) = unwrap_expr(&mc.receiver) else {
         return false;
     };
-    if !matches!(inner.method.to_string().as_str(), "bytes" | "chars") {
+    if !ex_ast_core::shared::ident_in_raw(&inner.method, &["bytes", "chars"]) {
         return false;
     }
     match target {
@@ -206,7 +206,7 @@ fn expr_is_any_nonzero_method_on(expr: &Expr, target: Option<&str>) -> bool {
     let Expr::MethodCall(inner) = unwrap_expr(&mc.receiver) else {
         return false;
     };
-    if !matches!(inner.method.to_string().as_str(), "bytes" | "chars") {
+    if !ex_ast_core::shared::ident_in_raw(&inner.method, &["bytes", "chars"]) {
         return false;
     }
     match target {

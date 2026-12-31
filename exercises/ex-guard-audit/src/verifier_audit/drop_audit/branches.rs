@@ -227,8 +227,7 @@ fn expr_is_unit_increment_of(expr: &Expr, idx_name: &str) -> bool {
                     && expr_is_ident(&mc.receiver, idx_name)
                     && expr_is_int_one(&mc.args[0]) =>
             {
-                let m = ex_ast_core::shared::strip_raw_ident(&mc.method);
-                matches!(m.as_str(), "wrapping_add" | "saturating_add")
+                ex_ast_core::shared::ident_in_raw(&mc.method, &["wrapping_add", "saturating_add"])
             }
             _ => false,
         },

@@ -201,20 +201,21 @@ fn scan_ttl_try_new_in_expr(
             for arg in &mc.args {
                 scan_ttl_try_new_in_expr(arg, bindings, findings);
             }
-            let m = mc.method.to_string();
-            if matches!(m.as_str(), "unwrap" | "expect" | "unwrap_unchecked")
-                && let Some(ctor) = expr_ttl_try_new_source(&mc.receiver, bindings)
-            {
-                findings.push(SecurityAuditFinding {
-                    line: line_of(mc.method.span()),
-                    kind: "ttl_try_new_unwrap_expect",
-                    item_name: format!("{ctor}.{m}"),
-                    detail: format!(
-                        "TTL store constructor `{ctor}` must not chain `.{m}()` in production code"
-                    ),
-                    audit: "ttl_store_hygiene",
-                });
-            }
+            ex_ast_core::shared::with_stripped_ident(&mc.method, |m| {
+                if matches!(m, "unwrap" | "expect" | "unwrap_unchecked")
+                    && let Some(ctor) = expr_ttl_try_new_source(&mc.receiver, bindings)
+                {
+                    findings.push(SecurityAuditFinding {
+                        line: line_of(mc.method.span()),
+                        kind: "ttl_try_new_unwrap_expect",
+                        item_name: format!("{ctor}.{m}"),
+                        detail: format!(
+                            "TTL store constructor `{ctor}` must not chain `.{m}()` in production code"
+                        ),
+                        audit: "ttl_store_hygiene",
+                    });
+                }
+            });
         }
         Expr::Call(ec) => {
             scan_ttl_try_new_in_expr(&ec.func, bindings, findings);

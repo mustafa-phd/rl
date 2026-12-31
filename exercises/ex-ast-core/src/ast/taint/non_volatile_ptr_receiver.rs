@@ -10,7 +10,7 @@ use syn::{Expr, Item, Pat, ReturnType, Signature, Type};
 use super::super::walker::ScopeStack;
 use super::super::{ParsedSource, collect_alias_candidates, unwrap_transparent_expr};
 use super::non_volatile_ptr::{NON_VOLATILE_PTR_FREE_CALLS, NON_VOLATILE_PTR_METHOD_CALLS};
-use crate::shared::{LocalTypeResolver, strip_raw_ident};
+use crate::shared::{LocalTypeResolver, ident_in_raw, with_stripped_ident};
 
 const SAFE_NON_PTR_TYPE_NAMES: &[&str] = &[
     "Option", "Result", "Vec", "String", "Box", "Arc", "Rc", "Cow", "BTreeMap", "HashMap",
@@ -112,43 +112,42 @@ fn classify_type_inner(
                 let Some(seg) = tp.path.segments.last() else {
                     return ReceiverKind::Unknown;
                 };
-                let name = strip_raw_ident(&seg.ident);
                 let is_explicit_std = tp.qself.is_none()
                     && tp.path.segments.len() >= 2
-                    && matches!(
-                        strip_raw_ident(&tp.path.segments[0].ident).as_str(),
-                        "core" | "std" | "alloc"
-                    );
-                if !is_explicit_std && tp.qself.is_none() {
-                    if tp.path.segments.len() == 1
-                        && let Some(&kind) = aliases.local_aliases.lookup_ref(&seg.ident)
-                    {
-                        return kind;
-                    }
-                    if let Some(target) = aliases.file_resolver.and_then(|r| r.resolve_alias(&name))
-                    {
-                        if visiting.iter().any(|v| v == &name) {
+                    && ident_in_raw(&tp.path.segments[0].ident, &["core", "std", "alloc"]);
+                return with_stripped_ident(&seg.ident, |name| {
+                    if !is_explicit_std && tp.qself.is_none() {
+                        if tp.path.segments.len() == 1
+                            && let Some(&kind) = aliases.local_aliases.lookup_ref(&seg.ident)
+                        {
+                            return kind;
+                        }
+                        if let Some(target) =
+                            aliases.file_resolver.and_then(|r| r.resolve_alias(name))
+                        {
+                            if visiting.iter().any(|v| v == name) {
+                                return ReceiverKind::Unknown;
+                            }
+                            visiting.push(name.to_owned());
+                            let kind = classify_type_inner(target, aliases, visiting);
+                            visiting.pop();
+                            return kind;
+                        }
+                        if aliases
+                            .file_resolver
+                            .is_some_and(|r| r.local_item_fields(name).is_some())
+                        {
                             return ReceiverKind::Unknown;
                         }
-                        visiting.push(name);
-                        let kind = classify_type_inner(target, aliases, visiting);
-                        visiting.pop();
-                        return kind;
                     }
-                    if aliases
-                        .file_resolver
-                        .is_some_and(|r| r.local_item_fields(&name).is_some())
-                    {
-                        return ReceiverKind::Unknown;
+                    if matches!(name, "NonNull" | "UnsafeCell") {
+                        return ReceiverKind::PtrLike;
                     }
-                }
-                if matches!(name.as_str(), "NonNull" | "UnsafeCell") {
-                    return ReceiverKind::PtrLike;
-                }
-                if SAFE_NON_PTR_TYPE_NAMES.iter().any(|&s| s == name) {
-                    return ReceiverKind::SafeNonPtr;
-                }
-                return ReceiverKind::Unknown;
+                    if SAFE_NON_PTR_TYPE_NAMES.contains(&name) {
+                        return ReceiverKind::SafeNonPtr;
+                    }
+                    ReceiverKind::Unknown
+                });
             }
             _ => return ReceiverKind::Unknown,
         }

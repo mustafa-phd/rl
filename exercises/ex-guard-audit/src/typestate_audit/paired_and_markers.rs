@@ -9,7 +9,7 @@ use syn::{
 };
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
-use ex_ast_core::shared::{LocalTypeResolver, ident_eq_raw, strip_raw_ident};
+use ex_ast_core::shared::{LocalTypeResolver, ident_eq_raw, with_stripped_ident};
 
 use super::{CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, simple_type_ident};
 
@@ -20,7 +20,9 @@ fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> 
     ident_eq_raw(&last.ident, "PhantomData")
         || (!aliases.is_empty()
             && path.segments.len() == 1
-            && alias_resolves_to(&strip_raw_ident(&last.ident), "PhantomData", aliases))
+            && with_stripped_ident(&last.ident, |name| {
+                alias_resolves_to(name, "PhantomData", aliases)
+            }))
 }
 
 const MAX_PHANTOM_DEPTH: usize = 16;

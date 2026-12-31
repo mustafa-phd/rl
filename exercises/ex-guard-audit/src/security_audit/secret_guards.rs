@@ -17,8 +17,8 @@ use ex_ast_core::ast::{
     collect_alias_candidates, walk_expanded_items,
 };
 use ex_ast_core::shared::{
-    LocalTypeResolver, compact_type_display, last_type_ident, strip_raw_ident,
-    unwrap_type_parens_groups,
+    LocalTypeResolver, compact_type_display, ident_in_raw, ident_to_owned_stripped,
+    last_type_ident, unwrap_type_parens_groups, with_stripped_ident,
 };
 
 // ---------------------------------------------------------------------------
@@ -87,10 +87,10 @@ fn unwrap_result_ok_type<'a>(
     if let Type::Path(tp) = inner
         && let Some(last) = tp.path.segments.last()
     {
-        let name = strip_raw_ident(&last.ident);
         let is_single = tp.path.segments.len() == 1;
-        let is_result =
-            name == "Result" || (is_single && alias_resolves_to(&name, "Result", ctx.use_aliases));
+        let is_result = with_stripped_ident(&last.ident, |name| {
+            name == "Result" || (is_single && alias_resolves_to(name, "Result", ctx.use_aliases))
+        });
         if is_result
             && let PathArguments::AngleBracketed(ab) = &last.arguments
             && let Some(GenericArgument::Type(ok_ty)) = ab.args.first()
@@ -132,20 +132,23 @@ fn check_issuer_fn(
     vis: &Visibility,
     allow_inherited_vis: bool,
     sig: &syn::Signature,
-    enclosing_impl: Option<&str>,
-    enclosing_trait: Option<&str>,
+    enclosing_impl: Option<&syn::Ident>,
+    enclosing_trait: Option<&syn::Ident>,
     ctx: &IssuerAliasCtx<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     if !allow_inherited_vis && matches!(vis, Visibility::Inherited) {
         return;
     }
-    let fn_name = strip_raw_ident(&sig.ident);
-    let is_issuer = is_token_issuer_fn_name(&fn_name)
-        || (is_token_issuer_method_name(&fn_name)
-            && (enclosing_impl.is_some_and(|n| name_matches_issuer_impl_type(n, ctx.use_aliases))
-                || enclosing_trait
-                    .is_some_and(|n| name_matches_issuer_impl_type(n, ctx.use_aliases))));
+    let is_issuer = with_stripped_ident(&sig.ident, |fn_name| {
+        is_token_issuer_fn_name(fn_name)
+            || (is_token_issuer_method_name(fn_name)
+                && (enclosing_impl.is_some_and(|id| {
+                    with_stripped_ident(id, |n| name_matches_issuer_impl_type(n, ctx.use_aliases))
+                }) || enclosing_trait.is_some_and(|id| {
+                    with_stripped_ident(id, |n| name_matches_issuer_impl_type(n, ctx.use_aliases))
+                })))
+    });
     if !is_issuer {
         return;
     }
@@ -157,8 +160,10 @@ fn check_issuer_fn(
     let mut check_visiting = HashSet::new();
     if type_contains_raw_string(ok_ty.as_ref(), ctx, &mut check_visiting) {
         let qual_name = match enclosing_impl.or(enclosing_trait) {
-            Some(ty) => format!("{ty}::{fn_name}"),
-            None => fn_name,
+            Some(ty_id) => with_stripped_ident(ty_id, |ty| {
+                with_stripped_ident(&sig.ident, |fn_name| format!("{ty}::{fn_name}"))
+            }),
+            None => ident_to_owned_stripped(&sig.ident),
         };
         let ret_compact = compact_type_display(ret_ty);
         let detail = format!(
@@ -196,11 +201,11 @@ pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                 check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, &mut findings);
             }
             Item::Impl(imp) => {
-                let impl_ty = last_type_ident(&imp.self_ty).map(strip_raw_ident);
+                let impl_ty = last_type_ident(&imp.self_ty);
                 let trait_name = imp
                     .trait_
                     .as_ref()
-                    .and_then(|(_, p, _)| p.segments.last().map(|s| strip_raw_ident(&s.ident)));
+                    .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
                 let is_trait_impl = imp.trait_.is_some();
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
@@ -210,8 +215,8 @@ pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                             &m.vis,
                             is_trait_impl,
                             &m.sig,
-                            impl_ty.as_deref(),
-                            trait_name.as_deref(),
+                            impl_ty,
+                            trait_name,
                             &ctx,
                             &mut findings,
                         );
@@ -219,7 +224,6 @@ pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                 }
             }
             Item::Trait(tr) if !matches!(tr.vis, Visibility::Inherited) => {
-                let trait_name = strip_raw_ident(&tr.ident);
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti
                         && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
@@ -229,7 +233,7 @@ pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                             true,
                             &m.sig,
                             None,
-                            Some(&trait_name),
+                            Some(&tr.ident),
                             &ctx,
                             &mut findings,
                         );
@@ -266,14 +270,17 @@ fn resolve_protected_secret_type(
         return None;
     };
     let last = tp.path.segments.last()?;
-    let name = strip_raw_ident(&last.ident);
-    for cand in collect_alias_candidates(&name, ctx.use_aliases) {
-        if let Some(&protected) = PROTECTED_INVARIANT_SECRET_TYPES
-            .iter()
-            .find(|&&p| p == cand)
-        {
-            return Some(protected);
-        }
+    if let Some(protected) = with_stripped_ident(&last.ident, |name| {
+        collect_alias_candidates(name, ctx.use_aliases)
+            .into_iter()
+            .find_map(|cand| {
+                PROTECTED_INVARIANT_SECRET_TYPES
+                    .iter()
+                    .copied()
+                    .find(|&p| p == cand)
+            })
+    }) {
+        return Some(protected);
     }
     if let Some((alias_key, def_mod, target)) = resolve_alias_in_ctx(inner, ctx, visiting) {
         let next_ctx = ctx.with_mod_path(def_mod);
@@ -308,10 +315,11 @@ pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                 if let Some((None, trait_path, _)) = &imp.trait_
                     && let Some(last) = trait_path.segments.last()
                 {
-                    let tr_name = strip_raw_ident(&last.ident);
-                    let is_zeroize = tr_name == "Zeroize"
-                        || (trait_path.segments.len() == 1
-                            && alias_resolves_to(&tr_name, "Zeroize", aliases));
+                    let is_zeroize = with_stripped_ident(&last.ident, |tr_name| {
+                        tr_name == "Zeroize"
+                            || (trait_path.segments.len() == 1
+                                && alias_resolves_to(tr_name, "Zeroize", aliases))
+                    });
                     let mut visiting = HashSet::new();
                     if is_zeroize
                         && let Some(protected_name) =
@@ -329,19 +337,18 @@ pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                 }
             }
             Item::Struct(ItemStruct { attrs, ident, .. })
-            | Item::Enum(syn::ItemEnum { attrs, ident, .. }) => {
-                let type_name = strip_raw_ident(ident);
-                if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
-                    && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
-                {
-                    findings.push(SecurityAuditFinding {
-                        audit: "security",
-                        kind: "invariant_zeroize_derive",
-                        line: ident.span().start().line,
-                        detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
-                        item_name: type_name,
-                    });
-                }
+            | Item::Enum(syn::ItemEnum { attrs, ident, .. })
+                if ident_in_raw(ident, PROTECTED_INVARIANT_SECRET_TYPES)
+                    && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases) =>
+            {
+                let type_name = ident_to_owned_stripped(ident);
+                findings.push(SecurityAuditFinding {
+                    audit: "security",
+                    kind: "invariant_zeroize_derive",
+                    line: ident.span().start().line,
+                    detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
+                    item_name: type_name,
+                });
             }
             _ => {}
         }

@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{LocalTypeResolver, ident_in_raw, strip_raw_ident, with_raw_ident};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_in_raw, ident_to_owned_stripped, with_raw_ident, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
 
@@ -76,6 +78,65 @@ fn has_derive_zeroize_on_drop(attrs: &[syn::Attribute], walk_ctx: &ItemWalkConte
         });
         found
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_ttl_struct_field(
+    name: &str,
+    has_zeroize_on_drop: bool,
+    f: &syn::Field,
+    idx: usize,
+    walk_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], walk_ctx.aliases)
+        || resolver.type_resolves_to_ident_with_aliases(
+            &f.ty,
+            "KeyBlinder",
+            walk_ctx.mod_path,
+            walk_ctx.aliases,
+        );
+    let has_store = type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], walk_ctx.aliases)
+        || resolver.type_resolves_to_ident_with_aliases(
+            &f.ty,
+            "KeyedTtlStore",
+            walk_ctx.mod_path,
+            walk_ctx.aliases,
+        );
+    let needs_missing = has_blinder && !has_zeroize_on_drop;
+    let needs_pub = matches!(f.vis, syn::Visibility::Public(_)) && (has_blinder || has_store);
+    if !needs_missing && !needs_pub {
+        return;
+    }
+    let mut emit = |fname: &str| {
+        if needs_missing {
+            findings.push(SecurityAuditFinding {
+                line: line_of(f.span()),
+                kind: "ttl_key_blinder_missing_zeroize_on_drop",
+                item_name: format!("{name}::{fname}"),
+                detail: format!(
+                    "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
+                ),
+                audit: "ttl_store_hygiene",
+            });
+        }
+        if needs_pub {
+            findings.push(SecurityAuditFinding {
+                line: line_of(f.span()),
+                kind: "ttl_store_pub_field",
+                item_name: format!("{name}::{fname}"),
+                detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
+                audit: "ttl_store_hygiene",
+            });
+        }
+    };
+    if let Some(id) = &f.ident {
+        with_raw_ident(id, emit);
+    } else {
+        let idx_str = idx.to_string();
+        emit(&idx_str);
+    }
 }
 
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
@@ -155,57 +216,36 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             with_raw_ident(&node.ident, |name| {
                 let has_zeroize_on_drop = has_derive_zeroize_on_drop(&node.attrs, walk_ctx)
                     || manual_drop_types.contains(name);
-                let fields_iter: Vec<(String, &syn::Field)> = match &node.fields {
-                    syn::Fields::Named(named) => named
-                        .named
-                        .iter()
-                        .filter_map(|f| f.ident.as_ref().map(|id| (id.to_string(), f)))
-                        .collect(),
-                    syn::Fields::Unnamed(unnamed) => unnamed
-                        .unnamed
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, f)| (idx.to_string(), f))
-                        .collect(),
-                    syn::Fields::Unit => Vec::new(),
-                };
-                for (fname, f) in fields_iter {
-                    let has_blinder =
-                        type_mentions_any_ident(&f.ty, &["KeyBlinder"], walk_ctx.aliases)
-                            || resolver.type_resolves_to_ident_with_aliases(
-                                &f.ty,
-                                "KeyBlinder",
-                                walk_ctx.mod_path,
-                                walk_ctx.aliases,
-                            );
-                    let has_store =
-                        type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], walk_ctx.aliases)
-                            || resolver.type_resolves_to_ident_with_aliases(
-                                &f.ty,
-                                "KeyedTtlStore",
-                                walk_ctx.mod_path,
-                                walk_ctx.aliases,
-                            );
-                    if has_blinder && !has_zeroize_on_drop {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(f.span()),
-                            kind: "ttl_key_blinder_missing_zeroize_on_drop",
-                            item_name: format!("{name}::{fname}"),
-                            detail: format!(
-                                "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
-                            ),
-                            audit: "ttl_store_hygiene",
-                        });
+                match &node.fields {
+                    syn::Fields::Named(named) => {
+                        for (idx, f) in named.named.iter().enumerate() {
+                            if f.ident.is_some() {
+                                check_ttl_struct_field(
+                                    name,
+                                    has_zeroize_on_drop,
+                                    f,
+                                    idx,
+                                    walk_ctx,
+                                    resolver,
+                                    &mut findings,
+                                );
+                            }
+                        }
                     }
-                    if matches!(f.vis, syn::Visibility::Public(_)) && (has_blinder || has_store) {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(f.span()),
-                            kind: "ttl_store_pub_field",
-                            item_name: format!("{name}::{fname}"),
-                            detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
-                            audit: "ttl_store_hygiene",
-                        });
+                    syn::Fields::Unnamed(unnamed) => {
+                        for (idx, f) in unnamed.unnamed.iter().enumerate() {
+                            check_ttl_struct_field(
+                                name,
+                                has_zeroize_on_drop,
+                                f,
+                                idx,
+                                walk_ctx,
+                                resolver,
+                                &mut findings,
+                            );
+                        }
                     }
+                    syn::Fields::Unit => {}
                 }
             });
         }
@@ -226,21 +266,22 @@ fn seg_resolves_to_option_or_result(
     {
         return true;
     }
-    let name = strip_raw_ident(&seg.ident);
-    if let Some(target_ty) = resolver.resolve_alias_in_scope(&name, walk_ctx.mod_path) {
-        return resolver.type_resolves_to_ident_with_aliases(
-            target_ty,
-            "Option",
-            walk_ctx.mod_path,
-            walk_ctx.aliases,
-        ) || resolver.type_resolves_to_ident_with_aliases(
-            target_ty,
-            "Result",
-            walk_ctx.mod_path,
-            walk_ctx.aliases,
-        );
-    }
-    false
+    with_stripped_ident(&seg.ident, |name| {
+        if let Some(target_ty) = resolver.resolve_alias_in_scope(name, walk_ctx.mod_path) {
+            return resolver.type_resolves_to_ident_with_aliases(
+                target_ty,
+                "Option",
+                walk_ctx.mod_path,
+                walk_ctx.aliases,
+            ) || resolver.type_resolves_to_ident_with_aliases(
+                target_ty,
+                "Result",
+                walk_ctx.mod_path,
+                walk_ctx.aliases,
+            );
+        }
+        false
+    })
 }
 
 fn path_panic_fn(
@@ -331,7 +372,7 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
                 push_unique(
                     line_of(mc.method.span()),
                     kind,
-                    strip_raw_ident(&mc.method),
+                    ident_to_owned_stripped(&mc.method),
                     "production panic-prone method call".to_owned(),
                 );
             }

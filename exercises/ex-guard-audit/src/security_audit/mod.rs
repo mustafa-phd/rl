@@ -42,7 +42,7 @@ pub use ebpf_and_ffi_guards::{
     audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind,
 };
 use ex_ast_core::ast::{ParsedSource, collect_alias_candidates};
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident, with_stripped_ident};
 pub use extra_guards::{
     audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
     audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
@@ -105,8 +105,7 @@ pub fn audit_jwt_claims(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFindi
     let mut findings = Vec::new();
     visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
-        let name = strip_raw_ident(&st.ident);
-        if !name.contains("Claims") {
+        if !with_stripped_ident(&st.ident, |name| name.contains("Claims")) {
             return;
         }
         let Fields::Named(named) = &st.fields else {
@@ -122,27 +121,28 @@ pub fn audit_jwt_claims(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFindi
             let Some(ident) = &field.ident else {
                 continue;
             };
-            let fname = strip_raw_ident(ident);
-            if let Some(&claim_field) = JWT_CLAIM_FIELDS.iter().find(|&&f| f == fname) {
-                claim_field_names.insert(claim_field);
-            }
-            if fname == "aud" && type_is_string_or_str_ref(&field.ty, aliases) {
-                aud_is_string = true;
-                aud_line = ident.span().start().line;
-            }
-            if JWT_TIMESTAMP_FIELDS.contains(&fname.as_str())
-                && type_is_ident_resolved(&field.ty, "usize", aliases)
-            {
-                usize_ts.push(fname);
-                ts_line = ident.span().start().line;
-            }
+            with_stripped_ident(ident, |fname| {
+                if let Some(&claim_field) = JWT_CLAIM_FIELDS.iter().find(|&&f| f == fname) {
+                    claim_field_names.insert(claim_field);
+                }
+                if fname == "aud" && type_is_string_or_str_ref(&field.ty, aliases) {
+                    aud_is_string = true;
+                    aud_line = ident.span().start().line;
+                }
+                if JWT_TIMESTAMP_FIELDS.contains(&fname)
+                    && type_is_ident_resolved(&field.ty, "usize", aliases)
+                {
+                    usize_ts.push(fname.to_owned());
+                    ts_line = ident.span().start().line;
+                }
+            });
         }
         if claim_field_names.len() < 2 {
             return;
         }
         if aud_is_string {
             let item_name = if usize_ts.is_empty() {
-                name
+                ident_to_owned_stripped(&st.ident)
             } else {
                 ex_ast_core::shared::ident_to_owned(&st.ident)
             };
@@ -186,7 +186,7 @@ pub fn audit_jwt_claims(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFindi
                 audit: "jwt",
                 kind: "jwt_timestamp_usize",
                 line: ts_line,
-                item_name: name,
+                item_name: ident_to_owned_stripped(&st.ident),
                 detail: format!(
                     "security-drift lint: JWT `Claims` struct must use `u64` for Unix timestamps instead of {fields_str}"
                 ),
@@ -239,7 +239,7 @@ pub fn audit_auth_extractor_encapsulation(
         if impl_is_from_request_parts(imp, ctx.aliases)
             && let Some(ident) = last_type_ident(&imp.self_ty)
         {
-            let name = strip_raw_ident(ident);
+            let name = ident_to_owned_stripped(ident);
             for cand in collect_alias_candidates(&name, ctx.aliases) {
                 extractors.insert(cand.to_owned());
             }
@@ -249,10 +249,13 @@ pub fn audit_auth_extractor_encapsulation(
 
     let mut findings = Vec::new();
     visit_structs(parsed, skip_cfg_test, &mut |st, _ctx| {
-        let name = strip_raw_ident(&st.ident);
-        let is_extractor = extractors.contains(&name);
-        let is_sec_struct = SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
-            || SECURITY_STRUCT_NAMES.contains(&name.as_str());
+        let (is_extractor, is_sec_struct) = with_stripped_ident(&st.ident, |name| {
+            (
+                extractors.contains(name),
+                SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
+                    || SECURITY_STRUCT_NAMES.contains(&name),
+            )
+        });
         if !is_extractor && !is_sec_struct {
             return;
         }
@@ -268,6 +271,7 @@ pub fn audit_auth_extractor_encapsulation(
             Fields::Unit => false,
         };
         if has_pub_field {
+            let name = ident_to_owned_stripped(&st.ident);
             let line = st.ident.span().start().line;
             if is_extractor {
                 let detail = format!(

@@ -5,7 +5,10 @@ use std::collections::HashSet;
 
 use crate::security::pointer::{TypeCapabilityScanner, TypeResolutionCtx};
 use ex_ast_core::ast::collect_pat_idents;
-use ex_ast_core::shared::{LocalTypeResolver, strip_raw_ident, unwrap_type_parens_groups};
+use ex_ast_core::shared::{
+    LocalTypeResolver, ident_in_stripped_string_set, ident_to_owned_stripped,
+    unwrap_type_parens_groups,
+};
 use syn::{FnArg, GenericArgument, PathArguments, Type};
 
 fn collect_raw_ptr_generic_params(
@@ -25,7 +28,7 @@ fn collect_raw_ptr_generic_params(
                     .iter()
                     .any(|b| scanner.bound_contains_raw_ptr_in_ctx(b, type_ctx));
             if has_ptr {
-                out.insert(strip_raw_ident(&tp.ident));
+                out.insert(ident_to_owned_stripped(&tp.ident));
             }
         }
     }
@@ -41,7 +44,7 @@ fn collect_raw_ptr_generic_params(
                     && tp.qself.is_none()
                     && let Some(id) = tp.path.get_ident()
                 {
-                    out.insert(strip_raw_ident(id));
+                    out.insert(ident_to_owned_stripped(id));
                 }
             }
         }
@@ -60,7 +63,7 @@ fn type_mentions_any_param(ty: &Type, params: &HashSet<String>) -> bool {
         Type::Path(tp) => {
             if tp.qself.is_none()
                 && let Some(id) = tp.path.get_ident()
-                && params.contains(&strip_raw_ident(id))
+                && ident_in_stripped_string_set(id, params)
             {
                 return true;
             }

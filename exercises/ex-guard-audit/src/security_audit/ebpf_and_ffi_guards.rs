@@ -14,21 +14,20 @@ use ex_ast_core::ast::{
     ItemWalkOptions, LexicalScopeStack, MacroIndex, MacroTokenItem, attrs_is_false_in_prod,
     attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{
-    attrs_have_test_fn_attr, ident_eq_raw, strip_raw_ident, unwrap_expr_parens_groups,
-};
+use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_eq_raw, with_stripped_ident};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
 use taint::{
-    EbpfTaint, bind_cond_let_ebpf, bind_ebpf_pat, bind_pat_clean, call_is_add_assign_trait_method,
-    call_is_add_trait_method, expr_is_data_tainted, expr_taint,
+    EbpfTaint, apply_ebpf_assign, bind_cond_let_ebpf, bind_ebpf_pat, bind_pat_clean,
+    call_is_add_assign_trait_method, call_is_add_trait_method, expr_is_data_tainted,
 };
 
 struct EbpfScanCtx<'a> {
     macro_index: &'a MacroIndex,
     macro_depth: usize,
+    branch_depth: usize,
     seen_lines: &'a mut HashSet<usize>,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
@@ -108,22 +107,20 @@ impl EbpfScanCtx<'_> {
             Expr::Assign(ea) => {
                 self.scan_expr(&ea.right, tainted, item);
                 self.scan_expr(&ea.left, tainted, item);
-                if let Expr::Path(ep) = unwrap_expr_parens_groups(&ea.left)
-                    && ep.qself.is_none()
-                    && ep.path.segments.len() == 1
-                {
-                    let rhs_taint = expr_taint(&ea.right, tainted, self.macro_index);
-                    tainted.update_existing_or_bind(
-                        &strip_raw_ident(&ep.path.segments[0].ident),
-                        rhs_taint,
-                    );
-                }
+                apply_ebpf_assign(
+                    &ea.left,
+                    &ea.right,
+                    tainted,
+                    self.macro_index,
+                    self.branch_depth > 0,
+                );
             }
             Expr::Block(eb) => self.scan_block_scoped(&eb.block, tainted, item),
             Expr::Unsafe(eu) => self.scan_block_scoped(&eu.block, tainted, item),
             Expr::Async(ea) => self.scan_block_scoped(&ea.block, tainted, item),
             Expr::If(ei) => {
                 self.scan_expr(&ei.cond, tainted, item);
+                self.branch_depth += 1;
                 tainted.in_scope(|sub| {
                     bind_cond_let_ebpf(&ei.cond, sub, self.macro_index);
                     self.scan_block_scoped(&ei.then_branch, sub, item);
@@ -131,24 +128,34 @@ impl EbpfScanCtx<'_> {
                 if let Some((_, else_expr)) = &ei.else_branch {
                     tainted.in_scope(|sub| self.scan_expr(else_expr, sub, item));
                 }
+                self.branch_depth -= 1;
             }
             Expr::While(ew) => {
                 self.scan_expr(&ew.cond, tainted, item);
+                self.branch_depth += 1;
                 tainted.in_scope(|sub| {
                     bind_cond_let_ebpf(&ew.cond, sub, self.macro_index);
                     self.scan_block_scoped(&ew.body, sub, item);
                 });
+                self.branch_depth -= 1;
             }
-            Expr::Loop(el) => self.scan_block_scoped(&el.body, tainted, item),
+            Expr::Loop(el) => {
+                self.branch_depth += 1;
+                self.scan_block_scoped(&el.body, tainted, item);
+                self.branch_depth -= 1;
+            }
             Expr::ForLoop(ef) => {
                 self.scan_expr(&ef.expr, tainted, item);
+                self.branch_depth += 1;
                 tainted.in_scope(|sub| {
                     bind_pat_clean(&ef.pat, sub);
                     self.scan_block_scoped(&ef.body, sub, item);
                 });
+                self.branch_depth -= 1;
             }
             Expr::Match(em) => {
                 self.scan_expr(&em.expr, tainted, item);
+                self.branch_depth += 1;
                 for arm in &em.arms {
                     tainted.in_scope(|sub| {
                         bind_ebpf_pat(&arm.pat, &em.expr, sub, self.macro_index);
@@ -158,6 +165,7 @@ impl EbpfScanCtx<'_> {
                         self.scan_expr(&arm.body, sub, item);
                     });
                 }
+                self.branch_depth -= 1;
             }
             Expr::Closure(ec) => {
                 tainted.in_scope(|sub| {
@@ -311,6 +319,7 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
     let mut scan = EbpfScanCtx {
         macro_index: parsed.macro_index(),
         macro_depth: 0,
+        branch_depth: 0,
         seen_lines: &mut seen_lines,
         findings: &mut findings,
     };
@@ -324,16 +333,20 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
         };
         match item {
             Item::Fn(f) if !is_skipped(&f.attrs) => {
-                scan.scan_block(&f.block, &strip_raw_ident(&f.sig.ident));
+                with_stripped_ident(&f.sig.ident, |name| scan.scan_block(&f.block, name));
             }
             Item::Impl(imp) if !is_skipped(&imp.attrs) => {
                 for ii in &imp.items {
                     match ii {
                         ImplItem::Fn(m) if !is_skipped(&m.attrs) => {
-                            scan.scan_block(&m.block, &strip_raw_ident(&m.sig.ident));
+                            with_stripped_ident(&m.sig.ident, |name| {
+                                scan.scan_block(&m.block, name);
+                            });
                         }
                         ImplItem::Const(c) if !is_skipped(&c.attrs) => {
-                            scan.scan_root_expr(&c.expr, &strip_raw_ident(&c.ident));
+                            with_stripped_ident(&c.ident, |name| {
+                                scan.scan_root_expr(&c.expr, name);
+                            });
                         }
                         _ => {}
                     }
@@ -345,15 +358,15 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                         && !is_skipped(&m.attrs)
                         && let Some(blk) = &m.default
                     {
-                        scan.scan_block(blk, &strip_raw_ident(&m.sig.ident));
+                        with_stripped_ident(&m.sig.ident, |name| scan.scan_block(blk, name));
                     }
                 }
             }
             Item::Const(c) if !is_skipped(&c.attrs) => {
-                scan.scan_root_expr(&c.expr, &strip_raw_ident(&c.ident));
+                with_stripped_ident(&c.ident, |name| scan.scan_root_expr(&c.expr, name));
             }
             Item::Static(s) if !is_skipped(&s.attrs) => {
-                scan.scan_root_expr(&s.expr, &strip_raw_ident(&s.ident));
+                with_stripped_ident(&s.ident, |name| scan.scan_root_expr(&s.expr, name));
             }
             _ => {}
         }

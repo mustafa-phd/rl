@@ -7,8 +7,8 @@
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use ex_ast_core::shared::{
-    ident_in_raw, strip_raw_ident, unwrap_expr_parens_groups, unwrap_type_parens_groups,
-    with_stripped_ident,
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, unwrap_expr_parens_groups,
+    unwrap_type_parens_groups, with_stripped_ident,
 };
 use syn::{BinOp, Block, Expr, FnArg, ImplItem, ItemImpl, Pat, Signature, Stmt, Type};
 
@@ -189,35 +189,37 @@ fn single_body_expr(block: &Block) -> Option<&Expr> {
     }
 }
 
-fn single_pat_ident(pat: &Pat) -> Option<String> {
+fn single_pat_ident(pat: &Pat) -> Option<&syn::Ident> {
     match pat {
-        Pat::Ident(pi) => Some(strip_raw_ident(&pi.ident)),
+        Pat::Ident(pi) => Some(&pi.ident),
         Pat::Type(pt) => single_pat_ident(&pt.pat),
         Pat::Paren(pp) => single_pat_ident(&pp.pat),
         _ => None,
     }
 }
 
-fn expr_single_ident(expr: &Expr) -> Option<String> {
+fn expr_single_ident(expr: &Expr) -> Option<&syn::Ident> {
     let Expr::Path(ep) = unwrap_expr_parens_groups(expr) else {
         return None;
     };
     if ep.qself.is_some() || ep.path.segments.len() != 1 {
         return None;
     }
-    Some(strip_raw_ident(&ep.path.segments[0].ident))
+    Some(&ep.path.segments[0].ident)
 }
 
 fn args_forward_params<'a>(
     args: impl Iterator<Item = &'a Expr>,
-    expected_params: &[String],
+    expected_params: &[&syn::Ident],
 ) -> bool {
     let mut count = 0usize;
     for arg in args {
         let Some(ident) = expr_single_ident(arg) else {
             return false;
         };
-        if !expected_params.contains(&ident) {
+        if !with_stripped_ident(ident, |s| {
+            expected_params.iter().any(|p| ident_eq_raw(p, s))
+        }) {
             return false;
         }
         count += 1;
@@ -230,22 +232,17 @@ pub(super) fn find_trivial_impl_wrappers(imp: &ItemImpl) -> Vec<(usize, String, 
     if imp.trait_.is_some() {
         return Vec::new();
     }
-    let fn_count = imp
-        .items
-        .iter()
-        .filter(|ii| matches!(ii, ImplItem::Fn(_)))
-        .count();
-    if fn_count < 2 {
-        return Vec::new();
-    }
-    let method_names: Vec<String> = imp
+    let method_idents: Vec<&syn::Ident> = imp
         .items
         .iter()
         .filter_map(|ii| match ii {
-            ImplItem::Fn(m) => Some(strip_raw_ident(&m.sig.ident)),
+            ImplItem::Fn(m) => Some(&m.sig.ident),
             _ => None,
         })
         .collect();
+    if method_idents.len() < 2 {
+        return Vec::new();
+    }
 
     let mut out = Vec::new();
     for ii in &imp.items {
@@ -253,18 +250,17 @@ pub(super) fn find_trivial_impl_wrappers(imp: &ItemImpl) -> Vec<(usize, String, 
         let Some(body_expr) = single_body_expr(&m.block) else {
             continue;
         };
-        let wrapper_name = strip_raw_ident(&m.sig.ident);
         let has_receiver = m
             .sig
             .inputs
             .first()
             .is_some_and(|a| matches!(a, FnArg::Receiver(_)));
-        let mut param_names = Vec::new();
+        let mut param_idents = Vec::new();
         let mut simple_params = true;
         for arg in &m.sig.inputs {
             if let FnArg::Typed(pt) = arg {
                 if let Some(id) = single_pat_ident(&pt.pat) {
-                    param_names.push(id);
+                    param_idents.push(id);
                 } else {
                     simple_params = false;
                     break;
@@ -274,37 +270,43 @@ pub(super) fn find_trivial_impl_wrappers(imp: &ItemImpl) -> Vec<(usize, String, 
         if !simple_params {
             continue;
         }
-        let target: Option<String> = match body_expr {
+        let target_ident: Option<&syn::Ident> = match body_expr {
             Expr::MethodCall(mc)
                 if has_receiver
-                    && expr_single_ident(&mc.receiver).as_deref() == Some("self")
-                    && args_forward_params(mc.args.iter(), &param_names) =>
+                    && expr_single_ident(&mc.receiver)
+                        .is_some_and(|id| ident_eq_raw(id, "self"))
+                    && args_forward_params(mc.args.iter(), &param_idents) =>
             {
-                Some(strip_raw_ident(&mc.method))
+                Some(&mc.method)
             }
             Expr::Call(ec) if !has_receiver => {
                 if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                     && ep.qself.is_none()
                     && ep.path.segments.len() == 2
-                    && strip_raw_ident(&ep.path.segments[0].ident) == "Self"
-                    && args_forward_params(ec.args.iter(), &param_names)
+                    && ident_eq_raw(&ep.path.segments[0].ident, "Self")
+                    && args_forward_params(ec.args.iter(), &param_idents)
                 {
-                    Some(strip_raw_ident(&ep.path.segments[1].ident))
+                    Some(&ep.path.segments[1].ident)
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some(target_name) = target
-            && target_name != wrapper_name
-            && method_names.contains(&target_name)
-        {
-            out.push((
-                m.sig.ident.span().start().line.max(1),
-                wrapper_name,
-                target_name,
-            ));
+        if let Some(target_id) = target_ident {
+            with_stripped_ident(target_id, |target_name| {
+                if !ident_eq_raw(&m.sig.ident, target_name)
+                    && method_idents
+                        .iter()
+                        .any(|mid| ident_eq_raw(mid, target_name))
+                {
+                    out.push((
+                        m.sig.ident.span().start().line.max(1),
+                        ident_to_owned_stripped(&m.sig.ident),
+                        target_name.to_owned(),
+                    ));
+                }
+            });
         }
     }
     out

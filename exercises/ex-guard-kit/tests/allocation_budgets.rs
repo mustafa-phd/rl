@@ -40,14 +40,14 @@ fn check_mmio_guard_budgets() {
 
     let rw_res = ALLOC.assert_max_allocs(
         "verify_volatile_read_write_guard",
-        AllocDelta::new(256, 32),
+        AllocDelta::new(224, 16),
         || verify_volatile_read_write_guard("mmio.rs", &parsed),
     );
     assert!(rw_res.is_ok(), "unexpected mmio rw error: {rw_res:?}");
 
     let wr_res = ALLOC.assert_max_allocs(
         "verify_volatile_wait_ready_guard",
-        AllocDelta::new(512, 64),
+        AllocDelta::new(96, 8),
         || verify_volatile_wait_ready_guard("mmio.rs", &parsed),
     );
     assert!(
@@ -96,7 +96,7 @@ fn check_taint_budgets() {
     let contract = DrillContract::new("ct.rs").require_ct_eq_fn("ct_eq");
     let res = ALLOC.assert_max_allocs(
         "DrillContract::require_ct_eq_fn",
-        AllocDelta::new(512, 32),
+        AllocDelta::new(304, 8),
         || contract.verify_parsed(ct_src, &parsed),
     );
     assert!(res.is_ok(), "unexpected taint error: {res:?}");

@@ -6,7 +6,7 @@ use ex_ast_core::ast::{
     block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, collect_pat_idents,
     walk_expanded_items,
 };
-use ex_ast_core::shared::strip_raw_ident;
+use ex_ast_core::shared::{ident_in_raw, ident_to_owned_stripped, with_stripped_ident};
 
 /// أسماء الحقول القياسية الشائعة لطول/مؤشّر المخزن التي لا تحمل بايتات سرّية بحد ذاتها
 /// (مثل `self.len = 0` في `stack-buf-primitives` بعد `volatile_zeroize(&mut self.data)`).
@@ -68,7 +68,11 @@ fn impl_self_type_ident(self_ty: &Type) -> Option<String> {
     match self_ty {
         Type::Group(g) => impl_self_type_ident(&g.elem),
         Type::Paren(p) => impl_self_type_ident(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| strip_raw_ident(&s.ident)),
+        Type::Path(tp) => tp
+            .path
+            .segments
+            .last()
+            .map(|s| ident_to_owned_stripped(&s.ident)),
         _ => None,
     }
 }
@@ -79,8 +83,7 @@ fn receiver_ty_is_mut(ty: &Type) -> bool {
         Type::Paren(p) => receiver_ty_is_mut(&p.elem),
         Type::Reference(r) => r.mutability.is_some(),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            let id = strip_raw_ident(&seg.ident);
-            matches!(id.as_str(), "Pin" | "Box")
+            ident_in_raw(&seg.ident, &["Pin", "Box"])
                 && matches!(
                     &seg.arguments,
                     syn::PathArguments::AngleBracketed(ab)
@@ -124,7 +127,7 @@ fn collect_typed_pat_buf_seeds(
         }
         syn::Pat::Ident(pi) => {
             if is_drop_or_zeroize || ty.is_some_and(type_is_byte_buf) {
-                push_unique_seed(seeds, strip_raw_ident(&pi.ident));
+                push_unique_seed(seeds, ident_to_owned_stripped(&pi.ident));
             }
             if let Some((_, sub)) = &pi.subpat {
                 collect_typed_pat_buf_seeds(sub, ty, is_drop_or_zeroize, seeds);
@@ -153,11 +156,10 @@ fn collect_ignored_scalar_fields(parsed: &ParsedSource, self_ty_name: Option<&st
                 && let syn::Fields::Named(named) = &st.fields
             {
                 for field in &named.named {
-                    if let Some(ident) = &field.ident {
-                        let fname = ident.to_string();
-                        if type_is_byte_buf(&field.ty) || !type_is_scalar_metadata(&field.ty) {
-                            non_metadata_fields.push(fname);
-                        }
+                    if let Some(ident) = &field.ident
+                        && (type_is_byte_buf(&field.ty) || !type_is_scalar_metadata(&field.ty))
+                    {
+                        non_metadata_fields.push(ident_to_owned_stripped(ident));
                     }
                 }
             }
@@ -272,8 +274,7 @@ fn check_fn_stack_buf_zeroize(
     self_ty_name: Option<&str>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let fn_name = strip_raw_ident(&sig.ident);
-    let is_drop_or_zeroize = in_drop_impl || is_zeroize_fn_name(&fn_name);
+    let is_drop_or_zeroize = in_drop_impl || with_stripped_ident(&sig.ident, is_zeroize_fn_name);
     let seeds = collect_buf_seed_idents(sig, block, is_drop_or_zeroize);
     if seeds.is_empty() {
         return;
@@ -300,7 +301,7 @@ fn check_fn_stack_buf_zeroize(
         findings.push(SecurityAuditFinding {
             line: line_of(sig.ident.span()),
             kind: "non_volatile_fill_zero",
-            item_name: fn_name,
+            item_name: ident_to_owned_stripped(&sig.ident),
             detail: "secret buffer cleared with non-volatile write instead of `Zeroizing` / volatile zeroize".to_owned(),
             audit: "stack_buf_zeroize",
         });

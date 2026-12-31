@@ -6,7 +6,9 @@ use ex_ast_core::UseAliasTable;
 use ex_ast_core::ast::{
     ItemWalkOptions, alias_resolves_to, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{last_type_ident, strip_raw_ident};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, last_type_ident, with_stripped_ident,
+};
 use syn::{
     Expr, GenericParam, ImplItem, Item, Lit, TraitItem, Type, TypeParamBound, WherePredicate,
 };
@@ -34,9 +36,9 @@ fn path_matches_trait(
     };
     if path.segments.len() == 1 {
         root_aliases.ident_matches(&seg.ident, target)
-            || alias_resolves_to(&strip_raw_ident(&seg.ident), target, scope_aliases)
+            || with_stripped_ident(&seg.ident, |s| alias_resolves_to(s, target, scope_aliases))
     } else {
-        strip_raw_ident(&seg.ident) == target
+        ident_eq_raw(&seg.ident, target)
     }
 }
 
@@ -183,26 +185,26 @@ fn check_hex_const(
     ty: &Type,
     line: usize,
 ) {
-    let name = strip_raw_ident(ident);
-    if is_hex_const_name(&name) && is_hex_table_type(ty) {
-        findings.push(SecurityAuditFinding {
-            audit: "primitives_boilerplate",
-            kind: "hand_rolled_hex_table",
-            line,
-            item_name: name,
-            detail: "primitives-boilerplate lint: hand-rolled `const HEX` table is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::HEX_LOWER`, `HEX_UPPER`, `token_primitives::sha256_hex`, or `hex_encode_into` instead)".to_owned(),
-        });
-    }
+    with_stripped_ident(ident, |name| {
+        if is_hex_const_name(name) && is_hex_table_type(ty) {
+            findings.push(SecurityAuditFinding {
+                audit: "primitives_boilerplate",
+                kind: "hand_rolled_hex_table",
+                line,
+                item_name: name.to_owned(),
+                detail: "primitives-boilerplate lint: hand-rolled `const HEX` table is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::HEX_LOWER`, `HEX_UPPER`, `token_primitives::sha256_hex`, or `hex_encode_into` instead)".to_owned(),
+            });
+        }
+    });
 }
 
 fn check_hex_nibble_fn(findings: &mut Vec<SecurityAuditFinding>, ident: &syn::Ident, line: usize) {
-    let name = strip_raw_ident(ident);
-    if name == "hex_nibble" {
+    if ident_eq_raw(ident, "hex_nibble") {
         findings.push(SecurityAuditFinding {
             audit: "primitives_boilerplate",
             kind: "hand_rolled_hex_nibble",
             line,
-            item_name: name,
+            item_name: "hex_nibble".to_owned(),
             detail: "primitives-boilerplate lint: hand-rolled `fn hex_nibble` helper is forbidden outside `examples/stack-buf-primitives/` and `examples/token-primitives/` (reuse `stack_buf_primitives::hex_digit_value` or `token_primitives::hex_digit_value` instead)".to_owned(),
         });
     }
@@ -245,7 +247,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                     audit: "primitives_boilerplate",
                     kind: "raw_global_allocator",
                     line: attr.pound_token.span.start().line.max(1),
-                    item_name: strip_raw_ident(&node.ident),
+                    item_name: ident_to_owned_stripped(&node.ident),
                     detail: "primitives-boilerplate lint: raw `#[global_allocator]` boilerplate in `allocation_budgets*.rs` is forbidden; use `rl_alloc_counter::allocation_budget_suite!` instead".to_owned(),
                 });
             }

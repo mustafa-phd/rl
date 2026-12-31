@@ -110,7 +110,9 @@ pub(super) fn format_macro_has_order_by_interpolation(tokens: &proc_macro2::Toke
 }
 
 use ex_ast_core::ast::{ScopedAstWalker, collect_pat_idents};
-use ex_ast_core::shared::{ident_eq_raw, line_of, strip_raw_ident, unwrap_expr};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, line_of, unwrap_expr, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 
@@ -153,8 +155,7 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
             contains_order_by_ws(&joined)
         }
         Expr::MethodCall(mc) => {
-            let m = strip_raw_ident(&mc.method);
-            matches!(m.as_str(), "to_string" | "to_owned" | "into")
+            ident_in_raw(&mc.method, &["to_string", "to_owned", "into"])
                 && expr_contains_order_by_literal(&mc.receiver)
         }
         Expr::Call(ec) => ec.args.iter().any(expr_contains_order_by_literal),
@@ -204,11 +205,9 @@ fn mark_var_if_ident(expr: &Expr, order_by_vars: &mut Vec<String>) {
     if let Expr::Path(ep) = unwrap_expr(expr)
         && ep.qself.is_none()
         && let Some(id) = ep.path.get_ident()
+        && !order_by_vars.iter().any(|v| ident_eq_raw(id, v))
     {
-        let name = strip_raw_ident(id);
-        if !order_by_vars.iter().any(|v| v == &name) {
-            order_by_vars.push(name);
-        }
+        order_by_vars.push(ident_to_owned_stripped(id));
     }
 }
 
@@ -253,18 +252,19 @@ impl OrderByConcatCtx<'_> {
             }
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
-                    let name = strip_raw_ident(id);
-                    if self.local_bindings.iter().any(|b| b == &name) {
-                        return false;
-                    }
-                    self.file_consts.iter().any(|c| c == &name)
-                        || self.local_consts.iter().any(|c| c == &name)
-                        || is_screaming_const_ident(&name)
+                    with_stripped_ident(id, |name| {
+                        if self.local_bindings.iter().any(|b| b == name) {
+                            return false;
+                        }
+                        self.file_consts.iter().any(|c| c == name)
+                            || self.local_consts.iter().any(|c| c == name)
+                            || is_screaming_const_ident(name)
+                    })
                 } else {
                     ep.path
                         .segments
                         .last()
-                        .is_some_and(|s| is_screaming_const_ident(&strip_raw_ident(&s.ident)))
+                        .is_some_and(|s| with_stripped_ident(&s.ident, is_screaming_const_ident))
                 }
             }
             Expr::Index(ei) => self.is_static(&ei.expr),
@@ -290,8 +290,7 @@ impl OrderByConcatCtx<'_> {
             }
             Expr::Block(eb) => self.block_tail_is_static(&eb.block),
             Expr::MethodCall(mc) => {
-                let m = strip_raw_ident(&mc.method);
-                matches!(m.as_str(), "as_str" | "to_string" | "to_owned" | "trim")
+                ident_in_raw(&mc.method, &["as_str", "to_string", "to_owned", "trim"])
                     && self.is_static(&mc.receiver)
             }
             Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
@@ -355,7 +354,7 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
     fn visit_stmt(&mut self, stmt: &'ast Stmt, _ctx: Self::Ctx, _is_tail: bool) {
         match stmt {
             Stmt::Item(Item::Const(c)) => {
-                self.local_consts.push(strip_raw_ident(&c.ident));
+                self.local_consts.push(ident_to_owned_stripped(&c.ident));
             }
             Stmt::Local(loc) => {
                 self.walk_stmt_default(stmt, (), false);

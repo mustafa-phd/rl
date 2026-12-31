@@ -17,7 +17,7 @@ use super::non_volatile_ptr_receiver::{
     expr_is_safe_ref, expr_receiver_kind, pat_explicit_safe_ref, peel_raw_addr_place,
     seed_sig_locals, sig_return_receiver_kind, sig_returns_safe_ref,
 };
-use crate::shared::{LocalTypeResolver, strip_raw_ident};
+use crate::shared::{LocalTypeResolver, ident_to_owned_stripped};
 
 #[rustfmt::skip]
 pub(super) const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
@@ -316,7 +316,7 @@ impl<'src> NonVolatilePtrScan<'src> {
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Type(ty_item)) = stmt {
                 let kind = classify_type(&ty_item.ty, &self.alias_env(local_aliases));
-                local_aliases.bind(strip_raw_ident(&ty_item.ident), kind);
+                local_aliases.bind(ident_to_owned_stripped(&ty_item.ident), kind);
             }
         }
         for stmt in &block.stmts {
