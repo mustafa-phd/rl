@@ -1,5 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::error::Error;
+use std::fmt;
 use std::hash::{Hash, RandomState};
 
 use hashbrown::{HashTable, hash_table};
@@ -9,6 +11,54 @@ use crate::eviction::{
     pop_stale_heap_top_in, remove_index_entry_in, swap_remove_slot,
 };
 use crate::store::CapacityExceeded;
+
+/// خطأ امتلاء السعة عند الإدراج في مدخل شاغر؛ يعيد القيمة المرفوضة (`value: V`)
+/// بالملكية إلى المستدعي حتى لا يضطر للاستنساخ المسبق على المسار السعيد.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapacityError<V> {
+    value: V,
+}
+
+impl<V> CapacityError<V> {
+    /// ينشئ خطأ سعة يحمل القيمة غير المدرَجة لإعادة ملكيتها إلى المستدعي.
+    #[inline]
+    pub const fn new(value: V) -> Self {
+        Self { value }
+    }
+
+    /// يعيد مرجعًا مستعارًا للقيمة المرفوضة.
+    #[inline]
+    pub const fn value(&self) -> &V {
+        &self.value
+    }
+
+    /// يستعيد القيمة المرفوضة بالملكية دون استنساخ.
+    #[inline]
+    pub fn into_value(self) -> V {
+        self.value
+    }
+
+    /// يحوّل الخطأ إلى [`CapacityExceeded`] مع إسقاط القيمة المرفوضة.
+    #[inline]
+    pub fn into_capacity_exceeded(self) -> CapacityExceeded {
+        CapacityExceeded
+    }
+}
+
+impl<V> fmt::Display for CapacityError<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ttl store capacity exceeded")
+    }
+}
+
+impl<V: fmt::Debug> Error for CapacityError<V> {}
+
+impl<V> From<CapacityError<V>> for CapacityExceeded {
+    #[inline]
+    fn from(_: CapacityError<V>) -> Self {
+        CapacityExceeded
+    }
+}
 
 /// طابع انتهاء مستقبلي مُتحقَّق منه وقت البناء (`expires_at_unix > now_unix`) عبر `checked_add`.
 ///
@@ -188,7 +238,7 @@ fn finish_vacant_insert<K, V, P, F>(
     make_key: F,
     value: V,
     expires_at_unix: Option<u64>,
-) -> Result<u64, CapacityExceeded>
+) -> Result<u64, CapacityError<V>>
 where
     K: Eq + Hash,
     F: FnOnce(P) -> K,
@@ -210,7 +260,7 @@ where
             max_entries,
         } => {
             if current_len >= max_entries {
-                return Err(CapacityExceeded);
+                return Err(CapacityError::new(value));
             }
             let owned_key = make_key(key);
             *next_generation = next_generation.wrapping_add(1);
@@ -245,7 +295,7 @@ where
             hash,
         } => {
             if slots.len() >= max_entries {
-                return Err(CapacityExceeded);
+                return Err(CapacityError::new(value));
             }
             let owned_key = make_key(key);
             *next_generation = next_generation.wrapping_add(1);
@@ -280,10 +330,10 @@ where
             hash,
         } => {
             if max_entries == 0 {
-                return Err(CapacityExceeded);
+                return Err(CapacityError::new(value));
             }
             let Some(idx) = pop_soonest_live_slot_in(slots, expiry_queue) else {
-                return Err(CapacityExceeded);
+                return Err(CapacityError::new(value));
             };
             let owned_key = make_key(key);
             // Overwrite the evicted slot in place using the precomputed `hash` so no other slot
@@ -331,11 +381,9 @@ where
         }
     }
 
-    /// يدرج سجلًا مؤقتًا ينتهي عند `expires_at_unix` ويعيد رقم الجيل الجديد.
-    ///
-    /// إذا أُنشئ هذا المقبض عبر [`crate::BoundedTtlStore::entry_live`] وكان `expires_at_unix <= now_unix`،
-    /// يعيد `Ok(0)` فورًا دون إدراج أو إخلاء أي سجل حيّ.
-    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded> {
+    /// يدرج سجلًا مؤقتًا ينتهي عند `expires_at_unix` ويعيد رقم الجيل الجديد، أو يعيد القيمة المرفوضة
+    /// داخل [`CapacityError`] عند امتلاء السعة دون إجبار المستدعي على الاستنساخ المسبق.
+    pub fn insert_or_return(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityError<V>> {
         finish_vacant_insert(
             self.inner,
             self.live_now_unix,
@@ -343,6 +391,29 @@ where
             value,
             Some(expires_at_unix),
         )
+    }
+
+    /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي مُتحقَّق منه ([`FutureDeadline`]) ويعيد القيمة عند امتلاء السعة.
+    pub fn insert_deadline_or_return(
+        self,
+        value: V,
+        deadline: FutureDeadline,
+    ) -> Result<u64, CapacityError<V>> {
+        self.insert_or_return(value, deadline.as_unix())
+    }
+
+    /// يدرج سجلًا دائمًا (`expires_at_unix = None`) ويعيد القيمة داخل [`CapacityError`] عند امتلاء السعة.
+    pub fn insert_permanent_or_return(self, value: V) -> Result<u64, CapacityError<V>> {
+        finish_vacant_insert(self.inner, self.live_now_unix, |key| key, value, None)
+    }
+
+    /// يدرج سجلًا مؤقتًا ينتهي عند `expires_at_unix` ويعيد رقم الجيل الجديد.
+    ///
+    /// إذا أُنشئ هذا المقبض عبر [`crate::BoundedTtlStore::entry_live`] وكان `expires_at_unix <= now_unix`،
+    /// يعيد `Ok(0)` فورًا دون إدراج أو إخلاء أي سجل حيّ.
+    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded> {
+        self.insert_or_return(value, expires_at_unix)
+            .map_err(CapacityError::into_capacity_exceeded)
     }
 
     /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي مُتحقَّق منه ([`FutureDeadline`]).
@@ -356,7 +427,8 @@ where
 
     /// يدرج سجلًا دائمًا لا ينتهي بمرور الزمن (`expires_at_unix = None`) ويعيد رقم الجيل الجديد.
     pub fn insert_permanent(self, value: V) -> Result<u64, CapacityExceeded> {
-        finish_vacant_insert(self.inner, self.live_now_unix, |key| key, value, None)
+        self.insert_permanent_or_return(value)
+            .map_err(CapacityError::into_capacity_exceeded)
     }
 }
 
@@ -380,8 +452,9 @@ where
         }
     }
 
-    /// يدرج سجلًا مؤقتًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة وموعد الانتهاء.
-    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded>
+    /// يدرج سجلًا مؤقتًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة، ويعيد القيمة
+    /// المرفوضة داخل [`CapacityError`] عند امتلاء السعة دون استنساخ المفتاح أو القيمة.
+    pub fn insert_or_return(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityError<V>>
     where
         Q: ToOwned<Owned = K>,
     {
@@ -392,6 +465,42 @@ where
             value,
             Some(expires_at_unix),
         )
+    }
+
+    /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي ([`FutureDeadline`]) ويعيد القيمة عند امتلاء السعة.
+    pub fn insert_deadline_or_return(
+        self,
+        value: V,
+        deadline: FutureDeadline,
+    ) -> Result<u64, CapacityError<V>>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        self.insert_or_return(value, deadline.as_unix())
+    }
+
+    /// يدرج سجلًا دائمًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة، ويعيد القيمة
+    /// المرفوضة داخل [`CapacityError`] عند امتلاء السعة.
+    pub fn insert_permanent_or_return(self, value: V) -> Result<u64, CapacityError<V>>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        finish_vacant_insert(
+            self.inner,
+            self.live_now_unix,
+            ToOwned::to_owned,
+            value,
+            None,
+        )
+    }
+
+    /// يدرج سجلًا مؤقتًا بتملّك المفتاح عبر `Q::to_owned()` فقط بعد التحقق من السعة وموعد الانتهاء.
+    pub fn insert(self, value: V, expires_at_unix: u64) -> Result<u64, CapacityExceeded>
+    where
+        Q: ToOwned<Owned = K>,
+    {
+        self.insert_or_return(value, expires_at_unix)
+            .map_err(CapacityError::into_capacity_exceeded)
     }
 
     /// يدرج سجلًا مؤقتًا بموعد انتهاء مستقبلي مُتحقَّق منه ([`FutureDeadline`]).
@@ -411,12 +520,7 @@ where
     where
         Q: ToOwned<Owned = K>,
     {
-        finish_vacant_insert(
-            self.inner,
-            self.live_now_unix,
-            ToOwned::to_owned,
-            value,
-            None,
-        )
+        self.insert_permanent_or_return(value)
+            .map_err(CapacityError::into_capacity_exceeded)
     }
 }

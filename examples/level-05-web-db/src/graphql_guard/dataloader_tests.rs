@@ -214,3 +214,261 @@ fn dataloader_borrowed_views_reject_nocache_and_respect_capacity() {
     );
     assert!(cap_out.is_empty());
 }
+
+#[derive(Debug)]
+struct HashCloneKey {
+    id: u64,
+    hashes: Arc<AtomicUsize>,
+    clones: Arc<AtomicUsize>,
+}
+
+impl PartialEq for HashCloneKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for HashCloneKey {}
+
+impl Hash for HashCloneKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hashes.fetch_add(1, Ordering::Relaxed);
+        self.id.hash(state);
+    }
+}
+
+impl Clone for HashCloneKey {
+    fn clone(&self) -> Self {
+        self.clones.fetch_add(1, Ordering::Relaxed);
+        Self {
+            id: self.id,
+            hashes: Arc::clone(&self.hashes),
+            clones: Arc::clone(&self.clones),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CountedVal {
+    id: u64,
+    clones: Arc<AtomicUsize>,
+}
+
+impl PartialEq for CountedVal {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for CountedVal {}
+
+impl Clone for CountedVal {
+    fn clone(&self) -> Self {
+        self.clones.fetch_add(1, Ordering::Relaxed);
+        Self {
+            id: self.id,
+            clones: Arc::clone(&self.clones),
+        }
+    }
+}
+
+#[test]
+fn hashmap_cache_insert_and_get_ref_uses_single_hash_probe() {
+    use super::DataLoaderCache;
+
+    let hashes = Arc::new(AtomicUsize::new(0));
+    let clones = Arc::new(AtomicUsize::new(0));
+    let mk = |id| HashCloneKey {
+        id,
+        hashes: Arc::clone(&hashes),
+        clones: Arc::clone(&clones),
+    };
+
+    let mut cache = HashMapCache::with_max_entries(2);
+    cache.reserve(2);
+    hashes.store(0, Ordering::Relaxed);
+
+    let inserted = cache.insert_and_get_ref(mk(1), Some("alice")).unwrap();
+    assert_eq!(inserted, Some(&"alice"));
+    assert_eq!(
+        hashes.load(Ordering::Relaxed),
+        1,
+        "vacant insert_and_get_ref must hash key once"
+    );
+
+    hashes.store(0, Ordering::Relaxed);
+    let updated = cache.insert_and_get_ref(mk(1), Some("alice-v2")).unwrap();
+    assert_eq!(updated, Some(&"alice-v2"));
+    assert_eq!(
+        hashes.load(Ordering::Relaxed),
+        1,
+        "occupied overwrite insert_and_get_ref must hash key once"
+    );
+
+    hashes.store(0, Ordering::Relaxed);
+    let neg = cache.insert_and_get_ref(mk(2), None).unwrap();
+    assert_eq!(neg, None);
+    assert_eq!(hashes.load(Ordering::Relaxed), 1);
+
+    let full = cache.insert_and_get_ref(mk(3), Some("overflow"));
+    assert_eq!(full, Err(BatchLoaderError::CacheCapacityExceeded));
+    assert_eq!(clones.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn load_one_ref_and_load_one_avoid_duplicate_cache_probes_and_pre_clones() {
+    let key_hashes = Arc::new(AtomicUsize::new(0));
+    let key_clones = Arc::new(AtomicUsize::new(0));
+    let val_clones = Arc::new(AtomicUsize::new(0));
+
+    let mk_key = |id| HashCloneKey {
+        id,
+        hashes: Arc::clone(&key_hashes),
+        clones: Arc::clone(&key_clones),
+    };
+
+    // 1) load_one_ref: zero key clones when capacity is full; 1 key clone & single cache insert
+    //    probe on miss (no trailing cache.get_ref).
+    let mut ref_loader = DataLoader::with_cache(
+        |_ids: &[HashCloneKey]| std::collections::HashMap::<HashCloneKey, NonCloneRecord>::new(),
+        HashMapCache::with_max_entries(1),
+    );
+    let k1 = mk_key(1);
+    key_hashes.store(0, Ordering::Relaxed);
+    key_clones.store(0, Ordering::Relaxed);
+    assert!(ref_loader.load_one_ref(&k1).unwrap().is_none());
+    assert_eq!(
+        key_clones.load(Ordering::Relaxed),
+        1,
+        "load_one_ref must clone key only once at cache insertion"
+    );
+    // Hashes on miss with empty batch_fn result: 1 (cache.contains_key) + 0 (empty loaded.remove)
+    // + 1 (cache.insert_and_get_ref) = 2 total; old code did 3 (extra trailing cache.get_ref).
+    assert_eq!(
+        key_hashes.load(Ordering::Relaxed),
+        2,
+        "load_one_ref must not perform a trailing cache.get_ref hash"
+    );
+
+    let k2 = mk_key(2);
+    key_clones.store(0, Ordering::Relaxed);
+    assert_eq!(
+        ref_loader.load_one_ref(&k2),
+        Err(BatchLoaderError::CacheCapacityExceeded)
+    );
+    assert_eq!(
+        key_clones.load(Ordering::Relaxed),
+        0,
+        "full cache must reject before cloning key"
+    );
+
+    // 2) load_one: 0 value clones on negative cache miss, 1 value clone on present cache miss,
+    //    and 0 value clones on NoCache.
+    let vc = Arc::clone(&val_clones);
+    let mut owned_loader = DataLoader::with_cache(
+        move |ids: &[HashCloneKey]| {
+            ids.iter()
+                .filter(|k| k.id != 99)
+                .map(|k| {
+                    (
+                        HashCloneKey {
+                            id: k.id,
+                            hashes: Arc::clone(&k.hashes),
+                            clones: Arc::clone(&k.clones),
+                        },
+                        CountedVal {
+                            id: k.id,
+                            clones: Arc::clone(&vc),
+                        },
+                    )
+                })
+                .collect()
+        },
+        HashMapCache::with_max_entries(4),
+    );
+    val_clones.store(0, Ordering::Relaxed);
+    assert_eq!(owned_loader.load_one(mk_key(99)), Ok(None));
+    assert_eq!(val_clones.load(Ordering::Relaxed), 0);
+
+    let present = owned_loader.load_one(mk_key(7)).unwrap().unwrap();
+    assert_eq!(present.id, 7);
+    assert_eq!(val_clones.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn load_many_into_populates_unique_and_duplicate_misses_without_trailing_cache_get_ref() {
+    let key_hashes = Arc::new(AtomicUsize::new(0));
+    let key_clones = Arc::new(AtomicUsize::new(0));
+    let val_clones = Arc::new(AtomicUsize::new(0));
+
+    let mk_key = |id| HashCloneKey {
+        id,
+        hashes: Arc::clone(&key_hashes),
+        clones: Arc::clone(&key_clones),
+    };
+
+    // Empty batch_fn isolates cache hashes (no hashes inside `loaded` HashMap).
+    let mut empty_loader = DataLoader::with_cache(
+        |_ids: &[HashCloneKey]| std::collections::HashMap::<HashCloneKey, u64>::new(),
+        HashMapCache::with_max_entries(64),
+    );
+    let unique_small = [mk_key(1), mk_key(2), mk_key(3), mk_key(4)];
+    let mut out = Vec::with_capacity(4);
+    key_hashes.store(0, Ordering::Relaxed);
+    key_clones.store(0, Ordering::Relaxed);
+    empty_loader
+        .load_many_into(&unique_small, &mut out)
+        .unwrap();
+    assert_eq!(out, vec![None; 4]);
+    assert_eq!(key_clones.load(Ordering::Relaxed), 4);
+    // For 4 unique keys with pre-reserved cache: 4 initial get_ref + 4 insert_and_get_ref = 8
+    // (old code had 4 more trailing get_ref hashes = 12).
+    assert_eq!(
+        key_hashes.load(Ordering::Relaxed),
+        8,
+        "load_many_into must not run a trailing cache.get_ref pass"
+    );
+
+    // Verify duplicate missing keys in both small (<=16) and large (>16) batches populate every slot.
+    let vc = Arc::clone(&val_clones);
+    let mut dup_loader = DataLoader::with_cache(
+        move |ids: &[u64]| {
+            ids.iter()
+                .filter(|&&id| id != 999)
+                .map(|&id| {
+                    (
+                        id,
+                        CountedVal {
+                            id,
+                            clones: Arc::clone(&vc),
+                        },
+                    )
+                })
+                .collect()
+        },
+        HashMapCache::with_max_entries(64),
+    );
+    let mut dup_out = Vec::new();
+    dup_loader
+        .load_many_into(&[10, 20, 10, 999, 20, 30], &mut dup_out)
+        .unwrap();
+    let ids: Vec<Option<u64>> = dup_out.iter().map(|v| v.as_ref().map(|x| x.id)).collect();
+    assert_eq!(
+        ids,
+        vec![Some(10), Some(20), Some(10), None, Some(20), Some(30)]
+    );
+
+    // Large batch (> 16) with duplicates + hits + negative cache.
+    let mut large_keys: Vec<u64> = (100..120).collect();
+    large_keys.extend([100, 105, 10, 999, 119]);
+    dup_loader
+        .load_many_into(&large_keys, &mut dup_out)
+        .unwrap();
+    assert_eq!(dup_out.len(), 25);
+    assert_eq!(dup_out[0].as_ref().map(|v| v.id), Some(100));
+    assert_eq!(dup_out[20].as_ref().map(|v| v.id), Some(100));
+    assert_eq!(dup_out[21].as_ref().map(|v| v.id), Some(105));
+    assert_eq!(dup_out[22].as_ref().map(|v| v.id), Some(10));
+    assert_eq!(dup_out[23], None);
+    assert_eq!(dup_out[24].as_ref().map(|v| v.id), Some(119));
+}

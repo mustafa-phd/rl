@@ -331,8 +331,8 @@ impl LoginRateLimiter {
                 let exp = state
                     .expires_at(self.account_policy)
                     .map_err(|_| RateLimitError::ClockOverflow)?;
-                let retry_state = state.clone();
-                if vac.insert(state, exp).is_err() {
+                if let Err(err) = vac.insert_or_return(state, exp) {
+                    let retry_state = err.into_value();
                     self.prune_expired(effective_now);
                     if let Some(unlock_at) = self.saturated_unlock_at(effective_now)? {
                         return Err(RateLimitError::AccountLocked { unlock_at });

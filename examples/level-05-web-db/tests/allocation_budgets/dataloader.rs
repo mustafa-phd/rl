@@ -164,4 +164,21 @@ fn assert_dataloader_nocache_and_miss_ref_budgets() {
     assert_eq!(fresh_buf, vec![None; 6]);
     drop(fresh_buf);
     assert_eq!((fresh.batch_calls(), fresh.cached_len()), (1, 4));
+
+    // Full HashMapCache: load_one_ref on an uncached heap String key fails closed with
+    // CacheCapacityExceeded and zero heap allocations (no key.clone() before capacity check).
+    let mut full = DataLoader::with_cache(
+        |_ids: &[String]| HashMap::<String, NonCloneProfile>::new(),
+        HashMapCache::with_max_entries(1),
+    );
+    let k_ok = String::from("user-ok");
+    let k_over = String::from("user-overflow");
+    assert_eq!(full.load_one_ref(&k_ok), Ok(None));
+    let full_err = assert_zero_allocs(
+        &ALLOC,
+        "DataLoader(HashMapCache)::load_one_ref (full cache rejection)",
+        || full.load_one_ref(&k_over),
+    );
+    assert_eq!(full_err, Err(BatchLoaderError::CacheCapacityExceeded));
+    assert_eq!(full.batch_calls(), 1);
 }
