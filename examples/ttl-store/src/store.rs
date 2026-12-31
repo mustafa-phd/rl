@@ -107,6 +107,11 @@ where
         self.max_entries
     }
 
+    /// يعيد سياسة التعامل مع امتلاء المخزن.
+    pub const fn overflow_policy(&self) -> OverflowPolicy {
+        self.overflow_policy
+    }
+
     /// يعيد طول كومة الانتهاء الداخلية (بما فيها المدخلات المتقادمة قبل الضغط الدوري).
     #[cfg(test)]
     pub(crate) fn expiry_queue_len(&self) -> usize {

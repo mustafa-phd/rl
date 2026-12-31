@@ -2,7 +2,7 @@
 //! وبروتوكول النشر والاشتراك الخفيف (`MQTT`).
 
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 const DEFAULT_MQTT_INFLIGHT_LIMIT: usize = 1_024;
 
@@ -307,6 +307,10 @@ impl MqttQosTracker {
         self.inflight.max_entries()
     }
 
+    pub fn watermark(&self) -> Option<u64> {
+        self.clock.current()
+    }
+
     pub fn publish(&mut self, packet_id: u16, qos: MqttQos) -> Result<MqttQosStage, RpcMqttError> {
         let stage = match qos {
             MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
@@ -333,12 +337,14 @@ impl MqttQosTracker {
         now_secs: u64,
         ttl_secs: u64,
     ) -> Result<MqttQosStage, RpcMqttError> {
-        let effective_now = self.clock.effective_now(now_secs);
-        let deadline =
-            FutureDeadline::after(effective_now, ttl_secs).ok_or(RpcMqttError::ClockOverflow)?;
+        let staged = self.clock.stage(now_secs);
+        let effective_now = staged.effective_now();
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| RpcMqttError::ClockOverflow)?;
         let stage = match qos {
             MqttQos::AtMostOnce0 => {
-                let _ = self.clock.observe(now_secs);
+                let _ = staged.commit();
                 return Ok(MqttQosStage::Delivered);
             }
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
@@ -347,12 +353,20 @@ impl MqttQosTracker {
         if packet_id == 0 || self.inflight.get_live(&packet_id, effective_now).is_some() {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        let max_inflight = self.inflight.max_entries();
+        let has_slot = max_inflight > 0
+            && (self.inflight.len() < max_inflight
+                || self
+                    .inflight
+                    .earliest_live_expiry()
+                    .is_some_and(|exp| exp <= effective_now));
+        if !has_slot {
+            return Err(RpcMqttError::InflightLimitExceeded { max_inflight });
+        }
         self.inflight
             .insert(packet_id, stage, deadline.as_unix(), effective_now)
-            .map_err(|_| RpcMqttError::InflightLimitExceeded {
-                max_inflight: self.inflight.max_entries(),
-            })?;
-        let _ = self.clock.observe(effective_now);
+            .map_err(|_| RpcMqttError::InflightLimitExceeded { max_inflight })?;
+        let _ = staged.commit();
         Ok(stage)
     }
 
@@ -377,13 +391,15 @@ impl MqttQosTracker {
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let effective_now = self.clock.effective_now(now_secs);
+        let staged = self.clock.stage(now_secs);
+        let effective_now = staged.effective_now();
         if self.inflight.get_live(&packet_id, effective_now) != Some(&MqttQosStage::AwaitingPubAck)
         {
+            drop(staged);
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let watermark = self.clock.observe(now_secs);
+        let watermark = staged.commit();
         if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubAck
         {
@@ -401,13 +417,15 @@ impl MqttQosTracker {
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let effective_now = self.clock.effective_now(now_secs);
+        let staged = self.clock.stage(now_secs);
+        let effective_now = staged.effective_now();
         if self.inflight.get_live(&packet_id, effective_now) != Some(&MqttQosStage::AwaitingPubRec)
         {
+            drop(staged);
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let watermark = self.clock.observe(now_secs);
+        let watermark = staged.commit();
         if let TtlEntry::Occupied(mut entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubRec
         {
@@ -425,13 +443,15 @@ impl MqttQosTracker {
         if packet_id == 0 {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let effective_now = self.clock.effective_now(now_secs);
+        let staged = self.clock.stage(now_secs);
+        let effective_now = staged.effective_now();
         if self.inflight.get_live(&packet_id, effective_now) != Some(&MqttQosStage::AwaitingPubComp)
         {
+            drop(staged);
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let watermark = self.clock.observe(now_secs);
+        let watermark = staged.commit();
         if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubComp
         {

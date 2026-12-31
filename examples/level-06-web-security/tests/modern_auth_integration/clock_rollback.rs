@@ -45,8 +45,13 @@ fn remember_me_store_rejects_expired_cookie_after_clock_rollback() {
     let cookie = store.issue_at(42, "sel-rb", "val-1", 1_000, 60).unwrap();
     assert_eq!(store.active_sessions_for_user_at(42, 1_059), 1);
 
-    // Observing t = 1_060 via read-only active_sessions_for_user_at advances watermark to 1_060.
+    // Read-only `&self` active_sessions_for_user_at at t = 1_060 reports 0 without mutating watermark.
     assert_eq!(store.active_sessions_for_user_at(42, 1_060), 0);
+    assert_eq!(store.watermark(), Some(1_000));
+
+    // Advance watermark to t = 1_060 via explicit maintenance prune_expired.
+    assert_eq!(store.prune_expired(1_060), 1);
+    assert_eq!(store.watermark(), Some(1_060));
 
     // Simulated NTP clock rollback to t = 1_010 must still see 0 live sessions and reject rotation.
     assert_eq!(store.active_sessions_for_user_at(42, 1_010), 0);

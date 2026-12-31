@@ -163,13 +163,14 @@ fn scoped_tokens_and_recovery_service_implement_zeroize_on_drop_and_redact_debug
 
 #[test]
 fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
+    let skew = TotpMaxSkew::try_new(1).unwrap();
     let mut guard = TotpReplayGuard::try_new().unwrap();
-    assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, 1), Ok(()));
+    assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, skew), Ok(()));
     assert_eq!(guard.last_accepted_step(7), Some(58_000_100));
 
     // خطوة مستقبلية متطرفة (u64::MAX) تُرفض دون تعديل last_accepted_step (منع Lockout DoS)
     assert_eq!(
-        guard.accept_step(7, u64::MAX, 58_000_100, 1),
+        guard.accept_step(7, u64::MAX, 58_000_100, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 58_000_100,
             max_skew: 1,
@@ -180,7 +181,7 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
 
     // خطوة قديمة خارج نافذة الانحراف تُرفض
     assert_eq!(
-        guard.accept_step(7, 58_000_098, 58_000_100, 1),
+        guard.accept_step(7, 58_000_098, 58_000_100, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 58_000_100,
             max_skew: 1,
@@ -190,7 +191,7 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
 
     // نفس النافذة تُرفض
     assert_eq!(
-        guard.accept_step(7, 58_000_100, 58_000_100, 1),
+        guard.accept_step(7, 58_000_100, 58_000_100, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 58_000_100,
             received_step: 58_000_100,
@@ -198,25 +199,25 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
     );
     // نافذة أقدم ضمن الانحراف المسموح تُرفض كإعادة استخدام
     assert_eq!(
-        guard.accept_step(7, 58_000_099, 58_000_100, 1),
+        guard.accept_step(7, 58_000_099, 58_000_100, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 58_000_100,
             received_step: 58_000_099,
         })
     );
     // مستخدم آخر مستقل تمامًا
-    assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, 1), Ok(()));
+    assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, skew), Ok(()));
     // خطوة لاحقة ضمن النافذة للمستخدم الأول تُقبل
-    assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
+    assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, skew), Ok(()));
 
     // حدود الإشباع عند 0 و u64::MAX بلا فيضان أو panic (بحارس جديد لحد الصفر لأن الساعة الرتيبة لا تعود للوراء)
     let mut zero_guard = TotpReplayGuard::try_new().unwrap();
-    assert_eq!(zero_guard.accept_step(9, 0, 0, 1), Ok(()));
-    assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
+    assert_eq!(zero_guard.accept_step(9, 0, 0, skew), Ok(()));
+    assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, skew), Ok(()));
     // u64::MAX watermark must remain stored (permanent fallback) and block replay.
     assert_eq!(guard.last_accepted_step(10), Some(u64::MAX));
     assert_eq!(
-        guard.accept_step(10, u64::MAX, u64::MAX, 1),
+        guard.accept_step(10, u64::MAX, u64::MAX, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: u64::MAX,
             received_step: u64::MAX,
@@ -226,32 +227,34 @@ fn totp_replay_guard_rejects_same_or_older_step_and_out_of_window_lockout() {
 
 #[test]
 fn totp_replay_guard_enforces_capacity_and_window_pruning() {
+    let skew = TotpMaxSkew::try_new(1).unwrap();
     let mut guard = TotpReplayGuard::try_with_capacity(2).unwrap();
     assert!(guard.is_empty());
 
-    assert_eq!(guard.accept_step(1, 100, 100, 1), Ok(()));
-    assert_eq!(guard.accept_step(2, 100, 100, 1), Ok(()));
+    assert_eq!(guard.accept_step(1, 100, 100, skew), Ok(()));
+    assert_eq!(guard.accept_step(2, 100, 100, skew), Ok(()));
     assert_eq!(guard.len(), 2);
 
     // At capacity while both entries are still inside their replay window (expires_at = 102).
     assert_eq!(
-        guard.accept_step(3, 101, 101, 1),
+        guard.accept_step(3, 101, 101, skew),
         Err(TotpError::CapacityExceeded)
     );
 
     // Advancing to step 102 expires both user 1 and user 2 watermarks (100 + 1 + 1 = 102 <= 102).
     assert_eq!(guard.prune_expired(102), 2);
     assert!(guard.is_empty());
-    assert_eq!(guard.accept_step(3, 102, 102, 1), Ok(()));
+    assert_eq!(guard.accept_step(3, 102, 102, skew), Ok(()));
     assert_eq!(guard.len(), 1);
 }
 
 #[test]
 fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
+    let skew = TotpMaxSkew::try_new(1).unwrap();
     let mut guard = TotpReplayGuard::try_with_capacity(2).unwrap();
 
     // 1. Accept user 7 at step 100 (skew=1 -> expires at 102).
-    assert_eq!(guard.accept_step(7, 100, 100, 1), Ok(()));
+    assert_eq!(guard.accept_step(7, 100, 100, skew), Ok(()));
     assert_eq!(guard.last_accepted_step(7), Some(100));
 
     // 2. Advance clock to step 105 and prune user 7's expired replay record.
@@ -261,7 +264,7 @@ fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
     // 3. Step server clock backward to 100 and replay step 100:
     // monotonic watermark remains at 105, so step 100 is rejected as StepOutOfWindow.
     assert_eq!(
-        guard.accept_step(7, 100, 100, 1),
+        guard.accept_step(7, 100, 100, skew),
         Err(TotpError::StepOutOfWindow {
             current_step: 105,
             max_skew: 1,
@@ -271,11 +274,11 @@ fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
     assert!(guard.is_empty());
 
     // 4. Pruning with a rolled-back clock does not drop live entries or regress the watermark.
-    assert_eq!(guard.accept_step(7, 106, 105, 1), Ok(()));
+    assert_eq!(guard.accept_step(7, 106, 105, skew), Ok(()));
     assert_eq!(guard.prune_expired(90), 0);
     assert_eq!(guard.len(), 1);
     assert_eq!(
-        guard.accept_step(7, 106, 90, 1),
+        guard.accept_step(7, 106, 90, skew),
         Err(TotpError::ReplayDetected {
             last_accepted_step: 106,
             received_step: 106,

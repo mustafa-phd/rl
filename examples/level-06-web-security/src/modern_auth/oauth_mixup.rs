@@ -7,8 +7,8 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use token_primitives::InlineLabel;
+use ttl_store::OverflowPolicy;
 use ttl_store::keyed::MonotonicKeyedTtlStore;
-use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد حالات `OAuth` المعلّقة في الذاكرة.
@@ -154,11 +154,6 @@ impl OAuthMixUpGuard {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), OAuthMixUpError> {
-        let deadline = self
-            .pending_states
-            .try_deadline_for(now_unix, ttl_secs)
-            .map_err(|_| OAuthMixUpError::InvalidTtl)?;
-        let effective_now = self.pending_states.effective_now(now_unix);
         let session_id = SecretString::new(session_id);
         let expected_issuer_raw = expected_issuer.into();
         if state.trim().is_empty()
@@ -169,20 +164,24 @@ impl OAuthMixUpGuard {
         }
         let expected_issuer = HttpsIssuer::from_string(expected_issuer_raw)
             .map_err(|_| OAuthMixUpError::InvalidIssuer)?;
-        match self.pending_states.entry_live(state, effective_now) {
-            TtlEntry::Occupied(_) => Err(OAuthMixUpError::DuplicateState),
-            TtlEntry::Vacant(vac) => {
-                vac.insert_deadline(
-                    PendingOAuthState {
-                        session_id,
-                        expected_issuer: Some(expected_issuer),
-                    },
-                    deadline,
-                )
-                .map_err(|_| OAuthMixUpError::CapacityExceeded)?;
-                Ok(())
-            }
+        let staged = self.pending_states.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| OAuthMixUpError::InvalidTtl)?;
+        if staged.contains_live(state) {
+            return Err(OAuthMixUpError::DuplicateState);
         }
+        staged
+            .commit_insert_deadline(
+                state,
+                PendingOAuthState {
+                    session_id,
+                    expected_issuer: Some(expected_issuer),
+                },
+                deadline,
+            )
+            .map_err(|_| OAuthMixUpError::CapacityExceeded)?;
+        Ok(())
     }
 
     /// يستهلك `state` لمرة واحدة (حتى عند الفشل)، ويتحقق من تطابق `session_id` بزمن ثابت (`Login CSRF`)،
@@ -206,9 +205,15 @@ impl OAuthMixUpGuard {
         received_iss: Option<&str>,
         now_unix: u64,
     ) -> Result<String, OAuthMixUpError> {
+        let staged = self.pending_states.stage(now_unix);
+        if !staged.contains_live(state) {
+            return Err(OAuthMixUpError::UnknownState);
+        }
+        let effective_now = staged.effective_now();
+        drop(staged);
         let mut pending = self
             .pending_states
-            .remove_live(state, now_unix)
+            .remove(state)
             .ok_or(OAuthMixUpError::UnknownState)?;
         if !bool::from(pending.session_id.as_bytes().ct_eq(session_id.as_bytes())) {
             return Err(OAuthMixUpError::SessionMismatch);
@@ -218,7 +223,14 @@ impl OAuthMixUpGuard {
             .take()
             .ok_or(OAuthMixUpError::UnknownState)?;
         Self::verify_issuer(expected_issuer.as_str(), received_iss)?;
+        let _ = self.pending_states.stage(effective_now).commit_watermark();
         Ok(expected_issuer.into_string())
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.pending_states.watermark()
     }
 
     /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.

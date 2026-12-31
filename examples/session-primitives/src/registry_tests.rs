@@ -160,18 +160,79 @@ fn unknown_token_future_timestamp_leaves_watermark_unchanged_while_expired_block
     assert_eq!(split_reg.watermark(), Some(1_000));
     assert_eq!(split_reg.verify_blinded(&active_key, 1_010), Some(&42));
 
-    // Verifying an existing expired session advances the watermark and blocks rollback resurrection.
+    // Read-only `&self` verify_status on an expired session does NOT advance the watermark.
     assert_eq!(
         registry.verify_status("tok-expiring", 1_030),
         SessionStatus::Expired
     );
+    assert_eq!(registry.watermark(), Some(1_000));
+    assert_eq!(
+        registry.verify_status("tok-expiring", 1_010),
+        SessionStatus::Live(&20)
+    );
+
+    // Explicit maintenance prune advances the watermark and blocks rollback resurrection.
+    assert_eq!(registry.prune_expired(1_030), 1);
     assert_eq!(registry.watermark(), Some(1_030));
     assert_eq!(
         registry.verify_status("tok-expiring", 1_010),
-        SessionStatus::Expired
+        SessionStatus::Unknown
     );
     assert_eq!(
         registry.verify_status("tok-active", 1_010),
         SessionStatus::Live(&10)
     );
+}
+
+#[test]
+fn rejected_register_and_rotate_with_future_timestamp_preserve_watermark_and_live_sessions() {
+    let (blinder, mut reg) =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_split_with_capacity(2, 60).unwrap();
+    let k1 = blinder.blind("s1");
+    let k2 = blinder.blind("s2");
+    let k3 = blinder.blind("s3");
+    let missing = blinder.blind("missing");
+
+    reg.register_blinded_with_ttl(&k1, 1, 1_000, 100).unwrap();
+    reg.register_blinded_with_ttl(&k2, 2, 1_000, 200).unwrap();
+    assert_eq!(reg.watermark(), Some(1_000));
+
+    // DuplicateToken at future timestamp must not advance watermark.
+    assert_eq!(
+        reg.register_blinded_with_ttl(&k1, 99, 1_050, 60),
+        Err(SessionRegistryError::DuplicateToken)
+    );
+    assert_eq!(reg.watermark(), Some(1_000));
+
+    // CapacityExceeded at future timestamp (while k1, k2 are live) must not advance watermark.
+    assert_eq!(
+        reg.register_blinded_with_ttl(&k3, 3, 1_050, 60),
+        Err(SessionRegistryError::CapacityExceeded)
+    );
+    assert_eq!(reg.watermark(), Some(1_000));
+
+    // InvalidTtl at u64::MAX must not advance watermark.
+    assert_eq!(
+        reg.register_blinded_with_ttl(&k3, 3, u64::MAX, 60),
+        Err(SessionRegistryError::InvalidTtl)
+    );
+    assert_eq!(reg.watermark(), Some(1_000));
+
+    // Rejected rotations (UnknownToken, ExpiredToken, DuplicateToken) at large future timestamp
+    // must preserve watermark and live sessions.
+    assert_eq!(
+        reg.rotate_blinded_with_ttl(&missing, &k3, 9_999, 60, |v| v),
+        Err(SessionRegistryError::UnknownToken)
+    );
+    assert_eq!(
+        reg.rotate_blinded_with_ttl(&k1, &k3, 9_999, 60, |v| v),
+        Err(SessionRegistryError::ExpiredToken)
+    );
+    assert_eq!(
+        reg.rotate_blinded_with_ttl(&k1, &k2, 1_050, 60, |v| v),
+        Err(SessionRegistryError::DuplicateToken)
+    );
+    assert_eq!(reg.watermark(), Some(1_000));
+    assert_eq!(reg.verify_blinded(&k1, 1_050), Some(&1));
+    assert_eq!(reg.verify_blinded(&k2, 1_050), Some(&2));
 }

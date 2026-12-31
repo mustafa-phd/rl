@@ -7,7 +7,7 @@ use std::fmt;
 
 use secret_primitives::SecretKeyBytes;
 use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyDomain, MonotonicKeyedTtlStore};
-use ttl_store::{ClockError, FutureDeadline, OverflowPolicy, TtlEntry};
+use ttl_store::{ClockError, OverflowPolicy};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(test)]
@@ -272,17 +272,6 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         Some(blinder.blind(token))
     }
 
-    #[inline]
-    fn try_deadline_for(
-        &self,
-        now_unix: u64,
-        ttl_secs: u64,
-    ) -> Result<FutureDeadline, SessionRegistryError> {
-        self.store
-            .try_deadline_for(now_unix, ttl_secs)
-            .map_err(|_| SessionRegistryError::InvalidTtl)
-    }
-
     // ---- واجهة المفاتيح المُعمّاة مسبقًا (Lock-Free Blinding) ----
 
     /// يسجّل جلسة جديدة بمفتاح مُعمّى مسبقًا ([`BlindedKey<D>`]) بالمهلة الافتراضية عند `now_unix`
@@ -305,19 +294,21 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), SessionRegistryError> {
-        let deadline = self.try_deadline_for(now_unix, ttl_secs)?;
-        match self.store.entry_live(key, now_unix) {
-            TtlEntry::Occupied(_) => Err(SessionRegistryError::DuplicateToken),
-            TtlEntry::Vacant(vac) => {
-                let entry = RegistryEntry {
-                    claims: Some(claims),
-                    expires_at_unix: deadline.as_unix(),
-                };
-                vac.insert_deadline(entry, deadline)
-                    .map_err(|_| SessionRegistryError::CapacityExceeded)?;
-                Ok(())
-            }
+        let staged = self.store.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| SessionRegistryError::InvalidTtl)?;
+        if staged.contains_live(key) {
+            return Err(SessionRegistryError::DuplicateToken);
         }
+        let entry = RegistryEntry {
+            claims: Some(claims),
+            expires_at_unix: deadline.as_unix(),
+        };
+        staged
+            .commit_insert_deadline(key, entry, deadline)
+            .map(|_| ())
+            .map_err(|_| SessionRegistryError::CapacityExceeded)
     }
 
     /// يدوّر الجلسة بمفتاحَين مُعمَّيَين مسبقًا (`old_key` و`new_key`) بالمهلة الافتراضية (`1:1` حتى
@@ -354,18 +345,24 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
     where
         F: FnOnce(C) -> C,
     {
-        let deadline = self.try_deadline_for(now_unix, ttl_secs)?;
+        let staged = self.store.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| SessionRegistryError::InvalidTtl)?;
+        let effective_now = staged.effective_now();
         if old_key == new_key {
             return Err(SessionRegistryError::DuplicateToken);
         }
-        match self.verify_status_blinded(old_key, now_unix) {
-            SessionStatus::Live(_) => {}
-            SessionStatus::Expired => return Err(SessionRegistryError::ExpiredToken),
-            SessionStatus::Unknown => return Err(SessionRegistryError::UnknownToken),
+        let old_ref = staged
+            .get(old_key)
+            .ok_or(SessionRegistryError::UnknownToken)?;
+        if effective_now >= old_ref.expires_at_unix {
+            return Err(SessionRegistryError::ExpiredToken);
         }
-        if self.verify_blinded(new_key, now_unix).is_some() {
+        if staged.contains_live(new_key) {
             return Err(SessionRegistryError::DuplicateToken);
         }
+        drop(staged);
         let mut old_entry = self
             .store
             .remove(old_key)
@@ -374,19 +371,15 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
             .claims
             .take()
             .ok_or(SessionRegistryError::UnknownToken)?;
-        let new_claims = update_claims(old_claims);
-        match self.store.entry_live(new_key, now_unix) {
-            TtlEntry::Occupied(_) => Err(SessionRegistryError::DuplicateToken),
-            TtlEntry::Vacant(vac) => {
-                let entry = RegistryEntry {
-                    claims: Some(new_claims),
-                    expires_at_unix: deadline.as_unix(),
-                };
-                vac.insert_deadline(entry, deadline)
-                    .map_err(|_| SessionRegistryError::CapacityExceeded)?;
-                Ok(())
-            }
-        }
+        let entry = RegistryEntry {
+            claims: Some(update_claims(old_claims)),
+            expires_at_unix: deadline.as_unix(),
+        };
+        self.store
+            .stage(effective_now)
+            .commit_insert_deadline(new_key, entry, deadline)
+            .map(|_| ())
+            .map_err(|_| SessionRegistryError::CapacityExceeded)
     }
 
     /// يتحقق من مفتاح مُعمّى مسبقًا ويعيد مرجعًا للمطالبات `C` فقط إذا كانت الجلسة حية عند `now_unix`
@@ -406,7 +399,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         let Some(entry) = self.store.get(key) else {
             return SessionStatus::Unknown;
         };
-        if self.store.observe_time(now_unix) < entry.expires_at_unix {
+        if self.store.effective_now(now_unix) < entry.expires_at_unix {
             return entry
                 .claims
                 .as_ref()
@@ -448,7 +441,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), SessionRegistryError> {
-        let _ = self.try_deadline_for(now_unix, ttl_secs)?;
+        let _ = self.store.try_deadline_for(now_unix, ttl_secs)?;
         if token.trim().is_empty() {
             return Err(SessionRegistryError::EmptyToken);
         }
@@ -492,7 +485,7 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
     where
         F: FnOnce(C) -> C,
     {
-        let _ = self.try_deadline_for(now_unix, ttl_secs)?;
+        let _ = self.store.try_deadline_for(now_unix, ttl_secs)?;
         if old_token.trim().is_empty() || new_token.trim().is_empty() {
             return Err(SessionRegistryError::EmptyToken);
         }

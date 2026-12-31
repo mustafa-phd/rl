@@ -233,7 +233,7 @@ fn monotonic_keyed_ttl_store_clamps_rollback_preserves_watermark_and_zeroizes() 
 }
 
 #[test]
-fn monotonic_keyed_ttl_store_read_only_lookups_advance_watermark_and_reject_overflow() {
+fn monotonic_keyed_ttl_store_read_only_lookups_preserve_watermark_and_reject_overflow() {
     use ttl_store::ClockError;
     use ttl_store::keyed::MonotonicKeyedTtlStore;
 
@@ -247,12 +247,17 @@ fn monotonic_keyed_ttl_store_read_only_lookups_advance_watermark_and_reject_over
     store
         .insert("session-1", Zeroizing::new(1), 1_060, 1_000)
         .unwrap();
+    assert_eq!(store.watermark(), Some(1_000));
 
-    // Shared `&self` lookup at expiry boundary advances the atomic watermark to 1_060.
+    // Shared `&self` lookups at future timestamps are strictly read-only and do NOT advance watermark.
     assert_eq!(store.get_live("session-1", 1_060), None);
-    assert_eq!(store.watermark(), Some(1_060));
+    assert!(!store.contains_live("session-1", 9_999));
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.get_live("session-1", 1_010).map(|v| **v), Some(1));
 
-    // Clock rollback to 1_010 cannot revive the unpruned expired entry via get_live or contains_live.
+    // Explicit watermark observation at expiry boundary blocks rollback resurrection.
+    assert_eq!(store.observe_time(1_060), 1_060);
+    assert_eq!(store.watermark(), Some(1_060));
     assert_eq!(store.get_live("session-1", 1_010), None);
     assert!(!store.contains_live("session-1", 1_010));
     assert_eq!(store.watermark(), Some(1_060));
@@ -292,9 +297,10 @@ fn monotonic_keyed_ttl_store_occupied_entry_live_mutates_live_and_rejects_expire
         *occ.get_mut() = Zeroizing::new(2);
     }
     assert_eq!(store.get_live("sess-live", 1_059).map(|v| **v), Some(2));
+    assert_eq!(store.watermark(), Some(1_030));
 
-    // Advance watermark to expiry boundary via read-only lookup, then roll back clock to 1_010.
-    assert_eq!(store.get_live("sess-live", 1_060), None);
+    // Advance watermark explicitly to expiry boundary, then roll back clock to 1_010.
+    assert_eq!(store.observe_time(1_060), 1_060);
     assert!(store.occupied_entry_live("sess-live", 1_010).is_none());
     assert!(store.is_empty());
 }

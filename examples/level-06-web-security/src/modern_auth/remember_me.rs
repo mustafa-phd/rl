@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{BlindedKey, MonotonicKeyedTtlStore};
-use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد سجلات جلسات «تذكّرني» النشطة في الذاكرة.
@@ -178,38 +178,36 @@ impl RememberMeStore {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<SecretString, RememberMeError> {
-        let deadline = self
-            .records
-            .try_deadline_for(now_unix, ttl_secs)
-            .map_err(|_| RememberMeError::InvalidTtl)?;
-        let effective_now = self.records.effective_now(now_unix);
         if !Self::is_valid_cookie_component(selector) || !Self::is_valid_cookie_component(validator)
         {
             return Err(RememberMeError::MalformedCookie);
         }
-        self.prune_expired(effective_now);
-        let blinded = self.records.blinder().blind(selector);
-        let expires_at_unix = deadline.as_unix();
-        match self.records.entry_live(&blinded, effective_now) {
-            TtlEntry::Occupied(_) => Err(RememberMeError::DuplicateSelector),
-            TtlEntry::Vacant(vac) => {
-                let validator_hash = Self::hash_validator(validator);
-                vac.insert(
-                    RememberMeRecord {
-                        user_id,
-                        validator_hash,
-                    },
-                    expires_at_unix,
-                )
-                .map_err(|_| RememberMeError::CapacityExceeded)?;
-                let cookie = SecretString::new(format!("{selector}:{validator}"));
-                self.user_sessions
-                    .entry(user_id)
-                    .or_default()
-                    .insert(blinded);
-                Ok(cookie)
-            }
+        let user_sessions = &mut self.user_sessions;
+        let staged = self.records.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| RememberMeError::InvalidTtl)?;
+        let blinded = staged.blinder().blind(selector);
+        if staged.contains_live(&blinded) {
+            return Err(RememberMeError::DuplicateSelector);
         }
+        let validator_hash = Self::hash_validator(validator);
+        staged
+            .commit_insert_pruning_with(
+                &blinded,
+                RememberMeRecord {
+                    user_id,
+                    validator_hash,
+                },
+                deadline.as_unix(),
+                |key, record| {
+                    Self::remove_from_user_index(user_sessions, record.user_id, key);
+                },
+            )
+            .map_err(|_| RememberMeError::CapacityExceeded)?;
+        let cookie = SecretString::new(format!("{selector}:{validator}"));
+        user_sessions.entry(user_id).or_default().insert(blinded);
+        Ok(cookie)
     }
 
     /// يتحقق من ملف تعريف ارتباط `selector:validator`، ويرفض التدوير الذاتي، ويدوّره عند النجاح داخل [`SecretString`]،
@@ -238,31 +236,32 @@ impl RememberMeStore {
         }
 
         let provided_hash = Self::hash_validator(provided_validator);
-        self.prune_expired(now_unix);
-        let blinded = self.records.blinder().blind(selector);
-        match self.records.occupied_entry_live(&blinded, now_unix) {
-            None => Err(RememberMeError::UnknownSelector),
-            Some(mut occ) => {
-                let user_id = occ.get().user_id;
-                let is_match = bool::from(provided_hash.ct_eq(&occ.get().validator_hash));
-                if !is_match {
-                    // كشف السرقة: إبطال كل جلسات Remember-Me لهذا المستخدم فورًا بزمن O(k_user)
-                    self.revoke_all_for_user(user_id);
-                    return Err(RememberMeError::TheftDetected { user_id });
-                }
-
-                let new_hash = Self::hash_validator(new_validator);
-                if bool::from(new_hash.ct_eq(&occ.get().validator_hash)) {
-                    return Err(RememberMeError::ValidatorReused);
-                }
-                // تدوير validator فورًا لمنع إعادة استخدام ملف تعريف الارتباط القديم
-                occ.get_mut().validator_hash = new_hash;
-                Ok((
-                    user_id,
-                    SecretString::new(format!("{selector}:{new_validator}")),
-                ))
-            }
+        let staged = self.records.stage(now_unix);
+        let effective_now = staged.effective_now();
+        let blinded = staged.blinder().blind(selector);
+        let Some(record) = staged.get_live(&blinded) else {
+            return Err(RememberMeError::UnknownSelector);
+        };
+        let user_id = record.user_id;
+        let is_match = bool::from(provided_hash.ct_eq(&record.validator_hash));
+        if !is_match {
+            drop(staged);
+            // كشف السرقة: إبطال كل جلسات Remember-Me لهذا المستخدم فورًا بزمن O(k_user) دون تقديم العلامة المائية
+            self.revoke_all_for_user(user_id);
+            return Err(RememberMeError::TheftDetected { user_id });
         }
+
+        let new_hash = Self::hash_validator(new_validator);
+        if bool::from(new_hash.ct_eq(&record.validator_hash)) {
+            return Err(RememberMeError::ValidatorReused);
+        }
+        // تدوير validator فورًا وتثبيت العلامة المائية بعد نجاح كافة فحوص التحقق
+        let _ = staged.commit_update(&blinded, |rec| rec.validator_hash = new_hash);
+        let _ = self.prune_expired(effective_now);
+        Ok((
+            user_id,
+            SecretString::new(format!("{selector}:{new_validator}")),
+        ))
     }
 
     /// يُبطل كافة جلسات «تذكّرني» النشطة لمستخدم معيّن بزمن `O(k_user)` (مستقل عن إجمالي حجم المخزن `N`).
@@ -294,6 +293,12 @@ impl RememberMeStore {
         self.records.prune_expired_with(now_unix, |key, record| {
             Self::remove_from_user_index(user_sessions, record.user_id, key);
         })
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.records.watermark()
     }
 
     /// يعيد العدد الإجمالي للسجلات المخزّنة حاليًا.
@@ -390,13 +395,16 @@ mod tests {
         assert_eq!(store.active_sessions_for_user(3), 1);
         assert_eq!(store.len(), 3);
 
-        // Lazy expiry during verify_and_rotate_at reconciles user_sessions.
+        // Rejected verify_and_rotate_at on expired selector does not poison watermark or eagerly prune;
+        // explicit prune_expired reconciles user_sessions.
         let _u4_exp = store.issue_at(4, "u4-exp", "v4a", 1_100, 50).unwrap();
         assert_eq!(store.active_sessions_for_user(4), 1);
         assert_eq!(
             store.verify_and_rotate_at("u4-exp:v4a", "v4b", 1_150).err(),
             Some(RememberMeError::UnknownSelector)
         );
+        assert_eq!(store.active_sessions_for_user_at(4, 1_150), 0);
+        assert_eq!(store.prune_expired(1_150), 1);
         assert_eq!(store.active_sessions_for_user(4), 0);
         assert!(!store.user_sessions.contains_key(&4));
 

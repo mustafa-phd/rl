@@ -351,28 +351,33 @@ impl WebAuthnVerifier {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), WebAuthnError> {
-        let deadline = self
-            .pending_challenges
-            .try_deadline_for(now_unix, ttl_secs)
-            .map_err(|_| WebAuthnError::InvalidTtl)?;
-        let effective_now = self.pending_challenges.effective_now(now_unix);
         if challenge.trim().is_empty() {
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }
-        match self.pending_challenges.entry_live(challenge, effective_now) {
-            TtlEntry::Occupied(_) => Err(WebAuthnError::DuplicateChallenge),
-            TtlEntry::Vacant(vac) => {
-                vac.insert_deadline(
-                    PendingChallenge {
-                        expected_user_id,
-                        uv_requirement,
-                    },
-                    deadline,
-                )
-                .map_err(|_| WebAuthnError::CapacityExceeded)?;
-                Ok(())
-            }
+        let staged = self.pending_challenges.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| WebAuthnError::InvalidTtl)?;
+        if staged.contains_live(challenge) {
+            return Err(WebAuthnError::DuplicateChallenge);
         }
+        staged
+            .commit_insert_deadline(
+                challenge,
+                PendingChallenge {
+                    expected_user_id,
+                    uv_requirement,
+                },
+                deadline,
+            )
+            .map_err(|_| WebAuthnError::CapacityExceeded)?;
+        Ok(())
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.pending_challenges.watermark()
     }
 
     /// يقلّم التحدّيات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
@@ -413,10 +418,16 @@ impl WebAuthnVerifier {
         input: &AssertionInput<'_>,
         now_unix: u64,
     ) -> Result<(), WebAuthnError> {
-        // 1. استهلاك التحدّي ذرّيًا أولًا لمنع Replay ومنع إعادة المحاولة عند فشل أي فحص لاحق
+        // 1. فحص وجود وحياة التحدّي عبر حارس مرحلي دون تقديم العلامة المائية ثم استهلاكه لمرة واحدة
+        let staged = self.pending_challenges.stage(now_unix);
+        if !staged.contains_live(input.challenge) {
+            return Err(WebAuthnError::UnknownOrReplayedChallenge);
+        }
+        let effective_now = staged.effective_now();
+        drop(staged);
         let pending = self
             .pending_challenges
-            .remove_live(input.challenge, now_unix)
+            .remove(input.challenge)
             .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
 
         // 1b. فرض سقوف الحجم قبل فك JSON أو تخصيص الذاكرة لمنع استنزاف الذاكرة (Memory DoS)
@@ -527,6 +538,10 @@ impl WebAuthnVerifier {
         //    المصادِقات التي لا تطبّق عدّاد توقيع (بما فيها DeviceBound وSynced) ترسل 0 دائمًا (0 -> 0 صالحة)،
         //    بينما أي عدّاد غير صفري لا يتقدّم (stored > 0 && incoming <= stored) يشير لاشتباه استنساخ ويجمّد المفتاح.
         if stored.last_sign_count == 0 && auth_sign_count == 0 {
+            let _ = self
+                .pending_challenges
+                .stage(effective_now)
+                .commit_watermark();
             return Ok(());
         }
         if auth_sign_count <= stored.last_sign_count {
@@ -538,6 +553,10 @@ impl WebAuthnVerifier {
         }
 
         stored.last_sign_count = auth_sign_count;
+        let _ = self
+            .pending_challenges
+            .stage(effective_now)
+            .commit_watermark();
         Ok(())
     }
 }
