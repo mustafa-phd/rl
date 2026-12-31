@@ -117,9 +117,7 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 بإغلاق طلبات `Fat GET` والترويسات غير المفهرَسة عند بوابة الدخول، نمنع المهاجم من التأثير في جسم الاستجابة المخبأة خارج مفتاح التخزين المؤقت.
 
-## مثال عملي
-
-### 2. فك الترميز المفرد (`percent_decode_once`) ومنع تجاوز حماية المسارات (`Web Cache Deception`)
+## 2. مثال عملي: فك الترميز المفرد (`percent_decode_once`) ومنع تجاوز حماية المسارات (`Web Cache Deception`)
 
 **لماذا يُخدَع الفحص السطحي لخداع الذاكرة المخبأة؟**
 
@@ -207,7 +205,7 @@ assert_eq!(
 
 بحظر البايتات الخطرة (`<= 0x20` و`0x7f` و`\` و`?` و`#` و`;`) قبل فكّ الترميز وبعده ثم تطبيع المقاطع **قبل** فحص البادئة والامتداد، تُرفَض حمولات الفواصل والمسافات (`/account;x.css` و`/account/x.css%20` و`/account/x.css;v=1`) وكذلك `/account/x%2ecss` و`/%2e%2e/`، بينما لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
 
-## 2. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
+## 3. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
 
 **المشكلة:** في **إخفاء المعاملات (`Parameter Cloaking`)** يرسل المهاجم `/search?q=rust;cb=evil`، وفي **تلوّث المعاملات (`HPP`)** يكرّر المفتاح (`q=a&q=b`). لكن هناك خطأ شائع يقع فيه المطوّرون عند تطبيع الاستعلام: **إعادة ترميز البايتات غير الـ `ASCII` أو ترميز `%` مرة ثانية (`%25`)**، ما يُفسد استعلامات البحث العربية مثل `q=أمن Rust` أو `q=%D8%A3%D9%85%D9%86%20Rust`!
 
@@ -287,7 +285,10 @@ fn canonicalize_query_full(
     Ok(format!("{path}?{}", parts?.join("&")))
 }
 let from_utf8 = canonicalize_query_full("/search", Some("q=أمن Rust&utm=track"), &["q"]).unwrap();
+let from_encoded =
+    canonicalize_query_full("/search", Some("q=%D8%A3%D9%85%D9%86%20Rust"), &["q"]).unwrap();
 assert_eq!(from_utf8, "/search?q=أمن%20Rust");
+assert_eq!(from_encoded, "/search?q=أمن%20Rust");
 assert!(canonicalize_query_full("/search", Some("q=%25D8%25A3"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=rust;cb=evil"), &["q"]).is_err());
 assert!(canonicalize_query_full("/search", Some("q=a&q=b"), &["q"]).is_err());
@@ -322,7 +323,7 @@ assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(c
 
 **لماذا يفشل؟** يقطع `split(',')` السلسلة المقتبسة فيظن أن `no-store` و`private` توجيهان مستقلّان، كما لا يرفض `public`. تجد المحلّل الواعي بالاقتباسات `split_quoted_csv` في الملحق.
 
-## 3. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بـ `AtomicU64` CAS
+## 4. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بـ `AtomicU64` CAS
 
 **المشكلة:** في ثغرة **`TOCTOU`** يفحص التطبيق الرصيد ثم يخصم في خطوتين منفصلتين؛ وفي **هجوم الحزمة الواحدة (`Single-Packet Attack`)** تصل 20 طلبًا في الميكروثانية نفسها عبر `HTTP/2` فتجتاز الفحص معًا وتخصم الرصيد عدة مرات.
 
@@ -349,7 +350,7 @@ assert_eq!(try_atomic_debit(&balance, 80), Err(DebitError::InsufficientBalance))
 
 عند تنافس خيطين في اللحظة نفسها ينجح أحدهما فقط ويعيد الآخر المحاولة على الرصيد الأحدث `observed`، فيستحيل تجاوز الرصيد.
 
-## 4. مفاتيح التكافؤ (`Idempotency Keys`) مع رفض المفتاح الفارغ
+## 5. مفاتيح التكافؤ (`Idempotency Keys`) مع رفض المفتاح الفارغ
 
 **المشكلة:** حتى مع الذرّية، قد يعيد العميل إرسال طلب دفع ناجح عند انقطاع الشبكة، وإذا قَبِل الخادم مفتاحًا فارغًا `""` أو مسافات `"   "` فسيتشارك العملاء مفتاحًا واحدًا! في الإنتاج يُربط المفتاح بقيد `UNIQUE(tenant_id, idempotency_key)` في قاعدة البيانات.
 
@@ -391,7 +392,7 @@ assert_eq!(ledger.redeem("req-1"), Err(RedeemError::DuplicateReplay));
 
 رفض المفتاح الفارغ بعد `.trim()` يغلق ثغرة مشاركة مفتاح واحد بين عدة عملاء عند إرسال ترويسة `Idempotency-Key` فارغة، كما يضمن `HashSet::insert` فحصًا وتسجيلًا قبل خصم العدّاد عبر `checked_sub(1)`؛ وفي الإنتاج يُنقل هذا الفحص إلى قيد `UNIQUE(tenant_id, idempotency_key)` داخل معاملة قاعدة البيانات.
 
-## 5. آلة الحالة بالأنواع (`Typestate`) ومنع ثغرات الأسعار وتكديس القسائم
+## 6. آلة الحالة بالأنواع (`Typestate`) ومنع ثغرات الأسعار وتكديس القسائم
 
 ### أ) منع تجاوز مراحل الطلب بـ `Typestate`
 

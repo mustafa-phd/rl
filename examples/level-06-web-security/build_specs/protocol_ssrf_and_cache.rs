@@ -49,16 +49,16 @@ fn l65_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l65_pinned_public_endpoint",
             "05-protocol-ssrf-and-request-smuggling.md",
-            &["struct PinnedPublicEndpoint {"],
+            &["mod ssrf_pin", "pub struct PinnedPublicEndpoint {"],
         )
         .with_replacements(&[
+            ("mod ssrf_pin {", "pub(crate) mod ssrf_pin {"),
             (
-                "struct PinnedPublicEndpoint {",
-                "pub(crate) struct PinnedPublicEndpoint {",
+                "use ssrf_pin::PinnedPublicEndpoint;",
+                "pub(crate) use ssrf_pin::PinnedPublicEndpoint;",
             ),
-            ("    fn try_new(", "    pub(crate) fn try_new("),
         ])
-        .with_module_and_run_from("let socket_addr: SocketAddr ="),
+        .with_module_and_run_from("fn is_public_endpoint_ip("),
         SnippetSpec::new(
             "l65_chunked_body_iter",
             "05-protocol-ssrf-and-request-smuggling.md",

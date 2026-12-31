@@ -146,7 +146,7 @@ fn is_dangling_cname(cname_target: &str, live_resources: &[&str]) -> bool {
     is_takeover_provider
         && !live_resources
             .iter()
-            .any(|resource| resource.eq_ignore_ascii_case(&normalized))
+            .any(|resource| resource.trim_end_matches('.').eq_ignore_ascii_case(&normalized))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,6 +179,7 @@ fn has_critical_unknown_tag(records: &[CaaRecord<'_>]) -> bool {
 
 assert!(is_dangling_cname("old-app.github.io.", &["docs.github.io"]));
 assert!(!is_dangling_cname("docs.github.io", &["docs.github.io"]));
+assert!(!is_dangling_cname("docs.github.io", &["docs.github.io."]));
 assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
 assert!(reject_iis_tilde("/secret%7e1/").is_err());
 let critical_ext = [CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
@@ -260,9 +261,7 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 ---
 
-## مثال عملي
-
-### 3. حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
+## 3. مثال عملي: حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
 
 **المشكلة:** فك ضغط جسم طلب مضغوط بالكامل في الذاكرة يتيح لملف `10 KiB` أن يتمدد إلى `10 GiB` ويُسقط الحاوية بـ `OOMKilled`.
 
@@ -326,7 +325,7 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 
 ---
 
-## 3. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
+## 4. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
 
 **لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من كلمة `"metrics"` قبل فكّ الترميز النِّسبي وطيّ `Fullwidth Unicode` وتطبيع مقاطع `.`/`..`، فسيُصنَّف كلٌّ من `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` و`/ｍｅｔｒｉｃｓ` خطأً بوصفه `Route::Public`!
 
@@ -403,7 +402,7 @@ assert_eq!(classify_route("/health"), RouteClass::Public);
 
 ---
 
-## 4. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
+## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
 يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، كما يبني المسار خدمةً جديدة لكل طلب عند استدعاء المعالج؛ لذا نستخدم **`GlobalConcurrencyLimitLayer`** (ذي الـ `Arc<Semaphore>` المشترك بدل `ConcurrencyLimitLayer` المحلي لكل خدمة) مقترنًا بـ **`LoadShedLayer`** و **`HandleErrorLayer`** لردّ `503 Service Unavailable` عند الامتلاء، مع حدود حجم الجسم (`1 MiB`) والمهلة الزمنية (`10s`):
 

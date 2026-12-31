@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "taint")]
 #[path = "ast_resolver/ct_eq_bitwise_hardening.rs"]
 mod ct_eq_bitwise_hardening;
 #[path = "ast_resolver/generic_alias_resolution.rs"]

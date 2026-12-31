@@ -558,22 +558,32 @@ async fn l62b_delete_deployment_rebac_and_export_policy_invariants() {
 
     use l62b_can_view_object::{RebacError, Relation, RelationTuple, can_view_object};
     l62b_can_view_object::run();
+    let rel = |subject, relation, object| RelationTuple {
+        subject,
+        relation,
+        object,
+    };
+    let chain = [
+        rel("user:a", Relation::Member, "team:eng"),
+        rel("team:eng", Relation::Viewer, "folder:q4"),
+        rel("folder:q4", Relation::Parent, "doc:budget"),
+    ];
+    assert_eq!(
+        can_view_object(&chain, "team:eng", "folder:q4", 0, 0),
+        Ok(true)
+    );
+    assert_eq!(
+        can_view_object(&chain, "user:a", "doc:budget", 2, 8),
+        Ok(true)
+    );
+    assert_eq!(
+        can_view_object(&chain, "user:a", "doc:budget", 1, 8),
+        Err(RebacError::DepthLimitExceeded)
+    );
     let group_cycle = [
-        RelationTuple {
-            subject: "user:a",
-            relation: Relation::Member,
-            object: "g:1",
-        },
-        RelationTuple {
-            subject: "g:1",
-            relation: Relation::Member,
-            object: "g:2",
-        },
-        RelationTuple {
-            subject: "g:2",
-            relation: Relation::Member,
-            object: "g:1",
-        },
+        rel("user:a", Relation::Member, "g:1"),
+        rel("g:1", Relation::Member, "g:2"),
+        rel("g:2", Relation::Member, "g:1"),
     ];
     assert_eq!(
         can_view_object(&group_cycle, "user:a", "doc:x", 2, 16),

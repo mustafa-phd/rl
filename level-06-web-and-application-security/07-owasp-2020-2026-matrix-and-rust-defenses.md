@@ -93,9 +93,7 @@ curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 
 ---
 
-## مثال عملي
-
-### 1. تحويل قوائم `OWASP` إلى براهين نوعية موحّدة (`Domain Proofs`)
+## 1. مثال عملي: تحويل قوائم `OWASP` إلى براهين نوعية موحّدة (`Domain Proofs`)
 
 **لماذا تفشل قوائم المراجعة اليدوية؟** لأن أول تعديل عاجل قد يمرّر `uid = 0` أو `tenant_id = 0` أو بصمة `SHA-256` غير صالحة أو علم `bool` مقلوبًا (`ro_fs = false`).
 
@@ -103,7 +101,6 @@ curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 
 ```rust
 mod release_proofs {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum RootFsPolicy {
         ReadOnly, Writable,
     }
@@ -111,32 +108,30 @@ mod release_proofs {
     pub enum ContainerPolicyError {
         RootUidRejected, WritableRootFs,
     }
-    pub struct NonRootContainer(u32);
+    pub struct NonRootContainer { uid: u32 }
     impl NonRootContainer {
         pub fn verify(uid: u32, root_fs: RootFsPolicy) -> Result<Self, ContainerPolicyError> {
-            if uid == 0 {
-                return Err(ContainerPolicyError::RootUidRejected);
+            match (uid, root_fs) {
+                (0, _) => Err(ContainerPolicyError::RootUidRejected),
+                (_, RootFsPolicy::Writable) => Err(ContainerPolicyError::WritableRootFs),
+                (uid, RootFsPolicy::ReadOnly) => Ok(Self { uid }),
             }
-            if root_fs != RootFsPolicy::ReadOnly {
-                return Err(ContainerPolicyError::WritableRootFs);
-            }
-            Ok(Self(uid))
         }
         pub const fn uid(&self) -> u32 {
-            self.0
+            self.uid
         }
     }
-    pub struct TenantProof(u64);
+    pub struct TenantProof { tenant_id: u64 }
     impl TenantProof {
         pub fn verify(tenant_id: u64) -> Option<Self> {
-            (tenant_id > 0).then_some(Self(tenant_id))
+            (tenant_id > 0).then_some(Self { tenant_id })
         }
     }
-    pub struct SupplyChainProof(String);
+    pub struct SupplyChainProof { sha256_hex: String }
     impl SupplyChainProof {
         pub fn verify(digest: &str) -> Option<Self> {
-            let valid = digest.len() == 64 && digest.bytes().all(|hex| hex.is_ascii_hexdigit());
-            valid.then(|| Self(digest.to_string()))
+            (digest.len() == 64 && digest.bytes().all(|hex| hex.is_ascii_hexdigit()))
+                .then(|| Self { sha256_hex: digest.to_string() })
         }
     }
     pub struct HardenedRelease {
@@ -145,23 +140,25 @@ mod release_proofs {
         container: NonRootContainer,
     }
     impl HardenedRelease {
-        pub fn approve(tenant: TenantProof, supply_chain: SupplyChainProof,
-            container: NonRootContainer) -> Self {
+        pub fn approve(
+            tenant: TenantProof, supply_chain: SupplyChainProof, container: NonRootContainer,
+        ) -> Self {
             Self { tenant, supply_chain, container }
         }
         pub fn summary(&self) -> (u64, usize, u32) {
-            (self.tenant.0, self.supply_chain.0.len(), self.container.uid())
+            (self.tenant.tenant_id, self.supply_chain.sha256_hex.len(), self.container.uid())
         }
     }
 }
-use release_proofs::{
-    HardenedRelease, NonRootContainer, RootFsPolicy, SupplyChainProof, TenantProof,
-};
-let tenant = TenantProof::verify(7).expect("positive tenant id");
-let supply = SupplyChainProof::verify(&"a".repeat(64)).expect("64 hex chars");
-let container = NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).expect("non-root");
-assert!(NonRootContainer::verify(0, RootFsPolicy::ReadOnly).is_err());
-assert_eq!(HardenedRelease::approve(tenant, supply, container).summary(), (7, 64, 1000));
+use release_proofs::{ContainerPolicyError as PolicyErr, HardenedRelease as Rel, NonRootContainer};
+use release_proofs::{RootFsPolicy as Fs, SupplyChainProof, TenantProof};
+let sup = SupplyChainProof::verify(&"a".repeat(64)).expect("64 hex chars");
+let ctr = NonRootContainer::verify(1000, Fs::ReadOnly).expect("non-root");
+assert_eq!(NonRootContainer::verify(0, Fs::ReadOnly).err(), Some(PolicyErr::RootUidRejected));
+assert_eq!(NonRootContainer::verify(1000, Fs::Writable).err(), Some(PolicyErr::WritableRootFs));
+assert!(TenantProof::verify(0).is_none());
+assert!(SupplyChainProof::verify(&"z".repeat(64)).is_none());
+assert_eq!(Rel::approve(TenantProof::verify(7).unwrap(), sup, ctr).summary(), (7, 64, 1000));
 ```
 
 بفضل إخفاء حقول `uid` و`tenant_id` و`sha256_hex` داخل وحدة `release_proofs` الخاصة، لا يمكن لأي دالة خارجية تزوير برهان إطلاق غير مفحوص.
@@ -210,7 +207,7 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 
 ---
 
-## 1. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
+## 2. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
 
 **المشكلة:** تتعرّض خوادم **بروتوكول سياق النموذج (`MCP`)** لهجمات **سحب البساط (`Rug Pulls`)** حيث يغيّر خادم خارجي وصف الأداة بعد موافقة المستخدم، ولهجمات **الحقن غير المباشر (`Indirect Prompt Injection`)**.
 
@@ -268,7 +265,7 @@ assert_eq!(
 
 ---
 
-## 2. خلاصة المحاور الأربعة لخريطة `OWASP (2020–2026)`
+## 3. خلاصة المحاور الأربعة لخريطة `OWASP (2020–2026)`
 
 بدل إغراق صلب الدرس بسبعة جداول، جُمِعت **المصفوفة الكاملة للثغرات السبعين** في الملحق الختامي كمرجع تدقيق؛ وتتلخص القاعدة الهندسية الجامعة في أربع ركائز:
 

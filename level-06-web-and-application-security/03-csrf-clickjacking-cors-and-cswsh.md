@@ -215,6 +215,12 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
 let guard = CsrfGuard::new("https://app.example.com", StubHmac);
 assert_ne!(guard.issue("a|b", "c").unwrap(), guard.issue("a", "b|c").unwrap());
 assert_eq!(guard.issue("", "nonce-1"), Err(CsrfIssueError::EmptySessionId));
+assert_eq!(
+    CsrfGuard::new("", StubHmac).issue("sess-1", "nonce-1"),
+    Err(CsrfIssueError::EmptyOrigin)
+);
+assert_eq!(guard.issue("sess-1", ""), Err(CsrfIssueError::InvalidNonce));
+assert_eq!(guard.issue("sess-1", "bad.nonce"), Err(CsrfIssueError::InvalidNonce));
 ```
 
 تأطير كل حقل بطوله (`8` بايت بترتيب Big-Endian) يجعل تصادم حدود الحقول مستحيلًا، ورفض `session_id` الفارغ يمنع إصدار رموز غير مربوطة بجلسة.
