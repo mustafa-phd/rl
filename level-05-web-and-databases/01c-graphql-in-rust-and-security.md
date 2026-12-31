@@ -386,9 +386,10 @@ println!("queries={query_count}, cached={}", cache.len());
 
 لأن `load_batch` لا تزيد `query_count` إلا عند وجود معرّفات غائبة في `missing` وتنسخ النتائج إلى `cache`، فإن الدفعة الثانية للمعرّفين `[1, 2]` تُخدَم بالكامل من ذاكرة الطلب دون إطلاق استعلام ثانٍ.
 
-في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
+في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى ثلاثة تفاصيل حاسمة يقع فيها كثير من المطورين:
 1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا (كما في [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs))؛ فتُزيل التكرار داخل الدفعة الواحدة فقط، وتُعيد الاستعلام عند تكرار المفتاح لاحقًا. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
-2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`request.into_inner().data(loader)`) ولا تضعه في حالة التطبيق المشتركة `Arc<AppState>` (كما في [`web.rs`](../examples/level-05-web-db/src/web.rs)) أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
+2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`request.into_inner().data(loader)`) ولا تضعه في حالة التطبيق المشتركة `Arc<AppState>` (كما في [`web.rs`](../examples/level-05-web-db/src/web.rs)) أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة.
+3. **إدراج بفحص تجزئة واحد دون استنساخ مسبق:** في [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) تعيد `DataLoaderCache::insert_and_get_ref` مرجع `Option<&V>` مباشرةً عبر فحص `HashMap::entry` واحد (`HashMapCache`) بدل الإدراج ثم إعادة تجزئة المفتاح بـ `get_ref`؛ فتمرّر `load_one_ref` المفتاح المستعار دون استنساخ مسبق وتملأ `load_many_into` الخانات فورًا بلا تمريرة بحث ثانية:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]

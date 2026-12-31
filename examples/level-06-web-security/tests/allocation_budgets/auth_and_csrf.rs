@@ -148,6 +148,29 @@ pub(crate) fn assert_login_rate_limiter_zero_key_allocs() {
         },
     );
     assert_eq!(lookup_res, Ok(()));
+
+    // Capacity-retry path on LoginRateLimiter::record_failure: fill account table, let entries
+    // expire, then insert a fresh key so `insert_or_return` recovers `LockoutWindowState` after
+    // `prune_expired` with zero heap allocations; live-full table fails closed with zero allocs.
+    let mut bounded =
+        LoginRateLimiter::try_with_ip_and_account_limits(3, 60, 120, 2, 5, 60, 120, 2).unwrap();
+    bounded.record_failure("acct-1@example.com", 1_000).unwrap();
+    bounded.record_failure("acct-2@example.com", 1_010).unwrap();
+
+    let live_full = assert_zero_allocs(
+        &ALLOC,
+        "LoginRateLimiter::record_failure (live full fail-closed)",
+        || bounded.record_failure("acct-3@example.com", 1_020),
+    );
+    assert!(live_full.is_err());
+
+    let retry_ok = assert_zero_allocs(
+        &ALLOC,
+        "LoginRateLimiter::record_failure (capacity retry after prune)",
+        || bounded.record_failure("acct-3@example.com", 1_065),
+    );
+    assert_eq!(retry_ok, Ok(()));
+    assert_eq!(bounded.tracked_keys_len(), 2);
 }
 
 pub(crate) fn assert_canonical_email_single_allocation_budget() {

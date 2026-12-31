@@ -55,7 +55,12 @@ pub trait DataLoaderCache<K, V> {
     }
 
     /// يخزّن نتيجة مفتاح في ذاكرة التخزين المؤقت مع احترام سقف السعة إن وُجد.
-    fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError>;
+    fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
+        self.insert_and_get_ref(key, value).map(|_| ())
+    }
+
+    /// يخزّن نتيجة مفتاح ويعيد مرجعًا مستعارًا للقيمة المخزّنة في فحص واحد دون إعادة تجزئة.
+    fn insert_and_get_ref(&mut self, k: K, v: Option<V>) -> Result<Option<&V>, BatchLoaderError>;
 
     /// يحجز سعة مسبقة اختياريًا لتقليل إعادة التخصيص عند إدراج دفعة مفاتيح.
     fn reserve(&mut self, _additional: usize) {}
@@ -92,8 +97,8 @@ impl<K, V> DataLoaderCache<K, V> for NoCache {
         false
     }
 
-    fn insert(&mut self, _key: K, _value: Option<V>) -> Result<(), BatchLoaderError> {
-        Ok(())
+    fn insert_and_get_ref(&mut self, _k: K, _v: Option<V>) -> Result<Option<&V>, BatchLoaderError> {
+        Ok(None)
     }
 
     fn len(&self) -> usize {
@@ -136,21 +141,18 @@ where
         self.entries.contains_key(key)
     }
 
-    fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
+    fn insert_and_get_ref(&mut self, k: K, v: Option<V>) -> Result<Option<&V>, BatchLoaderError> {
         let current_len = self.entries.len();
-        match self.entries.entry(key) {
-            Entry::Occupied(mut occupied) => {
-                occupied.insert(value);
-                Ok(())
+        let slot = match self.entries.entry(k) {
+            Entry::Occupied(occ) => {
+                let entry = occ.into_mut();
+                *entry = v;
+                entry
             }
-            Entry::Vacant(vacant) => {
-                if current_len >= self.max_entries {
-                    return Err(BatchLoaderError::CacheCapacityExceeded);
-                }
-                vacant.insert(value);
-                Ok(())
-            }
-        }
+            Entry::Vacant(vac) if current_len < self.max_entries => vac.insert(v),
+            Entry::Vacant(_) => return Err(BatchLoaderError::CacheCapacityExceeded),
+        };
+        Ok(slot.as_ref())
     }
 
     fn reserve(&mut self, additional: usize) {
@@ -230,17 +232,16 @@ impl<F, C> DataLoader<F, C> {
         if !self.cache.is_enabled() {
             return Err(BatchLoaderError::CacheDisabled);
         }
-        if !self.cache.contains_key(key) {
-            if self.cache.remaining_capacity() == 0 {
-                return Err(BatchLoaderError::CacheCapacityExceeded);
-            }
-            self.batch_calls += 1;
-            let owned_key = key.clone();
-            let mut loaded = (self.batch_fn)(std::slice::from_ref(&owned_key));
-            let value = loaded.remove(&owned_key);
-            self.cache.insert(owned_key, value)?;
+        if self.cache.contains_key(key) {
+            return Ok(self.cache.get_ref(key).flatten());
         }
-        Ok(self.cache.get_ref(key).flatten())
+        if self.cache.remaining_capacity() == 0 {
+            return Err(BatchLoaderError::CacheCapacityExceeded);
+        }
+        self.batch_calls += 1;
+        let mut loaded = (self.batch_fn)(std::slice::from_ref(key));
+        let value = loaded.remove(key);
+        self.cache.insert_and_get_ref(key.clone(), value)
     }
 
     /// يحمّل مجموعة مفاتيح ويملأ مخزن المستدعي `out` بمراجع مستعارة (`Option<&V>`) من ذاكرة التخزين المؤقت
@@ -304,7 +305,7 @@ impl<F, C> DataLoader<F, C> {
         let mut loaded = (self.batch_fn)(std::slice::from_ref(&key));
         let value = loaded.remove(&key);
         if self.cache.is_enabled() {
-            self.cache.insert(key, value.clone())?;
+            return Ok(self.cache.insert_and_get_ref(key, value)?.cloned());
         }
         Ok(value)
     }
@@ -348,14 +349,14 @@ impl<F, C> DataLoader<F, C> {
 
         out.reserve(keys.len());
         let use_stack = keys.len() <= LINEAR_MISSING_DEDUP_LIMIT;
-        let mut stack_slots = [0usize; LINEAR_MISSING_DEDUP_LIMIT];
-        let mut stack_slots_len = 0usize;
-        let mut stack_refs = [&keys[0]; LINEAR_MISSING_DEDUP_LIMIT];
-        let mut stack_refs_len = 0usize;
+        let mut stack_first = [0usize; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_first_len = 0usize;
+        let mut stack_dup = [(0usize, 0usize); LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_dup_len = 0usize;
 
-        let mut heap_slots: Option<Vec<usize>> = None;
-        let mut heap_refs: Option<Vec<&K>> = None;
-        let mut seen: Option<HashSet<&K>> = None;
+        let mut heap_first: Option<Vec<usize>> = None;
+        let mut heap_dup: Option<Vec<(usize, usize)>> = None;
+        let mut seen: Option<HashMap<&K, usize>> = None;
 
         for (idx, key) in keys.iter().enumerate() {
             if let Some(hit) = self.cache.get_ref(key) {
@@ -364,59 +365,67 @@ impl<F, C> DataLoader<F, C> {
             }
             out.push(None);
             if use_stack {
-                stack_slots[stack_slots_len] = idx;
-                stack_slots_len += 1;
-                if !stack_refs[..stack_refs_len].contains(&key) {
-                    stack_refs[stack_refs_len] = key;
-                    stack_refs_len += 1;
+                if let Some(&first) = stack_first[..stack_first_len]
+                    .iter()
+                    .find(|&&s| &keys[s] == key)
+                {
+                    stack_dup[stack_dup_len] = (idx, first);
+                    stack_dup_len += 1;
+                } else {
+                    stack_first[stack_first_len] = idx;
+                    stack_first_len += 1;
                 }
             } else {
-                let remaining = keys.len() - idx;
-                let slots = heap_slots.get_or_insert_with(|| Vec::with_capacity(remaining));
-                slots.push(idx);
-                let set = seen.get_or_insert_with(|| HashSet::with_capacity(remaining));
-                if set.insert(key) {
-                    let refs = heap_refs.get_or_insert_with(|| Vec::with_capacity(remaining));
-                    refs.push(key);
+                let rem = keys.len() - idx;
+                match seen
+                    .get_or_insert_with(|| HashMap::with_capacity(rem))
+                    .entry(key)
+                {
+                    Entry::Occupied(occ) => heap_dup
+                        .get_or_insert_with(Vec::new)
+                        .push((idx, *occ.get())),
+                    Entry::Vacant(vac) => {
+                        vac.insert(idx);
+                        heap_first
+                            .get_or_insert_with(|| Vec::with_capacity(rem))
+                            .push(idx);
+                    }
                 }
             }
         }
 
-        let missing_refs: &[&K] = if use_stack {
-            &stack_refs[..stack_refs_len]
+        let (first_slots, dup_slots): (&[usize], &[(usize, usize)]) = if use_stack {
+            (&stack_first[..stack_first_len], &stack_dup[..stack_dup_len])
         } else {
-            heap_refs.as_deref().unwrap_or(&[])
+            (
+                heap_first.as_deref().unwrap_or(&[]),
+                heap_dup.as_deref().unwrap_or(&[]),
+            )
         };
-        if missing_refs.is_empty() {
+        if first_slots.is_empty() {
             return Ok(());
         }
-        if missing_refs.len() > self.cache.remaining_capacity() {
+        if first_slots.len() > self.cache.remaining_capacity() {
             out.clear();
             return Err(BatchLoaderError::CacheCapacityExceeded);
         }
 
-        let missing: Vec<K> = missing_refs.iter().copied().cloned().collect();
+        let missing: Vec<K> = first_slots.iter().map(|&s| keys[s].clone()).collect();
         self.batch_calls += 1;
         let mut loaded = (self.batch_fn)(&missing);
         self.cache.reserve(missing.len());
-        for key in missing {
+        for (key, &first_slot) in missing.into_iter().zip(first_slots) {
             let value = loaded.remove(&key);
-            if let Err(err) = self.cache.insert(key, value) {
-                out.clear();
-                return Err(err);
+            match self.cache.insert_and_get_ref(key, value) {
+                Ok(cached_ref) => out[first_slot] = cached_ref.cloned(),
+                Err(err) => {
+                    out.clear();
+                    return Err(err);
+                }
             }
         }
-
-        let missing_slots: &[usize] = if use_stack {
-            &stack_slots[..stack_slots_len]
-        } else {
-            heap_slots.as_deref().unwrap_or(&[])
-        };
-        for &slot_idx in missing_slots {
-            out[slot_idx] = self
-                .cache
-                .get_ref(&keys[slot_idx])
-                .and_then(|entry| entry.cloned());
+        for &(slot_idx, first_slot) in dup_slots {
+            out[slot_idx] = out[first_slot].as_ref().cloned();
         }
         Ok(())
     }
@@ -527,8 +536,7 @@ where
     }
 }
 
-/// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) عبر مراجع مستعارة (`&K`)
-/// بمخزن مكدس صفري التخصيص للدفعات الصغيرة و`HashSet` للدفعات الأكبر ودون استنساخ أي مفتاح عند تجاوز السعة.
+/// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) عبر مراجع مستعارة (`&K`).
 fn collect_missing_keys_bounded<K: Eq + Hash + Clone>(
     tail: &[K],
     remaining_capacity: usize,
@@ -570,8 +578,7 @@ fn collect_missing_keys_bounded<K: Eq + Hash + Clone>(
     Ok(refs.into_iter().cloned().collect())
 }
 
-/// يزيل تكرار المفاتيح مع الحفاظ على ترتيب الظهور الأول باستخدام مكدس صفري التخصيص للدفعات الصغيرة
-/// و`HashSet` ذات كلفة O(1) للدفعات الأكبر.
+/// يزيل تكرار المفاتيح مع الحفاظ على ترتيب الظهور الأول.
 fn dedup_keys<K: Eq + Hash + Clone>(keys: &[K]) -> Vec<K> {
     if keys.is_empty() {
         return Vec::new();

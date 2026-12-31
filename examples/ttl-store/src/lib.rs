@@ -29,7 +29,8 @@ pub use crate::clock::{
     SystemClock, TickClock, current_unix_secs, system_time_to_unix_secs,
 };
 pub use crate::entry::{
-    FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry, VacantTtlEntryRef,
+    CapacityError, FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry,
+    VacantTtlEntryRef,
 };
 pub use crate::replay::{MonotonicReplayStore, ReplayError};
 pub use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};

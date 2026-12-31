@@ -635,6 +635,8 @@ fn mfa_typestate_rotates_and_redacts() {
 
 راجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) (`MfaVerifier` و`SecretValueDomain` و`SessionIdDomain`) و[`examples/level-06-web-security/src/auth/rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) (`LoginRateLimiter`) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
 
+ولأن [`examples/ttl-store/src/entry.rs`](../examples/ttl-store/src/entry.rs) يعيد القيمة المرفوضة داخل `CapacityError` عند امتلاء السعة عبر `VacantTtlEntry::insert_or_return`، تنقل `LoginRateLimiter::record_failure` في [`rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) الحالة مباشرةً دون استنساخ مسبق في المسار الطبيعي، ولا تستعيدها عبر `into_value()` لإعادة المحاولة بعد `prune_expired` إلا عند امتلاء الجدول فعليًا.
+
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 
 > **توزيع المرجعيات:** يمتلك هذا القسم مصفوفة هجمات `JWT`؛ بينما يمتلك [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير **`JWKS`** (مفاتيح `JSON` العامة) وإلغاء `jti`، ويمتلك [9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) صيغ التوقيع `JWS` والتشفير `JWE` وتأطير `PAE` ومقارنة `JWT` مقابل الرموز الأمنية `PASETO v4`.
