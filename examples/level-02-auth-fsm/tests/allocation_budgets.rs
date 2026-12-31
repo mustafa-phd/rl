@@ -47,12 +47,13 @@ fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()
 
     ALLOC.assert_zero_allocs(
         "recording all 13 AuditEvent variants into a pre-reserved AuditLog",
-        || {
+        || -> Result<(), AuthError> {
             for event in all_events {
-                sink.record(event);
+                sink.record(event)?;
             }
+            Ok(())
         },
-    );
+    )?;
     assert_eq!(audit.len(), 13);
     ALLOC.assert_zero_allocs("AuditLog::with_events", || {
         audit.with_events(|events| assert_eq!(events, &all_events));
@@ -155,7 +156,7 @@ fn hot_path_auth_session_and_incident_transitions_perform_zero_heap_allocations(
         Err(AuthError::InsufficientRole { .. })
     ));
 
-    let _revoked = ALLOC.assert_zero_allocs("revoke session", || editor.revoke(&audit));
+    let _revoked = ALLOC.assert_zero_allocs("revoke session", || editor.revoke(&audit))?;
 
     ALLOC.assert_zero_allocs("incident triage", || {
         incidents.triage(incident_id, editor_id, IncidentSeverity::High, &audit)

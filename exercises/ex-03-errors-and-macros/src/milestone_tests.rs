@@ -191,6 +191,8 @@ fn milestone_validates_stream_separates_stdout_stderr_and_flushes() {
     spy_reader
         .check_streaming_compliant()
         .expect("يجب أن تعالج validate_policy_stream التدفق دون read_to_string/read_to_end");
+
+    crate::log_scanner::tests::assert_log_scanner_cases();
 }
 
 #[test]

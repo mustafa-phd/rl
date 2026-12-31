@@ -83,6 +83,7 @@
 #![forbid(unsafe_code)]
 
 pub mod milestone;
+pub mod redaction;
 
 use std::borrow::Cow;
 use std::cell::RefCell;

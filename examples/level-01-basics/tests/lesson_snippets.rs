@@ -207,9 +207,9 @@ fn l1_companion_crate_parity_and_expanded_snippets() {
     );
     assert!(ok_good);
     assert_eq!(
-        Some(good_path),
+        (true, good_path),
         safe_join_segment(std::path::Path::new("/srv"), "app.txt")
     );
-    assert!(safe_join_segment(std::path::Path::new("/srv"), "../etc/passwd").is_none());
+    assert!(!safe_join_segment(std::path::Path::new("/srv"), "../etc/passwd").0);
     assert_eq!(safe_utf8_prefix("Aع€🦀", 4), "Aع");
 }

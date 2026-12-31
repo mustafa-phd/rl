@@ -1,12 +1,15 @@
 //! # مختبر المستوى 1: الملكية، الاستعارة، مدد الصلاحية، والقصّ الصفري النسخ
 //!
-//! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر `unsafe` وبصفر تبعيات خارجية:
+//! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر `unsafe` وبصفر تبعيات خارجية وبصياغة المستوى 1 فقط:
 //! 1. **16 تمرينًا أساسيًا** في `src/lib.rs` تغطي الملكية، مدد الصلاحية، القصّ الصفري النسخ،
-//!    التحقق من المسارات، الماسح المعجمي لحجب الأسرار بـ `Cow<'a, str>` والكتابة في `&mut String`،
+//!    التحقق من المسارات عبر `(bool, PathBuf)`، حجب الأسرار بالكتابة الموضعية في `&mut String`،
 //!    وإعادة الاستعارة الصريحة (`&mut *r`)، ومؤشرات الدوال عالية الرتبة (`for<'a> fn(...)`)، والسلاسل الفهرسية.
 //! 2. **5 تدريبات إصلاح أخطاء المترجم** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
 //!    `drills_compile_and_pass`).
-//! 3. **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء ماسح ملفات سجلات حقيقي وآمن.
+//! 3. **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء ماسح دفعات سجلات آمن في الذاكرة.
+//!
+//! > للنسخ المتقدّمة التي تستخدم `Cow<'a, str>` بعد الدرس 2.4 راجع `ex-02-typestate::redaction`،
+//! > ولنسخة قراءة الملفات من القرص عبر `Result`/`?`/`HashMap` بعد الدرس 3.5 راجع `ex-03-errors-and-macros::log_scanner`.
 //!
 //! شغّل الاختبارات من داخل مجلد `exercises/`:
 //! ```text
@@ -19,9 +22,11 @@ pub mod lesson_drills;
 pub mod milestone;
 pub mod redaction;
 
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// قيمة حارسة (Sentinel) تشير إلى نهاية السلسلة الفهرسية دون استخدام أنواع المستويات اللاحقة.
+pub const NO_NEXT: usize = usize::MAX;
 
 /// أعد الشريحة الأطول بالبايتات بين `a` و `b` دون أي نسخ أو تخصيص.
 ///
@@ -53,13 +58,14 @@ pub fn safe_utf8_prefix(text: &str, max_bytes: usize) -> &str {
     ""
 }
 
-/// قسّم سطرًا بصيغة `"key=value"` إلى زوج `(&str, &str)` صفري النسخ عند أول علامة `'='`.
+/// قسّم سطرًا بصيغة `"key=value"` إلى صف `(ok, key, value)` صفري النسخ عند أول علامة `'='`.
 ///
 /// - أزل المسافات الطرفية من المفتاح والقيمة.
 /// - يُسمح بوجود `'='` إضافية داخل القيمة نفسها.
-/// - أعد `None` إذا غابت `'='` أو أصبح المفتاح فارغًا بعد إزالة المسافات.
+/// - أعد `(false, "", "")` إذا غابت `'='` أو أصبح المفتاح فارغًا بعد إزالة المسافات،
+///   وإلا أعد `(true, key, value)`.
 #[allow(unused_variables)]
-pub fn split_key_value(line: &str) -> Option<(&str, &str)> {
+pub fn split_key_value(line: &str) -> (bool, &str, &str) {
     todo!("أكمل split_key_value وفق المواصفة")
 }
 
@@ -78,17 +84,18 @@ pub fn push_ref<'a, 'b>(buf: &'b mut Vec<&'a str>, item: &'a str) {
     todo!("أكمل push_ref وفق المواصفة")
 }
 
-/// اضمُم المقطع `segment` إلى المسار الأساسي `base` بأمان دون افتراض صلاحية `UTF-8` في أسماء الملفات.
+/// اضمُم المقطع `segment` إلى المسار الأساسي `base` بأمان دون افتراض صلاحية `UTF-8` في أسماء الملفات،
+/// وأعد `(true, full_path)` عند النجاح أو `(false, PathBuf::new())` عند الرفض.
 ///
 /// المتطلبات والقيود الأمنية:
 /// - ارفض المقاطع الفارغة (`""`).
 /// - ارفض أي مقطع يحتوي فاصل المسار العكسي `'\\'` (لمنع التهريب عبر أنماط Windows على Unix).
 /// - اقبل المقاطع الطبيعية (`Normal`) وتجاهل المجلد الحالي (`.`)، وارفض فورًا أي مسار مطلق
-///   أو بادئة قرص أو صعود للمجلد الأب (`..`) بإرجاع `None`.
+///   أو بادئة قرص أو صعود للمجلد الأب (`..`) بإرجاع `(false, PathBuf::new())`.
 /// - حافظ على البايتات الخام غير الصالحة كـ `UTF-8` في `OsStr` على Unix دون فقدان.
 /// - يجب أن يبقى التحقق نقيًا وحتميًا دون استعلام نظام الملفات (`canonicalize` ممنوع هنا).
 #[allow(unused_variables)]
-pub fn safe_join(base: &Path, segment: &OsStr) -> Option<PathBuf> {
+pub fn safe_join(base: &Path, segment: &OsStr) -> (bool, PathBuf) {
     todo!("أكمل safe_join وفق القيود الأمنية المحددة")
 }
 
@@ -101,11 +108,10 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
     todo!("أكمل take_field وفق المواصفة")
 }
 
-/// احجب الأسرار والرموز الحساسة بالنسخ عند الكتابة (`Cow<'a, str>`) عبر ماسح معجمي متعدّد الصيغ.
+/// احجب الأسرار والرموز الحساسة في `line` وألحق النتيجة بالمخزن النصي `out`، ثم أعد `true`
+/// إذا حدث حجب فعلي و`false` إذا كان السطر نظيفًا تمامًا.
 ///
 /// المتطلبات:
-/// - **المسار السريع الصفري النسخ:** إذا لم يوجد أي سرّ في السطر، أعد `Cow::Borrowed(line)`
-///   دون أي تخصيص على الكومة.
 /// - **كشف مقاطع المفاتيح الحساسة (غير حسّاس لحالة الأحرف):** طابق مقاطع المفاتيح مثل `secret`, `secrets`,
 ///   `secret_key`, `aws_secret_access_key`, `token`, `password`, `api_key`, `authorization` (بما فيها حدود
 ///   `_`/`-`/`.` و`camelCase`) وارفض الالتصاق غير الحساس مثل `notasecret=1` أو `notatoken=1` أو `key=id`.
@@ -126,26 +132,30 @@ pub fn take_field<'a>(cursor: &mut &'a str, sep: char) -> &'a str {
 /// **تدرّج موصى به:** أنجز أولًا المراحل الأربع في وحدة [`redaction`]
 /// (`redact_kv_stage1` -> `redact_json_strings_stage2` -> `redact_json_containers_stage3` -> `redact_auth_schemes_stage4`)
 /// وراجع جداول المواصفات والتلميحات في `exercises/ex-01-ownership/README.md`.
-#[allow(unused_variables)]
-pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
-    todo!("أكمل redact_secret_cow بماسح معجمي صفري النسخ وفق المتطلبات الأمنية")
+#[allow(unused_variables, clippy::ptr_arg)]
+pub fn redact_secret_into(line: &str, out: &mut String) -> bool {
+    todo!("أكمل redact_secret_into بماسح معجمي يكتب مباشرةً في out وفق المتطلبات الأمنية")
 }
 
-/// حلّل سطرًا بصيغة `LEVEL|SERVICE|MESSAGE` إلى صف ثلاثي `(&'a str, &'a str, Cow<'a, str>)`
-/// يمثّل `(level, service, message)` مع حجب الأسرار في `message`.
+/// حلّل سطرًا بصيغة `LEVEL|SERVICE|MESSAGE` وألحق الرسالة المحجوبة بـ `message_out`،
+/// ثم أعد `(ok, level, service, was_redacted)`.
 ///
 /// - تُفصل `level` و`service` عند أول فاصلَي `'|'` وتُزال المسافات الطرفية منهما ومن `message`.
-/// - أعد `None` إذا نقص فاصل أو كان أحد الحقول الثلاثة فارغًا بعد `trim()`.
-/// - يجب أن تبقى `level` و`service` (و`message` عند خلوّها من الأسرار) مستعارة مباشرةً من `line` دون نسخ.
-#[allow(unused_variables)]
-pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<(&'a str, &'a str, Cow<'a, str>)> {
-    todo!("أكمل parse_and_redact_record بمدد صلاحية صريحة وCow<'a, str>")
+/// - إذا نقص فاصل أو كان أحد الحقول الثلاثة فارغًا بعد `trim()`، لا تعدّل `message_out`
+///   وأعد `(false, "", "", false)`.
+/// - يجب أن تبقى `level` و`service` مستعارتين مباشرةً من `line` دون نسخ.
+#[allow(unused_variables, clippy::ptr_arg)]
+pub fn parse_and_redact_record<'a>(
+    line: &'a str,
+    message_out: &mut String,
+) -> (bool, &'a str, &'a str, bool) {
+    todo!("أكمل parse_and_redact_record بمدد صلاحية صريحة والكتابة في message_out")
 }
 
 /// مرّر أسطر `input` إلى المخزن النصي `out` بعد حجب الأسرار وأعد `(lines_processed, lines_redacted)`.
 ///
 /// - ألحق كل سطر محجوبًا بنهاية `out` مع الحفاظ على فواصل الأسطر (`\n` عند وجودها).
-/// - احسب `lines_processed` لكل سطر مُعالج و`lines_redacted` للأسطر التي تطلّبت حجبًا فعليًا (`Cow::Owned`).
+/// - احسب `lines_processed` لكل سطر مُعالج و`lines_redacted` للأسطر التي تطلّبت حجبًا فعليًا.
 #[allow(unused_variables, clippy::ptr_arg)]
 pub fn redact_lines_into(input: &str, out: &mut String) -> (usize, usize) {
     todo!("أكمل redact_lines_into بالكتابة في المخزن النصي out")
@@ -163,15 +173,15 @@ pub fn parse_kv_records(input: &str) -> (Vec<(&str, &str)>, Vec<usize>) {
 /// قسّم الشريحة المتغيرة `nums` عند الموضع `mid` إلى نصفين منفصلين متغيرين دون `unsafe`،
 /// ثم أضف `left_delta` إلى كل عنصر في النصف الأيسر و `right_delta` إلى كل عنصر في النصف الأيمن.
 ///
-/// - عند `mid > nums.len()` أعد `None` بأمان دون `panic!`.
-/// - عند النجاح أعد `Some((left, right))` بحيث يظل المرجعان المتغيران حيَّين معًا في نطاق المستدعي.
+/// - عند `mid > nums.len()` أعد `(false, &mut [], &mut [])` بأمان دون `panic!` ودون تعديل `nums`.
+/// - عند النجاح أعد `(true, left, right)` بحيث يظل المرجعان المتغيران حيَّين معًا في نطاق المستدعي.
 #[allow(unused_variables)]
 pub fn split_borrow_add(
     nums: &mut [i32],
     mid: usize,
     left_delta: i32,
     right_delta: i32,
-) -> Option<(&mut [i32], &mut [i32])> {
+) -> (bool, &mut [i32], &mut [i32]) {
     todo!("أكمل split_borrow_add دون unsafe")
 }
 
@@ -222,14 +232,14 @@ pub fn measure_transformed_local(
     todo!("أكمل measure_transformed_local وفق المواصفة")
 }
 
-/// أدرج عقدة جديدة بالوسم `label` والرابط التالي `next` في المتجهين المتوازيين
-/// `labels` و`next_links` دون مراجع ذاتية أو `unsafe`، وأعد فهرس العقدة الجديدة.
+/// أدرج عقدة جديدة بالوسم `label` والرابط التالي `next` (أو [`NO_NEXT`] عند نهاية السلسلة)
+/// في المتجهين المتوازيين `labels` و`next_links` دون مراجع ذاتية أو `unsafe`، وأعد فهرس العقدة الجديدة.
 #[allow(unused_variables, clippy::ptr_arg)]
 pub fn push_indexed_node(
     labels: &mut Vec<String>,
-    next_links: &mut Vec<Option<usize>>,
+    next_links: &mut Vec<usize>,
     label: &str,
-    next: Option<usize>,
+    next: usize,
 ) -> usize {
     todo!("أكمل push_indexed_node وفق المواصفة")
 }
@@ -237,11 +247,11 @@ pub fn push_indexed_node(
 /// تتبّع السلسلة الفهرسية بدءًا من `start` عبر الشريحتين `labels` و`next_links`،
 /// وأعد وسوم العقد بالترتيب كشرائح `&'a str` دون نسخ.
 ///
-/// يجب التوقف بأمان عند `None` أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
+/// يجب التوقف بأمان عند [`NO_NEXT`] أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
 #[allow(unused_variables)]
 pub fn collect_index_chain<'a>(
     labels: &'a [String],
-    next_links: &[Option<usize>],
+    next_links: &[usize],
     start: usize,
 ) -> Vec<&'a str> {
     todo!("أكمل collect_index_chain مع الحماية من الدورات والفهارس خارج الحدود")

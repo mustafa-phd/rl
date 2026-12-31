@@ -78,7 +78,7 @@ impl Session<Unauthenticated> {
         if normalized.is_empty() {
             return Err(AuthError::EmptyInput("username"));
         }
-        audit.record(AuditEvent::SessionCreated { user_id });
+        audit.record(AuditEvent::SessionCreated { user_id })?;
         Ok(Self {
             user_id,
             username: normalized.into_owned(),
@@ -118,7 +118,7 @@ impl Session<Unauthenticated> {
             Ok(authoritative_role) => {
                 audit.record(AuditEvent::SessionAuthenticated {
                     user_id: self.user_id,
-                });
+                })?;
                 Ok(Session {
                     user_id: self.user_id,
                     username: self.username,
@@ -130,7 +130,7 @@ impl Session<Unauthenticated> {
                 // يُسجَّل الفشل في المصرف الخارجي قبل إسقاط Session<Unauthenticated>
                 audit.record(AuditEvent::SessionAuthFailed {
                     user_id: self.user_id,
-                });
+                })?;
                 Err(err)
             }
         }
@@ -164,7 +164,7 @@ impl Session<Authenticated> {
         R: TaskRepository<Key = TaskId, Item = Task, Error = AuthError>,
     {
         let task = repo.get(id)?;
-        audit.record(AuditEvent::TaskRead { task_id: id });
+        audit.record(AuditEvent::TaskRead { task_id: id })?;
         Ok(task)
     }
 
@@ -179,7 +179,7 @@ impl Session<Authenticated> {
         audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
         if self.claims < Role::Editor {
-            audit.record(AuditEvent::TaskCreateDenied { task_id: id });
+            audit.record(AuditEvent::TaskCreateDenied { task_id: id })?;
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
                 actual: self.claims,
@@ -187,7 +187,7 @@ impl Session<Authenticated> {
         }
         let task = Task::new(id, self.user_id, raw_title, priority, raw_tags)?;
         index.insert(task)?;
-        audit.record(AuditEvent::TaskCreated { task_id: id });
+        audit.record(AuditEvent::TaskCreated { task_id: id })?;
         Ok(())
     }
 
@@ -200,7 +200,7 @@ impl Session<Authenticated> {
         audit: &dyn AuditSink,
     ) -> Result<(), AuthError> {
         if self.claims < Role::Editor {
-            audit.record(AuditEvent::TaskStatusUpdateDenied { task_id: id });
+            audit.record(AuditEvent::TaskStatusUpdateDenied { task_id: id })?;
             return Err(AuthError::InsufficientRole {
                 required: Role::Editor,
                 actual: self.claims,
@@ -210,21 +210,21 @@ impl Session<Authenticated> {
         audit.record(AuditEvent::TaskStatusUpdated {
             task_id: id,
             status,
-        });
+        })?;
         Ok(())
     }
 
     /// يستهلك الجلسة النشطة وينقلها نهائيًا إلى حالة `Revoked` مع تسجيل الإلغاء في المصرف الخارجي.
-    pub fn revoke(self, audit: &dyn AuditSink) -> Session<Revoked> {
+    pub fn revoke(self, audit: &dyn AuditSink) -> Result<Session<Revoked>, AuthError> {
         audit.record(AuditEvent::SessionRevoked {
             user_id: self.user_id,
-        });
-        Session {
+        })?;
+        Ok(Session {
             user_id: self.user_id,
             username: self.username,
             claims: (),
             _state: PhantomData,
-        }
+        })
     }
 }
 

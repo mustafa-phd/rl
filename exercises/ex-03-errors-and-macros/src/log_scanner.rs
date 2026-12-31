@@ -1,0 +1,54 @@
+//! # جسر المستوى 3 (درسا 3.2 و3.5): ماسح ملفات السجلات من القرص
+//!
+//! انتقل هذا التمرين من مختبر المستوى 1 (`ex-01-ownership`) إلى هنا لأنه يجمع مفاهيم
+//! المستويين 2 و3 التي تُدرَّس قبل الدرس 3.5:
+//! - التحقق الصارم من مقاطع المسار عبر `Path::components()` لمنع `Path Traversal`.
+//! - قراءة ملف سجل حقيقي من القرص عبر `std::fs::read_to_string` وإعادة `Result<..., io::Error>` عبر `?` دون `unwrap()`.
+//! - التعافي من السطور التالفة مع تتبّع أرقامها (بدءًا من `1`).
+//! - تجميع إحصاءات المستويات والخدمات عبر `HashMap` وتوليد معاينات `UTF-8` آمنة.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// الصفّ التقريري المُعاد من [`scan_log_file`]:
+/// `(path, valid_lines, rejected_lines, redacted_lines, counts_by_level, counts_by_service, previews)`.
+pub type ScanReportTuple = (
+    PathBuf,
+    usize,
+    Vec<usize>,
+    usize,
+    HashMap<String, usize>,
+    HashMap<String, usize>,
+    Vec<String>,
+);
+
+/// يفحص ملف سجل حقيقيًا تحت `base_dir/service/file_name` وفق المتطلبات التالية:
+///
+/// 1. **التحقق من المسار:** يجب أن يكون كلٌّ من `service` و `file_name` مقطعًا مفردًا طبيعيًا
+///    (`Component::Normal`) غير فارغ وخاليًا من `'/'` و `'\\'` و `'..'` و `'.'`؛
+///    وإلا أعد `Err(io::Error::new(io::ErrorKind::InvalidInput, ...))`.
+/// 2. **قراءة الملف:** اقرأ الملف نصيًا عبر `std::fs::read_to_string` وأعد أي خطأ `io::Error` عبر `?`.
+/// 3. **تحليل السطور والتعافي:** لكل سطر (بترقيم يبدأ من `1`):
+///    - اعتبر السطور الفارغة (أو المكونة من مسافات فقط) سطورًا تالفة تُسجَّل في `rejected_lines`.
+///    - السطر الصالح يتبع الصيغة `LEVEL|SERVICE|MESSAGE`: يُفصل حقلا `LEVEL` و `SERVICE` عند أول فاصلَي `'|'`،
+///      ويحمل `MESSAGE` بقية السطر، ويفشل السطر إذا كان أي حقل فارغًا بعد `trim()`.
+///    - أي سطر لا يطابق الصيغة يُضاف رقمه إلى `rejected_lines` دون `panic!`.
+/// 4. **حجب الأسرار والإحصاءات:** احجب الأسرار في `MESSAGE` (`AWS_SECRET_ACCESS_KEY`/`SECRET_KEY`/`secrets`/`secret=ab,cd`/`Bearer`/JSON)،
+///    وزِد `redacted_lines` فقط عند حدوث حجب فعلي، وحدّث `counts_by_level` و`counts_by_service`.
+/// 5. **معاينة `UTF-8` آمنة:** اقتطع كل رسالة محجوبة إلى حدّ `max_preview_bytes` بايت عند حدّ حرف صالح
+///    وخزّنها في `previews` بالترتيب نفسه.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
+pub fn scan_log_file(
+    base_dir: &Path,
+    service: &str,
+    file_name: &str,
+    max_preview_bytes: usize,
+) -> Result<ScanReportTuple, io::Error> {
+    todo!("نفّذ ماسح ملفات السجلات الآمن وفق المواصفة في تعليق التوثيق")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    include!("log_scanner_tests.rs");
+}

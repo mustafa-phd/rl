@@ -1,9 +1,11 @@
 //! اختبارات تكامل لآلة حالة الجلسة (`Session`)، تطبيع النصوص، سجلّ التدقيق (`AuditLog`)،
 //! وفهرس المهام (`TaskIndex`).
 
+use level_02_auth_fsm::incident::{IncidentError, IncidentId, IncidentRecord, IncidentStore};
 use level_02_auth_fsm::{
-    AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, Role, Session, Task, TaskId, TaskIndex,
-    TaskRepository, TaskStatus, UserId, normalize_label,
+    AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, DEFAULT_MAX_AUDIT_EVENTS,
+    DEFAULT_MAX_INDEX_TAGS, DEFAULT_MAX_TAGS_PER_TASK, DEFAULT_MAX_TASKS, Role, Session, Task,
+    TaskId, TaskIndex, TaskRepository, TaskStatus, UserId, normalize_label,
 };
 use secret_primitives::constant_time_eq;
 use std::borrow::Cow;
@@ -86,7 +88,7 @@ fn full_session_lifecycle_and_decoupled_audit_log() -> Result<(), AuthError> {
         vec!["rust", "security"]
     );
 
-    let revoked = session.revoke(&audit);
+    let revoked = session.revoke(&audit)?;
     assert_eq!(revoked.user_id(), alice);
     assert_eq!(audit.len(), 7);
     assert_eq!(
@@ -237,8 +239,8 @@ fn audit_log_borrows_event_slice_without_cloning() -> Result<(), AuthError> {
     let uid = UserId::new(3)?;
     let tid = TaskId::new(11)?;
     let audit = AuditLog::with_capacity(4);
-    audit.record(AuditEvent::SessionCreated { user_id: uid });
-    audit.record(AuditEvent::TaskRead { task_id: tid });
+    audit.record(AuditEvent::SessionCreated { user_id: uid })?;
+    audit.record(AuditEvent::TaskRead { task_id: tid })?;
 
     let expected = [
         AuditEvent::SessionCreated { user_id: uid },
@@ -295,5 +297,130 @@ fn task_index_interns_and_shares_arc_str_tags_across_tasks() -> Result<(), AuthE
     assert_eq!(Arc::strong_count(idx_rust), 3);
     assert_eq!(Arc::strong_count(idx_security), 2);
     assert_eq!(Arc::strong_count(idx_ops), 2);
+    Ok(())
+}
+
+#[test]
+fn task_new_enforces_default_max_tags_per_task_fail_closed() -> Result<(), AuthError> {
+    let owner = UserId::new(1)?;
+    let tid = TaskId::new(1)?;
+
+    // 32 unique tags + duplicates + blank entries must succeed.
+    let owned: Vec<String> = (0..DEFAULT_MAX_TAGS_PER_TASK)
+        .map(|i| format!("tag-{i:02}"))
+        .collect();
+    let mut raw_ok: Vec<&str> = owned.iter().map(String::as_str).collect();
+    raw_ok.push("TAG-00");
+    raw_ok.push("   ");
+    let ok_task = Task::new(tid, owner, "bounded tags", 1, &raw_ok)?;
+    assert_eq!(ok_task.tags().len(), DEFAULT_MAX_TAGS_PER_TASK);
+
+    // 33rd distinct tag must fail closed.
+    raw_ok.push("overflow-tag");
+    assert_eq!(
+        Task::new(tid, owner, "too many tags", 1, &raw_ok),
+        Err(AuthError::CapacityExceeded {
+            max: DEFAULT_MAX_TAGS_PER_TASK,
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn task_index_enforces_task_and_tag_capacity_bounds_atomically() -> Result<(), AuthError> {
+    let default_index = TaskIndex::new();
+    assert_eq!(default_index.max_tasks(), DEFAULT_MAX_TASKS);
+    assert_eq!(default_index.max_tags(), DEFAULT_MAX_INDEX_TAGS);
+
+    let alice = UserId::new(1)?;
+    let bob = UserId::new(2)?;
+    let t1 = TaskId::new(1)?;
+    let t2 = TaskId::new(2)?;
+    let t3 = TaskId::new(3)?;
+
+    // 1. Tag ceiling check: max_tasks=4, max_tags=2.
+    let mut tag_bounded = TaskIndex::with_capacity(4, 2);
+    tag_bounded.insert(Task::new(t1, alice, "first", 1, &["alpha", "beta"])?)?;
+    assert_eq!(tag_bounded.count(), 1);
+
+    // Inserting a task that introduces a 3rd new tag must fail closed without mutating any map.
+    assert_eq!(
+        tag_bounded.insert(Task::new(t2, bob, "overflow-tags", 1, &["alpha", "gamma"])?),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(tag_bounded.count(), 1);
+    assert_eq!(tag_bounded.user_task_count(bob), 0);
+    assert_eq!(tag_bounded.interned_tag("gamma"), None);
+
+    // Reusing existing interned tags still succeeds even when tag table is at capacity.
+    tag_bounded.insert(Task::new(t2, bob, "reuse-tags", 2, &["alpha", "beta"])?)?;
+    assert_eq!(tag_bounded.count(), 2);
+    assert_eq!(tag_bounded.user_task_count(bob), 1);
+
+    // 2. Task ceiling check: max_tasks=2, max_tags=10.
+    let mut task_bounded = TaskIndex::with_capacity(2, 10);
+    task_bounded.insert(Task::new(t1, alice, "one", 1, &["a"])?)?;
+    task_bounded.insert(Task::new(t2, alice, "two", 2, &["b"])?)?;
+
+    // Duplicate task ID still reports DuplicateTask even when full.
+    assert_eq!(
+        task_bounded.insert(Task::new(t1, alice, "dup", 1, &["c"])?),
+        Err(AuthError::DuplicateTask(t1))
+    );
+
+    // 3rd task fails closed without mutating tasks, tasks_by_user, or tags.
+    assert_eq!(
+        task_bounded.insert(Task::new(t3, bob, "three", 3, &["c"])?),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(task_bounded.count(), 2);
+    assert_eq!(task_bounded.user_task_count(bob), 0);
+    assert_eq!(task_bounded.interned_tag("c"), None);
+    Ok(())
+}
+
+#[test]
+fn audit_log_enforces_max_events_and_propagates_through_session_and_incidents()
+-> Result<(), Box<dyn std::error::Error>> {
+    let default_log = AuditLog::new();
+    assert_eq!(default_log.max_events(), DEFAULT_MAX_AUDIT_EVENTS);
+
+    let uid = UserId::new(7)?;
+    let audit = AuditLog::with_capacity(2);
+    assert_eq!(audit.max_events(), 2);
+
+    let mut store = AuthStore::new();
+    store.register(uid, "alice", Role::Editor, "tok")?;
+
+    // Event 1 (SessionCreated) + Event 2 (SessionAuthenticated) fill the log.
+    let session = Session::new(uid, "alice", &audit)?.authenticate("tok", &store, &audit)?;
+    assert_eq!(audit.len(), 2);
+
+    // Event 3 via direct record fails closed without growing the log.
+    assert_eq!(
+        audit.record(AuditEvent::SessionRevoked { user_id: uid }),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(audit.len(), 2);
+
+    // Event 3 via Session::revoke propagates CapacityExceeded.
+    assert_eq!(
+        session.revoke(&audit).unwrap_err(),
+        AuthError::CapacityExceeded { max: 2 }
+    );
+    assert_eq!(audit.len(), 2);
+
+    // Event 3 via IncidentStore::insert fails closed without mutating IncidentStore.
+    let mut incidents = IncidentStore::new();
+    let inc_id = IncidentId::new(50)?;
+    assert_eq!(
+        incidents.insert(
+            IncidentRecord::new(inc_id, "api", "audit full", "siem")?,
+            &audit,
+        ),
+        Err(IncidentError::CapacityExceeded { max: 2 })
+    );
+    assert!(incidents.is_empty());
+    assert_eq!(audit.len(), 2);
     Ok(())
 }

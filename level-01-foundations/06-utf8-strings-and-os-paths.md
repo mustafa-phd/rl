@@ -258,15 +258,17 @@ println!("ar={ar:?} | pair={pair:?} | matches_std={}", pair == std_pair);
 </details>
 
 **تطبيق عملي:**
-- جرّب `UTF-8` و`Cow<'a, str>` في [`examples/level-01-basics/src/bin/lifetimes_and_utf8.rs`](../examples/level-01-basics/src/bin/lifetimes_and_utf8.rs) وفي [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) مع `NormalizedEvent` و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs)، مع اختبارات حتمية عبر [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs)).
+- جرّب `UTF-8` ومدد الصلاحية ومسارات النظام وحجب الأسرار بصياغة المستوى 1 الخالصة في [`examples/level-01-basics/src/bin/lifetimes_and_utf8.rs`](../examples/level-01-basics/src/bin/lifetimes_and_utf8.rs).
+- راجع المرجع الموسّع في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) مع `NormalizedEvent` و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs)، واختبارات [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs)).
 - راجع تنقيح السجلات في [`examples/level-01-log-scanner/src/lib.rs`](../examples/level-01-log-scanner/src/lib.rs) (`LogRecord::parse_and_redact` و`RedactedPreview` و`ScanSummary` وسقف `DEFAULT_MAX_TRACKED_SERVICES`) وأداة [`main.rs`](../examples/level-01-log-scanner/src/main.rs) مع مختبر [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 - تفصل حزمة البدائيات المشتركة تصنيف المفاتيح وقصّ `UTF-8` في [`examples/redact-primitives/src/key_classify.rs`](../examples/redact-primitives/src/key_classify.rs) (`safe_utf8_prefix` و`is_sensitive_key`) عن محرّك الحجب نفسه في [`examples/redact-primitives/src/lib.rs`](../examples/redact-primitives/src/lib.rs) (`redact_secrets`).
+- لمواصلة التدريب في المستويات التالية: تجد حجب الأسرار بـ `Cow<'a, str>` في [`exercises/ex-02-typestate/src/redaction.rs`](../exercises/ex-02-typestate/src/redaction.rs) وماسح الملفات من القرص في [`exercises/ex-03-errors-and-macros/src/log_scanner.rs`](../exercises/ex-03-errors-and-macros/src/log_scanner.rs).
 
 ---
 
 - فرّق بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**؛ بايتات التكملة `10xxxxxx` تجعل `is_char_boundary` و`floor_char_boundary` تعمل بزمن `O(1)`.
 - تعامل مع المسارات عبر `Path`/`OsStr` واستخدم `.display()` للطباعة بدل افتراض نجاح `.to_str()` دائمًا.
 - لا تثق أبدًا في `base.join(untrusted)` لأن المسار المطلق يستبدل `base` صامتًا؛ افحص دائمًا عبر `Path::components()`.
-- استخدم `c"..."` و`CString::new` للتعامل الآمن مع سلاسل C، وتابع إلى `Cow<'a, str>` في [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md) وإلى `Result` و`?` وقراءة الملفات في [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و[3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).
+- استخدم `c"..."` و`CString::new` لسلاسل C، وتابع إلى `Cow<'a, str>` في [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md) وقراءة الملفات بـ `Result` في [3.5](../level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md).
 
 **المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، [توثيق `std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، [توثيق `std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، [توثيق `std::error::Error`](https://doc.rust-lang.org/std/error/trait.Error.html)، [مواصفة WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md) | **الدليل:** [دليل المستوى](./README.md)

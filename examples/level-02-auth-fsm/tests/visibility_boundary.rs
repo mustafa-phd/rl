@@ -110,7 +110,7 @@ fn only_legitimate_transitions_produce_authenticated_session() -> Result<(), Aut
     assert_eq!(task.priority(), 10);
     assert!(task.tags().contains("security"));
 
-    let revoked = session.revoke(&audit);
+    let revoked = session.revoke(&audit)?;
     assert_eq!(revoked.user_id(), uid);
     assert_eq!(audit.len(), 5);
     assert_eq!(

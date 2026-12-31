@@ -36,7 +36,7 @@
 //!     store.register(user, "alice", Role::Admin, "tok-secret")?;
 //!     let session = Session::new(user, "alice", &audit)?
 //!         .authenticate("tok-secret", &store, &audit)?;
-//!     let revoked = session.revoke(&audit);
+//!     let revoked = session.revoke(&audit)?;
 //!     // ❌ خطأ ترجمة E0599: `read_task` غير معرّفة على `Session<Revoked>`
 //!     let _ = revoked.read_task(&index, task_id, &audit);
 //!     Ok(())
@@ -128,8 +128,11 @@ pub mod incident;
 mod session;
 mod task;
 
-pub use audit::{AuditEvent, AuditLog, AuditSink};
+pub use audit::{AuditEvent, AuditLog, AuditSink, DEFAULT_MAX_AUDIT_EVENTS};
 pub use auth::{AuthStore, DEFAULT_MAX_IDENTITIES};
 pub use domain::{AuthError, Role, TaskId, TaskStatus, UserId, normalize_label};
 pub use session::{Authenticated, Revoked, Session, SessionState, Unauthenticated};
-pub use task::{Task, TaskIndex, TaskRepository};
+pub use task::{
+    DEFAULT_MAX_INDEX_TAGS, DEFAULT_MAX_TAGS_PER_TASK, DEFAULT_MAX_TASKS, Task, TaskIndex,
+    TaskRepository,
+};

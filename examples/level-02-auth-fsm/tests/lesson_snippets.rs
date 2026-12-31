@@ -225,6 +225,6 @@ fn l2_companion_crate_parity_and_expanded_snippets() {
         .expect("valid credentials must authenticate");
     assert_eq!(authed.username(), "alice");
     assert_eq!(authed.role(), Role::Admin);
-    let _revoked = authed.revoke(&audit);
+    let _revoked = authed.revoke(&audit).expect("audit log has capacity");
     assert_eq!(normalize_label("  Auth-API  "), "auth-api");
 }
