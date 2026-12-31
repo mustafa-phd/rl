@@ -3,6 +3,7 @@
 //! فوق `PAE` مع تحقق ثابت الزمن (`subtle::ConstantTimeEq`)، سجل جلسات خادمي مُعمّى محدود السعة بـ `TTL`
 //! (`BlindedSessionRegistry`)، تدوير الجلسة لمنع تثبيت الجلسة (`Session Fixation`)، وإلغاء فوري عند تسجيل الخروج.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,8 +14,12 @@ use session_primitives::{
 };
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use token_primitives::{Hs256Key, base64url_decode_fixed, base64url_encode, compute_hs256_mac_pae};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+#[cfg(test)]
+use token_primitives::base64url_encode;
+use token_primitives::{
+    Hs256Key, base64url_decode_fixed, base64url_encode_into, compute_hs256_mac_pae,
+};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::key_domains::SessionKeyDomain;
 
@@ -66,7 +71,7 @@ pub enum SessionError {
 /// تهيئة ملف تعريف ارتباط الجلسة (الاسم، `SameSite`، `Secure`، ومدة الصلاحية `TTL`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionCookieConfig {
-    name: String,
+    name: Cow<'static, str>,
     same_site: SameSite,
     secure: bool,
     ttl_secs: u64,
@@ -76,7 +81,7 @@ impl SessionCookieConfig {
     /// ينشئ تهيئة ملف تعريف ارتباط جلسة محصّنة (`__Host-session`, `HttpOnly`, `Secure`, `SameSite=Lax`).
     pub fn hardened_default(ttl_secs: u64) -> Self {
         Self {
-            name: "__Host-session".to_string(),
+            name: Cow::Borrowed("__Host-session"),
             same_site: SameSite::Lax,
             secure: true,
             ttl_secs: ttl_secs.max(1),
@@ -86,7 +91,7 @@ impl SessionCookieConfig {
     /// ينشئ تهيئة ملف تعريف ارتباط جلسة مخصّصة بعد التحقق من صحة اسم ملف تعريف الارتباط
     /// وقواعد بادئتَي `__Host-` و`__Secure-` (بصرف النظر عن حالة أحرف ASCII وفق RFC 6265bis).
     pub fn try_new(
-        name: impl Into<String>,
+        name: impl Into<Cow<'static, str>>,
         same_site: SameSite,
         secure: bool,
         ttl_secs: u64,
@@ -207,8 +212,24 @@ struct SessionRecord {
     expires_at_unix: u64,
 }
 
+/// الطول الثابت بالبايتات لترميز `Base64url` غير المبطَّن لمدخل طوله 32 بايت (`ceil(32 * 4 / 3) = 43`).
+const BASE64URL_32_LEN: usize = 43;
+
+/// يرمّز 32 بايت بترميز `Base64url` غير مبطَّن مباشرةً داخل مخزن مكدّسي ثابت `[u8; 43]` دون أي تخصيص كومة.
+#[inline]
+fn encode_base64url_32<'a>(
+    input: &[u8; 32],
+    dst: &'a mut [u8; BASE64URL_32_LEN],
+) -> Result<&'a str, SessionError> {
+    base64url_encode_into(input, dst).map_err(|_| SessionError::InvalidCookie)
+}
+
 /// يوقّع معرّف جلسة مُرمَّزًا بـ `Base64url` عبر `HMAC-SHA256` فوق `PAE` مربوطًا باسم ملف تعريف الارتباط.
-fn sign_session_id(key: &Hs256Key, cookie_name: &str, sid_b64: &str) -> String {
+fn sign_session_id(
+    key: &Hs256Key,
+    cookie_name: &str,
+    sid_b64: &str,
+) -> Result<String, SessionError> {
     let mac = compute_hs256_mac_pae(
         key,
         &[
@@ -217,8 +238,13 @@ fn sign_session_id(key: &Hs256Key, cookie_name: &str, sid_b64: &str) -> String {
             sid_b64.as_bytes(),
         ],
     );
-    let mac_b64 = base64url_encode(mac.as_slice());
-    format!("{sid_b64}.{mac_b64}")
+    let mut mac_buf = Zeroizing::new([0u8; BASE64URL_32_LEN]);
+    let mac_b64 = encode_base64url_32(mac.as_bytes(), &mut mac_buf)?;
+    let mut signed = String::with_capacity(sid_b64.len() + 1 + mac_b64.len());
+    signed.push_str(sid_b64);
+    signed.push('.');
+    signed.push_str(mac_b64);
+    Ok(signed)
 }
 
 /// يتحقق من توقيع ملف تعريف الارتباط بزمن ثابت (`subtle::ConstantTimeEq`) ويعيد `sid_b64` المستعار فقط عند صحة الوسم.
@@ -329,7 +355,8 @@ impl SessionStore {
         if trimmed.is_empty() {
             return Err(SessionError::EmptySubject);
         }
-        let sid_b64 = base64url_encode(entropy);
+        let mut sid_buf = Zeroizing::new([0u8; BASE64URL_32_LEN]);
+        let sid_b64 = encode_base64url_32(entropy, &mut sid_buf)?;
         let effective_now = self.records.effective_now(now_unix);
         let expires_at_unix = effective_now
             .checked_add(self.config.ttl_secs)
@@ -339,12 +366,12 @@ impl SessionStore {
             expires_at_unix,
         };
         self.records
-            .register(sid_b64.as_str(), record, now_unix)
+            .register(sid_b64, record, now_unix)
             .map_err(|err| match err {
                 SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
                 _ => SessionError::InvalidCookie,
             })?;
-        let signed = sign_session_id(&self.signing_key, &self.config.name, &sid_b64);
+        let signed = sign_session_id(&self.signing_key, &self.config.name, sid_b64)?;
         let header = self.config.format_set_cookie(&signed)?;
         Ok(IssuedSessionCookie {
             cookie_value: SecretString::new(signed),
@@ -382,14 +409,10 @@ impl SessionStore {
         let expires_at_unix = effective_now
             .checked_add(self.config.ttl_secs)
             .ok_or(SessionError::InvalidCookie)?;
-        match self.records.verify_status(old_sid, now_unix) {
-            SessionStatus::Live(_) => {}
-            SessionStatus::Expired => return Err(SessionError::Expired),
-            SessionStatus::Unknown => return Err(SessionError::UnknownSession),
-        }
-        let new_sid = base64url_encode(new_entropy);
+        let mut new_sid_buf = Zeroizing::new([0u8; BASE64URL_32_LEN]);
+        let new_sid = encode_base64url_32(new_entropy, &mut new_sid_buf)?;
         self.records
-            .rotate(old_sid, new_sid.as_str(), now_unix, |mut old| {
+            .rotate(old_sid, new_sid, now_unix, |mut old| {
                 old.expires_at_unix = expires_at_unix;
                 old
             })
@@ -399,7 +422,7 @@ impl SessionStore {
                 SessionRegistryError::CapacityExceeded => SessionError::CapacityExceeded,
                 _ => SessionError::InvalidCookie,
             })?;
-        let signed = sign_session_id(&self.signing_key, &self.config.name, &new_sid);
+        let signed = sign_session_id(&self.signing_key, &self.config.name, new_sid)?;
         let header = self.config.format_set_cookie(&signed)?;
         Ok(IssuedSessionCookie {
             cookie_value: SecretString::new(signed),

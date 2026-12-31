@@ -12,6 +12,7 @@ pub use idempotency_primitives::{
 };
 pub use secret_primitives::{CtDigest32, SecretKeyBytes};
 use thiserror::Error;
+pub use ttl_store::ClockError;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// أخطاء عمليات REST الإنتاجية (`Idempotency-Key`، `ETag`، والمؤشرات المعتمة).
@@ -34,6 +35,10 @@ pub enum RestPatternError {
     UnknownIdempotencyKey,
     #[error("idempotency lease is stale, already completed, or no longer in-flight")]
     StaleLease,
+    #[error("idempotency clock error: {0}")]
+    Clock(#[source] ClockError),
+    #[error("idempotency store error: {0}")]
+    IdempotencyStore(#[source] IdempotencyError),
     #[error("precondition failed: ETag mismatch (412 Precondition Failed)")]
     PreconditionFailed,
     #[error("invalid ETag value: bytes must satisfy RFC 9110 etagc")]
@@ -49,7 +54,8 @@ impl From<IdempotencyError> for RestPatternError {
             IdempotencyError::PayloadMismatch => Self::PayloadMismatch,
             IdempotencyError::CapacityExceeded => Self::StoreCapacityExceeded,
             IdempotencyError::StaleLease => Self::StaleLease,
-            _ => Self::StaleLease,
+            IdempotencyError::Clock(clock_err) => Self::Clock(clock_err),
+            other => Self::IdempotencyStore(other),
         }
     }
 }

@@ -2,7 +2,7 @@
 //! داخل غلاف [`SecretString`] محجوب في `Debug` ومُصفَّر عند الإسقاط (`ZeroizeOnDrop`).
 
 use std::error::Error;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use secret_primitives::SecretString;
 
@@ -156,11 +156,28 @@ pub fn format_set_cookie_header(
     }
     let validated = CookieValue::parse(value)?;
     let secure_attr = if secure { "; Secure" } else { "" };
-    let header = format!(
-        "{name}={}; Path=/; HttpOnly{secure_attr}; SameSite={}; Max-Age={max_age_secs}",
-        validated.as_str(),
-        same_site.as_str(),
-    );
+    let same_site_str = same_site.as_str();
+    let max_age_digits = (max_age_secs.ilog10() as usize) + 1;
+    let capacity = name.len()
+        + 1
+        + validated.as_str().len()
+        + "; Path=/; HttpOnly".len()
+        + secure_attr.len()
+        + "; SameSite=".len()
+        + same_site_str.len()
+        + "; Max-Age=".len()
+        + max_age_digits;
+    let mut header = String::with_capacity(capacity);
+    header.push_str(name);
+    header.push('=');
+    header.push_str(validated.as_str());
+    header.push_str("; Path=/; HttpOnly");
+    header.push_str(secure_attr);
+    header.push_str("; SameSite=");
+    header.push_str(same_site_str);
+    header.push_str("; Max-Age=");
+    let _ = write!(&mut header, "{max_age_secs}");
+    debug_assert_eq!(header.len(), capacity);
     Ok(SecretString::new(header))
 }
 
