@@ -13,6 +13,9 @@ use tokio::sync::Semaphore;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_and_extra.rs"]
+mod external_and_extra;
+
 const L41_ASSERT_SEND_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l41_assert_send_raw.rs"));
 
 #[test]

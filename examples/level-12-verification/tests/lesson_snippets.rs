@@ -6,6 +6,9 @@ use level_12_verification::{math_rle, queue::RingQueue};
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_and_extra.rs"]
+mod external_and_extra;
+
 const API_TOKEN_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l124_api_token_raw.rs"));
 const SERVER_GATE_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l124_server_gate_raw.rs"));
 

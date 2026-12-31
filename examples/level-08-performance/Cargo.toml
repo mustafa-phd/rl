@@ -20,6 +20,7 @@ criterion = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true }
+zeroize = { workspace = true }
 
 [[bench]]
 name = "layout_and_hot_path"

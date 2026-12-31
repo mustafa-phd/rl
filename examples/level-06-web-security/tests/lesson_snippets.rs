@@ -24,6 +24,8 @@ mod auth_and_access;
 mod cache_and_races;
 #[path = "lesson_snippets/csrf_xss_and_media.rs"]
 mod csrf_xss_and_media;
+#[path = "lesson_snippets/external_and_totp.rs"]
+mod external_and_totp;
 #[path = "lesson_snippets/markdown_parity_invariants.rs"]
 mod markdown_parity_invariants;
 #[path = "lesson_snippets/protocol_ssrf_and_http.rs"]

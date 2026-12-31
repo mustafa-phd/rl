@@ -6,6 +6,9 @@ use level_02_auth_fsm::{AuditLog, AuthError, AuthStore, Role, Session, UserId, n
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/extra.rs"]
+mod extra;
+
 const L26_TYPESTATE_RAW: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l26_sealed_typestate_raw.rs"));
 

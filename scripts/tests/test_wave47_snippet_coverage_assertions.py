@@ -13,7 +13,9 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from verifier.markdown_checks.snippet_harness_coverage import (  # noqa: E402
     CURRICULUM_SNIPPET_HARNESS_MAP,
+    MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO,
     MIN_LESSON_BLOCK_COVERAGE_RATIO,
+    MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO,
     MIN_TRACK_BLOCK_COVERAGE_RATIO,
     verify_curriculum_snippet_harness_coverage,
 )
@@ -45,23 +47,24 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
         self.assertEqual(len(all_tracks), 14)
         self.assertEqual(set(MIN_TRACK_BLOCK_COVERAGE_RATIO.keys()), all_tracks)
         self.assertEqual(set(MIN_LESSON_BLOCK_COVERAGE_RATIO.keys()), all_tracks)
+        self.assertEqual(set(MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO.keys()), all_tracks)
 
         for track in all_tracks:
             self.assertGreaterEqual(
                 MIN_TRACK_BLOCK_COVERAGE_RATIO[track],
-                0.40,
-                f"track {track} floor must be >= 0.40",
+                0.65,
+                f"track {track} floor must be >= 0.65",
             )
             self.assertGreaterEqual(
                 MIN_LESSON_BLOCK_COVERAGE_RATIO[track],
-                0.25,
-                f"lesson floor for {track} must be >= 0.25",
+                0.40,
+                f"lesson floor for {track} must be >= 0.40",
             )
-        # Preserve higher existing floors.
-        self.assertGreaterEqual(MIN_TRACK_BLOCK_COVERAGE_RATIO["level-06"], 0.46)
+        # Preserve higher existing floors and security-critical external floors.
         self.assertGreaterEqual(MIN_TRACK_BLOCK_COVERAGE_RATIO["level-09"], 0.70)
-        self.assertGreaterEqual(MIN_TRACK_BLOCK_COVERAGE_RATIO["level-11"], 0.45)
-        self.assertGreaterEqual(MIN_LESSON_BLOCK_COVERAGE_RATIO["level-09"], 0.40)
+        self.assertEqual(MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO["level-06"], 1.00)
+        self.assertGreaterEqual(MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO["level-05"], 0.85)
+        self.assertGreaterEqual(MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO, 0.80)
 
     def test_per_lesson_floor_enforced_for_level07_and_level10(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,12 +99,12 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
             )
             self.assertFalse(any("02-b.md" in e for e in errors), errors)
 
-    def test_track_floor_rejects_sub_40_percent_track_even_when_all_lessons_pass_25(self) -> None:
+    def test_track_floor_rejects_sub_65_percent_track_even_when_all_lessons_pass_40(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Two lessons each 1/3 covered (33.3% >= 25% lesson floor, but track is 2/6 = 33.3% < 40%).
-            l1 = "\n".join(f"```rust\nfn a{i}() -> u32 {{ {i} }}\n```\n" for i in range(3))
-            l2 = "\n".join(f"```rust\nfn b{i}() -> u32 {{ {i} }}\n```\n" for i in range(3))
+            # Two lessons each 2/4 covered (50% >= 40% lesson floor, but track is 4/8 = 50% < 65%).
+            l1 = "\n".join(f"```rust\nfn a{i}() -> u32 {{ {i} }}\n```\n" for i in range(4))
+            l2 = "\n".join(f"```rust\nfn b{i}() -> u32 {{ {i} }}\n```\n" for i in range(4))
             _write_minimal_track_and_crate(
                 root,
                 "level-07-unsafe-ffi-and-miri",
@@ -109,25 +112,135 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
                 {"01-a.md": f"# L1\n{l1}", "02-b.md": f"# L2\n{l2}"},
                 "fn main() {\n    let _ = [\n"
                 '        SnippetSpec::new("l71_a0", "01-a.md", &["fn a0()"]),\n'
+                '        SnippetSpec::new("l71_a1", "01-a.md", &["fn a1()"]),\n'
                 '        SnippetSpec::new("l72_b0", "02-b.md", &["fn b0()"]),\n'
+                '        SnippetSpec::new("l72_b1", "02-b.md", &["fn b1()"]),\n'
                 "    ];\n}\n",
                 "use level_07_unsafe_miri::SafeSlice;\n"
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
                 "#[test]\nfn ok() {\n"
                 "    let _ = core::mem::size_of::<SafeSlice>();\n"
                 "    assert_eq!(l71_a0::a0(), 0);\n"
+                "    assert_eq!(l71_a1::a1(), 1);\n"
                 "    assert_eq!(l72_b0::b0(), 0);\n"
+                "    assert_eq!(l72_b1::b1(), 1);\n"
                 "}\n",
             )
             errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertTrue(
-                any("below required floor 40.0%" in e for e in errors),
-                f"expected 40% track floor error, got: {errors}",
+                any("below required floor 65.0%" in e for e in errors),
+                f"expected 65% track floor error, got: {errors}",
             )
             self.assertFalse(
                 any("below required per-lesson floor" in e for e in errors),
-                f"both lessons are 33.3% >= 25%, should not trigger lesson floor: {errors}",
+                f"both lessons are 50.0% >= 40%, should not trigger lesson floor: {errors}",
+            )
+
+    def test_external_crate_gate_rejects_uncovered_external_blocks_even_when_track_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # 3 std blocks covered + 1 external block uncovered -> 3/4 = 75% >= 65% track & 40% lesson,
+            # but external-crate coverage is 0/1 = 0% < 100% for level-06!
+            lesson = (
+                "# Auth\n"
+                "```rust\nfn s0() -> u32 { 0 }\n```\n"
+                "```rust\nfn s1() -> u32 { 1 }\n```\n"
+                "```rust\nfn s2() -> u32 { 2 }\n```\n"
+                "```rust\n// [خارجي: يتطلب axum]\nfn ext0() -> u32 { 9 }\n```\n"
+                "```rust\n// [أداة: يتطلب cargo-kani]\nfn tool_only() {}\n```\n"
+            )
+            _write_minimal_track_and_crate(
+                root,
+                "level-06-web-and-application-security",
+                "examples/level-06-web-security",
+                {"01-auth.md": lesson},
+                "fn main() {\n    let _ = [\n"
+                '        SnippetSpec::new("l61_s0", "01-auth.md", &["fn s0()"]),\n'
+                '        SnippetSpec::new("l61_s1", "01-auth.md", &["fn s1()"]),\n'
+                '        SnippetSpec::new("l61_s2", "01-auth.md", &["fn s2()"]),\n'
+                "    ];\n}\n",
+                "use level_06_web_security::protocol;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() {\n"
+                "    let _ = protocol::is_safe_ssrf_ip;\n"
+                "    assert_eq!(l61_s0::s0(), 0);\n"
+                "    assert_eq!(l61_s1::s1(), 1);\n"
+                "    assert_eq!(l61_s2::s2(), 2);\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("external-crate" in e and "0/1" in e and "100.0%" in e for e in errors),
+                f"expected external-crate coverage gate error, got: {errors}",
+            )
+            self.assertFalse(
+                any("below required floor" in e or "below required per-lesson floor" in e for e in errors),
+                f"track and lesson floors should pass (3/4 = 75%, tool block excluded): {errors}",
+            )
+
+    def test_overall_external_crate_gate_enforces_80_percent_across_tracks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Track 1 (level-10, per-track ext floor 30%): 1/2 external covered (50% >= 30%) + 3/3 std -> 4/5 = 80%.
+            l10 = (
+                "# L10\n"
+                "```rust\nfn a0() -> u32 { 0 }\n```\n"
+                "```rust\nfn a1() -> u32 { 1 }\n```\n"
+                "```rust\nfn a2() -> u32 { 2 }\n```\n"
+                "```rust\n// [خارجي: يتطلب crate_a]\nfn e0() -> u32 { 3 }\n```\n"
+                "```rust\n// [خارجي: يتطلب crate_b]\nfn e1() -> u32 { 4 }\n```\n"
+            )
+            _write_minimal_track_and_crate(
+                root,
+                "level-10-os-nostd-and-ebpf",
+                "examples/level-10-nostd",
+                {"01-a.md": l10},
+                "fn main() {\n    let _ = [\n"
+                '        SnippetSpec::new("l101_a0", "01-a.md", &["fn a0()"]),\n'
+                '        SnippetSpec::new("l101_a1", "01-a.md", &["fn a1()"]),\n'
+                '        SnippetSpec::new("l101_a2", "01-a.md", &["fn a2()"]),\n'
+                '        SnippetSpec::new("l101_e0", "01-a.md", &["fn e0()"]),\n'
+                "    ];\n}\n",
+                "use level_10_nostd::FixedBuf;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() {\n"
+                "    let _ = core::mem::size_of::<FixedBuf<8>>();\n"
+                "    assert_eq!(l101_a0::a0(), 0);\n"
+                "    assert_eq!(l101_a1::a1(), 1);\n"
+                "    assert_eq!(l101_a2::a2(), 2);\n"
+                "    assert_eq!(l101_e0::e0(), 3);\n"
+                "}\n",
+            )
+            # Track 2 (level-07, per-track ext floor 50%): 1/2 external covered (50% >= 50%) + 3/3 std -> 4/5 = 80%.
+            l07 = l10.replace("# L10", "# L07")
+            _write_minimal_track_and_crate(
+                root,
+                "level-07-unsafe-ffi-and-miri",
+                "examples/level-07-unsafe-miri",
+                {"01-a.md": l07},
+                "fn main() {\n    let _ = [\n"
+                '        SnippetSpec::new("l71_a0", "01-a.md", &["fn a0()"]),\n'
+                '        SnippetSpec::new("l71_a1", "01-a.md", &["fn a1()"]),\n'
+                '        SnippetSpec::new("l71_a2", "01-a.md", &["fn a2()"]),\n'
+                '        SnippetSpec::new("l71_e0", "01-a.md", &["fn e0()"]),\n'
+                "    ];\n}\n",
+                "use level_07_unsafe_miri::SafeSlice;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() {\n"
+                "    let _ = core::mem::size_of::<SafeSlice>();\n"
+                "    assert_eq!(l71_a0::a0(), 0);\n"
+                "    assert_eq!(l71_a1::a1(), 1);\n"
+                "    assert_eq!(l71_a2::a2(), 2);\n"
+                "    assert_eq!(l71_e0::e0(), 3);\n"
+                "}\n",
+            )
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("overall external-crate" in e and "2/4" in e and "80.0%" in e for e in errors),
+                f"expected overall 80% external-crate floor error, got: {errors}",
             )
 
     def test_bare_run_without_tied_assertion_is_rejected(self) -> None:

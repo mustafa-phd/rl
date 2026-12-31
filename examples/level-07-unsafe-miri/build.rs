@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 use rl_snippet_harness::{SnippetSpec, emit_snippet_modules};
 
+mod build_specs {
+    pub(crate) mod extra;
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=csrc/ffi_demo.c");
     println!("cargo::rerun-if-changed=csrc/ffi_demo.h");
@@ -22,6 +26,7 @@ fn main() {
 
     let mut specs = core_specs();
     specs.extend(extended_specs());
+    specs.extend(build_specs::extra::extra_specs());
     emit_snippet_modules(&lessons_dir, &out_dir, &specs);
 }
 

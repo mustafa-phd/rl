@@ -9,6 +9,9 @@ use level_11_security::{
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
+#[path = "lesson_snippets/external_blocks.rs"]
+mod external_blocks;
+
 #[test]
 fn l111_extracted_abi_and_vtable_snippets_preserve_layout_and_dispatch() {
     use l111_verifier_vtable::{Gate, Verifier};

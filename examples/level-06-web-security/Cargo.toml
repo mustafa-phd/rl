@@ -35,6 +35,7 @@ checksum-primitives = { workspace = true }
 hmac = { workspace = true }
 http-body-util = { workspace = true, features = ["channel"] }
 libsql = { workspace = true }
+regex = { workspace = true }
 reqwest = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }

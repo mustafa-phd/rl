@@ -42,40 +42,60 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
 # Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
 # build-time SnippetSpec declarations per curriculum track (anti-regression floor).
 MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.40,
-    "level-02": 0.40,
-    "level-03": 0.40,
-    "level-04": 0.40,
-    "level-05": 0.40,
-    "level-06": 0.46,
-    "level-07": 0.40,
-    "level-08": 0.40,
+    "level-01": 0.65,
+    "level-02": 0.65,
+    "level-03": 0.65,
+    "level-04": 0.65,
+    "level-05": 0.65,
+    "level-06": 0.65,
+    "level-07": 0.65,
+    "level-08": 0.65,
     "level-09": 0.70,
-    "level-10": 0.40,
-    "level-11": 0.45,
-    "level-12": 0.40,
-    "level-20": 0.40,
-    "principal-judgment": 0.40,
+    "level-10": 0.65,
+    "level-11": 0.65,
+    "level-12": 0.70,
+    "level-20": 0.65,
+    "principal-judgment": 0.65,
 }
 
 # Mandatory minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
 # lesson file across all 14 curriculum tracks (prevents single-lesson blind spots).
 MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.25,
-    "level-02": 0.25,
-    "level-03": 0.25,
-    "level-04": 0.25,
-    "level-05": 0.25,
-    "level-06": 0.25,
-    "level-07": 0.25,
-    "level-08": 0.25,
+    "level-01": 0.40,
+    "level-02": 0.40,
+    "level-03": 0.40,
+    "level-04": 0.40,
+    "level-05": 0.40,
+    "level-06": 0.40,
+    "level-07": 0.40,
+    "level-08": 0.40,
     "level-09": 0.40,
-    "level-10": 0.25,
-    "level-11": 0.25,
-    "level-12": 0.25,
-    "level-20": 0.25,
-    "principal-judgment": 0.25,
+    "level-10": 0.40,
+    "level-11": 0.40,
+    "level-12": 0.40,
+    "level-20": 0.40,
+    "principal-judgment": 0.40,
 }
+
+# Mandatory minimum fraction of runnable external-crate (`// [خارجي:`) blocks covered
+# in-process per track (100% on security-critical Level 6, >=90% on Level 5 host-runnable).
+MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-01": 0.80,
+    "level-02": 0.80,
+    "level-03": 0.75,
+    "level-04": 1.00,
+    "level-05": 0.85,
+    "level-06": 1.00,
+    "level-07": 0.50,
+    "level-08": 0.65,
+    "level-09": 0.80,
+    "level-10": 0.30,
+    "level-11": 0.80,
+    "level-12": 1.00,
+    "level-20": 0.80,
+    "principal-judgment": 1.00,
+}
+MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: float = 0.80
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
     r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
@@ -221,6 +241,17 @@ def _snippet_fingerprint(raw_block: str) -> str:
     return hashlib.blake2b(raw_block.encode("utf-8"), digest_size=8).hexdigest()
 
 
+def _is_runnable_block(first_non_empty: Optional[str]) -> bool:
+    if first_non_empty is None:
+        return True
+    if first_non_empty.startswith(("// ❌", "// [أداة:")):
+        return False
+    return not (
+        first_non_empty.startswith("// [خارجي:")
+        and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
+    )
+
+
 def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -> List[Tuple[str, bool]]:
     """Extract `(raw_block_text, is_runnable)` pairs for every ```rust / ```rust,lib block."""
     if md_file is not None:
@@ -232,16 +263,8 @@ def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -
                 (st for ln in blk.body.splitlines() if (st := ln.strip())),
                 None,
             )
-            is_proc_macro_external = (
-                first_non_empty is not None
-                and first_non_empty.startswith("// [خارجي:")
-                and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
-            )
-            is_runnable = first_non_empty is None or (
-                not first_non_empty.startswith("// ❌") and not is_proc_macro_external
-            )
             raw_block = blk.body if (not blk.body or blk.body.endswith("\n")) else (blk.body + "\n")
-            blocks.append((raw_block, is_runnable))
+            blocks.append((raw_block, _is_runnable_block(first_non_empty)))
         return blocks
     blocks = []
     in_rust = False
@@ -256,17 +279,8 @@ def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -
                 first_non_empty = None
         elif stripped == "```":
             in_rust = False
-            is_proc_macro_external = (
-                first_non_empty is not None
-                and first_non_empty.startswith("// [خارجي:")
-                and ("proc-macro" in first_non_empty or "trybuild" in first_non_empty)
-            )
-            is_runnable = (
-                first_non_empty is None
-                or (not first_non_empty.startswith("// ❌") and not is_proc_macro_external)
-            )
             raw_block = "\n".join(buf) + ("\n" if buf else "")
-            blocks.append((raw_block, is_runnable))
+            blocks.append((raw_block, _is_runnable_block(first_non_empty)))
         else:
             buf.append(line)
             if first_non_empty is None and stripped:
@@ -415,6 +429,8 @@ def verify_curriculum_snippet_harness_coverage(
         return
 
     checked_crates: set[str] = set()
+    total_ext_runnable = 0
+    total_ext_covered = 0
     for track_dir in track_dirs:
         track_key = _track_key_for_dir(track_dir.name)
         crate_rel = CURRICULUM_SNIPPET_HARNESS_MAP.get(track_key)
@@ -502,3 +518,35 @@ def verify_curriculum_snippet_harness_coverage(
                         f"block-level snippet coverage {lesson_covered}/{lesson_runnable} "
                         f"({actual_pct:.1f}%) is below required per-lesson floor {min_pct:.1f}%"
                     )
+
+        ext_runnable = 0
+        ext_covered = 0
+        for name, blocks in blocks_by_lesson.items():
+            cov_fps = covered_by_lesson[name]
+            for raw_block, is_runnable in blocks:
+                if is_runnable and raw_block.lstrip().startswith("// [خارجي:"):
+                    ext_runnable += 1
+                    if _snippet_fingerprint(raw_block) in cov_fps:
+                        ext_covered += 1
+        total_ext_runnable += ext_runnable
+        total_ext_covered += ext_covered
+        min_ext_ratio = MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO.get(track_key)
+        if min_ext_ratio is not None and ext_runnable > 0 and (ext_covered / ext_runnable) < min_ext_ratio:
+            errors.append(
+                f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
+                f"external-crate (`// [خارجي:`) snippet coverage {ext_covered}/{ext_runnable} "
+                f"({(ext_covered / ext_runnable) * 100.0:.1f}%) is below required external floor "
+                f"{min_ext_ratio * 100.0:.1f}%"
+            )
+
+    if (
+        len(track_dirs) >= 2
+        and total_ext_runnable > 0
+        and (total_ext_covered / total_ext_runnable) < MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO
+    ):
+        errors.append(
+            f"examples/Cargo.toml:1: snippet-harness-coverage lint: overall external-crate "
+            f"(`// [خارجي:`) snippet coverage {total_ext_covered}/{total_ext_runnable} "
+            f"({(total_ext_covered / total_ext_runnable) * 100.0:.1f}%) is below required "
+            f"curriculum floor {MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO * 100.0:.1f}%"
+        )

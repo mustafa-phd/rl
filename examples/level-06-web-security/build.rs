@@ -16,6 +16,7 @@ fn main() {
         "build_specs/mod.rs",
         "build_specs/auth_and_access.rs",
         "build_specs/csrf_xss_and_media.rs",
+        "build_specs/external_and_totp.rs",
         "build_specs/protocol_ssrf_and_cache.rs",
         "build_specs/webhooks_graphql_and_infra.rs",
     ] {

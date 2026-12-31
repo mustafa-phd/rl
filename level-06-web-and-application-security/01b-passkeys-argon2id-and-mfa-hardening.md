@@ -404,7 +404,9 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 `high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. **حدّ التشبيه:** في الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
 
-نحصر `candidate_slot` داخل `[now_slot - clock_skew, now_slot + clock_skew]` عبر الجمع والطرح المشبَعين ثم نشترط `candidate_slot > prev_slot` (وانظر التنفيذ الرتيب المحدود بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)):
+عند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
+
+الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`. انظر التنفيذ الرتيب بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs):
 
 ```rust
 use std::collections::HashMap;
@@ -422,9 +424,7 @@ fn record_totp_step(
     now_slot: u64,
     clock_skew: u64,
 ) -> Result<(), TotpError> {
-    if candidate_slot < now_slot.saturating_sub(clock_skew)
-        || candidate_slot > now_slot.saturating_add(clock_skew)
-    {
+    if candidate_slot.abs_diff(now_slot) > clock_skew {
         return Err(TotpError::OutsideClockSkew);
     }
     if high_water.get(device_id).is_some_and(|&last| candidate_slot <= last) {
@@ -443,7 +443,7 @@ assert_eq!(
 );
 ```
 
-فحص نافذة الانحراف قبل لمس `high_water` يمنع المهاجم من إرسال خطوة مستقبلية تعطل المصادقة الشرعية للجهاز لاحقًا.
+فحص المسافة بـ `abs_diff` قبل لمس `high_water` يحقّق ضمانتَين معًا: يمنع المهاجم من إرسال خطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية للجهاز لاحقًا، ويُبقي الحساب سليمًا ومنتظمًا حتى عند حدَّي `u64::MIN` و`u64::MAX` بلا التفاف ولا تشبّع مُضلِّل.
 
 ## 6. تجزئة `Argon2id` مع `Pepper` وتنسيق `PHC`
 
