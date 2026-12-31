@@ -139,16 +139,26 @@ async fn l45_ext_read_frame_and_dispatch_bounded_work_in_process() {
 
 #[test]
 fn l45b_extracted_compaction_policy_validates_zero_and_upper_bounds() {
+    use l45b_compaction_policy::policy::{CompactionPolicy, CompactionPolicyError};
+
     l45b_compaction_policy::run();
-    assert!(l45b_compaction_policy::policy::CompactionPolicy::new(10, 0).is_err());
-    assert!(l45b_compaction_policy::policy::CompactionPolicy::new(1_000_001, 1024).is_err());
-    assert!(l45b_compaction_policy::policy::CompactionPolicy::new(10, (128 << 20) + 1).is_err());
     assert_eq!(
-        l45b_compaction_policy::policy::CompactionPolicy::new(1, 1)
-            .unwrap()
-            .limits(),
-        (1, 1)
+        CompactionPolicy::new(10, 0, 500).err(),
+        Some(CompactionPolicyError::ZeroMaxWalBytes)
     );
+    assert_eq!(
+        CompactionPolicy::new(1_000_001, 1024, 500).err(),
+        Some(CompactionPolicyError::MaxWalEntriesTooLarge)
+    );
+    assert_eq!(
+        CompactionPolicy::new(10, (128 << 20) + 1, 500).err(),
+        Some(CompactionPolicyError::MaxWalBytesTooLarge)
+    );
+    assert_eq!(
+        CompactionPolicy::new(10, 1024, 1_000_001).err(),
+        Some(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge)
+    );
+    assert_eq!(CompactionPolicy::new(1, 1, 0).unwrap().limits(), (1, 1, 0));
 }
 
 #[test]

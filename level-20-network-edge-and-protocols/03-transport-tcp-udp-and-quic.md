@@ -114,7 +114,7 @@ println!("in_time_wait={still_waiting} ack_valid={ack_valid} ack_forged={ack_for
 
 **أين ينكسر التشبيه:** في التصميم التقليدي، يُمثَّل اتصال `TCP` ببنية واحدة تحتوي على تعداد حالة وقت التشغيل وحقل `next_expected_client_seq: u32` يُهيَّأ بقيمة وهمية `0` في حالة `Listen`. لحلّ ذلك عند **وقت الترجمة**، نطبّق **نمط الحالة النوعية المختومة (`Sealed Typestate`)** في وحدة واحدة متكاملة `mod tcp_fsm`:
 1. نُعرّف وحدة خاصة `mod sealed` تحتوي على `pub trait Sealed {}` ونجعل `pub trait TcpState: sealed::Sealed {}` ترث منها كي يستحيل على أي شيفرة خارجية تزوير حالة جديدة.
-2. نجعل كل مرحلة نوعًا مستقلًا بحقول خاصة: `Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بلا أي حقول وهمية، بينما تحمل `SynReceived(u32)` وحدها رقم التتابع المتوقَّع من العميل لأن هذا الرقم لا يوجد أصلًا قبل استلام `SYN`.
+2. نجعل كل مرحلة نوعًا مستقلًا بحقول خاصة: `Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بلا أي حقول وهمية، بينما تحمل `SynReceived(u32)` وحدها رقم التتابع المتوقَّع من العميل لأن هذا الرقم لا يوجد أصلًا قبل استلام `SYN`؛ ويُثبّت الباني `TcpConnection::listen(server_isn, recv_window)` كلًا من رقم التتابع الابتدائي للخادم ونافذة الاستقبال المعلَنة (`rwnd: u16`) منذ لحظة الاستماع كي يحمل كل انتقال لاحق ميزانية التحكم في التدفّق دون نسيان.
 3. تستهلك الدوال الانتقالية `self` بالملكية، وتعيد `on_handshake_ack` الزوج `Err((self, TransportError::SequenceMismatch))` عند عدم تطابق رقم التتابع أو الإقرار وفق `RFC 9293` §3.10.7.3 حتى لا يتمكن مهاجم خارج المسار من إجهاض المصافحة الجارية بحزمة `ACK` مزوّرة.
 
 > **ملاحظة معيارية (`RFC 9293` §3.3.2):** يبسّط هذا النموذج مرحلة الإغلاق بالانتقال المباشر من `Established` إلى `TimeWait` دون تفصيل الحالات الوسيطة (`FIN_WAIT_1` و`FIN_WAIT_2` و`CLOSING`) للتركيز على انضباط المصافحة وتصريف `TIME_WAIT`.
@@ -135,17 +135,15 @@ mod tcp_fsm {
     impl sealed::Sealed for Closed {}
     impl<T: sealed::Sealed> TcpState for T {}
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TransportError {
-        SequenceMismatch,
-    }
-    pub struct TcpConnection<S: TcpState>(u32, S);
+    pub enum TransportError { SequenceMismatch }
+    pub struct TcpConnection<S: TcpState>((u32, u16), S);
     impl TcpConnection<Listen> {
-        pub const fn listen(server_isn: u32) -> Self {
-            Self(server_isn, Listen(()))
+        pub const fn listen(server_isn: u32, recv_window: u16) -> Self {
+            Self((server_isn, recv_window), Listen(()))
         }
         pub const fn on_syn(self, client_isn: u32) -> (TcpConnection<SynReceived>, (u32, u32)) {
             let ack = client_isn.wrapping_add(1);
-            (TcpConnection(self.0, SynReceived(ack)), (self.0, ack))
+            (TcpConnection(self.0, SynReceived(ack)), (self.0.0, ack))
         }
     }
     impl TcpConnection<SynReceived> {
@@ -155,7 +153,7 @@ mod tcp_fsm {
         pub fn on_handshake_ack(
             self, client_seq: u32, client_ack: u32,
         ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TransportError)> {
-            if client_seq != self.1.0 || client_ack != self.0.wrapping_add(1) {
+            if client_seq != self.1.0 || client_ack != self.0.0.wrapping_add(1) {
                 return Err((self, TransportError::SequenceMismatch));
             }
             Ok(TcpConnection(self.0, Established(())))
@@ -172,14 +170,14 @@ mod tcp_fsm {
         }
     }
 }
-let listener = tcp_fsm::TcpConnection::listen(5_000);
+let listener = tcp_fsm::TcpConnection::listen(5_000, 65_535);
 let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
 let (syn_rcvd, spoof_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
 let seq = syn_rcvd.next_expected_client_seq();
 let est = syn_rcvd.on_handshake_ack(seq, 5_001).ok().unwrap();
 let _closed = est.enter_time_wait().expire_time_wait();
-println!("syn_ack={syn_ack:?} seq={seq} spoof_err={spoof_err:?}");
-// syn_ack=(5000, 1001) seq=1001 spoof_err=SequenceMismatch
+println!("syn_ack={syn_ack:?} seq={seq} err={spoof_err:?}");
+// syn_ack=(5000, 1001) seq=1001 err=SequenceMismatch
 ```
 
 **لماذا يحمي هذا التصميم من الانتقالات غير الصالحة ومن هجمات إجهاض المصافحة؟**

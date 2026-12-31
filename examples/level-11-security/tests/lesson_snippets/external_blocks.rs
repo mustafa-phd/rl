@@ -1,7 +1,6 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use hmac::Mac;
-use zeroize::ZeroizeOnDrop;
 
 #[test]
 fn l11_external_blocks_enforce_zeroize_hmac_and_ed25519_invariants() {
@@ -18,16 +17,13 @@ fn l11_external_blocks_enforce_zeroize_hmac_and_ed25519_invariants() {
 
     assert_eq!(l113_ext_hmac_vault_mod::demo(), Ok(()));
 
-    #[derive(ZeroizeOnDrop)]
-    struct DummyInner([u8; 4]);
-    let mut rl_vault = l113_ext_rate_limited_vault::RateLimitedVault::new(DummyInner([1; 4]), 1);
+    let (inner_vault, rl_handle) =
+        level_11_security::vault::HmacVault::provision(1, "tls", [0x11u8; 32]).unwrap();
+    let mut rl_vault = l113_ext_rate_limited_vault::RateLimitedVault::new(inner_vault, 1);
+    assert!(rl_vault.sign(&rl_handle, b"hello").is_ok());
     assert_eq!(
-        rl_vault.sign_with("limit", |_| Ok([0x55; 32])),
-        Ok([0x55; 32])
-    );
-    assert_eq!(
-        rl_vault.sign_with("limit", |_| Ok([0x55; 32])),
-        Err("limit")
+        rl_vault.sign(&rl_handle, b"second"),
+        Err(level_11_security::vault::VaultError::RateLimitExceeded)
     );
 
     let hmac_vault = l113_ext_hmac_vault_verify::HmacVault { key: [0x22; 32] };

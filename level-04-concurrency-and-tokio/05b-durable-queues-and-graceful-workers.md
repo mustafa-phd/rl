@@ -250,39 +250,65 @@ pub fn replay_stream<R: std::io::Read>(
 
 ### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
 
-**المشكلة في جملة:** ترك حقول `CompactionPolicy` عامة (`pub`) يسمح للمستدعي بتمرير عتبات صفرية أو `usize::MAX` عبر قالب الهيكل المباشر، فيعطّل الضغط أو يترك السجلات النهائية تنمو بلا سقف.
+**المشكلة في جملة:** ترك حقول `CompactionPolicy` عامة (`pub`)، أو ضبط عتبتي `WAL` فقط دون سقف لعدد السجلات النهائية المحتفَظ بها (`max_retained_terminal_jobs`)، يسمح للمستدعي بتمرير عتبات صفرية أو `usize::MAX` فيتعطّل الضغط أو تتضخّم السجلات المنتهية (`Completed`/`DeadLetter`) حتى تستنزف الذاكرة والقرص.
 
-**تشبيه حسي واضح:** تغليف السياسة يشبه **صمام أمان مختومًا في المصنع** لا يقبل سوى قراءات ضمن النطاق الآمن ويمنع تعديلها يدويًا من الخارج؛ ويتوقف التشبيه عند وقت التشغيل لأن الباني يضبط السقوف عند التركيب فقط، بينما يراقب المخزن استهلاك القرص الفعلي عند كل كتابة.
+**تشبيه حسي واضح:** تغليف السياسة يشبه **صمام أمان مختومًا في المصنع** يضبط ثلاثة عدّادات معًا — عدد القيود، وحجم السجل، وحجم الأرشيف النهائي — ويرفض أي قراءة خارج النطاق الآمن؛ ويتوقف التشبيه عند وقت التشغيل لأن الباني يضبط السقوف عند التركيب فقط، بينما يراقب المخزن الاستهلاك الفعلي عند كل كتابة.
 
 ```rust
 mod policy {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CompactionPolicyError {
+        ZeroMaxWalEntries,
+        MaxWalEntriesTooLarge,
+        ZeroMaxWalBytes,
+        MaxWalBytesTooLarge,
+        MaxRetainedTerminalJobsTooLarge,
+    }
+
     pub struct CompactionPolicy {
-        max_entries: usize,
-        max_bytes: u64,
+        max_wal_entries: usize,
+        max_wal_bytes: u64,
+        max_retained_terminal_jobs: usize,
     }
 
     impl CompactionPolicy {
-        pub const fn new(max_entries: usize, max_bytes: u64) -> Result<Self, &'static str> {
-            if max_entries == 0 || max_bytes == 0 {
-                Err("wal compaction thresholds must be greater than zero")
-            } else if max_entries > 1_000_000 || max_bytes > (128 << 20) {
-                Err("wal compaction thresholds exceed safety cap")
-            } else {
-                Ok(Self { max_entries, max_bytes })
+        pub const fn new(
+            max_wal_entries: usize,
+            max_wal_bytes: u64,
+            max_retained_terminal_jobs: usize,
+        ) -> Result<Self, CompactionPolicyError> {
+            if max_wal_entries == 0 {
+                return Err(CompactionPolicyError::ZeroMaxWalEntries);
             }
+            if max_wal_entries > 1_000_000 {
+                return Err(CompactionPolicyError::MaxWalEntriesTooLarge);
+            }
+            if max_wal_bytes == 0 {
+                return Err(CompactionPolicyError::ZeroMaxWalBytes);
+            }
+            if max_wal_bytes > (128 << 20) {
+                return Err(CompactionPolicyError::MaxWalBytesTooLarge);
+            }
+            if max_retained_terminal_jobs > 1_000_000 {
+                return Err(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge);
+            }
+            Ok(Self { max_wal_entries, max_wal_bytes, max_retained_terminal_jobs })
         }
 
-        pub const fn limits(&self) -> (usize, u64) {
-            (self.max_entries, self.max_bytes)
+        pub const fn limits(&self) -> (usize, u64, usize) {
+            (self.max_wal_entries, self.max_wal_bytes, self.max_retained_terminal_jobs)
         }
     }
 }
 
-assert_eq!(policy::CompactionPolicy::new(10, 1024).unwrap().limits(), (10, 1024));
-assert!(policy::CompactionPolicy::new(0, 1024).is_err());
+assert_eq!(policy::CompactionPolicy::new(10, 1024, 500).unwrap().limits(), (10, 1024, 500));
+assert_eq!(
+    policy::CompactionPolicy::new(0, 1024, 500).err(),
+    Some(policy::CompactionPolicyError::ZeroMaxWalEntries),
+);
 ```
 
-إبقاء حقلي `max_entries` و`max_bytes` خاصّين داخل وحدة `mod policy` يجعل البناء المباشر مستحيلًا وقت الترجمة (خطأ حقل خاص)، فلا تدخل أي سياسة إلى المخزن إلا عبر بوابة `CompactionPolicy::new` التي ترفض القيم الصفرية والسقوف الفلكية بخطأ واضح بلا `panic!`. راجع التنفيذ الإنتاجي الكامل مع نوع الخطأ المهيكل `CompactionPolicyError` في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
+إبقاء الحقول الثلاثة خاصّة داخل وحدة `mod policy` يجعل البناء المباشر مستحيلًا وقت الترجمة (خطأ حقل خاص)، ويفرض `CompactionPolicy::new` عتبات `WAL` وسقف الاحتفاظ بالسجلات النهائية معًا عبر خطأ مهيكل `CompactionPolicyError` يميّز كل خرق بوضوح بدل سلسلة `&'static str` مبهمة؛ راجع التنفيذ الإنتاجي الكامل في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
 
 ### قراءة الساعة الجدارية بالفشل المغلق واسترداد المواعيد بحساب مُحقَّق
 

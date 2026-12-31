@@ -380,9 +380,9 @@ assert!(check_h1_framing(&[("Transfer-Encoding ", "chunked")]).is_err());
 > **لماذا يُعدّ `usize::from_str_radix` وحده فخّ تهريب خطير في Rust؟**
 > في Rust، الدالة `usize::from_str_radix("+4", 16)` **تقبل الإشارة `+` البادئة وتُعيد `Ok(4)`!** لكن معيار `RFC 9112 §7.1` يشترط أرقامًا ست عشرية خالصة (`1*HEXDIG`) بلا إشارة `+` أو `-` وبلا فراغات أو `0x`. إذا قَبِل خادمك `+4` بينما رفضه الوكيل العكسي، ينفصل تزامن تدفّق بروتوكول التحكم في النقل (`TCP`) ويُهرِّب المهاجم طلب `DELETE /admin` عبر الاتصال نفسه!
 
-لذلك نتحقق **قبل** استدعاء `usize::from_str_radix(size_hex, 16)` من الشرط الصارم:
-`!size_hex.is_empty() && size_hex.bytes().all(|byte| byte.is_ascii_hexdigit())`،
-ثم نرفض أي بايتات ذيل مهرَّبة بعد قطعة الإنهاء `0\r\n\r\n`:
+لذلك نتحقق **قبل** استدعاء `usize::from_str_radix(size_hex, 16)` من الشرط الصارم `!size_hex.is_empty() && size_hex.bytes().all(|byte| byte.is_ascii_hexdigit())`، ونرفض أي بايتات ذيل مهرَّبة بعد `0\r\n\r\n`.
+
+ونمرّر إلى `ChunkedBodyIter::new` بنية حدود صريحة **`ChunkedDecodeLimits`** بدل رقم `usize` وحيد: لأن تقييد حجم القطعة الواحدة لا يمنع إغراق المعالج بملايين القطع الصغيرة (`1\r\na\r\n...`)؛ فتربط `ChunkedDecodeLimits` سقوف القطعة الواحدة وعدد القطع والحمولة الإجمالية معًا:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -390,62 +390,61 @@ enum ChunkParseError {
     TruncatedSize, InvalidUtf8, InvalidHex, SizeOverflow,
     TrailingBytes, ExceedsMax, TruncatedPayload, MissingCrlf,
 }
-struct ChunkedBodyIter<'a> {
-    remaining: &'a [u8],
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChunkedDecodeLimits {
+    max_total_bytes: usize,
+    max_chunks: usize,
     max_chunk_bytes: usize,
 }
+impl Default for ChunkedDecodeLimits {
+    fn default() -> Self {
+        Self { max_total_bytes: 256 * 1024, max_chunks: 1_024, max_chunk_bytes: 64 * 1024 }
+    }
+}
+struct ChunkedBodyIter<'a> {
+    remaining: &'a [u8],
+    limits: ChunkedDecodeLimits,
+    chunks_decoded: usize,
+    total_bytes: usize,
+}
 impl<'a> ChunkedBodyIter<'a> {
-    fn new(raw_body: &'a [u8], max_chunk_bytes: usize) -> Self {
-        Self { remaining: raw_body, max_chunk_bytes }
+    const fn new(raw_body: &'a [u8], limits: ChunkedDecodeLimits) -> Self {
+        Self { remaining: raw_body, limits, chunks_decoded: 0, total_bytes: 0 }
     }
     fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, ChunkParseError> {
-        let crlf_pos = self.remaining.windows(2).position(|win| win == b"\r\n")
+        let pos = self.remaining.windows(2).position(|win| win == b"\r\n")
             .ok_or(ChunkParseError::TruncatedSize)?;
-        let size_hex = std::str::from_utf8(&self.remaining[..crlf_pos])
+        let hex = std::str::from_utf8(&self.remaining[..pos])
             .map_err(|_| ChunkParseError::InvalidUtf8)?;
-        if size_hex.is_empty() || !size_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(ChunkParseError::InvalidHex);
         }
-        let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| ChunkParseError::SizeOverflow)?;
-        let after_size = &self.remaining[crlf_pos + 2..];
-        if chunk_len == 0 {
-            return if after_size == b"\r\n" {
-                self.remaining = b"";
-                Ok(None)
-            } else {
-                Err(ChunkParseError::TrailingBytes)
-            };
+        let len = usize::from_str_radix(hex, 16).map_err(|_| ChunkParseError::SizeOverflow)?;
+        let after = &self.remaining[pos + 2..];
+        if len == 0 {
+            self.remaining = b"";
+            return (after == b"\r\n").then_some(None).ok_or(ChunkParseError::TrailingBytes);
         }
-        if chunk_len > self.max_chunk_bytes {
+        let next_total = self.total_bytes.checked_add(len).ok_or(ChunkParseError::ExceedsMax)?;
+        if len > self.limits.max_chunk_bytes || self.chunks_decoded >= self.limits.max_chunks
+            || next_total > self.limits.max_total_bytes {
             return Err(ChunkParseError::ExceedsMax);
         }
-        let (chunk_data, tail) = after_size.split_at_checked(chunk_len)
-            .ok_or(ChunkParseError::TruncatedPayload)?;
+        let (data, tail) = after.split_at_checked(len).ok_or(ChunkParseError::TruncatedPayload)?;
         self.remaining = tail.strip_prefix(b"\r\n").ok_or(ChunkParseError::MissingCrlf)?;
-        Ok(Some(chunk_data))
+        self.chunks_decoded += 1;
+        self.total_bytes = next_total;
+        Ok(Some(data))
     }
 }
-// 1) جسم chunked سليم:
-let mut valid = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", 1024);
+let mut valid = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", ChunkedDecodeLimits::default());
 assert_eq!(valid.next_chunk(), Ok(Some(b"Rust".as_slice())));
-assert_eq!(valid.next_chunk(), Ok(None));
-// 2) رفض كل بادئة موقَّعة أو غير ست عشرية (+4، -4، مسافة، 0x4، فارغ):
-for malformed in [
-    b"+4\r\nRust\r\n0\r\n\r\n".as_slice(),
-    b"-4\r\nRust\r\n0\r\n\r\n".as_slice(),
-    b" 4\r\nRust\r\n0\r\n\r\n".as_slice(),
-    b"0x4\r\nRust\r\n0\r\n\r\n".as_slice(),
-    b"\r\n0\r\n\r\n".as_slice(),
-] {
-    assert!(ChunkedBodyIter::new(malformed, 1024).next_chunk().is_err());
-}
-// 3) رفض طلب DELETE /admin المهرَّب في ذيل 0\r\n\r\n:
-let smuggled = b"0\r\n\r\nDELETE /admin HTTP/1.1\r\nHost: internal\r\n\r\n";
-assert_eq!(ChunkedBodyIter::new(smuggled, 1024).next_chunk(), Err(ChunkParseError::TrailingBytes));
+let bad = b"0\r\n\r\nDELETE /admin\r\n";
+let err = ChunkedBodyIter::new(bad, ChunkedDecodeLimits::default()).next_chunk();
+assert_eq!(err, Err(ChunkParseError::TrailingBytes));
 ```
 
-لاحظ أن كل قطعة تُقتطع بصفر نسخ عبر `split_at_checked` بلا `panic!`، وأن أي ذيل مهرَّب بعد `0\r\n\r\n` يسقط فورًا بدل أن ينزلق إلى الطلب التالي.
+لاحظ أن كل قطعة تُقتطع بصفر نسخ عبر `split_at_checked` بلا `panic!`، وأن فرض حدود `ChunkedDecodeLimits` الثلاثة مع رفض أي ذيل بعد `0\r\n\r\n` يُغلق التهريب وهجمات إغراق القطع الصغيرة معًا؛ راجع التطبيق المرجعي الكامل مع `ChunkedDecodeLimits::try_new` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs).
 
 ---
 

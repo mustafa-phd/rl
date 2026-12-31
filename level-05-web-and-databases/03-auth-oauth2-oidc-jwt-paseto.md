@@ -404,11 +404,7 @@ fn ct_match(got: &str, expected: &str) -> bool {
 }
 
 let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-println!(
-    "match={} | wrong={}",
-    ct_match(challenge, challenge),
-    ct_match(challenge, "wrong")
-);
+println!("match={} | wrong={}", ct_match(challenge, challenge), ct_match(challenge, "wrong"));
 // match=true | wrong=false
 ```
 
@@ -432,46 +428,56 @@ println!(
 
 ### تغليف سياسة التحقق (`OidcValidationPolicy::strict`)
 
-**المشكلة في جملة:** كشف حقول `OidcValidationPolicy` كحقول عامة (`pub`) يسمح للمستدعي بتجاوز `strict()` وتمرير `state` أو `iss` فارغين أو هامش ساعة مفرط عبر قالب الهيكل المباشر.
+**المشكلة في جملة:** إهمال أي شرط من شروط رد النداء (`state` ضد `Login CSRF`، و`nonce` ضد إعادة التشغيل، و`iss`/`aud` ضد خلط المزوّد والجمهور، و`now_unix` للتوقيت الحتمي) أو كشف الحقول كـ `pub` يسمح ببناء سياسة ناقصة أو بهامش ساعة مفرط دون إنذار.
 
-**التشبيه:** سياسة `OIDC` المغلَّفة تشبه **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات** بعد التأكد من امتلاء كل خانة إلزامية وضبط مدة الصلاحية؛ ويتوقف التشبيه عند التحقق التشفيري لأن السياسة تضبط الثوابت المتوقّعة فقط بينما يتحقق التوقيع من أصالة الرمز.
+**التشبيه:** سياسة `OIDC` المغلَّفة تشبه **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات** بعد ملء كل خانة إلزامية وختم تاريخ الفحص وحدّ الصلاحية؛ ويتوقف التشبيه عند التحقق التشفيري لأن السياسة تضبط الثوابت المتوقّعة فقط بينما يتحقق التوقيع من أصالة الرمز.
 
 ```rust
 mod oidc_policy {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum OidcError {
+        EmptyState, EmptyNonce, EmptyIssuer,
+        EmptyAudience, ExcessiveLeeway, ZeroMaxTtl,
+    }
     pub struct OidcValidationPolicy<'a> {
-        expected_iss: &'a str,
-        expected_state: &'a str,
-        leeway_secs: u64,
-        max_ttl_secs: u64,
+        expected_state: &'a str, expected_nonce: &'a str, expected_iss: &'a str,
+        expected_aud: &'a str, now_unix: u64, leeway_secs: u64, max_ttl_secs: u64,
     }
     impl<'a> OidcValidationPolicy<'a> {
         pub fn strict(
-            expected_iss: &'a str,
-            expected_state: &'a str,
-            leeway_secs: u64,
-            max_ttl_secs: u64,
-        ) -> Option<Self> {
-            if expected_iss.trim().is_empty() || expected_state.trim().is_empty() {
-                return None;
+            expected_state: &'a str, expected_nonce: &'a str, expected_iss: &'a str,
+            expected_aud: &'a str, now_unix: u64, leeway_secs: u64, max_ttl_secs: u64,
+        ) -> Result<Self, OidcError> {
+            for (val, err) in [
+                (expected_state, OidcError::EmptyState), (expected_nonce, OidcError::EmptyNonce),
+                (expected_iss, OidcError::EmptyIssuer), (expected_aud, OidcError::EmptyAudience),
+            ] {
+                if val.trim().is_empty() {
+                    return Err(err);
+                }
             }
             if leeway_secs > 30 || max_ttl_secs == 0 {
-                return None;
+                return Err(if max_ttl_secs == 0 {
+                    OidcError::ZeroMaxTtl
+                } else { OidcError::ExcessiveLeeway });
             }
-            Some(Self { expected_iss, expected_state, leeway_secs, max_ttl_secs })
-        }
-        pub fn summary(&self) -> (&'a str, &'a str, u64, u64) {
-            (self.expected_iss, self.expected_state, self.leeway_secs, self.max_ttl_secs)
+            Ok(Self {
+                expected_state, expected_nonce, expected_iss, expected_aud,
+                now_unix, leeway_secs, max_ttl_secs,
+            })
         }
     }
 }
-let policy = oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 15, 300).unwrap();
-assert_eq!(policy.summary(), ("https://idp", "st1", 15, 300));
-assert!(oidc_policy::OidcValidationPolicy::strict("https://idp", "st1", 45, 300).is_none());
+use oidc_policy::{OidcError, OidcValidationPolicy};
+let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+assert!(OidcValidationPolicy::strict("st1", "nc1", "https://idp", "app", now, 15, 300).is_ok());
+assert_eq!(
+    OidcValidationPolicy::strict("st1", " ", "https://idp", "app", now, 15, 300).err(),
+    Some(OidcError::EmptyNonce),
+);
 ```
 
-إخفاء الحقول الأربعة (`expected_iss` و`expected_state` و`leeway_secs` و`max_ttl_secs`) داخل `mod oidc_policy` يمنع بناء سياسة فارغة أو هامش ساعة مفرط مباشرةً (`E0451`)، ويفرض الباني `strict` ثوابت الأمان (`leeway_secs <= 30` و`max_ttl_secs > 0`) قبل إتاحة السياسة.
-
-راجع التنفيذ المرجعي الكامل بجميع الحقول الثمانية في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
+إخفاء الحقول داخل `mod oidc_policy` يمنع بناءها مباشرة (خطأ حقل خاص)، ويفرض `strict` المعاملات السبعة معًا مع خطأ مهيكل `OidcError` يميّز سبب الرفض بدقة (`EmptyNonce`، `ExcessiveLeeway`، `ZeroMaxTtl`) بدل `Option` صامت؛ راجع التنفيذ المرجعي الكامل في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
 
 لكن ماذا لو لم يكن هناك متصفح أصلًا — كخادم يتحدث مع خادم آخر أو سكربت سطر أوامر؟ لنجمع الصورة الكاملة في مصفوفة اختيار واضحة.
 
@@ -556,12 +562,9 @@ fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {
     }
     Ok(())
 }
-
 assert_eq!(check_scope(&[], "orders:write"), Err(401));
 assert_eq!(check_scope(&["orders:read"], "orders:write"), Err(403));
 assert_eq!(check_scope(&["orders:read", "orders:write"], "orders:write"), Ok(()));
-println!("scope guard ok");
-// scope guard ok
 ```
 
 فصل فحص فراغ `granted` (`Err(401)`) عن غياب الصلاحية `required` (`Err(403)`) يحفظ التمييز القياسي بين غياب المصادقة وقصور التفويض.

@@ -145,8 +145,8 @@ def collect_companion_public_api(
     generic_exempt: Set[str],
 ) -> CompanionPublicApi:
     """Discover all non-exempt public types (`struct`/`enum`/`trait`), `pub const`
-    symbols, public inherent method signatures, and free `pub fn` signatures from
-    a companion crate using `get_rust_symbol_index`."""
+    symbols, public inherent method and associated function signatures, and free
+    `pub fn` signatures from a companion crate using `get_rust_symbol_index`."""
     src_dir = repo_root / src_rel
     if not snapshot_is_dir(src_dir):
         return CompanionPublicApi(types={}, consts={}, methods={})
@@ -218,8 +218,6 @@ def collect_companion_public_api(
                 ):
                     continue
                 norm_params = normalize_method_param_types(fn.param_types)
-                if not norm_params or norm_params[0] not in {"self", "&self", "&mut self"}:
-                    continue
                 owner = fn.owner
             elif fn.kind == "free":
                 if (
@@ -308,9 +306,9 @@ def check_lesson_method_signature_parity(
     companion_methods: Dict[Tuple[str, str], Tuple[CompanionMethodSignature, ...]],
     errors: List[str],
 ) -> None:
-    """Compare inherent method and free function signatures shown in lesson Rust blocks
-    against companion crate public definitions (name, receiver mutability, parameter
-    types, and normalized return type)."""
+    """Compare inherent method, associated function, and free function signatures
+    shown in lesson Rust blocks against companion crate public definitions (name,
+    receiver mutability, parameter types, and normalized return type)."""
     if not companion_methods:
         return
 
@@ -330,10 +328,15 @@ def check_lesson_method_signature_parity(
             for fn in block_sym.functions:
                 if fn.in_trait_impl or fn.in_cfg_test:
                     continue
+                actual_params = normalize_method_param_types(fn.param_types)
                 if fn.kind == "impl" and fn.owner:
                     key = (fn.owner, fn.name)
                     label_prefix = f"{fn.owner}::"
-                    fn_kind_label = "method"
+                    has_receiver = bool(
+                        actual_params
+                        and actual_params[0] in {"self", "&self", "&mut self"}
+                    )
+                    fn_kind_label = "method" if has_receiver else "associated function"
                 elif fn.kind == "free" and fn.name != "main":
                     key = ("", fn.name)
                     label_prefix = ""
@@ -343,7 +346,6 @@ def check_lesson_method_signature_parity(
                 expected_sigs = companion_methods.get(key)
                 if not expected_sigs:
                     continue
-                actual_params = normalize_method_param_types(fn.param_types)
                 actual_return = normalize_type_expr(fn.return_type)
                 if any(
                     sig.param_types == actual_params and sig.return_type == actual_return
