@@ -35,7 +35,7 @@ from verifier.markdown_checks import (
     verify_prose_acronym_coverage,
     verify_rust_block_length,
 )
-from verifier.rust_audit import close_snapshot_audit_worker
+from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
     verify_concurrency_limit_per_route_guardrail,
     verify_duplicate_ct_eq_definitions,
@@ -253,7 +253,6 @@ def run_markdown_files_phase(
         and active_snap is not None
     )
     if use_fork and active_snap is not None:
-        close_snapshot_audit_worker(active_snap)
         _FORK_MD_CTX = (
             lesson_set,
             repo_root,
@@ -266,7 +265,10 @@ def run_markdown_files_phase(
         )
         try:
             ctx = multiprocessing.get_context("fork")
-            with ctx.Pool(processes=workers) as pool:
+            with ctx.Pool(
+                processes=workers,
+                initializer=detach_inherited_audit_workers,
+            ) as pool:
                 for local_stats, local_errors, local_pending in pool.map(
                     _fork_verify_markdown_file, all_files
                 ):

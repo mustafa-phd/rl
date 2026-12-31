@@ -13,6 +13,7 @@ from verifier.core import Stats, extract_fenced_blocks
 from verifier.exercise_checks import collect_exercise_drill_prewarm_literals
 from verifier.markdown_checks import parse_source_url_levels
 from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit.lex_rust2024_via import prewarm_extra_audit_inputs
 from verifier.snapshot import RepoSnapshot, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, use_snapshot
 
 
@@ -24,6 +25,48 @@ def _matches_only_levels(
         return False
     top = rel.parts[0].lower()
     return any(top == lv or top.startswith(lv + "-") for lv in only_levels)
+
+
+def _collect_extra_ast_prewarm_requests(
+    snapshot: RepoSnapshot,
+) -> List[tuple[str, tuple[str, ...], bool, Optional[str]]]:
+    """Collect extra `(source, checks, skip_cfg_test, crate_id)` requests not covered by default `.rs` batch."""
+    reqs: List[tuple[str, tuple[str, ...], bool, Optional[str]]] = []
+    for rs_path in snapshot.rs_files:
+        rel = snapshot.rel_posix(rs_path) or ""
+        text = snapshot_read_text(rs_path)
+        checks_no_skip: List[str] = []
+        parts = rel.split("/")
+        if len(parts) >= 4 and parts[2] == "src":
+            if parts[0] == "examples" or (
+                parts[0] == "exercises"
+                and parts[1].startswith("ex-")
+                and not parts[1].startswith("ex-guard-")
+                and parts[1] != "ex-ast-core"
+            ):
+                checks_no_skip.append("newtype_privacy")
+        if (
+            parts[0] == "exercises"
+            and len(parts) >= 4
+            and parts[1].startswith("ex-")
+            and not parts[1].startswith("ex-guard-")
+            and parts[1] != "ex-ast-core"
+            and parts[2] in ("src", "tests")
+            and "ui" not in parts
+        ):
+            checks_no_skip.append("api_guard_calls")
+        if (
+            (rs_path.name.startswith("allocation_budgets") and rs_path.name.endswith(".rs"))
+            or "HEX" in text
+            or "hex_nibble" in text
+            or "global_allocator" in text
+        ):
+            checks_no_skip.append("primitives_boilerplate")
+        if checks_no_skip:
+            reqs.append((text, tuple(checks_no_skip), False, None))
+        if "ZeroizeOnDrop" in text:
+            reqs.append((text, ("generic_zeroize_on_drop",), True, None))
+    return reqs
 
 
 def _prewarm_standard_audit_cache(
@@ -52,19 +95,19 @@ def _prewarm_standard_audit_cache(
             *_matching_exercise_crate_dirs(repo_root, only_levels),
         ]
         scoped_crate_ids = [snapshot_rel_posix(d, repo_root) for d in scoped_dirs]
-    drill_literals: Sequence[str] = ()
-    if not only_levels:
-        drill_literals = collect_exercise_drill_prewarm_literals(
-            repo_root, skip_compile=skip_compile
-        )
     cli_mod.prewarm_snapshot_snippets(  # type: ignore[attr-defined]
         snapshot,
         prewarm_bodies,
         include_security_checks=True,
         include_rs_files=(not only_levels) or bool(scoped_crate_ids),
-        structural_only_snippets=drill_literals,
         rs_crate_ids=scoped_crate_ids,
     )
+    if not only_levels:
+        drill_literals = collect_exercise_drill_prewarm_literals(
+            repo_root, skip_compile=skip_compile
+        )
+        extra_ast_reqs = _collect_extra_ast_prewarm_requests(snapshot)
+        prewarm_extra_audit_inputs(snapshot, drill_literals, extra_ast_reqs)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

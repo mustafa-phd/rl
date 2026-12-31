@@ -8,7 +8,7 @@ from typing import Dict, List, Set
 
 from verifier.rust_audit import (
     extract_fn_body_spans,
-    mask_rust_literals,
+    lex_rust2024_via_audit,
     strip_cfg_test_via_audit,
     strip_line_comments,
 )
@@ -245,7 +245,7 @@ def verify_borrowed_semaphore_spawn_blocking_guard(
             if "spawn_blocking" not in source or "acquire(" not in source:
                 continue
             stripped = strip_cfg_test_via_audit(source)
-            masked = strip_line_comments(mask_rust_literals(stripped))
+            masked = lex_rust2024_via_audit(stripped).masked_code
             for fn_name, start, end in extract_fn_body_spans(masked):
                 body = masked[start:end]
                 if _BORROWED_SEMAPHORE_ACQUIRE_RE.search(body) and _SPAWN_BLOCKING_CALL_RE.search(
@@ -289,9 +289,9 @@ def verify_minicms_projection_and_credential_guards(
     if not snapshot_is_file(public_rs):
         return
     public_source = snapshot_read_text(public_rs)
-    public_stripped = strip_line_comments(
-        mask_rust_literals(strip_cfg_test_via_audit(public_source))
-    )
+    public_stripped = lex_rust2024_via_audit(
+        strip_cfg_test_via_audit(public_source)
+    ).masked_code
     for fn_name, start, end in extract_fn_body_spans(public_stripped):
         body = public_stripped[start:end]
         if fn_name == "list_public_posts_html" and "list_published_contents" in body:
