@@ -47,6 +47,7 @@ SLOW_TEST_MODULES: dict[str, str] = {
     "test_cargo_checks_05.py": "cargo workspace verification (>15s)",
     "test_cargo_checks_09.py": "cargo external-crate compilation (>120s cold)",
     "test_cargo_checks_10.py": "cargo workspace/external verification",
+    "test_ex06_reference_solution.py": "cargo test/doc verification for Level 6 reference solutions",
     "test_exercise_checks_01.py": "rustc/cargo drill and compile-fail doctest verification (48 subprocesses)",
     "test_exercise_checks_07.py": "exercise cargo/rustc verification (~40-60s)",
     "test_exercise_checks_13.py": "full-repo exercise SLOC/encapsulation scan (~30s)",

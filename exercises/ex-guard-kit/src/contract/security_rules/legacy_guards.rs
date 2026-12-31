@@ -389,8 +389,15 @@ fn eval_tainted_ct_check_inner(
         .filter(|&h| h != "black_box")
         .collect();
     if !non_bb_helpers.is_empty() {
-        let allowed_paths: Vec<[&str; 2]> = non_bb_helpers.iter().map(|&h| ["crate", h]).collect();
-        let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
+        let allowed_two_seg: Vec<[&str; 2]> = non_bb_helpers
+            .iter()
+            .flat_map(|&h| [["crate", h], ["super", h]])
+            .collect();
+        let mut allowed_slices: Vec<&[&str]> =
+            allowed_two_seg.iter().map(|p| p.as_slice()).collect();
+        if non_bb_helpers.contains(&"constant_time_eq") {
+            allowed_slices.push(&["crate", "auth_access", "constant_time_eq"]);
+        }
         check_symbol_shadowing(
             parsed,
             label,

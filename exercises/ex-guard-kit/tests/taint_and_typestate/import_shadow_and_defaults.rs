@@ -384,3 +384,106 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         );
     }
 }
+
+#[test]
+fn tainted_ct_method_allows_super_and_auth_access_imports_but_rejects_shadowing() {
+    let contract = DrillContract::new("src/modern_auth/webauthn_totp.rs")
+        .require_tainted_ct_method(
+            "WebAuthnVerifier",
+            "verify_assertion",
+            &[],
+            &[],
+            &[],
+            &["rp_id_hash", "expected_rp_id_hash"],
+            &["lab_ct_eq", "constant_time_eq", "ct_eq"],
+            false,
+            false,
+        );
+
+    let mk_src = |header: &str, call: &str| {
+        format!(
+            "{header}\nimpl WebAuthnVerifier {{\n    pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {{\n        if !{call}(&input.rp_id_hash, &self.expected_rp_id_hash) {{\n            return Err(WebAuthnError::RpIdHashMismatch);\n        }}\n        Ok(())\n    }}\n}}\n"
+        )
+    };
+
+    for (desc, src) in [
+        (
+            "use super::lab_ct_eq",
+            mk_src("use super::lab_ct_eq;", "lab_ct_eq"),
+        ),
+        (
+            "use crate::lab_ct_eq",
+            mk_src("use crate::lab_ct_eq;", "lab_ct_eq"),
+        ),
+        (
+            "use crate::auth_access::constant_time_eq",
+            mk_src(
+                "use crate::auth_access::constant_time_eq;",
+                "constant_time_eq",
+            ),
+        ),
+        (
+            "direct super::lab_ct_eq call",
+            mk_src("", "super::lab_ct_eq"),
+        ),
+        (
+            "direct crate::auth_access::constant_time_eq call",
+            mk_src("", "crate::auth_access::constant_time_eq"),
+        ),
+    ] {
+        assert!(
+            contract.verify(&src).is_ok(),
+            "require_tainted_ct_method must accept {desc}: {:?}",
+            contract.verify(&src)
+        );
+    }
+
+    for (desc, src) in [
+        (
+            "aliased super import",
+            mk_src("use super::fake_eq as lab_ct_eq;", "lab_ct_eq"),
+        ),
+        (
+            "aliased auth_access import",
+            mk_src(
+                "use crate::auth_access::other as constant_time_eq;",
+                "constant_time_eq",
+            ),
+        ),
+        (
+            "decoy crate module import",
+            mk_src("use crate::decoy::lab_ct_eq;", "lab_ct_eq"),
+        ),
+        (
+            "decoy super module import",
+            mk_src("use super::decoy::lab_ct_eq;", "lab_ct_eq"),
+        ),
+        (
+            "decoy module constant_time_eq import",
+            mk_src("use crate::decoy::constant_time_eq;", "constant_time_eq"),
+        ),
+        (
+            "non-std super glob import",
+            mk_src("use super::*;", "lab_ct_eq"),
+        ),
+        (
+            "local fn lab_ct_eq definition",
+            mk_src(
+                "fn lab_ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }",
+                "lab_ct_eq",
+            ),
+        ),
+        (
+            "local fn constant_time_eq definition",
+            mk_src(
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }",
+                "constant_time_eq",
+            ),
+        ),
+    ] {
+        assert!(
+            contract.verify(&src).is_err(),
+            "require_tainted_ct_method must reject {desc}"
+        );
+    }
+}

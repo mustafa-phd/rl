@@ -233,7 +233,7 @@ impl<'a> CacheKeyPolicy<'a> {
 }
 
 /// يبني مفتاح تخزين مؤقت معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning**
-/// و **Web Cache Deception** بـ [`ProtocolError::CachePolicyViolation`].
+/// و **Web Cache Deception** بـ [`CacheError::CachePolicyViolation`].
 ///
 /// القواعد المطلوبة:
 /// 1. **الطرق المسموحة و `Fat GET/HEAD`:** اقبل `GET` و `HEAD` فقط (بعد `to_ascii_uppercase()`)،
@@ -275,7 +275,7 @@ pub fn canonicalize_cache_key(
 // ============================================================================
 
 /// يتحقق من سياسة ترويسات استجابة التخزين المؤقت (`Cache-Control` و `Vary`) ويعيد
-/// [`ProtocolError::CachePolicyViolation`] عند أي مخالفة أو صيغة مشوّهة.
+/// [`CacheError::CachePolicyViolation`] عند أي مخالفة أو صيغة مشوّهة.
 ///
 /// القواعد المطلوبة:
 /// 1. **تحليل `Cache-Control` وفق `RFC 9111 §5.2`** (`cache-directive = token [ "=" ( token / quoted-string ) ]`):

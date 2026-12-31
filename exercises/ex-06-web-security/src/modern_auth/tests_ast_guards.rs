@@ -189,6 +189,50 @@ fn assert_webauthn_negative_ast_guard_cases() {
             }
             "#,
         ),
+        (
+            "aliased import shadowing lab_ct_eq",
+            r#"use core::cmp::PartialEq::eq as lab_ct_eq;
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
+                    let _ = __ast_fragment_only;
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err(WebAuthnError::RpIdHashMismatch); }
+                    Ok(())
+                }
+            }"#,
+        ),
+        (
+            "decoy module import for lab_ct_eq",
+            r#"use crate::decoy::lab_ct_eq;
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
+                    let _ = __ast_fragment_only;
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err(WebAuthnError::RpIdHashMismatch); }
+                    Ok(())
+                }
+            }"#,
+        ),
+        (
+            "decoy super module import for constant_time_eq",
+            r#"use super::decoy::constant_time_eq;
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
+                    let _ = __ast_fragment_only;
+                    if !constant_time_eq(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err(WebAuthnError::RpIdHashMismatch); }
+                    Ok(())
+                }
+            }"#,
+        ),
+        (
+            "non-std super glob import",
+            r#"use super::*;
+            impl WebAuthnVerifier {
+                pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
+                    let _ = __ast_fragment_only;
+                    if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) { return Err(WebAuthnError::RpIdHashMismatch); }
+                    Ok(())
+                }
+            }"#,
+        ),
     ]);
 
     assert_remember_me_and_oauth_negative_ast_guard_cases();
@@ -417,6 +461,21 @@ pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
     let valid_parsed = ex_guard_kit::ParsedSource::parse(valid_src).expect("valid_src parses");
     assert_verify_assertion_constant_time(&valid_parsed)
         .expect("valid verify_assertion with origin != must pass");
+    for (label, import_line, call_name) in [
+        ("use super::lab_ct_eq", "use super::lab_ct_eq;", "lab_ct_eq"),
+        (
+            "use crate::auth_access::constant_time_eq",
+            "use crate::auth_access::constant_time_eq;",
+            "constant_time_eq",
+        ),
+    ] {
+        let imported = ex_guard_kit::ParsedSource::parse(&format!(
+            "{import_line}\nimpl WebAuthnVerifier {{ pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {{ let _ = __ast_fragment_only; if !{call_name}(&input.rp_id_hash, &self.expected_rp_id_hash) {{ return Err(WebAuthnError::RpIdHashMismatch); }} Ok(()) }} }}"
+        ))
+        .expect("imported verify_assertion parses");
+        assert_verify_assertion_constant_time(&imported)
+            .unwrap_or_else(|e| panic!("valid verify_assertion with `{label}` must pass: {e}"));
+    }
     assert_verify_and_rotate_constant_time(&valid_parsed)
         .expect("valid direct verify_and_rotate + verify_and_rotate_at must pass");
     assert_verify_callback_constant_time(&valid_parsed)
