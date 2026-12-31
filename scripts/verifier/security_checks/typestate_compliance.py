@@ -67,17 +67,17 @@ _PRIVATE_BOUND_PATH_RE = re.compile(r"\b(?:sealed|private)::[A-Za-z_]\w*")
 _DERIVE_DEFAULT_STRUCT_RE = re.compile(
     r"((?:#\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)\s*<([^>]+)>", re.S
 )
-_DERIVE_ATTR_RE = re.compile(r"#\[\s*derive\s*\(([^)]*)\)\s*\]", re.S)
+_DERIVE_ATTR_RE = re.compile(r"(?:#\s*\[\s*|,\s*)derive\s*\(([^)]*)\)", re.S)
 _LEASED_JOB_STRUCT_RE = re.compile(
     r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+LeasedJob\b\s*\{", re.S
 )
 _LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
 _LEVEL20_CAPABILITY_STRUCT_RE = re.compile(
-    r"((?:#\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease)\b",
+    r"((?:#\s*\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease)\b",
     re.S,
 )
 _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE = re.compile(
-    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease)\b"
+    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease)\b"
 )
 _LEVEL20_AFFINE_TOKENS = (
     "ZeroTrustAccessToken",
@@ -85,8 +85,18 @@ _LEVEL20_AFFINE_TOKENS = (
     "Http2StreamGuard",
     "Http2ResetGuard",
     "DhcpLease",
+    "QueueLease",
 )
-_LEVEL20_PRIVATE_FIELD_TYPES = ("DhcpLease", "BackendNode")
+_LEVEL20_PRIVATE_FIELD_TYPES = (
+    "QueueLease",
+    "MultipartUploadGuard",
+    "Http2StreamGuard",
+    "Http2ResetGuard",
+    "ZeroTrustAccessToken",
+    "S3PresignedEnvelope",
+    "DhcpLease",
+    "BackendNode",
+)
 _PEER_ADDR_ASSIGN_RE = re.compile(r"\bself\s*\.\s*peer_addr\s*=(?!=)")
 _QUIC_PEER_ADDR_ALLOWED = frozenset({"new", "with_limits", "validate_retry_token"})
 

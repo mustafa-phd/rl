@@ -130,6 +130,22 @@ fn outbound_gateway_blocks_suffixes_and_non_https_ports() {
         &unnormalized
     ));
     assert!(!allow_gateway_egress("c2.test.", 443, &unnormalized));
+    // Empty and dot-only entries in blocked_suffixes must be ignored after trimming
+    assert!(allow_gateway_egress(
+        "api.corp.example",
+        443,
+        &["", ".", ".."]
+    ));
+    assert!(allow_gateway_egress(
+        "api.corp.example",
+        443,
+        &["", ".", "..", "evil.example"]
+    ));
+    assert!(!allow_gateway_egress(
+        "sub.evil.example",
+        443,
+        &["", ".", "..", "evil.example"]
+    ));
     assert!(allow_gateway_egress("notevil.example", 443, &blocked));
     assert!(!allow_gateway_egress("api.corp.example", 80, &blocked));
 }
