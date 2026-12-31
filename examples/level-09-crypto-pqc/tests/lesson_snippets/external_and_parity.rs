@@ -83,6 +83,21 @@ fn l91_differential_parity_against_companion_framing_crate() {
 #[test]
 fn l92_ext_snippets_and_differential_parity_against_companion_aead_and_hkdf() {
     assert_eq!(l92_ext_aes_gcm_demo::run(), Ok(()));
+    let demo_key = aead::SecretKey::new([0x42u8; 32]);
+    let demo_iv = [0x24u8; 12];
+    let demo_aad = b"v1|c2s|seq=1";
+    let (demo_out_nonce, _) = AesGcmNonceCounter::new(demo_iv)
+        .next_nonce()
+        .expect("companion AES-256-GCM outbound nonce");
+    let mut demo_ct = aead::seal_aes_256_gcm(&demo_key, demo_out_nonce, demo_aad, b"pay:500")
+        .expect("companion AES-256-GCM seal");
+    assert_eq!(demo_ct.len(), 23);
+    let demo_in_nonce = aead::derive_inbound_nonce(&demo_iv, 0);
+    let demo_pt = aead::open_aes_256_gcm(&demo_key, &demo_in_nonce, demo_aad, &demo_ct, 64)
+        .expect("companion AES-256-GCM open");
+    assert_eq!(demo_pt.as_slice(), b"pay:500");
+    demo_ct[0] ^= 0x01;
+    assert!(aead::open_aes_256_gcm(&demo_key, &demo_in_nonce, demo_aad, &demo_ct, 64).is_err());
 
     let tag = [0x5Au8; 32];
     let mut bad_tag = tag;
@@ -272,6 +287,17 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
 
     // 2) PASETO v4.local external demo
     assert!(l92b_ext_paseto_v4_local_demo::run().is_ok());
+    let local_key = tokens::PasetoLocalKey::new([0x42u8; 32]);
+    let outbound_nonce =
+        tokens::PasetoLocalOutboundNonce::generate().expect("generate PASETO v4.local nonce");
+    let token =
+        tokens::seal_paseto_v4_local(&local_key, outbound_nonce, b"user-42", b"k1", b"acme")
+            .expect("companion PASETO v4.local seal");
+    let (plaintext, footer) = tokens::open_paseto_v4_local(&local_key, token.as_str(), b"acme")
+        .expect("companion PASETO v4.local open");
+    assert_eq!(plaintext.as_slice(), b"user-42");
+    assert_eq!(footer.as_slice(), b"k1");
+    assert!(tokens::open_paseto_v4_local(&local_key, token.as_str(), b"evil").is_err());
 
     // 3) PKCE S256 differential parity (RFC 7636 Appendix B + edge cases)
     let rfc_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

@@ -139,7 +139,7 @@ println!("active={} g1={goaway_1} g2={goaway_2} next={goaway_next_win}", guard.a
 **لماذا يمنع تخصيص الموارد المرتبط بعمر الكائن (`RAII`) مع `!Clone` ونافذة `MonotonicWatermark` التسريب والالتفاف معًا؟**
 لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة.
 
-وفي الوقت نفسه، يُثبّت `monotonic_now` أي تراجع في الساعة عند أعلى ثانية مرصودة كي لا يتمكّن المهاجم من تصفير `resets` قبل بلوغ `window_secs`، بينما يفتح انقضاء النافذة (`monotonic_now.saturating_sub(start) >= window_secs`) عدّادًا جديدًا بأمان مع `saturating_add(1)` لمنع فيض العدّاد.
+وفي الوقت نفسه، يُثبّت `now` (المحسوب عبر `last_sec.get().max(raw_now_sec)`) أي تراجع في الساعة عند أعلى ثانية مرصودة كي لا يتمكّن المهاجم من تصفير `resets` قبل بلوغ `self.guard.window_secs`، بينما يعالج التعبير `start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs)` فتح النافذة الأولى (`None`) أو انقضاء النافذة الحالية ليبدأ عدّادًا جديدًا بأمان مع `saturating_add(1)` لمنع فيض العدّاد.
 
 ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
 

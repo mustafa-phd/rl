@@ -703,9 +703,11 @@ impl StreamBufferGuard {
 
 **لماذا نجمع قواعد التسمّم والضغط الخلفي في آلة حالة صارمة؟** في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs) تتّحد مسؤوليتا فحص الترويسة (`MiniDecoder`) وحراسة المخزن ونهاية التدفق (`StreamBufferGuard`) داخل حالة واحدة.
 
-يطبّق `feed` ضغطًا خلفيًا قابلًا للاسترداد (`BufferOverflow` بلا تسميم) بينما يحرّك `consume_frame` المؤشّر `pos`، وتغلق `self.poison(...)` الآلة نهائيًا عند أي بتر عند نهاية التدفق أو خطأ ترويسة قاتل (`Fail-Closed`).
+يطبّق `feed` ضغطًا خلفيًا قابلًا للاسترداد (`BufferOverflow` بلا تسميم) بينما يحرّك `consume_frame` المؤشّر `pos`، وتُسمّم `StreamBufferGuard::finish` الحالة مباشرةً بضبط `self.poisoned = true` وتفريغ المخزن عند وجود بايتات مبتورة في نهاية التدفق.
 
-تعيد الآلة إطارًا مملوكًا من نوع `OwnedFrame` وفق إصدار `PROTOCOL_VERSION` وبسقوف `MAX_FRAME_LEN` و`DEFAULT_DECODER_MAX_BUF` في [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
+وبالمثل يستدعي المحلّل الكامل دالة `FrameDecoder::poison(&mut self)` (بلا معاملات) في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) لإغلاق الآلة نهائيًا (`Fail-Closed`) عند أي بتر في `finish` أو خطأ ترويسة قاتل.
+
+وتعيد `FrameDecoder::next_frame` في [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) النتيجة `Result<Option<Frame<'_>>, DecodeError>` بإطار مستعار صفريّ النسخ (ويمكن تحويله عند الحاجة إلى `OwnedFrame` عبر `From<Frame<'_>>`) وفق إصدار `PROTOCOL_VERSION` وبسقوف `MAX_FRAME_LEN` و`DEFAULT_DECODER_MAX_BUF`.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
