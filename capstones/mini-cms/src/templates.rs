@@ -22,7 +22,9 @@ pub fn generate_csp_nonce() -> Result<CspNonce, CmsError> {
         token_primitives::base64url_encode_into,
         CspNonce::from_array,
     );
-    todo!("المرحلة 3: ولّد 16 بايتًا عشوائيًا من CSPRNG ورمّزها داخل `CspNonce` بطول 22 بايت على المكدس")
+    todo!(
+        "المرحلة 3: ولّد 16 بايتًا عشوائيًا من CSPRNG ورمّزها داخل `CspNonce` بطول 22 بايت على المكدس"
+    )
 }
 
 /// يبني ترويسة `Content-Security-Policy` صارمة باستخدام nonce مخصّص لكل طلب

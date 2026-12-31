@@ -16,7 +16,9 @@ use secret_primitives::SecretBuffer;
 /// - إذا بدأ بها لكن الجزء التالي ليس عددًا صحيحًا غير سالب (`u64`)، أعد `Err(400)` (طلب فاسد).
 /// - وإلا أعد `Ok(id)`.
 pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
-    todo!("استخرج معرّف المستخدم الرقمي من المسار في `parse_user_id` مع إعادة 404 أو 400 عند المخالفة")
+    todo!(
+        "استخرج معرّف المستخدم الرقمي من المسار في `parse_user_id` مع إعادة 404 أو 400 عند المخالفة"
+    )
 }
 
 /// يقرّر رمز حالة HTTP لطلب وارد مع عزل مسبار الصحة (`GET /health`) عن الضغط العكسي (`Backpressure`).
@@ -26,7 +28,9 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
 /// - أي طلب آخر عند بلوغ السعة (`in_flight >= max_concurrent`) يُرفَض فورًا بـ `503`.
 /// - عند توفر السعة: `GET /users/<id>` يُقيَّم عبر `parse_user_id` (`200` أو `400`)، وغير ذلك يعيد `404`.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
-    todo!("قرّر رمز الحالة في `admit_request` مع عزل `GET /health` عن حدود السعة وتطبيق الضغط العكسي `503`")
+    todo!(
+        "قرّر رمز الحالة في `admit_request` مع عزل `GET /health` عن حدود السعة وتطبيق الضغط العكسي `503`"
+    )
 }
 
 /// تصريح تزامن أحادي الملكية (`RAII`) يحرّر فتحة واحدة من [`ServerConcurrencyLimiter`] تلقائيًا عند الإسقاط (`Drop`).
@@ -89,7 +93,9 @@ impl ServerConcurrencyLimiter {
         _path: &str,
     ) -> Result<Option<ConcurrencyPermit>, u16> {
         let _ = (&self.in_flight, self.max_concurrent);
-        todo!("قيّم الطلب في `ServerConcurrencyLimiter::admit_route` مع عزل `GET /health` وفرض السقف العام على الخادم")
+        todo!(
+            "قيّم الطلب في `ServerConcurrencyLimiter::admit_route` مع عزل `GET /health` وفرض السقف العام على الخادم"
+        )
     }
 }
 

@@ -75,7 +75,9 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let _ = (parts, state);
-        todo!("المرحلة 5: استخرج `AuthenticatedActor` وتحقّق من ترويسة `x-csrf-token` المقترنة بالجلسة")
+        todo!(
+            "المرحلة 5: استخرج `AuthenticatedActor` وتحقّق من ترويسة `x-csrf-token` المقترنة بالجلسة"
+        )
     }
 }
 

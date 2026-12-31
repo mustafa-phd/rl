@@ -31,7 +31,9 @@ pub struct CmsStore {
 impl CmsStore {
     /// يفتح قاعدة بيانات SQLite في الذاكرة عبر `libsql` ويشغّل جميع الترحيلات.
     pub async fn open_in_memory() -> Result<Self, CmsError> {
-        todo!("المرحلة 1: افتح قاعدة بيانات `libsql` في الذاكرة وفعّل `foreign_keys` ثم شغّل الترحيلات")
+        todo!(
+            "المرحلة 1: افتح قاعدة بيانات `libsql` في الذاكرة وفعّل `foreign_keys` ثم شغّل الترحيلات"
+        )
     }
 
     /// يفتح قاعدة بيانات SQLite على القرص بوضع WAL مع كاتب متسلسل ومسبح قراءة محدود.
@@ -80,7 +82,5 @@ pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
 
 /// يعيد الطابع الزمني الحالي (Unix) بالثواني، مع فشل مغلق إذا كانت ساعة النظام غير صالحة.
 pub fn current_unix_secs() -> Result<i64, CmsError> {
-    todo!(
-        "المرحلة 1: اقرأ الطابع الزمني الحالي عبر `ttl_store::SystemClock` مع فشل مغلق عند الخطأ"
-    )
+    todo!("المرحلة 1: اقرأ الطابع الزمني الحالي عبر `ttl_store::SystemClock` مع فشل مغلق عند الخطأ")
 }

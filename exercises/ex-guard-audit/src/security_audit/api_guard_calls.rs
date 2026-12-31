@@ -3,6 +3,7 @@
 //! and `#[cfg(test)]` files.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{
@@ -29,10 +30,9 @@ const GUARD_METHODS: &[&str] = &[
     "struct_all_fields_private",
 ];
 
-#[derive(Clone)]
 pub(super) struct PendingBoolGuard {
     pub(super) kind: &'static str,
-    pub(super) names: Vec<String>,
+    pub(super) names: Rc<[String]>,
     pub(super) line: usize,
     pub(super) inverted: bool,
 }
@@ -55,10 +55,10 @@ impl VisitCtx {
 pub(super) struct GuardCallCollector {
     pub(super) consts: HashMap<String, Vec<String>>,
     pub(super) locals: Vec<(String, Vec<String>)>,
-    pub(super) pending_bools: Vec<(String, Vec<PendingBoolGuard>)>,
+    pub(super) pending_bools: Vec<(Rc<str>, Vec<PendingBoolGuard>)>,
     pub(super) shadow_types: HashSet<String>,
-    pub(super) shadow_methods: HashSet<String>,
-    pub(super) shadow_vars: Vec<(String, bool)>,
+    pub(super) shadow_methods: HashSet<&'static str>,
+    pub(super) shadow_vars: Vec<(Rc<str>, bool)>,
     pub(super) findings: Vec<SecurityAuditFinding>,
 }
 
@@ -75,7 +75,7 @@ impl GuardCallCollector {
         self.shadow_vars
             .iter()
             .rev()
-            .find_map(|(k, is_sh)| (k == name).then_some(*is_sh))
+            .find_map(|(k, is_sh)| (k.as_ref() == name).then_some(*is_sh))
             .unwrap_or(false)
     }
 
@@ -158,7 +158,7 @@ impl GuardCallCollector {
                     if !names.is_empty() {
                         return vec![PendingBoolGuard {
                             kind: "non_exhaustive",
-                            names,
+                            names: Rc::from(names),
                             line,
                             inverted,
                         }];
@@ -168,7 +168,7 @@ impl GuardCallCollector {
                     if !names.is_empty() {
                         return vec![PendingBoolGuard {
                             kind: "newtype_private",
-                            names,
+                            names: Rc::from(names),
                             line,
                             inverted,
                         }];
@@ -205,13 +205,13 @@ impl GuardCallCollector {
                             .pending_bools
                             .iter()
                             .rev()
-                            .find_map(|(k, v)| (k == name).then_some(v))
+                            .find_map(|(k, v)| (k.as_ref() == name).then_some(v))
                         {
                             return list
                                 .iter()
                                 .map(|g| PendingBoolGuard {
                                     kind: g.kind,
-                                    names: g.names.clone(),
+                                    names: Rc::clone(&g.names),
                                     line: g.line,
                                     inverted: g.inverted ^ inverted,
                                 })
@@ -261,23 +261,54 @@ impl GuardCallCollector {
     }
 
     fn record(&mut self, kind: &'static str, name: String, line: usize) {
-        if name.is_empty()
-            || self
-                .findings
-                .iter()
-                .any(|f| f.kind == kind && f.item_name == name)
-        {
-            return;
-        }
-        let detail = format!("api-guard-call: {kind}({name})");
-        self.findings.push(SecurityAuditFinding {
-            audit: "api_guard_calls",
-            kind,
-            line,
-            item_name: name,
-            detail,
-        });
+        record_finding(&mut self.findings, kind, name, line);
     }
+}
+
+pub(super) fn record_finding(
+    findings: &mut Vec<SecurityAuditFinding>,
+    kind: &'static str,
+    name: String,
+    line: usize,
+) {
+    if name.is_empty()
+        || findings
+            .iter()
+            .any(|f| f.kind == kind && f.item_name == name)
+    {
+        return;
+    }
+    let detail = format!("api-guard-call: {kind}({name})");
+    findings.push(SecurityAuditFinding {
+        audit: "api_guard_calls",
+        kind,
+        line,
+        item_name: name,
+        detail,
+    });
+}
+
+pub(super) fn record_finding_str(
+    findings: &mut Vec<SecurityAuditFinding>,
+    kind: &'static str,
+    name: &str,
+    line: usize,
+) {
+    if name.is_empty()
+        || findings
+            .iter()
+            .any(|f| f.kind == kind && f.item_name == name)
+    {
+        return;
+    }
+    let detail = format!("api-guard-call: {kind}({name})");
+    findings.push(SecurityAuditFinding {
+        audit: "api_guard_calls",
+        kind,
+        line,
+        item_name: name.to_owned(),
+        detail,
+    });
 }
 
 /// Extracts all positive `assert_non_exhaustive`, `assert_newtype_private`, and
@@ -295,8 +326,8 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         shadow_vars: Vec::new(),
         findings: Vec::new(),
     };
-    let mut test_roots: HashSet<String> = HashSet::new();
-    let mut call_graph: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut test_roots: HashSet<Rc<str>> = HashSet::new();
+    let mut call_graph: HashMap<Rc<str>, HashSet<String>> = HashMap::new();
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
@@ -319,27 +350,28 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             }
         }
         Item::Fn(f) => {
-            let fn_id = ident_to_owned_stripped(&f.sig.ident);
+            let fn_id: Rc<str> = with_stripped_ident(&f.sig.ident, |s| Rc::from(s));
             if attrs_have_test_fn_attr(&f.attrs) {
-                test_roots.insert(fn_id.clone());
+                test_roots.insert(Rc::clone(&fn_id));
             }
             let entry = call_graph.entry(fn_id).or_default();
             collect_direct_callees_in_block(&f.block, entry);
         }
         Item::Impl(imp) => {
-            let self_name = last_type_ident(&imp.self_ty).map(ident_to_owned_stripped);
+            let mut self_name = last_type_ident(&imp.self_ty).map(ident_to_owned_stripped);
+            let is_parsed_source = self_name.as_deref() == Some("ParsedSource");
             let is_trait_impl = imp.trait_.is_some();
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    let method_id = ident_to_owned_stripped(&m.sig.ident);
-                    if GUARD_METHODS.contains(&method_id.as_str()) {
-                        if let Some(ref ty) = self_name {
-                            collector.shadow_types.insert(ty.clone());
-                            if ty == "ParsedSource" || is_trait_impl {
-                                collector.shadow_methods.insert(method_id.clone());
-                            }
-                        } else if is_trait_impl {
-                            collector.shadow_methods.insert(method_id.clone());
+                    let method_id: Rc<str> = with_stripped_ident(&m.sig.ident, |s| Rc::from(s));
+                    if let Some(&guard_method) =
+                        GUARD_METHODS.iter().find(|&&g| g == method_id.as_ref())
+                    {
+                        if let Some(ty) = self_name.take() {
+                            collector.shadow_types.insert(ty);
+                        }
+                        if is_parsed_source || is_trait_impl {
+                            collector.shadow_methods.insert(guard_method);
                         }
                     }
                     let entry = call_graph.entry(method_id).or_default();
@@ -350,9 +382,11 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
         Item::Trait(tr) => {
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti {
-                    let method_id = ident_to_owned_stripped(&m.sig.ident);
-                    if GUARD_METHODS.contains(&method_id.as_str()) {
-                        collector.shadow_methods.insert(method_id.clone());
+                    let method_id: Rc<str> = with_stripped_ident(&m.sig.ident, |s| Rc::from(s));
+                    if let Some(&guard_method) =
+                        GUARD_METHODS.iter().find(|&&g| g == method_id.as_ref())
+                    {
+                        collector.shadow_methods.insert(guard_method);
                     }
                     if let Some(block) = &m.default {
                         let entry = call_graph.entry(method_id).or_default();

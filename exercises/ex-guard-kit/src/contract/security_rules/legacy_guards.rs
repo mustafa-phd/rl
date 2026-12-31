@@ -311,6 +311,8 @@ fn evaluate_delegate_spec(
     parsed: &ParsedSource,
     label: &str,
     spec: &TaintedCtSpec,
+    target: TargetKind,
+    delegate_method: Option<&'static str>,
 ) -> Option<Result<(), String>> {
     let (
         TargetKind::Method {
@@ -318,39 +320,35 @@ fn evaluate_delegate_spec(
             method_name,
         },
         Some(delegate_name),
-    ) = (spec.target, spec.delegate_method)
+    ) = (target, delegate_method)
     else {
         return None;
     };
     if delegate_name == method_name {
         return None;
     }
-    let delegate_spec = TaintedCtSpec {
-        target: TargetKind::Method {
+    Some(eval_tainted_ct_check_inner(
+        parsed,
+        label,
+        spec,
+        TargetKind::Method {
             type_name,
             method_name: delegate_name,
         },
-        secret_param_indices: spec.secret_param_indices.clone(),
-        extra_secret_seeds: spec.extra_secret_seeds.clone(),
-        secret_producers: spec.secret_producers.clone(),
-        secret_fields: spec.secret_fields.clone(),
-        allowed_ct_helpers: spec.allowed_ct_helpers.clone(),
-        allow_inline_ct: spec.allow_inline_ct,
-        allow_unique_helper_def: spec.allow_unique_helper_def,
-        delegate_method: None,
-    };
-    Some(eval_tainted_ct_check(parsed, label, &delegate_spec))
+        None,
+    ))
 }
 
 fn body_has_tainted_short_circuit(
     parsed: &ParsedSource,
     body: &FnBody<'_>,
     spec: &TaintedCtSpec,
+    delegate_method: Option<&'static str>,
     delegate_ok: bool,
     seed_refs: &[&str],
     safe_refs: &[&str],
 ) -> bool {
-    let only_verified_delegate_in_file = match (spec.delegate_method, delegate_ok) {
+    let only_verified_delegate_in_file = match (delegate_method, delegate_ok) {
         (Some(delegate_name), true) => {
             let mut local_fns = Vec::new();
             collect_item_fn_names(&parsed.file().items, &mut local_fns);
@@ -385,6 +383,16 @@ pub(crate) fn eval_tainted_ct_check(
     label: &str,
     spec: &TaintedCtSpec,
 ) -> Result<(), String> {
+    eval_tainted_ct_check_inner(parsed, label, spec, spec.target, spec.delegate_method)
+}
+
+fn eval_tainted_ct_check_inner(
+    parsed: &ParsedSource,
+    label: &str,
+    spec: &TaintedCtSpec,
+    target: TargetKind,
+    delegate_method: Option<&'static str>,
+) -> Result<(), String> {
     if spec.allow_inline_ct {
         check_black_box_shadowing(parsed, label)?;
     }
@@ -407,13 +415,13 @@ pub(crate) fn eval_tainted_ct_check(
         UseImportPolicy::std_globs_and_paths(&allowed_slices),
         "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
     )?;
-    let (body, target_label) = resolve_target(parsed, label, spec.target)?;
+    let (body, target_label) = resolve_target(parsed, label, target)?;
     let mut local_guarded = Vec::with_capacity(spec.allowed_ct_helpers.len() + 2);
     if spec.allow_inline_ct {
         local_guarded.push("black_box");
     }
     local_guarded.extend_from_slice(&spec.allowed_ct_helpers);
-    if let Some(delegate_name) = spec.delegate_method {
+    if let Some(delegate_name) = delegate_method {
         local_guarded.push(delegate_name);
     }
     check_fn_local_shadowing(&body, &target_label, &local_guarded)?;
@@ -443,7 +451,7 @@ pub(crate) fn eval_tainted_ct_check(
         .map(|s| (*s).to_string())
         .collect();
     if spec.allow_inline_ct {
-        let root_name = match spec.target {
+        let root_name = match target {
             TargetKind::FreeFn { fn_name } => fn_name,
             TargetKind::Method { method_name, .. } => method_name,
         };
@@ -453,16 +461,24 @@ pub(crate) fn eval_tainted_ct_check(
             }
         }
     }
-    let delegate_check = evaluate_delegate_spec(parsed, label, spec);
+    let delegate_check = evaluate_delegate_spec(parsed, label, spec, target, delegate_method);
     let delegate_ok = matches!(delegate_check, Some(Ok(())));
-    if let (Some(delegate_name), true) = (spec.delegate_method, delegate_ok)
+    if let (Some(delegate_name), true) = (delegate_method, delegate_ok)
         && !safe_owned.iter().any(|s| s == delegate_name)
     {
         safe_owned.push(delegate_name.to_string());
     }
     let safe_refs: Vec<&str> = safe_owned.iter().map(String::as_str).collect();
 
-    if body_has_tainted_short_circuit(parsed, &body, spec, delegate_ok, &seed_refs, &safe_refs) {
+    if body_has_tainted_short_circuit(
+        parsed,
+        &body,
+        spec,
+        delegate_method,
+        delegate_ok,
+        &seed_refs,
+        &safe_refs,
+    ) {
         return Err(format!(
             "{target_label} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()` أو دالة مساعدة قصيرة الدائرة) على القيم السرية"
         ));
@@ -495,7 +511,7 @@ pub(crate) fn eval_tainted_ct_check(
         },
         Some(delegate_name),
         Some(delegate_res),
-    ) = (spec.target, spec.delegate_method, delegate_check)
+    ) = (target, delegate_method, delegate_check)
         && delegate_name != method_name
     {
         verify_sibling_delegation_call(

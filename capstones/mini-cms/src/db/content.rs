@@ -39,7 +39,9 @@ impl CmsStore {
             expected_version,
             require_author_id,
         );
-        todo!("المرحلة 1: ألحق مراجعة غير قابلة للتعديل مع فحص الإصدار التفاؤلي وتقييد المؤلف عند اللزوم")
+        todo!(
+            "المرحلة 1: ألحق مراجعة غير قابلة للتعديل مع فحص الإصدار التفاؤلي وتقييد المؤلف عند اللزوم"
+        )
     }
 
     /// يقرأ سجل المحتوى وآخر مراجعة له ذرّيًا في لقطة واحدة متسقة.
@@ -117,7 +119,9 @@ impl CmsStore {
         limit: i64,
     ) -> Result<Vec<PostSummaryItem>, CmsError> {
         let _ = limit;
-        todo!("المرحلة 1: استعلم عن `c.slug` و`r.title` فقط للمنشورات المنشورة داخل `PostSummaryItem`")
+        todo!(
+            "المرحلة 1: استعلم عن `c.slug` و`r.title` فقط للمنشورات المنشورة داخل `PostSummaryItem`"
+        )
     }
 
     /// يحلّ عرض منشور HTML عام باستعلام `LEFT JOIN users` واحد يعيد

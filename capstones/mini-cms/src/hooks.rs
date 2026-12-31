@@ -73,6 +73,8 @@ impl ContentHook for ForbiddenTermHook {
 
     fn on_before_publish(&self, ctx: &PublishHookContext) -> Result<(), HookError> {
         let _ = (&self.forbidden_terms, ctx);
-        todo!("المرحلة 5: ارفض العنوان أو `body_md` إذا احتوى على أي مصطلح محظور دون حساسية لحالة الأحرف")
+        todo!(
+            "المرحلة 5: ارفض العنوان أو `body_md` إذا احتوى على أي مصطلح محظور دون حساسية لحالة الأحرف"
+        )
     }
 }

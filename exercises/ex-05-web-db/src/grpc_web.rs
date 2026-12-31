@@ -199,7 +199,9 @@ impl GrpcWebContentType {
     /// يقبل `application/grpc-web`, `application/grpc-web+proto`, `application/grpc-web-text`,
     /// و`application/grpc-web-text+proto`، ويرفض غيرها بـ `UnsupportedContentType`.
     pub fn parse(_header_value: &str) -> Result<Self, GrpcWebError> {
-        todo!("حلّل ترويسة `Content-Type` في `GrpcWebContentType::parse` مع تجاهل المعاملات وحالة الأحرف")
+        todo!(
+            "حلّل ترويسة `Content-Type` في `GrpcWebContentType::parse` مع تجاهل المعاملات وحالة الأحرف"
+        )
     }
 }
 
@@ -220,7 +222,9 @@ pub enum GrpcWebFrame {
 ///   وقيمها يجب أن تخلو من `\r` و`\n` و`\0` و`0x7F` ومحارف التحكم `< 0x20` عدا `\t` (`InvalidTrailerValue`)،
 ///   وتُرمَّز كل سطر بصيغة `"<lowercase-key>: <value>\r\n"`.
 pub fn encode_grpc_web_frames(_frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
-    todo!("رمّز إطارات `gRPC-Web` في `encode_grpc_web_frames` مع فحص التذييلات الطرفية وصلاحية مفاتيحها وقيمها")
+    todo!(
+        "رمّز إطارات `gRPC-Web` في `encode_grpc_web_frames` مع فحص التذييلات الطرفية وصلاحية مفاتيحها وقيمها"
+    )
 }
 
 /// يفك ترميز إطارات `gRPC-Web` السلكية مع فرض حدود `GrpcWebDecodeLimits` الثلاثية وقواعد التذييلات الطرفية.
@@ -235,7 +239,9 @@ pub fn decode_grpc_web_frames(
     _input: &[u8],
     _limits: GrpcWebDecodeLimits,
 ) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
-    todo!("فكّ ترميز إطارات `gRPC-Web` في `decode_grpc_web_frames` مع فرض حدود الموارد الثلاثية وقواعد التذييلات")
+    todo!(
+        "فكّ ترميز إطارات `gRPC-Web` في `decode_grpc_web_frames` مع فرض حدود الموارد الثلاثية وقواعد التذييلات"
+    )
 }
 
 /// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (`Preflight` + `Expose-Headers`).

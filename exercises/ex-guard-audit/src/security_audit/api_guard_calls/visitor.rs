@@ -1,6 +1,7 @@
 //! Expression, statement, and macro visitor methods for `GuardCallCollector`.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use ex_ast_core::shared::{
     ident_in_stripped_string_set, ident_to_owned_stripped, last_type_ident,
@@ -12,7 +13,7 @@ use super::helpers::{
     block_is_fail_closed_abort, collect_direct_callees_in_expr, else_branch_aborts, expr_bool_lit,
     match_expects_err, pat_is_bool_lit, pat_is_err_variant, unwrap_pat_transparent,
 };
-use super::{GuardCallCollector, PendingBoolGuard, VisitCtx};
+use super::{GuardCallCollector, VisitCtx, record_finding_str};
 
 impl GuardCallCollector {
     pub(super) fn visit_block(&mut self, block: &Block) {
@@ -42,10 +43,10 @@ impl GuardCallCollector {
                         collect_direct_callees_in_expr(&init.expr, &mut called_nested);
                         self.visit_expr(&init.expr, init_ctx);
                         if let Pat::Ident(pi) = unwrap_pat_transparent(&loc.pat) {
-                            let local_id = ident_to_owned_stripped(&pi.ident);
+                            let local_id: Rc<str> = with_stripped_ident(&pi.ident, |s| Rc::from(s));
                             self.bind_local(&pi.ident, &init.expr);
                             let pending = self.extract_pending_bool_guards(&init.expr, false);
-                            self.pending_bools.push((local_id.clone(), pending));
+                            self.pending_bools.push((Rc::clone(&local_id), pending));
                             let is_sh_ty = match &loc.pat {
                                 Pat::Type(pt) => last_type_ident(&pt.ty).is_some_and(|id| {
                                     ident_in_stripped_string_set(id, &self.shadow_types)
@@ -174,18 +175,17 @@ impl GuardCallCollector {
                 );
             }
             Expr::Path(ep) if ep.qself.is_none() && ctx.asserted => {
-                if let Some(id) = ep.path.get_ident() {
-                    let matched: Vec<PendingBoolGuard> = with_stripped_ident(id, |name| {
+                if let Some(id) = ep.path.get_ident()
+                    && let Some(idx) = with_stripped_ident(id, |name| {
                         self.pending_bools
                             .iter()
-                            .rev()
-                            .find_map(|(k, v)| (k == name).then(|| v.clone()))
-                            .unwrap_or_default()
-                    });
-                    for g in matched {
+                            .rposition(|(k, _)| k.as_ref() == name)
+                    })
+                {
+                    for g in &self.pending_bools[idx].1 {
                         if !(ctx.negated ^ g.inverted) {
-                            for target in g.names {
-                                self.record(g.kind, target, g.line);
+                            for target in g.names.iter() {
+                                record_finding_str(&mut self.findings, g.kind, target, g.line);
                             }
                         }
                     }

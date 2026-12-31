@@ -10,7 +10,9 @@ pub use ident::{
 };
 pub use type_resolver::{LocalTypeResolver, ModArena, ModId, ModTable};
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use syn::{Attribute, Item, Type};
 
@@ -462,22 +464,27 @@ fn expr_is_noop(expr: &syn::Expr) -> bool {
 
 /// يحسب مجموعة أسماء الدوال القابلة للوصول عَبر رسم الاستدعاءات انطلاقًا من `roots`.
 #[must_use]
-pub fn collect_reachable_fns(
-    roots: &HashSet<String>,
-    call_graph: &HashMap<String, HashSet<String>>,
-) -> HashSet<String> {
-    let mut reachable: HashSet<String> = roots.clone();
-    let mut worklist: Vec<String> = roots.iter().cloned().collect();
+pub fn collect_reachable_fns<S, T>(
+    roots: &HashSet<S>,
+    call_graph: &HashMap<S, HashSet<T>>,
+) -> HashSet<String>
+where
+    S: Borrow<str> + Eq + Hash,
+    T: AsRef<str>,
+{
+    let mut visited: HashSet<&str> = roots.iter().map(Borrow::borrow).collect();
+    let mut worklist: Vec<&str> = visited.iter().copied().collect();
     while let Some(cur) = worklist.pop() {
-        if let Some(callees) = call_graph.get(&cur) {
+        if let Some(callees) = call_graph.get(cur) {
             for callee in callees {
-                if reachable.insert(callee.clone()) {
-                    worklist.push(callee.clone());
+                let callee_str = callee.as_ref();
+                if visited.insert(callee_str) {
+                    worklist.push(callee_str);
                 }
             }
         }
     }
-    reachable
+    visited.into_iter().map(str::to_owned).collect()
 }
 
 /// ينسّق تمثيل نوع `syn::Type` بصورة مدمجة خالية من المسافات الزائدة حول `<` و`>` و`::` و`(` و`)`.

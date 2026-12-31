@@ -216,7 +216,9 @@ impl<'a> ParsedApiKey<'a> {
     ///   من أحرف ASCII أبجدية رقمية أو `'-'` (`MalformedFormat` عند المخالفة).
     /// - يجب ألّا يقل طول الجزء السري عن `MIN_SECRET_CHARS` (`WeakSecret` عند المخالفة).
     pub fn parse(_raw: &'a str) -> Result<Self, ApiKeyError> {
-        todo!("حلّل مفتاح API في `ParsedApiKey::parse`: تحقّق من البادئة و`key_id` والحد الأدنى لطول السرّ")
+        todo!(
+            "حلّل مفتاح API في `ParsedApiKey::parse`: تحقّق من البادئة و`key_id` والحد الأدنى لطول السرّ"
+        )
     }
 
     /// يعيد بادئة البيئة المحقَّقة ([`EnvPrefix`]).
@@ -251,7 +253,9 @@ pub fn educational_keyed_digest(
     _key_id: &str,
     _secret: &str,
 ) -> [u8; 32] {
-    todo!("احسب البصمة المفتاحية `educational_keyed_digest` فوق ترميز PAE مسبوق الطول لـ `[env_prefix, key_id, secret]`")
+    todo!(
+        "احسب البصمة المفتاحية `educational_keyed_digest` فوق ترميز PAE مسبوق الطول لـ `[env_prefix, key_id, secret]`"
+    )
 }
 
 /// قارن بصمتَين بطول 32 بايت بزمن ثابت (دون خروج مبكر).
@@ -429,7 +433,9 @@ impl ApiKeyStore {
     /// ويعيد عدد السجلات المُزالة (دون حذف السجلات الدائمة أو غير المنتهية).
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         let _ = (&self.records, self.max_entries);
-        todo!("قلّم المفاتيح النشطة المنتهية في `ApiKeyStore::prune_expired` وأعد عدد السجلات المُزالة")
+        todo!(
+            "قلّم المفاتيح النشطة المنتهية في `ApiKeyStore::prune_expired` وأعد عدد السجلات المُزالة"
+        )
     }
 
     /// يُصدر مفتاح API جديدًا ويخزّن بصمته فقط، ثم يعيد النص الخام `<env_prefix>_<key_id>_<secret>`.
@@ -492,7 +498,9 @@ impl ApiKeyStore {
         _now_unix: u64,
     ) -> Result<VerifiedApiKey, ApiKeyError> {
         let _ = (&self.pepper, &self.records, self.max_entries);
-        todo!("تحقّق من مفتاح API في `ApiKeyStore::verify` بترتيب MAC-first قبل فحص الإلغاء والانتهاء والنطاقات")
+        todo!(
+            "تحقّق من مفتاح API في `ApiKeyStore::verify` بترتيب MAC-first قبل فحص الإلغاء والانتهاء والنطاقات"
+        )
     }
 
     /// يدوّر مفتاحًا نشطًا بلا توقف عبر نافذة سماح (`grace_window_secs`) دون إتلاف المفتاح القديم عند أي فشل.
@@ -511,7 +519,9 @@ impl ApiKeyStore {
         _now_unix: u64,
         _grace_window_secs: u64,
     ) -> Result<String, ApiKeyError> {
-        todo!("دوّر المفتاح النشط في `ApiKeyStore::rotate_with_grace` ذرّيًا مع نافذة السماح بعد التحقق من جميع الشروط")
+        todo!(
+            "دوّر المفتاح النشط في `ApiKeyStore::rotate_with_grace` ذرّيًا مع نافذة السماح بعد التحقق من جميع الشروط"
+        )
     }
 
     /// يُبطِل مفتاحًا فورًا عند الاشتباه بتسريبه.
