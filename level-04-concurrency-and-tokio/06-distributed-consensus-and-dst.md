@@ -2,7 +2,7 @@
 
 **لديك 5 خوادم تخزّن بيانات مهمة؛ كيف تتفق كلها على الترتيب نفسه لكل عملية كتابة حتى لو انقطعت الشبكة فجأةً أو تعطّل أحد الخوادم؟** هذه هي مشكلة **الإجماع الموزَّع** التي تحلّها خوارزميات مثل **`Raft`** (للأعطال العادية) وبروتوكولات **تحمّل الأعطال البيزنطية (`BFT`)** (للعقد الخبيثة). ولأن أعطال الشبكة نادرة ويصعب تكرارها، نختبرها بـ **المحاكاة الحتمية (`DST`)** داخل خيط واحد ببذرة ثابتة.
 
-**خريطة الدرس:** نبدأ من جذر المشكلة بتعريف ثلاث ركائز أساسية قبل أي قاعدة معقّدة: **القائد (`Leader`)**، **الدورة (`Term`)**، و**النصاب (`Quorum`)**. ثم نطبّق قواعد **خوارزمية الإجماع (`Raft`)** الأساسية، ثم نبني نواة المحاكاة الحتمية (`DST`) القابلة لإعادة الإنتاج ببذرة واحدة. ونختم بقسم متقدم اختياري لـ `ReadIndex` و`Pre-Vote` و`InstallSnapshot` و`HotStuff BFT`.
+**خريطة الدرس:** نبدأ من جذر المشكلة بتعريف ثلاث ركائز أساسية قبل أي قاعدة معقّدة: **القائد (`Leader`)**، **الدورة (`Term`)**، و**النصاب (`Quorum`)**. ثم نطبّق قواعد **خوارزمية الإجماع (`Raft`)** الأساسية، ثم نبني نواة المحاكاة الحتمية (`DST`) القابلة لإعادة الإنتاج ببذرة واحدة. ونختم بقسم متقدم اختياري لـ `ReadIndex` و**التصويت المسبق (Pre-Vote)** و`InstallSnapshot` و`HotStuff BFT`.
 
 ---
 
@@ -123,9 +123,11 @@ fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
 assert_eq!(run_schedule(42), run_schedule(42));
 ```
 
-تتحقّق الحتمية الكاملة في `run_schedule` بفضل ثلاث قرارات تصميمية: ترتيب الأحداث زمنيًا عبر `BinaryHeap<Reverse<(at, seq, tag)>>` مع `seq` لفك التعادل، وتوليد إسقاط الحزم والتأخير من بذرة واحدة `seed = 42`، واستبدال `HashMap` بـ **`BTreeMap`** وعزل الساعة والشبكة خلف سمات (`TickClock`/`Network`/`Rng`) حتى يعمل كود البروتوكول نفسه في الإنتاج والمحاكاة دون تغيّر ترتيب التكرار.
+تتحقّق الحتمية الكاملة في `run_schedule` بفضل قرارين تصميميين: ترتيب الأحداث زمنيًا عبر `BinaryHeap<Reverse<(at, seq, tag)>>` مع `seq` لفك التعادل، وتوليد إسقاط الحزم والتأخير من بذرة واحدة `seed = 42`.
 
-> **مختبر عملي كامل:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) و [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) و [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
+كما يستبدل التنفيذ الإنتاجي `HashMap` بـ **`BTreeMap`** ويعزل الساعة والشبكة خلف سمات (`TickClock`/`Network`/`Rng` في [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs)) حتى يعمل كود البروتوكول نفسه في الإنتاج والمحاكاة دون تغيّر ترتيب التكرار.
+
+> **مختبر عملي كامل:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) (`NodeSet` وسقف `MAX_NODES`) و [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) و [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
 
 ---
 
@@ -141,22 +143,24 @@ assert_eq!(run_schedule(42), run_schedule(42));
 
 ---
 
-## قسم متقدم يمكن تخطيه: `ReadIndex`، `Pre-Vote`، `InstallSnapshot`، و `HotStuff BFT`
+## قسم متقدم يمكن تخطيه: `ReadIndex`، **Pre-Vote**، `InstallSnapshot`، و `HotStuff BFT`
 
 > هذا القسم يجمع التحصينات الإنتاجية العميقة لـ Raft و BFT؛ يمكنك تخطيه في القراءة الأولى والعودة إليه عند بناء عنقود حقيقي.
 
 - **تسييج القراءات (`ReadIndex`):** قد يظن قائد معزول أنه ما زال قائدًا ويعيد بيانات قديمة. لضمان **الخطّية (`Linearizability`)** يلزم: (1) إلحاق مدخل `No-Op` عند الانتخاب وتأكيده بنصاب، (2) تأكيد القيادة بنبضة `AppendEntries` من أغلبية في الدورة نفسها، (3) انتظار تطبيق آلة الحالات حتى `read_index`.
-- **التصويت المسبق (`Pre-Vote`):** يمنع تابعًا معزولًا من رفع `term` مرارًا وإجبار قائد سليم على التنحّي عند التئام الشبكة؛ يدخل التابع حالة `PreCandidate` ويستطلع الأغلبية قبل رفع `term`.
+- **التصويت المسبق (Pre-Vote):** يمنع تابعًا معزولًا من رفع `term` مرارًا وإجبار قائد سليم على التنحّي عند التئام الشبكة؛ يدخل التابع حالة `PreCandidate` ويستطلع الأغلبية قبل رفع `term`.
 - **ضغط السجل (`InstallSnapshot`):** يقصّ السجل عند `(snapshot_index, snapshot_term)`؛ وإذا تأخر تابع لما قبل اللقطة يرسل القائد اللقطة دفعة واحدة ثم يواصل بـ `AppendEntries`.
 - **ديمومة الحالة وتغيير العضوية:** يجب تثبيت `(current_term, voted_for, log)` على القرص (`fsync`) قبل الردّ على أي استدعاء إجراء بعيد (`RPC`)؛ ولتغيير عضوية العنقود نستخدم `Joint Consensus` (`C_old,new` ثم `C_new`) أو تغيير عقدة واحدة كل مرة.
 - **تكامل `DST` مع `turmoil` و `Jepsen`:** استخدم `turmoil` لمحاكاة مهام `Tokio` الحقيقية، و `Jepsen` (`Knossos`/`Elle`) لاختبار الثنائيات على شبكة وقرص حقيقيين؛ وتذكّر إعادة الأخطاء كقيم `Result` مكتوبة بدل `panic!` ليتمكن المحاكي من تسجيل البذرة الفاشلة.
 
 ### خريطة وحدات `raft_dst` و`bft_dst`
 
-- **نواة المحاكاة والعنقود (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network`) الساعة والشبكة الحتمية، ويدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
+- **نواة المحاكاة والعنقود (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network` و`SimNetwork` و`SimRng` و`FaultConfig` و`NetworkStats`) الساعة والشبكة الحتمية، ويدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster` و`TraceEvent` و`InvariantViolation`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
   - **ساعة النبضات المشتركة (`ttl-store`):** تعيد `sim_kernel.rs` تصدير سمة النبضات الرتيبة `TickClock` (`now(&self) -> u64`) من [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) لعزل نبضات المحاكاة الحتمية، بدل الساعة الجدارية القابلة للفشل `Clock`.
-- **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs)، والانتخاب وتسييج القراءة في [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) (`start_pre_vote` و`begin_read_fence`)، ونسخ السجل والنبضات في [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) (`on_tick` و`handle_rpc`).
-- **الإجماع البيزنطي (`bft_dst`):** تفصل [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) شهادات النصاب وكاشف الازدواجية في [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) (`ReplicaId` و`View` و`BlockId`) وحالة النسخة في [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) (`BftReplica` و`ReplicaBehavior`).
+- **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs) (`LogEntry` و`LogPayload` و`PreVoteRequest` و`RequestVote` و`Rpc`).
+  - **الانتخاب والنسخ:** يدير [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) `start_pre_vote` و`begin_read_fence`، ويتولى [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) `on_tick` و`handle_rpc`.
+- **الإجماع البيزنطي (`bft_dst`):** تفصل [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) (`BftCluster` وحدّ `MIN_NODES`) شهادات النصاب وكاشف الازدواجية في [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) (`ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate` و`EquivocationDetector` و`EquivocationEvidence`).
+  - **حالة النسخة (`replica.rs`):** يعرّف [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) `BftReplica` و`ReplicaBehavior` و`ViewOutcome` و`InlineQcs` و`InlineQcsIntoIter`.
 
 ---
 

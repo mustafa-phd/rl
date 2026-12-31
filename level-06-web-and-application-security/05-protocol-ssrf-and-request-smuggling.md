@@ -635,7 +635,7 @@ assert_eq!(parse_strict_chunk_size(""), Err(ChunkSizeError::InvalidHex));
 
 ### 1. برهان الصادر الكامل (`validate_pinned_webhook_target`)
 
-نفوّض التحقق من رابط نداء الويب العكسي والمقبس المثبَّت إلى [`validate_pinned_webhook_target`](../examples/level-06-web-security/src/protocol/ssrf.rs) الذي يرفض `*.localhost` وعناوين IPv4 البديلة (`0x7f000001`، `0177.0.0.1`) وعناوين IPv6 الداخلية وتسميات DNS المخالفة لـ `RFC 1035`:
+نفوّض التحقق من رابط نداء الويب العكسي والمقبس المثبَّت إلى [`validate_pinned_webhook_target`](../examples/level-06-web-security/src/protocol/ssrf.rs) (الذي يعيد هدفًا موثَّقًا من نوع `PinnedWebhookTarget`) ويرفض `*.localhost` وعناوين IPv4 البديلة (`0x7f000001`، `0177.0.0.1`) وعناوين IPv6 الداخلية وتسميات DNS المخالفة لـ `RFC 1035`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -663,7 +663,7 @@ fn webhook_target_rejects_legacy_ip_and_localhost() {
 
 ### 2. مدقّق تأطير `HTTP/1.1` وتخفيض `HTTP/2` في الحزمة المرجعية
 
-نفوّض التحقق الكامل من كتلة ترويسات `HTTP/1.1` وتخفيض `HTTP/2` إلى [`parse_http1_framing`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`validate_h2_downgrade_headers`](../examples/level-06-web-security/src/protocol/smuggling.rs):
+نفوّض التحقق الكامل من كتلة ترويسات `HTTP/1.1` وتخفيض `HTTP/2` إلى [`parse_http1_framing`](../examples/level-06-web-security/src/protocol/smuggling.rs) (وحدود فكّ التقطيع `ChunkedDecodeLimits`) و[`validate_h2_downgrade_headers`](../examples/level-06-web-security/src/protocol/smuggling.rs):
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]

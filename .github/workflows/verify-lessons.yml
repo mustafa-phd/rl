@@ -96,6 +96,8 @@ jobs:
           cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-09
           cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-10
           cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-11
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-12
+          cargo check --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --no-default-features --features level-20
 
       - name: Run Clippy on isolated rl-snippet-externs workspace
         run: cargo clippy --locked --manifest-path tools/rl-snippet-externs/Cargo.toml --workspace --all-targets -- -D warnings

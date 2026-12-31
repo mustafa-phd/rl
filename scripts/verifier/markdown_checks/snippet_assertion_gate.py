@@ -40,6 +40,12 @@ _ANY_BARE_RUN_STMT_RE = re.compile(
     r"(?:^|[;{}\n])\s*(?:(?:crate|self|super)\s*::\s*)?"
     r"([A-Za-z_][A-Za-z0-9_]*)\s*::\s*run\s*\(\s*\)\s*(?:\.\s*await\s*)?;"
 )
+_RAW_BINDING_INCLUDE_RE = re.compile(
+    r"\b(?:const|static|let(?:\s+mut)?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*"
+    r"include(?:_str)?\s*!\s*\([^;]*?([A-Za-z0-9_]+)\.rs\""
+)
+_INLINE_INCLUDE_RAW_RE = re.compile(r"\binclude(?:_str)?\s*!\s*\([^;]*?([A-Za-z0-9_]+)\.rs\"")
+_ASSERT_HELPER_CALL_RE = re.compile(r"\bassert_[a-z0-9_]+\s*\(")
 _DELIM_CLOSE = {"(": ")", "[": "]", "{": "}"}
 _RUST_KEYWORDS = frozenset(
     {
@@ -89,26 +95,18 @@ def _strip_outer_parens(expr: str) -> str:
 def _split_top_level_commas(raw: str, masked: str) -> List[Tuple[str, str]]:
     """Split `(raw, masked)` at top-level commas respecting balanced delimiters."""
     parts: List[Tuple[str, str]] = []
-    start = 0
-    dp = db = dc = 0
+    start = dp = db = dc = 0
     for idx, ch in enumerate(masked):
-        if ch == "(":
-            dp += 1
-        elif ch == ")" and dp > 0:
-            dp -= 1
-        elif ch == "[":
-            db += 1
-        elif ch == "]" and db > 0:
-            db -= 1
-        elif ch == "{":
-            dc += 1
-        elif ch == "}" and dc > 0:
-            dc -= 1
+        if ch == "(": dp += 1
+        elif ch == ")" and dp > 0: dp -= 1
+        elif ch == "[": db += 1
+        elif ch == "]" and db > 0: db -= 1
+        elif ch == "{": dc += 1
+        elif ch == "}" and dc > 0: dc -= 1
         elif ch == "," and dp == 0 and db == 0 and dc == 0:
             parts.append((raw[start:idx].strip(), masked[start:idx].strip()))
             start = idx + 1
-    tail_r = raw[start:].strip()
-    tail_m = masked[start:].strip()
+    tail_r, tail_m = raw[start:].strip(), masked[start:].strip()
     if tail_r or tail_m:
         parts.append((tail_r, tail_m))
     return parts
@@ -136,36 +134,23 @@ def _is_pure_literal_expr(expr: str) -> bool:
 
 def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str, str, str]]:
     """Split a binary op `lhs <op> rhs` at top-level delimiter depth, returning `(raw_l, raw_r, masked_l, masked_r)`."""
-    dp = db = dc = 0
-    op_len = len(op)
-    n = len(masked)
-    i = 0
+    dp = db = dc = i = 0
+    op_len, n = len(op), len(masked)
     while i <= n - op_len:
         ch = masked[i]
-        if ch == "(":
-            dp += 1
-        elif ch == ")" and dp > 0:
-            dp -= 1
-        elif ch == "[":
-            db += 1
-        elif ch == "]" and db > 0:
-            db -= 1
-        elif ch == "{":
-            dc += 1
-        elif ch == "}" and dc > 0:
-            dc -= 1
+        if ch == "(": dp += 1
+        elif ch == ")" and dp > 0: dp -= 1
+        elif ch == "[": db += 1
+        elif ch == "]" and db > 0: db -= 1
+        elif ch == "{": dc += 1
+        elif ch == "}" and dc > 0: dc -= 1
         elif dp == 0 and db == 0 and dc == 0 and masked[i : i + op_len] == op:
             prev_ch = masked[i - 1] if i > 0 else " "
             next_ch = masked[i + op_len] if i + op_len < n else " "
             if op == "==" and (prev_ch in "=!<>:" or next_ch in "=>"):
                 i += 1
                 continue
-            return (
-                raw[:i].strip(),
-                raw[i + op_len :].strip(),
-                masked[:i].strip(),
-                masked[i + op_len :].strip(),
-            )
+            return raw[:i].strip(), raw[i + op_len :].strip(), masked[:i].strip(), masked[i + op_len :].strip()
         i += 1
     return None
 
@@ -366,21 +351,86 @@ def _scan_to_top_level_semi(masked: str, start: int) -> int:
     dp = db = dc = 0
     for idx in range(start, len(masked)):
         ch = masked[idx]
-        if ch == "(":
-            dp += 1
-        elif ch == ")" and dp > 0:
-            dp -= 1
-        elif ch == "[":
-            db += 1
-        elif ch == "]" and db > 0:
-            db -= 1
-        elif ch == "{":
-            dc += 1
-        elif ch == "}" and dc > 0:
-            dc -= 1
+        if ch == "(": dp += 1
+        elif ch == ")" and dp > 0: dp -= 1
+        elif ch == "[": db += 1
+        elif ch == "]" and db > 0: db -= 1
+        elif ch == "{": dc += 1
+        elif ch == "}" and dc > 0: dc -= 1
         elif ch == ";" and dp == 0 and db == 0 and dc == 0:
             return idx
     return len(masked)
+
+
+def _propagate_tainted(
+    without_bare_run: str,
+    mod_name: str,
+    tainted: Set[str],
+) -> None:
+    bindings: List[Tuple[Set[str], bool, Set[str]]] = []
+    for lm in _LET_HEAD_RE.finditer(without_bare_run):
+        lhs_idents = {t for t in _IDENT_RE.findall(lm.group(1)) if t != "_" and t not in _RUST_KEYWORDS}
+        if lhs_idents:
+            semi_idx = _scan_to_top_level_semi(without_bare_run, lm.end())
+            rhs = f"{lm.group(2) or ''} {without_bare_run[lm.end() : semi_idx]}"
+            bindings.append((lhs_idents, _has_mod_qualified(rhs, mod_name), set(_IDENT_RE.findall(rhs))))
+    for fm in _FOR_LOOP_RE.finditer(without_bare_run):
+        end_after = skip_balanced_delims(without_bare_run, fm.end() - 1, "{", "}")
+        if end_after is not None:
+            loop_body = without_bare_run[fm.end() : end_after - 1]
+            targets = {t for t in _IDENT_RE.findall(fm.group(1)) if t != "_" and t not in _RUST_KEYWORDS} | {
+                t for t in _ASSIGN_TARGET_RE.findall(loop_body) if t not in _RUST_KEYWORDS
+            }
+            if targets:
+                rhs = f"{fm.group(2)} {loop_body}"
+                bindings.append((targets, _has_mod_qualified(rhs, mod_name), set(_IDENT_RE.findall(rhs))))
+    mut_calls = [
+        (mt, _has_mod_qualified(stmt, mod_name), set(_IDENT_RE.findall(stmt)))
+        for stmt in _STMT_SPLIT_RE.split(without_bare_run)
+        if (mt := set(_MUT_ARG_RE.findall(stmt)))
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for lhs_idents, has_mod, rhs_idents in (*bindings, *mut_calls):
+            if has_mod or (tainted & rhs_idents):
+                before = len(tainted)
+                tainted.update(lhs_idents)
+                changed = changed or len(tainted) > before
+
+
+def _assert_helper_args_idents(masked_body: str) -> Set[str]:
+    idents: Set[str] = set()
+    for m in _ASSERT_HELPER_CALL_RE.finditer(masked_body):
+        end_after = skip_balanced_delims(masked_body, m.end() - 1, "(", ")")
+        if end_after is not None:
+            idents.update(_IDENT_RE.findall(masked_body[m.end() : end_after - 1]))
+    return idents
+
+
+def _raw_spec_asserted_in_body(
+    spec_name: str,
+    raw_body: str,
+    masked_body: str,
+    non_trivial: Sequence[_ParsedAssertion],
+    file_raw_bindings: Dict[str, Set[str]],
+) -> bool:
+    helper_idents = _assert_helper_args_idents(masked_body)
+    if not non_trivial and not helper_idents:
+        return False
+    if any(m.group(1) == spec_name for m in _INLINE_INCLUDE_RAW_RE.finditer(raw_body)):
+        return True
+    bound = set(file_raw_bindings.get(spec_name, ()))
+    for m in _RAW_BINDING_INCLUDE_RE.finditer(raw_body):
+        if m.group(2) == spec_name:
+            bound.add(m.group(1))
+    if not bound:
+        return False
+    tainted = set(bound)
+    _propagate_tainted(masked_body, "", tainted)
+    if tainted & helper_idents:
+        return True
+    return any(tainted & set(_IDENT_RE.findall(arg)) for a in non_trivial for arg in a.checked_args_masked)
 
 
 def _body_asserts_snippet(
@@ -398,84 +448,34 @@ def _body_asserts_snippet(
     idents = body_idents if body_idents is not None else set(_IDENT_RE.findall(masked_body))
     explicit_syms = imported_syms - {"*"}
     has_imported_use = bool(explicit_syms & idents)
-    if mod_qualified_prefixes is not None:
-        has_mod_qualified = mod_name in mod_qualified_prefixes
-    else:
-        has_mod_qualified = _has_mod_qualified(masked_body, mod_name)
+    has_mod_qualified = (
+        mod_name in mod_qualified_prefixes
+        if mod_qualified_prefixes is not None
+        else _has_mod_qualified(masked_body, mod_name)
+    )
     is_invoked = has_mod_qualified or has_imported_use
     if not is_invoked or not non_trivial_assertions:
         return is_invoked, False
 
-    # Require substantive usage beyond bare discarded `mod_name::run();`
     without_bare_run = _strip_bare_run_stmts(masked_body, mod_name)
-    has_substantive_use = _has_mod_qualified(without_bare_run, mod_name) or has_imported_use
-    if not has_substantive_use:
+    if not (_has_mod_qualified(without_bare_run, mod_name) or has_imported_use):
         return True, False
 
-    # Fast path: an assertion directly references `mod_name::` or an explicitly imported symbol.
     for assertion in non_trivial_assertions:
         for arg_masked in assertion.checked_args_masked:
-            if _has_mod_qualified(arg_masked, mod_name):
-                return True, True
-            if explicit_syms and (explicit_syms & set(_IDENT_RE.findall(arg_masked))):
+            if _has_mod_qualified(arg_masked, mod_name) or (
+                explicit_syms and (explicit_syms & set(_IDENT_RE.findall(arg_masked)))
+            ):
                 return True, True
 
-    # Seed tainted identifiers with explicitly imported symbols from `mod_name` (never glob `*`).
     tainted: Set[str] = set(explicit_syms)
-
-    # Nested `fn` declarations inside the test body that reference `mod_name::`
     for nfn in _NESTED_FN_RE.finditer(without_bare_run):
         brace_idx = without_bare_run.find("{", nfn.end())
         if brace_idx != -1:
             end_after = skip_balanced_delims(without_bare_run, brace_idx, "{", "}")
             if end_after is not None and _has_mod_qualified(without_bare_run[nfn.start() : end_after], mod_name):
                 tainted.add(nfn.group(1))
-
-    # Balanced `let` bindings, `&mut out_param` calls, and `for` loops.
-    bindings: List[Tuple[Set[str], bool, Set[str]]] = []
-    for lm in _LET_HEAD_RE.finditer(without_bare_run):
-        lhs_idents = {
-            tok for tok in _IDENT_RE.findall(lm.group(1))
-            if tok != "_" and tok not in _RUST_KEYWORDS
-        }
-        if lhs_idents:
-            semi_idx = _scan_to_top_level_semi(without_bare_run, lm.end())
-            rhs = f"{lm.group(2) or ''} {without_bare_run[lm.end() : semi_idx]}"
-            bindings.append((lhs_idents, _has_mod_qualified(rhs, mod_name), set(_IDENT_RE.findall(rhs))))
-    for fm in _FOR_LOOP_RE.finditer(without_bare_run):
-        end_after = skip_balanced_delims(without_bare_run, fm.end() - 1, "{", "}")
-        if end_after is not None:
-            loop_body = without_bare_run[fm.end() : end_after - 1]
-            targets = {
-                tok for tok in _IDENT_RE.findall(fm.group(1)) if tok != "_" and tok not in _RUST_KEYWORDS
-            } | {
-                tok for tok in _ASSIGN_TARGET_RE.findall(loop_body) if tok not in _RUST_KEYWORDS
-            }
-            if targets:
-                rhs = f"{fm.group(2)} {loop_body}"
-                bindings.append((targets, _has_mod_qualified(rhs, mod_name), set(_IDENT_RE.findall(rhs))))
-    mut_calls: List[Tuple[Set[str], bool, Set[str]]] = []
-    for stmt in _STMT_SPLIT_RE.split(without_bare_run):
-        mut_targets = set(_MUT_ARG_RE.findall(stmt))
-        if mut_targets:
-            mut_calls.append((mut_targets, _has_mod_qualified(stmt, mod_name), set(_IDENT_RE.findall(stmt))))
-
-    changed = True
-    while changed:
-        changed = False
-        for lhs_idents, has_mod, rhs_idents in bindings:
-            if has_mod or (tainted & rhs_idents):
-                before = len(tainted)
-                tainted.update(lhs_idents)
-                if len(tainted) > before:
-                    changed = True
-        for mut_targets, has_mod, stmt_idents in mut_calls:
-            if has_mod or (tainted & stmt_idents):
-                before = len(tainted)
-                tainted.update(mut_targets)
-                if len(tainted) > before:
-                    changed = True
-
+    _propagate_tainted(without_bare_run, mod_name, tainted)
     for assertion in non_trivial_assertions:
         for arg_masked in assertion.checked_args_masked:
             if tainted & set(_IDENT_RE.findall(arg_masked)):
@@ -492,20 +492,15 @@ def verify_snippet_assertions(
     errors: List[str],
 ) -> None:
     """Verify every extracted `SnippetSpec` has a non-trivial behavioral assertion in a test fn."""
-    combined_raw = "\n".join(test_files_raw)
-    missing_raw = [name for name in declared_raw_specs if f"{name}.rs" not in combined_raw]
-    if missing_raw:
-        errors.append(
-            f"{test_rel}:1: snippet-harness-coverage lint: extracted raw snippet(s) "
-            f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
-            f"{', '.join(missing_raw)}"
-        )
-    if not declared_non_raw_specs:
+    if not declared_non_raw_specs and not declared_raw_specs:
         return
 
     invoked_in_test: Set[str] = set()
     asserted_in_test: Set[str] = set()
+    verified_raw_specs: Set[str] = set()
     tautology_hits: List[str] = []
+    declared_non_raw_set = set(declared_non_raw_specs)
+    declared_raw_set = set(declared_raw_specs)
 
     for raw_text in test_files_raw:
         sym_idx = symbol_index_via_audit(raw_text)
@@ -513,19 +508,20 @@ def verify_snippet_assertions(
         masked_text = lex.masked_code
         raw_no_comments = _blank_comment_spans(raw_text, lex.comment_spans)
         file_imports = _collect_imported_symbols_for_mod(masked_text)
+        file_raw_bindings: Dict[str, Set[str]] = {}
+        for rm in _RAW_BINDING_INCLUDE_RE.finditer(raw_no_comments):
+            if rm.group(2) in declared_raw_set:
+                file_raw_bindings.setdefault(rm.group(2), set()).add(rm.group(1))
         test_fn_names = {f.name for f in sym_idx.functions if f.is_test}
         spans = extract_fn_decl_and_body_spans(masked_text, already_masked=True)
-
-        fn_bodies: Dict[str, Tuple[str, str]] = {}
-        for fn_name, _decl_s, body_s, body_e in spans:
-            fn_bodies[fn_name] = (raw_no_comments[body_s:body_e], masked_text[body_s:body_e])
-
-        # Propagate reachable helper functions called from `#[test]` / `#[tokio::test]` functions.
+        fn_bodies: Dict[str, Tuple[str, str]] = {
+            fn_name: (raw_no_comments[body_s:body_e], masked_text[body_s:body_e])
+            for fn_name, _decl_s, body_s, body_e in spans
+        }
         reachable_fns: Set[str] = set(test_fn_names)
         queue = list(test_fn_names)
         while queue:
-            cur = queue.pop()
-            pair = fn_bodies.get(cur)
+            pair = fn_bodies.get(queue.pop())
             if pair is None:
                 continue
             called = set(_IDENT_RE.findall(pair[1]))
@@ -534,7 +530,6 @@ def verify_snippet_assertions(
                     reachable_fns.add(candidate)
                     queue.append(candidate)
 
-        declared_non_raw_set = set(declared_non_raw_specs)
         for fn_name in sorted(reachable_fns):
             pair = fn_bodies.get(fn_name)
             if pair is None:
@@ -550,6 +545,11 @@ def verify_snippet_assertions(
                     tautology_hits.append(f"`{fn_name}`: {run_reason}")
                 else:
                     non_trivial.append(a)
+            for raw_name in declared_raw_set - verified_raw_specs:
+                if _raw_spec_asserted_in_body(raw_name, raw_body, masked_body, non_trivial, file_raw_bindings):
+                    verified_raw_specs.add(raw_name)
+            if not declared_non_raw_set:
+                continue
             local_imports = _collect_imported_symbols_for_mod(masked_body)
             body_idents = set(_IDENT_RE.findall(masked_body))
             mod_qualified_prefixes = set(_MOD_QUALIFIED_PREFIX_RE.findall(masked_body))
@@ -560,25 +560,26 @@ def verify_snippet_assertions(
                         candidate_specs.add(mod_name)
             for spec_name in candidate_specs:
                 invoked, asserted = _body_asserts_snippet(
-                    spec_name,
-                    masked_body,
-                    non_trivial,
-                    file_imports,
-                    local_imports,
-                    body_idents=body_idents,
-                    mod_qualified_prefixes=mod_qualified_prefixes,
+                    spec_name, masked_body, non_trivial, file_imports, local_imports,
+                    body_idents=body_idents, mod_qualified_prefixes=mod_qualified_prefixes,
                 )
                 if invoked:
                     invoked_in_test.add(spec_name)
                 if asserted:
                     asserted_in_test.add(spec_name)
 
+    missing_raw = [name for name in declared_raw_specs if name not in verified_raw_specs]
+    if missing_raw:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: extracted raw snippet(s) "
+            f"from `{crate_rel}/build.rs` are not included/tested with a reachable assertion in "
+            f"`{test_rel}`: {', '.join(missing_raw)}"
+        )
     if tautology_hits:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: tautological assertion(s) "
             f"rejected in snippet harness: {'; '.join(sorted(set(tautology_hits)))}"
         )
-
     uninvoked = [s for s in declared_non_raw_specs if s not in invoked_in_test]
     if uninvoked:
         errors.append(
@@ -586,10 +587,7 @@ def verify_snippet_assertions(
             f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
             f"{', '.join(uninvoked)}"
         )
-
-    unasserted = [
-        s for s in declared_non_raw_specs if s in invoked_in_test and s not in asserted_in_test
-    ]
+    unasserted = [s for s in declared_non_raw_specs if s in invoked_in_test and s not in asserted_in_test]
     if unasserted:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) in `{test_rel}` "

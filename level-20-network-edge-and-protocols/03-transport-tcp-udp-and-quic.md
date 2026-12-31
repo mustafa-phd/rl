@@ -255,7 +255,7 @@ mod tcp_fsm {
     impl TcpState for Closed {}
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TcpHandshakeError {
+    pub enum TransportError {
         SequenceMismatch,
     }
 
@@ -288,11 +288,11 @@ mod tcp_fsm {
             self,
             client_seq: u32,
             client_ack: u32,
-        ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TcpHandshakeError)> {
+        ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TransportError)> {
             if client_seq != self.state.next_expected_client_seq
                 || client_ack != self.server_isn.wrapping_add(1)
             {
-                return Err((self, TcpHandshakeError::SequenceMismatch));
+                return Err((self, TransportError::SequenceMismatch));
             }
             Ok(TcpConnection {
                 server_isn: self.server_isn,
@@ -381,6 +381,7 @@ println!("before={credit_before} after={credit_after}");
 ```rust
 mod quic_state {
     use std::marker::PhantomData;
+    use std::net::SocketAddr;
 
     mod sealed {
         pub trait Sealed {}
@@ -395,13 +396,13 @@ mod quic_state {
     impl QuicPathState for PathValidated {}
 
     pub struct QuicPathMigration<S: QuicPathState> {
-        candidate_addr: &'static str,
+        candidate_addr: SocketAddr,
         challenge_token: [u8; 8],
         _state: PhantomData<fn() -> S>,
     }
 
     impl QuicPathMigration<PathChallenged> {
-        pub const fn start(candidate_addr: &'static str, challenge_token: [u8; 8]) -> Self {
+        pub const fn start(candidate_addr: SocketAddr, challenge_token: [u8; 8]) -> Self {
             Self { candidate_addr, challenge_token, _state: PhantomData }
         }
 
@@ -415,13 +416,14 @@ mod quic_state {
     }
 
     impl QuicPathMigration<PathValidated> {
-        pub const fn validated_peer_addr(&self) -> &'static str {
+        pub const fn validated_peer_addr(&self) -> SocketAddr {
             self.candidate_addr
         }
     }
 }
 
-let challenged = quic_state::QuicPathMigration::start("203.0.113.44:61000", [0x22; 8]);
+let candidate = std::net::SocketAddr::from(([203, 0, 113, 44], 61000));
+let challenged = quic_state::QuicPathMigration::start(candidate, [0x22; 8]);
 let validated = challenged.promote();
 println!("validated_peer={}", validated.validated_peer_addr());
 // validated_peer=203.0.113.44:61000
@@ -502,6 +504,7 @@ println!("stale={stale_err:?} migrated_peer={migrated_peer}");
 mod quic_migration {
     use std::hint::black_box;
     use std::marker::PhantomData;
+    use std::net::SocketAddr;
 
     mod sealed {
         pub trait Sealed {}
@@ -523,13 +526,13 @@ mod quic_migration {
     }
 
     pub struct QuicPathMigration<S: QuicPathState> {
-        candidate_addr: &'static str,
+        candidate_addr: SocketAddr,
         challenge_token: [u8; 8],
         _state: PhantomData<fn() -> S>,
     }
 
     impl QuicPathMigration<PathValidated> {
-        pub const fn validated_peer_addr(&self) -> &'static str {
+        pub const fn validated_peer_addr(&self) -> SocketAddr {
             self.candidate_addr
         }
     }
@@ -549,18 +552,18 @@ mod quic_migration {
 
     pub struct QuicEdgeConn {
         cid: [u8; 8],
-        peer_addr: &'static str,
-        pending: Option<(&'static str, [u8; 8])>,
+        peer_addr: SocketAddr,
+        pending: Option<(SocketAddr, [u8; 8])>,
     }
 
     impl QuicEdgeConn {
-        pub const fn new(cid: [u8; 8], peer_addr: &'static str) -> Self {
+        pub const fn new(cid: [u8; 8], peer_addr: SocketAddr) -> Self {
             Self { cid, peer_addr, pending: None }
         }
 
         pub fn initiate_path_challenge(
             &mut self,
-            new_addr: &'static str,
+            new_addr: SocketAddr,
             token: [u8; 8],
         ) -> QuicPathMigration<PathChallenged> {
             self.pending = Some((new_addr, token));
@@ -600,9 +603,11 @@ mod quic_migration {
 
 let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];
 let deliverable = streams.iter().filter(|(_, gap, bytes)| !gap && *bytes > 0).count();
-let mut conn = quic_migration::QuicEdgeConn::new([1; 8], "198.51.100.10:50000");
-let stale = conn.initiate_path_challenge("203.0.113.44:61000", [0x11; 8]);
-let fresh = conn.initiate_path_challenge("203.0.113.44:61000", [0x22; 8]);
+let initial_peer = std::net::SocketAddr::from(([198, 51, 100, 10], 50000));
+let next_peer = std::net::SocketAddr::from(([203, 0, 113, 44], 61000));
+let mut conn = quic_migration::QuicEdgeConn::new([1; 8], initial_peer);
+let stale = conn.initiate_path_challenge(next_peer, [0x11; 8]);
+let fresh = conn.initiate_path_challenge(next_peer, [0x22; 8]);
 let stale_err = conn.complete_path_migration(stale, [1; 8], [0x22; 8]).err().unwrap();
 let spoof_err = conn.complete_path_migration(fresh, [1; 8], [0x99; 8]).err().unwrap();
 let recovered = spoof_err.pending.unwrap();

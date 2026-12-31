@@ -47,6 +47,8 @@ _EXTERNS_LEVEL_FEATURES: tuple[str, ...] = (
     "level-09",
     "level-10",
     "level-11",
+    "level-12",
+    "level-20",
 )
 
 _CI_EXAMPLES_NO_DEFAULT_TESTS: tuple[str, ...] = (

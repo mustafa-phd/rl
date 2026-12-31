@@ -46,9 +46,9 @@ fn asm_and_side_channel_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l112_ct_lookup",
             "02-memory-mitigations-and-side-channels.md",
-            &["fn ct_lookup("],
+            &["fn ct_lookup<"],
         )
-        .with_replacements(&[("fn ct_lookup(", "pub(crate) fn ct_lookup(")])
+        .with_replacements(&[("fn ct_lookup<", "pub(crate) fn ct_lookup<")])
         .with_module_and_run_from("let sbox ="),
         SnippetSpec::new(
             "l112_spectre_read_window",

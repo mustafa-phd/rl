@@ -614,7 +614,7 @@ println!("budget ok");
 يغطي ذلك القسم ثلاث ركائز إنتاجية متكاملة:
 - **الضغط العكسي (`poll_ready`) وتفادي التغليف المزدوج (`Double-Boxing`):** تعريف التغليف المزدوج من المبادئ الأولى (تغليف `Future` بـ `Box::pin` مرتين عبر الطبقة الخارجية والداخلية)، وكيفية استبداله بمستقبلات `enum` ملموسة بصفر تخصيص، مع تحويل أخطاء `BoxError` عبر `HandleErrorLayer`.
 - **تأطير `gRPC-Web` وسياسة مشاركة الموارد عبر الأصول (`CORS`):** ترويسة الإطار الخماسية (`0x00` للبيانات و`0x80` للتذييلات) وكشف `Access-Control-Expose-Headers: grpc-status, grpc-message`.
-- **حدّ المصادقة وقت الترجمة في `ItemsServer` ومنع كسر التفويض على مستوى الكائن (`BOLA` — Broken Object Level Authorization):** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات.
+- **حدّ المصادقة وقت الترجمة ومنع كسر التفويض على مستوى الكائن (BOLA — Broken Object Level Authorization):** تمرير `AuthenticatedUser` ذي الحقل الخاص وتوحيد `Code::NotFound` لمنع تعداد المعرّفات؛ راجع `ItemsServer` في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs).
 
 ### تغليف حدود فك ترميز `gRPC-Web` (`GrpcWebDecodeLimits`)
 
@@ -650,7 +650,8 @@ assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4
 assert_eq!(grpc_limits::new(0, 4096).err(), Some(grpc_limits::DecodeLimitError::OutOfBounds));
 ```
 إخفاء الحقلين `max_frame` و`max_total` داخل `mod grpc_limits` يجعل تجاوز التحقق عبر قالب هيكل مباشر خطأ ترجمة (`E0451`)، بينما يرفض `grpc_limits::new` القيم الصفرية أو المتجاوزة للسقف (`64 << 20` و`256 << 20`) دون أي ذعر، وتقرأ `grpc_limits::limits` القيم المحقَّقة بأمان.
-راجع التنفيذ المرجعي في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).
+
+راجع التنفيذ المرجعي (`GrpcWebCorsPolicy` وثوابت `GRPC_WEB_DATA_FLAG` و`GRPC_WEB_TRAILER_FLAG` و`MAX_ALLOWED_FRAMES` و`MAX_ALLOWED_FRAME_BYTES` و`MAX_ALLOWED_TOTAL_BYTES`) في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).
 
 ### حدّ المصادقة المغلق (`mod auth`) قبل تمرير الطلب إلى `dispatch`
 
@@ -665,8 +666,12 @@ enum DispatchError {
 mod auth {
     pub struct AuthenticatedUser(String);
     impl AuthenticatedUser {
-        pub fn subject(&self) -> &str {
-            &self.0
+        pub fn subject(&self) -> Option<&str> {
+            if self.0.is_empty() {
+                None
+            } else {
+                Some(self.0.as_str())
+            }
         }
     }
     pub fn verify_bearer(auth_header: Option<&str>) -> Option<AuthenticatedUser> {
@@ -679,7 +684,8 @@ fn dispatch(path: &str, auth_header: Option<&str>, item_id: i64) -> Result<Strin
         return Err(DispatchError::UnimplementedMethod);
     }
     let user = auth::verify_bearer(auth_header).ok_or(DispatchError::Unauthenticated)?;
-    Ok(format!("owner={} item={item_id}", user.subject()))
+    let subject = user.subject().ok_or(DispatchError::Unauthenticated)?;
+    Ok(format!("owner={subject} item={item_id}"))
 }
 
 assert_eq!(dispatch("/evil/Probe", None, 1), Err(DispatchError::UnimplementedMethod));
@@ -689,12 +695,14 @@ println!("{response}");
 // owner=alice item=7
 ```
 
-دمج حدود الوحدة `mod auth` مع دالة التوجيه `dispatch` يثبت ثابتَين متكاملَين في تدفق واحد: لا يمكن تزوير `AuthenticatedUser` خارج `verify_bearer`، وترفض `dispatch` المسارات المجهولة ثم الطلبات غير المصادَقة قبل تنفيذ الخدمة؛ راجع الخادم الكامل في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs).
-- **مصادقة الرمز الحامل (Bearer) الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError`) التحقق بين `Axum` و`tonic`.
-- **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
+دمج حدود الوحدة `mod auth` مع دالة التوجيه `dispatch` يثبت ثابتَين متكاملَين في تدفق واحد: لا يمكن تزوير `AuthenticatedUser` خارج `verify_bearer`، وترفض `dispatch` المسارات المجهولة ثم الطلبات غير المصادَقة قبل تنفيذ الخدمة.
+
+- **خادم `gRPC` المرجعي:** راجع [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) (`ItemsServer` و`ItemsClient` و`ItemsService` و`LibsqlItemsService` و`GetItemRequest` و`GetItemResponse` و`GET_ITEM_PATH` و`GrpcStatusErrorLayer` و`ItemsServerFuture` و`ReadyStatusFuture`).
+- **مصادقة الرمز الحامل (Bearer) الموحَّدة:** يوحّد [`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs) (`extract_bearer_token` و`AuthenticatedUser` و`BearerAuthError` و`BearerAuthenticator` وثابت `DEFAULT_AUTH_NOW_UNIX`) التحقق بين `Axum` و`tonic`.
+- **تأطير gRPC-Web:** ينفّذ [`grpc_web/codec.rs`](../examples/level-05-web-db/src/grpc_web/codec.rs) (`GrpcWebFrame` و`GrpcWebFrameRef` و`GrpcWebFrameIter` و`GrpcWebTrailersRef` و`GrpcWebContentType` و`encode_grpc_web_frames`) التأطير الثنائي، ويتولى [`grpc_web_text.rs`](../examples/level-05-web-db/src/grpc_web_text.rs) (`encode_grpc_web_text_demo` و`decode_grpc_web_text_into`) وضع النص.
 ---
 - ابدأ دائمًا بعقد **`.proto`** واضح أو هياكل **`prost::Message`** متوافقة مع إصدار `tonic` في مشروعك، واحجز أرقام الحقول المحذوفة بـ `reserved`.
 - توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و`tonic`؛ اختر **`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`** لتحديد مهلة الصف أو **`LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`** للإسقاط الفوري برمز `503`، مع تغليف **`Router` كاملًا من الخارج**.
-- راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لتفادي التغليف المزدوج وتأطير `gRPC-Web` وفرض حدّ المصادقة في `ItemsServer`.
+- راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لتفادي التغليف المزدوج وتأطير `gRPC-Web` وفرض حدّ المصادقة في `ItemsServer` ([`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)).
 
 **المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic)، [`docs.rs/tonic-web`](https://docs.rs/tonic-web)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [`docs.rs/axum`](https://docs.rs/axum)، [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/)، [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)، [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **الدليل:** [دليل المستوى](./README.md)

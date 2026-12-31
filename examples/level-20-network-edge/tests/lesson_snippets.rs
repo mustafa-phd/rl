@@ -32,7 +32,7 @@ fn l202_extracted_rrsig_window_ok_enforces_bounds() {
 
 #[test]
 fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
-    use l203_tcp_fsm::tcp_fsm::{TcpConnection, TcpHandshakeError};
+    use l203_tcp_fsm::tcp_fsm::{TcpConnection, TransportError};
 
     l203_tcp_fsm::run();
     let listener = TcpConnection::listen(5_000);
@@ -41,9 +41,9 @@ fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
     assert_eq!(syn_rcvd.next_expected_client_seq(), 1_001);
 
     let (syn_rcvd, seq_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
-    assert_eq!(seq_err, TcpHandshakeError::SequenceMismatch);
+    assert_eq!(seq_err, TransportError::SequenceMismatch);
     let (syn_rcvd, ack_err) = syn_rcvd.on_handshake_ack(1_001, 9_999).err().unwrap();
-    assert_eq!(ack_err, TcpHandshakeError::SequenceMismatch);
+    assert_eq!(ack_err, TransportError::SequenceMismatch);
 
     let established = syn_rcvd.on_handshake_ack(1_001, 5_001).ok().unwrap();
     let _closed = established.enter_time_wait().expire_time_wait();
@@ -51,14 +51,19 @@ fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
 
 #[test]
 fn l203_extracted_quic_migration_rejects_stale_and_recovers_on_spoof() {
+    use std::net::SocketAddr;
+
     use l203_quic_migration::quic_migration::{MigrationError, QuicEdgeConn};
 
     l203_quic_migration::run();
     let cid = [1u8; 8];
-    let mut conn = QuicEdgeConn::new(cid, "198.51.100.10:50000");
+    let peer_a: SocketAddr = "198.51.100.10:50000".parse().unwrap();
+    let peer_b: SocketAddr = "203.0.113.44:61000".parse().unwrap();
+    let peer_c: SocketAddr = "203.0.113.55:62000".parse().unwrap();
+    let mut conn = QuicEdgeConn::new(cid, peer_a);
 
-    let stale = conn.initiate_path_challenge("203.0.113.44:61000", [0x11; 8]);
-    let fresh = conn.initiate_path_challenge("203.0.113.44:61000", [0x22; 8]);
+    let stale = conn.initiate_path_challenge(peer_b, [0x11; 8]);
+    let fresh = conn.initiate_path_challenge(peer_b, [0x22; 8]);
 
     let stale_err = conn
         .complete_path_migration(stale, cid, [0x22; 8])
@@ -85,10 +90,10 @@ fn l203_extracted_quic_migration_rejects_stale_and_recovers_on_spoof() {
         .complete_path_migration(recovered, cid, [0x22; 8])
         .ok()
         .unwrap();
-    assert_eq!(validated.validated_peer_addr(), "203.0.113.44:61000");
+    assert_eq!(validated.validated_peer_addr(), peer_b);
 
-    let second = conn.initiate_path_challenge("203.0.113.55:62000", [0x33; 8]);
-    let _ = conn.initiate_path_challenge("203.0.113.55:62000", [0x44; 8]);
+    let second = conn.initiate_path_challenge(peer_c, [0x33; 8]);
+    let _ = conn.initiate_path_challenge(peer_c, [0x44; 8]);
     let _ = conn
         .complete_path_migration(second, cid, [0x44; 8])
         .err()

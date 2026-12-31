@@ -249,7 +249,7 @@ println!("client_share={client_share}B server_share={server_share}B");
 
 **التشبيه:** المُجمِّع الهجين يشبه **خزنة بقفلين مختلفين من مصنعين مستقلين**: لا تُفتح إلا بجمع مفتاحَي القفلين داخل **دالة اشتقاق مفاتيح (`KDF` — Key Derivation Function)** مثل `HKDF-SHA256` فوق **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>` (راجع الدرس 9.2 لآلية التصفير)؛ فتستخلص مرحلة `HKDF-Extract` أولًا **المفتاح شبه العشوائي (`PRK` — Pseudorandom Key)** بطول `32` بايتًا قبل توسيعه إلى مفتاح الجلسة.
 
-كما يُنقش رقم الغرفة وهوية الطرفين (`SuiteId` والمفاتيح العامة و `ct`) على القالب، ثم تُتلف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
+كما يُنقش رقم الغرفة وهوية الطرفين (معرّف الجناح [`SuiteId`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) والمفاتيح العامة و `ct`) على القالب، ثم تُتلف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
 
 ```text
   X25519 (Classical)               ML-KEM-768 (FIPS 203 PQC)
@@ -644,13 +644,14 @@ pub fn hkdf_extract_and_expand(
 **التشبيه:** يشبه ذلك **إحكام قفل الخزنة الخارجية وترك نسخة من المفتاح داخل آلة النسخ**؛ ويتوقف التشبيه لأن مفاتيح `ML-KEM` و`ML-DSA` تشغل آلاف البايتات وتتعرض لـ `core dump` أو إعادة استخدام إطارات المكدس ما لم يُفرض `ZeroizeOnDrop` عبر كامل سلسلة التبعيات.
 
 - **لماذا التبعيات الثماني (`features = ["zeroize"]`)؟** تجمع المصافحة الهجينة والتوقيعات بين 6 حزم كلاسيكية (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek`) وحزمتي ما بعد الكمّي (`ml-kem` و`ml-dsa`)، فيفرض `examples/Cargo.toml` تفعيل ميزة `zeroize` على الثماني جميعًا.
-- **وراثة `hkdf 0.13` عبر `hmac`:** لا تعرّف `hkdf 0.13` ميزة `zeroize` مستقلة، بل تعتمد على `hmac 0.13` لتصفير المفتاح الوسيط تلقائيًا عند `Drop` كما في [`examples/level-09-crypto-pqc/src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
-- **بنية وحدة `pqc` والتحقق السكوني:** تنسّق [`examples/level-09-crypto-pqc/src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) وحدتَي `kem_hybrid` و`ml_dsa`، وتتحقق الاختبارات وقت الترجمة عبر `assert_zeroize_on_drop` و`assert_send_sync` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (بميزة `zeroize`) من أن كل نوع سرّي يطبّق التصفير التلقائي دون استثناء.
+- **وراثة `hkdf 0.13` عبر `hmac`:** لا تعرّف `hkdf 0.13` ميزة `zeroize` مستقلة، بل تعتمد على `hmac 0.13` لتصفير المفتاح الوسيط (`Prk`) تلقائيًا عند `Drop` كما في [`examples/level-09-crypto-pqc/src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
+- **بنية وحدة `pqc`:** تنسّق [`examples/level-09-crypto-pqc/src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) وحدتَي [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) (`MlKem768EncapsulationKey` و`MlKem768DecapsulationKey` و`ML_KEM_768_CIPHERTEXT_LEN`) و[`ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) (`MlDsa65Signer`).
+  - **التحقق السكوني للتصفير:** تتحقق الاختبارات وقت الترجمة عبر `assert_zeroize_on_drop` و`assert_send_sync` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (بميزة `zeroize`).
 
 ---
 
 - **شور** تكسر `RSA` و `ECC` بالكامل؛ **غروفر** تنصف أمان المتماثل والتجزئة نظريًا (اعتمد مفاتيح `256-bit` و `SHA-384`/`SHA-512`).
 - افصل أولويات الهجرة وفق **`HNDL`**: انشر الهجين **`X25519 + ML-KEM-768` (`FIPS 203`)** اليوم، وخطّط لتوقيعات **`ML-DSA` (`FIPS 204`)** و **`SLH-DSA` (`FIPS 205`)** حسب عمر الشهادات.
-- اربط في مُجمِّع المفاتيح الهجين كلا السرَّين والنصوص المشفّرة و `SuiteId` داخل دالة اشتقاق المفاتيح (`HKDF`)/`KMAC` مع تصفير فوري (`zeroize`) ومراعاة ميزانية حزم `TLS`/`QUIC`.
+- اربط في مُجمِّع المفاتيح الهجين كلا السرَّين والنصوص المشفّرة ومعرّف الجناح التشفيري داخل دالة اشتقاق المفاتيح (`HKDF`)/`KMAC` مع تصفير فوري (`zeroize`) ومراعاة ميزانية حزم `TLS`/`QUIC`.
 
 **المصادر:** [معيار NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) / [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) / [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)، [مسودة IETF `X25519MLKEM768`](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/)، [مسودة `X-Wing`](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)، [بحث `KyberSlash`](https://kyberslash.cr.yp.to/)، [RustCrypto](https://github.com/RustCrypto) ([`ml-kem`](https://docs.rs/ml-kem/)، [`ml-dsa`](https://docs.rs/ml-dsa/)، [`slh-dsa`](https://docs.rs/slh-dsa/))، [توثيق `rustls` Hybrid PQC](https://github.com/rustls/rustls) | **السابق:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md) | **التالي:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **الدليل:** [دليل المستوى](./README.md)

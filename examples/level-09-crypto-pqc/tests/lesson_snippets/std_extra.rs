@@ -93,7 +93,7 @@ fn l92b_l93_l94_l95_additional_std_snippets_enforce_security_invariants() {
     l94_parse_tlv::run();
     assert_eq!(
         l94_parse_tlv::parse_tlv(&[0x0A, 2, 0xCA, 0xFE]),
-        Some((0x0A, &[0xCA, 0xFE][..]))
+        Some((0x0A, &[0xCA, 0xFE][..], &[][..]))
     );
     assert_eq!(l94_parse_tlv::parse_tlv(&[0x0A, 5, 0xCA]), None);
 

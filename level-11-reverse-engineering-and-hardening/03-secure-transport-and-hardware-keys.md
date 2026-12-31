@@ -40,21 +40,25 @@
 mod vault {
     use hmac::{digest::KeyInit, Hmac, Mac};
     use zeroize::ZeroizeOnDrop;
-
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum VaultError {
         UnknownSlot,
         InvalidKeyLength,
         RateLimitExceeded,
     }
-
     /// مقبض معتم غير قابل للاستنساخ ولا للتزوير: حقوله ودالة بنائه خاصة بالوحدة.
     #[derive(Debug, PartialEq, Eq)]
     pub struct VaultKeyRef {
         slot_id: u32,
         label: &'static str,
     }
-
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CtDigest32([u8; 32]);
+    impl CtDigest32 {
+        pub fn as_bytes(&self) -> &[u8; 32] {
+            &self.0
+        }
+    }
     #[derive(ZeroizeOnDrop)]
     pub struct HmacVault {
         #[zeroize(skip)]
@@ -63,34 +67,29 @@ mod vault {
         label: &'static str,
         secret_key: [u8; 32],
     }
-
     impl HmacVault {
         pub fn provision(
-            slot_id: u32,
-            label: &'static str,
-            secret_key: [u8; 32],
+            slot_id: u32, label: &'static str, secret_key: [u8; 32],
         ) -> Result<(Self, VaultKeyRef), VaultError> {
             if label.is_empty() {
                 return Err(VaultError::UnknownSlot);
             }
             Ok((Self { slot_id, label, secret_key }, VaultKeyRef { slot_id, label }))
         }
-
-        pub fn sign(&self, handle: &VaultKeyRef, message: &[u8]) -> Result<[u8; 32], VaultError> {
+        pub fn sign(&self, handle: &VaultKeyRef, message: &[u8]) -> Result<CtDigest32, VaultError> {
             if handle.slot_id != self.slot_id || handle.label != self.label {
                 return Err(VaultError::UnknownSlot);
             }
             let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.secret_key)
                 .map_err(|_| VaultError::InvalidKeyLength)?;
-            Ok(mac.chain_update(message).finalize().into_bytes().into())
+            Ok(CtDigest32(mac.chain_update(message).finalize().into_bytes().into()))
         }
     }
 }
-
 fn main() -> Result<(), vault::VaultError> {
     let (vault, handle) = vault::HmacVault::provision(1, "tls", [0x11u8; 32])?;
     let sig = vault.sign(&handle, b"hello")?;
-    println!("sig_len={}", sig.len());
+    println!("sig_len={}", sig.as_bytes().len());
     Ok(())
 }
 ```
@@ -249,6 +248,11 @@ mod noise_pin {
     impl PinState for Unpinned {}
     impl PinState for Pinned {}
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NoiseError {
+        RemoteKeyMismatch,
+    }
+
     pub struct NoiseSession<State: PinState> {
         remote_static: [u8; 32],
         _state: PhantomData<fn() -> State>,
@@ -262,13 +266,13 @@ mod noise_pin {
         pub fn pin_remote_static(
             self,
             expected: &[u8; 32],
-        ) -> Result<NoiseSession<Pinned>, &'static str> {
+        ) -> Result<NoiseSession<Pinned>, NoiseError> {
             let mut diff = 0u8;
             for (actual_byte, expected_byte) in self.remote_static.iter().zip(expected.iter()) {
                 diff |= actual_byte ^ expected_byte;
             }
             if diff != 0 {
-                return Err("remote static public key mismatch");
+                return Err(NoiseError::RemoteKeyMismatch);
             }
             Ok(NoiseSession { remote_static: self.remote_static, _state: PhantomData })
         }

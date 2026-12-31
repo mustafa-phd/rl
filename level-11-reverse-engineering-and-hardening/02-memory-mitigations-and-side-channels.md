@@ -160,7 +160,7 @@ fn secret_primitives_demo() {
 ```rust
 use std::hint::black_box;
 
-fn ct_lookup(table: &[u8; 8], secret_idx: usize) -> u8 {
+fn ct_lookup<const N: usize>(table: &[u8; N], secret_idx: usize) -> u8 {
     let mut out = 0u8;
     for (i, &val) in table.iter().enumerate() {
         let mask = 0u8.wrapping_sub(((i ^ secret_idx) == 0) as u8);

@@ -397,3 +397,37 @@ def check_markdown_rule_registry_completeness(
             f"`{stale_helper}` has no matching `.py` module under `scripts/verifier/markdown_checks/`"
         )
 
+
+def check_repo_markdown_dispatcher_wired(
+    verifier_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if `dispatch_repo_markdown_rules` has zero callers in `scripts/verifier/cli/`."""
+    cli_dir = verifier_dir / "cli"
+    reg_path = verifier_dir / "markdown_checks" / "rule_registry.py"
+    if not snapshot_is_dir(cli_dir) or not snapshot_is_file(reg_path):
+        return
+    for py_file in snapshot_iter_files(cli_dir, suffix=".py"):
+        if py_file.name == "__init__.py":
+            continue
+        rel = snapshot_rel_posix(py_file, repo_root)
+        try:
+            tree = ast.parse(snapshot_read_text(py_file), filename=rel)
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (isinstance(func, ast.Name) and func.id == "dispatch_repo_markdown_rules") or (
+                isinstance(func, ast.Attribute) and func.attr == "dispatch_repo_markdown_rules"
+            ):
+                return
+    reg_rel = snapshot_rel_posix(reg_path, repo_root)
+    errors.append(
+        f"{reg_rel}:1: verifier-meta-lint: `dispatch_repo_markdown_rules` has zero callers "
+        "in `scripts/verifier/cli/`; wire repository Markdown rules through the dispatcher"
+    )
+
+

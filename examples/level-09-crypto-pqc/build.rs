@@ -30,9 +30,13 @@ fn lesson_91_specs() -> Vec<SnippetSpec<'static>> {
             &["fn parse_frame("],
         )
         .with_replacements(&[
+            ("enum ParseError {", "pub(crate) enum ParseError {"),
+            ("struct Frame<'a> {", "pub(crate) struct Frame<'a> {"),
+            ("    version: u8,", "    pub(crate) version: u8,"),
+            ("    flags: u8,", "    pub(crate) flags: u8,"),
             (
-                "enum PacketParseError {",
-                "pub(crate) enum PacketParseError {",
+                "    payload: &'a [u8],",
+                "    pub(crate) payload: &'a [u8],",
             ),
             ("fn parse_frame(", "pub(crate) fn parse_frame("),
         ])
@@ -47,11 +51,11 @@ fn lesson_91_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l91_read_bounded_frame",
             "01-binary-protocols-and-zero-copy.md",
-            &["fn read_bounded_frame("],
+            &["fn read_bounded_frame<"],
         )
         .with_replacements(&[(
-            "fn read_bounded_frame(",
-            "pub(crate) fn read_bounded_frame(",
+            "fn read_bounded_frame<",
+            "pub(crate) fn read_bounded_frame<",
         )])
         .with_module_and_run_from("let mut out = Vec::new();"),
         SnippetSpec::new(
@@ -134,6 +138,7 @@ fn lesson_92_specs() -> Vec<SnippetSpec<'static>> {
             &["enum ReplayWindow {"],
         )
         .with_replacements(&[
+            ("enum AeadError {", "pub(crate) enum AeadError {"),
             ("enum ReplayWindow {", "pub(crate) enum ReplayWindow {"),
             ("fn check(&self,", "pub(crate) fn check(&self,"),
             ("fn accept(&mut self,", "pub(crate) fn accept(&mut self,"),

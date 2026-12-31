@@ -210,7 +210,7 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 
 حجز `permit` قبل `spawn_blocking` ونقله إلى داخل الإغلاق عبر `let _permit = permit;` يفرض سقفًا صارمًا على عدد خيوط النظام النشطة (فلا ينفجر المجمّع نحو حده الافتراضي `512` خيطًا) ويمنع تحرير المقعد إذا أُلغي المستدعي بـ `timeout` بينما خيط النظام ما زال يعمل.
 
-أمّا حسابات المعالج الكثيفة (مثل الضغط أو تشفير كلمات المرور) فتُعزل في مجمّع خيوط مخصّص للمعالج وتعود نتيجتها عبر `tokio::sync::oneshot`؛ وفي التطبيق المرجعي `DedicatedCpuPool::try_compute` ضمن [`blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs) تُحجز السعة تحت قفل قصير بلا تخصيص ثم تُنشأ القناة **خارج القفل** كي تبقى حالات الرفض (`Overloaded`/`Closed`) بصفر تخصيصات.
+أمّا حسابات المعالج الكثيفة (مثل الضغط أو تشفير كلمات المرور) فتُعزل في مجمّع خيوط مخصّص للمعالج وتعود نتيجتها عبر `tokio::sync::oneshot`؛ وفي التطبيق المرجعي `BoundedBlockingPool` و`DedicatedCpuPool::try_compute` ضمن [`blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs) تُحجز السعة تحت قفل قصير بلا تخصيص ثم تُنشأ القناة **خارج القفل** كي تبقى حالات الرفض (`Overloaded`/`Closed`) بصفر تخصيصات.
 
 ---
 

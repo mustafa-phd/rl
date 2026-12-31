@@ -295,9 +295,11 @@ assert_eq!(
 
 **حدود التغليف وحدها لا تكفي ([`src/policy.rs`](../examples/level-06-web-security/src/policy.rs)):** إخفاء حقول `SubjectAttributes` يمنع التزوير بحرفية هيكل، لكنه ينهار عمليًا إذا استطاع أي مستدعٍ خارجي إنشاء `PolicyAuthority` عشوائية وتمرير سمات مزوّرة إلى `evaluate_abac` دون تحقق من المُصدِر.
 
-لإغلاق هذه الثغرة يجعل التطبيق المرجعي `PolicyAuthority` غير قابلة للنسخ أو الاستنساخ، ويولّد لها مفتاحًا سريًا (256 بت) من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) يُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
+لإغلاق هذه الثغرة يجعل التطبيق المرجعي في [`examples/level-06-web-security/src/policy.rs`](../examples/level-06-web-security/src/policy.rs) نوع `PolicyAuthority` غير قابل للنسخ أو الاستنساخ، ويولّد له مفتاحًا سريًا (256 بت) من مولّد أرقام عشوائية آمن تشفيريًا يُصفَّر تلقائيًا عند الإسقاط (`ZeroizeOnDrop`).
 
-عند استدعاء `PolicyAuthority::issue_subject` تُربط كل `SubjectAttributes` بوسم `HMAC-SHA256` خاص (32 بايت)، وتتحقق `evaluate_abac` من هذا الوسم بزمن ثابت (`subtle::ConstantTimeEq`) قبل أي فحص آخر؛ فترفض أي فاعل من سلطة أخرى بخطأ `PolicyError::UntrustedAuthority` (`401`) مع بقاء `PolicyError::CrossTenantDenied` مميّزًا برمز `404`.
+كما ينمذج [`src/policy.rs`](../examples/level-06-web-security/src/policy.rs) قرارات السياسة عبر `PolicyDecision` و`PolicyRole` و`RbacPolicy`، وسمات السياق عبر `EnvironmentAttributes` و`NetworkTrust` و`ResourceAttributes` و`ResourceLockState` و`ScheduleWindow`.
+
+عند استدعاء `PolicyAuthority::issue_subject` في [`src/policy.rs`](../examples/level-06-web-security/src/policy.rs) تُربط كل `SubjectAttributes` بوسم `HMAC-SHA256` خاص (32 بايت)، وتتحقق `evaluate_abac` من هذا الوسم بزمن ثابت (`subtle::ConstantTimeEq`) قبل أي فحص آخر؛ فترفض أي فاعل من سلطة أخرى بخطأ `PolicyError::UntrustedAuthority` (`401`) مع بقاء `PolicyError::CrossTenantDenied` مميّزًا برمز `404`.
 
 ومع ذلك، يظل `ABAC` محدودًا عندما تتسلسل الصلاحية عبر **شبكة علاقات متداخلة** مثل: «المستخدم عضو في فريق `Backend`، والفريق محرّر على مجلد `Q4`، والمجلد يحتوي المستند `budget.pdf`». هذا بالضبط ما يحلّه `ReBAC`.
 
@@ -378,7 +380,9 @@ assert_eq!(can_view_object(&combined, "u:a", "d:1", 2, 8), Ok(true));
 
 **الفرق عن الإنتاج في [`rebac.rs`](../examples/level-06-web-security/src/policy/rebac.rs):** يعيد المثال التعليمي بناء خرائط `member_of_adj` و`parent_of_rev` و`grants_by_object` وحجز الطوابير في كل استدعاء، بينما يحتفظ [`RebacGraph`](../examples/level-06-web-security/src/policy/rebac.rs) بهذه الفهارس دائمةً ويحدّثها عند الإدراج عبر [`RebacGraph::try_add_tuple`](../examples/level-06-web-security/src/policy/rebac.rs).
 
-كما يفصل الإنتاج مخازن الاجتياز المؤقتة في [`RebacScratch`](../examples/level-06-web-security/src/policy/rebac.rs) لإعادة استخدامها عبر [`RebacGraph::check_access_with_scratch`](../examples/level-06-web-security/src/policy/rebac.rs) و[`RebacGraph::check_access`](../examples/level-06-web-security/src/policy/rebac.rs) بتعقيد `O(|V| + |E|)` دون إعادة فهرسة أو تخصيصات متكررة.
+كما يفصل الإنتاج مخازن الاجتياز المؤقتة في [`RebacScratch`](../examples/level-06-web-security/src/policy/rebac.rs) مع تمثيل العقد عبر `EntityRef` لإعادة استخدامها عبر `RebacGraph::check_access_with_scratch` و`RebacGraph::check_access` بتعقيد `O(|V| + |E|)`.
+
+وتضبط [`src/policy.rs`](../examples/level-06-web-security/src/policy.rs) سقوف الاجتياز عبر `DEFAULT_MAX_TRAVERSAL_DEPTH` و`DEFAULT_MAX_TUPLES` و`DEFAULT_MAX_VISITED_NODES` و`MAX_TRAVERSAL_DEPTH_CEILING`.
 
 ## 4. مقارنة النماذج الثلاثة جنبًا إلى جنب
 

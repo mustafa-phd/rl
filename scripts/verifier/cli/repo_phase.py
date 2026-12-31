@@ -90,20 +90,16 @@ from verifier.exercise_checks import (
     verify_untested_public_todo_starter_apis,
 )
 from verifier.markdown_checks import (
+    dispatch_repo_markdown_rules,
     verify_arabic_terminology_hygiene,
-    verify_bibliography_parity,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
-    verify_curriculum_snippet_harness_coverage,
     verify_excluded_platform_domains,
-    verify_index_and_manifest_parity,
     verify_lesson_nav_chain,
     verify_let_underscore_drop_myth,
     verify_level08_level12_repo_regression_guards,
-    verify_level_readme_symbol_locations,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
-    verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
@@ -119,6 +115,7 @@ from verifier.security_checks import (
     verify_json_redaction_validity,
     verify_level05_pedagogical_security_parity,
     verify_level06_crate_hygiene,
+    verify_level11_vault_guard,
     verify_level12_backpressure_guard,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
@@ -303,6 +300,8 @@ def run_scoped_level_phase(
         verify_level09_structural_anti_spoilers(repo_root, errors)
     if "level-10" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
         verify_ex10_nostd_mmio_parity(repo_root, errors)
+    if "level-11" in norm_levels:
+        verify_level11_vault_guard(repo_root, errors)
 
     if not args.skip_compile:
         if matching_crates and tmp_dir is not None and stats is not None:
@@ -411,8 +410,13 @@ def _build_repo_readonly_tasks(
     example_symbol_cache: Dict[str, CrateSymbolIndex],
     active_snap: object,
     *,
+    all_files: Optional[List[pathlib.Path]] = None,
     include_static_exercises: bool = True,
 ) -> Tuple[List[Callable[[List[str]], None]], int]:
+    effective_all_files = (
+        all_files if all_files is not None
+        else ([*active_snap.doc_files, *active_snap.lesson_files] if active_snap is not None else lesson_files)  # type: ignore[attr-defined]
+    )
     tasks: List[Callable[[List[str]], None]] = [
         lambda errs: verify_level1_redaction_hardening(repo_root, errs),
         lambda errs: verify_level05_pedagogical_security_parity(repo_root, errs),
@@ -425,11 +429,9 @@ def _build_repo_readonly_tasks(
     if args.skip_compile:
         tasks.append(lambda errs: verify_compile_fail_doctest_pins(repo_root, errs))
     tasks.extend([
-        lambda errs: verify_index_and_manifest_parity(repo_root, errs),
-        lambda errs: verify_shared_primitive_crates_parity(repo_root, errs),
-        lambda errs: verify_curriculum_snippet_harness_coverage(repo_root, errs),
-        lambda errs: verify_level_readme_symbol_locations(repo_root, errs),
-        lambda errs: verify_bibliography_parity(repo_root, errs),
+        lambda errs: dispatch_repo_markdown_rules(
+            repo_root, errs, all_files=effective_all_files, lesson_files=lesson_files
+        ),
         lambda errs: verify_exercise_test_counts(repo_root, errs),
         lambda errors: verify_lesson_exercise_coverage(repo_root, errors),
         lambda errs: verify_exercise_readme_inventory(repo_root, errs),
@@ -457,7 +459,6 @@ def _build_repo_readonly_tasks(
         lambda errs: verify_verifier_sealing_and_secret_derives(repo_root, errs),
         lambda errs: verify_no_duplicate_compile_fail_blocks(repo_root, errs, lesson_files=lesson_files),
         lambda errs: verify_no_near_duplicate_positive_blocks(repo_root, errs, lesson_files=lesson_files),
-        lambda errs: verify_lesson_nav_chain(repo_root, errs, lesson_files=lesson_files),
         lambda errs: verify_no_option_unwrap_or_default_in_typestate_builders(repo_root, errs),
         lambda errs: verify_examples_target_feature_safety(repo_root, errs),
         lambda errs: verify_single_global_alloc_harness(repo_root, errs),
@@ -478,6 +479,7 @@ def _build_repo_readonly_tasks(
         lambda errs: verify_primitive_facade_guard(repo_root, errs),
         lambda errs: verify_primitives_boilerplate_guard(repo_root, errs),
         lambda errs: verify_level06_crate_hygiene(repo_root, errs),
+        lambda errs: verify_level11_vault_guard(repo_root, errs),
         lambda errs: verify_level12_backpressure_guard(repo_root, errs),
         lambda errs: verify_level08_level12_repo_regression_guards(repo_root, errs),
         lambda errs: verify_ci_example_parity(repo_root, errs),
@@ -501,6 +503,8 @@ def run_repo_wide_phase(
     errors: List[str],
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
+    *,
+    all_files: Optional[List[pathlib.Path]] = None,
 ) -> None:
     global _FORK_POLICY_CTX, _FORK_REPO_TASKS
     active_snap = get_active_snapshot(repo_root)
@@ -508,7 +512,7 @@ def run_repo_wide_phase(
     can_fork = os.name == "posix" and cpu_workers > 1 and active_snap is not None
     tasks, lockfile_task_idx = _build_repo_readonly_tasks(
         lesson_files, repo_root, tmp_dir, args, exercise_symbol_cache,
-        example_symbol_cache, active_snap, include_static_exercises=can_fork,
+        example_symbol_cache, active_snap, all_files=all_files, include_static_exercises=can_fork,
     )
     if can_fork:
         pool_workers = min(cpu_workers, max(len(policy_extra_files), len(tasks)))

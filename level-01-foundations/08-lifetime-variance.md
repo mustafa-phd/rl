@@ -274,7 +274,7 @@ println!("{chosen}");
 
 </details>
 
-> **تطبيق عملي:** راجع الأمثلة والمختبرات في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+> **تطبيق عملي:** راجع الأمثلة والمختبرات في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs) — `AuditSession` و`AuditMetrics`)، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 ---
 

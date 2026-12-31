@@ -686,8 +686,8 @@ assert_eq!(bad_cc, Err(CacheControlParseError::UnterminatedQuote));
 - **تدافع الذاكرة المخبأة (`Cache Stampede`) و`Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`)، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
 - **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` (وراجع مخزن التكافؤ الموحّد في [`idempotency-primitives/src/lib.rs`](../examples/idempotency-primitives/src/lib.rs))، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
 - **تنظيم وحدات التخزين في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs):**
-  - [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) و[`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs): تجميع المفتاح وتطبيع المسار.
-  - [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) و[`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs): تطبيع الاستعلام وفحص `CacheVisibility` و`validate_cache_response_headers`.
+  - [`cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (`ProxyTrust` والسقوف `DEFAULT_MAX_CACHE_PATH_BYTES` و`DEFAULT_MAX_CACHE_QUERY_BYTES` و`DEFAULT_MAX_CACHE_QUERY_PAIRS`) مع [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) و[`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs): تجميع المفتاح وتطبيع المسار.
+  - [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) و[`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs): تطبيع الاستعلام وفحص `CacheVisibility` و`validate_cache_response_headers`؛ كما يعيد [`concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs) نتيجة الحجز عبر `ReservationOutcome`.
 
 ---
 

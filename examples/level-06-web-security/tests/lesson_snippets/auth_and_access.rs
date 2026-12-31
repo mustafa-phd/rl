@@ -291,10 +291,10 @@ fn l62_authorization_tenant_vault_tsv_and_jpeg_entropy_invariants() {
     assert!(!L62_TENANT_VAULT_RAW.contains("pub fn actor("));
     let adm = TV_ISSUER.verify("tok-admin-1").unwrap();
     let mem = TV_ISSUER.verify("tok-member-1").unwrap();
-    assert_eq!(TenantScoped::new(1, 9).access(&adm), Some(&9));
-    assert_eq!(TenantScoped::new(2, 9).access(&adm), None);
-    assert_eq!(TenantScoped::new(1, 99).access(&mem), Some(&99));
-    assert_eq!(TenantScoped::new(2, 99).access(&mem), None);
+    assert_eq!(TenantScoped::new(1, 9).access(&adm), Ok(&9));
+    assert!(TenantScoped::new(2, 9).access(&adm).is_err());
+    assert_eq!(TenantScoped::new(1, 99).access(&mem), Ok(&99));
+    assert!(TenantScoped::new(2, 99).access(&mem).is_err());
     assert!(TV_ISSUER.verify("forged").is_none());
 
     rl_snippet_harness::assert_std_snippet_compile_fails(

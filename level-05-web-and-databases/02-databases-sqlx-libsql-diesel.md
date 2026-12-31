@@ -520,7 +520,7 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 | **`Diesel`** | ORM وباني استعلامات مقيّد بـ `schema.rs` | متزامن (`diesel-async`) | نماذج علائقية معقدة وتكوين شروط برمجي |
 | **`redb`** | مخزن `KV` بأشجار `Copy-on-Write B-Tree` وقراءات صفرية النسخ (Rust نقي) | `ACID` (كاتب واحد / قراء متعددون `MVCC`) | تخزين محلي مدمج بملف واحد سريع بلا SQL |
 
-- **التطبيق العملي المرجعي:** راجع [`libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs) (وضع `WAL` و `BEGIN IMMEDIATE` ومجمّع الاتصالات) و [`kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) (معاملات `redb`).
+- **التطبيق العملي المرجعي:** راجع [`libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs) (`LibsqlStore` مع وضع `WAL` و`BEGIN IMMEDIATE` ومجمّع الاتصالات) و[`kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) (`RedbAuditStore` وجدول `AUDIT_TABLE` ومعاملات `redb`).
 - **المختبر العملي (`Starter Lab`):** طبّق تمارين الاستعلام المعلَّم والمجمّع في [`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) ومعاملات `libsql`/`ACID` في [`db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs).
 
 ---

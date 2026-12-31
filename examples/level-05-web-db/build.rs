@@ -306,10 +306,10 @@ fn expanded_auth_and_hardening_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l54_validate_upload",
             "04-templates-uploads-and-sessions.md",
-            &["fn validate_upload(", "enum UploadError {"],
+            &["fn validate_image_upload(", "enum UploadError {"],
         )
         .with_run_fn_return(
-            "(validate_upload(\"image/png\", png, \"9f8e7d6c\").is_ok(), validate_upload(\"image/png\", b\"<svg>\", \"11aa\").is_err())",
+            "(validate_image_upload(\"image/png\", png, \"9f8e7d6c\").is_ok(), validate_image_upload(\"image/png\", b\"<svg>\", \"11aa\").is_err())",
             "(bool, bool)",
         ),
         SnippetSpec::new(

@@ -32,7 +32,6 @@ from verifier.markdown_checks import (
     verify_lesson_code_block_governance,
     verify_lesson_rust_line_lengths,
     verify_no_uncompiled_ignore_or_no_run_regressions,
-    verify_prose_acronym_coverage,
     verify_rust_block_length,
 )
 from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
@@ -240,7 +239,6 @@ def run_markdown_files_phase(
     pending_rust_blocks: List[CodeBlock] = []
     if run_standard:
         verify_glossary_registry_parity(repo_root, errors)
-        verify_prose_acronym_coverage(repo_root, all_files, errors)
 
     active_snap = get_active_snapshot(repo_root)
     workers = min(max(1, os.cpu_count() or 1), len(all_files))

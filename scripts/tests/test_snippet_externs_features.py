@@ -57,9 +57,11 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
         self.assertEqual(resolve_harness_features_for_levels({"level-09"}), ("level-09",))
         self.assertEqual(resolve_harness_features_for_levels({"9", "05"}), ("level-05", "level-09"))
         # Zero-externs scoped levels return () so Cargo uses --no-default-features without --features
-        self.assertEqual(resolve_harness_features_for_levels({"level-01", "level-12"}), ())
+        self.assertEqual(resolve_harness_features_for_levels({"level-01"}), ())
         self.assertEqual(resolve_harness_features_for_levels({"level-02"}), ())
-        self.assertEqual(resolve_harness_features_for_levels({"level-20"}), ())
+        self.assertEqual(resolve_harness_features_for_levels({"level-01", "level-12"}), ("level-12",))
+        self.assertEqual(resolve_harness_features_for_levels({"level-12"}), ("level-12",))
+        self.assertEqual(resolve_harness_features_for_levels({"level-20"}), ("level-20",))
         # Mixed mapped + unmapped selects only the mapped features
         self.assertEqual(
             resolve_harness_features_for_levels({"level-01", "level-09"}),

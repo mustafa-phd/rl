@@ -17,7 +17,7 @@
 > **حدود الملكية والترابط المنهجي:** يمتلك هذا الدرس (**5.1ج**) **معمارية خادم `GraphQL` في Rust (`async-graphql`)، تصميم المخطط والأنواع، وحل `N+1` عبر `DataLoader`**، ويكمّل [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
 
 - **التشريح الهجومي لـ `GraphQL` (`Fragment Bombs`، إساءة العمق والتعقيد والأسماء المستعارة، وتفويض الحقول المغلق):** يمتلكه [6.5ج هجمات التوجيه وإشعارات الويب وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
-- **الحزمة العملية المرافقة:** راجع [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) وحزمة [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/).
+- **الحزمة العملية المرافقة:** راجع [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) (`DataLoaderCache` و`NoCache` و`RequestBatchLoader` وسقف `DEFAULT_MAX_CACHE_ENTRIES`) وحزمة [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/).
 
 ## أول خادم `GraphQL` يعمل فعليًا بـ `async-graphql` و `Axum`
 
@@ -387,8 +387,8 @@ println!("queries={query_count}, cached={}", cache.len());
 لأن `load_batch` لا تزيد `query_count` إلا عند وجود معرّفات غائبة في `missing` وتنسخ النتائج إلى `cache`، فإن الدفعة الثانية للمعرّفين `[1, 2]` تُخدَم بالكامل من ذاكرة الطلب دون إطلاق استعلام ثانٍ.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
-1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا؛ فتُزيل التكرار داخل الدفعة الواحدة وتُعيد النتائج دون تخزين مؤقت عبر النداءات ودون استنساخ مهدر، لكن تكرار المفتاح لاحقًا يُعيد الاستعلام. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** بقراءات مستعارة (`get_ref`) في تمريرة واحدة فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
-2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`request.into_inner().data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
+1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** تستخدم `DataLoader::new(loader, spawner)` سياسة **`NoCache`** افتراضيًا (كما في [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs))؛ فتُزيل التكرار داخل الدفعة الواحدة فقط، وتُعيد الاستعلام عند تكرار المفتاح لاحقًا. أما لتفعيل **التخزين المؤقت للطلب (`Per-Request Cache`)** فاستخدم **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
+2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`request.into_inner().data(loader)`) ولا تضعه في حالة التطبيق المشتركة `Arc<AppState>` (كما في [`web.rs`](../examples/level-05-web-db/src/web.rs)) أبدًا، حتى يُسقط التخزين المؤقت فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
@@ -423,7 +423,7 @@ async fn graphql_handler(
 
 ### خطأ قريب (Near-Miss): مشاركة ذاكرة التخزين المؤقت لـ `DataLoader` عبر جميع الطلبات (تسريب بين المستأجرين!)
 
-ماذا يحدث لو وضعت `DataLoader` داخل حالة التطبيق المشتركة `Arc<AppState>` ظنًّا منك أن ذلك «يسرّع التخزين المؤقت»؟ بمجرد أن يقرأ المستأجر `tenant-a` المستند رقم `10`، يُحفظ المستند في المخزن المشترك، وعندما يطلب المستأجر `tenant-b` الرقم نفسه `10`، يعيده التخزين المؤقت فورًا **دون فحص الصلاحية** فيتسرّب سرّ `tenant-a`!
+ماذا يحدث لو وضعت `DataLoader` داخل حالة التطبيق المشتركة `Arc<AppState>` (خلافًا لعزل [`web.rs`](../examples/level-05-web-db/src/web.rs)) ظنًّا منك أن ذلك «يسرّع التخزين المؤقت»؟ بمجرد أن يقرأ المستأجر `tenant-a` المستند رقم `10`، يُحفظ المستند في المخزن المشترك، وعندما يطلب المستأجر `tenant-b` الرقم نفسه `10`، يعيده التخزين المؤقت فورًا **دون فحص الصلاحية** فيتسرّب سرّ `tenant-a`!
 
 ```rust
 use std::collections::HashMap;
@@ -520,7 +520,7 @@ assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err(BatchPlanError::LimitExceeded
 ---
 
 - اختر **`GraphQL`** بـ **`async-graphql`** عندما تتشابك العلاقات وتتعدد شاشات العملاء، ومرّر المدخلات دائمًا عبر **متغيرات الاستعلام (`Variables`)** مقيّدة بالنوع.
-- اكشف **المقاطع الدائرية (`Circular Fragments`)** قبل التنفيذ ببحث DFS ثلاثي الحالات، وأنشئ **`DataLoader::with_cache(..., HashMapCache::default())`** جديدًا **لكل طلب** (لأن `DataLoader::new` يستخدم `NoCache` افتراضيًا) للقضاء على **`N+1`** دون تسريب بين المستأجرين.
+- اكشف **المقاطع الدائرية (`Circular Fragments`)** قبل التنفيذ ببحث DFS ثلاثي الحالات، وأنشئ **`DataLoader::with_cache(..., HashMapCache::default())`** جديدًا **لكل طلب** (لأن `DataLoader::new` يستخدم `NoCache` افتراضيًا كما في [`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)) للقضاء على **`N+1`** دون تسريب بين المستأجرين.
 - راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لسقوف ما قبل التحليل وحدود `Schema::build` و **`Persisted Queries`**.
 
 **المصادر:** [GraphQL Specification](https://spec.graphql.org/)، [`docs.rs/async-graphql`](https://docs.rs/async-graphql)، [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html)، [Apollo Persisted Queries](https://www.apollographql.com/docs/apollo-server/performance/apq/) | **السابق:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **الدليل:** [دليل المستوى](./README.md)

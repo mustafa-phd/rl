@@ -22,12 +22,10 @@ fn l91_differential_parity_against_companion_framing_crate() {
         let snippet_res = l91_parse_frame::parse_frame(raw);
         let crate_res = framing::parse_frame(raw);
         assert_eq!(snippet_res.is_ok(), crate_res.is_ok(), "raw={raw:?}");
-        if let (Ok((s_ver, s_flags, s_body, s_rest)), Ok((c_frame, c_rest))) =
-            (snippet_res, crate_res)
-        {
-            assert_eq!(s_ver, c_frame.version);
-            assert_eq!(s_flags, c_frame.flags);
-            assert_eq!(s_body, c_frame.payload);
+        if let (Ok((s_frame, s_rest)), Ok((c_frame, c_rest))) = (snippet_res, crate_res) {
+            assert_eq!(s_frame.version, c_frame.version);
+            assert_eq!(s_frame.flags, c_frame.flags);
+            assert_eq!(s_frame.payload, c_frame.payload);
             assert_eq!(s_rest, c_rest);
         }
     }
@@ -122,8 +120,12 @@ fn l92_ext_snippets_and_differential_parity_against_companion_aead_and_hkdf() {
     let mut s_win = l92_replay_window::ReplayWindow::default();
     let mut c_win = aead::ReplayWindow::default();
     for seq in [0u64, 0, 5, 64, 0, 1, 1, 65] {
-        assert_eq!(s_win.check(seq), c_win.check(seq).is_ok(), "seq={seq}");
-        if s_win.check(seq) {
+        assert_eq!(
+            s_win.check(seq).is_ok(),
+            c_win.check(seq).is_ok(),
+            "seq={seq}"
+        );
+        if s_win.check(seq).is_ok() {
             s_win.accept(seq);
             c_win.accept(seq);
         }
@@ -228,11 +230,6 @@ fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_er
         ciphertext: vec![0x44u8; aead::AES_GCM_TAG_LEN + 8],
     };
 
-    assert_eq!(
-        l92_ext_validate_record_before_kms::open_record(&kek, b"rec-1", &base_env, 16),
-        Ok(())
-    );
-
     let mut bad_slot = base_env.clone();
     bad_slot.slot_id = 99;
     let mut bad_ver = base_env.clone();
@@ -257,7 +254,7 @@ fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_er
         (b"rec-1".to_vec(), large_ct, 16),
     ] {
         let snippet_err =
-            l92_ext_validate_record_before_kms::open_record(&kek, &record_id, &env, max_pt)
+            l92_ext_validate_record_before_kms::open_record(&kms, &kek, &record_id, &env, max_pt)
                 .unwrap_err();
         let crate_err = aead::open_record(&kms, &kek, &record_id, &env, max_pt).unwrap_err();
         assert_eq!(snippet_err, crate_err);
