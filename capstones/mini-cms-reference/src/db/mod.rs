@@ -16,6 +16,7 @@ use tokio::sync::{Mutex, MutexGuard, Semaphore, SemaphorePermit};
 
 use crate::error::CmsError;
 
+pub use self::content_reads::{PublicPostMeta, PublicPostMetaLookup};
 pub use self::models::{
     AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, PublicPostLookup,
     PublicPostView, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,

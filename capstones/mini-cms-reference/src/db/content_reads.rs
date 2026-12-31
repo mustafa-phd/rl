@@ -10,6 +10,66 @@ use crate::db::models::{
 use crate::error::CmsError;
 use crate::templates::PostSummaryItem;
 
+/// Metadata-only read projection for a published public HTML post (omits `r.body_md`)
+/// so warm cache hits avoid transferring and allocating Markdown from SQLite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicPostMeta {
+    content_id: String,
+    slug: Slug,
+    version: i64,
+    title: String,
+    author_username: String,
+}
+
+impl PublicPostMeta {
+    pub fn new(
+        content_id: String,
+        slug: Slug,
+        version: i64,
+        title: String,
+        author_username: String,
+    ) -> Self {
+        Self {
+            content_id,
+            slug,
+            version,
+            title,
+            author_username,
+        }
+    }
+
+    pub fn content_id(&self) -> &str {
+        &self.content_id
+    }
+
+    pub fn slug(&self) -> &str {
+        self.slug.as_str()
+    }
+
+    pub const fn version(&self) -> i64 {
+        self.version
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn author_username(&self) -> &str {
+        &self.author_username
+    }
+}
+
+/// Result of looking up metadata for a public HTML post by slug without loading `r.body_md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicPostMetaLookup {
+    /// Active published post metadata with joined author username (`"unknown"` fallback on `NULL`).
+    Published(Box<PublicPostMeta>),
+    /// Old slug that permanently redirects (`301`) to a new slug.
+    Redirect { new_slug: String },
+    /// Not found or not yet published (drafts never leak on public lookups).
+    NotFound,
+}
+
 impl CmsStore {
     /// Atomically loads a content record and its latest revision inside a single read transaction
     /// so `on_before_publish` hooks inspect a consistent snapshot.
@@ -275,6 +335,82 @@ impl CmsStore {
             }
 
             Ok(PublicPostLookup::NotFound)
+        })
+        .await
+    }
+
+    /// Resolves metadata for a public HTML post by slug without selecting `r.body_md`,
+    /// avoiding Markdown transfer and allocation on warm [`crate::templates::SanitizedHtmlCache`] hits.
+    pub async fn lookup_public_post_meta_by_slug(
+        &self,
+        slug: &str,
+    ) -> Result<PublicPostMetaLookup, CmsError> {
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT c.id, c.slug, c.version, r.title, u.username
+                     FROM contents c
+                     INNER JOIN content_revisions r ON r.id = c.published_revision_id
+                     LEFT JOIN users u ON u.id = c.author_id
+                     WHERE c.slug = ?1 AND c.status = 'published'",
+                    params![slug],
+                )
+                .await?;
+
+            if let Some(row) = rows.next().await? {
+                let meta = PublicPostMeta::new(
+                    row.get(0)?,
+                    Slug::try_new(row.get::<String>(1)?)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get::<Option<String>>(4)?
+                        .unwrap_or_else(|| "unknown".to_string()),
+                );
+                return Ok(PublicPostMetaLookup::Published(Box::new(meta)));
+            }
+            drop(rows);
+
+            let mut redirect_rows = conn
+                .query(
+                    "SELECT c.slug
+                     FROM slug_redirects sr
+                     INNER JOIN contents c ON c.id = sr.content_id
+                     WHERE sr.old_slug = ?1 AND c.status = 'published'",
+                    params![slug],
+                )
+                .await?;
+            if let Some(row) = redirect_rows.next().await? {
+                return Ok(PublicPostMetaLookup::Redirect {
+                    new_slug: row.get(0)?,
+                });
+            }
+
+            Ok(PublicPostMetaLookup::NotFound)
+        })
+        .await
+    }
+
+    /// Loads `r.body_md` for a specific published `(content_id, version)` pair on cache misses.
+    pub async fn get_published_post_body_md(
+        &self,
+        content_id: &str,
+        version: i64,
+    ) -> Result<Option<String>, CmsError> {
+        self.with_reader(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT r.body_md
+                     FROM contents c
+                     INNER JOIN content_revisions r ON r.id = c.published_revision_id
+                     WHERE c.id = ?1 AND c.version = ?2 AND c.status = 'published'",
+                    params![content_id, version],
+                )
+                .await?;
+            rows.next()
+                .await?
+                .map(|row| row.get(0))
+                .transpose()
+                .map_err(Into::into)
         })
         .await
     }

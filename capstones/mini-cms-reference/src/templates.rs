@@ -2,7 +2,7 @@
 //! rendering (`pulldown-cmark` -> `ammonia` allowlist) + per-request `CSP` nonce headers.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -117,11 +117,104 @@ impl fmt::Display for SanitizedHtml {
     }
 }
 
+#[derive(Debug)]
+struct CacheNode {
+    key: Arc<str>,
+    version: i64,
+    html: SanitizedHtml,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 struct SanitizedHtmlCacheInner {
-    entries: HashMap<String, (i64, SanitizedHtml)>,
-    order: VecDeque<String>,
+    index: HashMap<Arc<str>, usize>,
+    nodes: Vec<Option<CacheNode>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
     total_bytes: usize,
+}
+
+impl SanitizedHtmlCacheInner {
+    fn unlink(&mut self, idx: usize) {
+        let Some((prev, next)) = self.nodes.get_mut(idx).and_then(Option::as_mut).map(|n| {
+            let links = (n.prev, n.next);
+            n.prev = None;
+            n.next = None;
+            links
+        }) else {
+            return;
+        };
+
+        if let Some(prev_idx) = prev {
+            if let Some(prev_node) = self.nodes.get_mut(prev_idx).and_then(Option::as_mut) {
+                prev_node.next = next;
+            }
+        } else {
+            self.head = next;
+        }
+
+        if let Some(next_idx) = next {
+            if let Some(next_node) = self.nodes.get_mut(next_idx).and_then(Option::as_mut) {
+                next_node.prev = prev;
+            }
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn push_tail(&mut self, idx: usize) {
+        let old_tail = self.tail;
+        if let Some(node) = self.nodes.get_mut(idx).and_then(Option::as_mut) {
+            node.prev = old_tail;
+            node.next = None;
+        }
+        if let Some(tail_idx) = old_tail {
+            if let Some(tail_node) = self.nodes.get_mut(tail_idx).and_then(Option::as_mut) {
+                tail_node.next = Some(idx);
+            }
+        } else {
+            self.head = Some(idx);
+        }
+        self.tail = Some(idx);
+    }
+
+    fn move_to_tail(&mut self, idx: usize) {
+        if self.tail == Some(idx) {
+            return;
+        }
+        self.unlink(idx);
+        self.push_tail(idx);
+    }
+
+    fn evict_slot(&mut self, idx: usize) {
+        self.unlink(idx);
+        if let Some(node) = self.nodes.get_mut(idx).and_then(Option::take) {
+            self.index.remove(&node.key);
+            self.total_bytes = self.total_bytes.saturating_sub(node.html.len());
+            self.free.push(idx);
+        }
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let Some(oldest) = self.head else {
+            return false;
+        };
+        self.evict_slot(oldest);
+        true
+    }
+
+    fn alloc_slot(&mut self, node: CacheNode) -> usize {
+        if let Some(idx) = self.free.pop() {
+            self.nodes[idx] = Some(node);
+            idx
+        } else {
+            let idx = self.nodes.len();
+            self.nodes.push(Some(node));
+            idx
+        }
+    }
 }
 
 /// Bounded in-memory cache of pre-sanitized HTML keyed by immutable published
@@ -129,6 +222,8 @@ struct SanitizedHtmlCacheInner {
 ///
 /// - Enforces both an entry-count cap and a total-byte cap to prevent memory DoS.
 /// - Automatically replaces stale entries whenever a post advances to a newer published `version`.
+/// - Maintains recency order in `O(1)` time via a safe index-backed doubly-linked slab sharing
+///   one [`Arc<str>`] key per entry.
 /// - Performs zero heap allocations on warm cache hits.
 #[derive(Debug)]
 pub struct SanitizedHtmlCache {
@@ -153,14 +248,16 @@ impl SanitizedHtmlCache {
         }
     }
 
-    /// Looks up cached sanitized HTML for `(content_id, version)` without allocating on the heap.
+    /// Looks up cached sanitized HTML for `(content_id, version)` in `O(1)` time without
+    /// allocating on the heap.
     pub fn get(&self, content_id: &str, version: i64) -> Option<SanitizedHtml> {
         let guard = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (cached_version, html) = guard.entries.get(content_id)?;
-        (*cached_version == version).then(|| html.clone())
+        let &idx = guard.index.get(content_id)?;
+        let node = guard.nodes.get(idx)?.as_ref()?;
+        (node.version == version).then(|| node.html.clone())
     }
 
     /// Returns cached sanitized HTML for `(content_id, version)` or renders, sanitizes, and
@@ -182,52 +279,49 @@ impl SanitizedHtmlCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if self.max_entries == 0 || entry_bytes > self.max_bytes {
-            if let Some((_, old_html)) = guard.entries.remove(content_id) {
-                guard.total_bytes = guard.total_bytes.saturating_sub(old_html.len());
-                if let Some(pos) = guard.order.iter().position(|k| k == content_id) {
-                    guard.order.remove(pos);
-                }
+            if let Some(&idx) = guard.index.get(content_id) {
+                guard.evict_slot(idx);
             }
             return;
         }
 
-        if let Some(slot) = guard.entries.get_mut(content_id) {
-            let old_len = slot.1.len();
-            *slot = (version, html);
-            guard.total_bytes = guard
-                .total_bytes
-                .saturating_sub(old_len)
-                .saturating_add(entry_bytes);
-            if let Some(pos) = guard.order.iter().position(|k| k == content_id)
-                && let Some(key) = guard.order.remove(pos)
-            {
-                guard.order.push_back(key);
+        if let Some(&idx) = guard.index.get(content_id) {
+            if let Some(node) = guard.nodes.get_mut(idx).and_then(Option::as_mut) {
+                let old_len = node.html.len();
+                node.version = version;
+                node.html = html;
+                guard.total_bytes = guard
+                    .total_bytes
+                    .saturating_sub(old_len)
+                    .saturating_add(entry_bytes);
             }
-            while guard.total_bytes > self.max_bytes && guard.order.len() > 1 {
-                let Some(oldest) = guard.order.pop_front() else {
+            guard.move_to_tail(idx);
+            while guard.total_bytes > self.max_bytes && guard.index.len() > 1 {
+                if !guard.evict_oldest() {
                     break;
-                };
-                if let Some((_, evicted)) = guard.entries.remove(&oldest) {
-                    guard.total_bytes = guard.total_bytes.saturating_sub(evicted.len());
                 }
             }
             return;
         }
 
-        while guard.entries.len() >= self.max_entries
+        while guard.index.len() >= self.max_entries
             || guard.total_bytes.saturating_add(entry_bytes) > self.max_bytes
         {
-            let Some(oldest) = guard.order.pop_front() else {
+            if !guard.evict_oldest() {
                 break;
-            };
-            if let Some((_, evicted)) = guard.entries.remove(&oldest) {
-                guard.total_bytes = guard.total_bytes.saturating_sub(evicted.len());
             }
         }
 
-        let key = content_id.to_owned();
-        guard.entries.insert(key.clone(), (version, html));
-        guard.order.push_back(key);
+        let key: Arc<str> = Arc::from(content_id);
+        let idx = guard.alloc_slot(CacheNode {
+            key: Arc::clone(&key),
+            version,
+            html,
+            prev: None,
+            next: None,
+        });
+        guard.push_tail(idx);
+        guard.index.insert(key, idx);
         guard.total_bytes = guard.total_bytes.saturating_add(entry_bytes);
     }
 
@@ -236,7 +330,7 @@ impl SanitizedHtmlCache {
         self.inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entries
+            .index
             .len()
     }
 
@@ -394,5 +488,38 @@ mod tests {
         assert!(huge.len() > 128);
         assert!(cache.get("cnt_3", 1).is_none());
         assert!(cache.total_bytes() <= 128);
+    }
+
+    #[test]
+    fn sanitized_html_cache_shares_single_arc_key_reuses_slots_and_updates_recency() {
+        let cache = SanitizedHtmlCache::new(2, 1024);
+        let _ = cache.get_or_render("cnt_a", 1, "Alpha");
+        let _ = cache.get_or_render("cnt_b", 1, "Beta");
+
+        // Verify each entry shares one Arc<str> between index and slab node (strong count == 2).
+        {
+            let guard = cache.inner.read().unwrap();
+            for (map_key, &idx) in &guard.index {
+                let node = guard.nodes[idx].as_ref().unwrap();
+                assert!(Arc::ptr_eq(map_key, &node.key));
+                assert_eq!(Arc::strong_count(map_key), 2);
+            }
+        }
+
+        // Updating cnt_a moves it to MRU, so inserting cnt_c must evict cnt_b (oldest).
+        let _ = cache.get_or_render("cnt_a", 2, "Alpha v2");
+        let _ = cache.get_or_render("cnt_c", 1, "Gamma");
+        assert!(cache.get("cnt_b", 1).is_none());
+        assert!(cache.get("cnt_a", 2).is_some());
+        assert!(cache.get("cnt_c", 1).is_some());
+
+        // Repeated evictions must reuse freed slab slots so nodes.len() stays bounded by max_entries.
+        for i in 0..32 {
+            let id = format!("cnt_churn_{i}");
+            let _ = cache.get_or_render(&id, 1, "Churn body");
+        }
+        assert_eq!(cache.len(), 2);
+        let guard = cache.inner.read().unwrap();
+        assert_eq!(guard.nodes.len(), 2);
     }
 }

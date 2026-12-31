@@ -5,8 +5,38 @@ use std::fmt;
 
 use secret_primitives::SecretString;
 use serde::{Deserialize, Serialize};
+use stack_buf_primitives::{BufFull, FixedStr};
 
 use crate::error::CmsError;
+
+/// Stack buffer capacity for formatting strong HTTP `ETag` values (`"cms-{id}-v{version}"`).
+pub const ETAG_STACK_CAPACITY: usize = 128;
+
+/// Formats a strong HTTP `ETag` (`"cms-{content_id}-v{version}"`) into `out` without allocating.
+pub fn write_etag(content_id: &str, version: i64, out: &mut impl fmt::Write) -> fmt::Result {
+    write!(out, "\"cms-{content_id}-v{version}\"")
+}
+
+/// Stack-allocated strong HTTP `ETag` buffer backed by [`FixedStr`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackEtag(FixedStr<ETAG_STACK_CAPACITY>);
+
+impl StackEtag {
+    /// Formats `"cms-{content_id}-v{version}"` into a stack buffer with zero heap allocations.
+    pub fn try_new(content_id: &str, version: i64) -> Result<Self, BufFull> {
+        let mut buf = FixedStr::new();
+        write_etag(content_id, version, &mut buf).map_err(|_| BufFull)?;
+        Ok(Self(buf))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
 
 /// Content kind (`post` or `page`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +259,16 @@ impl ContentRecord {
         format!("\"cms-{}-v{}\"", self.id, self.version)
     }
 
+    /// Writes the strong HTTP `ETag` (`"cms-{id}-v{version}"`) into `out` without allocating.
+    pub fn write_etag(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        write_etag(&self.id, self.version, out)
+    }
+
+    /// Formats the strong HTTP `ETag` into a stack buffer with zero heap allocations.
+    pub fn try_stack_etag(&self) -> Result<StackEtag, BufFull> {
+        StackEtag::try_new(&self.id, self.version)
+    }
+
     /// Consumes the record and returns `(id, slug)` without cloning.
     pub fn into_id_and_slug(self) -> (String, String) {
         (self.id, self.slug.into_inner())
@@ -345,6 +385,16 @@ impl PublicPostView {
     /// Formats a strong HTTP `ETag` derived from content identity and version.
     pub fn etag(&self) -> String {
         format!("\"cms-{}-v{}\"", self.content_id, self.version)
+    }
+
+    /// Writes the strong HTTP `ETag` (`"cms-{content_id}-v{version}"`) into `out` without allocating.
+    pub fn write_etag(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        write_etag(&self.content_id, self.version, out)
+    }
+
+    /// Formats the strong HTTP `ETag` into a stack buffer with zero heap allocations.
+    pub fn try_stack_etag(&self) -> Result<StackEtag, BufFull> {
+        StackEtag::try_new(&self.content_id, self.version)
     }
 }
 
@@ -521,5 +571,23 @@ mod tests {
         let dbg = format!("{rec:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("super-secret-hash"));
+    }
+
+    #[test]
+    fn stack_etag_matches_allocated_etag_and_reports_overflow() {
+        let view = PublicPostView::new(
+            "cnt_0123456789abcdef".into(),
+            Slug::try_new("hello-world").unwrap(),
+            7,
+            "Hello".into(),
+            "Body".into(),
+            "alice".into(),
+        );
+        let stack = view.try_stack_etag().unwrap();
+        assert_eq!(stack.as_str(), view.etag());
+        assert_eq!(
+            StackEtag::try_new(&"x".repeat(ETAG_STACK_CAPACITY), 1),
+            Err(BufFull)
+        );
     }
 }
