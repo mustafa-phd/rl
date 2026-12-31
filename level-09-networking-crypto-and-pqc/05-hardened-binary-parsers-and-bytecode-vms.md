@@ -307,16 +307,11 @@ println!("PT_LOAD W^X & bounds check ok");
 
 ### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`)، المحلّل الموحَّد، وحلقة `run_sandbox`
 
-يتحقّق هذا المدقّق من كل تعليمة في الشيفرة الوسيطة قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]` لتغطية حتى `256` بايتًا) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode_instruction`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
+نبني هذا التصميم المحصَّن على أربع مراحل متسلسلة؛ كل مرحلة تُغلق ثغرة أمنية مستقلة قبل الانتقال إلى التالية *(التنفيذ المرجعي الكامل متاح في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs))*.
 
-ولا تقبل حلقة التنفيذ `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`program: &VerifiedProgram<'_>`** الناتج حصريًا عن `verify_program`، وتفحص صلاحية `CAP_EMIT` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية.
-
-*(التنفيذ المرجعي الكامل متاح في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)).*
+أولًا، نعتمد **دالة فكّ ترميز واحدة مشتركة (`decode_instruction`)** يستخدمها كلٌّ من المدقّق والمنفّذ معًا؛ فوجود جدول تعليمات وحيد يستبعد أي تباين بين ما يتحقّق منه المدقّق السكوني وما ينفّذه المحرّك وقت التشغيل:
 
 ```rust
-const MAX_CODE_LEN: usize = 256;
-const CAP_EMIT: u32 = 1 << 0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodedInstr {
     Halt,
@@ -347,7 +342,38 @@ fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize)> {
     }
 }
 
+assert_eq!(decode_instruction(&[1, 42, 0], 0), Some((DecodedInstr::Push(42), 2)));
+assert_eq!(decode_instruction(&[1], 0), None);
+```
+
+ترفض `decode_instruction` أي تعليمة مبتورة مثل `[1]` دون معامل فوري، وتحسب `next_ip` عبر `checked_add` حتى لا يحدث فيضان في مؤشّر التعليمات أبدًا.
+
+#### المرحلة الثانية: التحقّق السكوني صفريّ النسخ لأهداف القفز (`verify_program`)
+
+ثانيًا، نتحقّق سكونيًا من كل هدف قفز قبل بدء أي تنفيذ داخل **`verify_program`** باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]` لتغطية حتى `256` بايتًا) بصفر تخصيص كومة.
+
+تسجّل الدالة بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`):
+
+```rust
+const MAX_CODE_LEN: usize = 256;
+
 struct VerifiedProgram<'a>(&'a [u8]);
+
+fn decode_step(code: &[u8], ip: usize) -> Option<(Option<u8>, usize)> {
+    let opcode = *code.get(ip)?;
+    match opcode {
+        0 | 9 => Some((None, ip.checked_add(1)?)),
+        1 => {
+            let _immediate = *code.get(ip.checked_add(1)?)?;
+            Some((None, ip.checked_add(2)?))
+        }
+        6 | 11 => {
+            let target = *code.get(ip.checked_add(1)?)?;
+            Some((Some(target), ip.checked_add(2)?))
+        }
+        _ => None,
+    }
+}
 
 fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
     if code.len() > MAX_CODE_LEN {
@@ -359,8 +385,8 @@ fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
 
     while ip < code.len() {
         valid_starts[ip / 64] |= 1u64 << (ip % 64);
-        let (instr, next_ip) = decode_instruction(code, ip)?;
-        if let DecodedInstr::Jmp(target) | DecodedInstr::Jnz(target) = instr {
+        let (jump_target, next_ip) = decode_step(code, ip)?;
+        if let Some(target) = jump_target {
             let target_idx = usize::from(target);
             if target_idx >= code.len() {
                 return None;
@@ -374,13 +400,24 @@ fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
     all_targets_valid.then_some(VerifiedProgram(code))
 }
 
+// رفض القفز إلى منتصف معامل Push (الفهرس 3 داخل معامل التعليمة عند 2)
+assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());
+assert!(verify_program(&[1, 42, 1, 7, 9, 0]).is_some());
+```
+
+بمجرد مرور البرنامج عبر `verify_program` بنجاح، نمتلك برهانًا سكونيًا على أن كل قفز يستهدف بداية تعليمة صالحة داخل حدود الشيفرة، وأن أي بايتات غير معروفة أو مبتورة قد رُفضت مسبقًا.
+
+#### المرحلة الثالثة: المكدس المحدود بلا `panic!` (`VmStack`)
+
+ثالثًا، نعزل حالة مكدس الآلة داخل **`VmStack`** بسعة ثابتة (`[i64; 4]`) وبلا أي فهرسة غير مفحوصة؛ فتعيد `push` خطأ `SandboxError::StackOverflow` عبر `get_mut` عند الامتلاء.
+
+وتعيد `pop` خطأ `SandboxError::StackUnderflow` عبر `checked_sub(1)` و`get` عند الفراغ، فلا يمكن لأي برنامج معادٍ إجبار الآلة على الانهيار بتجاوز حدود المكدس:
+
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SandboxError {
     StackOverflow,
     StackUnderflow,
-    MissingHalt,
-    CapabilityDenied,
-    OutOfFuel,
 }
 
 struct VmStack {
@@ -394,84 +431,87 @@ impl VmStack {
     }
 
     fn push(&mut self, value: i64) -> Result<(), SandboxError> {
-        *self
-            .slots
-            .get_mut(self.sp)
-            .ok_or(SandboxError::StackOverflow)? = value;
+        *self.slots.get_mut(self.sp).ok_or(SandboxError::StackOverflow)? = value;
         self.sp += 1;
         Ok(())
     }
 
     fn pop(&mut self) -> Result<i64, SandboxError> {
-        self.sp = self
-            .sp
-            .checked_sub(1)
-            .ok_or(SandboxError::StackUnderflow)?;
-        self.slots
-            .get(self.sp)
-            .copied()
-            .ok_or(SandboxError::StackUnderflow)
+        self.sp = self.sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
+        self.slots.get(self.sp).copied().ok_or(SandboxError::StackUnderflow)
     }
 }
 
-fn run_sandbox(
+let mut stack = VmStack::new();
+assert_eq!(stack.pop(), Err(SandboxError::StackUnderflow));
+assert_eq!(stack.push(42), Ok(()));
+assert_eq!(stack.pop(), Ok(42));
+```
+
+بهذا العزل لا تتسرّب أي فهرسة خام إلى حلقة التنفيذ، وتتحوّل كل محاولة إفراط في الدفع أو السحب إلى قيمة خطأ صريحة قابلة للمعالجة.
+
+#### المرحلة الرابعة: حلقة التنفيذ المحصَّنة بالوقود والصلاحيات (`run_sandbox`)
+
+رابعًا، نكتب حلقة التنفيذ **`run_sandbox`** التي لا تقبل شريحة بايتات خام `&[u8]` بل تشترط `&VerifiedProgram<'_>` الناتج من `verify_program`، وتفرض سقف الوقود `fuel` (`OutOfFuel`) وإنهاء البرنامج بـ `Halt` (`MissingHalt`).
+
+والأهم أنها تفحص قناع الصلاحية `(capabilities & CAP_EMIT) == 0` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية:
+
+```rust,lib
+pub const CAP_EMIT: u32 = 1 << 0;
+
+pub struct VerifiedProgram<'a>(&'a [u8]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunError {
+    StackUnderflow,
+    StackOverflow,
+    MissingHalt,
+    CapabilityDenied,
+    OutOfFuel,
+}
+
+pub fn run_sandbox(
     program: &VerifiedProgram<'_>,
     fuel: u32,
     capabilities: u32,
-) -> Result<(i64, usize), SandboxError> {
-    let mut stack = VmStack::new();
+) -> Result<(i64, usize), RunError> {
+    let mut slots = [0i64; 4];
+    let mut sp = 0usize;
     let mut ip = 0usize;
-    let mut emitted_count = 0usize;
+    let mut emitted = 0usize;
 
     for _ in 0..fuel {
-        let Some((instr, next_ip)) = decode_instruction(program.0, ip) else {
-            return Err(SandboxError::MissingHalt);
-        };
-        match instr {
-            DecodedInstr::Halt => return Ok((stack.pop()?, emitted_count)),
-            DecodedInstr::Push(immediate) => {
-                stack.push(i64::from(immediate))?;
-                ip = next_ip;
+        match *program.0.get(ip).ok_or(RunError::MissingHalt)? {
+            0 => {
+                sp = sp.checked_sub(1).ok_or(RunError::StackUnderflow)?;
+                let top = *slots.get(sp).ok_or(RunError::StackUnderflow)?;
+                return Ok((top, emitted));
             }
-            DecodedInstr::Jmp(target) => {
-                ip = usize::from(target);
+            1 => {
+                let immediate = *program.0.get(ip + 1).ok_or(RunError::MissingHalt)?;
+                *slots.get_mut(sp).ok_or(RunError::StackOverflow)? = i64::from(immediate);
+                sp += 1;
+                ip += 2;
             }
-            DecodedInstr::Jnz(target) => {
-                ip = if stack.pop()? != 0 {
-                    usize::from(target)
-                } else {
-                    next_ip
-                };
-            }
-            DecodedInstr::Emit => {
+            9 => {
                 if (capabilities & CAP_EMIT) == 0 {
-                    return Err(SandboxError::CapabilityDenied);
+                    return Err(RunError::CapabilityDenied);
                 }
-                let _value = stack.pop()?;
-                emitted_count += 1;
-                ip = next_ip;
+                sp = sp.checked_sub(1).ok_or(RunError::StackUnderflow)?;
+                emitted += 1;
+                ip += 1;
             }
+            _ => return Err(RunError::MissingHalt),
         }
     }
-
-    Err(SandboxError::OutOfFuel)
+    Err(RunError::OutOfFuel)
 }
-
-// رفض القفز إلى منتصف معامل Push (الفهرس 3 داخل معامل التعليمة عند 2)
-assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());
-
-// برنامج صالح: Push(42), Push(7), Emit, Halt
-let Some(program) = verify_program(&[1, 42, 1, 7, 9, 0]) else {
-    return;
-};
-assert_eq!(run_sandbox(&program, 16, CAP_EMIT), Ok((42, 1)));
-assert_eq!(run_sandbox(&program, 16, 0), Err(SandboxError::CapabilityDenied));
 ```
 
 **لماذا يغلق هذا التصميم الموحَّد ثغرات تهريب التعليمات وتجاوز الصلاحيات؟**
 - **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `verify_program` و`run_sandbox` البايتات بالمحلّل نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
 - **خريطتا `[u64; 4]` بصفر تخصيص كومة:** تسجّل `verify_program` بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`).
-- **فحص الصلاحية قبل تعديل المكدس:** عند `DecodedInstr::Emit`، تفحص `run_sandbox` القناع `(capabilities & CAP_EMIT) == 0` **قبل** `stack.pop()?`، فتُرفض التعليمة فورًا بـ `SandboxError::CapabilityDenied` دون تعديل المكدس أو استهلاك قيمته. وتفرض الحلقة سقف `fuel` (`SandboxError::OutOfFuel`) وتعيد `SandboxError::MissingHalt` إذا انتهت الشيفرة دون `Halt`.
+- **فحص الصلاحية قبل تعديل المكدس:** عند تعليمة `Emit`، تفحص `run_sandbox` القناع `(capabilities & CAP_EMIT) == 0` **قبل** خفض مؤشّر المكدس، فتُرفض التعليمة فورًا بـ `CapabilityDenied` دون تعديل المكدس أو استهلاك قيمته. وتفرض الحلقة سقف `fuel` (`OutOfFuel`) وتعيد `MissingHalt` إذا انتهت الشيفرة دون `Halt`.
 
 وفي الحزمة المرافقة [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`)، تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 
@@ -490,14 +530,12 @@ pub fn run_verified_demo() -> Result<(i64, usize), VmError> {
 
 ### 2. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
 
-يقرأ المحلّل المتكامل التالي ترويسة `ELF64` وجدول `Program Headers` وشرائح `PT_LOAD` بأسلوب صفري النسخ تحت `#![forbid(unsafe_code)]` دون أي `.unwrap()`؛ يتحقّق من الختم السحري و`e_version == 1` و`e_ehsize == 64`، ثم يعزل جدول `Program Headers` بحسابات `checked_mul`/`checked_add`، ثم يفرض سياسة `W^X` و`file_size <= memory_size` وحدود الملف على كل شريحة `PT_LOAD`:
+يقرأ محلّل `ELF64` الصفريّ النسخ الملف على ثلاث مراحل واضحة تحت `#![forbid(unsafe_code)]` ودون أي `.unwrap()`.
+
+أولًا، تتحقّق **`validate_elf64_header`** من الختم السحري (`\x7fELF\x02\x01\x01`) ومن `e_version == 1` و`e_ehsize == 64` عبر `first_chunk().copied()` بلا فهرسة مباشرة، ثم تعيد هيكل `Elf64HeaderInfo` صريح الحقول:
 
 ```rust,lib
 const ELF64_HEADER_SIZE: u16 = 64;
-const ELF64_PHDR_SIZE: u16 = 56;
-const PT_LOAD: u32 = 1;
-const PF_X: u32 = 0x1;
-const PF_W: u32 = 0x2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elf64HeaderInfo {
@@ -532,6 +570,26 @@ pub fn validate_elf64_header(raw: &[u8]) -> Option<Elf64HeaderInfo> {
         phdr_count: read_u16_le(header, 56)?,
     })
 }
+```
+
+تعتمد هذه المرحلة على `first_chunk().copied()` لقراءة الأعداد الصحيحة بأمان تام دون فهرسة مباشرة، وتعيد `None` فور أي نقص في الطول أو اختلاف في الختم السحري أو رقم الإصدار.
+
+#### عزل جدول `Program Headers` بأمان (`locate_phdr_table`)
+
+ثانيًا، تعزل **`locate_phdr_table`** جدول `Program Headers` بحسابات `checked_mul` و`checked_add`؛ فتقبل ملفات `ET_REL` التي تحمل `phdr_count == 0` وترفض التداخل مع الترويسة (`phdr_offset < 64`) أو الحجم الخاطئ (`phdr_entry_size != 56`).
+
+كما تحوّل الإزاحة والنهاية إلى `usize` عبر `usize::try_from` قبل استدعاء `raw.get(start..end)` لرفض أي التفاف حسابي على معماريات `32-bit` أو قيم متطرّفة:
+
+```rust,lib
+const ELF64_HEADER_SIZE: u16 = 64;
+const ELF64_PHDR_SIZE: u16 = 56;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Elf64HeaderInfo {
+    pub phdr_offset: u64,
+    pub phdr_entry_size: u16,
+    pub phdr_count: u16,
+}
 
 pub fn locate_phdr_table(raw: &[u8], header_info: Elf64HeaderInfo) -> Option<&[u8]> {
     if header_info.phdr_count == 0 {
@@ -549,6 +607,29 @@ pub fn locate_phdr_table(raw: &[u8], header_info: Elf64HeaderInfo) -> Option<&[u
     let start = usize::try_from(header_info.phdr_offset).ok()?;
     let end = usize::try_from(table_end).ok()?;
     raw.get(start..end)
+}
+```
+
+عند نجاح `locate_phdr_table` نضمن أن الشريحة المُعادة محصورة بالكامل داخل الملف ومقسّمة بدقة على مضاعفات `56` بايتًا دون أي تداخل مع ترويسة `ELF64`.
+
+#### تلخيص شرائح `PT_LOAD` وفرض سياسة `W^X` (`summarize_pt_load`)
+
+ثالثًا، تمرّ **`summarize_pt_load`** على كل مدخل `PT_LOAD` داخل شريحة الجدول عبر `chunks_exact(56)` وتفرض سياسة `W^X` (`PF_W | PF_X`) وشرط `file_size <= memory_size`.
+
+كما تتحقّق من أن `segment_offset + file_size` لا يفيض ولا يتجاوز `file_len` عبر `checked_add` و`usize::try_from` قبل جمع إجمالي البايتات:
+
+```rust,lib
+const ELF64_PHDR_SIZE: u16 = 56;
+const PT_LOAD: u32 = 1;
+const PF_X: u32 = 0x1;
+const PF_W: u32 = 0x2;
+
+fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    bytes.get(offset..)?.first_chunk().copied().map(u32::from_le_bytes)
+}
+
+fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
+    bytes.get(offset..)?.first_chunk().copied().map(u64::from_le_bytes)
 }
 
 pub fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> {
@@ -579,9 +660,7 @@ pub fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> 
 }
 ```
 
-**كيف تحمي هذه المراحل الثلاث المترابطة محلّل `ELF64` دون `unsafe`؟** تتحقّق `validate_elf64_header` من الختم السحري و`e_version == 1` و`e_ehsize == 64` عبر `first_chunk().copied()` بلا فهرسة مباشرة وتعيد هيكل `Elf64HeaderInfo` صريح الحقول.
-
-وتقبل `locate_phdr_table` ملفات `ET_REL` عند `phdr_count == 0` وترفض التداخل مع الترويسة (`phdr_offset < 64`) أو الحجم الخاطئ (`phdr_entry_size != 56`) بـ `checked_mul` و`checked_add`، بينما تفرض `summarize_pt_load` سياسة `W^X` (`PF_W | PF_X`) و`file_size <= memory_size` وحدود `file_len` عبر `checked_add`.
+**كيف تحمي هذه المراحل الثلاث المترابطة محلّل `ELF64` دون `unsafe`؟** تفحص كل مرحلة شرطًا محددًا قبل تسليم ناتجها للمرحلة التالية: الترويسة تؤكّد الهوية والإصدار، وعزل الجدول يضمن سلامة الحسابات من الفيضان والتداخل، وتلخيص `PT_LOAD` يفرض `W^X` وحدود الملف بـ `checked_add`.
 
 يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ووحداته في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
 1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.

@@ -151,7 +151,7 @@ class RustBlockCohesionTests(unittest.TestCase):
         errs = self._run("level-06-web-and-application-security/01-demo.md", md)
         self.assertEqual(errs, [])
 
-    def test_exempts_appendix_details_and_compile_fail_blocks(self) -> None:
+    def test_exempts_details_and_compile_fail_while_checking_appendix_blocks(self) -> None:
         body = self._monolith_rust_body()
         md = (
             "# Lesson\n\n"
@@ -163,7 +163,8 @@ class RustBlockCohesionTests(unittest.TestCase):
             f"```rust\n{body}```\n"
         )
         errs = self._run("level-11-reverse-engineering-and-hardening/01-demo.md", md)
-        self.assertEqual(errs, [])
+        self.assertEqual(len(errs), 1)
+        self.assertIn("rust-block-cohesion", errs[0].lower())
 
 
 class GlossaryAcronymCompletenessTests(unittest.TestCase):

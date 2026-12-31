@@ -213,24 +213,18 @@ def _verify_rust_block_cohesion_impl(
     *,
     rel_posix: Optional[str] = None,
 ) -> None:
-    """Flag main-body Rust fences > 60 lines that combine multiple top-level types, impls, and fns."""
+    """Flag non-`<details>` Rust fences > 60 lines that combine multiple top-level types, impls, and fns."""
     import pathlib
     from verifier.rust_audit import classify_block, symbol_index_via_audit
     from verifier.snapshot import get_parsed_markdown_doc, is_course_lesson_path, snapshot_rel_posix
-    from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE, _compute_details_line_flags
+    from .short_fn_main import _compute_details_line_flags
 
     rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
         return
     parsed = get_parsed_markdown_doc(file_path, text)
-    appendix_line = next(
-        (ln for ln, raw in parsed.non_fenced_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
-        None,
-    )
     in_details = _compute_details_line_flags(parsed.lines)
     for block in parsed.rust_blocks:
-        if appendix_line is not None and block.line_no >= appendix_line:
-            continue
         if in_details.get(block.line_no, False):
             continue
         expectation, _ = classify_block(block)
@@ -240,14 +234,20 @@ def _verify_rust_block_cohesion_impl(
         if total_lines <= COHESION_MAX_MONOLITH_LINES:
             continue
         sym = symbol_index_via_audit(block.body)
+        wrapped = False
+        if not sym.parse_ok:
+            sym = symbol_index_via_audit(f"fn __cohesion_probe() {{\n{block.body}\n}}")
+            wrapped = True
         if not sym.parse_ok:
             continue
         t_cnt = len(sym.structs) + len(sym.enums) + len(sym.traits)
         i_cnt = len(sym.impls)
-        f_cnt = len(sym.functions)
+        f_cnt = sum(
+            1 for fn_sym in sym.functions if not (wrapped and fn_sym.name == "__cohesion_probe")
+        )
         if (t_cnt + i_cnt + f_cnt) >= 3 and (t_cnt >= 1 or f_cnt >= 3):
             errors.append(
-                f"{rel.as_posix()}:{block.line_no}: rust-block-cohesion lint: main-body Rust block "
+                f"{rel.as_posix()}:{block.line_no}: rust-block-cohesion lint: Rust block "
                 f"({total_lines} lines, {t_cnt} types, {i_cnt} impls, {f_cnt} fns) bundles multiple "
                 "top-level concerns past 60 lines; split along natural concept boundaries with "
                 "interleaved Arabic prose (no 15-line cap)"

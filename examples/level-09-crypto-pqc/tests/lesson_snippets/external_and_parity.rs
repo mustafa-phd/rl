@@ -333,17 +333,25 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
         Err(l93_ext_build_hybrid_ikm::HybridIkmError::ZeroSharedSecret)
     );
 
-    // 6) MiniDecoder feed() -> TruncatedAtEof reachability
-    let mut dec = l91_mini_decoder::MiniDecoder::new();
-    assert_eq!(dec.feed(&[0x01, 0x00]), Ok(()));
+    // 6) StreamBufferGuard feed() -> TruncatedAtEof reachability
+    let mut guard = l91_stream_buffer_guard::StreamBufferGuard::new();
+    assert_eq!(guard.feed(&[0x01, 0x00]), Ok(()));
     assert_eq!(
-        dec.finish(),
-        Err(l91_mini_decoder::MiniError::TruncatedAtEof)
+        guard.finish(),
+        Err(l91_stream_buffer_guard::BufferError::TruncatedAtEof)
     );
     assert_eq!(
-        dec.feed(&[0x00]),
-        Err(l91_mini_decoder::MiniError::Poisoned)
+        guard.feed(&[0x00]),
+        Err(l91_stream_buffer_guard::BufferError::Poisoned)
     );
+
+    // 7) Level 9.5 split VM decoder & ELF64 header validator snippets
+    l95_decode_instruction::run();
+    assert_eq!(
+        l95_decode_instruction::decode_instruction(&[9], 0),
+        Some((l95_decode_instruction::DecodedInstr::Emit, 1))
+    );
+    assert!(l95_validate_elf64_header::validate_elf64_header(&[0u8; 64]).is_none());
 
     // Verify ErrorKind import used for clarity
     let mut buf = vec![0xAA; 4];

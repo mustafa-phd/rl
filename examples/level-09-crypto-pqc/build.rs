@@ -86,6 +86,11 @@ fn lesson_91_specs() -> Vec<SnippetSpec<'static>> {
             "01-binary-protocols-and-zero-copy.md",
             &["pub struct MiniDecoder"],
         ),
+        SnippetSpec::new(
+            "l91_stream_buffer_guard",
+            "01-binary-protocols-and-zero-copy.md",
+            &["pub struct StreamBufferGuard"],
+        ),
     ]
 }
 
@@ -387,6 +392,24 @@ fn lesson_95_specs() -> Vec<SnippetSpec<'static>> {
             "l95_ext_run_verified_demo",
             "05-hardened-binary-parsers-and-bytecode-vms.md",
             &["pub fn run_verified_demo()"],
+        ),
+        SnippetSpec::new(
+            "l95_decode_instruction",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["fn decode_instruction("],
+        )
+        .with_replacements(&[
+            ("enum DecodedInstr {", "pub(crate) enum DecodedInstr {"),
+            (
+                "fn decode_instruction(",
+                "pub(crate) fn decode_instruction(",
+            ),
+        ])
+        .with_module_and_run_from("assert_eq!(decode_instruction("),
+        SnippetSpec::new(
+            "l95_validate_elf64_header",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+            &["pub fn validate_elf64_header("],
         ),
     ]
 }

@@ -254,21 +254,35 @@ fn l51b_and_l53b_encapsulation_invariants_fail_closed() {
     {
         use l53b_mini_vault::vault::{MiniVault, VaultError};
         let mut zero = MiniVault::with_capacity(0);
-        assert_eq!(zero.issue("z", None), Err(VaultError::CapacityExceeded));
+        assert_eq!(zero.issue("z"), Err(VaultError::CapacityExceeded));
 
         let mut fresh = MiniVault::with_capacity(1);
-        assert_eq!(fresh.issue("a", Some(10)), Ok(()));
-        assert_eq!(fresh.issue("a", None), Err(VaultError::DuplicateKeyId));
-        assert!(fresh.is_usable("a", 9));
-        assert!(!fresh.is_usable("a", 10));
-        assert_eq!(fresh.issue("b", None), Err(VaultError::CapacityExceeded));
-        assert_eq!(fresh.prune_expired(10), 1);
-        assert_eq!(fresh.issue("b", None), Ok(()));
-        assert!(fresh.is_usable("b", 100));
-        assert!(fresh.revoke("b"));
-        assert_eq!(fresh.issue("b", None), Err(VaultError::DuplicateKeyId));
+        assert_eq!(fresh.issue("a"), Ok(()));
+        assert_eq!(fresh.issue("a"), Err(VaultError::DuplicateKeyId));
+        assert_eq!(fresh.issue("b"), Err(VaultError::CapacityExceeded));
+        assert!(fresh.revoke("a"));
+        assert_eq!(fresh.issue("a"), Err(VaultError::DuplicateKeyId));
         assert!(!fresh.revoke("missing"));
-        assert!(!fresh.is_usable("b", 100));
+    }
+    l53b_expiry_vault::run();
+    {
+        use l53b_expiry_vault::expiry_vault::{ExpiryVault, LeaseStatus};
+        let mut leases = ExpiryVault::new();
+        leases.insert(
+            "a",
+            LeaseStatus::Active {
+                expires_at: Some(10),
+            },
+        );
+        leases.insert("b", LeaseStatus::Active { expires_at: None });
+        leases.insert("c", LeaseStatus::Revoked);
+        assert!(leases.is_usable("a", 9));
+        assert!(!leases.is_usable("a", 10));
+        assert!(leases.is_usable("b", 100));
+        assert!(!leases.is_usable("c", 100));
+        assert_eq!(leases.prune_expired(10), 1);
+        assert!(leases.is_usable("b", 100));
+        assert!(!leases.is_usable("c", 100));
     }
     rl_snippet_harness::assert_std_snippet_compile_fails(
         "l5_03b_bypass_records",

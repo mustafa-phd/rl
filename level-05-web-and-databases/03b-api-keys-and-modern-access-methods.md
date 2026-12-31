@@ -408,7 +408,7 @@ assert_eq!(
 
 **التشبيه:** تغليف المخزن داخل وحدة `mod vault` يشبه **خزنة بنك لا تُفتح إلا عبر أمين الصندوق**: لا يمكنك حشر أوراق إضافية داخل الدرج بيدك مباشرةً، وأمين الصندوق يتحقق أولًا أن رقم البطاقة لم يُستخدم من قبل (سواء أكانت البطاقة ما زالت نشطة أم أُلغيت ووضع عليها ختم الإلغاء)، ثم يتحقق من السعة المتبقية قبل قبول أي بطاقة جديدة؛ وحدود التشبيه أن الخزنة الإنتاجية تطبّق أيضًا تقليم المفاتيح المنتهية (`prune_expired`) وتصفير الذاكرة عند الإسقاط.
 
-نُغلق حقلَي `max_entries` و`records` داخل وحدة `mod vault` في هيكل واحد متماسك `MiniVault` يجمع دورة حياة المفتاح كاملةً — الإصدار المقيَّد بعدم تكرار المعرّف (`DuplicateKeyId`) ثم بسقف السعة (`CapacityExceeded`)، والإلغاء الصريح الذي يترك شاهدًا (`Revoked`)، وتقليم المفاتيح المنتهية فقط (`prune_expired`)، وفحص الصلاحية (`is_usable`) — بينما يمنع المترجم (`E0616`) أي وصول خارجي مباشر إلى `records`:
+نبني هذه الضمانات على مرحلتين متدرّجتين. في المرحلة الأولى، نُغلق حقلَي `max_entries` و`records` داخل وحدة `mod vault` في هيكل `MiniVault` حتى يمنع المترجم (`E0616`) أي تعديل خارجي مباشر، ونفحص `contains_key` قبل السعة لرفض أي معرّف مكرّر أو ملغى بـ `DuplicateKeyId` قبل أن نطبّق سقف السعة `CapacityExceeded`، بينما تحوّل `revoke` المفتاح إلى شاهد إلغاء دائم (`KeyStatus::Revoked`):
 
 ```rust
 mod vault {
@@ -422,7 +422,7 @@ mod vault {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum KeyStatus {
-        Active { expires_at: Option<u64> },
+        Active,
         Revoked,
     }
 
@@ -439,11 +439,7 @@ mod vault {
             }
         }
 
-        pub fn issue(
-            &mut self,
-            key_id: &'static str,
-            expires_at: Option<u64>,
-        ) -> Result<(), VaultError> {
+        pub fn issue(&mut self, key_id: &'static str) -> Result<(), VaultError> {
             // لا يُعاد استخدام معرّف مفتاح نشط أو ملغى أبدًا لمنع إحياء شواهد الإلغاء (Tombstones)
             if self.records.contains_key(key_id) {
                 return Err(VaultError::DuplicateKeyId);
@@ -451,7 +447,7 @@ mod vault {
             if self.records.len() >= self.max_entries {
                 return Err(VaultError::CapacityExceeded);
             }
-            self.records.insert(key_id, KeyStatus::Active { expires_at });
+            self.records.insert(key_id, KeyStatus::Active);
             Ok(())
         }
 
@@ -462,42 +458,84 @@ mod vault {
             *status = KeyStatus::Revoked;
             true
         }
-
-        pub fn prune_expired(&mut self, now: u64) -> usize {
-            let before = self.records.len();
-            self.records.retain(|_, status| !matches!(
-                status,
-                KeyStatus::Active { expires_at: Some(exp) } if now >= *exp
-            ));
-            before - self.records.len()
-        }
-
-        pub fn is_usable(&self, key_id: &str, now: u64) -> bool {
-            match self.records.get(key_id) {
-                Some(KeyStatus::Active { expires_at: Some(exp) }) => now < *exp,
-                Some(KeyStatus::Active { expires_at: None }) => true,
-                Some(KeyStatus::Revoked) | None => false,
-            }
-        }
     }
 }
 
 let mut store = vault::MiniVault::with_capacity(2);
-assert_eq!(store.issue("k01", Some(1300)), Ok(()));
-assert_eq!(store.issue("k01", None), Err(vault::VaultError::DuplicateKeyId));
-assert_eq!(store.issue("k02", None), Ok(()));
-assert_eq!(store.issue("k03", None), Err(vault::VaultError::CapacityExceeded));
+assert_eq!(store.issue("k01"), Ok(()));
+assert_eq!(store.issue("k01"), Err(vault::VaultError::DuplicateKeyId));
+assert_eq!(store.issue("k02"), Ok(()));
+assert_eq!(store.issue("k03"), Err(vault::VaultError::CapacityExceeded));
 assert!(store.revoke("k02"));
-assert_eq!(store.issue("k02", None), Err(vault::VaultError::DuplicateKeyId));
-assert!(!store.is_usable("k02", 1200));
-assert!(!store.is_usable("k01", 1300));
-assert_eq!(store.prune_expired(1300), 1);
-assert_eq!(store.issue("k03", None), Ok(()));
+assert_eq!(store.issue("k02"), Err(vault::VaultError::DuplicateKeyId));
 ```
 
 بإغلاق `records` داخل `mod vault` وفحص `contains_key` قبل السعة، ترفض `issue` إعادة إصدار أي معرّف نشط أو ملغى بـ `DuplicateKeyId` حتى يبقى شاهد الإلغاء مصونًا، ثم ترفض تجاوز `max_entries` بـ `CapacityExceeded`.
 
-وتُحرّر `prune_expired` السجلات المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`ApiKeyError::DuplicateKeyId` و`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
+هذا الفصل بين «منع إعادة استخدام المعرّف» و«سقف السعة» يمنع مهاجمًا من إحياء مفتاح ملغًى عبر إعادة طلبه بعد امتلاء المخزن أو إفراغه.
+
+#### البُعد الزمني: انتهاء الصلاحية وتقليم السجلات (`ExpiryVault`)
+
+في المرحلة الثانية، نضيف البُعد الزمني لدورة حياة المفتاح عبر `ExpiryVault`: يحمل كل مفتاح نشط موعد انتهاء اختياري (`expires_at: Option<u64>`)، فتتحقّق `is_usable` من أن المفتاح نشط ولم يبلغ لحظة الانتهاء (`now < exp`).
+
+أما دالة `prune_expired` فتُحرّر السجلات المنتهية فقط (`now >= exp`) وتُبقي على المفاتيح الدائمة (`expires_at: None`) وشواهد الإلغاء (`Revoked`) بلا مساس حتى لا تفتح ثغرة إحياء مفتاح ملغًى:
+
+```rust
+mod expiry_vault {
+    use std::collections::HashMap;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LeaseStatus {
+        Active { expires_at: Option<u64> },
+        Revoked,
+    }
+
+    pub struct ExpiryVault {
+        records: HashMap<&'static str, LeaseStatus>,
+    }
+
+    impl ExpiryVault {
+        pub fn new() -> Self {
+            Self { records: HashMap::new() }
+        }
+
+        pub fn insert(&mut self, key_id: &'static str, status: LeaseStatus) {
+            self.records.insert(key_id, status);
+        }
+
+        pub fn is_usable(&self, key_id: &str, now: u64) -> bool {
+            match self.records.get(key_id) {
+                Some(LeaseStatus::Active { expires_at: Some(exp) }) => now < *exp,
+                Some(LeaseStatus::Active { expires_at: None }) => true,
+                Some(LeaseStatus::Revoked) | None => false,
+            }
+        }
+
+        pub fn prune_expired(&mut self, now: u64) -> usize {
+            let before = self.records.len();
+            self.records.retain(|_, status| {
+                !matches!(
+                    status,
+                    LeaseStatus::Active { expires_at: Some(exp) } if now >= *exp
+                )
+            });
+            before - self.records.len()
+        }
+    }
+}
+
+let mut leases = expiry_vault::ExpiryVault::new();
+leases.insert("k01", expiry_vault::LeaseStatus::Active { expires_at: Some(1300) });
+leases.insert("k02", expiry_vault::LeaseStatus::Revoked);
+leases.insert("k03", expiry_vault::LeaseStatus::Active { expires_at: None });
+assert!(leases.is_usable("k01", 1299));
+assert!(!leases.is_usable("k01", 1300));
+assert!(!leases.is_usable("k02", 1200));
+assert_eq!(leases.prune_expired(1300), 1);
+assert!(leases.is_usable("k03", 1300));
+```
+
+هكذا تتكامل البوابتان دون تضخيم وحدة واحدة: تحرس `MiniVault` سقف السعة وشواهد الإلغاء، وتُعيد `prune_expired` السعة من المفاتيح المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`ApiKeyError::DuplicateKeyId` و`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
