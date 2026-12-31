@@ -92,7 +92,7 @@ println!("{ok} | {out:?} | {:?}", BindPortError::EmptyInput); // true | OutOfRan
 
 تنفيذ `From<ParseIntError>` يربط خطأ التحليل تلقائيًا بحالة `BindPortError::InvalidPort`، فيعمل التحويل عبر `.into()` (وعبر `?` تلقائيًا) دون تكرار `.map_err(...)` عند كل استدعاء.
 
-والآن نستخدم هذا التحويل التلقائي داخل `parse_port` مع معامل `?` للتحويل الرقمي وفحص نطاق المنفذ بوضوح:
+والآن نستخدم هذا التحويل التلقائي داخل `parse_bind_port` مع معامل `?` للتحويل الرقمي وفحص نطاق المنفذ بوضوح:
 
 ```rust
 #[derive(Debug, PartialEq)]
@@ -105,11 +105,12 @@ impl From<std::num::ParseIntError> for PortErr {
         Self::InvalidPort(err)
     }
 }
-fn parse_port(raw: &str) -> Result<u16, PortErr> {
+fn parse_bind_port(raw: &str) -> Result<u16, PortErr> {
     let port: u16 = raw.trim().parse()?;
     (port >= 1024).then_some(port).ok_or(PortErr::OutOfRange(port))
 }
-println!("{:?} | {:?}", parse_port("8080"), parse_port("80")); // Ok(8080) | Err(OutOfRange(80))
+println!("{:?} | {:?}", parse_bind_port("8080"), parse_bind_port("80"));
+// Ok(8080) | Err(OutOfRange(80))
 ```
 
 عند فشل `raw.trim().parse()?` يستدعي `?` دالة `From::from` تلقائيًا ليعيد `Err(PortErr::InvalidPort(...))` فورًا، وعند النجاح يفحص السطر التالي شرط النطاق `port >= 1024` ويعيد `Ok(port)` أو `Err(PortErr::OutOfRange(port))`.
@@ -204,12 +205,12 @@ pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 // [خارجي: يتطلب حزمة anyhow]
 use anyhow::Context;
 
-fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
+fn parse_cli_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
     raw.trim().parse()
 }
 
 fn run_app(raw: &str) -> anyhow::Result<()> {
-    let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
+    let port = parse_cli_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
     println!("تشغيل الخادم على {port}");
     // تشغيل الخادم على 8080
     Ok(())
@@ -218,7 +219,7 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 
 استخدام الإغلاق الكسول `.with_context(|| format!(...))` بدل `.context(format!(...))` يمنع تخصيص `String` في المسار الناجح ولا يبني السياق إلا عند حدوث الخطأ فعلًا، ثم يغلّف `?` خطأ `ParseIntError` داخل `anyhow::Error`.
 
-راجع التطبيق العملي في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
+راجع التطبيق العملي (`ConfigError` و`ServiceConfig` و`parse_port`) في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
 ### خطأ قريب: استخدام `?` داخل دالة تُرجع `()`
 

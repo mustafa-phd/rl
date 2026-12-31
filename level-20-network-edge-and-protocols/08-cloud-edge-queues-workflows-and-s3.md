@@ -234,40 +234,44 @@ assert_eq!(active_multiparts, 0);
 ```rust
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
-
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudPrimitivesError {
+    PartTooLarge,
+    ObjectTooLarge,
+    AlreadyFinished,
+}
 #[derive(Debug, PartialEq, Eq)]
 struct S3ObjectVersion {
     version_id: u64,
     bytes: Vec<u8>,
 }
-
 struct MultipartUploadGuard<'a> {
     active_multiparts: Option<&'a mut usize>,
+    committed: &'a mut Option<S3ObjectVersion>,
     max_part_bytes: usize,
     max_object_bytes: usize,
     parts: BTreeMap<NonZeroU16, Vec<u8>>,
 }
-
-impl MultipartUploadGuard<'_> {
-    fn upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>) -> Result<(), &'static str> {
+impl<'a> MultipartUploadGuard<'a> {
+    fn upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)
+        -> Result<(), CloudPrimitivesError>
+    {
         if bytes.len() > self.max_part_bytes {
-            return Err("part exceeds max_part_bytes");
+            return Err(CloudPrimitivesError::PartTooLarge);
         }
         self.parts.insert(part_number, bytes);
         Ok(())
     }
-
-    fn complete(mut self) -> Result<S3ObjectVersion, &'static str> {
-        let active = self.active_multiparts.take().ok_or("already finished")?;
+    fn complete(mut self) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
+        let active = self.active_multiparts.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
         *active -= 1;
         let combined: Vec<u8> = self.parts.values().flatten().copied().collect();
         if combined.len() > self.max_object_bytes {
-            return Err("object exceeds max_object_bytes");
+            return Err(CloudPrimitivesError::ObjectTooLarge);
         }
-        Ok(S3ObjectVersion { version_id: 1, bytes: combined })
+        Ok(self.committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
     }
 }
-
 impl Drop for MultipartUploadGuard<'_> {
     fn drop(&mut self) {
         if let Some(active) = self.active_multiparts.take() {
@@ -275,20 +279,18 @@ impl Drop for MultipartUploadGuard<'_> {
         }
     }
 }
-
 let mut active_multiparts = 1usize;
+let mut committed = None;
 let mut guard = MultipartUploadGuard {
-    active_multiparts: Some(&mut active_multiparts),
-    max_part_bytes: 1_024,
-    max_object_bytes: 4_096,
-    parts: BTreeMap::new(),
+    active_multiparts: Some(&mut active_multiparts), committed: &mut committed,
+    max_part_bytes: 1_024, max_object_bytes: 4_096, parts: BTreeMap::new(),
 };
 guard.upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec()).unwrap();
 guard.upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec()).unwrap();
 let version = guard.complete().unwrap();
-assert_eq!(active_multiparts, 0);
 println!("version={} len={}", version.version_id, version.bytes.len());
 // version=1 len=8
+assert_eq!(active_multiparts, 0);
 ```
 
 يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، بينما تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).

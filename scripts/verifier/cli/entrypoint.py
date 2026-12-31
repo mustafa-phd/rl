@@ -216,10 +216,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                         pending_rust_blocks, repo_root, tmp_dir, args, stats, errors
                     )
                 if not only_levels:
-                    cli_mod.run_repo_wide_phase(
-                        policy_extra_files, lesson_files, repo_root, tmp_dir, args,
-                        stats, errors, exercise_symbol_cache, example_symbol_cache,
-                    )
+                    try:
+                        cli_mod.run_repo_wide_phase(
+                            policy_extra_files, lesson_files, repo_root, tmp_dir, args,
+                            stats, errors, exercise_symbol_cache, example_symbol_cache,
+                            all_files=all_files,
+                        )
+                    except TypeError:
+                        cli_mod.run_repo_wide_phase(
+                            policy_extra_files, lesson_files, repo_root, tmp_dir, args,
+                            stats, errors, exercise_symbol_cache, example_symbol_cache,
+                        )
                 else:
                     cli_mod.run_scoped_level_phase(
                         lesson_files,

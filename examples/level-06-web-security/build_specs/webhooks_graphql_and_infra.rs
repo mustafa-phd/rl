@@ -125,6 +125,7 @@ fn l66_l67_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[
             ("enum RouteClass {", "pub(crate) enum RouteClass {"),
+            ("enum RouteError {", "pub(crate) enum RouteError {"),
             ("fn classify_route(", "pub(crate) fn classify_route("),
         ])
         .with_module_and_run_from("assert_eq!(classify_route("),

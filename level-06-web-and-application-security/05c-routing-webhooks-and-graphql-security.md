@@ -688,7 +688,7 @@ assert_eq!(safe_relative_redirect("/%+a", decode_percent_once), None);
 assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 ```
 
-فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` ويرفض المسافات الخام مثل `/dashboard evil` وأي `%` متبقٍ بعد الجولة الرابعة، كما أن اشتراط `is_ascii_hexdigit()` يغلق قبول `+` في `/%+a` و`/%+9` مطابقًا [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs).
+فحص كل طبقة بعد فكّ الترميز حتى 4 جولات يكشف الترميز المتعدد مثل `/%255cevil.com` ويرفض المسافات الخام مثل `/dashboard evil` وأي `%` متبقٍ بعد الجولة الرابعة، كما أن اشتراط `is_ascii_hexdigit()` يغلق قبول `+` في `/%+a` و`/%+9` مطابقًا [`validate_redirect_percent_layers`](../examples/level-06-web-security/src/protocol/redirect.rs) ضمن السقف `DEFAULT_MAX_REDIRECT_TARGET_BYTES`.
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة الرتيب
 

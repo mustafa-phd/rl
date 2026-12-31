@@ -671,6 +671,8 @@ pub mod counter_guard {
 
 إبقاء الحقول خاصة مع تعدادات صريحة يمنع التلاعب المباشر بالحالة، وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security webauthn`.
 
+تضبط `AssertionInput` و`UserVerificationRequirement` في [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) مدخلات المصادقة ضمن السقوف الصريحة `DEFAULT_CHALLENGE_TTL_SECS` و`DEFAULT_MAX_CREDENTIALS` و`DEFAULT_MAX_PENDING_CHALLENGES` و`MAX_AUTHENTICATOR_DATA_BYTES` و`MAX_CLIENT_DATA_JSON_BYTES`.
+
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
 
 - **`HIBP k-Anonymity`:** عند التسجيل أو تغيير كلمة المرور، احسب `SHA-1(password)` محليًا بصيغة Hex كبيرة وأرسل **أول 5 أحرف فقط** إلى `api.pwnedpasswords.com/range/{prefix5}` مع ترويسة `Add-Padding: true`، ثم قارن اللاحقة (`35` حرفًا) محليًا دون مغادرة كلمة المرور خادمك أبدًا.
@@ -688,7 +690,8 @@ pub mod counter_guard {
 - **دلالات `Passkeys` المتزامنة (`BE` و`BS`) وقاعدة `0 -> 0`:** في `WebAuthn Level 3`، تشير راية `BE` (`Backup Eligible`, bit 3) و`BS` (`Backup State`, bit 4) إلى مفتاح متزامن عبر السحابة. ووفق **`W3C WebAuthn §7.2` خطوة 21**، فإن `stored == 0 && incoming == 0` صالحة لكل مصادِق لا يطبّق عدّاد توقيع (**سواء `DeviceBound` أو `Synced`**)، بينما يُجمَّد المفتاح فورًا عند أي عدم تقدّم لعدّاد غير صفري (`stored > 0 && incoming <= stored`) أو عند انتقال غير مصرح به من `BE=0` إلى `BS=1`.
 - **الانتقال الهجين العابر للأجهزة (`Hybrid / caBLE`):** عند تسجيل الدخول من حاسوب عبر مسح رمز QR بالهاتف، يفرض البروتوكول تقارب Bluetooth (`BLE`) لمنع التصيّد عن بُعد؛ حافظ على التحقق التشفيري من `clientDataJSON.origin` و`rpIdHash` على الخادم ولا تقبل أي تجاوز عبر `redirect` مفتوح.
 - **حماية الخادم من استنزاف `Argon2id` (`Memory/CPU DoS`):** لأن كل عملية `Argon2id` تستهلك `19–64 MiB` و`~50–150ms` من المعالج، فإن قبول 200 طلب تسجيل دخول متزامن قد يُسقط الحاوية بـ `OOMKilled`. **الثابت الإنتاجي:** نفّذ `Argon2id` داخل `tokio::task::spawn_blocking` مقيَّدًا بـ `Arc<tokio::sync::Semaphore>` بعدد تصاريح يساوي `min(num_cpus, ram_budget / m_cost)`، ورفض الطلبات الفائضة سريعًا بـ `429 Too Many Requests` قبل لمس الذاكرة.
-- **بنية وحدات المصادقة الحديثة:** تجمع [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) (`ModernAuthError` و`current_unix_secs`) وحدات `webauthn` و`totp` و`recovery` و`remember_me` و`oauth_mixup`، بينما تعزل [`examples/level-06-web-security/src/modern_auth/webauthn/error.rs`](../examples/level-06-web-security/src/modern_auth/webauthn/error.rs) أخطاء التحقق من مفاتيح المرور في `WebAuthnError`.
+- **بنية وحدات المصادقة الحديثة:** تجمع [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) (`ModernAuthError` و`current_unix_secs`) وحدات `webauthn` و[`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) (بسقف `DEFAULT_MAX_TOTP_REPLAY_ENTRIES`) و`recovery` و`remember_me` و`oauth_mixup`.
+  - **أخطاء مفاتيح المرور:** تعزل [`webauthn/error.rs`](../examples/level-06-web-security/src/modern_auth/webauthn/error.rs) أخطاء التحقق في `WebAuthnError`.
 - **تصفير أسرار التحقق عند الإسقاط:** في مدقّقات كلمة المرور ورموز التحقق المؤقتة داخل [`ex-06-web-security/src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، تُخزَّن الأسرار المتوقَّعة داخل `SecretString` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) لتصفير الذاكرة تلقائيًا عند الإسقاط تحت `#![forbid(unsafe_code)]` دون كشف تصفير حيّ يكسر ثابت عدم الفراغ.
 
 ---

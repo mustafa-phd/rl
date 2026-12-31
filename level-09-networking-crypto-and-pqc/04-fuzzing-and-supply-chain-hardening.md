@@ -15,11 +15,11 @@
 ```rust
 #![forbid(unsafe_code)]
 
-fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8])> {
+fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
     let (&len, body) = rest.split_first()?;
-    let (val, _) = body.split_at_checked(usize::from(len))?;
-    Some((tag, val))
+    let (val, tail) = body.split_at_checked(usize::from(len))?;
+    Some((tag, val, tail))
 }
 
 fn main() {
@@ -336,13 +336,13 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 
 | المحور | الوحدات ونطاق الفحص العشوائي |
 | --- | --- |
-| **التأطير (`framing`)** | تغطّي [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs) (`fuzz_protocol_msg` و`BoundedFrameSpec`) مع [`framing/decoder.rs`](../examples/level-09-fuzz/src/framing/decoder.rs) (`fuzz_frame_decoder`) و[`framing/reader.rs`](../examples/level-09-fuzz/src/framing/reader.rs) (`FragmentedInterruptedReader`) محلّل الإطارات المغلق على الفشل (`Fail-Closed`). |
-| **التشفير المصادَق (`aead`)** | تنسّق [`examples/level-09-fuzz/src/aead.rs`](../examples/level-09-fuzz/src/aead.rs) (`fuzz_aead_open` و`fuzz_nonce_sequence`) طفرات [`aead/envelope.rs`](../examples/level-09-fuzz/src/aead/envelope.rs) (`EnvelopeMutation` و`fuzz_envelope_encryption`) وتدوير [`aead/rekey_session.rs`](../examples/level-09-fuzz/src/aead/rekey_session.rs). |
+| **التأطير (`framing`)** | تغطّي [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs) (`fuzz_protocol_msg` و`BoundedFrameSpec` و`ProtocolMsg` و`Opcode`) مع [`framing/decoder.rs`](../examples/level-09-fuzz/src/framing/decoder.rs) (`fuzz_frame_decoder`) و[`framing/reader.rs`](../examples/level-09-fuzz/src/framing/reader.rs) (`FragmentedInterruptedReader`) محلّل الإطارات المغلق على الفشل (`Fail-Closed`). |
+| **التشفير المصادَق (`aead`)** | تنسّق [`examples/level-09-fuzz/src/aead.rs`](../examples/level-09-fuzz/src/aead.rs) (`fuzz_aead_open` و`fuzz_nonce_sequence`) طفرات [`aead/envelope.rs`](../examples/level-09-fuzz/src/aead/envelope.rs) (`EnvelopeMutation` و`fuzz_envelope_encryption`) وتدوير [`aead/rekey_session.rs`](../examples/level-09-fuzz/src/aead/rekey_session.rs) (`AeadMutation`). |
 | **حدود الإعادة ومسودة `aead`** | تتحقّق [`aead/replay_and_bounds.rs`](../examples/level-09-fuzz/src/aead/replay_and_bounds.rs) من حدود الفتح وقفزات نافذة منع الإعادة (`>= 64` إطارًا بلا فيضان وبصفر تخصيصات)، وتعيد [`aead_scratch.rs`](../examples/level-09-fuzz/src/aead_scratch.rs) (`FuzzKms`) استخدام مخازن المسودة. |
 | **ما بعد الكمّي (`pqc`)** | تدير [`examples/level-09-fuzz/src/pqc.rs`](../examples/level-09-fuzz/src/pqc.rs) (`fuzz_pqc_kdf` و`fuzz_ml_kem_768_decapsulate`) فحص توقيعات `ML-DSA-65` و`HKDF-SHA256` ووسم المصادقة HMAC في [`pqc/dsa_and_kdf.rs`](../examples/level-09-fuzz/src/pqc/dsa_and_kdf.rs) ومنحنى `NIST P-256` في [`pqc/secp256r1.rs`](../examples/level-09-fuzz/src/pqc/secp256r1.rs)، ومولّد طفرات نقاط الرتبة المنخفضة السبعة (RFC 7748) والتطابق التفاضلي للمفاتيح في [`pqc/x25519.rs`](../examples/level-09-fuzz/src/pqc/x25519.rs). |
 | **الرموز (`tokens`)** | تجمع [`tokens.rs`](../examples/level-09-fuzz/src/tokens.rs) (`fuzz_tokens` و`fuzz_tokens_with_coverage` و`TokenFuzzBranchCoverage`) فحص `JWS`/`PASETO` في [`jws_paseto.rs`](../examples/level-09-fuzz/src/tokens/jws_paseto.rs) و[`signing_and_encoding.rs`](../examples/level-09-fuzz/src/tokens/signing_and_encoding.rs) و[`primitives_fuzz.rs`](../examples/level-09-fuzz/src/tokens/primitives_fuzz.rs) و[`claims_hooks.rs`](../examples/level-09-fuzz/src/tokens/claims_hooks.rs). |
-| **مخازن مسودة `tokens`** | تعيد [`tokens_paseto_into.rs`](../examples/level-09-fuzz/src/tokens_paseto_into.rs) و[`paseto_public.rs`](../examples/level-09-fuzz/src/tokens/paseto_public.rs) و[`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) استخدام المخازن الصفرية المصفَّرة عند الإسقاط عبر المسارات المقيَّدة بالطول لإلغاء إعادة التخصيص. |
-| **المحلّلات والآلة (`binary_vm`)** | تربط [`examples/level-09-fuzz/src/binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) بين مولّد `ELF64` في [`binary_vm/elf64_builder.rs`](../examples/level-09-fuzz/src/binary_vm/elf64_builder.rs) وأدوات بناء وتطفير ترويسات `ELF64` المشتركة في [`examples/rl-test-utils/src/elf64.rs`](../examples/rl-test-utils/src/elf64.rs) (`build_le_elf64` و`Elf64PhdrSpec` و`mutate_bytes`) لتغذية الاختبار التفاضلي للمحلّل وآلة الشيفرة الوسيطة (`Bytecode VM`). |
+| **مخازن مسودة `tokens`** | تعيد [`tokens_paseto_into.rs`](../examples/level-09-fuzz/src/tokens_paseto_into.rs) (بسقوف المكدس `PASETO_STACK_MAX_PLAINTEXT_LEN` و`PASETO_STACK_MAX_FOOTER_LEN`) و[`paseto_public.rs`](../examples/level-09-fuzz/src/tokens/paseto_public.rs) و[`tokens_scratch.rs`](../examples/level-09-fuzz/src/tokens_scratch.rs) استخدام المخازن الصفرية المصفَّرة عند الإسقاط عبر المسارات المقيَّدة بالطول لإلغاء إعادة التخصيص. |
+| **المحلّلات والآلة (`binary_vm`)** | تربط [`binary_vm.rs`](../examples/level-09-fuzz/src/binary_vm.rs) مولّد [`elf64_builder.rs`](../examples/level-09-fuzz/src/binary_vm/elf64_builder.rs) وطفرات [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) (`Elf64PhdrMutation`) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs) (`VmInsn`) بأدوات [`rl-test-utils/src/elf64.rs`](../examples/rl-test-utils/src/elf64.rs) (`build_le_elf64` و`Elf64PhdrSpec` و`mutate_bytes`). |
 
 ---
 

@@ -86,7 +86,7 @@ enum UploadError {
     UnknownMagicBytes,
 }
 
-fn validate_upload(
+fn validate_image_upload(
     content_type: &str,
     bytes: &[u8],
     upload_id: &str,
@@ -107,11 +107,11 @@ fn validate_upload(
 
 let png = b"\x89PNG\r\n\x1a\nbody";
 assert_eq!(
-    validate_upload("image/png", png, "9f8e7d6c"),
+    validate_image_upload("image/png", png, "9f8e7d6c"),
     Ok("uploads/9f8e7d6c.png".into())
 );
 assert_eq!(
-    validate_upload("image/png", b"<svg>", "11aa"),
+    validate_image_upload("image/png", b"<svg>", "11aa"),
     Err(UploadError::UnknownMagicBytes)
 );
 ```
@@ -369,18 +369,35 @@ assert_eq!(
 
 لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
 
-- **القوالب والرفع:** راجع [`templates.rs`](../examples/level-05-web-db/src/templates.rs) (`HtmlEscaped`) فوق [`redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs) (`escape_html`)، ووحدة [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) التي تعيد تصدير [`media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`MediaFormat` و`SafeFilename`) و[`media-primitives/src/policy.rs`](../examples/media-primitives/src/policy.rs) (`MediaPolicy`) مباشرةً.
+- **القوالب (`templates.rs`):** راجع [`templates.rs`](../examples/level-05-web-db/src/templates.rs) (`HtmlEscaped` و`UserCardTemplate`) فوق [`redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs) (`escape_html`).
+- **الرفع والوسائط (`uploads.rs`):** راجع [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`DEFAULT_MAX_UPLOAD_BYTES` و`MAX_FILENAME_LEN`) فوق [`media-primitives/src/lib.rs`](../examples/media-primitives/src/lib.rs) (`MediaFormat` و`SafeFilename`) و[`media-primitives/src/policy.rs`](../examples/media-primitives/src/policy.rs) (`MediaPolicy`).
 - **حدّ الجلسات (`session-primitives`):** راجع [`cookie.rs`](../examples/session-primitives/src/cookie.rs) (`CookieValue` و`format_set_cookie_header` و`format_clear_cookie_header`)، و[`registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry` و`try_split_with_capacity`)، و[`adapter.rs`](../examples/session-primitives/src/adapter.rs) (`SessionAuthIssuer` و`SessionAdapter` و`SessionVerifier`).
-- **ملفات تعريف الارتباط ونطاقات المفاتيح:** راجع [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
-- **خادم Axum ومختبر البداية العملي:** راجع تطبيق الخادم المرجعي في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، وطبّق اختبارات البداية الفاشلة عمدًا لتهريب القوالب وفحص البايتات السحرية وتدوير الجلسات في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
+- **ملفات تعريف الارتباط ونطاقات المفاتيح:** راجع [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError` و`SessionStore` و`IssuedSessionCookie` و`VerifiedSession` و`SESSION_ID_ENTROPY_BYTES`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
+- **خادم Axum ومختبر البداية:** راجع [`web.rs`](../examples/level-05-web-db/src/web.rs) (`CreateItemRequest` و`HealthResponse` و`MeResponse`) و[`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`RejectedBadRequestFuture`)، وطبّق التمارين في [`exercises/ex-05-web-db/src/web_forms.rs`](../exercises/ex-05-web-db/src/web_forms.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db web_forms`.
 
-### جسر إلى مشروع التخرج المصغّر (`mini-cms`): إسقاطات البيانات، نطاق التحرير، وعزل المهام الحاجزة
+### جسر إلى مشروع التخرج المصغّر (`mini-cms`): عقود النواة، إسقاطات البيانات، والقدرات النوعية
 
-عند الانتقال من دروس المستوى 5 إلى [مشروع `mini-cms`](../capstones/mini-cms/README.md)، تلتقي قواعد الويب وقواعد البيانات في أربعة عقود نوعية تحفظ الثوابت الأمنية وقت الترجمة:
+عند الانتقال من دروس المستوى 5 إلى [مشروع `mini-cms`](../capstones/mini-cms/README.md)، تلتقي قواعد الويب وقواعد البيانات في عقود نوعية واضحة مقسّمة بين النواة المشتركة [`capstones/mini-cms-core`](../capstones/mini-cms-core/src/lib.rs) (`MAX_CONCURRENT_PASSWORD_VERIFICATIONS` و`MAX_CONCURRENT_MEDIA_PREPARATIONS`) وتطبيق الخادم [`capstones/mini-cms`](../capstones/mini-cms/src/lib.rs):
 
-- **فصل القراءة العامة عن بيانات الاعتماد ([`capstones/mini-cms-core/src/models.rs`](../capstones/mini-cms-core/src/models.rs) — `PublicPostView` و`UserAuthRecord`):** يُسقِط `PublicPostView` المقال المنشور واسم المؤلف فقط عبر استعلام `LEFT JOIN users` واحد دون تحميل عمود `password_hash` أصلًا، بينما يُحصَر `UserAuthRecord` في مسار تسجيل الدخول فقط مع تغليف التجزئة داخل `SecretString` وحجب `Debug` بـ `"[REDACTED]"`.
-- **إسقاط نطاق التحرير وقت الترجمة ([`capstones/mini-cms-core/src/extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) — `EditScope`):** يُسقِط مستخلص القدرة `CanEditPost` النطاق إلى `EditScope::Any` (للمشرف والمحرّر) أو `EditScope::OwnOnly { author_id }` (للكاتب)، فيختفي دور `Viewer` تمامًا من معالج التعديل وقت الترجمة.
-- **عزل المهام المكلفة بأمان ضد الإلغاء ([`capstones/mini-cms/src/blocking.rs`](../capstones/mini-cms/src/blocking.rs) — `BoundedBlockingExecutor`):** يُغلّف `Arc<Semaphore>` كحقل خاص وينقل `OwnedSemaphorePermit` إلى داخل `tokio::task::spawn_blocking` حتى لا يحرّر انقطاع العميل التصريح قبل انتهاء خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) أو معالجة الصور.
+#### أ) النماذج والإسقاطات والقدرات النوعية (`mini-cms-core`)
+
+- **إسقاطات المجال ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** يُسقِط `PublicPostView` و`PublicPostLookup` المقال المنشور دون `password_hash`، بينما يُحصَر `UserAuthRecord` في مسار الدخول مع حجب `Debug`.
+- **كيانات المحتوى ووسوم `ETag` ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** تنمذج `UserIdentity` و`Slug` و`SlugLookup` و`ContentKind` و`ContentStatus` و`ContentRecord` و`RevisionRecord` و`MediaRecord` و`AuditLogRecord` و`StackEtag` (بسعة `ETAG_STACK_CAPACITY`) بقية المجال.
+- **القدرات النوعية ([`extractors.rs`](../capstones/mini-cms-core/src/extractors.rs)):** تُسقِط سمة `Capability` ومستخلصات `CanCreatePost` و`CanEditPost` (`EditScope`) و`CanPublishPost` و`CanUploadMedia` و`CanReadAuditLogs` الصلاحيات فوق `PolicyActor` و`ClientSourceIp` و`RateLimitSink`.
+- **مستخلصات الطلبات ([`routes/extractors.rs`](../capstones/mini-cms/src/routes/extractors.rs)):** توفّر `ValidatedJson` و`AuthorizedActor` و`CsrfActor` و`CsrfAuthorizedActor` التحقق الصارم من الحمولة ورمز `CSRF`.
+
+#### ب) الخادم، العقود، واعتراض دورة النشر
+
+- **الحالة المشتركة وسقوف التشغيل ([`state.rs`](../capstones/mini-cms-core/src/state.rs) و[`server.rs`](../capstones/mini-cms-core/src/server.rs)):** تضبط `ServerConfig` و`CmsRuntimeComponents` و`SharedAppState` و`CmsError` وحدود `MAX_CONCURRENT_REQUESTS` و`DEFAULT_REQUEST_TIMEOUT_SECS` و`BODY_LIMIT_OVERHEAD_BYTES` دورة حياة الخادم.
+- **عقود الـ `API` وسياسة المحتوى ([`routes.rs`](../capstones/mini-cms-core/src/routes.rs) و[`csp.rs`](../capstones/mini-cms-core/src/csp.rs)):** توثّق `LoginRequest` و`CreateContentRequest` و`UpdateContentRequest` و`RenameSlugRequest` و`ContentWithRevisionResponse` العقود، وتولّد `CspNonce` (`CSP_NONCE_LEN`) و`CspHeader` (`CSP_HEADER_LEN`) ترويسة `CSP`.
+- **اعتراض النشر ([`hooks.rs`](../capstones/mini-cms-core/src/hooks.rs) و[`mini-cms/src/hooks.rs`](../capstones/mini-cms/src/hooks.rs)):** تتيح سمة `ContentHook` وسياق `PublishHookContext` وسجلّ `HookRegistry` ومانع الكلمات المحظورة `ForbiddenTermHook` فحص المقال قبل النشر.
+- **المخزن والوسائط والقوالب ([`db/mod.rs`](../capstones/mini-cms/src/db/mod.rs) و[`media.rs`](../capstones/mini-cms/src/media.rs) و[`templates.rs`](../capstones/mini-cms/src/templates.rs)):** تدير `CmsStore` (`DEFAULT_WAL_READER_POOL_SIZE`) قاعدة `SQLite` بوضع سجل الكتابة المسبقة (`WAL`)، وتدير `MediaStorage` و`PreparedMedia` (`MEDIA_CSP_HEADER` و`MEDIA_NOSNIFF_HEADER`) الوسائط، وتعرض `PostListTemplate` و`PostPageTemplate` و`PostSummaryItem` و`SanitizedHtml` و`SanitizedHtmlCache` الصفحات.
+
+#### ج) المصادقة والحماية وعزل المهام الحاجزة
+
+- **إدارة الجلسات ([`auth.rs`](../capstones/mini-cms/src/auth.rs) و[`routes/auth.rs`](../capstones/mini-cms/src/routes/auth.rs)):** تحكم `Role` و`Action` و`AuthContext` و`AuthenticatedActor` و`SessionManager` و`SessionRecord` (`SESSION_COOKIE_NAME` و`MIN_PASSWORD_LEN` و`DEFAULT_MAX_SESSIONS` و`UNKNOWN_LOGIN_ACTOR_ID` و`LoginResponse`) دورة المصادقة.
+- **الحماية والتحديد ([`security.rs`](../capstones/mini-cms/src/security.rs) و[`routes/mod.rs`](../capstones/mini-cms/src/routes/mod.rs)):** تحمي `CsrfProtector` (`CSRF_HEADER_NAME`) و`RateLimiter` (`DEFAULT_MAX_RATE_LIMIT_ENTRIES`) و`CachedIdempotentResponse` (`DEFAULT_IDEMPOTENCY_TTL_SECS` و`DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS`) المسارات الحسّاسة.
+- **عزل المهام الحاجزة ([`blocking.rs`](../capstones/mini-cms/src/blocking.rs)):** يعزل `BoundedBlockingExecutor` مهام خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) والصور بنقل `OwnedSemaphorePermit` داخل `tokio::task::spawn_blocking`.
 
 إليك نموذجًا مبسّطًا لثوابت فصل القراءة ونطاق التحرير (`PublicPostView` و`UserAuthRecord` و`EditScope`) في Rust 2024:
 

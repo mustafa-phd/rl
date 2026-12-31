@@ -535,14 +535,16 @@ assert_eq!(leases.prune_expired(1300), 1);
 assert!(leases.is_usable("k03", 1300));
 ```
 
-هكذا تتكامل البوابتان دون تضخيم وحدة واحدة: تحرس `MiniVault` سقف السعة وشواهد الإلغاء، وتُعيد `prune_expired` السعة من المفاتيح المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة؛ وللتنفيذ الإنتاجي الكامل (`ApiKeyError::DuplicateKeyId` و`KeyedTtlStore` و`ZeroizeOnDrop`) راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
+هكذا تتكامل البوابتان دون تضخيم وحدة واحدة: تحرس `MiniVault` سقف السعة وشواهد الإلغاء، وتُعيد `prune_expired` السعة من المفاتيح المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة.
 
-- **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` و`ApiKeyId` و`OwnerId` و`IssuedApiKey`).
+- **التنفيذ الإنتاجي لمخزن المفاتيح:** راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ApiKeyStore` و`ParsedApiKey` و`VerifiedApiKey` وثوابت `DEFAULT_MAX_API_KEYS` و`MIN_API_KEY_SECRET_BYTES` و`ZeroizeOnDrop`) فوق `KeyedTtlStore` من [`ttl-store`](../examples/ttl-store/src/lib.rs).
+
+- **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` مع `ApiKeyError::DuplicateKeyId` و`ApiKeyId` و`OwnerId` و`ApiKeyScope` و`IssuedApiKey`).
 - **أدوات الاختبار والقياس (`[dev-dependencies]`):** تعتمد الاختبارات على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
 
 ---
 
-- اعتمد هيكلة مفاتيح API ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وأنواعًا محقَّقة (`EnvPrefix`/`ApiKeyId`/`OwnerId`)، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`.
+- اعتمد هيكلة مفاتيح API ثلاثية (**sk_live_<key_id>_<secret>**) بإنتروبيا `256-bit`، وأنواعًا محقَّقة (`EnvPrefix`/`ApiKeyId`/`OwnerId` في [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs))، وتخزينًا محدود السعة عبر **`KeyedTtlStore`** مع حقول خاصة (`compile_fail,E0451`) و `ZeroizeOnDrop`.
 - نفّذ التحقق دائمًا بترتيب **`MAC-First`** وبمقارنة ثابتة الزمن مع خطأ معتم (`InvalidKey`) ورفض نطاق صفريّ التخصيص (`ApiKeyError::MissingScope`)، ودوّر المفاتيح بلا توقف عبر **نافذة ازدواج نشطة** متزامنة مع `prune_expired`.
 - اختر أسلوب الوصول وفق نموذج التهديد: **`mTLS`/`SPIFFE`** للخدمات الداخلية، **`OAuth 2.0 + PKCE + DPoP`** للتطبيقات الحساسة، **`WebAuthn`/`Passkeys`** لتسجيل دخول البشر، وتوقيع **`HMAC` على البايتات الخام** لـ Webhooks.
 

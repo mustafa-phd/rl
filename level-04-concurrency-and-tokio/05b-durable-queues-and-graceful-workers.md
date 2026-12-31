@@ -325,7 +325,7 @@ fn checksum_primitives_demo() {
 
 ---
 
-## قسم متقدم يمكن تخطيه: `PostgreSQL SKIP LOCKED`، عقود التسليم، و `DurableJobStore`
+## قسم متقدم يمكن تخطيه: `PostgreSQL SKIP LOCKED`، عقود التسليم، ومخزن `DurableJobStore` (`examples/level-04-tokio`)
 
 > هذا القسم يجمع تفاصيل التحصين الإنتاجي؛ يمكنك تخطيه في المرور الأول والعودة إليه عند بناء طابور دائم حقيقي.
 
@@ -366,7 +366,7 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 أمّا في **`libsql` / `SQLite`** ففعّل `PRAGMA journal_mode = WAL;` و `PRAGMA busy_timeout = 5000;` وابدأ السحب بـ `BEGIN IMMEDIATE` ثم `UPDATE ... RETURNING *`.
 
-### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore`
+### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore` (`examples/level-04-tokio/src/durable_queue/store.rs`)
 
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
 - **الاسترداد المقيَّد وسقوف الموارد (سياسة الفشل المغلق `Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
@@ -376,7 +376,8 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 ### ج) خريطة وحدات `durable_queue` وميزانية التخصيص
 
-- **بوابة الحزمة والحالة وسجل `WAL`:** تجمع [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs) وحدات المستوى 4، وتفصل [`durable_queue/mod.rs`](../examples/level-04-tokio/src/durable_queue/mod.rs) آلة الحالة في [`state.rs`](../examples/level-04-tokio/src/durable_queue/state.rs) وسجل الإلحاق في [`wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs).
+- **بوابة الحزمة والحالة وسجل `WAL`:** تجمع [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs) (`JobRequest` و`BoundedRunStats` و`BroadcastReport`) وحدات المستوى 4، وتفصل [`durable_queue/mod.rs`](../examples/level-04-tokio/src/durable_queue/mod.rs) آلة الحالة في [`state.rs`](../examples/level-04-tokio/src/durable_queue/state.rs) عن سجل الإلحاق في [`wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs).
+- **أنواع المجال والسقوف (`types.rs`):** يعرّف [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) `JobRecord` و`EnqueueOutcome` و`FailOutcome` و`DeadLetterOutcome` و`NonZeroDuration` و`WorkerPoolConfig` و`WorkerRunReport` و`PoolTermination` وسقوف `MAX_COMPACTION_WAL_BYTES` و`MAX_COMPACTION_WAL_ENTRIES` و`MAX_RETAINED_TERMINAL_JOBS_LIMIT`.
 - **نقاط التحقّق والاسترداد:** ينفّذ [`checkpoint.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint.rs) الضغط الذرّي، بينما يعيد [`checkpoint/replay.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint/replay.rs) تشغيل `WAL` مع بتر الذيل الممزّق.
 - **الواجهة ومسارات القرص:** توفّر [`store.rs`](../examples/level-04-tokio/src/durable_queue/store.rs) واجهة `DurableJobStore`، وتدير [`store/persistence.rs`](../examples/level-04-tokio/src/durable_queue/store/persistence.rs) عمليات الحفظ والضغط على القرص.
 - **العمّال والاختبارات وميزانية الكومة:** يدير [`worker.rs`](../examples/level-04-tokio/src/durable_queue/worker.rs) `run_bounded_worker_pool` و`full_jitter_backoff`، مع [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs) ومخصّص `CountingAllocator` في [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs).

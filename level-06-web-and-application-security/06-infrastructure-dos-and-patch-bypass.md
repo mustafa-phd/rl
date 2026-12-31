@@ -334,71 +334,67 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum RouteClass {
-    Public, Internal, Rejected,
+    Public,
+    Internal,
 }
 #[derive(Debug, PartialEq, Eq)]
-enum PathDecodeError {
-    ConfusableOrControl, ForbiddenEncoding, InvalidHex, DecodedControlByte, InvalidUtf8,
+enum RouteError {
+    InvalidPath,
+    EncodedDelimiterOrControl,
+    TraversalSegment,
 }
-fn decode_ascii_path(raw: &str) -> Result<String, PathDecodeError> {
+fn decode_ascii_path(raw: &str) -> Result<String, RouteError> {
     let folded: String = raw.chars().map(|ch| match ch {
         '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
         ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
-        _ => Err(PathDecodeError::ConfusableOrControl),
+        _ => Err(RouteError::EncodedDelimiterOrControl),
     }).collect::<Result<_, _>>()?;
     let lower = folded.to_ascii_lowercase();
-    let forbidden = ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"];
+    let bad = ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"];
     if folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
-        || forbidden.iter().any(|bad| lower.contains(bad))
+        || bad.iter().any(|pat| lower.contains(pat))
     {
-        return Err(PathDecodeError::ForbiddenEncoding);
+        return Err(RouteError::EncodedDelimiterOrControl);
     }
-    let mut decoded = Vec::with_capacity(lower.len());
+    let mut out = Vec::with_capacity(lower.len());
     let mut bytes = lower.bytes();
     while let Some(byte) = bytes.next() {
         if byte != b'%' {
-            decoded.push(byte);
+            out.push(byte);
             continue;
         }
-        let hi = bytes.next().and_then(|digit| (digit as char).to_digit(16))
-            .ok_or(PathDecodeError::InvalidHex)?;
-        let lo = bytes.next().and_then(|digit| (digit as char).to_digit(16))
-            .ok_or(PathDecodeError::InvalidHex)?;
-        let value = (hi * 16 + lo) as u8;
-        if value <= 0x20 || value >= 0x7f {
-            return Err(PathDecodeError::DecodedControlByte);
-        }
-        decoded.push(value);
+        let hex = |opt: Option<u8>| opt.and_then(|digit| (digit as char).to_digit(16));
+        let value = match (hex(bytes.next()), hex(bytes.next())) {
+            (Some(hi), Some(lo)) if (0x21..0x7f).contains(&(hi * 16 + lo)) => (hi * 16 + lo) as u8,
+            _ => return Err(RouteError::EncodedDelimiterOrControl),
+        };
+        out.push(value);
     }
-    String::from_utf8(decoded)
-        .map(|text| text.to_ascii_lowercase()).map_err(|_| PathDecodeError::InvalidUtf8)
+    let decoded = String::from_utf8(out).map_err(|_| RouteError::InvalidPath)?;
+    Ok(decoded.to_ascii_lowercase())
 }
-fn classify_route(raw_path: &str) -> RouteClass {
-    let Ok(canonical) = decode_ascii_path(raw_path) else {
-        return RouteClass::Rejected;
-    };
-    let segments: Vec<&str> = canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\'])
-        .map(|seg| seg.split(';').next().unwrap_or("")).filter(|seg| !seg.is_empty() && *seg != ".")
-        .collect();
-    if segments.contains(&"..") {
-        RouteClass::Rejected
-    } else if segments.first().is_some_and(|&first| first == "metrics" || first == "debug") {
-        RouteClass::Internal
+fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
+    if raw_path.is_empty() || !raw_path.starts_with('/') {
+        return Err(RouteError::InvalidPath);
+    }
+    let canonical = decode_ascii_path(raw_path)?;
+    let segs: Vec<&str> = canonical.split(['?', '#']).next().unwrap_or("")
+        .split(['/', '\\']).map(|seg| seg.split(';').next().unwrap_or(""))
+        .filter(|seg| !seg.is_empty() && *seg != ".").collect();
+    if segs.contains(&"..") {
+        Err(RouteError::TraversalSegment)
+    } else if segs.first().is_some_and(|&head| head == "metrics" || head == "debug") {
+        Ok(RouteClass::Internal)
     } else {
-        RouteClass::Public
+        Ok(RouteClass::Public)
     }
 }
-assert_eq!(classify_route("/%6detrics"), RouteClass::Internal);
-assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteClass::Internal);
-assert_eq!(classify_route("/health/%2e%2e/metrics"), RouteClass::Rejected);
-assert_eq!(classify_route("/health"), RouteClass::Public);
+assert_eq!(classify_route("/%6detrics"), Ok(RouteClass::Internal));
 ```
 
-لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `RouteClass::Internal` حتمًا، بينما يُرفض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بوصفه `RouteClass::Rejected`.
+لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `Ok(RouteClass::Internal)` حتمًا، بينما يُرفض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)` أو `Err(RouteError::TraversalSegment)`.
 
 في التطبيق الإنتاجي الصفر-تخصيص في [`examples/level-06-web-security/src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs)، تنقل الدالة `classify_route` هذا النموذج الذهني إلى مسحة واحدة بلا أي تخصيص على الكومة: تفرض حدّ الطول `DEFAULT_MAX_ROUTE_PATH_BYTES` (2 KiB)، وتهيّئ مخزنًا كسولًا على المكدس بسعة 2 KiB فقط عند ظهور `%`.
-
-كما تعيد النسخة الإنتاجية `Result<RouteClass, RouteError>` لتمييز أسباب الرفض بدقة (`InvalidPath`، `EncodedDelimiterOrControl`، `TraversalSegment`) بدل دمجها في حالة عامة واحدة.
 
 ---
 
@@ -523,16 +519,32 @@ assert!(!is_ca_authorized("letsencrypt.org", &[(0x80, "unknownext", "1")]));
 
 ### جسر إلى مشروع التخرج المصغّر (`mini-cms`): عزل المهام الحاجزة وتضييق الإسقاطات الأمنية
 
-يربط [مشروع `mini-cms`](../capstones/mini-cms/README.md) دفاعات التوافر والتفويض والمصادقة من المستوى 6 في أربعة عقود نوعية واضحة:
+يربط [مشروع `mini-cms`](../capstones/mini-cms/README.md) دفاعات التوافر والتفويض والمصادقة من المستوى 6 عبر عقود النواة [`capstones/mini-cms-core`](../capstones/mini-cms-core/src/lib.rs) (`MAX_CONCURRENT_PASSWORD_VERIFICATIONS` و`MAX_CONCURRENT_MEDIA_PREPARATIONS`) وتطبيق الخادم [`capstones/mini-cms`](../capstones/mini-cms/src/lib.rs):
 
-- **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) بـ `BoundedBlockingExecutor` ([`capstones/mini-cms/src/blocking.rs`](../capstones/mini-cms/src/blocking.rs)):** تشغيل `Argon2id` داخل `spawn_blocking` بلا سقف يتيح إغراق الخيوط الحاجزة ثم قطع الاتصال مبكرًا. يغلّف `BoundedBlockingExecutor` حقل `Arc<Semaphore>` خاصًا وينقل `OwnedSemaphorePermit` إلى داخل `spawn_blocking` ليبقى التصريح محجوزًا حتى انتهاء العمل ولو أُلغي الطلب الخارجي.
-- **إسقاطات أقل صلاحية ([`capstones/mini-cms-core/src/models.rs`](../capstones/mini-cms-core/src/models.rs) — `PublicPostView` و`UserAuthRecord`):** يعرض `PublicPostView` أعمدة القراءة العامة فقط دون تحميل `password_hash` أصلًا، بينما يُحصَر `UserAuthRecord` في التحقق من الدخول مع حجب التجزئة في `Debug`.
-- **إسقاط نطاق التحرير ([`capstones/mini-cms-core/src/extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) — `EditScope`):** يمنح المستخلص `CanEditPost` نطاق `EditScope::Any` أو `EditScope::OwnOnly { author_id }` فقط، فيُقصي الأدوار غير المخوَّلة وقت الترجمة.
+#### أ) عزل المهام الحاجزة وإسقاطات البيانات والقدرات
+
+- **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) ([`blocking.rs`](../capstones/mini-cms/src/blocking.rs)):** يغلّف `BoundedBlockingExecutor` حقل `Arc<Semaphore>` خاصًا وينقل `OwnedSemaphorePermit` إلى داخل `spawn_blocking` ليبقى التصريح محجوزًا حتى انتهاء العمل ولو أُلغي الطلب الخارجي.
+- **إسقاطات أقل صلاحية ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** يعرض `PublicPostView` و`PublicPostLookup` أعمدة القراءة العامة فقط دون `password_hash`، بينما يُحصَر `UserAuthRecord` في الدخول مع حجب `Debug`، وتُكمِل `UserIdentity` و`Slug` و`SlugLookup` و`ContentKind` و`ContentStatus` و`ContentRecord` و`RevisionRecord` و`MediaRecord` و`AuditLogRecord` و`StackEtag` (`ETAG_STACK_CAPACITY`) عقود المجال.
+- **القدرات النوعية ([`extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) و[`routes/extractors.rs`](../capstones/mini-cms/src/routes/extractors.rs)):** تُسقِط `CanEditPost` (`EditScope`) و`CanCreatePost` و`CanPublishPost` و`CanUploadMedia` و`CanReadAuditLogs` فوق `PolicyActor` و`ClientSourceIp` و`RateLimitSink` التفويضَ إلى أنواع، مع `ValidatedJson` و`AuthorizedActor` و`CsrfActor` و`CsrfAuthorizedActor`.
+
+#### ب) ترويسات الأمان والتوافر وحماية المسارات
+
+- **سياسة أمان المحتوى (`CSP`) والتوافر ([`csp.rs`](../capstones/mini-cms-core/src/csp.rs) و[`state.rs`](../capstones/mini-cms-core/src/state.rs) و[`server.rs`](../capstones/mini-cms-core/src/server.rs)):** تولّد `CspNonce` (`CSP_NONCE_LEN`) و`CspHeader` (`CSP_HEADER_LEN`) الترويسة لكل طلب، وتضبط `ServerConfig` و`CmsRuntimeComponents` و`SharedAppState` وسقوف `MAX_CONCURRENT_REQUESTS` و`DEFAULT_REQUEST_TIMEOUT_SECS` و`BODY_LIMIT_OVERHEAD_BYTES` حدود الخادم.
+- **عقود الـ `API` واعتراض النشر ([`routes.rs`](../capstones/mini-cms-core/src/routes.rs) و[`hooks.rs`](../capstones/mini-cms-core/src/hooks.rs) و[`mini-cms/src/hooks.rs`](../capstones/mini-cms/src/hooks.rs)):** توثّق `LoginRequest` و`CreateContentRequest` و`UpdateContentRequest` و`RenameSlugRequest` و`ContentWithRevisionResponse` العقود، وتفحص `ContentHook` و`PublishHookContext` و`HookRegistry` و`ForbiddenTermHook` المحتوى قبل النشر.
+- **الجلسات ([`auth.rs`](../capstones/mini-cms/src/auth.rs) و[`routes/auth.rs`](../capstones/mini-cms/src/routes/auth.rs)):** تحكم `AuthContext` و`AuthenticatedActor` و`SessionManager` و`SessionRecord` (`SESSION_COOKIE_NAME` و`MIN_PASSWORD_LEN` و`DEFAULT_MAX_SESSIONS` و`UNKNOWN_LOGIN_ACTOR_ID` و`LoginResponse`) المصادقة.
+- **تزوير الطلبات عبر المواقع (`CSRF`) والتحديد ([`security.rs`](../capstones/mini-cms/src/security.rs) و[`routes/mod.rs`](../capstones/mini-cms/src/routes/mod.rs)):** تحمي `CsrfProtector` (`CSRF_HEADER_NAME`) و`RateLimiter` (`DEFAULT_MAX_RATE_LIMIT_ENTRIES`) و`CachedIdempotentResponse` (`DEFAULT_IDEMPOTENCY_TTL_SECS` و`DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS`) المسارات.
+- **التخزين والوسائط والقوالب ([`db/mod.rs`](../capstones/mini-cms/src/db/mod.rs) و[`media.rs`](../capstones/mini-cms/src/media.rs) و[`templates.rs`](../capstones/mini-cms/src/templates.rs)):** تحفظ `CmsStore` (`DEFAULT_WAL_READER_POOL_SIZE`) و`MediaStorage` و`PreparedMedia` (`MEDIA_CSP_HEADER` و`MEDIA_NOSNIFF_HEADER`) و`PostListTemplate` و`PostPageTemplate` و`PostSummaryItem` و`SanitizedHtml` و`SanitizedHtmlCache` سلامة التخزين والعرض.
 
 ```rust
 // [خارجي: يتطلب tokio = { version = "1", features = ["rt", "sync"] }]
+use std::borrow::Cow;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+
+#[derive(Debug)]
+enum CmsError {
+    Internal(Cow<'static, str>),
+}
 
 struct BoundedBlockingExecutor {
     semaphore: Arc<Semaphore>,
@@ -543,7 +555,15 @@ impl BoundedBlockingExecutor {
         Self { semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))) }
     }
 
-    async fn run_blocking<F, R>(&self, work: F) -> Result<R, tokio::task::JoinError>
+    fn available_permits(&self) -> usize {
+        self.semaphore.available_permits()
+    }
+
+    fn close(&self) {
+        self.semaphore.close();
+    }
+
+    async fn run_blocking<F, R>(&self, label: &'static str, task: F) -> Result<R, CmsError>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -551,17 +571,18 @@ impl BoundedBlockingExecutor {
         let permit = Arc::clone(&self.semaphore)
             .acquire_owned()
             .await
-            .expect("executor semaphore stays open");
+            .map_err(|_| CmsError::Internal(Cow::Owned(format!("{label} pool closed"))))?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            work()
+            task()
         })
         .await
+        .map_err(|err| CmsError::Internal(Cow::Owned(format!("{label} task failed: {err}"))))
     }
 }
 ```
 
-نقل `let _permit = permit;` إلى داخل الإغلاق الممرَّر لـ `spawn_blocking` يضمن بقاء حدّ التزامن محترَمًا طوال تنفيذ `Argon2id` أو فحص الوسائط حتى لو ألغى العميل الطلب أثناء الانتظار.
+إغلاق السيمافور عبر `close()` ومراقبة السعة عبر `available_permits()`، مع تحويل فشل `acquire_owned()` و`spawn_blocking` إلى `CmsError::Internal` بدل `.expect()`، يجعل الإيقاف التدريجي آمنًا بلا ذعر؛ بينما يضمن نقل `let _permit = permit;` إلى داخل الإغلاق الممرَّر لـ `spawn_blocking` بقاء حدّ التزامن محترَمًا طوال تنفيذ `Argon2id` أو فحص الوسائط حتى لو ألغى العميل الطلب أثناء الانتظار.
 
 ---
 

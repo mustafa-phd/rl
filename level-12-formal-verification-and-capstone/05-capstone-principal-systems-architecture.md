@@ -309,7 +309,7 @@ assert_eq!(pool.state.lock().unwrap().free_slots.len(), 1);
 
 **المشكلة:** إيقاف الخادم فجأةً يُضيع الإطارات المقبولة داخل الطابور، أو يترك المنتجين عالقين للأبد في حالة جمود (`Deadlock`) بانتظار مساحة لن تُفرغ أبدًا.
 
-**التشبيه:** يشبه **الإغلاق المنظّم (`Graceful Shutdown`)** إغلاق مقهى في نهاية الدوام: يُغلق الباب أمام الزبائن الجدد أولًا (`ShuttingDown`)، ثم تُنهى طلبات الزبائن الجالسين بالترتيب (`Draining`) قبل إطفاء الأنوار (`Stopped`). **حدود التشبيه:** في الخدمة الفعلية (`CapstoneService`) نضيف أيضًا حارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فورًا إذا تعثّر العامل بـ `panic!`.
+**التشبيه:** يشبه **الإغلاق المنظّم (`Graceful Shutdown`)** إغلاق مقهى في نهاية الدوام: يُغلق الباب أمام الزبائن الجدد أولًا (`ShuttingDown`)، ثم تُنهى طلبات الزبائن الجالسين بالترتيب (`Draining`) قبل إطفاء الأنوار (`Stopped`). **حدود التشبيه:** في الخدمة الفعلية (`CapstoneService` في `examples/level-12-verification/src/service.rs`) نضيف أيضًا حارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فورًا إذا تعثّر العامل بـ `panic!`.
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -349,13 +349,16 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 
 **الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الكاملة في [`level-12-verification`](../examples/level-12-verification/):
 
-- البروتوكول المؤطَّر (`FrameRef` صفري النسخ و `encode_into` فوق مخازن [`stack-buf-primitives`](../examples/stack-buf-primitives/)) ومجموع `fletcher16` بتجميع `u32` مؤجّل الطيّ (بلا قسمة `% 255` لكل بايت) وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+- البروتوكول المؤطَّر (`FrameRef` صفري النسخ و`FrameKind` و`encode_into` وثوابت `MAGIC_U16` و`PROTOCOL_VERSION` و`HEADER_LEN` فوق [`stack-buf-primitives`](../examples/stack-buf-primitives/)) ومجموع `fletcher16` بتجميع `u32` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي العام `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-- خدمة `Tokio` بحوض شريحة `UnsafeCell` (`SlabStorage` + `SlotIndex` خطّي)، ونسخ وحيد خارج الأقفال بلا إيقاظ ذاتي، ومقبض `FrameLease` (`<= 24B`) مع `AllocDelta::ZERO`: [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، [`src/service.rs`](../examples/level-12-verification/src/service.rs)، و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
-- نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` (عبر `DomainHmacVerifier` من [`secret-primitives`](../examples/secret-primitives/)) وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
-- محرك الاختبار العشوائي (Fuzzing) الحتمي صفري التخصيص (`fuzz_target_bytes` عبر `encode_into` وحلقة `try_pop` ومولّد `SplitMix64`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
-- المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
-- مواصفات التحقق الاستنتاجي وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
+- خدمة `Tokio` بحوض `UnsafeCell` (`SlabStorage` + `SlotIndex`)، ونسخ وحيد خارج الأقفال، وسياسة `BackpressurePolicy` وتقرير `ServiceReport` ومقبض `FrameLease` (`<= 24B`) مع `AllocDelta::ZERO`: [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، [`src/service.rs`](../examples/level-12-verification/src/service.rs)، و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
+- نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs) و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
+
+وتكتمل الحزمة بوحدات المعاملات والمصافحة والاختبار العشوائي والتشغيل:
+
+- آلة الحالة `VerifiedTx` (`TxState` و`Draft` و`Signed` و`TxSignatureVerifier` عبر `DomainHmacVerifier` من [`secret-primitives`](../examples/secret-primitives/)) ونطاق مصافحة `HANDSHAKE_MAC_DOMAIN`: [`src/tx.rs`](../examples/level-12-verification/src/tx.rs) و[`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)
+- محرك الاختبار العشوائي (Fuzzing) الحتمي صفري التخصيص (`fuzz_target_bytes` وتقرير `FuzzReport` عبر `encode_into` وحلقة `try_pop` ومولّد `SplitMix64`): [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
+- المثال التنفيذي الشامل ومواصفات التحقق الاستنتاجي: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)، [`formal/`](../examples/level-12-verification/formal/)، و[`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
 - **مختبر البداية وتحدي الإنجاز غير المحلول (ابدأ هنا أولًا):** نفّذ `RingQueue<T, N>` و `parse_frame_header` وتحدي الإنجاز `src/milestone.rs` (دفتر الثوابت المختوم + `DrainQueue`) وملفات `drills/` الأربعة في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
@@ -367,19 +370,19 @@ struct Frame<'a> {
     seq: u16,
     payload: &'a [u8],
 }
-fn decode_frame(raw: &[u8]) -> Option<Frame<'_>> {
+fn decode_borrowed_frame(raw: &[u8]) -> Option<Frame<'_>> {
     let payload = raw.get(6..)?;
     Some(Frame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
 }
 // ❌ إرجاع إطار صفري النسخ يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 let frame = {
     let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
-    decode_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
+    decode_borrowed_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
 };
 println!("seq={} payload={:?}", frame.seq, frame.payload);
 ```
 
-**لماذا يفشل؟** `decode_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
+**لماذا يفشل؟** `decode_borrowed_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
 
 لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) شريحة كومة متصلة `Box<[UnsafeCell<FrameSlot>]>` (`SlabStorage`) محروسةً برمز `SlotIndex` خطّي (`!Copy`, `!Clone`) مع حصر `#[allow(unsafe_code)]` داخل `SlabStorage` فقط.
 
@@ -654,7 +657,7 @@ fn verify_capstone_invariants() {
 
 ## ملحق: التحصين المتقدّم للإنتاج
 
-يجمع هذا الملحق المرجع المعماري الكامل لمشروع التخرج: مخطط النظام، مصفوفة تتبّع المستويات L1–L12، عقود `CapstoneService` (`T: 'static` و `Send`/`Sync` و `Pin` و `Kani`)، قائمة النشر والمراقبة، ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`).
+يجمع هذا الملحق المرجع المعماري الكامل لمشروع التخرج في `examples/level-12-verification`: مخطط النظام، مصفوفة تتبّع المستويات L1–L12، عقود `CapstoneService` (`T: 'static` و `Send`/`Sync` و `Pin` و `Kani`)، قائمة النشر والمراقبة، ومعيار اعتماد الفريق الأحمر (`Red-Team Sign-Off`).
 
 ### 1. مخطط `capstone_system` ومصفوفة تتبّع المستويات (L1–L12)
 
@@ -690,15 +693,15 @@ fn verify_capstone_invariants() {
 
 | المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
 | --- | --- | --- |
-| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `FrameLease` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن مقبض استئجار RAII (`<= 32` بايتًا) وتمثيل الأخطاء بـ `enum` |
+| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `FrameLease` و `ProtocolError` (`examples/level-12-verification`) | فصل الاستعارة صفرية النسخ عن مقبض استئجار RAII (`<= 32` بايتًا) وتمثيل الأخطاء بـ `enum` |
 | **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`slot_pool`/`service`/`fuzz`) |
-| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | حوض شريحة متصلة ونسخ حمولة خارج القفل وانتظار خالٍ من استئجار `SlotIndex` عبر `.await` مع `Notify` وإغلاق منظّم |
-| **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` (`examples/level-12-verification`) | حوض شريحة متصلة ونسخ حمولة خارج القفل وانتظار خالٍ من استئجار `SlotIndex` عبر `.await` مع `Notify` وإغلاق منظّم |
+| **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` (`examples/level-12-verification`) | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
 | **L7–L8 السلامة والأداء** | `SlabStorage` + `RingQueue<SlotIndex, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | شريحة كومة واحدة عند الإقلاع، صفر تخصيص في المسار الساخن، مقبض `FrameLease` بلا `dyn`، وجذر `#![deny(unsafe_code)]` مع `#[forbid(unsafe_code)]` لسائر الوحدات وحصر `unsafe` داخل `slot_pool` المتحقَّق منه بـ `Miri` |
 | **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ `AEAD` و**التشفير ما بعد الكمّي (`PQC`)** في الإنتاج |
 | **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
-### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
+### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService` (`examples/level-12-verification/src/service.rs`)
 
 - **قيود الأعمار (`T: 'a` مقابل `T: 'static`):** `F: 'static` في `spawn` لا يعني أن البيانات تعيش للأبد، بل أنها **لا تحتوي مراجع قصيرة العمر** فتستطيع مهمة `tokio::spawn` امتلاكها وإسقاطها عند الانتهاء.
 - **`Send + Sync` وعقد `FrameLease` الملموس:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل نسخ الحمولة وقبل أي `.await`، ولا يحتفظ أي منتِج بـ `SlotIndex` أثناء الانتظار؛ بينما يمرّر العامل وحده `FrameLease` ملموسًا (`Arc<SlotPool>` بحجم `<= 32` بايتًا بلا `dyn` وبصفر تخصيص إضافي) للمعالج فيُعيد `SlotIndex` إلى `SlotPool` عند `Drop` حتى عند `panic!`:

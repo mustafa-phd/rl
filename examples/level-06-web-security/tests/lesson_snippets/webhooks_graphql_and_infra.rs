@@ -386,7 +386,7 @@ fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
         "/%6detrics/prometheus",
         "/ｍｅｔｒｉｃｓ",
     ] {
-        assert_eq!(classify_route(internal), RouteClass::Internal);
+        assert_eq!(classify_route(internal), Ok(RouteClass::Internal));
     }
     for rejected in [
         "/metrics%20",
@@ -397,10 +397,10 @@ fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
         "/metrics%2fsecret",
         "/metrics%3braw=1",
     ] {
-        assert_eq!(classify_route(rejected), RouteClass::Rejected);
+        assert!(classify_route(rejected).is_err());
     }
-    assert_eq!(classify_route("/public/ok?a=1"), RouteClass::Public);
-    assert_eq!(classify_route("/health"), RouteClass::Public);
+    assert_eq!(classify_route("/public/ok?a=1"), Ok(RouteClass::Public));
+    assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
 
     l66_streaming_inflation_guard::run();
     let mut g = StreamingInflationGuard::new(64, 8);

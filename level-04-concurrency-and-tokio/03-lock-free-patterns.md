@@ -306,7 +306,7 @@ println!("ok={successes}, rem={}", balance.load(Ordering::Relaxed)); // ok=3, re
 
 </details>
 
-- **حزمة عملية (`loom`):** جرّب `BoundedCounter` و `oneshot` مع فحص التداخلات المحدودة في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom` (مع تذكّر أن `loom` يفحص `Acquire`/`Release` بدقة لكنه ينمذج `SeqCst` أضعف من مواصفة C++20/Rust).
+- **حزمة عملية (`loom`):** جرّب `BoundedCounter` و `oneshot` (`Sender`) مع فحص التداخلات المحدودة في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom` (مع تذكّر أن `loom` يفحص `Acquire`/`Release` بدقة لكنه ينمذج `SeqCst` أضعف من مواصفة C++20/Rust).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---

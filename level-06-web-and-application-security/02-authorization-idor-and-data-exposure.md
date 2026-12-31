@@ -270,6 +270,11 @@ pub mod tenant_vault {
         }
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AccessError {
+        CrossTenantDenied,
+    }
+
     pub struct TenantScoped<T> {
         tenant_id: u64,
         resource: T,
@@ -280,8 +285,12 @@ pub mod tenant_vault {
             Self { tenant_id, resource }
         }
 
-        pub fn access(&self, actor: &Actor) -> Option<&T> {
-            (self.tenant_id == actor.tenant_id).then_some(&self.resource)
+        pub fn access(&self, actor: &Actor) -> Result<&T, AccessError> {
+            if self.tenant_id == actor.tenant_id {
+                Ok(&self.resource)
+            } else {
+                Err(AccessError::CrossTenantDenied)
+            }
         }
     }
 }
@@ -670,7 +679,9 @@ fn strip_exif_preserves_sos_and_rejects_trailing() {
 }
 ```
 
-للتنفيذ الإنتاجي الكامل والاختبارات راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security injection`.
+للتنفيذ الإنتاجي الكامل والاختبارات راجع [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) وشغّل `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security`.
+
+كما تضبط [`examples/level-06-web-security/src/injection.rs`](../examples/level-06-web-security/src/injection.rs) سقف الأبعاد `MAX_IMAGE_DIMENSION`، وتضبط [`examples/level-06-web-security/src/access.rs`](../examples/level-06-web-security/src/access.rs) حدود الترقيم والجلسات المخزَّنة عبر `PageRequest` و`StoredActorSession` و`MAX_PAGE_SIZE`.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، `BOLA`، `BFLA` ومنطق العمل)
 

@@ -401,7 +401,7 @@ assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهم�
 
 - يتكوّن `Waker` داخليًا من مؤشر `*const ()` وجدول `RawWakerVTable` من 4 دوال (`clone`، `wake`، `wake_by_ref`، `drop`) يجب أن تكون آمنة عبر الخيوط لأن `Waker: Send + Sync`.
 - ينصّ عقد `Pin` على عدم تحرير أو إعادة استخدام ذاكرة قيمة `!Unpin` مثبّتة قبل تشغيل `Drop::drop` عليها؛ وللتعامل مع حقول `!Unpin` دون `unsafe` يدوي تُستخدم حزمة `pin-project-lite`.
-- **تطبيق عملي قابل للتشغيل:** جرّب `TimerFuture` وآلة الحالات في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
+- **تطبيق عملي قابل للتشغيل:** جرّب `TimerFuture` وآلة الحالات `TwoPhaseStateMachine` في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
 
 ---
 

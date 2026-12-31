@@ -32,6 +32,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_concurrency_limit_per_route_guardrail',
         'verify_level05_pedagogical_security_parity',
         'verify_no_hardcoded_past_clock_timestamps', 'verify_bft_no_hardcoded_safety_preserved',
+        'verify_level11_vault_guard',
     ),
     'verifier.cargo_checks': (
         'ALLOWED_UNSAFE_CRATES', 'resolve_block_edition', 'prepare_rust_block_source',

@@ -581,7 +581,8 @@ println!("content-type extractor ok");
 - **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل نقل البيانات (`DTO`) بـ `#[serde(deny_unknown_fields)]`.
 - **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 - **بوابة الحزمة وبادئة المسار:** تجمع [`examples/level-05-web-db/src/lib.rs`](../examples/level-05-web-db/src/lib.rs) طبقة البادئة [`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`PrefixLayer` و`PrefixService` و`PrefixError`).
-- **الترقيم المؤشَّري والتكافؤ وCORS:** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) (`KeysetCursor` و`paginate_keyset`) الترقيم الآمن، وتُصدّر [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) `RestIdempotencyStore` فوق `FingerprintedIdempotencyStore`، وتفوّض أصول CORS إلى [`authority-primitives`](../examples/authority-primitives/src/lib.rs).
+- **الترقيم المؤشَّري (`pagination.rs`):** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) الترقيم الآمن عبر `KeysetCursor` و`CursorPage` و`TimelineEvent` و`paginate_keyset` بسقف `MAX_KEYSET_CURSOR_TOKEN_BYTES`.
+- **التكافؤ ووسوم الكيان وCORS:** تصدّر [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) (`RestIdempotencyStore` و`CachedResponse` و`EntityTag` و`EntityTagRef` و`EntityTagStrength` و`EtagListIter`) فوق `FingerprintedIdempotencyStore`، وتفوّض أصول CORS إلى [`authority-primitives`](../examples/authority-primitives/src/lib.rs).
 
 ---
 

@@ -389,7 +389,7 @@ println!("CorsCredentialsMode policy verified");
 // CorsCredentialsMode policy verified
 ```
 
-التعداد الصريح يمنع الالتباس في موقع الاستدعاء ويفرض حظر البدل `*` فور طلب الاعتمادات (راجع `validate_cors_policy_with_mode` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)).
+التعداد الصريح يمنع الالتباس في موقع الاستدعاء ويفرض حظر البدل `*` فور طلب الاعتمادات (راجع `validate_cors_policy_with_mode` و`AllowedOriginSet` و`SecurityHeaders` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)).
 
 ---
 

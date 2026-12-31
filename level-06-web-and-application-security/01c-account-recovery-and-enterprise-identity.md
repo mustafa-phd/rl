@@ -632,7 +632,11 @@ fn remember_me_rotates_and_revokes_on_theft() {
 }
 ```
 
-عند إعادة تقديم `initial_cookie` القديم بعد التدوير، يكتشف المخزن السرقة (`TheftDetected`) ويبطل حتى `rotated_cookie` النشط فورًا؛ وراجع الاختبارات الكاملة عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security remember_me`.
+عند إعادة تقديم `initial_cookie` القديم بعد التدوير، يكتشف المخزن السرقة (`TheftDetected`) ويبطل حتى `rotated_cookie` النشط فورًا؛ راجع الاختبارات عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security modern_auth`:
+
+- **حدود «تذكّرني» (`remember_me.rs`):** يفرض [`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) السقفين `DEFAULT_MAX_REMEMBER_ME_RECORDS` و`DEFAULT_REMEMBER_ME_TTL_SECS`.
+- **تذاكر الاسترداد (`recovery.rs`):** تقيّد [`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs) الأغراض بسمة `TokenScope` ونوعيها `PasswordResetScope` و`EmailVerifyScope` مع السقوف `DEFAULT_MAX_RECOVERY_ENTRIES` و`DEFAULT_RECOVERY_TOKEN_TTL_SECS` و`DEFAULT_USED_TOKEN_TTL_SECS`.
+- **حالات التفويض المعلّقة (`oauth_mixup.rs`):** تحدّ [`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs) الحالات المعلّقة عبر `DEFAULT_MAX_PENDING_OAUTH_STATES` و`DEFAULT_OAUTH_STATE_TTL_SECS`.
 
 ### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (`mTLS` وإثبات حيازة المفتاح `DPoP`)
 

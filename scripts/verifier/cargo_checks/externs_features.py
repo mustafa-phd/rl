@@ -20,6 +20,8 @@ RL_SNIPPET_EXTERNS_LEVEL_FEATURES = frozenset(
         "level-09",
         "level-10",
         "level-11",
+        "level-12",
+        "level-20",
     }
 )
 

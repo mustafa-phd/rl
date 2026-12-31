@@ -462,13 +462,20 @@ impl NonceSequence {
 }
 ```
 
-**كيف تفرض `NonceSequence` سقف الرسائل والتصفير معًا؟** يصفّر `ZeroizeOnDrop` العدّاد السري مع استثناء `emitted` و`max_messages` بـ `#[zeroize(skip)]`، وتفحص `next_nonce` بلوغ السقف (`AeadError::RekeyRequired`، افتراضيًا `1 << 23`) قبل إصدار `AesGcmOutboundNonce` أحادية الاستخدام (طابق `src/aead/primitives.rs`).
+**كيف تفرض `NonceSequence` سقف الرسائل والتصفير معًا؟** يصفّر `ZeroizeOnDrop` العدّاد السري مع استثناء `emitted` و`max_messages` بـ `#[zeroize(skip)]`، وتفحص `next_nonce` بلوغ السقف (`AeadError::RekeyRequired`، افتراضيًا `DEFAULT_MAX_MESSAGES` = `1 << 23`) قبل إصدار `AesGcmOutboundNonce` أحادية الاستخدام.
 
-فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
+طابق [`examples/level-09-crypto-pqc/src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) (`AeadSecretKeyDomain`) مع مخزن المكدس المصفَّر `SecretStackBuf` في [`aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs).
+
+فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** في [`examples/level-09-crypto-pqc/src/aead/session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs) سمة مختومة (`SealedSessionState` و`SessionState`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages` (عبر `SealerStep` ودور النظير `PeerRole` وسقف النص الواضح `DEFAULT_MAX_PLAINTEXT_LEN`).
 
 وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة، وتجمع `check` و`accept` في وحدة واحدة مع حارس الإزاحة `delta < 64` لمنع فيضان الإزاحة عند الحزم القديمة جدًا:
 
 ```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AeadError {
+    ReplayDetected,
+}
+
 #[derive(Default)]
 enum ReplayWindow {
     #[default]
@@ -477,15 +484,19 @@ enum ReplayWindow {
 }
 
 impl ReplayWindow {
-    fn check(&self, seq: u64) -> bool {
+    fn check(&self, seq: u64) -> Result<(), AeadError> {
         let Self::Active { highest_seq, bitmap } = *self else {
-            return true;
+            return Ok(());
         };
         if seq > highest_seq {
-            return true;
+            return Ok(());
         }
         let delta = highest_seq - seq;
-        delta < 64 && (bitmap & (1u64 << delta)) == 0
+        if delta < 64 && (bitmap & (1u64 << delta)) == 0 {
+            Ok(())
+        } else {
+            Err(AeadError::ReplayDetected)
+        }
     }
 
     fn accept(&mut self, seq: u64) {
@@ -508,13 +519,13 @@ impl ReplayWindow {
 }
 
 let mut window = ReplayWindow::default();
-assert!(window.check(0));
+assert_eq!(window.check(0), Ok(()));
 window.accept(10);
-assert!(!window.check(10));
-assert!(window.check(11));
+assert_eq!(window.check(10), Err(AeadError::ReplayDetected));
+assert_eq!(window.check(11), Ok(()));
 // حزمة قديمة خارج نافذة 64 بت تُرفض في check ولا تسبب فيضان إزاحة في accept
 window.accept(100);
-assert!(!window.check(10));
+assert_eq!(window.check(10), Err(AeadError::ReplayDetected));
 window.accept(10);
 ```
 
@@ -599,18 +610,22 @@ pub trait KekProvider: Send + Sync {
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان مسبوقان بالطول (**`Length-Prefixed`**): طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
-قبل أي نداء `KMS`، تتحقّق بوابة الفحص المحلي في `open_record` من جميع السقوف (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext`، وفيضان `AAD`)، ثم تُتبع في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) بفك تغليف `dek` والتحقّق من التزام `CMT-4` بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt`:
+قبل أي نداء `KMS`، تتحقّق بوابة الفحص المحلي في `open_record` من جميع السقوف (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext`، وفيضان `AAD`)، ثم تفوّض في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) فك تغليف `dek` والتحقّق من التزام `CMT-4` بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt`:
 
 ```rust
 // [خارجي: يتطلب level-09-crypto-pqc]
 use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN, DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError,
-    KekHandle, SealedEnvelope,
+    self, AES_GCM_TAG_LEN, DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError,
+    KekHandle, KekProvider, SealedEnvelope, SecretBuffer,
 };
 const ENVELOPE_AAD_FIXED_OVERHEAD: usize = 75;
 pub fn open_record(
-    kek: &KekHandle, record_id: &[u8], envelope: &SealedEnvelope, max_plaintext: usize,
-) -> Result<(), EnvelopeError> {
+    kms: &impl KekProvider,
+    kek: &KekHandle,
+    record_id: &[u8],
+    envelope: &SealedEnvelope,
+    max_plaintext: usize,
+) -> Result<SecretBuffer, EnvelopeError> {
     if record_id.len() > DEFAULT_MAX_RECORD_ID_LEN {
         return Err(EnvelopeError::RecordIdTooLarge {
             record_id_len: record_id.len(), max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
@@ -650,7 +665,7 @@ pub fn open_record(
         .checked_add(record_id.len())
         .and_then(|total| total.checked_add(envelope.wrapped_dek.len()))
         .ok_or(EnvelopeError::AadLengthOverflow)?;
-    Ok(())
+    aead::open_record(kms, kek, record_id, envelope, max_plaintext)
 }
 ```
 

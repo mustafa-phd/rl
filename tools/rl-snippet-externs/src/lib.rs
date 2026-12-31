@@ -41,7 +41,7 @@ use diesel as _;
 use embedded_hal as _;
 #[cfg(feature = "level-10")]
 use embedded_hal_mock as _;
-#[cfg(any(feature = "level-06", feature = "level-11"))]
+#[cfg(any(feature = "level-06", feature = "level-11", feature = "level-12"))]
 use hmac as _;
 #[cfg(feature = "level-09")]
 use jsonwebtoken as _;
@@ -53,6 +53,8 @@ use miette as _;
 use opentelemetry_sdk as _;
 #[cfg(feature = "level-05")]
 use pq_sys as _;
+#[cfg(feature = "level-12")]
+use proptest as _;
 #[cfg(feature = "level-05")]
 use prost as _;
 #[cfg(any(feature = "level-05", feature = "level-06"))]
@@ -63,7 +65,7 @@ use rustix as _;
 use rustls as _;
 #[cfg(feature = "level-10")]
 use seccompiler as _;
-#[cfg(any(feature = "level-06", feature = "level-11"))]
+#[cfg(any(feature = "level-06", feature = "level-11", feature = "level-12"))]
 use sha2 as _;
 #[cfg(feature = "level-05")]
 use sqlx as _;
@@ -76,7 +78,9 @@ use thiserror as _;
     feature = "level-05",
     feature = "level-06",
     feature = "level-10",
-    feature = "level-11"
+    feature = "level-11",
+    feature = "level-12",
+    feature = "level-20"
 ))]
 use tokio as _;
 #[cfg(all(target_os = "linux", feature = "level-11"))]
@@ -99,6 +103,8 @@ use tracing_subscriber as _;
 use turmoil as _;
 #[cfg(feature = "level-06")]
 use url as _;
+#[cfg(feature = "level-12")]
+use zeroize as _;
 
 /// Marker function confirming the harness crate compiles cleanly.
 pub const fn harness_ready() -> bool {

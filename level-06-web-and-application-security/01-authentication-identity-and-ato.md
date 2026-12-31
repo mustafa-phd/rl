@@ -208,14 +208,16 @@ println!("constant-time check => valid={valid_match} mismatched={mismatched}");
 // [خارجي: يتطلب subtle = "2"]
 use subtle::ConstantTimeEq;
 
-fn verify_otp_constant_time(expected_otp: &[u8], provided_otp: &[u8]) -> bool {
-    expected_otp.len() == provided_otp.len() && bool::from(expected_otp.ct_eq(provided_otp))
+fn verify_otp_constant_time(expected_otp: &str, provided_otp: &str) -> bool {
+    let expected = expected_otp.as_bytes();
+    let provided = provided_otp.as_bytes();
+    expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 
 #[test]
 fn verify_otp_constant_time_accepts_exact_and_rejects_diff() {
-    assert!(verify_otp_constant_time(b"482910", b"482910"));
-    assert!(!verify_otp_constant_time(b"482910", b"482911"));
+    assert!(verify_otp_constant_time("482910", "482910"));
+    assert!(!verify_otp_constant_time("482910", "482911"));
 }
 ```
 
@@ -629,7 +631,9 @@ fn mfa_typestate_rotates_and_redacts() {
 }
 ```
 
-يُثبت الاختبار التدوير المزدوج لمعرّف الجلسة عند كل انتقال، ورفض كلمة المرور الخاطئة بفشل مغلق، وحجب المعرّف بـ `"[REDACTED]"` في إيصال العملية الحساسة؛ وراجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
+يُثبت الاختبار التدوير المزدوج لمعرّف الجلسة عند كل انتقال، ورفض كلمة المرور الخاطئة بفشل مغلق، وحجب المعرّف بـ `"[REDACTED]"` في إيصال العملية الحساسة.
+
+راجع التنفيذ المرجعي الكامل في [`examples/level-06-web-security/src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) (`MfaVerifier` و`SecretValueDomain` و`SessionIdDomain`) و[`examples/level-06-web-security/src/auth/rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) (`LoginRateLimiter`) عبر `cargo test --manifest-path examples/Cargo.toml --locked -p level-06-web-security auth`.
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 

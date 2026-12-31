@@ -519,8 +519,10 @@ println!("ranges=({start1}..{end1}), ({start2}..{end2})");
 
 ```rust
 use std::mem::MaybeUninit;
-type Slot<'a, T> = (&'a mut T, &'a mut [MaybeUninit<u8>]);
-fn alloc_from<T: Copy>(buf: &mut [MaybeUninit<u8>], val: T) -> Option<Slot<'_, T>> {
+fn alloc_from<'a, T: Copy>(
+    buf: &'a mut [MaybeUninit<u8>],
+    val: T,
+) -> Option<(&'a mut T, &'a mut [MaybeUninit<u8>])> {
     let pad = buf.as_ptr().align_offset(align_of::<T>());
     let end = pad.checked_add(size_of::<T>()).filter(|&end| end <= buf.len())?;
     let (head, rest) = buf.split_at_mut(end);

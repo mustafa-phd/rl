@@ -302,6 +302,7 @@ fn parse_route(input: ParseStream<'_>) -> syn::Result<(Ident, LitStr, Ident)> {
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
+use proc_macro::TokenStream;
 use std::collections::HashSet;
 use syn::{
     Ident, LitStr, Token,
@@ -317,7 +318,7 @@ fn parse_route(input: ParseStream<'_>) -> syn::Result<(Ident, LitStr, Ident)> {
     Ok((method, path, handler))
 }
 
-fn expand_route_table(input: proc_macro::TokenStream) -> syn::Result<proc_macro2::TokenStream> {
+fn expand_route_table(input: TokenStream) -> syn::Result<proc_macro2::TokenStream> {
     let parser = |stream: ParseStream<'_>| {
         Punctuated::<_, Token![;]>::parse_terminated_with(stream, parse_route)
     };
@@ -353,7 +354,7 @@ fn expand_route_table(input: proc_macro::TokenStream) -> syn::Result<proc_macro2
 }
 
 #[proc_macro]
-pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+pub fn route_table(input: TokenStream) -> TokenStream {
     expand_route_table(input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()

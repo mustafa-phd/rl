@@ -137,7 +137,7 @@ Receive Buffer (&'a [u8]):
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PacketParseError {
+enum ParseError {
     HeaderShort,
     BadVersion,
     ReservedFlags,
@@ -145,41 +145,51 @@ enum PacketParseError {
     PayloadShort,
 }
 
-fn parse_frame(input: &[u8]) -> Result<(u8, u8, &[u8], &[u8]), PacketParseError> {
+#[derive(Debug, PartialEq, Eq)]
+struct Frame<'a> {
+    version: u8,
+    flags: u8,
+    payload: &'a [u8],
+}
+
+fn parse_frame(input: &[u8]) -> Result<(Frame<'_>, &[u8]), ParseError> {
     let (header, rest) = input
         .split_at_checked(4)
-        .ok_or(PacketParseError::HeaderShort)?;
+        .ok_or(ParseError::HeaderShort)?;
     let version = header[0];
     let flags = header[1];
     let payload_len = usize::from(u16::from_be_bytes([header[2], header[3]]));
     if version != 1 {
-        return Err(PacketParseError::BadVersion);
+        return Err(ParseError::BadVersion);
     }
     if (flags & !0x0F) != 0 {
-        return Err(PacketParseError::ReservedFlags);
+        return Err(ParseError::ReservedFlags);
     }
     if payload_len > 1024 {
-        return Err(PacketParseError::PayloadOverLimit);
+        return Err(ParseError::PayloadOverLimit);
     }
     let (payload, remaining) = rest
         .split_at_checked(payload_len)
-        .ok_or(PacketParseError::PayloadShort)?;
-    Ok((version, flags, payload, remaining))
+        .ok_or(ParseError::PayloadShort)?;
+    Ok((Frame { version, flags, payload }, remaining))
 }
 
 let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-let Ok((version, flags, payload, remaining)) = parse_frame(&raw) else {
+let Ok((frame, remaining)) = parse_frame(&raw) else {
     return;
 };
-assert_eq!(version, 1);
-assert_eq!(flags, 4);
-assert_eq!(payload, &b"ok!"[..]);
+assert_eq!(frame.version, 1);
+assert_eq!(frame.flags, 4);
+assert_eq!(frame.payload, &b"ok!"[..]);
 assert_eq!(remaining, &[0xFF][..]);
-println!("version={version} flags={flags} payload={payload:?} remaining={remaining:X?}");
+println!(
+    "version={} flags={} payload={:?} remaining={remaining:X?}",
+    frame.version, frame.flags, frame.payload
+);
 // version=1 flags=4 payload=[111, 107, 33] remaining=[FF]
 ```
 
-**لماذا يحمي هذا الترتيب وتعداد `PacketParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `PacketParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`version == 1`) والأعلام المحجوزة وسقف `1024` بايتًا بحراس مستقلين قبل اقتطاع الحمولة والبايتات المتبقية بلا نسخ.
+**لماذا يحمي هذا الترتيب وتعداد `ParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `ParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`version == 1`) والأعلام المحجوزة وسقف `1024` بايتًا بحراس مستقلين قبل اقتطاع الحمولة في `Frame` والبايتات المتبقية بلا نسخ.
 
 وللاطلاع على تصميم `FrameHeader` الإنتاجي ذي الحقول الخاصة في المثال المرجعي، راجع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
 
@@ -275,7 +285,7 @@ fn parse_header_zerocopy(buf: &[u8]) -> Option<(&WireHeader, &[u8])> {
 ```rust
 use std::io::{self, ErrorKind, Read};
 
-fn read_bounded_frame(stream: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<()> {
+fn read_bounded_frame<R: Read>(stream: &mut R, buf: &mut Vec<u8>) -> io::Result<()> {
     buf.clear();
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr)?;
@@ -680,11 +690,13 @@ impl StreamBufferGuard {
 
 **لماذا نجمع قواعد التسمّم في آلة حالة صارمة؟** في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs) تتّحد مسؤوليتا فحص الترويسة (`MiniDecoder`) وحراسة المخزن ونهاية التدفق (`StreamBufferGuard`) داخل حالة واحدة: كل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
 
+تعيد الآلة إطارًا مملوكًا من نوع `OwnedFrame` وفق إصدار `PROTOCOL_VERSION` وبسقوف `MAX_FRAME_LEN` و`DEFAULT_DECODER_MAX_BUF` في [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
+
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
 | الهجوم | الآلية العدوانية | الدفاع الهندسي الإلزامي |
 | --- | --- | --- |
-| **تضخيم الذاكرة (`OOM DoS`)** | ترويسة تدّعي `len = 4 GiB` أو سعة مخزن غير محدودة | افحص `version` و `len <= MAX_PAYLOAD`، واستخدم `FrameDecoder::try_with_capacity` (`MAX_DECODER_MAX_BUF` + `try_reserve_exact`) |
+| **تضخيم الذاكرة (`OOM DoS`)** | ترويسة تدّعي `len = 4 GiB` أو سعة مخزن غير محدودة | افحص `version` و `len <= MAX_PAYLOAD`، واستخدم [`FrameDecoder::try_with_capacity`](../examples/level-09-crypto-pqc/src/framing.rs) مع `MAX_DECODER_MAX_BUF` وحجزٍ فاشلٍ بأمان |
 | **التباطؤ (`Slowloris`)** | إرسال بايت واحد قبل انتهاء مهلة كل `read` | افرض **مهلة إجمالية للإطار (`Total Frame Deadline`)** عبر `Instant::now()` |
 | **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`DecoderState::Poisoned`) |
 | **إغراق الإطارات الفارغة** | ضخّ آلاف إطارات `len == 0` دون تجاوز `MAX_PAYLOAD` | سقف `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES` + تقييد معدل الإطارات |

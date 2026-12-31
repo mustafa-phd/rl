@@ -364,15 +364,15 @@ fn l92_extracted_replay_window_blocks_duplicates_and_out_of_window_packets() {
 
     l92_replay_window::run();
     let mut win = ReplayWindow::default();
-    assert!(win.check(0));
+    assert!(win.check(0).is_ok());
     win.accept(0);
-    assert!(!win.check(0));
+    assert!(win.check(0).is_err());
     win.accept(64);
-    assert!(!win.check(0));
-    assert!(win.check(1));
+    assert!(win.check(0).is_err());
+    assert!(win.check(1).is_ok());
     win.accept(1);
-    assert!(!win.check(1));
-    assert!(win.check(65));
+    assert!(win.check(1).is_err());
+    assert!(win.check(65).is_ok());
 }
 
 #[test]

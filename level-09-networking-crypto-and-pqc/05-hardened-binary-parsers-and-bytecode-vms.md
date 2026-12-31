@@ -663,11 +663,13 @@ pub fn summarize_pt_load(table: &[u8], file_len: usize) -> Option<(usize, u64)> 
 **كيف تحمي هذه المراحل الثلاث المترابطة محلّل `ELF64` دون `unsafe`؟** تفحص كل مرحلة شرطًا محددًا قبل تسليم ناتجها للمرحلة التالية: الترويسة تؤكّد الهوية والإصدار، وعزل الجدول يضمن سلامة الحسابات من الفيضان والتداخل، وتلخيص `PT_LOAD` يفرض `W^X` وحدود الملف بـ `checked_add`.
 
 يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ووحداته في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
-1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.
+1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` من `shdr[0].sh_link`، وعند `PN_XNUM` من `shdr[0].sh_info`.
+   - توثّق [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) ذلك عبر `ResolvedElf64TableCounts` و`Elf64ProgramHeader` وثوابت `ELF64_HEADER_LEN` و`ELF64_PAGE_SIZE` و`ELF64_PHDR_MIN_SIZE` و`ELF64_SHDR_MIN_SIZE` و`SHN_LORESERVE`.
 2. **تطابق محاذاة `PT_LOAD` على صفحة `4 KiB`:** التحقق دائمًا من `p_offset % 0x1000 == p_vaddr % 0x1000` ومن أن `p_align > 1` قوة للعدد `2`.
 3. **منع فيضان العناوين الافتراضية:** التحقق عبر `p_vaddr.checked_add(p_memsz)`.
 4. **عزل صفحات `4 KiB` ومنع تداخل الترويسة:** تقريب كل شريحة `PT_LOAD` غير فارغة إلى حدود `4 KiB` لرفض أي تداخل صفحي يكسر `W^X`.
-5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec`) وترتيب البايتات الصريح (`Endianness`):** يفرّغ حارس **إدارة الموارد عبر الاقتران بالعمر (`RAII` — Resource Acquisition Is Initialization)** في `bounds.rs` المخزن عند أي خطأ ما لم يُستدعَ `commit()`، ويمثّل `Elf64Header::endianness` ترتيب البايتات بتعداد **`Endianness::{Little, Big}`** بدل `bool` خام عبر جميع دوال القراءة (`read_u16_endian`/`read_u32_endian`/`read_u64_endian`).
+5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec` و`HeaderParseScratch`) وترتيب البايتات (`Endianness`):** يفرّغ الحارس في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) (مع `PAGE_SIZE_4K`) المخزن عند أي خطأ ما لم يُستدعَ `commit()`، ويمثّل `Elf64Header::endianness` الترتيب بـ `Endianness::{Little, Big}` عبر `read_u16_endian`/`read_u32_endian`/`read_u64_endian`.
+   - تصدّر [`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) ناتج التنفيذ `VmOutput` وسقف `MAX_EMIT` ورموز التعليمات (`OP_HALT` و`OP_PUSH_U8` و`OP_PUSH_I64` و`OP_ADD` و`OP_SUB` و`OP_MUL` و`OP_DIV` و`OP_LOAD` و`OP_STORE` و`OP_JMP` و`OP_JZ` و`OP_HOST_EMIT`).
 
 ---
 
