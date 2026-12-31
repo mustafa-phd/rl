@@ -143,20 +143,30 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 نُغلّف اسم المضيف والمقبس المثبّت داخل نوع `PinnedPublicEndpoint` بحقول خاصة، ونجعل وحدة `ssrf_pin` تملك قاعدة فحص `IP` داخليًا عبر الحارس الإنتاجي `level_06_web_security::protocol::is_safe_ssrf_ip` بدل قبول دالة فحص من المستدعي.
 
+كما نربط التحقق من `host` بعنوان `pinned_addr.ip()` نفسه: فإذا مرّر المستدعي عنوان `IP` حرفيًا (مثل `127.0.0.1` أو `[::1]` أو صيغة رقمية مثل `0x7f000001`) فلا يُقبل إلا إذا طابق `pinned_addr.ip()` بالضبط بعد التحقق من عموميته، فيُغلق باب تمرير مضيف داخلي مقترن بمقبس عام غير مطابق.
+
 بهذا التصميم لا يمكن لأي مستدعٍ تمرير مرشّح ضعيف أو `|_| true`، ويُرفَض كل نطاق غير عام تلقائيًا بما في ذلك `0.0.0.0/8` و`192.0.0.0/24` و`192.88.99.0/24` و`198.18.0.0/15` و`240.0.0.0/4` وأنفاق `Teredo` (`2001::/32`) ونطاقات `2001:2::/48` و`2001:10::/28..2f` و`3fff::/20`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
 mod ssrf_pin {
     use level_06_web_security::protocol::is_safe_ssrf_ip;
-    use std::net::{Ipv6Addr, SocketAddr};
-    fn is_valid_host(host: &str) -> bool {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    fn is_valid_host_for_ip(host: &str, pinned_ip: IpAddr) -> bool {
         if let Some(bracketed) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-            return bracketed.parse::<Ipv6Addr>().is_ok();
+            return bracketed.parse::<Ipv6Addr>().is_ok_and(|ip| IpAddr::V6(ip) == pinned_ip);
         }
-        !host.is_empty() && host.is_ascii() && !host.bytes().any(|byte| {
-            byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte)
-        })
+        if let Ok(ipv4) = host.parse::<Ipv4Addr>() {
+            return IpAddr::V4(ipv4) == pinned_ip;
+        }
+        if host.is_empty() || !host.is_ascii()
+            || host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte))
+        {
+            return false;
+        }
+        let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+        !(last.is_empty() || last.bytes().all(|byte| byte.is_ascii_digit())
+            || last.starts_with("0x") || last.starts_with("0X"))
     }
     pub struct PinnedPublicEndpoint {
         host: String,
@@ -164,7 +174,7 @@ mod ssrf_pin {
     }
     impl PinnedPublicEndpoint {
         pub fn try_new(host: &str, pinned_addr: SocketAddr) -> Option<Self> {
-            (is_valid_host(host) && is_safe_ssrf_ip(pinned_addr.ip()))
+            (is_safe_ssrf_ip(pinned_addr.ip()) && is_valid_host_for_ip(host, pinned_addr.ip()))
                 .then(|| Self { host: host.to_string(), pinned_addr })
         }
         pub fn host(&self) -> &str {
@@ -181,27 +191,21 @@ fn main() {
     let endpoint = PinnedPublicEndpoint::try_new("[2606:4700:4700::1111]", addr).unwrap();
     assert_eq!(endpoint.host(), "[2606:4700:4700::1111]");
     assert_eq!(endpoint.pinned_addr().port(), 443);
-    for blocked_socket in [
-        "0.0.0.1:443",
-        "127.0.0.1:443",
-        "169.254.169.254:80",
-        "192.0.0.1:443",
-        "192.88.99.1:443",
-        "198.18.0.1:443",
-        "240.0.0.1:443",
-        "[2001::1]:443",
-        "[2001:2::1]:443",
-        "[2001:10::1]:443",
-        "[3fff::1]:443",
+    for mismatched in ["[::1]", "127.0.0.1", "0x7f000001", "evil@host"] {
+        assert!(PinnedPublicEndpoint::try_new(mismatched, addr).is_none());
+    }
+    for blocked in [
+        "0.0.0.1:443", "127.0.0.1:443", "169.254.169.254:80", "192.0.0.1:443",
+        "192.88.99.1:443", "198.18.0.1:443", "240.0.0.1:443",
+        "[2001::1]:443", "[2001:2::1]:443", "[2001:10::1]:443", "[3fff::1]:443",
     ] {
-        let socket: std::net::SocketAddr = blocked_socket.parse().unwrap();
+        let socket: std::net::SocketAddr = blocked.parse().unwrap();
         assert!(PinnedPublicEndpoint::try_new("api.example.io", socket).is_none());
     }
-    assert!(PinnedPublicEndpoint::try_new("evil@host", addr).is_none());
 }
 ```
 
-بإخفاء الحقول خلف `try_new` وحصر سياسة فحص `IpAddr` داخل `ssrf_pin` عبر مصدر حقيقة واحد (`is_safe_ssrf_ip`)، لا يمكن لأي دالة إرسال قبول رابط لم يجتز التحقق الكامل والتثبيت.
+بإخفاء الحقول خلف `try_new` ومطابقة أي مضيف `IP` حرفي مع `pinned_addr.ip()` وحصر سياسة فحص `IpAddr` داخل `ssrf_pin` عبر مصدر حقيقة واحد (`is_safe_ssrf_ip`)، لا يمكن لأي دالة إرسال قبول رابط لم يجتز التحقق الكامل والتثبيت.
 
 ### خطأ قريب (`Near-Miss`): تمرير رابط نصي خام بدل `PinnedPublicEndpoint`
 
@@ -406,16 +410,19 @@ struct ChunkedBodyIter<'a> {
     limits: ChunkedDecodeLimits,
     chunks_decoded: usize,
     total_bytes: usize,
+    done: bool,
 }
 impl<'a> ChunkedBodyIter<'a> {
     const fn new(raw_body: &'a [u8], limits: ChunkedDecodeLimits) -> Self {
-        Self { remaining: raw_body, limits, chunks_decoded: 0, total_bytes: 0 }
+        Self { remaining: raw_body, limits, chunks_decoded: 0, total_bytes: 0, done: false }
     }
     fn next_chunk(&mut self) -> Result<Option<&'a [u8]>, ChunkParseError> {
+        if self.done {
+            return Ok(None);
+        }
         let pos = self.remaining.windows(2).position(|win| win == b"\r\n")
             .ok_or(ChunkParseError::TruncatedSize)?;
-        let hex = std::str::from_utf8(&self.remaining[..pos])
-            .map_err(|_| ChunkParseError::InvalidUtf8)?;
+        let hex = str::from_utf8(&self.remaining[..pos]).map_err(|_| ChunkParseError::InvalidUtf8)?;
         if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(ChunkParseError::InvalidHex);
         }
@@ -423,7 +430,8 @@ impl<'a> ChunkedBodyIter<'a> {
         let after = &self.remaining[pos + 2..];
         if len == 0 {
             self.remaining = b"";
-            return (after == b"\r\n").then_some(None).ok_or(ChunkParseError::TrailingBytes);
+            self.done = after == b"\r\n";
+            return self.done.then_some(None).ok_or(ChunkParseError::TrailingBytes);
         }
         let next_total = self.total_bytes.checked_add(len).ok_or(ChunkParseError::ExceedsMax)?;
         if len > self.limits.max_chunk_bytes || self.chunks_decoded >= self.limits.max_chunks
@@ -439,12 +447,13 @@ impl<'a> ChunkedBodyIter<'a> {
 }
 let mut valid = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", ChunkedDecodeLimits::default());
 assert_eq!(valid.next_chunk(), Ok(Some(b"Rust".as_slice())));
-let bad = b"0\r\n\r\nDELETE /admin\r\n";
-let err = ChunkedBodyIter::new(bad, ChunkedDecodeLimits::default()).next_chunk();
-assert_eq!(err, Err(ChunkParseError::TrailingBytes));
+assert_eq!(valid.next_chunk(), Ok(None));
+assert_eq!(valid.next_chunk(), Ok(None));
 ```
 
-لاحظ أن كل قطعة تُقتطع بصفر نسخ عبر `split_at_checked` بلا `panic!`، وأن فرض حدود `ChunkedDecodeLimits` الثلاثة مع رفض أي ذيل بعد `0\r\n\r\n` يُغلق التهريب وهجمات إغراق القطع الصغيرة معًا؛ راجع التطبيق المرجعي الكامل مع `ChunkedDecodeLimits::try_new` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs).
+لاحظ أن كل قطعة تُقتطع بصفر نسخ عبر `split_at_checked` بلا `panic!`، وأن علم `done: bool` يجعل المكرّر خاملًا (`fused`) بعد القطعة الختامية `0\r\n\r\n` فيُعيد `Ok(None)` بثبات عند الاستدعاءات المتكررة بدل الوقوع في خطأ `TruncatedSize` زائف.
+
+كما يُغلق فرض حدود `ChunkedDecodeLimits` الثلاثة مع رفض أي ذيل بعد `0\r\n\r\n` التهريب وهجمات إغراق القطع الصغيرة معًا؛ راجع التطبيق المرجعي الكامل مع `ChunkedDecodeLimits::try_new` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs).
 
 ---
 
@@ -459,18 +468,62 @@ assert_eq!(err, Err(ChunkParseError::TrailingBytes));
 | **`H2.CL` / `H2.TE`** | حقن `\r\n` في اسم ترويسة أو قيمتها، أو تمرير `transfer-encoding: chunked`، أو `:authority` مخالف لـ `host` | رفض `CR`/`LF` وبايتات التحكم في الأسماء والقيم، وحظر `hop-by-hop` |
 | **`HTTP/3`** | وكيل حافة يخفض `HTTP/3` (`QPACK` فوق بروتوكول النقل السريع المشفّر (`QUIC`)) إلى `HTTP/1.1` (`H3.CL`) | استخدام `HTTP/2`/`HTTP/3` من الطرف إلى الطرف ومطابقة `content-length` |
 
-في الدالة التالية نتحقق من أن أسماء ترويسات `HTTP/2` بأحرف صغيرة فقط وفق `tchar`، ونحظر ترويسات `hop-by-hop` (`transfer-encoding`, `connection`, `keep-alive`, `proxy-connection`, `upgrade`)، ونسمح بـ `te` للقيمة `"trailers"` فقط (`RFC 9113 §8.2.2`):
+في الدالة التالية نطبّق قواعد `RFC 9113` الصارمة على كل زوج ترويسة قبل خفض البروتوكول إلى `HTTP/1.1`: نتحقق من أن أسماء الترويسات العادية بأحرف صغيرة فقط وفق `tchar`، ونحظر ترويسات `hop-by-hop` (`transfer-encoding`, `connection`, `keep-alive`, `proxy-connection`, `upgrade`) ولا نسمح بـ `te` إلا للقيمة `"trailers"` (`RFC 9113 §8.2.2`).
+
+كما نرفض الفراغات الطرفية (`OWS`: `' '` و`'\t'`) في بداية قيمة أي ترويسة أو نهايتها (`RFC 9113 §8.2.1`)، ونفحص **كل** ترويسة زائفة (`pseudo-header`) بقواعدها الخاصة لئلا يتسلّل حقن سطر الطلب:
+- **`:method`**: يجب أن يكون رمز `HTTP` صالحًا (`1*tchar`) بلا فراغات؛ وإلا فالقيمة `"GET /admin HTTP/1.1"` تُعيد كتابة سطر الطلب بالكامل.
+- **`:scheme`**: يجب أن يلتزم بصياغة `RFC 3986` (`ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")`) لرفض قيم محقونة مثل `"https://evil.com/"`.
+- **`:authority`**: يجب أن يكون مضيفًا صالحًا (نطاق بترميز المحارف الأساسي (`ASCII`) أو عنوان `IPv6` بين `[...]`) مع منفذ اختياري رقمي فقط، بلا `@` (`userinfo`) ولا فراغات أو `/` لمنع تهريب `"evil.com@good.com /admin"`.
+- **`:path`**: يجب أن يبدأ بـ `/` أو يساوي `"*"` بلا فراغات أو محارف تحكم أو `#`.
 
 ```rust
 fn is_safe_h2_pair(name: &str, value: &str) -> bool {
     let is_tchar = |byte: u8| {
         byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&byte)
     };
+    let is_token_char = |byte: u8| {
+        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+    };
+    let is_valid_port = |port: &str| {
+        !port.is_empty()
+            && !port.starts_with('0')
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok()
+    };
+    let is_valid_authority = |authority: &str| {
+        if authority.is_empty()
+            || !authority.is_ascii()
+            || authority
+                .bytes()
+                .any(|byte| byte <= 0x20 || byte >= 0x7f || b"@/?#\\".contains(&byte))
+        {
+            return false;
+        }
+        if let Some(rest) = authority.strip_prefix('[') {
+            let Some((ipv6, tail)) = rest.split_once(']') else {
+                return false;
+            };
+            if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+                return false;
+            }
+            return tail.is_empty()
+                || tail.strip_prefix(':').is_some_and(is_valid_port);
+        }
+        let (host, port) = match authority.split_once(':') {
+            Some((host_part, port_part)) => (host_part, Some(port_part)),
+            None => (authority, None),
+        };
+        if host.is_empty() || host.contains(['[', ']']) {
+            return false;
+        }
+        port.is_none_or(is_valid_port)
+    };
     let valid_name = if name.starts_with(':') {
         matches!(name, ":method" | ":scheme" | ":authority" | ":path")
     } else {
         !name.is_empty() && name.bytes().all(is_tchar)
     };
+    let has_edge_ows = value.starts_with([' ', '\t']) || value.ends_with([' ', '\t']);
     let has_forbidden_value_byte = value
         .bytes()
         .any(|byte| matches!(byte, b'\r' | b'\n' | 0 | 0x7f) || (byte < 0x20 && byte != b'\t'));
@@ -479,22 +532,42 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
             name,
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade"
         );
-    let has_invalid_path = name == ":path"
-        && (!(value.starts_with('/') || value == "*")
-            || value.bytes().any(|byte| byte <= 0x20 || byte >= 0x7f || byte == b'#'));
-    valid_name && !has_forbidden_value_byte && !is_hop_by_hop && !has_invalid_path
+    let valid_pseudo_value = match name {
+        ":method" => !value.is_empty() && value.bytes().all(is_token_char),
+        ":scheme" => {
+            value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && value
+                    .bytes()
+                    .skip(1)
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        }
+        ":authority" => is_valid_authority(value),
+        ":path" => {
+            (value.starts_with('/') || value == "*")
+                && !value.bytes().any(|byte| byte <= 0x20 || byte >= 0x7f || byte == b'#')
+        }
+        _ => true,
+    };
+    valid_name && !has_edge_ows && !has_forbidden_value_byte && !is_hop_by_hop && valid_pseudo_value
 }
+assert!(is_safe_h2_pair(":method", "GET"));
+assert!(is_safe_h2_pair(":scheme", "https"));
+assert!(is_safe_h2_pair(":authority", "api.example.com:443"));
 assert!(is_safe_h2_pair(":path", "/orders"));
 assert!(is_safe_h2_pair(":path", "*"));
 assert!(is_safe_h2_pair("te", "trailers"));
 assert!(!is_safe_h2_pair(":evil", "1"));
+assert!(!is_safe_h2_pair(":method", "GET /admin HTTP/1.1"));
+assert!(!is_safe_h2_pair(":scheme", "https://evil.com/"));
+assert!(!is_safe_h2_pair(":authority", "evil.com@good.com /admin"));
 assert!(!is_safe_h2_pair(":path", "relative"));
+assert!(!is_safe_h2_pair("x-ok", " leading "));
 assert!(!is_safe_h2_pair("x\r\ny", "1"));
 assert!(!is_safe_h2_pair("te", "chunked"));
 assert!(!is_safe_h2_pair("proxy-connection", "keep-alive"));
 ```
 
-بهذا يُسدّ حقن محرفي إرجاع السطر (`CRLF`) وتمرير `transfer-encoding`/`proxy-connection` قبل وصول الطلب إلى طبقة التحويل.
+بهذا يُغلق حقن سطر الطلب عبر `:method` و`:scheme` و`:authority` و`:path`، وتُرفض الفراغات الطرفية (`OWS`) ومحرفا إرجاع السطر (`CRLF`) وترويسات `hop-by-hop` قبل وصول الطلب إلى طبقة التحويل.
 
 ---
 

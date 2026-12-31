@@ -301,11 +301,11 @@ fn redeem_mfa_reset(
     user_id: u64,
     ticket_id: String,
 ) -> Result<u64, RedeemError> {
-    if live_tickets.get(&user_id) != Some(&ticket_id) {
-        return Err(RedeemError::RevokedOrUnknown);
-    }
     if consumed_tickets.contains(&ticket_id) {
         return Err(RedeemError::AlreadyRedeemed);
+    }
+    if live_tickets.get(&user_id) != Some(&ticket_id) {
+        return Err(RedeemError::RevokedOrUnknown);
     }
     let next_epoch = match session_epochs.get(&user_id) {
         Some(&current_epoch) => current_epoch
@@ -343,6 +343,16 @@ assert_eq!(
     ),
     Ok(2)
 );
+assert_eq!(
+    redeem_mfa_reset(
+        &mut live_tickets,
+        &mut consumed_tickets,
+        &mut session_epochs,
+        7,
+        "ticket-2".to_string()
+    ),
+    Err(RedeemError::AlreadyRedeemed)
+);
 
 live_tickets.insert(9, "ticket-max".to_string());
 session_epochs.insert(9, u64::MAX);
@@ -360,7 +370,9 @@ assert!(live_tickets.contains_key(&9));
 assert!(!consumed_tickets.contains("ticket-max"));
 ```
 
-نحسب `next_epoch` باستخدام `checked_add(1)` **قبل** تعديل `consumed_tickets` أو `live_tickets`، لأن استخدام `saturating_add(1)` عند بلوغ `u64::MAX` يُبقي `epoch` ثابتًا عند `u64::MAX` ويعيد نجاحًا وهميًا، فتظل الجلسات السابقة صالحة دون إبطال! الفشل المغلق عبر `RedeemError::SessionEpochExhausted` قبل أي تعديل يحافظ على ذرّية المخازن ويمنع إبطالًا صامتًا فاشلًا.
+لاحظ ترتيب الفحوصات في `redeem_mfa_reset`: نتحقق أولًا من `consumed_tickets.contains(&ticket_id)` **قبل** فحص `live_tickets.get(&user_id)`. فالتذكرة المستهلَكة تُزال من `live_tickets` وتُنقل إلى `consumed_tickets`؛ ولو فحصنا `live_tickets` أولًا لما أمكن الوصول إلى `RedeemError::AlreadyRedeemed` أبدًا ولضاعت إشارة هجوم إعادة الإرسال (`Replay`) وسط أخطاء `RevokedOrUnknown`.
+
+وبعد اجتياز فحصَي الإعادة والتذكرة النشطة، نحسب `next_epoch` عبر `checked_add(1)` **قبل** تعديل المخازن، لأن `saturating_add(1)` عند بلوغ `u64::MAX` يُبقي `epoch` ثابتًا ويعيد نجاحًا وهميًا فتظل الجلسات القديمة صالحة؛ بينما الفشل المغلق بـ `RedeemError::SessionEpochExhausted` يحفظ ذرّية المخازن ويمنع إبطالًا صامتًا فاشلًا.
 
 ---
 

@@ -480,7 +480,9 @@ assert_eq!(bad_curr, Err(LineError::CurrencyMismatch));
 
 فحص تطابق العملة وضرب الكمية عبر `checked_mul` يغلق هجمات تلاعب السعر والكميات الصفرية قبل تطبيق أي خصم. لكن حماية المجموع الفرعي وحدها لا تكفي إذا استطاع المهاجم تكديس عدة قسائم أو تجاوز سقف الخصم المسموح.
 
-**المرحلة 2 — منع تكديس القسائم وحساب الخصم بلا فيضان:** نفصل تطبيق القسيمة في نوع يملك `Option<AppliedDiscount>` (قسيمة واحدة بسقف `50%`) ونوسّع الضرب إلى `u128` لمنع فيضان `u64`:
+**المرحلة 2 — منع تكديس القسائم وفرض سقف `50%` الموحّد بلا فيضان:** نفصل تطبيق القسيمة في نوع يملك `Option<AppliedDiscount>` (قسيمة واحدة فقط) ونوسّع الحساب إلى `u128` لمنع فيضان `u64`.
+
+كما نفرض سقف `50%` الموحّد داخل `apply_discount` على **كلا** المتغيّرَين — سواء كان الخصم نسبة مئوية (`Percent`) أو رصيد ولاء (`LoyaltyCents`) — حتى لا يمرّر المهاجم `LoyaltyCents(10_000)` على فاتورة قيمتها `10_000` ويسقط السعر إلى الصفر:
 
 ```rust
 #[derive(Debug, Clone, Copy)]
@@ -502,7 +504,13 @@ impl Checkout {
         if self.discount.is_some() {
             return Err(DiscountError::CouponStacking);
         }
-        if matches!(discount, AppliedDiscount::Percent(pct) if pct > 50) {
+        let exceeds_cap = match discount {
+            AppliedDiscount::Percent(pct) => pct > 50,
+            AppliedDiscount::LoyaltyCents(offset) => {
+                u128::from(offset) * 2 > u128::from(self.subtotal_cents)
+            }
+        };
+        if exceeds_cap {
             return Err(DiscountError::DiscountCapExceeded);
         }
         self.discount = Some(discount);
@@ -522,13 +530,17 @@ impl Checkout {
     }
 }
 let mut checkout = Checkout { subtotal_cents: 10_000, discount: None };
+assert_eq!(
+    checkout.apply_discount(AppliedDiscount::LoyaltyCents(10_000)),
+    Err(DiscountError::DiscountCapExceeded)
+);
 assert!(checkout.apply_discount(AppliedDiscount::Percent(20)).is_ok());
 let stacked = checkout.apply_discount(AppliedDiscount::LoyaltyCents(500));
 assert_eq!(stacked, Err(DiscountError::CouponStacking));
 assert_eq!(checkout.payable_cents(), 8_000);
 ```
 
-توسيع الضرب إلى `u128` عند حساب النسبة المئوية يمنع فيضان `u64` على المبالغ الكبيرة، و`Option<AppliedDiscount>` يجعل تكديس أكثر من قسيمة مستحيلًا بنيويًا.
+بذلك يُفرَض سقف `50%` على متغيّرَي `AppliedDiscount` معًا دون ثغرة جانبية عبر نقاط الولاء، ويمنع التوسيع إلى `u128` أي فيضان في `u64` على المبالغ الكبيرة، بينما يجعل `Option<AppliedDiscount>` تكديس أكثر من قسيمة مستحيلًا بنيويًا.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

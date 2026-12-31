@@ -343,39 +343,58 @@ async fn l66_hardened_upload_router_enforces_body_limit_load_shed_and_timeout() 
 
     assert_hardened_upload_router_sheds_load_503(&app).await;
 
-    let slow_app = Router::new()
-        .route(
-            "/api/slow",
-            post(|| async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                "too late"
-            }),
-        )
-        .layer(
-            ServiceBuilder::new()
-                .layer(RequestBodyLimitLayer::new(1024 * 1024))
-                .layer(TimeoutLayer::with_status_code(
-                    StatusCode::REQUEST_TIMEOUT,
-                    Duration::from_millis(25),
-                ))
-                .layer(ConcurrencyLimitLayer::new(256)),
-        );
-    let slow_req = Request::builder()
+    // Verify TimeoutLayer directly on the extracted Lesson 06 `hardened_upload_router_with_timeout`
+    // using a stalled request body stream.
+    let timeout_app =
+        l66_hardened_upload_router::hardened_upload_router_with_timeout(Duration::from_millis(25));
+    let (stalled_tx, stalled_body) =
+        http_body_util::Channel::<axum::body::Bytes, std::convert::Infallible>::new(1);
+    let stalled_req = Request::builder()
         .method("POST")
-        .uri("/api/slow")
-        .body(Body::empty())
+        .uri("/api/upload")
+        .body(Body::new(stalled_body))
         .unwrap();
     assert_eq!(
-        slow_app.oneshot(slow_req).await.unwrap().status(),
+        timeout_app.oneshot(stalled_req).await.unwrap().status(),
         StatusCode::REQUEST_TIMEOUT
     );
+    drop(stalled_tx);
+}
+
+#[test]
+fn l66_streaming_inflation_guard_invariants() {
+    use l66_streaming_inflation_guard::{InflationError, StreamingInflationGuard};
+
+    l66_streaming_inflation_guard::run();
+    let mut g = StreamingInflationGuard::new(64, 8);
+    assert_eq!(
+        g.record_chunk(0, 8),
+        Err(InflationError::CompressionRatioExceeded)
+    );
+    assert_eq!(g.record_chunk(4, 32), Ok(()));
+    assert_eq!(
+        g.record_chunk(1, 33),
+        Err(InflationError::ExpandedCeilingExceeded)
+    );
+    assert_eq!(
+        g.record_chunk(1, 20),
+        Err(InflationError::CompressionRatioExceeded)
+    );
+    assert_eq!(
+        g.record_chunk(1, u64::MAX),
+        Err(InflationError::ExpandedCeilingExceeded)
+    );
+    assert_eq!(
+        g.record_chunk(u64::MAX, 1),
+        Err(InflationError::CompressionRatioExceeded)
+    );
+    assert_eq!(g.record_chunk(4, 32), Ok(()));
 }
 
 #[test]
 fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
     use l66_classify_route::{RouteClass, classify_route};
     use l66_parse_tlv::{TlvRecord, parse_tlv};
-    use l66_streaming_inflation_guard::{InflationError, StreamingInflationGuard};
 
     l66_classify_route::run();
     for internal in [
@@ -401,19 +420,6 @@ fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
     }
     assert_eq!(classify_route("/public/ok?a=1"), Ok(RouteClass::Public));
     assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
-
-    l66_streaming_inflation_guard::run();
-    let mut g = StreamingInflationGuard::new(64, 8);
-    assert_eq!(g.record_chunk(4, 32), Ok(()));
-    assert_eq!(
-        g.record_chunk(1, 33),
-        Err(InflationError::ExpandedCeilingExceeded)
-    );
-    assert_eq!(
-        g.record_chunk(1, 20),
-        Err(InflationError::CompressionRatioExceeded)
-    );
-    assert_eq!(g.record_chunk(4, 32), Ok(()));
 
     l66_parse_tlv::run();
     assert!(parse_tlv(&[0x01, 0x00, 0x00], 16).is_err());

@@ -12,9 +12,7 @@ use axum::{
     routing::post,
 };
 use level_06_web_security::access::{AuthIssuer, Role};
-use serde::Deserialize;
-use tower::{ServiceBuilder, ServiceExt, limit::ConcurrencyLimitLayer};
-use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
+use tower::ServiceExt;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 

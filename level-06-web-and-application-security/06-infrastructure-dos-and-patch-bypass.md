@@ -135,7 +135,7 @@ curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 تحدث ثلاث فئات متكررة من ثغرات البنية التحتية قبل وصول الطلب إلى منطق تطبيقك:
 
 1. **الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`):** ترك سجل `CNAME` يشير إلى مورد سحابي محذوف (`.github.io` أو `.azurewebsites.net`) يتيح للمهاجم حجز الاسم واستضافة محتوى خبيث على نطاقك الرسمي. احذف سجل `DNS` دائمًا قبل حذف المورد السحابي.
-2. **تعداد أسماء `IIS` القصيرة (`IIS Tilde ~1`):** تفعيل أسماء `8.3` في `IIS` يكشف أول 6 أحرف من الملفات المخفية (`BACKUP~1.ZIP`). نرفض `~` و`%7e` على الوكيل العكسي ونعطّل أسماء `8.3`.
+2. **تعداد أسماء `IIS` القصيرة (`IIS Tilde ~1`):** تفعيل أسماء `8.3` في `IIS` يكشف أول 6 أحرف من الملفات المخفية (`BACKUP~1.ZIP`). نرفض `~` وترميزها النسبي `%7e` وترميزها المزدوج `%257e` وعلامة المدّة كاملة العرض `'\u{FF5E}'` (`～`) على الوكيل العكسي ونعطّل أسماء `8.3`.
 3. **سجلات `DNS CAA` (`RFC 8659`):** تحدّد جهات إصدار الشهادات المخوَّلة (`issue`, `issuewild`, `iodef`). القاعدة الحاسمة هي **الفشل المغلق (`Fail-Closed`)**: أي وسم غير معروف يحمل بتّ الأهمية الحرجة (`flags & 0x80 != 0`) يوقف الإصدار فورًا:
 
 ```rust
@@ -155,8 +155,11 @@ enum PathProbeError {
 }
 
 fn reject_iis_tilde(path: &str) -> Result<&str, PathProbeError> {
+    if path.contains(['~', '\u{FF5E}']) {
+        return Err(PathProbeError::IisTildeProbe);
+    }
     let lower = path.to_ascii_lowercase();
-    if lower.contains('~') || lower.contains("%7e") {
+    if lower.contains("%7e") || lower.contains("%257e") {
         return Err(PathProbeError::IisTildeProbe);
     }
     Ok(path)
@@ -182,12 +185,14 @@ assert!(!is_dangling_cname("docs.github.io", &["docs.github.io"]));
 assert!(!is_dangling_cname("docs.github.io", &["docs.github.io."]));
 assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
 assert!(reject_iis_tilde("/secret%7e1/").is_err());
+assert!(reject_iis_tilde("/secret%257e1/").is_err());
+assert!(reject_iis_tilde("/BACKUP\u{FF5E}1.ZIP").is_err());
 let critical_ext = [CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
 assert!(has_critical_unknown_tag(&critical_ext));
 assert_eq!(critical_ext[0].value, "strict=1");
 ```
 
-بهذا تُكتشف سجلات `CNAME` المعلّقة قبل أن يستحوذ عليها مهاجم، وتُغلق محاولات تعداد أسماء `IIS` القصيرة، ويُفرَض الفشل المغلق (`Fail-Closed`) على أي وسم `CAA` حرج غير معروف وفق `RFC 8659`.
+بهذا تُكتشف سجلات `CNAME` المعلّقة قبل أن يستحوذ عليها مهاجم، وتُغلق محاولات تعداد أسماء `IIS` القصيرة حتى عند الالتفاف بالترميز المزدوج `%257e` أو محرف `Unicode` كامل العرض `\u{FF5E}`، ويُفرَض الفشل المغلق (`Fail-Closed`) على أي وسم `CAA` حرج غير معروف وفق `RFC 8659`.
 
 ---
 
@@ -265,7 +270,7 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 **المشكلة:** فك ضغط جسم طلب مضغوط بالكامل في الذاكرة يتيح لملف `10 KiB` أن يتمدد إلى `10 GiB` ويُسقط الحاوية بـ `OOMKilled`.
 
-نجمع الحارس في بنية واحدة متكاملة تحسب المجموعين عبر `saturating_add` وتفحص سقف البايتات ونسبة التمدد **قبل** تحديث الحالة، بحيث لا تفسد الدفعة المرفوضة العدّادات الداخلية:
+نجمع الحارس في بنية واحدة متكاملة تستخدم **الحساب المفحوص (`checked_add` و`u128`)** بدل `saturating_*` وتفحص سقف البايتات ونسبة التمدد **قبل** تحديث الحالة، بحيث يفشل الحارس إغلاقًا عند أي فيضان في `u64` ويرفض أي تمدد ناتج عن صفر بايت مضغوط (`next_compressed == 0 && next_expanded > 0`) دون إفساد العدّادات الداخلية:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -273,14 +278,12 @@ enum InflationError {
     ExpandedCeilingExceeded,
     CompressionRatioExceeded,
 }
-
 struct StreamingInflationGuard {
     max_expanded_bytes: u64,
     max_compression_ratio: u64,
     compressed_bytes: u64,
     expanded_bytes: u64,
 }
-
 impl StreamingInflationGuard {
     fn new(max_expanded_bytes: u64, max_compression_ratio: u64) -> Self {
         Self {
@@ -290,18 +293,27 @@ impl StreamingInflationGuard {
             expanded_bytes: 0,
         }
     }
-
     fn record_chunk(
         &mut self,
         delta_compressed: u64,
         delta_expanded: u64,
     ) -> Result<(), InflationError> {
-        let next_expanded = self.expanded_bytes.saturating_add(delta_expanded);
-        let next_compressed = self.compressed_bytes.saturating_add(delta_compressed);
+        let next_expanded = self
+            .expanded_bytes
+            .checked_add(delta_expanded)
+            .ok_or(InflationError::ExpandedCeilingExceeded)?;
+        let next_compressed = self
+            .compressed_bytes
+            .checked_add(delta_compressed)
+            .ok_or(InflationError::CompressionRatioExceeded)?;
         if next_expanded > self.max_expanded_bytes {
             return Err(InflationError::ExpandedCeilingExceeded);
         }
-        if next_expanded > next_compressed.max(1).saturating_mul(self.max_compression_ratio) {
+        if next_compressed == 0 && next_expanded > 0 {
+            return Err(InflationError::CompressionRatioExceeded);
+        }
+        let max_allowed = u128::from(next_compressed) * u128::from(self.max_compression_ratio);
+        if u128::from(next_expanded) > max_allowed {
             return Err(InflationError::CompressionRatioExceeded);
         }
         self.compressed_bytes = next_compressed;
@@ -311,17 +323,16 @@ impl StreamingInflationGuard {
 }
 
 let mut guard = StreamingInflationGuard::new(100, 10);
+assert_eq!(guard.record_chunk(0, 10), Err(InflationError::CompressionRatioExceeded));
 assert_eq!(guard.record_chunk(5, 40), Ok(()));
 // دفعة بنسبة تمدد شاذة (90 / 6 = 15 > 10) تُرفض دون إفساد الحالة السابقة:
 assert_eq!(guard.record_chunk(1, 50), Err(InflationError::CompressionRatioExceeded));
 assert_eq!(guard.record_chunk(10, 60), Ok(()));
 ```
 
-تتحقق `record_chunk` من السقف المطلق ومن نسبة التمدد على القيم المرشَّحة (`next_expanded` و`next_compressed`) قبل تعديل الحقول الداخلية.
+لماذا نتجنب `saturating_add` و`next_compressed.max(1)` هنا؟ لأن الحساب المُشبَع يثبّت القيمة عند `u64::MAX` بدل الإبلاغ عن فيضان، ما قد يُخفي تجاوز السقف؛ كما أن تعويض `0` بـ `1` عبر `.max(1)` يقبل دفعة بلا بايتات مضغوطة أصلًا (`record_chunk(0, max_compression_ratio)`).
 
-لذلك تبقى حالة العدّادات سليمة تمامًا عندما تُرفض دفعة خبيثة بنسبة تمدد شاذة، ولا تتراكم أخطاء أو فيضانات عددية بفضل `saturating_add` و`saturating_mul`.
-
-بهذا يُقطع التدفق المضغوط في بدايته قبل أن يلتهم ذاكرة الحاوية أو يُسقطها بـ `OOMKilled`.
+أما استخدام `checked_add` ومقارنة `u128` ورفض التمدد الصفري صراحةً قبل تعديل الحقول الداخلية فيضمن فشلًا مغلقًا وبقاء العدّادات سليمة، فيُقطع التدفق المضغوط في بدايته قبل أن يُسقط الحاوية بـ `OOMKilled`.
 
 ---
 
@@ -413,9 +424,8 @@ use tower::{
 };
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 
-fn hardened_upload_router() -> Router {
-    let request_timeout =
-        TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10));
+fn hardened_upload_router_with_timeout(timeout: Duration) -> Router {
+    let request_timeout = TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, timeout);
     Router::new().route("/api/upload", post(|_body: Bytes| async { "ok" })).layer(
         ServiceBuilder::new()
             .layer(HandleErrorLayer::new(|_: BoxError| async {
@@ -426,6 +436,10 @@ fn hardened_upload_router() -> Router {
             .layer(RequestBodyLimitLayer::new(1024 * 1024))
             .layer(request_timeout),
     )
+}
+
+fn hardened_upload_router() -> Router {
+    hardened_upload_router_with_timeout(Duration::from_secs(10))
 }
 ```
 

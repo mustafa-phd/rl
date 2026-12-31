@@ -95,6 +95,17 @@ fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
         l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("user@evil.com", pub_addr)
             .is_none()
     );
+    for mismatched_host in ["[::1]", "127.0.0.1", "0x7f000001", "8.8.8.8"] {
+        assert!(
+            l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new(mismatched_host, pub_addr)
+                .is_none(),
+            "PinnedPublicEndpoint must reject mismatched IP literal {mismatched_host}"
+        );
+    }
+    assert!(
+        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("93.184.216.34", pub_addr)
+            .is_some()
+    );
     for blocked_socket in [
         "0.0.0.1:443",
         "127.0.0.1:443",
@@ -256,6 +267,11 @@ fn l65_http1_and_chunked_smuggling_guards() {
     assert_eq!(eof_after.next_chunk(), Ok(Some(b"Rust".as_slice())));
     assert_eq!(eof_after.next_chunk(), Err(ChunkParseError::TruncatedSize));
 
+    let mut fused = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", limits);
+    assert_eq!(fused.next_chunk(), Ok(Some(b"Rust".as_slice())));
+    assert_eq!(fused.next_chunk(), Ok(None));
+    assert_eq!(fused.next_chunk(), Ok(None));
+
     l65_parse_strict_chunk_size::run();
     for bad in ["+4", "-4", " 4", "0x4", ""] {
         assert!(l65_parse_strict_chunk_size::parse_strict_chunk_size(bad).is_err());
@@ -305,14 +321,35 @@ fn l65_http1_and_chunked_smuggling_guards() {
 }
 
 #[test]
-fn l65_http2_downgrade_smuggling_guards() {
+fn l65_is_safe_h2_pair_rfc9113_guards() {
     l65_is_safe_h2_pair::run();
+    assert!(l65_is_safe_h2_pair::is_safe_h2_pair(":method", "POST"));
+    assert!(l65_is_safe_h2_pair::is_safe_h2_pair(":scheme", "https"));
+    assert!(l65_is_safe_h2_pair::is_safe_h2_pair(
+        ":authority",
+        "api.example.com:443"
+    ));
+    assert!(l65_is_safe_h2_pair::is_safe_h2_pair(
+        ":authority",
+        "[2606:4700:4700::1111]:443"
+    ));
     assert!(l65_is_safe_h2_pair::is_safe_h2_pair(":path", "/orders"));
     assert!(l65_is_safe_h2_pair::is_safe_h2_pair("x-ok", "value"));
     for (k, v) in [
         ("x\r\ny", "1"),
         ("X-Upper", "1"),
         (":", "1"),
+        (":method", "GET /admin HTTP/1.1"),
+        (":method", ""),
+        (":scheme", "https://evil.com/"),
+        (":scheme", "1http"),
+        (":authority", "evil.com@good.com /admin"),
+        (":authority", "evil.com@good.com"),
+        (":authority", "api.example.com:+443"),
+        (":authority", "api.example.com:0443"),
+        ("x-ok", " leading "),
+        ("x-ok", "\tleading"),
+        ("x-ok", "trailing\t"),
         ("host:evil.com", "x"),
         ("x-bad-\u{00e9}", "1"),
         ("x-ok", "bad\r\nval"),
@@ -321,8 +358,15 @@ fn l65_http2_downgrade_smuggling_guards() {
         ("proxy-connection", "keep-alive"),
         ("te", "chunked"),
     ] {
-        assert!(!l65_is_safe_h2_pair::is_safe_h2_pair(k, v));
+        assert!(
+            !l65_is_safe_h2_pair::is_safe_h2_pair(k, v),
+            "is_safe_h2_pair must reject ({k:?}, {v:?})"
+        );
     }
+}
+
+#[test]
+fn l65_http2_downgrade_smuggling_guards() {
 
     assert!(
         validate_h2_downgrade_headers(
