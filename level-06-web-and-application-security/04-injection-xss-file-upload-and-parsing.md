@@ -290,9 +290,10 @@ fn encode_for_context(context: OutputContext, raw_input: &str) -> String {
             (OutputContext::JsString, '\'') => encoded.push_str(r"\'"),
             (OutputContext::JsString, '<') => encoded.push_str(r"\u003C"),
             (OutputContext::JsString, '>') => encoded.push_str(r"\u003E"),
-            (OutputContext::JsString, '\n' | '\r' | '\u{2028}' | '\u{2029}') => {
-                encoded.push_str(r"\n");
-            }
+            (OutputContext::JsString, '\n') => encoded.push_str(r"\n"),
+            (OutputContext::JsString, '\r') => encoded.push_str(r"\r"),
+            (OutputContext::JsString, '\u{2028}') => encoded.push_str(r"\u2028"),
+            (OutputContext::JsString, '\u{2029}') => encoded.push_str(r"\u2029"),
             (_, safe_ch) => encoded.push(safe_ch),
         }
     }
@@ -304,10 +305,13 @@ fn escape_js_string(raw_input: &str) -> String {
 }
 let html_out = encode_for_context(OutputContext::HtmlText, "<script>'x' & \"y\"</script>");
 assert_eq!(html_out, "&lt;script&gt;&#x27;x&#x27; &amp; &quot;y&quot;&lt;/script&gt;");
-assert_eq!(escape_js_string("</script>"), r"\u003C/script\u003E");
+assert_eq!(
+    escape_js_string("a\r\nb\u{2028}c\u{2029}</script>"),
+    r"a\r\nb\u2028c\u2029\u003C/script\u003E"
+);
 ```
 
-ربط الترميز بتعداد صريح (`OutputContext`) يجبر المستدعي على إعلان السياق عند كل نقطة إخراج: فيحوّل `HtmlText` محارف الوسوم إلى كيانات `HTML`، ويحوّل `JsString` (وواجهة `escape_js_string`) المحرفين `<` و`>` إلى `\u003C`/`\u003E` لمنع إغلاق `<script>` مبكرًا.
+ربط الترميز بتعداد صريح (`OutputContext`) يجبر المستدعي على إعلان السياق عند كل نقطة إخراج: فيحوّل `HtmlText` محارف الوسوم إلى كيانات `HTML`، بينما يحوّل `JsString` (وواجهة `escape_js_string`) المحرفين `<` و`>` إلى `\u003C`/`\u003E` لمنع إغلاق `<script>` مبكرًا، ويُهرّب كل فاصل سطر بشفرته المميّزة (`\n` و`\r` و`\u2028` و`\u2029`) بدل طيّها جميعًا إلى `\n` حتى لا تفسد البيانات الأصلية عند إعادة قراءتها في `JavaScript`.
 
 ## 5. منع حقن أوامر النظام (`Command Injection`) عبر `Command::arg`
 
@@ -596,13 +600,15 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 ## تحدي
 
 اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64)` تطبق حارس رفع ملفات سليمًا:
-1. ترفض الملف الفارغ أو الأكبر من `max_bytes`، وترفض أي `filename` فارغ أو يحوي `..` أو `/` أو `\` أو أحرف تحكم.
+1. ترفض الملف الفارغ أو الأكبر من `max_bytes`، وترفض أي `filename` فارغ أو مكون من مسافات فقط أو يساوي `"."` أو يحوي `..` أو `/` أو `\` أو `:` أو أحرف تحكم.
 2. تفحص `Magic Bytes` لقبول `PNG` (مقطع `IHDR`) أو `JPEG` (**بمسح مقاطع العلامات حتى أول `SOF`**، لا القراءة من الإزاحة الثابتة `bytes[3]`، بحيث تنجح صورة `JPEG` حقيقية يسبقها مقطع `APP0`!).
 3. تفرض سقف `Pixel Flood` (`25_000_000` كحد أقصى) باستخدام `u64::from(width).checked_mul(u64::from(height))` وتعيد ثلاثية `(content_type, "attachment", "nosniff")`.
 
 <details><summary>الحل المقترح</summary>
 
-تجمع `validate_upload` فحص اسم الملف (الفراغ، `..`، `/`، `\`، وأحرف التحكم عبر `char::is_control`) ثم تفوّض فحص التوقيع الثنائي الكامل (`8` بايتات لـ `PNG` + `IHDR` + `CRC-32`) ومسح `JPEG SOF` وحساب `u64::from(width).checked_mul(u64::from(height))` ضد سقف `25_000_000` إلى `validate_image_upload_with_limits` في `level_06_web_security::injection`:
+تجمع `validate_upload` فحص نظافة اسم الملف أولًا: ترفض الأسماء الفارغة أو المكوّنة من مسافات فقط (`filename.trim().is_empty()`)، واسم المجلد الحالي `"."` و`..`، وفواصل المسار والمحرّك (`/` و`\` و`:` التي تُستغل في مسارات Windows وتدفقات NTFS البديلة `ADS`)، وأحرف التحكم عبر `char::is_control`.
+
+بعد ذلك تفوّض فحص التوقيع الثنائي الكامل (`8` بايتات لـ `PNG` + `IHDR` + `CRC-32`) ومسح `JPEG SOF` وحساب `u64::from(width).checked_mul(u64::from(height))` ضد سقف `25_000_000` إلى `validate_image_upload_with_limits` في `level_06_web_security::injection`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -622,10 +628,10 @@ pub fn validate_upload(
     max_bytes: usize,
     max_pixels: u64,
 ) -> Result<(&'static str, &'static str, &'static str), UploadGuardError> {
-    if filename.is_empty() || filename.chars().any(char::is_control) {
+    if filename.trim().is_empty() || filename == "." || filename.chars().any(char::is_control) {
         return Err(UploadGuardError::InvalidFilename);
     }
-    if filename.contains("..") || filename.contains(['/', '\\']) {
+    if filename.contains("..") || filename.contains(['/', '\\', ':']) {
         return Err(UploadGuardError::InvalidFilename);
     }
     let fmt = validate_image_upload_with_limits(file_bytes, max_bytes, max_pixels)
@@ -653,6 +659,12 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
     ];
     let expected = Ok(("image/jpeg", "attachment", "nosniff"));
     assert_eq!(validate_upload("photo.jpg", &jpeg, 4_096, 25_000_000), expected);
+    for bad_name in [".", "   ", "C:evil.jpg", "avatar.jpg:ads"] {
+        assert_eq!(
+            validate_upload(bad_name, &jpeg, 4_096, 25_000_000),
+            Err(UploadGuardError::InvalidFilename),
+        );
+    }
 }
 ```
 
@@ -668,7 +680,26 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و**تضمين الملفات المحلية (`LFI`)** و**تنفيذ الشيفرة عن بُعد (`RCE`)**؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
 - **فحص حاويات المستندات:** راجع فحص تأطير المستندات الصفري التخصيص في [`media-primitives/src/pdf.rs`](../examples/media-primitives/src/pdf.rs).
 - **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور **WebP** (صيغة صور الويب) قبل الحفظ.
-- **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
+
+### توافق `JSON` وحقن إرجاع السطر (`CRLF`) والسجلات
+
+فكّ التسلسل عبر كائن نقل بيانات (`DTO`) صريح مثل `RolePayload` يرفض المفاتيح المكرّرة تلقائيًا، على خلاف `serde_json::Value` الذي يأخذ القيمة الأخيرة بصمت ويسمح بتفاوت التحقق بين الخوادم:
+
+```rust
+// [خارجي: يتطلب serde = { version = "1", features = ["derive"] } و serde_json = "1"]
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+struct RolePayload {
+    role: String,
+}
+
+fn parse_role_payload(raw_json: &str) -> Result<RolePayload, serde_json::Error> {
+    serde_json::from_str(raw_json)
+}
+```
+
+عند تمرير `{"role":"user","role":"admin"}` إلى `parse_role_payload` يفشل التحليل فورًا بخطأ `duplicate field` بدل ترقية الصلاحية بصمت. وإلى جانب ذلك، يجب تسلسل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، وتعقيم أحرف التحكم (`< 0x20`, `\x1b`) في السجلات:
 
 ```rust
 const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1; // 9_007_199_254_740_991

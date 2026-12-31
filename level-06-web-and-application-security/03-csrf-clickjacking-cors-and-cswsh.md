@@ -169,14 +169,12 @@ assert!(allow_mutating_fetch(Some("none"), Some(trusted_origin), trusted_origin)
 
 الرمز الموقّع بـ `HMAC` المربوط بالجلسة يشبه شيكًا ممهورًا بختم البنك السري ومكتوبًا عليه رقم حساب العميل؛ حتى لو طبع محتال نسختين متطابقتين من ورقة عادية، لا يستطيع تقليد ختم البنك المرتبط برقم الجلسة. **حدّ التشبيه:** تنهار الحماية إذا وُجدت ثغرة `XSS` على الأصل نفسه لأن الشيفرة تقرأ الرمز.
 
-نوحّد هنا التأطير المسبوق بالطول (`u64::to_be_bytes`) مع سمة التوقيع `MacVerifier` وحارس **`CsrfGuard<'a, M>`** (بمدة الحياة `'a` للأصل المستعار دون نسخ):
-
-يجمع الحارس `CsrfGuard<'a, M>` بين التحقق من `Origin` ومعرّف الجلسة و`nonce` وبين التأطير المسبوق بالطول (`u64::to_be_bytes`) في بوابة إصدار واحدة؛ فيستحيل تصادم حدود الحقول بين `("a|b", "c")` و`("a", "b|c")`, كما يُرفض أي `session_id` فارغ أو `nonce` يحتوي على `.` قبل التوقيع:
+نوحّد هنا التأطير المسبوق بالطول (`u64::to_be_bytes`) مع سمة التوقيع `MacVerifier` وحارس **`CsrfGuard<'a, M>`** (بمدة الحياة `'a` للأصل الموثوق المستعار دون نسخ). عند استدعاء `issue` نتحقق أولًا من أن الأصل المهيّأ غير فارغ وأن ترويسة `Origin` القادمة في الطلب تطابق `self.allowed_origin` حرفيًا قبل إصدار أي رمز جديد، ثم نتحقق من `session_id` و`nonce` ونؤطّر الحقول بطولها لمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CsrfIssueError {
-    EmptyOrigin, EmptySessionId, InvalidNonce,
+    EmptyOrigin, OriginMismatch, EmptySessionId, InvalidNonce,
 }
 trait MacVerifier {
     fn sign(&self, framed_payload: &[u8]) -> String;
@@ -200,9 +198,14 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     fn new(allowed_origin: &'a str, mac_verifier: M) -> Self {
         Self { allowed_origin, mac_verifier }
     }
-    fn issue(&self, session_id: &str, nonce: &str) -> Result<String, CsrfIssueError> {
+    fn issue(
+        &self, request_origin: &str, session_id: &str, nonce: &str,
+    ) -> Result<String, CsrfIssueError> {
         if self.allowed_origin.is_empty() {
             return Err(CsrfIssueError::EmptyOrigin);
+        }
+        if request_origin != self.allowed_origin {
+            return Err(CsrfIssueError::OriginMismatch);
         }
         if session_id.is_empty() {
             return Err(CsrfIssueError::EmptySessionId);
@@ -210,23 +213,20 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
         if nonce.is_empty() || nonce.contains('.') {
             return Err(CsrfIssueError::InvalidNonce);
         }
-        let framed = frame_csrf_payload(session_id, nonce);
-        let tag = self.mac_verifier.sign(&framed);
+        let tag = self.mac_verifier.sign(&frame_csrf_payload(session_id, nonce));
         Ok(format!("{nonce}.{tag}"))
     }
 }
-let guard = CsrfGuard::new("https://app.example.com", StubHmac);
-assert_ne!(guard.issue("a|b", "c").unwrap(), guard.issue("a", "b|c").unwrap());
-assert_eq!(guard.issue("", "nonce-1"), Err(CsrfIssueError::EmptySessionId));
-assert_eq!(
-    CsrfGuard::new("", StubHmac).issue("sess-1", "nonce-1"),
-    Err(CsrfIssueError::EmptyOrigin)
-);
-assert_eq!(guard.issue("sess-1", ""), Err(CsrfIssueError::InvalidNonce));
-assert_eq!(guard.issue("sess-1", "bad.nonce"), Err(CsrfIssueError::InvalidNonce));
+let origin = "https://app.example.com";
+let guard = CsrfGuard::new(origin, StubHmac);
+assert_ne!(guard.issue(origin, "a|b", "c").unwrap(), guard.issue(origin, "a", "b|c").unwrap());
+assert_eq!(guard.issue("https://evil.example", "s1", "n1"), Err(CsrfIssueError::OriginMismatch));
+assert_eq!(guard.issue(origin, "", "n1"), Err(CsrfIssueError::EmptySessionId));
+assert_eq!(CsrfGuard::new("", StubHmac).issue("", "s1", "n1"), Err(CsrfIssueError::EmptyOrigin));
+assert_eq!(guard.issue(origin, "s1", "bad.nonce"), Err(CsrfIssueError::InvalidNonce));
 ```
 
-تأطير كل حقل بطوله (`8` بايت بترتيب Big-Endian) يجعل تصادم حدود الحقول مستحيلًا، ورفض `session_id` الفارغ يمنع إصدار رموز غير مربوطة بجلسة.
+بذلك يتحقق الحارس `CsrfGuard` فعليًا من مطابقة `Origin` الوارد مع `allowed_origin` قبل التوقيع، ويجعل تأطير كل حقل بطوله (`8` بايت بترتيب Big-Endian) تصادم حدود الحقول مستحيلًا، بينما يمنع رفض `session_id` الفارغ إصدار رموز غير مربوطة بجلسة.
 
 أما عند استلام الطلب المغيّر للحالة، فيجب أن نتحقق أولًا من عدم فراغ الجلسة وتطابق نسختَي الرمز (في ملف تعريف الارتباط والترويسة) بزمن ثابت.
 

@@ -206,6 +206,24 @@ fn l65b_atomic_debit_order_flow_and_checkout_invariants() {
     let expected = u64::MAX - ((u128::from(u64::MAX) * 50) / 100) as u64;
     assert_eq!(big.payable_cents(), expected);
 
+    let mut loyalty = l65b_checkout::Checkout {
+        subtotal_cents: 10_000,
+        discount: None,
+    };
+    assert_eq!(
+        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(10_000)),
+        Err(l65b_checkout::DiscountError::DiscountCapExceeded)
+    );
+    assert_eq!(
+        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(5_001)),
+        Err(l65b_checkout::DiscountError::DiscountCapExceeded)
+    );
+    assert_eq!(
+        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(5_000)),
+        Ok(())
+    );
+    assert_eq!(loyalty.payable_cents(), 5_000);
+
     l65b_coupon_ledger::run();
     let mut l = l65b_coupon_ledger::CouponLedger::new(1);
     assert!(l.redeem("").is_err());

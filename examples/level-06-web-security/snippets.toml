@@ -223,7 +223,7 @@ lesson = "03-csrf-clickjacking-cors-and-cswsh.md"
 needles = ["struct CsrfGuard"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let guard = CsrfGuard::new("
+run_from = "let origin = \"https://app.example.com\";"
 
 [[snippet]]
 module = "l63_verify_csrf"
@@ -779,3 +779,241 @@ needles = ["fn build_recovery_url("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!("
+
+[[snippet]]
+module = "l61_constant_time_eq_demo"
+lesson = "01-authentication-identity-and-ato.md"
+needles = ["fn constant_time_eq_demo("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let valid_match = constant_time_eq_demo("
+
+[[snippet]]
+module = "l61_redacted"
+lesson = "01-authentication-identity-and-ato.md"
+needles = ["struct Redacted<T>(T);", "fn wrap(secret: T)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let api_token = Redacted::wrap("
+
+[[snippet]]
+module = "l61_is_registered_redirect"
+lesson = "01-authentication-identity-and-ato.md"
+needles = ["fn is_registered_redirect("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let allowlist = [\"https://app.example.com/callback\"];"
+
+[[snippet]]
+module = "l61_backoff_secs"
+lesson = "01-authentication-identity-and-ato.md"
+needles = ["fn backoff_secs("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!((backoff_secs(0)"
+
+[[snippet]]
+module = "l61b_burn_challenge"
+lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
+needles = ["fn burn_challenge("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut pending = HashSet::from("
+
+[[snippet]]
+module = "l61b_verify_signed_origin_and_rp"
+lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
+needles = ["fn verify_signed_origin_and_rp("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let expected_rp = [0xAB; 32];"
+
+[[snippet]]
+module = "l61b_verify_flags_and_owner"
+lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
+needles = ["fn verify_flags_and_owner("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    verify_flags_and_owner("
+
+[[snippet]]
+module = "l61b_spray_detector"
+lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
+needles = ["struct SprayDetector"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut detector = SprayDetector::new(3);"
+
+[[snippet]]
+module = "l61c_recovery_tickets"
+lesson = "01c-account-recovery-and-enterprise-identity.md"
+needles = ["mod recovery_tickets"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(std::mem::size_of::<recovery_tickets::InviteAccept>(), 0);"
+
+[[snippet]]
+module = "l61c_mint_ticket"
+lesson = "01c-account-recovery-and-enterprise-identity.md"
+needles = ["fn mint_ticket("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut live_tickets = HashMap::new();"
+
+[[snippet]]
+module = "l61c_redeem_mfa_reset"
+lesson = "01c-account-recovery-and-enterprise-identity.md"
+needles = ["enum RedeemError", "fn redeem_mfa_reset("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut live_tickets = HashMap::from([(7,"
+
+[[snippet]]
+module = "l61c_parse_remember_cookie"
+lesson = "01c-account-recovery-and-enterprise-identity.md"
+needles = ["fn is_valid_cookie_part(", "fn parse_remember_cookie("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(parse_remember_cookie("
+
+[[snippet]]
+module = "l62_page_limit"
+lesson = "02-authorization-idor-and-data-exposure.md"
+needles = ["struct PageLimit(usize);"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(PageLimit::try_new(0)"
+
+[[snippet]]
+module = "l62b_require_capability"
+lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
+needles = ["fn capabilities_for(", "fn require_capability("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(require_capability(Role::Observer"
+
+[[snippet]]
+module = "l62b_check_tenant_and_clearance"
+lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
+needles = ["fn check_tenant_and_clearance("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    check_tenant_and_clearance("
+
+[[snippet]]
+module = "l62b_check_action_context"
+lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
+needles = ["fn check_action_context("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "use {Action as A,"
+
+[[snippet]]
+module = "l63_cors_credentials_mode"
+lesson = "03-csrf-clickjacking-cors-and-cswsh.md"
+needles = ["enum CorsCredentialsMode", "fn allow_wildcard_origin("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(allow_wildcard_origin("
+
+[[snippet]]
+module = "l64_parse_order_clause"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["const fn order_sql(", "fn parse_order_clause("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(parse_order_clause("
+
+[[snippet]]
+module = "l64_join_confined_path"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["fn join_confined_path("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    join_confined_path("
+
+[[snippet]]
+module = "l64_build_pdfinfo_command"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["fn build_pdfinfo_command("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let command = build_pdfinfo_command("
+
+[[snippet]]
+module = "l64_crc32_ieee"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["const fn crc32_ieee("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(crc32_ieee("
+
+[[snippet]]
+module = "l64_welcome_template"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["struct WelcomeTemplate<'a>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let rendered = WelcomeTemplate"
+
+[[snippet]]
+module = "l64_role_payload"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["struct RolePayload", "fn parse_role_payload("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l64_json_and_log_hygiene"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["const JS_MAX_SAFE_INTEGER", "fn sanitize_log_field("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(!requires_string_in_json("
+
+[[snippet]]
+module = "l65b_normalize_idempotency_key"
+lesson = "05b-cache-poisoning-and-race-conditions.md"
+needles = ["fn normalize_idempotency_key("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(normalize_idempotency_key("
+
+[[snippet]]
+module = "l65c_safe_path_segment"
+lesson = "05c-routing-webhooks-and-graphql-security.md"
+needles = ["fn safe_path_segment(", "fn encode_query_param("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(safe_path_segment("
+
+[[snippet]]
+module = "l65c_graphql_multiplicative_cost"
+lesson = "05c-routing-webhooks-and-graphql-security.md"
+needles = ["fn graphql_multiplicative_cost("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(graphql_multiplicative_cost("
+
+[[snippet]]
+module = "l65c_check_graphql_limits"
+lesson = "05c-routing-webhooks-and-graphql-security.md"
+needles = ["fn check_graphql_limits("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(check_graphql_limits("
+
+[[snippet]]
+module = "l66_infra_dns_iis_caa"
+lesson = "06-infrastructure-dos-and-patch-bypass.md"
+needles = ["fn is_dangling_cname(", "fn reject_iis_tilde(", "fn has_critical_unknown_tag("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(is_dangling_cname("
+
+[[snippet]]
+module = "l67_dispatch_llm_tool"
+lesson = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
+needles = ["fn dispatch_llm_tool("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    dispatch_llm_tool("

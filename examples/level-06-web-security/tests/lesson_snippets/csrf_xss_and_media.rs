@@ -66,10 +66,18 @@ fn l63_csrf_signing_guard_verify_fetch_and_cors_parity() {
     );
 
     l63_csrf_guard::run();
-    let g = CsrfGuard::new("https://app.example.com", StubHmac);
-    assert_ne!(g.issue("a|b", "c").unwrap(), g.issue("a", "b|c").unwrap());
-    assert_eq!(g.issue("", "n1"), Err(CsrfIssueError::EmptySessionId));
-    assert_eq!(g.issue("s1", "a.b"), Err(CsrfIssueError::InvalidNonce));
+    let origin = "https://app.example.com";
+    let g = CsrfGuard::new(origin, StubHmac);
+    assert_ne!(
+        g.issue(origin, "a|b", "c").unwrap(),
+        g.issue(origin, "a", "b|c").unwrap()
+    );
+    assert_eq!(
+        g.issue("https://evil.example", "s1", "n1"),
+        Err(CsrfIssueError::OriginMismatch)
+    );
+    assert_eq!(g.issue(origin, "", "n1"), Err(CsrfIssueError::EmptySessionId));
+    assert_eq!(g.issue(origin, "s1", "a.b"), Err(CsrfIssueError::InvalidNonce));
 
     l63_verify_csrf::run();
     let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
@@ -217,14 +225,10 @@ async fn l63_transfer_cookie_auth_and_strict_cors_layer_parity() {
 
 #[test]
 fn l64_xss_ammonia_context_encoding_and_serde_duplicate_key_parity() {
-    #[derive(Debug, Deserialize)]
-    struct RolePayload {
-        role: String,
-    }
-    let valid: RolePayload = serde_json::from_str(r#"{"role":"user"}"#).unwrap();
+    let valid = l64_role_payload::parse_role_payload(r#"{"role":"user"}"#).unwrap();
     assert_eq!(valid.role, "user");
     let dup = r#"{"role":"user","role":"admin"}"#;
-    let err = serde_json::from_str::<RolePayload>(dup).unwrap_err();
+    let err = l64_role_payload::parse_role_payload(dup).unwrap_err();
     assert!(err.to_string().contains("duplicate field"));
     let val: serde_json::Value = serde_json::from_str(dup).unwrap();
     assert_eq!(val["role"], "admin");
@@ -247,13 +251,13 @@ fn l64_xss_ammonia_context_encoding_and_serde_duplicate_key_parity() {
     assert_eq!(
         l64_encode_for_context::encode_for_context(
             l64_encode_for_context::OutputContext::JsString,
-            "a\u{2028}b</script>"
+            "a\r\nb\u{2028}c\u{2029}</script>"
         ),
-        r"a\nb\u003C/script\u003E"
+        r"a\r\nb\u2028c\u2029\u003C/script\u003E"
     );
     assert_eq!(
-        l64_encode_for_context::escape_js_string("a\u{2028}b</script>"),
-        r"a\nb\u003C/script\u003E"
+        l64_encode_for_context::escape_js_string("a\r\nb\u{2028}c\u{2029}</script>"),
+        r"a\r\nb\u2028c\u2029\u003C/script\u003E"
     );
 }
 
@@ -384,14 +388,20 @@ fn l64_image_upload_png_ihdr_and_jpeg_sof_hardening() {
         validate_upload("avatar.jpg", &jpeg, 4_096, 25_000_000),
         Ok(("image/jpeg", "attachment", "nosniff"))
     );
-    assert_eq!(
-        validate_upload("../evil.jpg", &jpeg, 4_096, 25_000_000),
-        Err(UploadGuardError::InvalidFilename)
-    );
-    assert_eq!(
-        validate_upload("bad\x00name.jpg", &jpeg, 4_096, 25_000_000),
-        Err(UploadGuardError::InvalidFilename)
-    );
+    for bad_name in [
+        "../evil.jpg",
+        "bad\x00name.jpg",
+        ".",
+        "   ",
+        "C:evil.jpg",
+        "avatar.jpg:ads",
+    ] {
+        assert_eq!(
+            validate_upload(bad_name, &jpeg, 4_096, 25_000_000),
+            Err(UploadGuardError::InvalidFilename),
+            "validate_upload must reject {bad_name:?}"
+        );
+    }
     assert!(matches!(
         validate_upload("avatar.png", b"<svg onload=alert(1)>", 4_096, 25_000_000),
         Err(UploadGuardError::RejectedImage(_))

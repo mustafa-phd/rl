@@ -195,4 +195,184 @@ fn l65_to_l67_markdown_parity_invariants() {
     assert!(!L67_MD.contains(".leak()"));
     assert!(!L67_MD.contains("fn verify(uid: u32, ro_fs: bool)"));
     assert!(!L67_MD.contains("؟\n---") && !L67_MD.contains("---\n\n---"));
+    assert!(L67_MD.contains("36") && L67_MD.contains("31") && L67_MD.contains("67"));
+}
+
+#[path = "omitted_auth_and_access.rs"]
+mod omitted_auth_and_access;
+#[path = "omitted_web_and_infra.rs"]
+mod omitted_web_and_infra;
+
+const SNIPPETS_TOML: &str = include_str!("../../snippets.toml");
+
+const LEVEL6_LESSONS: [(&str, &str); 12] = [
+    ("01-authentication-identity-and-ato.md", L61_MD),
+    ("01b-passkeys-argon2id-and-mfa-hardening.md", L61B_MD),
+    (
+        "01c-account-recovery-and-enterprise-identity.md",
+        L61C_MD,
+    ),
+    ("02-authorization-idor-and-data-exposure.md", L62_MD),
+    (
+        "02b-rbac-abac-rebac-and-policy-engines.md",
+        L62B_MD,
+    ),
+    ("03-csrf-clickjacking-cors-and-cswsh.md", L63_MD),
+    (
+        "04-injection-xss-file-upload-and-parsing.md",
+        L64_MD,
+    ),
+    (
+        "05-protocol-ssrf-and-request-smuggling.md",
+        L65_MD,
+    ),
+    (
+        "05b-cache-poisoning-and-race-conditions.md",
+        L65B_MD,
+    ),
+    (
+        "05c-routing-webhooks-and-graphql-security.md",
+        L65C_MD,
+    ),
+    ("06-infrastructure-dos-and-patch-bypass.md", L66_MD),
+    (
+        "07-owasp-2020-2026-matrix-and-rust-defenses.md",
+        L67_MD,
+    ),
+];
+
+fn unescape_toml_basic_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut buf = String::new();
+        while let Some(inner) = chars.next() {
+            if inner == '\\' {
+                buf.push('\\');
+                if let Some(escaped) = chars.next() {
+                    buf.push(escaped);
+                }
+            } else if inner == '"' {
+                break;
+            } else {
+                buf.push(inner);
+            }
+        }
+        items.push(unescape_toml_basic_string(&buf));
+    }
+    items
+}
+
+fn parse_manifest_entries() -> Vec<(String, Vec<String>)> {
+    let mut entries = Vec::new();
+    let mut current_lesson: Option<String> = None;
+    let mut current_needles: Option<Vec<String>> = None;
+
+    for line in SNIPPETS_TOML.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[snippet]]" {
+            if let (Some(lesson), Some(needles)) = (current_lesson.take(), current_needles.take()) {
+                entries.push((lesson, needles));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("lesson = ") {
+            if let Some(val) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                current_lesson = Some(val.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("needles = ") {
+            current_needles = Some(parse_toml_string_array(rest));
+        }
+    }
+    if let (Some(lesson), Some(needles)) = (current_lesson, current_needles) {
+        entries.push((lesson, needles));
+    }
+    entries
+}
+
+#[test]
+fn l6_snippets_manifest_covers_all_substantive_rust_blocks() {
+    let manifest_entries = parse_manifest_entries();
+    let mut missing = Vec::new();
+
+    for (lesson_file, md) in LEVEL6_LESSONS {
+        let lesson_needles: Vec<&[String]> = manifest_entries
+            .iter()
+            .filter(|(lesson, _)| lesson == lesson_file)
+            .map(|(_, needles)| needles.as_slice())
+            .collect();
+
+        let mut in_block = false;
+        let mut fence_info = String::new();
+        let mut start_line = 0usize;
+        let mut buf = String::new();
+        let mut last_heading = String::new();
+
+        for (idx, line) in md.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim();
+            if !in_block {
+                if trimmed.starts_with('#') {
+                    last_heading = trimmed.to_string();
+                }
+                if let Some(info) = trimmed.strip_prefix("```rust") {
+                    in_block = true;
+                    fence_info = info.trim().to_string();
+                    start_line = line_no;
+                    buf.clear();
+                }
+            } else if trimmed == "```" {
+                in_block = false;
+                let matched = lesson_needles
+                    .iter()
+                    .any(|needles| needles.iter().all(|n| buf.contains(n.as_str())));
+                if matched {
+                    continue;
+                }
+                let bad_demo_marker = concat!("/", "/ ", '\u{274C}');
+                let is_near_miss = last_heading.contains("Near-Miss")
+                    || fence_info.contains("compile_fail")
+                    || buf.contains(bad_demo_marker);
+                let is_predict_output_quiz = last_heading.contains("توقّع النتيجة");
+                if !is_near_miss && !is_predict_output_quiz {
+                    let preview = buf.lines().next().unwrap_or("").trim();
+                    missing.push(format!("{lesson_file}:L{start_line} ({preview})"));
+                }
+            } else {
+                buf.push_str(line);
+                buf.push('\n');
+            }
+        }
+    }
+
+    assert!(
+        missing.is_empty(),
+        "Found substantive non-vulnerable Level 6 Rust blocks omitted from snippets.toml:\n{}",
+        missing.join("\n")
+    );
 }
