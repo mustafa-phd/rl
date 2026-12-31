@@ -436,8 +436,7 @@ println!("match={} | wrong={}", ct_match(challenge, challenge), ct_match(challen
 mod oidc_policy {
     #[derive(Debug, PartialEq, Eq)]
     pub enum OidcError {
-        EmptyState, EmptyNonce, EmptyIssuer,
-        EmptyAudience, ExcessiveLeeway, ZeroMaxTtl,
+        EmptyState, EmptyNonce, EmptyIssuer, EmptyAudience, ExcessiveLeeway, ZeroMaxTtl,
     }
     pub struct OidcValidationPolicy<'a> {
         expected_state: &'a str, expected_nonce: &'a str, expected_iss: &'a str,
@@ -448,38 +447,39 @@ mod oidc_policy {
             expected_state: &'a str, expected_nonce: &'a str, expected_iss: &'a str,
             expected_aud: &'a str, now_unix: u64, leeway_secs: u64, max_ttl_secs: u64,
         ) -> Result<Self, OidcError> {
-            for (val, err) in [
+            if let Some((_, err)) = [
                 (expected_state, OidcError::EmptyState), (expected_nonce, OidcError::EmptyNonce),
                 (expected_iss, OidcError::EmptyIssuer), (expected_aud, OidcError::EmptyAudience),
-            ] {
-                if val.trim().is_empty() {
-                    return Err(err);
-                }
+            ].into_iter().find(|(val, _)| val.trim().is_empty()) {
+                return Err(err);
             }
-            if leeway_secs > 30 || max_ttl_secs == 0 {
-                return Err(if max_ttl_secs == 0 {
-                    OidcError::ZeroMaxTtl
-                } else { OidcError::ExcessiveLeeway });
+            match (max_ttl_secs, leeway_secs) {
+                (0, _) => return Err(OidcError::ZeroMaxTtl),
+                (_, 31..) => return Err(OidcError::ExcessiveLeeway),
+                _ => {}
             }
-            Ok(Self {
-                expected_state, expected_nonce, expected_iss, expected_aud,
-                now_unix, leeway_secs, max_ttl_secs,
-            })
+            Ok(Self { expected_state, expected_nonce, expected_iss, expected_aud,
+                now_unix, leeway_secs, max_ttl_secs })
+        }
+        pub fn verify_callback(
+            &self, state: &str, nonce: &str, iss: &str, aud: &str, exp: u64,
+        ) -> bool {
+            state == self.expected_state && nonce == self.expected_nonce
+                && iss == self.expected_iss && aud == self.expected_aud
+                && exp.saturating_add(self.leeway_secs) >= self.now_unix
+                && exp <= self.now_unix.saturating_add(self.max_ttl_secs)
         }
     }
 }
 use oidc_policy::{OidcError, OidcValidationPolicy};
-let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-assert!(OidcValidationPolicy::strict("st1", "nc1", "https://idp", "app", now, 15, 300).is_ok());
-assert_eq!(
-    OidcValidationPolicy::strict("st1", " ", "https://idp", "app", now, 15, 300).err(),
-    Some(OidcError::EmptyNonce),
-);
+let policy = OidcValidationPolicy::strict("st1", "nc1", "idp", "app", 100, 15, 300).unwrap();
+assert!(policy.verify_callback("st1", "nc1", "idp", "app", 160));
+assert!(!policy.verify_callback("bad", "nc1", "idp", "app", 160));
+let bad = OidcValidationPolicy::strict("st1", " ", "idp", "app", 100, 15, 300);
+assert_eq!(bad.err(), Some(OidcError::EmptyNonce));
 ```
 
-إخفاء الحقول داخل `mod oidc_policy` يمنع بناءها مباشرة (خطأ حقل خاص)، ويفرض `strict` المعاملات السبعة معًا مع خطأ مهيكل `OidcError` يميّز سبب الرفض بدقة (`EmptyNonce`، `ExcessiveLeeway`، `ZeroMaxTtl`) بدل `Option` صامت؛ راجع التنفيذ المرجعي الكامل في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs).
-
-لكن ماذا لو لم يكن هناك متصفح أصلًا — كخادم يتحدث مع خادم آخر أو سكربت سطر أوامر؟ لنجمع الصورة الكاملة في مصفوفة اختيار واضحة.
+إخفاء الحقول داخل `mod oidc_policy` يمنع بناءها مباشرة (خطأ حقل خاص)، ويفرض `strict` المعاملات السبعة معًا مع خطأ مهيكل `OidcError` (`EmptyNonce`، `ExcessiveLeeway`، `ZeroMaxTtl`)؛ راجع [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs). لكن ماذا لو لم يكن هناك متصفح أصلًا؟ لنجمع الصورة في مصفوفة اختيار واضحة.
 
 ---
 

@@ -87,7 +87,7 @@ _COMPANION_DOC_DIRS = frozenset(RUST_WORKSPACE_ROOTS)
 
 def _is_glossing_target(rel: pathlib.PurePath) -> bool:
     """Return True for root README.md, recursive track docs/exercises, and companion READMEs."""
-    if rel.suffix != ".md":
+    if rel.suffix != ".md" or "target" in rel.parts:
         return False
     if len(rel.parts) == 1:
         return rel.name == "README.md"

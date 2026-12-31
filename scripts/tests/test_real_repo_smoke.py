@@ -508,7 +508,7 @@ class TestRealRepoSmoke(unittest.TestCase):
             verify_glossary_registry_parity,
         )
 
-        all_files = sorted(REPO_ROOT.rglob("*.md"))
+        all_files = list(self._snapshot.md_files_under(REPO_ROOT))
         errors: list[str] = []
         verify_glossary_registry_parity(REPO_ROOT, errors)
         verify_prose_acronym_coverage(REPO_ROOT, all_files, errors)

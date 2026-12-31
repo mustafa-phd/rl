@@ -76,9 +76,7 @@ fn expr_discards_audit_log_stmt(expr: &Expr, has_semi: bool) -> Option<&'static 
             None
         }
         Expr::MethodCall(mc)
-            if has_semi
-                && mc.method == "ok"
-                && expr_calls_append_audit_log(&mc.receiver) =>
+            if has_semi && mc.method == "ok" && expr_calls_append_audit_log(&mc.receiver) =>
         {
             Some(".ok();")
         }

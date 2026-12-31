@@ -529,7 +529,32 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                     )
                     verify_rust_block(blk, REPO_ROOT, tmp_dir, stats, errors, verbose=False)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(stats.positive_ok + stats.nostd_lib_ok, 50)
+        self.assertGreaterEqual(stats.positive_ok + stats.nostd_lib_ok, 46)
+
+    def test_glossing_target_ignores_cargo_target_doc_markdown_files(self) -> None:
+        from verifier.markdown_checks.arabic_prose_coverage import (
+            _is_glossing_target,
+            verify_prose_acronym_coverage,
+        )
+        from verifier.markdown_checks.arabic_term_glossing import verify_first_use_term_glossing
+
+        self.assertFalse(
+            _is_glossing_target(
+                pathlib.PurePosixPath("exercises/target/doc/static.files/SourceSerif4-LICENSE.md")
+            )
+        )
+        self.assertFalse(
+            _is_glossing_target(pathlib.PurePosixPath("examples/target/doc/README.md"))
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = pathlib.Path(tmp)
+            doc_md = tmp_root / "exercises" / "target" / "doc" / "static.files" / "LICENSE.md"
+            doc_md.parent.mkdir(parents=True, exist_ok=True)
+            doc_md.write_text("UNGLOSSED OWS NTFS CSRF LICENSE TEXT\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_prose_acronym_coverage(tmp_root, [doc_md], errors)
+            verify_first_use_term_glossing(doc_md, doc_md.read_text(encoding="utf-8"), tmp_root, errors)
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

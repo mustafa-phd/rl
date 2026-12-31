@@ -433,8 +433,11 @@ impl I2c for MockI2c {
     }
 }
 
-assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x48 }), Ok(400));
-assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x49 }), Err(I2cError::Nack));
+#[test]
+fn mock_i2c_reads_temp_and_propagates_nack() {
+    assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x48 }), Ok(400));
+    assert_eq!(read_temp_raw(&mut MockI2c { expected_addr: 0x49 }), Err(I2cError::Nack));
+}
 ```
 
 **ماذا يثبت اختبار `MockI2c`؟** يحافظ المشغّل على النوع المرتبط `B::Error` كاملًا (`I2cError`)؛ فيقبل المحاكي العنوان `0x48` مع السجل `[0x00]` ويعيد `[0x01, 0x90]` (`Ok(400)` بـ `Big-Endian`)، ويرفض العنوان الخاطئ `0x49` بـ `Err(I2cError::Nack)`.

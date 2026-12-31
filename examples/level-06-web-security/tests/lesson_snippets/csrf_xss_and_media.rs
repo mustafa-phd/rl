@@ -76,8 +76,14 @@ fn l63_csrf_signing_guard_verify_fetch_and_cors_parity() {
         g.issue("https://evil.example", "s1", "n1"),
         Err(CsrfIssueError::OriginMismatch)
     );
-    assert_eq!(g.issue(origin, "", "n1"), Err(CsrfIssueError::EmptySessionId));
-    assert_eq!(g.issue(origin, "s1", "a.b"), Err(CsrfIssueError::InvalidNonce));
+    assert_eq!(
+        g.issue(origin, "", "n1"),
+        Err(CsrfIssueError::EmptySessionId)
+    );
+    assert_eq!(
+        g.issue(origin, "s1", "a.b"),
+        Err(CsrfIssueError::InvalidNonce)
+    );
 
     l63_verify_csrf::run();
     let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());

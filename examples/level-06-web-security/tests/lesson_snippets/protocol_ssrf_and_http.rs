@@ -367,7 +367,6 @@ fn l65_is_safe_h2_pair_rfc9113_guards() {
 
 #[test]
 fn l65_http2_downgrade_smuggling_guards() {
-
     assert!(
         validate_h2_downgrade_headers(
             &[(":authority", "api.example.com"), ("content-length", "+5")],

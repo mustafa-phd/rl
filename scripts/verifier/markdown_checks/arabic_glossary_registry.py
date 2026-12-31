@@ -395,6 +395,7 @@ PROSE_SINGLE_WORD_EXEMPTIONS: frozenset[str] = frozenset(
         "Rust",
         "Linux",
         "Unix",
+        "Windows",
         "Python",
         "Intel",
         "Chromium",

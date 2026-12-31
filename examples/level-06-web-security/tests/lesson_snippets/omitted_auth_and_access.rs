@@ -46,7 +46,10 @@ fn l61_and_l61b_omitted_security_snippets_behavioral_parity() {
 
     l61b_burn_challenge::run();
     let mut pending = HashSet::from(["c-1"]);
-    assert_eq!(l61b_burn_challenge::burn_challenge(&mut pending, "c-1"), Ok(()));
+    assert_eq!(
+        l61b_burn_challenge::burn_challenge(&mut pending, "c-1"),
+        Ok(())
+    );
     assert_eq!(
         l61b_burn_challenge::burn_challenge(&mut pending, "c-1"),
         Err(l61b_burn_challenge::ChallengeError::UnknownOrReplayed)
