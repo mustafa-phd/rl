@@ -95,19 +95,37 @@ def _prewarm_standard_audit_cache(
             *_matching_exercise_crate_dirs(repo_root, only_levels),
         ]
         scoped_crate_ids = [snapshot_rel_posix(d, repo_root) for d in scoped_dirs]
-    cli_mod.prewarm_snapshot_snippets(  # type: ignore[attr-defined]
-        snapshot,
-        prewarm_bodies,
-        include_security_checks=True,
-        include_rs_files=(not only_levels) or bool(scoped_crate_ids),
-        rs_crate_ids=scoped_crate_ids,
+    extra_ast_reqs: List[tuple[str, tuple[str, ...], bool, Optional[str]]] = (
+        _collect_extra_ast_prewarm_requests(snapshot) if not only_levels else []
     )
+    used_unified_extra = False
+    try:
+        cli_mod.prewarm_snapshot_snippets(  # type: ignore[attr-defined]
+            snapshot,
+            prewarm_bodies,
+            include_security_checks=True,
+            include_rs_files=(not only_levels) or bool(scoped_crate_ids),
+            rs_crate_ids=scoped_crate_ids,
+            extra_ast_requests=extra_ast_reqs,
+        )
+        used_unified_extra = True
+    except TypeError:
+        cli_mod.prewarm_snapshot_snippets(  # type: ignore[attr-defined]
+            snapshot,
+            prewarm_bodies,
+            include_security_checks=True,
+            include_rs_files=(not only_levels) or bool(scoped_crate_ids),
+            rs_crate_ids=scoped_crate_ids,
+        )
     if not only_levels:
         drill_literals = collect_exercise_drill_prewarm_literals(
             repo_root, skip_compile=skip_compile
         )
-        extra_ast_reqs = _collect_extra_ast_prewarm_requests(snapshot)
-        prewarm_extra_audit_inputs(snapshot, drill_literals, extra_ast_reqs)
+        prewarm_extra_audit_inputs(
+            snapshot,
+            drill_literals,
+            () if used_unified_extra else extra_ast_reqs,
+        )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
