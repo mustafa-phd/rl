@@ -156,8 +156,17 @@ impl LoginRateLimiter {
     }
 
     /// يزيل السجلات المنتهية صلاحيتها عند `now_unix` من جدولي الحسابات و IP بزمن `O(k log n)`.
+    ///
+    /// يتحقق أولًا من عدم فيضان مهل نافذة العدّ والقفل قبل تقديم العلامة المائية الرتيبة
+    /// حتى لا يسمّم طابع زمني فائض (`u64::MAX`) الطلبات اللاحقة.
     pub fn prune_expired(&mut self, now_unix: u64) {
-        let effective_now = self.watermark.observe(now_unix);
+        let effective_now = self.watermark.effective_now(now_unix);
+        if Self::validate_policy_deadlines(effective_now, self.ip_records.policy()).is_err()
+            || Self::validate_policy_deadlines(effective_now, self.account_policy).is_err()
+        {
+            return;
+        }
+        let effective_now = self.watermark.observe(effective_now);
         self.records.prune_expired(effective_now);
         self.ip_records.prune_expired(effective_now);
     }

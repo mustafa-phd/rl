@@ -320,6 +320,9 @@ fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'st
                     symbols.extend([type_name, method_name]);
                 }
             }
+            if let Some(delegate) = spec.delegate_method {
+                symbols.push(delegate);
+            }
             symbols.extend(spec.allowed_ct_helpers.iter().copied());
         }
         _ => {}
@@ -433,18 +436,7 @@ pub(super) fn eval_security_and_custom_rule(
         }
         #[cfg(feature = "taint")]
         ContractRule::RequireTaintedCtCheck(spec) => {
-            security_rules::legacy_guards::eval_tainted_ct_check(
-                parsed,
-                label,
-                spec.target,
-                &spec.secret_param_indices,
-                &spec.extra_secret_seeds,
-                &spec.secret_producers,
-                &spec.secret_fields,
-                &spec.allowed_ct_helpers,
-                spec.allow_inline_ct,
-                spec.allow_unique_helper_def,
-            )
+            security_rules::legacy_guards::eval_tainted_ct_check(parsed, label, spec)
         }
         ContractRule::Custom(check) => check(parsed, raw_src),
         _ => unreachable!(),

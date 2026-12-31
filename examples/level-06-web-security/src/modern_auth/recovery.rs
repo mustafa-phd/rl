@@ -346,8 +346,13 @@ impl RecoveryService {
         let user_key = token.user_id.to_be_bytes();
 
         let effective_now = self.active_email_verifies.effective_now(now_unix);
-        let TtlEntry::Occupied(active_occ) =
-            self.active_email_verifies.entry_live(&user_key, now_unix)
+        let used_deadline = self
+            .used_tokens
+            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
+            .map_err(|_| RecoveryError::InvalidTtl)?;
+        let TtlEntry::Occupied(active_occ) = self
+            .active_email_verifies
+            .entry_live(&user_key, effective_now)
         else {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         };
@@ -355,10 +360,6 @@ impl RecoveryService {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
 
-        let used_deadline = self
-            .used_tokens
-            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
-            .map_err(|_| RecoveryError::InvalidTtl)?;
         let used_now = self.used_tokens.effective_now(effective_now);
         let TtlEntry::Vacant(used_vac) = self
             .used_tokens
@@ -396,8 +397,13 @@ impl RecoveryService {
         let user_key = token.user_id.to_be_bytes();
 
         let effective_now = self.active_password_resets.effective_now(now_unix);
-        let TtlEntry::Occupied(active_occ) =
-            self.active_password_resets.entry_live(&user_key, now_unix)
+        let used_deadline = self
+            .used_tokens
+            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
+            .map_err(|_| RecoveryError::InvalidTtl)?;
+        let TtlEntry::Occupied(active_occ) = self
+            .active_password_resets
+            .entry_live(&user_key, effective_now)
         else {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         };
@@ -405,10 +411,6 @@ impl RecoveryService {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
 
-        let used_deadline = self
-            .used_tokens
-            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
-            .map_err(|_| RecoveryError::InvalidTtl)?;
         let used_now = self.used_tokens.effective_now(effective_now);
         let TtlEntry::Vacant(used_vac) = self
             .used_tokens

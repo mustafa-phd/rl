@@ -33,6 +33,7 @@ pub(crate) struct TaintedCtSpec {
     pub allowed_ct_helpers: Vec<&'static str>,
     pub allow_inline_ct: bool,
     pub allow_unique_helper_def: bool,
+    pub delegate_method: Option<&'static str>,
 }
 
 pub(crate) fn fn_or_local_callees_have_loop_early_exit(
@@ -241,70 +242,208 @@ pub(crate) fn eval_spectre_masked_lookup(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+fn verify_sibling_delegation_call(
+    parsed: &ParsedSource,
+    label: &str,
+    body: &FnBody<'_>,
+    target_label: &str,
+    type_name: &'static str,
+    delegate_name: &'static str,
+    spec: &TaintedCtSpec,
+) -> Result<(), String> {
+    let is_type_call = body.contains_method_call(delegate_name)
+        || body.contains_reachable_associated_call("Self", delegate_name)
+        || body.contains_reachable_associated_call(type_name, delegate_name);
+    let receiver_ok = !body.has_receiver_param()
+        || body.has_call_with_tainted_arg(&[delegate_name], &["self"], &[], &[]);
+    if !(body.contains_reachable_call_in_source(parsed, delegate_name)
+        && is_type_call
+        && receiver_ok)
+    {
+        return Err(format!(
+            "{target_label} في `{label}` يجب أن تفوّض فعليًا إلى `{type_name}::{delegate_name}` في مسار قابل للوصول"
+        ));
+    }
+
+    if !spec.secret_param_indices.is_empty() {
+        let receiver_offset = usize::from(body.has_receiver_param());
+        let sig_indices: Vec<usize> = spec
+            .secret_param_indices
+            .iter()
+            .map(|&idx| idx.saturating_add(receiver_offset))
+            .collect();
+        let required_params = body
+            .resolve_positional_param_idents(&sig_indices)
+            .map_err(|reason| format!("{target_label} في `{label}`: {reason}"))?;
+        for param in &required_params {
+            if !body.has_call_with_tainted_arg(&[delegate_name], &[param.as_str()], &[], &[]) {
+                return Err(format!(
+                    "{target_label} في `{label}` يجب أن تمرّر المعامل السري `{param}` إلى `{type_name}::{delegate_name}` دون استدعاءات وهمية"
+                ));
+            }
+        }
+    } else {
+        let typed_param_count = body.sig().map_or(0, |sig| {
+            sig.inputs
+                .iter()
+                .filter(|arg| matches!(arg, syn::FnArg::Typed(_)))
+                .count()
+        });
+        let named_params = body.param_names();
+        if typed_param_count > 0 && named_params.len() < typed_param_count {
+            return Err(format!(
+                "{target_label} في `{label}` يجب أن تمرّر معاملاتها المُسمّاة فعليًا إلى `{type_name}::{delegate_name}` دون تجاهلها"
+            ));
+        }
+        for param in &named_params {
+            if !body.has_call_with_tainted_arg(&[delegate_name], &[param.as_str()], &[], &[]) {
+                return Err(format!(
+                    "{target_label} في `{label}` يجب أن تمرّر المعامل `{param}` إلى `{type_name}::{delegate_name}` دون استدعاءات وهمية"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn evaluate_delegate_spec(
+    parsed: &ParsedSource,
+    label: &str,
+    spec: &TaintedCtSpec,
+) -> Option<Result<(), String>> {
+    let (
+        TargetKind::Method {
+            type_name,
+            method_name,
+        },
+        Some(delegate_name),
+    ) = (spec.target, spec.delegate_method)
+    else {
+        return None;
+    };
+    if delegate_name == method_name {
+        return None;
+    }
+    let delegate_spec = TaintedCtSpec {
+        target: TargetKind::Method {
+            type_name,
+            method_name: delegate_name,
+        },
+        secret_param_indices: spec.secret_param_indices.clone(),
+        extra_secret_seeds: spec.extra_secret_seeds.clone(),
+        secret_producers: spec.secret_producers.clone(),
+        secret_fields: spec.secret_fields.clone(),
+        allowed_ct_helpers: spec.allowed_ct_helpers.clone(),
+        allow_inline_ct: spec.allow_inline_ct,
+        allow_unique_helper_def: spec.allow_unique_helper_def,
+        delegate_method: None,
+    };
+    Some(eval_tainted_ct_check(parsed, label, &delegate_spec))
+}
+
+fn body_has_tainted_short_circuit(
+    parsed: &ParsedSource,
+    body: &FnBody<'_>,
+    spec: &TaintedCtSpec,
+    delegate_ok: bool,
+    seed_refs: &[&str],
+    safe_refs: &[&str],
+) -> bool {
+    let only_verified_delegate_in_file = match (spec.delegate_method, delegate_ok) {
+        (Some(delegate_name), true) => {
+            let mut local_fns = Vec::new();
+            collect_item_fn_names(&parsed.file().items, &mut local_fns);
+            !local_fns.iter().any(|name| {
+                name != delegate_name
+                    && !safe_refs.contains(&name.as_str())
+                    && body.contains_call(name)
+            })
+        }
+        _ => false,
+    };
+    if only_verified_delegate_in_file {
+        body.has_short_circuit_on_tainted_bindings(
+            seed_refs,
+            &spec.secret_producers,
+            &spec.secret_fields,
+            safe_refs,
+        )
+    } else {
+        parsed.fn_has_short_circuit_with_helpers(
+            body,
+            seed_refs,
+            &spec.secret_producers,
+            &spec.secret_fields,
+            safe_refs,
+        )
+    }
+}
+
 pub(crate) fn eval_tainted_ct_check(
     parsed: &ParsedSource,
     label: &str,
-    target: TargetKind,
-    secret_param_indices: &[usize],
-    extra_secret_seeds: &[&str],
-    secret_producers: &[&str],
-    secret_fields: &[&str],
-    allowed_ct_helpers: &[&str],
-    allow_inline_ct: bool,
-    allow_unique_helper_def: bool,
+    spec: &TaintedCtSpec,
 ) -> Result<(), String> {
-    if allow_inline_ct {
+    if spec.allow_inline_ct {
         check_black_box_shadowing(parsed, label)?;
     }
-    let policy = if allow_unique_helper_def {
+    let policy = if spec.allow_unique_helper_def {
         FnDefPolicy::AllowUniqueMethodOrTopLevelFn
     } else {
         FnDefPolicy::ForbidAllFnDefs
     };
-    let allowed_paths: Vec<[&str; 2]> = allowed_ct_helpers.iter().map(|&h| ["crate", h]).collect();
+    let allowed_paths: Vec<[&str; 2]> = spec
+        .allowed_ct_helpers
+        .iter()
+        .map(|&h| ["crate", h])
+        .collect();
     let allowed_slices: Vec<&[&str]> = allowed_paths.iter().map(|p| p.as_slice()).collect();
     check_symbol_shadowing(
         parsed,
         label,
-        allowed_ct_helpers,
+        &spec.allowed_ct_helpers,
         policy,
         UseImportPolicy::std_globs_and_paths(&allowed_slices),
         "استدعِ دوال المقارنة ثابتة الزمن المعتمدة مباشرةً دون تظليلها.",
     )?;
-    let (body, target_label) = resolve_target(parsed, label, target)?;
-    let mut local_guarded = Vec::with_capacity(allowed_ct_helpers.len() + 1);
-    if allow_inline_ct {
+    let (body, target_label) = resolve_target(parsed, label, spec.target)?;
+    let mut local_guarded = Vec::with_capacity(spec.allowed_ct_helpers.len() + 2);
+    if spec.allow_inline_ct {
         local_guarded.push("black_box");
     }
-    local_guarded.extend_from_slice(allowed_ct_helpers);
+    local_guarded.extend_from_slice(&spec.allowed_ct_helpers);
+    if let Some(delegate_name) = spec.delegate_method {
+        local_guarded.push(delegate_name);
+    }
     check_fn_local_shadowing(&body, &target_label, &local_guarded)?;
 
     let params = body.param_names();
     let mut seed_refs: Vec<&str> = Vec::with_capacity(
-        secret_param_indices
+        spec.secret_param_indices
             .len()
-            .saturating_add(extra_secret_seeds.len()),
+            .saturating_add(spec.extra_secret_seeds.len()),
     );
-    for &idx in secret_param_indices {
+    for &idx in &spec.secret_param_indices {
         if let Some(p) = params.get(idx)
             && !seed_refs.contains(&p.as_str())
         {
             seed_refs.push(p.as_str());
         }
     }
-    for &extra in extra_secret_seeds {
+    for &extra in &spec.extra_secret_seeds {
         if !seed_refs.contains(&extra) {
             seed_refs.push(extra);
         }
     }
 
-    let mut safe_owned: Vec<String> = allowed_ct_helpers
+    let mut safe_owned: Vec<String> = spec
+        .allowed_ct_helpers
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-    if allow_inline_ct {
-        let root_name = match target {
+    if spec.allow_inline_ct {
+        let root_name = match spec.target {
             TargetKind::FreeFn { fn_name } => fn_name,
             TargetKind::Method { method_name, .. } => method_name,
         };
@@ -314,15 +453,16 @@ pub(crate) fn eval_tainted_ct_check(
             }
         }
     }
+    let delegate_check = evaluate_delegate_spec(parsed, label, spec);
+    let delegate_ok = matches!(delegate_check, Some(Ok(())));
+    if let (Some(delegate_name), true) = (spec.delegate_method, delegate_ok)
+        && !safe_owned.iter().any(|s| s == delegate_name)
+    {
+        safe_owned.push(delegate_name.to_string());
+    }
     let safe_refs: Vec<&str> = safe_owned.iter().map(String::as_str).collect();
 
-    if parsed.fn_has_short_circuit_with_helpers(
-        &body,
-        &seed_refs,
-        secret_producers,
-        secret_fields,
-        &safe_refs,
-    ) {
+    if body_has_tainted_short_circuit(parsed, &body, spec, delegate_ok, &seed_refs, &safe_refs) {
         return Err(format!(
             "{target_label} في `{label}` يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()` أو دالة مساعدة قصيرة الدائرة) على القيم السرية"
         ));
@@ -332,23 +472,45 @@ pub(crate) fn eval_tainted_ct_check(
             "{target_label} في `{label}` يجب ألا تحتوي خروجًا مبكرًا (`return`/`break`/`continue`) داخل حلقة فحص القيم السرية (مباشرةً أو عبر دالة مساعدة)"
         ));
     }
-    let delegates = allowed_ct_helpers
+    let delegates = spec
+        .allowed_ct_helpers
         .iter()
         .any(|c| body.contains_reachable_call_in_source(parsed, c))
         && body.has_call_with_tainted_arg(
-            allowed_ct_helpers,
+            &spec.allowed_ct_helpers,
             &seed_refs,
-            secret_producers,
-            secret_fields,
+            &spec.secret_producers,
+            &spec.secret_fields,
         );
-    let inline_ct = allow_inline_ct
+    let inline_ct = spec.allow_inline_ct
         && body.contains_reachable_call_in_source(parsed, "black_box")
         && fn_has_ct_eq_impl(&body);
-    if !(delegates || inline_ct) {
-        return Err(format!(
-            "{target_label} في `{label}` يجب أن تمرّر القيم السرية فعليًا إلى `{}` في مسار قابل للوصول (تُرفض الاستدعاءات الوهمية)",
-            allowed_ct_helpers.join("` أو `")
-        ));
+    if delegates || inline_ct {
+        return Ok(());
     }
-    Ok(())
+    if let (
+        TargetKind::Method {
+            type_name,
+            method_name,
+        },
+        Some(delegate_name),
+        Some(delegate_res),
+    ) = (spec.target, spec.delegate_method, delegate_check)
+        && delegate_name != method_name
+    {
+        verify_sibling_delegation_call(
+            parsed,
+            label,
+            &body,
+            &target_label,
+            type_name,
+            delegate_name,
+            spec,
+        )?;
+        return delegate_res;
+    }
+    Err(format!(
+        "{target_label} في `{label}` يجب أن تمرّر القيم السرية فعليًا إلى `{}` في مسار قابل للوصول (تُرفض الاستدعاءات الوهمية)",
+        spec.allowed_ct_helpers.join("` أو `")
+    ))
 }
