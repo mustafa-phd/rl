@@ -12,6 +12,7 @@
 use crate::ip_link::Ipv4Cidr;
 use secret_primitives::hmac_framing::{DomainHmacVerifier, compute_hs256_mac_length_prefixed};
 use secret_primitives::{CtDigest32, SecretKeyBytes, constant_time_eq, constant_time_eq_choice};
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use thiserror::Error;
 
@@ -251,13 +252,50 @@ pub enum TunnelRouteDecision {
     EncapsulateInTunnel,
 }
 
-/// سياسة توجيه نفق `WARP/MASQUE` تمنع حلقة النفق وتدعم النفق الكامل أو المقسّم.
+/// فهرس بادئات `IPv4 CIDR` حسب طول البادئة (`0..=32`) بقناع `u64` للفحص بزمن `O(1)` وصفر تخصيص.
+#[derive(Debug, Clone)]
+struct Ipv4CidrSet {
+    active_prefix_mask: u64,
+    by_prefix_len: [HashSet<u32>; 33],
+}
+
+impl Ipv4CidrSet {
+    fn from_cidrs(cidrs: Vec<Ipv4Cidr>) -> Self {
+        let mut set = Self {
+            active_prefix_mask: 0,
+            by_prefix_len: std::array::from_fn(|_| HashSet::new()),
+        };
+        for cidr in cidrs {
+            let plen = cidr.prefix_len();
+            if plen <= 32 {
+                set.active_prefix_mask |= 1u64 << plen;
+                set.by_prefix_len[usize::from(plen)].insert(u32::from(cidr.network()));
+            }
+        }
+        set
+    }
+
+    fn contains(&self, ip: Ipv4Addr) -> bool {
+        let (ip_bits, mut rem) = (u32::from(ip), self.active_prefix_mask);
+        while rem != 0 {
+            let plen = rem.trailing_zeros();
+            rem &= rem - 1;
+            let mask = (!0u32).checked_shl(32 - plen).unwrap_or(0);
+            if self.by_prefix_len[plen as usize].contains(&(ip_bits & mask)) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// سياسة توجيه نفق `WARP/MASQUE` تمنع حلقة النفق وتدعم النفق الكامل أو المقسّم بزمن `O(1)`.
 #[derive(Debug, Clone)]
 pub struct WarpEncapsulationPolicy {
     edge_pop_ip: Ipv4Addr,
     full_tunnel: bool,
-    split_exclusions: Vec<Ipv4Cidr>,
-    split_inclusions: Vec<Ipv4Cidr>,
+    split_exclusions: Ipv4CidrSet,
+    split_inclusions: Ipv4CidrSet,
 }
 
 impl WarpEncapsulationPolicy {
@@ -270,24 +308,22 @@ impl WarpEncapsulationPolicy {
         Self {
             edge_pop_ip,
             full_tunnel,
-            split_exclusions,
-            split_inclusions,
+            split_exclusions: Ipv4CidrSet::from_cidrs(split_exclusions),
+            split_inclusions: Ipv4CidrSet::from_cidrs(split_inclusions),
         }
     }
 
-    /// يقرّر هل تُغلَّف الحزمة داخل النفق أم تخرج مباشرةً؛ عنوان نقطة الحافة (`edge_pop_ip`)
-    /// يُستثنى دائمًا لمنع حلقة التوجيه اللانهائية (`Routing Loop`).
+    /// يقرّر هل تُغلَّف الحزمة داخل النفق أم تخرج مباشرةً؛ عنوان نقطة الحافة (`edge_pop_ip`) يُستثنى دائمًا لمنع حلقة التوجيه.
     pub fn decide(&self, dst_ip: Ipv4Addr) -> TunnelRouteDecision {
         if dst_ip == self.edge_pop_ip {
             return TunnelRouteDecision::BypassDirect;
         }
-        if self.full_tunnel {
-            if self.split_exclusions.iter().any(|c| c.contains(dst_ip)) {
-                TunnelRouteDecision::BypassDirect
-            } else {
-                TunnelRouteDecision::EncapsulateInTunnel
-            }
-        } else if self.split_inclusions.iter().any(|c| c.contains(dst_ip)) {
+        let encapsulate = if self.full_tunnel {
+            !self.split_exclusions.contains(dst_ip)
+        } else {
+            self.split_inclusions.contains(dst_ip)
+        };
+        if encapsulate {
             TunnelRouteDecision::EncapsulateInTunnel
         } else {
             TunnelRouteDecision::BypassDirect
