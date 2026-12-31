@@ -10,27 +10,62 @@ fn tls13_downgrade_sentinel_detects_forced_downgrade() {
     let mut rnd12 = [0x42u8; 32];
     rnd12[24..32].copy_from_slice(&TLS12_SENTINEL);
     assert_eq!(
-        check_tls13_downgrade_sentinel(false, &rnd12),
+        check_tls13_downgrade_sentinel(TlsVersion::Tls12, &rnd12),
         Err(TlsTunnelDrillError::DowngradeDetected)
     );
-    assert_eq!(check_tls13_downgrade_sentinel(true, &rnd12), Ok(()));
+    assert_eq!(
+        check_tls13_downgrade_sentinel(TlsVersion::Tls11OrOlder, &rnd12),
+        Err(TlsTunnelDrillError::DowngradeDetected)
+    );
+    let tls13_witness = check_tls13_downgrade_sentinel(TlsVersion::Tls13, &rnd12)
+        .expect("TLS 1.3 handshake must not be rejected by legacy downgrade sentinel");
+    assert_eq!(tls13_witness.negotiated_version(), TlsVersion::Tls13);
+    assert_eq!(tls13_witness.establish_once(|ver| ver), TlsVersion::Tls13);
 
     let mut rnd11 = [0x42u8; 32];
     rnd11[24..32].copy_from_slice(&TLS11_SENTINEL);
     assert_eq!(
-        check_tls13_downgrade_sentinel(false, &rnd11),
+        check_tls13_downgrade_sentinel(TlsVersion::Tls11OrOlder, &rnd11),
         Err(TlsTunnelDrillError::DowngradeDetected)
     );
-    assert_eq!(check_tls13_downgrade_sentinel(true, &rnd11), Ok(()));
-    assert_eq!(check_tls13_downgrade_sentinel(false, &[0x11u8; 32]), Ok(()));
+    assert_eq!(
+        check_tls13_downgrade_sentinel(TlsVersion::Tls12, &rnd11),
+        Err(TlsTunnelDrillError::DowngradeDetected)
+    );
+    let tls13_from_11 = check_tls13_downgrade_sentinel(TlsVersion::Tls13, &rnd11)
+        .expect("TLS 1.3 handshake must succeed");
+    assert_eq!(tls13_from_11.negotiated_version(), TlsVersion::Tls13);
+
+    let clean_v12 = check_tls13_downgrade_sentinel(TlsVersion::Tls12, &[0x11u8; 32])
+        .expect("clean TLS 1.2 handshake must yield DowngradeCheckedHandshake witness");
+    assert_eq!(clean_v12.negotiated_version(), TlsVersion::Tls12);
 
     // Sentinel bytes in server_random[0..24] must NOT trigger downgrade rejection
     let mut prefix12 = [0x42u8; 32];
     prefix12[0..8].copy_from_slice(&TLS12_SENTINEL);
-    assert_eq!(check_tls13_downgrade_sentinel(false, &prefix12), Ok(()));
+    assert_eq!(
+        check_tls13_downgrade_sentinel(TlsVersion::Tls12, &prefix12)
+            .expect("prefix bytes must not trigger downgrade")
+            .negotiated_version(),
+        TlsVersion::Tls12
+    );
     let mut prefix11 = [0x42u8; 32];
     prefix11[16..24].copy_from_slice(&TLS11_SENTINEL);
-    assert_eq!(check_tls13_downgrade_sentinel(false, &prefix11), Ok(()));
+    assert_eq!(
+        check_tls13_downgrade_sentinel(TlsVersion::Tls11OrOlder, &prefix11)
+            .expect("prefix bytes must not trigger downgrade")
+            .negotiated_version(),
+        TlsVersion::Tls11OrOlder
+    );
+
+    // Ensure learner's solution uses constant_time_eq rather than short-circuit slice equality
+    let body = ast
+        .fn_body("check_tls13_downgrade_sentinel")
+        .expect("check_tls13_downgrade_sentinel body must exist");
+    assert!(
+        body.contains_call("constant_time_eq"),
+        "يجب مقارنة حراس خفض الإصدار بزمن ثابت عبر `secret_primitives::constant_time_eq`"
+    );
 }
 
 #[test]

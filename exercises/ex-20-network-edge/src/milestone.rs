@@ -3,7 +3,9 @@
 //! وتأطير `HTTP/1.1` و`P2C` وحارس خفض `TLS 1.3` و`MTU` الأنفاق و`WAF` وبوابة الخروج
 //! وصدّ `XXE` وحارس روابط `S3` المسبقة التوقيع في مسار واحد مغلق على الفشل.
 
-use crate::cloud_primitives::{CloudDrillError, check_s3_presigned_scope};
+use crate::cloud_primitives::{
+    CloudDrillError, S3PresignSigner, S3PresignedRequest, check_s3_presigned_scope,
+};
 use crate::http_edge::{
     BackendLoad, Http1Framing, HttpEdgeDrillError, select_p2c_backend, validate_http1_framing,
 };
@@ -14,7 +16,8 @@ use crate::routing_dns_edge::{
 };
 use crate::rpc_mqtt::{RpcMqttDrillError, validate_xmlrpc_no_xxe};
 use crate::tls_pqc_tunnels::{
-    TlsTunnelDrillError, TunnelKind, check_tls13_downgrade_sentinel, compute_tunnel_inner_mtu,
+    TlsTunnelDrillError, TlsVersion, TunnelKind, check_tls13_downgrade_sentinel,
+    compute_tunnel_inner_mtu,
 };
 use crate::transport::{TransportDrillError, check_udp_amplification};
 use crate::zero_trust_security::{ZeroTrustDrillError, allow_gateway_egress, score_waf_anomaly};
@@ -81,7 +84,7 @@ pub struct EdgeIngressRequest<'a> {
     pub udp_max_mtu_payload: usize,
     pub udp_max_factor: usize,
     pub peer_address_validated: bool,
-    pub negotiated_tls13: bool,
+    pub negotiated_tls: TlsVersion,
     pub server_random: &'a [u8; 32],
     pub tunnel_kind: TunnelKind,
     pub http_headers: &'a [(&'a str, &'a str)],
@@ -95,13 +98,12 @@ pub struct EdgeIngressRequest<'a> {
     pub blocked_suffixes: &'a [&'a str],
     pub xmlrpc_body: &'a str,
     pub xmlrpc_max_bytes: usize,
-    pub s3_signed_method: &'a str,
-    pub s3_signed_bucket: &'a str,
-    pub s3_signed_key: &'a str,
-    pub s3_expires_at: u64,
+    pub s3_signer: &'a S3PresignSigner,
+    pub s3_presigned: &'a S3PresignedRequest<'a>,
     pub s3_req_method: &'a str,
     pub s3_req_bucket: &'a str,
     pub s3_req_key: &'a str,
+    pub s3_req_content_sha256: &'a str,
     pub now_secs: u64,
     pub age_secs: u32,
     pub max_age: u32,

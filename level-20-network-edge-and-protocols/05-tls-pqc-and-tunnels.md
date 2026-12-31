@@ -12,23 +12,77 @@
 
 **أين ينكسر التشبيه:** في `RFC 8446` يحمي `TLS 1.3` نفسه بطبقتين معًا: اختيار الإصدار عبر مطابقة امتداد `supported_versions` مع **قائمة سماح صريحة** لدى الخادم (فتُتجاهل قيم الحشو العشوائية **`GREASE`** في `RFC 8701` مثل `0xFAFA` بدل معاملتها كإصدارات أحدث).
 
-كما يكتب الخادم حارس خفض إصدار ثابتًا في آخر 8 بايتات من `ServerHello.random` عند التفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيكشف العميل أي وسيط خبيث فورًا (بخلاف تبادل `RSA` الثابت الذي لم يكن يوقّعها قبل رسالة `Finished`).
+كما يكتب الخادم حارس خفض إصدار ثابتًا (`DOWNGRD\x01` لـ `TLS 1.2` أو `DOWNGRD\x00` لـ `TLS 1.1` فأقدم) في آخر 8 بايتات من `ServerHello.random` عند التفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيكشف العميل أي وسيط خبيث فورًا.
+
+لكن تمثيل نتيجة التفاوض بقيمة منطقية خام (`bool` مثل `negotiated_tls13`) ومقارنة البايتات بـ `==` العادية مع إرجاع `Result<(), Err>` يفتح ثلاث ثغرات صامتة: يختلط `TLS 1.2` مع `TLS 1.1` في حالة `false` واحدة، وتُسرّب المقارنة قصيرة الدائرة توقيت تطابق البايتات، ويمكن للشيفرة التالية فتح الجلسة دون إثبات نوعي بأن فحص الخفض قد تمّ فعلًا.
+
+لإغلاق هذه الثغرات في وقت الترجمة، نمثّل الإصدار بتعداد صريح (`TlsVersion`)، ونقارن الذيل بزمن ثابت (تراكم `XOR` على جميع البايتات الثمانية دون خروج مبكر، وهو ما توفّره `secret_primitives::constant_time_eq` في الإنتاج)، ونُعيد **شاهد مصافحة مختومًا أُحادي الاستهلاك** لا تُبنى الجلسة إلا بعد استهلاكه:
 
 ```rust
 fn main() {
-    let client_versions = [0xFAFAu16, 0x0304, 0x0303];
-    let server_allowlist = [0x0304u16, 0x0303];
-    let negotiated = server_allowlist
-        .iter()
-        .copied()
-        .find(|allowed| client_versions.contains(allowed));
-    println!("negotiated_tls=0x{:04x}", negotiated.unwrap_or(0));
-    // negotiated_tls=0x0304
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum TlsVersion {
+        Tls11OrOlder,
+        Tls12,
+        Tls13,
+    }
+
+    const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+    const TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
+
+    fn ct_eq_8(lhs: &[u8], rhs: &[u8; 8]) -> bool {
+        let mut diff = 0u8;
+        for (left_byte, right_byte) in lhs.iter().zip(rhs.iter()) {
+            diff |= left_byte ^ right_byte;
+        }
+        std::hint::black_box(diff) == 0
+    }
+
+    struct VerifiedHandshake {
+        version: TlsVersion,
+    }
+
+    fn verify_downgrade(version: TlsVersion, random: &[u8; 32]) -> Option<VerifiedHandshake> {
+        if version == TlsVersion::Tls13 {
+            return Some(VerifiedHandshake { version });
+        }
+        let tail = &random[24..32];
+        if ct_eq_8(tail, &TLS12_SENTINEL) || ct_eq_8(tail, &TLS11_SENTINEL) {
+            return None;
+        }
+        Some(VerifiedHandshake { version })
+    }
+
+    let mut forged = [0x42u8; 32];
+    forged[24..32].copy_from_slice(&TLS12_SENTINEL);
+    let blocked_12 = verify_downgrade(TlsVersion::Tls12, &forged).is_none();
+    let mut forged_11 = [0x42u8; 32];
+    forged_11[24..32].copy_from_slice(&TLS11_SENTINEL);
+    let blocked_11 = verify_downgrade(TlsVersion::Tls11OrOlder, &forged_11).is_none();
+    let ok = verify_downgrade(TlsVersion::Tls13, &forged).map(|witness| witness.version);
+    println!("blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}");
+    // blocked_12=true blocked_11=true tls13_witness=Some(Tls13)
 }
 ```
 
+**لماذا نجمع بين تعداد `TlsVersion` والمقارنة ثابتة الزمن وشاهد المصافحة المختوم؟**
+فصل `Tls13` و`Tls12` و`Tls11OrOlder` يمنع التباس القيم المنطقية الخام، والمقارنة ثابتة الزمن تفحص جميع البايتات الثمانية دائمًا دون تسريب توقيت، أمّا إرجاع شاهد مختوم غير قابل للنسخ (`!Copy`/`!Clone`) فيجعل تجاوز فحص الخفض مستحيلًا وقت التصريف.
+
+وعلى مستوى تفاوض الإصدار نفسه، نطابق دائمًا قائمة سماح صريحة مرتّبة من الأحدث إلى الأقدم بدل مقارنة `>=` حتى تُتجاهل قيم `GREASE` (`0xFAFA`) تمامًا:
+
+```rust
+let client_versions = [0xFAFAu16, 0x0304, 0x0303];
+let server_allowlist = [0x0304u16, 0x0303];
+let negotiated = server_allowlist
+    .iter()
+    .copied()
+    .find(|allowed| client_versions.contains(allowed));
+println!("negotiated_tls=0x{:04x}", negotiated.unwrap_or(0));
+// negotiated_tls=0x0304
+```
+
 **لماذا نطابق قائمة سماح صريحة بدل مقارنة `>=`؟**
-لو قارن الخادم `version >= 0x0303` لاختار قيمة `GREASE` (`0xFAFA`) بالخطأ كأنها إصدار أحدث من `TLS 1.3`! التكرار على `server_allowlist` مرتّبة من الأحدث (`0x0304`) إلى الأقدم (`0x0303`) يضمن اختيار أعلى إصدار متوافق فعليًا، مع تجاهل قيم `GREASE` ورفض `TLS 1.0`/`1.1` قبل إكمال المصافحة.
+لو قارن الخادم `version >= 0x0303` لاختار قيمة `GREASE` (`0xFAFA`) بالخطأ كأنها إصدار أحدث من `TLS 1.3`! التكرار على `server_allowlist` يضمن اختيار أعلى إصدار متوافق فعليًا (`0x0304`) مع رفض `TLS 1.0`/`1.1` قبل إكمال المصافحة.
 
 ---
 
@@ -394,7 +448,9 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs`](../exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs) لكشف حارس خفض `TLS 1.3` وتوجيه `WireGuard AllowedIPs` وحساب `MTU` للأنفاق، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs`](../exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs) لفرض مصافحة `Noise` قبل تمرير أي حزمة.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs`](../exercises/ex-20-network-edge/src/tls_pqc_tunnels.rs): تحقّق من حارس خفض `TLS 1.3` باستخدام تعداد `TlsVersion` والمقارنة ثابتة الزمن عبر `secret_primitives::constant_time_eq` لإصدار شاهد مصافحة مختوم أُحادي الاستهلاك (`TlsHandshakeWitness<DowngradeCheckedHandshake>`).
+
+ثم أكمل توجيه `WireGuard AllowedIPs` وحساب `MTU` للأنفاق، وأصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs`](../exercises/ex-20-network-edge/drills/04_wireguard_cryptokey_typestate.rs) لفرض مصافحة `Noise` قبل تمرير أي حزمة.
 
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/tls_pqc_tunnels.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs)، والذي يعرّف الأنواع والثوابت التالية:
 

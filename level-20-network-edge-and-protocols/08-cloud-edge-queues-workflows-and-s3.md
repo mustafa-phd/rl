@@ -308,11 +308,13 @@ assert_eq!(active_multiparts, 0);
 
 **التشبيه:** **الرابط مسبق التوقيع (`Presigned URL`)** يشبه تذكرة دخول مؤقتة موقّعة بختم رسمي تسمح بدخول باب واحد فقط (`GET` لملف واحد محدد) لمدة خمس دقائق فقط، بدل تسليم الزائر مفتاح الخزنة الرئيسي؛ وبعد أن يفحص الحارس الختم، يختم التذكرة بالاستهلاك الفوري حتى لا تُستنسخ لعملية ثانية.
 
-**أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`) وبسقف صلاحية لا يتجاوز `7` أيام (`604_800` ثانية)؛ ويُفعّل **حظر الوصول العام (`Public Access Block`)** على الدلو لمنع كشف البيانات بالخطأ.
+**أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`) وبسقف صلاحية لا يتجاوز `7` أيام (`604_800` ثانية)، مع ربط بصمة المحتوى `content_sha256` داخل التوقيع لمنع استبدال الحمولة، وتفعيل **حظر الوصول العام (`Public Access Block`)** على الدلو.
 
-وعندما ينجح التحقق التشفيري من الرابط، تُعيد بوابة الحافة مظروفًا مختومًا يمثّل قدرة تنفيذ أُحادية الاستخدام (**`Affine Move-Only Capability`**) لا تشتقّ `Copy` ولا `Clone` — اتساقًا مع قاعدة [`ScopedToken<S>`](../examples/level-06-web-security/src/modern_auth/recovery.rs) في [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md).
+ولمنع أخطاء التحقق الشائعة، يجب تنفيذ التحقق بترتيب صارم مغلق على الفشل: التحقق التشفيري ثابت الزمن من وسم `SigV4 HMAC` **أولًا** (حتى لا نكشف أوراكل انتهاء الصلاحية لطلب مزوّر)، ثم مطابقة النطاق الكامل (الطريقة والدلو والمفتاح و`content_sha256`)، ثم فرض سقف الـ 7 أيام ونافذة الزمن الحالية (`issued_at <= now < expires_at`).
 
-تستهلك عملية التخزين هذا المظروف بالقيمة (`self`)، فيرفض المترجم أي استخدام ثانٍ له فورًا بخطأ `E0382`:
+وعندما تجتاز هذه البوابات الأربع معًا، تُعيد بوابة الحافة شاهدًا مختومًا يمثّل قدرة تنفيذ أُحادية الاستخدام (**`Affine Move-Only Capability`**) بحقول خاصة ولا يشتقّ `Copy` ولا `Clone` — اتساقًا مع قاعدة [`ScopedToken<S>`](../examples/level-06-web-security/src/modern_auth/recovery.rs) في [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md).
+
+تستهلك عملية التخزين هذا المظروف بالقيمة (`self`)، فيرفض المترجم تزويره أو استخدامه مرتين فورًا بخطأ `E0451`/`E0382`:
 
 ```rust
 #[derive(PartialEq, Eq)]
@@ -484,7 +486,9 @@ println!(
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ` وخطة تعويض `Saga` وفحص نطاق روابط `S3` المسبقة التوقيع، وأصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ`، وخطة تعويض `Saga`، وحارس روابط `S3` مسبقة التوقيع (`check_s3_presigned_scope`) الذي يتحقق من وسم `SigV4 HMAC` بزمن ثابت عبر `S3PresignSigner` ثم يربط `content_sha256` ويفرض سقف 7 أيام (`MAX_SIGV4_EXPIRES_SECS`) ويعيد `S3PresignedWitness<VerifiedS3Scope>`.
+
+ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
 ثم أكمل **تحدي الإنجاز الشامل للمستوى 20** في [`exercises/ex-20-network-edge/src/milestone.rs`](../exercises/ex-20-network-edge/src/milestone.rs) الذي يجمع طبقات الحافة من العنوان حتى بوابة الثقة الصفرية و`S3`.
 

@@ -24,28 +24,85 @@ impl core::fmt::Display for ZeroTrustDrillError {
 
 impl core::error::Error for ZeroTrustDrillError {}
 
+/// إجراء قاعدة الجدار الناري وقراره النهائي (يحول دون عمى القيم المنطقية الخام `bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirewallAction {
+    /// السماح بمرور الحزمة.
+    Allow,
+    /// رفض الحزمة وإسقاطها (الرفض الافتراضي `Default-Deny`).
+    Deny,
+}
+
+/// وجود التدفق في جدول تتبّع الاتصالات (`Conntrack`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConntrackPresence {
+    /// التدفق مسجّل مسبقًا كجلسة قائمة في `Conntrack`.
+    Tracked,
+    /// حزمة جديدة غير مسجّلة في `Conntrack`.
+    Untracked,
+}
+
+/// تصنيف أعلام مصافحة `TCP` على حزمة صادرة لمنع حقن الجلسات وتبديل المعاملات الصامت.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TcpHandshakeFlags {
+    /// علم `SYN` خالص (بدء مصافحة ثلاثية مشروعة فقط).
+    BareSyn,
+    /// `SYN+ACK` معًا (مرفوض خارج `Conntrack` لمنع حقن الجلسات).
+    SynAck,
+    /// `ACK` بدون `SYN` (مرفوض خارج `Conntrack`).
+    Ack,
+    /// `FIN` أو `RST` لإنهاء جلسة (مرفوض خارج `Conntrack`).
+    FinOrRst,
+    /// بلا أعلام مصافحة صالحة (مرفوض خارج `Conntrack`).
+    None,
+}
+
 /// قاعدة جدار ناري مقيّدة بالمنفذ والبادئة (سياسة الرفض الافتراضي `Default-Deny`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EgressRule {
     pub dst_network: Ipv4Addr,
     pub prefix: PrefixLenV4,
     pub dst_port: u16,
-    pub allow: bool,
+    pub action: FirewallAction,
 }
 
-/// التمرين 18 (درس 20.6): قيّم حزمة `TCP` صادرة بصفر تخصيص:
-/// - إذا كان `in_conntrack == true` أعد `true` (اتصال قائم مسموح).
-/// - إذا لم تكن الحزمة في `conntrack` وكان `!tcp_syn || tcp_ack` أعد `false` (منع حقن الجلسات).
+/// التمرين 18 (درس 20.6): قيّم حزمة `TCP` صادرة بصفر تخصيص وبأنواع نطاق صريحة:
+/// - إذا كان `conntrack == ConntrackPresence::Tracked` أعد `FirewallAction::Allow` (اتصال قائم مسموح).
+/// - إذا كان `conntrack == ConntrackPresence::Untracked` وكان `tcp_flags != TcpHandshakeFlags::BareSyn`
+///   أعد `FirewallAction::Deny` (منع حقن الجلسات عبر `ACK` أو `SYN+ACK` أو `FIN/RST`).
 /// - وإلا ابحث في `rules` عن أول قاعدة تطابق `dst_port` وتحتوي `dst_ip` عبر [`ipv4_prefix_contains`]
-///   وأعد `rule.allow`، أو `false` كرفض افتراضي (`Default-Deny`).
+///   وأعد `rule.action`، أو `FirewallAction::Deny` كرفض افتراضي (`Default-Deny`).
+///
+/// ```compile_fail,E0308
+/// use core::net::Ipv4Addr;
+/// use ex_20_network_edge::zero_trust_security::{
+///     ConntrackPresence, TcpHandshakeFlags, evaluate_stateful_egress,
+/// };
+///
+/// // ❌ لا يُترجم (E0308): تبديل موضعي ConntrackPresence وTcpHandshakeFlags يُرفض وقت التصريف
+/// let _ = evaluate_stateful_egress(
+///     &[],
+///     Ipv4Addr::new(93, 184, 216, 34),
+///     443,
+///     TcpHandshakeFlags::BareSyn,
+///     ConntrackPresence::Untracked,
+/// );
+/// ```
+///
+/// ```compile_fail,E0308
+/// use core::net::Ipv4Addr;
+/// use ex_20_network_edge::zero_trust_security::evaluate_stateful_egress;
+///
+/// // ❌ لا يُترجم (E0308): تمرير قيم bool خام محظور تمامًا في توقيع الجدار الناري
+/// let _ = evaluate_stateful_egress(&[], Ipv4Addr::new(93, 184, 216, 34), 443, false, true);
+/// ```
 pub fn evaluate_stateful_egress(
     _rules: &[EgressRule],
     _dst_ip: Ipv4Addr,
     _dst_port: u16,
-    _in_conntrack: bool,
-    _tcp_syn: bool,
-    _tcp_ack: bool,
-) -> bool {
+    _conntrack: ConntrackPresence,
+    _tcp_flags: TcpHandshakeFlags,
+) -> FirewallAction {
     let _ = ipv4_prefix_contains;
     todo!("نفّذ قرار الجدار الناري ذي الحالة مع الرفض الافتراضي")
 }

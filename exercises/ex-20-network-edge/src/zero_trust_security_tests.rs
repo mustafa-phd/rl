@@ -12,44 +12,81 @@ fn stateful_egress_firewall_enforces_conntrack_and_default_deny() {
             dst_network: Ipv4Addr::new(93, 184, 216, 99),
             prefix: PrefixLenV4::new(32).expect("/32"),
             dst_port: 443,
-            allow: false,
+            action: FirewallAction::Deny,
         },
         EgressRule {
             dst_network: Ipv4Addr::new(93, 184, 216, 0),
             prefix: PrefixLenV4::new(24).expect("/24"),
             dst_port: 443,
-            allow: true,
+            action: FirewallAction::Allow,
         },
     ];
     let dst = Ipv4Addr::new(93, 184, 216, 34);
-    assert!(evaluate_stateful_egress(
-        &rules, dst, 443, false, true, false
-    ));
+    assert_eq!(
+        evaluate_stateful_egress(
+            &rules,
+            dst,
+            443,
+            ConntrackPresence::Untracked,
+            TcpHandshakeFlags::BareSyn,
+        ),
+        FirewallAction::Allow
+    );
     // Non-SYN ACK outside conntrack is denied
-    assert!(!evaluate_stateful_egress(
-        &rules, dst, 443, false, false, true
-    ));
-    // SYN+ACK outside conntrack must be denied (prevents session injection bypass)
-    assert!(!evaluate_stateful_egress(
-        &rules, dst, 443, false, true, true
-    ));
+    assert_eq!(
+        evaluate_stateful_egress(
+            &rules,
+            dst,
+            443,
+            ConntrackPresence::Untracked,
+            TcpHandshakeFlags::Ack,
+        ),
+        FirewallAction::Deny
+    );
+    // SYN+ACK, FIN/RST, and flagless packets outside conntrack must be denied (prevents session injection)
+    for bad_flags in [
+        TcpHandshakeFlags::SynAck,
+        TcpHandshakeFlags::FinOrRst,
+        TcpHandshakeFlags::None,
+    ] {
+        assert_eq!(
+            evaluate_stateful_egress(&rules, dst, 443, ConntrackPresence::Untracked, bad_flags,),
+            FirewallAction::Deny
+        );
+    }
     // Established conntrack entry is allowed
-    assert!(evaluate_stateful_egress(
-        &rules, dst, 443, true, false, true
-    ));
+    assert_eq!(
+        evaluate_stateful_egress(
+            &rules,
+            dst,
+            443,
+            ConntrackPresence::Tracked,
+            TcpHandshakeFlags::Ack,
+        ),
+        FirewallAction::Allow
+    );
     // First-match explicit deny rule blocks host .99 even though /24 allows it later
-    assert!(!evaluate_stateful_egress(
-        &rules,
-        Ipv4Addr::new(93, 184, 216, 99),
-        443,
-        false,
-        true,
-        false
-    ));
+    assert_eq!(
+        evaluate_stateful_egress(
+            &rules,
+            Ipv4Addr::new(93, 184, 216, 99),
+            443,
+            ConntrackPresence::Untracked,
+            TcpHandshakeFlags::BareSyn,
+        ),
+        FirewallAction::Deny
+    );
     // Default-deny for unmatched port
-    assert!(!evaluate_stateful_egress(
-        &rules, dst, 22, false, true, false
-    ));
+    assert_eq!(
+        evaluate_stateful_egress(
+            &rules,
+            dst,
+            22,
+            ConntrackPresence::Untracked,
+            TcpHandshakeFlags::BareSyn,
+        ),
+        FirewallAction::Deny
+    );
 }
 
 #[test]

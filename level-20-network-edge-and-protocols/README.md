@@ -64,9 +64,9 @@ cargo clippy --locked --manifest-path examples/Cargo.toml -p level-20-network-ed
   --all-targets -- -D warnings
 ```
 
-### مختبر البداية العملي (`exercises` — 30 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي (`exercises` — 31 اختبار بداية فاشلًا عمدًا + 11 اختبار توثيق `compile_fail` = 42 اختبارًا)
 
-- **الحزمة والنواة (`ex-20-network-edge` — 30 اختبارًا فاشلًا عمدًا):** [`../exercises/ex-20-network-edge/src/lib.rs`](../exercises/ex-20-network-edge/src/lib.rs) وتضم تمارين الوحدات الثماني (`ip_link` و`routing_dns_edge` و`transport` و`http_edge` و`tls_pqc_tunnels` و`zero_trust_security` و`rpc_mqtt` و`cloud_primitives`).
+- **الحزمة والنواة (`ex-20-network-edge` — 31 اختبار بداية فاشلًا عمدًا + 11 اختبار توثيق `compile_fail` = 42 اختبارًا):** [`../exercises/ex-20-network-edge/src/lib.rs`](../exercises/ex-20-network-edge/src/lib.rs) وتضم تمارين الوحدات الثماني (`ip_link` و`routing_dns_edge` و`transport` و`http_edge` و`tls_pqc_tunnels` و`zero_trust_security` و`rpc_mqtt` و`cloud_primitives`).
 - **التشخيص وتحدي الإنجاز وميزانية التخصيص:** تضم أيضًا **6 تدريبات تشخيص أخطاء المترجم** في `exercises/ex-20-network-edge/drills/`، وتحدي الإنجاز المعماري في `exercises/ex-20-network-edge/src/milestone.rs`، واختبار ميزانية التخصيص في [`exercises/ex-20-network-edge/tests/allocation_budgets.rs`](../exercises/ex-20-network-edge/tests/allocation_budgets.rs).
 
 ```bash
@@ -88,7 +88,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-20-network-edge \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 30 في `ex-20-network-edge` (تمارين الوحدات الثماني + تدريبات `drills/` الستة + `milestone` + `tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 42 في `ex-20-network-edge` (31 اختبار بداية + 11 اختبار توثيق `compile_fail`: تمارين الوحدات الثماني + تدريبات `drills/` الستة + `milestone` + `tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع تدريبات `Typestate` وتشخيص المترجم الـ 6 في `exercises/ex-20-network-edge/drills/` بصفر تحذيرات عند تشغيل `cargo clippy --all-targets -- -D warnings`.
 - [ ] تطبّق محلّلات الشبكة وبوابات الرفض قبل المصادقة (`CIDR`، `DNS`، `HTTP/1.1`، `TLS`، `WAF`، `MQTT`، `SigV4`) بصفر تخصيص على الكومة وتغلق المسارات على الفشل (`Fail-Closed`).
 - [ ] تربط معمارية شبكات الحافة في هذا المستوى ببقية مستويات المرجع:
