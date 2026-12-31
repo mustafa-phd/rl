@@ -464,15 +464,32 @@ assert_eq!(stack.pop(), Ok(42));
 
 #### المرحلة الرابعة: حلقة التنفيذ المحصَّنة بالوقود والصلاحيات (`run_sandbox`)
 
-رابعًا، نكتب حلقة التنفيذ **`run_sandbox`** التي تستقبل شريحة البايتات المتحقَّق منها `verified.as_bytes()` الناتجة من `verify_program` (وفي الحزمة المرافقة تفرض `execute(&VerifiedProgram, ...)` هذا القيد على مستوى الأنواع)، وتفرض سقف الوقود `fuel` (`OutOfFuel`) وإنهاء البرنامج بـ `Halt` (`MissingHalt`).
+رابعًا، نكتب حلقة التنفيذ **`run_sandbox`** التي تستقبل مرجعًا إلى برنامجٍ مُتحقَّق منه `program: &VerifiedProgram<'_>`، مع تقييد `VerifiedProgram::from_verified` بـ `pub(crate)` حتى لا يزوّر أي مستدعٍ خارجي بايتات خام بوصفها متحقَّقًا منها (وفي الحزمة المرافقة تفرض الدالة العضو `VerifiedProgram::execute(&self, fuel, caps)` هذا القيد على مستوى الأنواع).
 
-والأهم أنها تفحص قناع الصلاحية `(caps & CAP_EMIT) == 0` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية:
+وتعتمد الحلقة على المحلّل نفسه **`decode_instruction`** لقراءة كل تعليمة، وتفرض سقف الوقود `fuel` (`OutOfFuel`) وإنهاء البرنامج بـ `Halt` (`MissingHalt`)، وتفحص قناع الصلاحية `(caps & CAP_EMIT) == 0` **قبل** سحب أي قيمة من المكدس حتى لا تُفسد حالته عند رفض الصلاحية:
 
 ```rust,lib
 pub const CAP_EMIT: u32 = 1 << 0;
+enum DecodedInstr {
+    Halt,
+    Push(u8),
+    Jmp(u8),
+    Emit,
+    Jnz(u8),
+}
+fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize)> {
+    match *code.get(ip)? {
+        0 => Some((DecodedInstr::Halt, ip.checked_add(1)?)),
+        1 => Some((DecodedInstr::Push(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
+        6 => Some((DecodedInstr::Jmp(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
+        9 => Some((DecodedInstr::Emit, ip.checked_add(1)?)),
+        11 => Some((DecodedInstr::Jnz(*code.get(ip.checked_add(1)?)?), ip.checked_add(2)?)),
+        _ => None,
+    }
+}
 pub struct VerifiedProgram<'a>(&'a [u8]);
 impl<'a> VerifiedProgram<'a> {
-    pub fn from_verified(code: &'a [u8]) -> Self {
+    pub(crate) fn from_verified(code: &'a [u8]) -> Self {
         Self(code)
     }
 }
@@ -484,57 +501,40 @@ pub enum SandboxError {
     CapabilityDenied,
     OutOfFuel,
 }
-pub fn run_sandbox(
-    program: &VerifiedProgram<'_>, fuel: u32, caps: u32,
-) -> Result<(i64, usize), SandboxError> {
-    let code = program.0;
+pub fn run_sandbox(program: &VerifiedProgram<'_>, fuel: u32, caps: u32)
+    -> Result<(i64, usize), SandboxError> {
+    use {DecodedInstr::*, SandboxError::*};
     let mut slots = [0i64; 4];
     let mut sp = 0usize;
     let mut ip = 0usize;
-    let mut emitted = 0usize;
+    let mut out = 0usize;
     for _ in 0..fuel {
-        let opcode = *code.get(ip).ok_or(SandboxError::MissingHalt)?;
-        let next = ip.checked_add(1).ok_or(SandboxError::MissingHalt)?;
-        match opcode {
-            0 => {
-                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
-                return Ok((*slots.get(sp).ok_or(SandboxError::StackUnderflow)?, emitted));
-            }
-            1 => {
-                let imm = *code.get(next).ok_or(SandboxError::MissingHalt)?;
-                *slots.get_mut(sp).ok_or(SandboxError::StackOverflow)? = i64::from(imm);
+        let (instr, next_ip) = decode_instruction(program.0, ip).ok_or(MissingHalt)?;
+        ip = next_ip;
+        match instr {
+            Halt => return Ok((*slots.get(sp.wrapping_sub(1)).ok_or(StackUnderflow)?, out)),
+            Push(imm) => {
+                *slots.get_mut(sp).ok_or(StackOverflow)? = i64::from(imm);
                 sp += 1;
-                ip = next.checked_add(1).ok_or(SandboxError::MissingHalt)?;
             }
-            6 => ip = usize::from(*code.get(next).ok_or(SandboxError::MissingHalt)?),
-            9 => {
-                if (caps & CAP_EMIT) == 0 {
-                    return Err(SandboxError::CapabilityDenied);
-                }
-                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
-                emitted += 1;
-                ip = next;
+            Jmp(dst) => ip = usize::from(dst),
+            Emit if (caps & CAP_EMIT) == 0 => return Err(CapabilityDenied),
+            Emit => (sp, out) = (sp.checked_sub(1).ok_or(StackUnderflow)?, out + 1),
+            Jnz(dst) if *slots.get(sp.wrapping_sub(1)).ok_or(StackUnderflow)? != 0 => {
+                sp -= 1;
+                ip = usize::from(dst);
             }
-            11 => {
-                let target = usize::from(*code.get(next).ok_or(SandboxError::MissingHalt)?);
-                sp = sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
-                if *slots.get(sp).ok_or(SandboxError::StackUnderflow)? != 0 {
-                    ip = target;
-                } else {
-                    ip = next.checked_add(1).ok_or(SandboxError::MissingHalt)?;
-                }
-            }
-            _ => return Err(SandboxError::MissingHalt),
+            Jnz(_) => sp = sp.checked_sub(1).ok_or(StackUnderflow)?,
         }
     }
-    Err(SandboxError::OutOfFuel)
+    Err(OutOfFuel)
 }
 ```
 
 **لماذا يغلق هذا التصميم الموحَّد ثغرات تهريب التعليمات وتجاوز الصلاحيات؟**
-- **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `verify_program` و`run_sandbox` البايتات بالمحلّل نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
-- **خريطتا `[u64; 4]` بصفر تخصيص كومة:** تسجّل `verify_program` بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`).
-- **فحص الصلاحية قبل تعديل المكدس:** عند تعليمة `Emit`، تفحص `run_sandbox` القناع `(capabilities & CAP_EMIT) == 0` **قبل** خفض مؤشّر المكدس، فتُرفض التعليمة فورًا بـ `CapabilityDenied` دون تعديل المكدس أو استهلاك قيمته. وتفرض الحلقة سقف `fuel` (`OutOfFuel`) وتعيد `MissingHalt` إذا انتهت الشيفرة دون `Halt`.
+- **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `verify_program` و`run_sandbox` (وكذلك `VerifiedProgram::execute(&self, fuel, caps)` في الحزمة المرافقة) البايتات عبر `decode_instruction` نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا.
+- **حاجز نوعي محكم (`&VerifiedProgram<'_>`) وخريطتا `[u64; 4]` بصفر تخصيص كومة:** تسجّل `verify_program` بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`)، ويمنع تقييد `from_verified` بـ `pub(crate)` تزوير البرنامج من خارج الحزمة.
+- **فحص الصلاحية قبل تعديل المكدس:** عند تعليمة `Emit`، تفحص `run_sandbox` القناع `(caps & CAP_EMIT) == 0` **قبل** خفض مؤشّر المكدس، فتُرفض التعليمة فورًا بـ `CapabilityDenied` دون تعديل المكدس أو استهلاك قيمته. وتفرض الحلقة سقف `fuel` (`OutOfFuel`) وتعيد `MissingHalt` إذا انتهت الشيفرة دون `Halt`.
 
 وفي الحزمة المرافقة [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`)، تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
 

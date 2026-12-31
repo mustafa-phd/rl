@@ -264,6 +264,11 @@ def _is_runnable_block(first_effective: Optional[str]) -> bool:
     )
 
 
+def _is_external_crate_block(raw_block: str) -> bool:
+    first_effective = _first_effective_line(raw_block.splitlines())
+    return first_effective is not None and first_effective.startswith("// [خارجي:")
+
+
 def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -> List[Tuple[str, bool]]:
     """Extract `(raw_block_text, is_runnable)` pairs for every ```rust / ```rust,lib block."""
     if md_file is not None:
@@ -529,7 +534,7 @@ def verify_curriculum_snippet_harness_coverage(
         for name, blocks in blocks_by_lesson.items():
             cov_fps = covered_by_lesson[name]
             for raw_block, is_runnable in blocks:
-                if is_runnable and raw_block.lstrip().startswith("// [خارجي:"):
+                if is_runnable and _is_external_crate_block(raw_block):
                     ext_runnable += 1
                     if _snippet_fingerprint(raw_block) in cov_fps:
                         ext_covered += 1

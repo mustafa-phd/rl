@@ -231,11 +231,10 @@ assert_eq!(active_multiparts, 0);
 
 لماذا نستخدم `Option<&'a mut usize>` داخل الحارس؟ لأن استدعاء `.take()` عند `complete(self)` ينزع المرجع قبل تشغيل `Drop` فلا يُنقَص العدّاد مرتين، بينما يُحفظ التنظيف الحتمي عند أي خطأ أو ذعر.
 
-الآن نضيف استقبال الأجزاء عبر `NonZeroU16` وفحص `max_part_bytes` و`max_object_bytes` ثم إنتاج `S3ObjectVersion` في `complete`:
+الآن نضيف استقبال الأجزاء عبر `NonZeroU16` وفحص سقف كل جزء (`max_part_bytes`)، ثم التحقّق في `complete` من إجمالي طول الأجزاء بـ `try_fold` و`checked_add` مقابل `max_object_bytes` **قبل** تخصيص أي مخزن مدمج على الكومة، ثم إنتاج `S3ObjectVersion`:
 
 ```rust
-use std::collections::BTreeMap;
-use std::num::NonZeroU16;
+use std::{collections::BTreeMap, num::NonZeroU16};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CloudPrimitivesError {
     PartTooLarge,
@@ -255,23 +254,24 @@ struct MultipartUploadGuard<'a> {
     parts: BTreeMap<NonZeroU16, Vec<u8>>,
 }
 impl<'a> MultipartUploadGuard<'a> {
-    fn upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)
-        -> Result<(), CloudPrimitivesError>
-    {
-        if bytes.len() > self.max_part_bytes {
+    fn upload_part(&mut self, id: NonZeroU16, data: Vec<u8>) -> Result<(), CloudPrimitivesError> {
+        if data.len() > self.max_part_bytes {
             return Err(CloudPrimitivesError::PartTooLarge);
         }
-        self.parts.insert(part_number, bytes);
+        self.parts.insert(id, data);
         Ok(())
     }
     fn complete(mut self) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
         let active = self.active_multiparts.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
         let committed = self.committed.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
         *active -= 1;
-        let combined: Vec<u8> = self.parts.values().flatten().copied().collect();
-        if combined.len() > self.max_object_bytes {
+        let total_len = self.parts.values().try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(CloudPrimitivesError::ObjectTooLarge)?;
+        if total_len > self.max_object_bytes {
             return Err(CloudPrimitivesError::ObjectTooLarge);
         }
+        let mut combined = Vec::with_capacity(total_len);
+        self.parts.values().for_each(|part| combined.extend_from_slice(part));
         Ok(committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
     }
 }
@@ -296,7 +296,9 @@ println!("version={} len={}", version.version_id, version.bytes.len());
 assert_eq!(active_multiparts, 0);
 ```
 
-يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، بينما تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
+يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، كما يحسب `complete` مجموع أطوال الأجزاء عبر `try_fold` و`checked_add` ويرفض تجاوز `max_object_bytes` قبل استدعاء `Vec::with_capacity(total_len)` حتى لا يستغلّ مهاجم تجميع أجزاء كثيرة لإحداث نفاد ذاكرة (OOM) قبل الرفض.
+
+وبالمثل تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف نفسها في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
 
 ---
 

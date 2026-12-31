@@ -30,13 +30,16 @@ fn main() -> Result<(), AeadDemoError> {
     let mut ciphertext = cipher
         .encrypt(&nonce, Payload { msg: b"pay:500", aad: associated_data })
         .map_err(|_| AeadDemoError::SealFailed)?;
+    assert_eq!(ciphertext.len(), 23);
     let plaintext = cipher
         .decrypt(&nonce, Payload { msg: &ciphertext, aad: associated_data })
         .map_err(|_| AeadDemoError::OpenFailed)?;
+    assert_eq!(plaintext.as_slice(), b"pay:500");
     println!("sealed_len={} opened={}", ciphertext.len(), String::from_utf8_lossy(&plaintext));
     // sealed_len=23 opened=pay:500
     ciphertext[0] ^= 0x01; // قلب بت واحد في النص المشفّر
     let tampered = cipher.decrypt(&nonce, Payload { msg: &ciphertext, aad: associated_data });
+    assert!(tampered.is_err());
     println!("tampered_rejected={}", tampered.is_err());
     // tampered_rejected=true
     Ok(())
