@@ -260,18 +260,20 @@ fn walk_prod_nodes(items: &[Item], f: &mut impl FnMut(WalkNode<'_>)) {
     });
 }
 
-fn walk_expanded_nodes_with_cfg(
-    parsed: &ParsedSource,
+fn walk_expanded_nodes_with_ctx<'a>(
+    parsed: &'a ParsedSource,
     skip_cfg_test: bool,
-    f: &mut impl FnMut(WalkNode<'_>),
+    f: &mut impl FnMut(WalkNode<'_>, &ex_ast_core::ast::ItemWalkContext<'a>),
 ) {
     let macro_index = parsed.macro_index();
     let opts = ex_ast_core::ast::ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
-    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _| {
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         if !is_skipped_attrs_cfg(item_attrs(item), skip_cfg_test) {
-            walk_item_nodes_with_index(item, skip_cfg_test, Some(macro_index), f);
+            walk_item_nodes_with_index(item, skip_cfg_test, Some(macro_index), &mut |node| {
+                f(node, walk_ctx);
+            });
         }
     });
 }

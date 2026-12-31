@@ -2,18 +2,27 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{strip_raw_ident, with_raw_ident};
+use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
+use ex_ast_core::shared::{LocalTypeResolver, ident_in_raw, strip_raw_ident, with_raw_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
 
 use super::policy_ttl::{audit_ttl_consumer_hygiene, scan_empty_zeroize_on_drop_without_drop};
 use super::{
-    WalkNode, has_derive_ident, line_of, type_root_ident_str, walk_expanded_nodes_with_cfg,
-    walk_items_with_cfg,
+    WalkNode, has_derive_ident, line_of, type_root_ident_str, walk_expanded_nodes_with_ctx,
 };
 use crate::security_audit::SecurityAuditFinding;
 use crate::security_audit::helpers::type_mentions_any_ident;
+
+const PANIC_MACROS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+];
 
 fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) -> bool {
     match tree {
@@ -45,21 +54,49 @@ fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) ->
     }
 }
 
+fn has_derive_zeroize_on_drop(attrs: &[syn::Attribute], walk_ctx: &ItemWalkContext<'_>) -> bool {
+    if has_derive_ident(attrs, "ZeroizeOnDrop") {
+        return true;
+    }
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| walk_ctx.use_table.ident_matches(&s.ident, "ZeroizeOnDrop"))
+            {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
+}
+
 /// 3) فحص نظافة مستهلكي `KeyedTtlStore` (`ttl_store_hygiene`).
 #[must_use]
 pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
+    let resolver = parsed.local_type_resolver();
     let mut manual_drop_types: HashSet<String> = HashSet::new();
     let mut is_consumer = false;
 
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
-        &mut |item, ctx| match item {
+        &mut |item, walk_ctx| match item {
             Item::Impl(imp) => {
                 if let Some((_, tp, _)) = &imp.trait_
-                    && tp.segments.last().is_some_and(|s| s.ident == "Drop")
+                    && tp
+                        .segments
+                        .last()
+                        .is_some_and(|s| walk_ctx.use_table.ident_matches(&s.ident, "Drop"))
                     && let Some(tname) = type_root_ident_str(&imp.self_ty)
                 {
                     manual_drop_types.insert(tname);
@@ -76,7 +113,17 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                         type_mentions_any_ident(
                             &f.ty,
                             &["KeyedTtlStore", "KeyBlinder"],
-                            ctx.aliases,
+                            walk_ctx.aliases,
+                        ) || resolver.type_resolves_to_ident_with_aliases(
+                            &f.ty,
+                            "KeyedTtlStore",
+                            walk_ctx.mod_path,
+                            walk_ctx.aliases,
+                        ) || resolver.type_resolves_to_ident_with_aliases(
+                            &f.ty,
+                            "KeyBlinder",
+                            walk_ctx.mod_path,
+                            walk_ctx.aliases,
                         )
                     }) =>
             {
@@ -88,17 +135,25 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
 
     if !is_consumer {
         let mut findings = Vec::new();
-        super::ttl_try_new::scan_ttl_try_new_in_items(&parsed.file().items, &mut findings);
-        scan_empty_zeroize_on_drop_without_drop(parsed, &manual_drop_types, false, &mut findings);
+        super::ttl_try_new::scan_ttl_try_new_expanded(parsed, skip_cfg_test, &mut findings);
+        scan_empty_zeroize_on_drop_without_drop(
+            parsed,
+            &manual_drop_types,
+            false,
+            skip_cfg_test,
+            &mut findings,
+        );
         return findings;
     }
 
     let mut findings = Vec::new();
-    let aliases = parsed.use_aliases();
-    walk_items_with_cfg(&parsed.file().items, skip_cfg_test, &mut |item| {
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
         if let Item::Struct(node) = item {
             with_raw_ident(&node.ident, |name| {
-                let has_zeroize_on_drop = has_derive_ident(&node.attrs, "ZeroizeOnDrop")
+                let has_zeroize_on_drop = has_derive_zeroize_on_drop(&node.attrs, walk_ctx)
                     || manual_drop_types.contains(name);
                 let fields_iter: Vec<(String, &syn::Field)> = match &node.fields {
                     syn::Fields::Named(named) => named
@@ -115,7 +170,22 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                     syn::Fields::Unit => Vec::new(),
                 };
                 for (fname, f) in fields_iter {
-                    let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], aliases);
+                    let has_blinder =
+                        type_mentions_any_ident(&f.ty, &["KeyBlinder"], walk_ctx.aliases)
+                            || resolver.type_resolves_to_ident_with_aliases(
+                                &f.ty,
+                                "KeyBlinder",
+                                walk_ctx.mod_path,
+                                walk_ctx.aliases,
+                            );
+                    let has_store =
+                        type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], walk_ctx.aliases)
+                            || resolver.type_resolves_to_ident_with_aliases(
+                                &f.ty,
+                                "KeyedTtlStore",
+                                walk_ctx.mod_path,
+                                walk_ctx.aliases,
+                            );
                     if has_blinder && !has_zeroize_on_drop {
                         findings.push(SecurityAuditFinding {
                             line: line_of(f.span()),
@@ -127,10 +197,7 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                             audit: "ttl_store_hygiene",
                         });
                     }
-                    if matches!(f.vis, syn::Visibility::Public(_))
-                        && (has_blinder
-                            || type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], aliases))
-                    {
+                    if matches!(f.vis, syn::Visibility::Public(_)) && (has_blinder || has_store) {
                         findings.push(SecurityAuditFinding {
                             line: line_of(f.span()),
                             kind: "ttl_store_pub_field",
@@ -144,29 +211,72 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
         }
     });
 
-    audit_ttl_consumer_hygiene(parsed, &manual_drop_types, &mut findings);
+    audit_ttl_consumer_hygiene(parsed, &manual_drop_types, skip_cfg_test, &mut findings);
     findings
 }
 
-fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> {
-    use ex_ast_core::shared::{ident_eq_raw, ident_in_raw};
-    let Expr::Path(ep) = ec.func.as_ref() else {
-        return None;
-    };
+fn seg_resolves_to_option_or_result(
+    seg: &syn::PathSegment,
+    resolver: &LocalTypeResolver<'_>,
+    walk_ctx: &ItemWalkContext<'_>,
+) -> bool {
+    if ident_in_raw(&seg.ident, &["Option", "Result"])
+        || walk_ctx.use_table.ident_matches(&seg.ident, "Option")
+        || walk_ctx.use_table.ident_matches(&seg.ident, "Result")
+    {
+        return true;
+    }
+    let name = strip_raw_ident(&seg.ident);
+    if let Some(target_ty) = resolver.resolve_alias_in_scope(&name, walk_ctx.mod_path) {
+        return resolver.type_resolves_to_ident_with_aliases(
+            target_ty,
+            "Option",
+            walk_ctx.mod_path,
+            walk_ctx.aliases,
+        ) || resolver.type_resolves_to_ident_with_aliases(
+            target_ty,
+            "Result",
+            walk_ctx.mod_path,
+            walk_ctx.aliases,
+        );
+    }
+    false
+}
+
+fn path_panic_fn(
+    ep: &syn::ExprPath,
+    resolver: &LocalTypeResolver<'_>,
+    walk_ctx: &ItemWalkContext<'_>,
+) -> Option<(usize, &'static str, String)> {
     let last = ep.path.segments.last()?;
-    if ident_eq_raw(&last.ident, "panic_any") {
+    if walk_ctx.use_table.ident_matches(&last.ident, "panic_any")
+        || walk_ctx
+            .use_table
+            .path_resolves_to(&ep.path, "panic", "panic_any")
+    {
         return Some((
             line_of(last.ident.span()),
             "prod_panic_call",
             "panic_any".to_owned(),
         ));
     }
-    let kind = if ident_in_raw(&last.ident, &["unwrap", "unwrap_err", "unwrap_unchecked"]) {
+    let resolved_method = walk_ctx.use_table.resolved_ident_target(
+        &last.ident,
+        &[
+            "unwrap",
+            "unwrap_err",
+            "unwrap_unchecked",
+            "expect",
+            "expect_err",
+        ],
+    )?;
+    let kind = if matches!(
+        resolved_method,
+        "unwrap" | "unwrap_err" | "unwrap_unchecked"
+    ) {
         "prod_unwrap"
-    } else if ident_in_raw(&last.ident, &["expect", "expect_err"]) {
-        "prod_expect"
     } else {
-        return None;
+        "prod_expect"
     };
     let is_option_or_result = ep.qself.is_some()
         || ep
@@ -175,15 +285,18 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
             .iter()
             .rev()
             .skip(1)
-            .any(|seg| ident_in_raw(&seg.ident, &["Option", "Result"]));
+            .any(|seg| seg_resolves_to_option_or_result(seg, resolver, walk_ctx))
+        || (ep.path.segments.len() == 1
+            && (walk_ctx
+                .use_table
+                .path_resolves_to(&ep.path, "Option", resolved_method)
+                || walk_ctx
+                    .use_table
+                    .path_resolves_to(&ep.path, "Result", resolved_method)));
     if !is_option_or_result {
         return None;
     }
-    Some((
-        line_of(last.ident.span()),
-        kind,
-        strip_raw_ident(&last.ident),
-    ))
+    Some((line_of(last.ident.span()), kind, resolved_method.to_owned()))
 }
 
 /// 4) فحص `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` في الشيفرة الإنتاجية (`prod_panics`).
@@ -191,7 +304,7 @@ fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> 
 pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
-    use ex_ast_core::shared::ident_in_raw;
+    let resolver = parsed.local_type_resolver();
     let mut findings = Vec::new();
     let mut seen: HashSet<(usize, &'static str, String)> = HashSet::new();
     let mut push_unique = |line: usize, kind: &'static str, item_name: String, detail: String| {
@@ -205,7 +318,7 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
             });
         }
     };
-    walk_expanded_nodes_with_cfg(parsed, skip_cfg_test, &mut |node| match node {
+    walk_expanded_nodes_with_ctx(parsed, skip_cfg_test, &mut |node, walk_ctx| match node {
         WalkNode::Expr(Expr::MethodCall(mc)) => {
             let kind = if ident_in_raw(&mc.method, &["unwrap", "unwrap_err", "unwrap_unchecked"]) {
                 Some("prod_unwrap")
@@ -224,7 +337,9 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
             }
         }
         WalkNode::Expr(Expr::Call(ec)) => {
-            if let Some((line, kind, item_name)) = ufcs_panic_call(ec) {
+            if let Expr::Path(ep) = ec.func.as_ref()
+                && let Some((line, kind, item_name)) = path_panic_fn(ep, resolver, walk_ctx)
+            {
                 push_unique(
                     line,
                     kind,
@@ -233,27 +348,27 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
                 );
             }
         }
+        WalkNode::Expr(Expr::Path(ep)) => {
+            if let Some((line, kind, item_name)) = path_panic_fn(ep, resolver, walk_ctx) {
+                push_unique(
+                    line,
+                    kind,
+                    item_name,
+                    "production panic-prone function value".to_owned(),
+                );
+            }
+        }
         WalkNode::Macro(mac) => {
             if let Some(last) = mac.path.segments.last()
-                && ident_in_raw(
-                    &last.ident,
-                    &[
-                        "panic",
-                        "todo",
-                        "unimplemented",
-                        "unreachable",
-                        "assert",
-                        "assert_eq",
-                        "assert_ne",
-                    ],
-                )
+                && let Some(resolved) = walk_ctx
+                    .use_table
+                    .resolved_ident_target(&last.ident, PANIC_MACROS)
             {
-                let name = strip_raw_ident(&last.ident);
                 push_unique(
                     line_of(last.ident.span()),
                     "prod_panic_macro",
-                    format!("{name}!"),
-                    format!("production `{name}!` macro call"),
+                    format!("{resolved}!"),
+                    format!("production `{resolved}!` macro call"),
                 );
             }
         }

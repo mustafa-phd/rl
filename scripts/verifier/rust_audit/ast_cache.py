@@ -21,23 +21,6 @@ _CRATE_CONTEXT_AST_CHECKS: frozenset[str] = frozenset(
     }
 )
 
-# AST checks whose results depend on `skip_cfg_test` (matches `CFG_AWARE_SECURITY_AUDITS`
-# + `invariant_zeroize_guard` in `exercises/ex-guard-audit/src/bin/ex_guard_audit/batch.rs`).
-_SKIP_CFG_TEST_SENSITIVE_CHECKS: frozenset[str] = frozenset(
-    {
-        "blocking_in_async",
-        "invariant_zeroize_guard",
-        "level11_traceparent",
-        "level11_empty_signer",
-        "level11_vault_xor",
-        "level11_slsa_gate",
-        "safe_raw_ptr_write",
-        "discarded_audit_log",
-        "ebpf_unchecked_data_add",
-        "extern_c_catch_unwind",
-    }
-)
-
 _AUDIT_REGISTRY_CACHE: Dict[str, Dict[str, Dict[str, object]]] = {}
 
 
@@ -78,10 +61,16 @@ def dump_audit_registry(
 
 _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
 _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS: frozenset[str] = frozenset({"typestate"})
+# Legacy workspace callers (`preauth_error_zero.py`, `auth_extractor_encapsulation.py`)
+# query these checks with default `skip_cfg_test=False` against `skip_cfg_test=True`
+# snapshot prewarms; keep them cache-coherent while preserving `skip_cfg_test` for all
+# other checks (including `api_guard_calls`, `prod_panics`, `ttl_store_hygiene`, etc.).
+_LEGACY_PREWARM_COMPAT_CHECKS: frozenset[str] = frozenset(
+    {"jwt", "auth_extractor", "session_auth", "provenance"}
+)
 
 _OPTION_SENSITIVE_AST_CHECKS: frozenset[str] = (
     _CRATE_CONTEXT_AST_CHECKS
-    | _SKIP_CFG_TEST_SENSITIVE_CHECKS
     | _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS
     | _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS
 )
@@ -97,15 +86,19 @@ def canonical_ast_cache_key_for_check(
 ) -> AstCacheKey:
     """Return the sound canonical cache key for `check` under the given options.
 
-    Option-insensitive checks always normalize to `(canon, False, False, False, None)`.
-    Option-sensitive checks retain only the option dimensions that affect them, preventing
-    cross-option cache merging or poisoning.
+    `skip_cfg_test` is preserved in the key by default so test-aware and
+    production-only audits cannot poison each other across cache lookups.
+    Other option dimensions are retained for the checks that depend on them.
     """
+    keep_skip_cfg = not (
+        check in _LEGACY_PREWARM_COMPAT_CHECKS
+        or (check == "typestate" and crate_id is not None)
+    )
     return (
         canon,
         require_inline_mod if check in _REQUIRE_INLINE_MOD_SENSITIVE_CHECKS else False,
         check_sealed_unit_markers if check in _SEALED_UNIT_MARKERS_SENSITIVE_CHECKS else False,
-        skip_cfg_test if check in _SKIP_CFG_TEST_SENSITIVE_CHECKS else False,
+        bool(skip_cfg_test) if keep_skip_cfg else False,
         crate_id if check in _CRATE_CONTEXT_AST_CHECKS else None,
     )
 

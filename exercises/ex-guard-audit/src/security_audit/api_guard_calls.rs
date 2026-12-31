@@ -2,147 +2,63 @@
 //! `type_has_non_exhaustive`, `assert_newtype_private`, `struct_all_fields_private`) across test
 //! and `#[cfg(test)]` files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{strip_raw_ident, unwrap_expr_ref_paren as unwrap_ref_paren};
-use syn::{BinOp, Block, Expr, ImplItem, Item, Lit, Pat, Stmt, TraitItem};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, collect_reachable_fns, last_type_ident, strip_raw_ident,
+    unwrap_expr_ref_paren as unwrap_ref_paren,
+};
+use syn::{BinOp, Expr, ImplItem, Item, Pat, TraitItem};
 
 use crate::security_audit::SecurityAuditFinding;
 
-fn expr_bool_lit(expr: &Expr) -> Option<bool> {
-    match unwrap_ref_paren(expr) {
-        Expr::Lit(el) => match &el.lit {
-            Lit::Bool(lb) => Some(lb.value),
-            _ => None,
-        },
-        _ => None,
-    }
+mod helpers;
+mod visitor;
+
+use helpers::{
+    collect_direct_callees_in_block, expr_bool_lit, extract_str_lit, unwrap_iter_receiver,
+    unwrap_pat_transparent,
+};
+
+const GUARD_METHODS: &[&str] = &[
+    "assert_non_exhaustive",
+    "type_has_non_exhaustive",
+    "assert_newtype_private",
+    "struct_all_fields_private",
+];
+
+#[derive(Clone)]
+pub(super) struct PendingBoolGuard {
+    pub(super) kind: &'static str,
+    pub(super) names: Vec<String>,
+    pub(super) line: usize,
+    pub(super) inverted: bool,
 }
 
-fn unwrap_pat_transparent(mut pat: &Pat) -> &Pat {
-    loop {
-        match pat {
-            Pat::Type(pt) => pat = &pt.pat,
-            Pat::Paren(pp) => pat = &pp.pat,
-            Pat::Reference(pr) => pat = &pr.pat,
-            _ => return pat,
-        }
-    }
+#[derive(Clone, Copy)]
+pub(super) struct VisitCtx {
+    pub(super) asserted: bool,
+    pub(super) negated: bool,
+    pub(super) discarded: bool,
 }
 
-fn unwrap_iter_receiver(mut expr: &Expr) -> &Expr {
-    loop {
-        let cur = unwrap_ref_paren(expr);
-        if let Expr::MethodCall(mc) = cur
-            && mc.args.is_empty()
-            && matches!(
-                strip_raw_ident(&mc.method).as_str(),
-                "iter" | "into_iter" | "copied" | "cloned"
-            )
-        {
-            expr = &mc.receiver;
-            continue;
-        }
-        return cur;
-    }
+impl VisitCtx {
+    pub(super) const PLAIN: Self = Self {
+        asserted: false,
+        negated: false,
+        discarded: false,
+    };
 }
 
-fn pat_is_err_variant(pat: &Pat) -> bool {
-    match unwrap_pat_transparent(pat) {
-        Pat::TupleStruct(pts) => pts
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "Err")),
-        Pat::Or(po) => po.cases.iter().any(pat_is_err_variant),
-        _ => false,
-    }
-}
-
-fn expr_is_panic_or_diverging(expr: &Expr) -> bool {
-    match unwrap_ref_paren(expr) {
-        Expr::Macro(em) => em.mac.path.segments.last().is_some_and(|s| {
-            matches!(
-                strip_raw_ident(&s.ident).as_str(),
-                "panic" | "unreachable" | "todo" | "unimplemented"
-            )
-        }),
-        Expr::Block(eb) => eb.block.stmts.iter().any(|s| match s {
-            Stmt::Expr(e, _) => expr_is_panic_or_diverging(e),
-            Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|s| {
-                matches!(
-                    strip_raw_ident(&s.ident).as_str(),
-                    "panic" | "unreachable" | "todo" | "unimplemented"
-                )
-            }),
-            _ => false,
-        }),
-        _ => false,
-    }
-}
-
-fn expr_is_err_call(expr: &Expr) -> bool {
-    match unwrap_ref_paren(expr) {
-        Expr::Call(ec) => match unwrap_ref_paren(&ec.func) {
-            Expr::Path(ep) => ep
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| ex_ast_core::shared::ident_eq_raw(&s.ident, "Err")),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn expr_is_return_err(expr: &Expr) -> bool {
-    match unwrap_ref_paren(expr) {
-        Expr::Return(ret) => ret.expr.as_deref().is_some_and(expr_is_err_call),
-        _ => false,
-    }
-}
-
-fn block_is_fail_closed_abort(block: &Block) -> bool {
-    block.stmts.iter().any(|s| match s {
-        Stmt::Expr(e, _) => expr_is_return_err(e) || expr_is_panic_or_diverging(e),
-        Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|seg| {
-            matches!(
-                strip_raw_ident(&seg.ident).as_str(),
-                "panic" | "unreachable" | "todo" | "unimplemented"
-            )
-        }),
-        _ => false,
-    })
-}
-
-fn match_expects_err(em: &syn::ExprMatch) -> bool {
-    let has_non_panicking_err = em
-        .arms
-        .iter()
-        .any(|a| pat_is_err_variant(&a.pat) && !expr_is_panic_or_diverging(&a.body));
-    let all_non_err_panic = em
-        .arms
-        .iter()
-        .filter(|a| !pat_is_err_variant(&a.pat))
-        .all(|a| expr_is_panic_or_diverging(&a.body));
-    has_non_panicking_err && all_non_err_panic
-}
-
-fn extract_str_lit(expr: &Expr) -> Option<String> {
-    match unwrap_ref_paren(expr) {
-        Expr::Lit(el) => match &el.lit {
-            Lit::Str(s) => Some(s.value()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-struct GuardCallCollector {
-    consts: HashMap<String, Vec<String>>,
-    locals: Vec<(String, Vec<String>)>,
-    findings: Vec<SecurityAuditFinding>,
+pub(super) struct GuardCallCollector {
+    pub(super) consts: HashMap<String, Vec<String>>,
+    pub(super) locals: Vec<(String, Vec<String>)>,
+    pub(super) pending_bools: Vec<(String, Vec<PendingBoolGuard>)>,
+    pub(super) shadow_types: HashSet<String>,
+    pub(super) shadow_methods: HashSet<String>,
+    pub(super) shadow_vars: Vec<(String, bool)>,
+    pub(super) findings: Vec<SecurityAuditFinding>,
 }
 
 impl GuardCallCollector {
@@ -152,6 +68,49 @@ impl GuardCallCollector {
             .rev()
             .find_map(|(k, v)| (k == name).then_some(v.as_slice()))
             .or_else(|| self.consts.get(name).map(Vec::as_slice))
+    }
+
+    fn is_shadow_var(&self, name: &str) -> bool {
+        self.shadow_vars
+            .iter()
+            .rev()
+            .find_map(|(k, is_sh)| (k == name).then_some(*is_sh))
+            .unwrap_or(false)
+    }
+
+    fn expr_is_shadow_receiver(&self, expr: &Expr) -> bool {
+        if self.shadow_types.is_empty() {
+            return false;
+        }
+        match unwrap_ref_paren(expr) {
+            Expr::Path(ep) if ep.qself.is_none() => {
+                if let Some(id) = ep.path.get_ident() {
+                    let name = strip_raw_ident(id);
+                    return self.shadow_types.contains(&name) || self.is_shadow_var(&name);
+                }
+                ep.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident)))
+            }
+            Expr::Struct(es) => es
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident))),
+            Expr::Call(ec) => {
+                if let Expr::Path(ep) = unwrap_ref_paren(&ec.func) {
+                    ep.path
+                        .segments
+                        .iter()
+                        .any(|s| self.shadow_types.contains(&strip_raw_ident(&s.ident)))
+                } else {
+                    false
+                }
+            }
+            Expr::MethodCall(mc) => self.expr_is_shadow_receiver(&mc.receiver),
+            _ => false,
+        }
     }
 
     fn extract_str_list(&self, expr: &Expr) -> Vec<String> {
@@ -179,6 +138,90 @@ impl GuardCallCollector {
                 ) =>
             {
                 self.extract_str_list(&mc.receiver)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn extract_pending_bool_guards(&self, expr: &Expr, inverted: bool) -> Vec<PendingBoolGuard> {
+        match unwrap_ref_paren(expr) {
+            Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
+                self.extract_pending_bool_guards(&eu.expr, !inverted)
+            }
+            Expr::MethodCall(mc) => {
+                let mname = strip_raw_ident(&mc.method);
+                if self.shadow_methods.contains(&mname)
+                    || self.expr_is_shadow_receiver(&mc.receiver)
+                {
+                    return Vec::new();
+                }
+                let line = mc.method.span().start().line.max(1);
+                if mname == "type_has_non_exhaustive" && !mc.args.is_empty() {
+                    let names = self.extract_str_list(&mc.args[0]);
+                    if !names.is_empty() {
+                        return vec![PendingBoolGuard {
+                            kind: "non_exhaustive",
+                            names,
+                            line,
+                            inverted,
+                        }];
+                    }
+                } else if mname == "struct_all_fields_private" && !mc.args.is_empty() {
+                    let names = self.extract_str_list(&mc.args[0]);
+                    if !names.is_empty() {
+                        return vec![PendingBoolGuard {
+                            kind: "newtype_private",
+                            names,
+                            line,
+                            inverted,
+                        }];
+                    }
+                }
+                Vec::new()
+            }
+            Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) && !inverted => {
+                let mut out = self.extract_pending_bool_guards(&eb.left, false);
+                out.extend(self.extract_pending_bool_guards(&eb.right, false));
+                out
+            }
+            Expr::Binary(eb) if matches!(eb.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
+                let is_eq = matches!(eb.op, BinOp::Eq(_));
+                if expr_bool_lit(&eb.left) == Some(false) || expr_bool_lit(&eb.right) == Some(false)
+                {
+                    let flip = is_eq;
+                    let mut out = self.extract_pending_bool_guards(&eb.left, inverted ^ flip);
+                    out.extend(self.extract_pending_bool_guards(&eb.right, inverted ^ flip));
+                    return out;
+                }
+                if expr_bool_lit(&eb.left) == Some(true) || expr_bool_lit(&eb.right) == Some(true) {
+                    let flip = !is_eq;
+                    let mut out = self.extract_pending_bool_guards(&eb.left, inverted ^ flip);
+                    out.extend(self.extract_pending_bool_guards(&eb.right, inverted ^ flip));
+                    return out;
+                }
+                Vec::new()
+            }
+            Expr::Path(ep) if ep.qself.is_none() => {
+                if let Some(id) = ep.path.get_ident() {
+                    let name = strip_raw_ident(id);
+                    if let Some(list) = self
+                        .pending_bools
+                        .iter()
+                        .rev()
+                        .find_map(|(k, v)| (k == &name).then_some(v))
+                    {
+                        return list
+                            .iter()
+                            .map(|g| PendingBoolGuard {
+                                kind: g.kind,
+                                names: g.names.clone(),
+                                line: g.line,
+                                inverted: g.inverted ^ inverted,
+                            })
+                            .collect();
+                    }
+                }
+                Vec::new()
             }
             _ => Vec::new(),
         }
@@ -236,184 +279,6 @@ impl GuardCallCollector {
             detail,
         });
     }
-
-    fn visit_block(&mut self, block: &Block) {
-        let mark = self.locals.len();
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Item(Item::Const(c)) => self.bind_local(&c.ident, &c.expr),
-                Stmt::Item(Item::Static(s)) => self.bind_local(&s.ident, &s.expr),
-                Stmt::Item(Item::Fn(f)) => self.visit_block(&f.block),
-                Stmt::Local(loc) => {
-                    if let Some(init) = &loc.init {
-                        self.visit_expr(&init.expr, false);
-                        if let Pat::Ident(pi) = unwrap_pat_transparent(&loc.pat) {
-                            self.bind_local(&pi.ident, &init.expr);
-                        }
-                        if let Some((_, div)) = &init.diverge {
-                            self.visit_expr(div, false);
-                        }
-                    }
-                }
-                Stmt::Expr(expr, _) => self.visit_expr(expr, false),
-                Stmt::Macro(sm) => self.visit_macro(&sm.mac, false),
-                _ => {}
-            }
-        }
-        self.locals.truncate(mark);
-    }
-
-    fn visit_macro(&mut self, mac: &syn::Macro, negated: bool) {
-        let mname = mac
-            .path
-            .segments
-            .last()
-            .map(|s| strip_raw_ident(&s.ident))
-            .unwrap_or_default();
-        if mname == "matches" {
-            let parser = |input: syn::parse::ParseStream<'_>| -> syn::Result<(Expr, Pat)> {
-                let expr: Expr = input.parse()?;
-                let _comma: syn::Token![,] = input.parse()?;
-                let pat = Pat::parse_multi_with_leading_vert(input)?;
-                let _ = input.step(|cursor| {
-                    let mut rest = *cursor;
-                    while let Some((_, next)) = rest.token_tree() {
-                        rest = next;
-                    }
-                    Ok(((), rest))
-                });
-                Ok((expr, pat))
-            };
-            if let Ok((expr, pat)) = mac.parse_body_with(parser) {
-                self.visit_expr(&expr, negated || pat_is_err_variant(&pat));
-            }
-            return;
-        }
-        let Ok(args) = mac
-            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        let is_eq = matches!(mname.as_str(), "assert_eq" | "debug_assert_eq");
-        let is_ne = matches!(mname.as_str(), "assert_ne" | "debug_assert_ne");
-        if (is_eq || is_ne) && args.len() >= 2 {
-            let a0 = &args[0];
-            let a1 = &args[1];
-            let flip = (is_eq
-                && (expr_bool_lit(a0) == Some(false) || expr_bool_lit(a1) == Some(false)))
-                || (is_ne && (expr_bool_lit(a0) == Some(true) || expr_bool_lit(a1) == Some(true)));
-            let pol = if flip { !negated } else { negated };
-            self.visit_expr(a0, pol);
-            self.visit_expr(a1, pol);
-            for extra in args.iter().skip(2) {
-                self.visit_expr(extra, false);
-            }
-            return;
-        }
-        for arg in args {
-            self.visit_expr(&arg, negated);
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &Expr, negated: bool) {
-        match expr {
-            Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
-                self.visit_expr(&eu.expr, !negated);
-            }
-            Expr::MethodCall(mc) => {
-                let mname = strip_raw_ident(&mc.method);
-                let recv_negated = matches!(mname.as_str(), "is_err" | "unwrap_err" | "expect_err");
-                self.visit_expr(&mc.receiver, negated || recv_negated);
-                for arg in &mc.args {
-                    self.visit_expr(arg, false);
-                }
-                if !negated {
-                    let line = mc.method.span().start().line.max(1);
-                    if mname == "assert_non_exhaustive" && mc.args.len() >= 2 {
-                        for name in self.extract_str_list(&mc.args[1]) {
-                            self.record("non_exhaustive", name, line);
-                        }
-                    } else if mname == "type_has_non_exhaustive" && !mc.args.is_empty() {
-                        for name in self.extract_str_list(&mc.args[0]) {
-                            self.record("non_exhaustive", name, line);
-                        }
-                    } else if mname == "assert_newtype_private" && mc.args.len() >= 2 {
-                        for name in self.extract_str_list(&mc.args[1]) {
-                            self.record("newtype_private", name, line);
-                        }
-                    } else if mname == "struct_all_fields_private" && !mc.args.is_empty() {
-                        for name in self.extract_str_list(&mc.args[0]) {
-                            self.record("newtype_private", name, line);
-                        }
-                    }
-                }
-            }
-            Expr::ForLoop(ef) => {
-                self.visit_expr(&ef.expr, false);
-                let mark = self.locals.len();
-                self.bind_for_pat(&ef.pat, &ef.expr);
-                self.visit_block(&ef.body);
-                self.locals.truncate(mark);
-            }
-            Expr::Block(eb) => self.visit_block(&eb.block),
-            Expr::Unsafe(eu) => self.visit_block(&eu.block),
-            Expr::If(ei) => {
-                let cond_negated =
-                    block_is_fail_closed_abort(&ei.then_branch) && ei.else_branch.is_none();
-                self.visit_expr(&ei.cond, cond_negated);
-                self.visit_block(&ei.then_branch);
-                if let Some((_, eb)) = &ei.else_branch {
-                    self.visit_expr(eb, false);
-                }
-            }
-            Expr::Match(em) => {
-                let err_match = match_expects_err(em);
-                self.visit_expr(&em.expr, negated || err_match);
-                for arm in &em.arms {
-                    if let Some((_, g)) = &arm.guard {
-                        self.visit_expr(g, false);
-                    }
-                    self.visit_expr(&arm.body, false);
-                }
-            }
-            Expr::While(ew) => {
-                self.visit_expr(&ew.cond, false);
-                self.visit_block(&ew.body);
-            }
-            Expr::Loop(el) => self.visit_block(&el.body),
-            Expr::Call(ec) => {
-                self.visit_expr(&ec.func, false);
-                for arg in &ec.args {
-                    self.visit_expr(arg, false);
-                }
-            }
-            Expr::Closure(ec) => self.visit_expr(&ec.body, false),
-            Expr::Paren(ep) => self.visit_expr(&ep.expr, negated),
-            Expr::Group(eg) => self.visit_expr(&eg.expr, negated),
-            Expr::Try(et) => self.visit_expr(&et.expr, negated),
-            Expr::Reference(er) => self.visit_expr(&er.expr, negated),
-            Expr::Binary(eb) => {
-                let is_eq = matches!(eb.op, BinOp::Eq(_));
-                let is_ne = matches!(eb.op, BinOp::Ne(_));
-                if is_eq || is_ne {
-                    let flip = (is_eq
-                        && (expr_bool_lit(&eb.left) == Some(false)
-                            || expr_bool_lit(&eb.right) == Some(false)))
-                        || (is_ne
-                            && (expr_bool_lit(&eb.left) == Some(true)
-                                || expr_bool_lit(&eb.right) == Some(true)));
-                    let pol = if flip { !negated } else { negated };
-                    self.visit_expr(&eb.left, pol);
-                    self.visit_expr(&eb.right, pol);
-                } else {
-                    self.visit_expr(&eb.left, false);
-                    self.visit_expr(&eb.right, false);
-                }
-            }
-            Expr::Macro(em) => self.visit_macro(&em.mac, negated),
-            _ => {}
-        }
-    }
 }
 
 /// Extracts all positive `assert_non_exhaustive`, `assert_newtype_private`, and
@@ -425,9 +290,18 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
     let mut collector = GuardCallCollector {
         consts: HashMap::new(),
         locals: Vec::new(),
+        pending_bools: Vec::new(),
+        shadow_types: HashSet::new(),
+        shadow_methods: HashSet::new(),
+        shadow_vars: Vec::new(),
         findings: Vec::new(),
     };
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    let mut test_roots: HashSet<String> = HashSet::new();
+    let mut call_graph: HashMap<String, HashSet<String>> = HashMap::new();
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+
     walk_expanded_items(parsed, opts, &mut |item, _| match item {
         Item::Const(c) => {
             let vals = collector.extract_str_list(&c.expr);
@@ -441,14 +315,77 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
                 collector.consts.insert(strip_raw_ident(&s.ident), vals);
             }
         }
-        _ => {}
-    });
-    walk_expanded_items(parsed, opts, &mut |item, _| match item {
-        Item::Fn(f) => collector.visit_block(&f.block),
+        Item::Fn(f) => {
+            let fn_id = strip_raw_ident(&f.sig.ident);
+            if attrs_have_test_fn_attr(&f.attrs) {
+                test_roots.insert(fn_id.clone());
+            }
+            let entry = call_graph.entry(fn_id).or_default();
+            collect_direct_callees_in_block(&f.block, entry);
+        }
         Item::Impl(imp) => {
+            let self_name = last_type_ident(&imp.self_ty).map(strip_raw_ident);
+            let is_trait_impl = imp.trait_.is_some();
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    collector.visit_block(&m.block);
+                    let method_id = strip_raw_ident(&m.sig.ident);
+                    if GUARD_METHODS.contains(&method_id.as_str()) {
+                        if let Some(ref ty) = self_name {
+                            collector.shadow_types.insert(ty.clone());
+                            if ty == "ParsedSource" || is_trait_impl {
+                                collector.shadow_methods.insert(method_id.clone());
+                            }
+                        } else if is_trait_impl {
+                            collector.shadow_methods.insert(method_id.clone());
+                        }
+                    }
+                    let entry = call_graph.entry(method_id).or_default();
+                    collect_direct_callees_in_block(&m.block, entry);
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti {
+                    let method_id = strip_raw_ident(&m.sig.ident);
+                    if GUARD_METHODS.contains(&method_id.as_str()) {
+                        collector.shadow_methods.insert(method_id.clone());
+                    }
+                    if let Some(block) = &m.default {
+                        let entry = call_graph.entry(method_id).or_default();
+                        collect_direct_callees_in_block(block, entry);
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+
+    let reachable: Option<HashSet<String>> = if test_roots.is_empty() {
+        None
+    } else {
+        Some(collect_reachable_fns(&test_roots, &call_graph))
+    };
+
+    walk_expanded_items(parsed, opts, &mut |item, _| match item {
+        Item::Fn(f) => {
+            let name = strip_raw_ident(&f.sig.ident);
+            if reachable.as_ref().is_none_or(|r| r.contains(&name)) {
+                collector.visit_block(&f.block);
+            }
+        }
+        Item::Impl(imp) => {
+            let is_shadow_impl = last_type_ident(&imp.self_ty)
+                .is_some_and(|id| collector.shadow_types.contains(&strip_raw_ident(id)));
+            if is_shadow_impl {
+                return;
+            }
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    let name = strip_raw_ident(&m.sig.ident);
+                    if reachable.as_ref().is_none_or(|r| r.contains(&name)) {
+                        collector.visit_block(&m.block);
+                    }
                 }
             }
         }
@@ -457,7 +394,12 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
                 if let TraitItem::Fn(m) = ti
                     && let Some(block) = &m.default
                 {
-                    collector.visit_block(block);
+                    let name = strip_raw_ident(&m.sig.ident);
+                    if !GUARD_METHODS.contains(&name.as_str())
+                        && reachable.as_ref().is_none_or(|r| r.contains(&name))
+                    {
+                        collector.visit_block(block);
+                    }
                 }
             }
         }

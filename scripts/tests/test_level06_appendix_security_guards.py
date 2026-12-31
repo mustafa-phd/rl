@@ -178,7 +178,7 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
             "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
             "fn preflight_depth(_q: &str) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\', b'\\r', b'\\n'); Ok(1) }\n"
             "struct WebhookGuard { seen: HashMap<String, i64> }\n"
-            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, sig: &str, expected: &str) { let _ = now_unix.saturating_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, sig: &str, expected: &str) { let _ = now_unix.checked_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
             "fn scan_graphql_budget(d: &str) -> Result<usize, &'static str> { let _ = (b'\\r', b'\\n'); Ok(d.len()) }\n"
             "```\n"
         )
@@ -370,7 +370,7 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
             "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
             "fn preflight_depth(_q: &str) -> Result<usize, &'static str> { let _ = (b'#', b'\\\\', b'\\r', b'\\n'); Ok(1) }\n"
             "struct WebhookGuard;\n"
-            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, body: &[u8], _v: &dyn MacVerifier) { let _ = now_unix.saturating_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+            "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, body: &[u8], _v: &dyn MacVerifier) { let _ = now_unix.checked_add(60); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
             "```\n"
         )
         errs = _check("05c-routing-webhooks-and-graphql-security.md", bad)

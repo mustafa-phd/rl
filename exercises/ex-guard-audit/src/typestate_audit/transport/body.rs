@@ -160,10 +160,12 @@ impl BodyAnalyzer {
                     self.callees.insert(callee);
                 } else if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                     && ep.qself.is_none()
-                    && ep.path.segments.len() == 1
+                    && let Some(last) = ep.path.segments.last()
                 {
-                    let fname = strip_raw_ident(&ep.path.segments[0].ident);
-                    if let Some(target) = self.fn_aliases.lookup_str_ref(&fname) {
+                    let fname = strip_raw_ident(&last.ident);
+                    if ep.path.segments.len() == 1
+                        && let Some(target) = self.fn_aliases.lookup_str_ref(&fname)
+                    {
                         self.callees.insert(target.clone());
                     } else if ec
                         .args

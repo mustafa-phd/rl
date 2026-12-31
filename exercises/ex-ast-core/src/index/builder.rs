@@ -28,6 +28,7 @@ pub(super) struct IndexBuilder<'src> {
     pub(super) alias_tables: Vec<UseAliasTable>,
     pub(super) mod_paths: Vec<Vec<String>>,
     pub(super) files: Vec<PathBuf>,
+    pub(super) unresolved_includes: Vec<super::UnresolvedInclude>,
 }
 
 impl IndexBuilder<'_> {

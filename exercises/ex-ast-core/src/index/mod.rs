@@ -131,6 +131,13 @@ pub(super) struct ExpandedItemEntry {
     pub(super) alias_table_idx: usize,
 }
 
+/// سجل تضمين `include!(...)` تعذّر حله أو خرق حدود الاحتواء/العمق أثناء بناء [`ExpandedFileIndex`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnresolvedInclude {
+    pub line: usize,
+    pub reason: &'static str,
+}
+
 /// فهرس غير قابل للتعديل مبني بتمريرة واحدة لكل `(ParsedSource, skip_cfg_test)`.
 pub struct ExpandedFileIndex {
     skip_cfg_test: bool,
@@ -139,6 +146,7 @@ pub struct ExpandedFileIndex {
     alias_tables: Vec<UseAliasTable>,
     mod_paths: Vec<Vec<String>>,
     files: Vec<PathBuf>,
+    unresolved_includes: Vec<UnresolvedInclude>,
 }
 
 impl ExpandedFileIndex {
@@ -169,6 +177,7 @@ impl ExpandedFileIndex {
             alias_tables: vec![UseAliasTable::new()],
             mod_paths: vec![Vec::new()],
             files,
+            unresolved_includes: Vec::new(),
         };
         let root_scope = ScopeMeta {
             scope_id: 0,
@@ -186,7 +195,14 @@ impl ExpandedFileIndex {
             alias_tables: builder.alias_tables,
             mod_paths: builder.mod_paths,
             files: builder.files,
+            unresolved_includes: builder.unresolved_includes,
         }
+    }
+
+    /// يعيد قائمة استدعاءات `include!(...)` التي تعذّر حلها أو تجاوزت حدود الاحتواء/العمق.
+    #[must_use]
+    pub fn unresolved_includes(&self) -> &[UnresolvedInclude] {
+        &self.unresolved_includes
     }
 
     /// يعيد عدد مرات بناء [`ExpandedFileIndex`] التراكمي في العملية (لاختبارات الانحدار).
@@ -250,6 +266,7 @@ impl ExpandedFileIndex {
             };
             let ctx = ItemWalkContext {
                 aliases: self.alias_tables[entry.alias_table_idx].renames(),
+                use_table: &self.alias_tables[entry.alias_table_idx],
                 scope_id: entry.scope_id,
                 parent_scope_id: entry.parent_scope_id,
                 in_non_sealed_mod: entry.in_non_sealed_mod,

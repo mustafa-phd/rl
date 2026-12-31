@@ -7,8 +7,8 @@ use ex_ast_core::shared::{strip_raw_ident, with_raw_ident};
 use syn::spanned::Spanned;
 use syn::{FnArg, ImplItem, Item, Pat};
 
-use super::super::ttl_try_new::scan_ttl_try_new_in_items;
-use super::super::{is_skipped_prod_attrs, line_of, type_root_ident_str, walk_items_prod};
+use super::super::ttl_try_new::scan_ttl_try_new_expanded;
+use super::super::{is_skipped_attrs_cfg, line_of, type_root_ident_str, walk_items_prod};
 use super::{TTL_HASHED_KEY_PARAMS, type_is_impl_into_string, type_is_known_zeroizing_or_scalar};
 use crate::security_audit::SecurityAuditFinding;
 
@@ -235,13 +235,14 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
     is_ttl_consumer: bool,
+    skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let mut empty_impls: Vec<(String, usize)> = Vec::new();
     walk_expanded_items(
         parsed,
-        ItemWalkOptions::default().with_skip_cfg_test(true),
-        &mut |item, _ctx| {
+        ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
+        &mut |item, walk_ctx| {
             let Item::Impl(imp) = item else {
                 return;
             };
@@ -249,7 +250,7 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                 && tp
                     .segments
                     .last()
-                    .is_some_and(|s| s.ident == "ZeroizeOnDrop")
+                    .is_some_and(|s| walk_ctx.use_table.ident_matches(&s.ident, "ZeroizeOnDrop"))
                 && imp.items.is_empty()
                 && let Some(tname) = type_root_ident_str(&imp.self_ty)
             {
@@ -316,18 +317,28 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
 pub(in crate::security_audit::extra_guards) fn audit_ttl_consumer_hygiene(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
+    skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     // 1) Reject `.unwrap()` / `.expect()` / `.unwrap_unchecked()` chained directly
     //    or via local bindings on `KeyedTtlStore::try_new` / `KeyBlinder::try_new`.
-    scan_ttl_try_new_in_items(&parsed.file().items, findings);
+    scan_ttl_try_new_expanded(parsed, skip_cfg_test, findings);
 
     // 2) Reject empty `impl ZeroizeOnDrop for T {}` without `impl Drop for T`.
-    scan_empty_zeroize_on_drop_without_drop(parsed, manual_drop_types, true, findings);
+    scan_empty_zeroize_on_drop_without_drop(
+        parsed,
+        manual_drop_types,
+        true,
+        skip_cfg_test,
+        findings,
+    );
 
     // 3) Reject public methods taking `impl Into<String>` or generic `S: Into<String>` for hashed key params.
     let resolver = parsed.local_type_resolver();
-    walk_items_prod(&parsed.file().items, &mut |item| {
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    walk_expanded_items(parsed, opts, &mut |item, _| {
         let Item::Impl(imp) = item else {
             return;
         };
@@ -336,7 +347,7 @@ pub(in crate::security_audit::extra_guards) fn audit_ttl_consumer_hygiene(
         for ii in &imp.items {
             if let ImplItem::Fn(m) = ii
                 && matches!(m.vis, syn::Visibility::Public(_))
-                && !is_skipped_prod_attrs(&m.attrs)
+                && !is_skipped_attrs_cfg(&m.attrs, skip_cfg_test)
             {
                 with_raw_ident(&m.sig.ident, |mname| {
                     for input in &m.sig.inputs {

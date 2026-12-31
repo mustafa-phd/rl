@@ -558,28 +558,31 @@ def verify_monotonic_replay_watermark_guard(
 _FORBIDDEN_SATURATING_CLOCK_FN_RE = re.compile(r"\bfn\s+(?:observe_with_ttl|expires_at_unix)\b")
 _FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE = re.compile(r"\.\s*observe_with_ttl\s*\(")
 _SATURATING_DEADLINE_RE = re.compile(
-    r"(?:\b(?:expires_at\w*|visible_at|grace_exp|deadline\w*)\s*=\s*[^;\n]*\.saturating_add\s*\("
-    r"|(?:\b(?:now|now_secs|now_unix|effective_now|watermark|candidate)\b|observe\s*\([^)]*\))\s*\.\s*saturating_add\s*\("
-    r"|\.saturating_add\s*\(\s*(?:self\.)?(?:ttl|idle_ttl|lease|grace|visibility_timeout)\w*)"
+    r"(?:\b(?:expires_at\w*|visible_at|grace_exp|deadline\w*|expiry\w*|valid_until\w*)\s*=\s*[^;\n]*\.saturating_add\s*\("
+    r"|(?:\b(?:now\w*|effective_now\w*|watermark\w*|candidate\w*|clock_now\w*|observed_now\w*|clamped\w*|timestamp\w*|ts)\b|(?:observe|effective_now|current)\s*\([^)]*\))\s*\.\s*saturating_add\s*\("
+    r"|\.saturating_add\s*\(\s*(?:self\.)?(?:ttl|idle_ttl|lease|grace|visibility_timeout|skew|window|valid_for|duration_secs)\w*)"
+)
+_CLOCK_LOCAL_BIND_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*[^;\n]*\.\s*(?:observe|effective_now|current)\s*\("
 )
 
 
-def _verify_checked_clock_deadlines_guard(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Forbid saturating `observe_with_ttl` / `expires_at_unix` helpers and saturating deadline
-    arithmetic in `ttl-store/src/clock.rs` and monotonic clock consumers."""
-    clock_path = repo_root / _TTL_STORE_CLOCK_REL
-    if snapshot_is_file(clock_path):
-        clock_code = _sanitize_production_rust(snapshot_read_text(clock_path))
-        if _FORBIDDEN_SATURATING_CLOCK_FN_RE.search(clock_code):
-            errors.append(
-                f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: "
-                "saturating `MonotonicWatermark::observe_with_ttl` / `expires_at_unix` helpers "
-                "are forbidden; use checked `try_observe_with_ttl` / `try_expires_at_unix`"
-            )
+def _has_saturating_deadline(prod_code: str) -> bool:
+    return bool(_SATURATING_DEADLINE_RE.search(prod_code)) or (
+        ".saturating_add(" in prod_code
+        and any(re.search(rf"\b{re.escape(v)}\s*\.\s*saturating_add\s*\(", prod_code) for v in _CLOCK_LOCAL_BIND_RE.findall(prod_code))
+    )
 
+
+def _verify_checked_clock_deadlines_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Forbid saturating clock helpers and saturating deadline arithmetic in monotonic consumers."""
+    clock_path = repo_root / _TTL_STORE_CLOCK_REL
+    if snapshot_is_file(clock_path) and _FORBIDDEN_SATURATING_CLOCK_FN_RE.search(_sanitize_production_rust(snapshot_read_text(clock_path))):
+        errors.append(
+            f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: "
+            "saturating `MonotonicWatermark::observe_with_ttl` / `expires_at_unix` helpers "
+            "are forbidden; use checked `try_observe_with_ttl` / `try_expires_at_unix`"
+        )
     for rel_path, _ in _REQUIRED_MONOTONIC_CONSUMERS:
         target = repo_root / rel_path
         if not snapshot_is_file(target):
@@ -587,13 +590,11 @@ def _verify_checked_clock_deadlines_guard(
         prod_code = _sanitize_production_rust(snapshot_read_text(target))
         if _FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE.search(prod_code):
             errors.append(
-                f"{rel_path}:1: clock-overflow-guard lint: "
-                "saturating `.observe_with_ttl(...)` is forbidden in production code; "
-                "use checked `FutureDeadline::after` or `.try_observe_with_ttl(...)`"
+                f"{rel_path}:1: clock-overflow-guard lint: saturating `.observe_with_ttl(...)` is forbidden "
+                "in production code; use checked `FutureDeadline::after` or `.try_observe_with_ttl(...)`"
             )
-        if _SATURATING_DEADLINE_RE.search(prod_code):
+        if _has_saturating_deadline(prod_code):
             errors.append(
-                f"{rel_path}:1: clock-overflow-guard lint: "
-                "saturating deadline arithmetic (`saturating_add`) is forbidden in monotonic "
-                "clock consumers; validate `FutureDeadline::after` or `checked_add` before observing"
+                f"{rel_path}:1: clock-overflow-guard lint: saturating deadline arithmetic (`saturating_add`) "
+                "is forbidden in monotonic clock consumers; validate `FutureDeadline::after` or `checked_add` before observing"
             )

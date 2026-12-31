@@ -498,6 +498,95 @@ class VerifierSoundnessAndCoherenceTests(unittest.TestCase):
             self.assertEqual(len(fail_errors), len(commands))
             self.assertIn("exercise-clippy-matrix lint", fail_errors[0])
 
+    def test_snapshot_cache_isolates_skip_cfg_test_bidirectionally_for_all_checks(self) -> None:
+        code = (
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn t() { panic!(\"ok in test\"); }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            snap = RepoSnapshot.build(root)
+            _audit_ast_checks_standalone.cache_clear()
+            seen_flags: list[bool] = []
+
+            def _fake_batch(requests, repo_root=None):  # type: ignore[no-untyped-def]
+                out = {}
+                for req in requests:
+                    opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+                    flag = bool(opts.get("skip_cfg_test", False))
+                    seen_flags.append(flag)
+                    findings = [] if flag else [{"audit": "prod_panics", "kind": "prod_panic", "line": 4, "detail": "panic"}]
+                    out[str(req["id"])] = {"id": str(req["id"]), "findings": findings}
+                return out
+
+            with mock.patch.object(rust_audit, "run_ex_guard_audit_batch", side_effect=_fake_batch):
+                with use_snapshot(snap):
+                    res_prod = audit_ast_checks_via_audit(code, ("prod_panics",), skip_cfg_test=True, repo_root=root)
+                    res_all = audit_ast_checks_via_audit(code, ("prod_panics",), skip_cfg_test=False, repo_root=root)
+                    res_prod_again = audit_ast_checks_via_audit(code, ("prod_panics",), skip_cfg_test=True, repo_root=root)
+            self.assertEqual(res_prod, [])
+            self.assertEqual(len(res_all), 1)
+            self.assertEqual(res_prod_again, [])
+            self.assertEqual(seen_flags, [True, False])
+
+    def test_api_guard_coverage_snapshot_and_fallback_parity_inside_cfg_test(self) -> None:
+        from verifier.exercise_checks.exercise_guard_anti import _check_non_exhaustive_enum_guards
+        from verifier.exercise_checks.exercise_structural_and import verify_exercise_api_guard_coverage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cdir = root / "exercises" / "ex-99-demo"
+            (cdir / "src").mkdir(parents=True)
+            (cdir / "Cargo.toml").write_text('[package]\nname = "ex-99-demo"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8")
+            (cdir / "src" / "lib.rs").write_text(
+                "#[non_exhaustive]\npub enum DemoErr { A }\n"
+                "pub struct DemoId(u64);\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test]\n    fn guards() {\n"
+                "        let p = ParsedSource::parse_or_panic(\"\");\n"
+                "        p.assert_non_exhaustive(\"lib.rs\", \"DemoErr\");\n"
+                "        p.assert_newtype_private(\"lib.rs\", \"DemoId\");\n"
+                "    }\n}\n",
+                encoding="utf-8",
+            )
+            err_fallback_cov: list[str] = []
+            err_fallback_ne: list[str] = []
+            verify_exercise_api_guard_coverage(root, err_fallback_cov)
+            _check_non_exhaustive_enum_guards(root / "exercises", root, err_fallback_ne)
+            self.assertEqual(err_fallback_cov, [])
+            self.assertEqual(err_fallback_ne, [])
+
+            snap = RepoSnapshot.build(root)
+            err_snap_cov: list[str] = []
+            err_snap_ne: list[str] = []
+            with use_snapshot(snap):
+                verify_exercise_api_guard_coverage(root, err_snap_cov)
+                _check_non_exhaustive_enum_guards(root / "exercises", root, err_snap_ne)
+            self.assertEqual(err_snap_cov, [])
+            self.assertEqual(err_snap_ne, [])
+
+    def test_jwt_deterministic_clock_check_rejects_comment_only_bypass(self) -> None:
+        from verifier.security_checks.typestate_security_drift import _check_jwt_validation_scope
+
+        bypass_code = (
+            "let mut v = Validation::new(Algorithm::HS256);\n"
+            "v.leeway = 5;\n"
+            "v.validate_exp = false;\n"
+            "v.validate_nbf = false;\n"
+            "// fake: now_unix claims.exp claims.nbf\n"
+            "if data.claims.nbf >= data.claims.exp { return Err(()); }\n"
+            "if data.claims.exp.saturating_sub(data.claims.iat) > 3600 { return Err(()); }\n"
+        )
+        errors: list[str] = []
+        _check_jwt_validation_scope(bypass_code, "demo.rs:1", errors, fn_name="verify_jwt")
+        self.assertTrue(
+            any("validate_nbf = true" in e for e in errors),
+            f"expected comment-only now_unix/.exp/.nbf bypass to fail, got: {errors}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

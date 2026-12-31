@@ -187,6 +187,50 @@ class Wave48ClockOverflowGuardTests(unittest.TestCase):
             ]
             self.assertEqual(relevant, [])
 
+    def test_wave49_flags_renamed_clock_var_saturating_add_and_webhook_guard_checked_add(self) -> None:
+        from verifier.markdown_checks.level06_snippet_security import verify_level06_snippet_security_guards
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ip_link = root / "examples" / "level-20-network-edge" / "src" / "ip_link.rs"
+            ip_link.parent.mkdir(parents=True)
+            ip_link.write_text(
+                "pub struct NeighborCache { clock: MonotonicWatermark }\n"
+                "pub struct DhcpLeaseTable { clock: MonotonicWatermark }\n"
+                "impl DhcpLeaseTable {\n"
+                "    pub fn allocate(&mut self, t: u64, dur: u64) -> u64 {\n"
+                "        let observed = self.clock.observe(t);\n"
+                "        let end = observed.saturating_add(dur);\n"
+                "        end\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, errors)
+            self.assertTrue(
+                any("ip_link.rs" in e and "clock-overflow-guard" in e for e in errors),
+                f"expected renamed clock var saturating_add error, got: {errors}",
+            )
+
+            md_path = root / "level-06-web-and-application-security" / "05c-routing-webhooks-and-graphql-security.md"
+            md_path.parent.mkdir(parents=True)
+            base_md = (
+                "```rust\n"
+                "fn safe_redirect_path(s: &str) -> Option<&str> { (![\"%0a\", \"%0d\"].iter().any(|p| s.contains(p))).then_some(s) }\n"
+                'fn preflight_depth(_q: &str) -> Result<usize, &\'static str> { let _ = (b\'#\', b\'\\\\\', b"\\"\\"\\""); Ok(1) }\n'
+                "struct WebhookGuard;\n"
+                "impl WebhookGuard { fn verify_webhook(&mut self, now_unix: i64, body: &[u8], _v: &dyn MacVerifier) { %EXPR%; self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+                "```\n"
+            )
+            bad_errs: list[str] = []
+            verify_level06_snippet_security_guards(md_path, base_md.replace("%EXPR%", "let _ = now_unix.saturating_add(60)"), root, bad_errs)
+            self.assertTrue(any("checked_add" in e and "saturating_add" in e for e in bad_errs), bad_errs)
+
+            good_errs: list[str] = []
+            verify_level06_snippet_security_guards(md_path, base_md.replace("%EXPR%", "let _ = now_unix.checked_add(60)"), root, good_errs)
+            self.assertEqual(good_errs, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,11 +151,14 @@ pub fn collect_full_path_use_aliases(
     });
 }
 
-/// جدول الأسماء المستعارة النطاقي (`use ... as Alias`) المبني عبر المشّاء الموحّد لـ `UseTree`.
+/// جدول الأسماء المستعارة والاستيرادات النطاقي (`use ...`, `use ... as Alias`, `use ...::*`)
+/// المبني عبر المشّاء الموحّد لـ `UseTree`.
 #[derive(Clone, Debug, Default)]
 pub struct UseAliasTable {
     renames: HashMap<String, Vec<String>>,
     full_paths: HashMap<String, Vec<String>>,
+    imports: HashMap<String, Vec<String>>,
+    globs: Vec<Vec<String>>,
 }
 
 impl UseAliasTable {
@@ -176,6 +179,17 @@ impl UseAliasTable {
         table
     }
 
+    fn record_import(&mut self, path: &[String], local: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let full = path.join("::");
+        let entry = self.imports.entry(local.to_owned()).or_default();
+        if !entry.contains(&full) {
+            entry.push(full);
+        }
+    }
+
     fn record_rename(&mut self, path: &[String], local: &str) {
         let Some(target_leaf) = path.last() else {
             return;
@@ -191,14 +205,21 @@ impl UseAliasTable {
         if !full_entry.contains(&full) {
             full_entry.push(full);
         }
+        self.record_import(path, local);
+    }
+
+    fn record_glob(&mut self, path: &[String]) {
+        if !path.is_empty() && !self.globs.iter().any(|g| g.as_slice() == path) {
+            self.globs.push(path.to_vec());
+        }
     }
 
     /// يدمج استيرادات `use` من `tree` في الجدول.
     pub fn record_use_tree(&mut self, tree: &UseTree) {
-        walk_use_tree_entries(tree, &mut |path, leaf| {
-            if let UseLeaf::Rename { local } = leaf {
-                self.record_rename(path, local);
-            }
+        walk_use_tree_entries(tree, &mut |path, leaf| match leaf {
+            UseLeaf::Name { local } => self.record_import(path, local),
+            UseLeaf::Rename { local } => self.record_rename(path, local),
+            UseLeaf::Glob => self.record_glob(path),
         });
     }
 
@@ -211,12 +232,23 @@ impl UseAliasTable {
         let mut child: Option<Self> = None;
         for tree in trees {
             walk_use_tree_entries(tree, &mut |path, leaf| {
-                if let UseLeaf::Rename { local } = leaf
-                    && !path.is_empty()
-                {
-                    child
-                        .get_or_insert_with(|| self.clone())
-                        .record_rename(path, local);
+                if path.is_empty() {
+                    return;
+                }
+                match leaf {
+                    UseLeaf::Name { local } => {
+                        child
+                            .get_or_insert_with(|| self.clone())
+                            .record_import(path, local);
+                    }
+                    UseLeaf::Rename { local } => {
+                        child
+                            .get_or_insert_with(|| self.clone())
+                            .record_rename(path, local);
+                    }
+                    UseLeaf::Glob => {
+                        child.get_or_insert_with(|| self.clone()).record_glob(path);
+                    }
                 }
             });
         }
@@ -225,7 +257,10 @@ impl UseAliasTable {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.renames.is_empty() && self.full_paths.is_empty()
+        self.renames.is_empty()
+            && self.full_paths.is_empty()
+            && self.imports.is_empty()
+            && self.globs.is_empty()
     }
 
     /// يعيد خريطة إعادة التسمية الورقية (`alias -> [target_ident]`).
@@ -238,6 +273,31 @@ impl UseAliasTable {
     #[must_use]
     pub fn full_path_aliases(&self) -> &HashMap<String, Vec<String>> {
         &self.full_paths
+    }
+
+    /// يعيد خريطة جميع الاستيرادات المباشرة والمعاد تسميتها (`local -> ["a::b::Target"]`).
+    #[must_use]
+    pub fn imports(&self) -> &HashMap<String, Vec<String>> {
+        &self.imports
+    }
+
+    /// يعيد قائمة البادئات المستوردة شموليًا (`use a::b::*;` -> `["a", "b"]`).
+    #[must_use]
+    pub fn globs(&self) -> &[Vec<String>] {
+        &self.globs
+    }
+
+    /// يتحقق مما إذا كان هناك استيراد شمولي ينتهي باللاحقة المحددة (`use ...::parent::*;`).
+    #[must_use]
+    pub fn glob_imports_suffix(&self, suffix: &[&str]) -> bool {
+        !suffix.is_empty()
+            && self.globs.iter().any(|g| {
+                g.len() >= suffix.len()
+                    && g[g.len() - suffix.len()..]
+                        .iter()
+                        .zip(suffix.iter())
+                        .all(|(seg, want)| seg == want)
+            })
     }
 
     /// يتحقق مما إذا كان `start` يؤول إلى `target` مباشرةً أو عبر سلسلة `use ... as Alias`.
@@ -257,5 +317,97 @@ impl UseAliasTable {
         }
         let start = strip_raw_ident(ident);
         alias_resolves_to(&start, target, &self.renames)
+    }
+
+    /// يعيد أول هدف من `targets` يطابقه المعرّف `ident` مباشرةً أو عبر `use ... as Alias`.
+    #[must_use]
+    pub fn resolved_ident_target<'a>(
+        &self,
+        ident: &syn::Ident,
+        targets: &[&'a str],
+    ) -> Option<&'a str> {
+        targets
+            .iter()
+            .copied()
+            .find(|&t| self.ident_matches(ident, t))
+    }
+
+    fn segment_resolves_to_name(&self, seg: &str, target: &str) -> bool {
+        if seg == target || self.resolves_to(seg, target) {
+            return true;
+        }
+        self.imports.get(seg).is_some_and(|paths| {
+            paths
+                .iter()
+                .any(|p| p == target || p.rsplit("::").next() == Some(target))
+        })
+    }
+
+    /// يتحقق مما إذا كان المسار `path` يؤول إلى `parent::leaf` مباشرةً أو عبر الاستيراد المباشر
+    /// أو إعادة التسمية (`use parent::leaf as x`, `use parent as p; p::leaf`) أو الاستيراد الشمولي (`use parent::*;`).
+    #[must_use]
+    pub fn path_resolves_to(&self, path: &syn::Path, parent: &str, leaf: &str) -> bool {
+        let len = path.segments.len();
+        if len == 0 {
+            return false;
+        }
+        if len >= 2 {
+            let p_seg = strip_raw_ident(&path.segments[len - 2].ident);
+            let l_seg = strip_raw_ident(&path.segments[len - 1].ident);
+            return l_seg == leaf && self.segment_resolves_to_name(&p_seg, parent);
+        }
+        let single = strip_raw_ident(&path.segments[0].ident);
+        if let Some(paths) = self.imports.get(&single)
+            && paths.iter().any(|full| {
+                let mut parts = full.rsplit("::");
+                let Some(last) = parts.next() else {
+                    return false;
+                };
+                let Some(prev) = parts.next() else {
+                    return false;
+                };
+                last == leaf && self.segment_resolves_to_name(prev, parent)
+            })
+        {
+            return true;
+        }
+        single == leaf && self.glob_imports_suffix(&[parent])
+    }
+
+    /// يعيد اسم المتغيّر إن كان المسار `path` يشير إلى أحد متغيّرات التعداد `enum_name`
+    /// سواء مباشرةً (`Enum::Var`) أو عبر اسم مستعار للتعداد (`Alg::Var`) أو استيراد المتغيّر أو `use Enum::*;`.
+    #[must_use]
+    pub fn path_resolves_enum_variant(&self, path: &syn::Path, enum_name: &str) -> Option<String> {
+        let len = path.segments.len();
+        if len == 0 {
+            return None;
+        }
+        if len >= 2 {
+            let p_seg = strip_raw_ident(&path.segments[len - 2].ident);
+            if self.segment_resolves_to_name(&p_seg, enum_name) {
+                return Some(strip_raw_ident(&path.segments[len - 1].ident));
+            }
+            return None;
+        }
+        let single = strip_raw_ident(&path.segments[0].ident);
+        if let Some(paths) = self.imports.get(&single) {
+            for full in paths {
+                let mut parts = full.rsplit("::");
+                if let (Some(var), Some(prev)) = (parts.next(), parts.next())
+                    && self.segment_resolves_to_name(prev, enum_name)
+                {
+                    return Some(var.to_owned());
+                }
+            }
+        }
+        if self.glob_imports_suffix(&[enum_name])
+            && single
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+        {
+            return Some(single);
+        }
+        None
     }
 }

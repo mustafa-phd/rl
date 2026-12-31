@@ -460,6 +460,26 @@ fn expr_is_noop(expr: &syn::Expr) -> bool {
     }
 }
 
+/// يحسب مجموعة أسماء الدوال القابلة للوصول عَبر رسم الاستدعاءات انطلاقًا من `roots`.
+#[must_use]
+pub fn collect_reachable_fns(
+    roots: &HashSet<String>,
+    call_graph: &HashMap<String, HashSet<String>>,
+) -> HashSet<String> {
+    let mut reachable: HashSet<String> = roots.clone();
+    let mut worklist: Vec<String> = roots.iter().cloned().collect();
+    while let Some(cur) = worklist.pop() {
+        if let Some(callees) = call_graph.get(&cur) {
+            for callee in callees {
+                if reachable.insert(callee.clone()) {
+                    worklist.push(callee.clone());
+                }
+            }
+        }
+    }
+    reachable
+}
+
 /// ينسّق تمثيل نوع `syn::Type` بصورة مدمجة خالية من المسافات الزائدة حول `<` و`>` و`::` و`(` و`)`.
 #[cfg(feature = "quote-display")]
 pub fn compact_type_display(ty: &Type) -> String {

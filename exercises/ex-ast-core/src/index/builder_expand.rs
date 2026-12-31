@@ -5,16 +5,17 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::rc::Rc;
 
+use syn::spanned::Spanned;
 use syn::{Block, Stmt};
 
 use super::builder::{IndexBuilder, MAX_TOTAL_EXPANDED_FILES};
 use super::builder_expr::block_has_items_or_macros;
-use super::{BlockOwner, ItemRef, ScopeMeta};
+use super::{BlockOwner, ItemRef, ScopeMeta, UnresolvedInclude};
 use crate::ast::cfg::attrs_is_test_only;
 use crate::ast::item_walker::MAX_FILE_EXPANSION_DEPTH;
 use crate::ast::item_walker_helpers::{
-    collect_items_from_macro_token, is_include_macro_path, item_is_cfg_test,
-    resolve_contained_external_file,
+    collect_items_from_macro_token, eval_const_include_path, is_include_macro_path,
+    item_is_cfg_test, resolve_contained_external_file,
 };
 use crate::ast::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroWalkOptions, is_non_executing_builtin_macro,
@@ -143,9 +144,14 @@ impl IndexBuilder<'_> {
         file_depth: usize,
     ) {
         if is_include_macro_path(&mac.path, self.alias_tables[alias_idx].renames()) {
-            if let Ok(lit) = mac.parse_body::<syn::LitStr>() {
-                self.expand_external_file(
-                    &lit.value(),
+            let line = crate::shared::line_of(mac.path.span());
+            if let Some(rel_path) = eval_const_include_path(
+                mac,
+                self.alias_tables[alias_idx].renames(),
+                self.crate_root.as_deref(),
+            ) {
+                let expanded = self.expand_external_file(
+                    &rel_path,
                     false,
                     scope,
                     file_idx,
@@ -153,6 +159,17 @@ impl IndexBuilder<'_> {
                     macro_depth,
                     file_depth,
                 );
+                if !expanded && self.crate_root.is_some() {
+                    self.unresolved_includes.push(UnresolvedInclude {
+                        line,
+                        reason: "include_path_uncontained_or_missing",
+                    });
+                }
+            } else {
+                self.unresolved_includes.push(UnresolvedInclude {
+                    line,
+                    reason: "include_path_non_constant",
+                });
             }
             return;
         }
@@ -255,14 +272,14 @@ impl IndexBuilder<'_> {
         alias_idx: usize,
         macro_depth: usize,
         file_depth: usize,
-    ) {
+    ) -> bool {
         if file_depth >= MAX_FILE_EXPANSION_DEPTH
             || self.expanded_file_count >= MAX_TOTAL_EXPANDED_FILES
         {
-            return;
+            return false;
         }
         let (Some(cf_idx), Some(crate_root)) = (cur_file_idx, self.crate_root.as_deref()) else {
-            return;
+            return false;
         };
         let Some(canonical_target) = resolve_contained_external_file(
             rel_path,
@@ -271,16 +288,18 @@ impl IndexBuilder<'_> {
             crate_root,
             &self.mod_dir_stack,
         ) else {
-            return;
+            return false;
         };
         let canonical_rc: Rc<Path> = Rc::from(canonical_target.as_path());
         if !self.active_files.insert(Rc::clone(&canonical_rc)) {
-            return;
+            return false;
         }
         self.expanded_file_count += 1;
+        let mut parsed_ok = false;
         if let Ok(raw_src) = fs::read_to_string(&canonical_target)
             && let Ok(parsed_file) = syn::parse_file(&raw_src)
         {
+            parsed_ok = true;
             let target_file_idx = self.files.len();
             self.files.push(canonical_target);
             let saved_stack = if is_path_mod {
@@ -301,6 +320,7 @@ impl IndexBuilder<'_> {
             }
         }
         self.active_files.remove(&canonical_rc);
+        parsed_ok
     }
 }
 

@@ -113,7 +113,7 @@ def verify_exercise_api_guard_coverage(repo_root: pathlib.Path, errors: List[str
                 continue
             text = snapshot_read_text(rs_path)
             if any(k in text for k in ("assert_non_exhaustive", "assert_newtype_private", "struct_all_fields_private")):
-                guard_reqs.append({"id": rid, "source": text, "checks": ["api_guard_calls"]})
+                guard_reqs.append({"id": rid, "source": text, "checks": ["api_guard_calls"], "options": {"skip_cfg_test": False}})
                 req_to_crate[rid] = cname
     guarded_ne: Dict[str, Set[str]] = {}
     guarded_nt: Dict[str, Set[str]] = {}
@@ -124,7 +124,7 @@ def verify_exercise_api_guard_coverage(repo_root: pathlib.Path, errors: List[str
                 str(req["source"]),
                 ("api_guard_calls",),
                 require_inline_mod=False,
-                skip_cfg_test=True,
+                skip_cfg_test=False,
                 repo_root=repo_root,
             ):
                 if f.get("kind") == "non_exhaustive":

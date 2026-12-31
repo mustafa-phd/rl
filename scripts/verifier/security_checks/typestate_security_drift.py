@@ -59,12 +59,13 @@ def _check_jwt_validation_scope(scope_code: str, loc: str, errors: List[str], fn
                     f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) sets "
                     f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
                 )
+    masked_scope = lex_rust2024_via_audit(scope_code).masked_code
     has_deterministic_clock_checks = (
-        re.search(r"\.\s*validate_exp\s*=\s*false\b", scope_code) is not None
-        and re.search(r"\.\s*validate_nbf\s*=\s*false\b", scope_code) is not None
-        and "now_unix" in scope_code
-        and ".exp" in scope_code
-        and ".nbf" in scope_code
+        re.search(r"\.\s*validate_exp\s*=\s*false\b", masked_scope) is not None
+        and re.search(r"\.\s*validate_nbf\s*=\s*false\b", masked_scope) is not None
+        and re.search(r"\bnow_unix\b", masked_scope) is not None
+        and re.search(r"\.\s*exp\b", masked_scope) is not None
+        and re.search(r"\.\s*nbf\b", masked_scope) is not None
     )
     if not JWT_VALIDATE_NBF_RE.search(scope_code) and not has_deterministic_clock_checks:
         errors.append(

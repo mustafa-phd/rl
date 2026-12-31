@@ -405,6 +405,51 @@ impl<'a> LocalTypeResolver<'a> {
         })
     }
 
+    /// يتحقق مما إذا كان النوع (أو مرجع له `&T`/`&mut T`) يؤول إلى `target` بعد فك
+    /// أسماء `type` المستعارة المحلية وأسماء `use ... as Alias` ضمن النطاق `mod_path`.
+    #[must_use]
+    pub fn type_resolves_to_ident_with_aliases(
+        &self,
+        ty: &Type,
+        target: &str,
+        mod_path: &[String],
+        use_aliases: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        fn inner_check(
+            resolver: &LocalTypeResolver<'_>,
+            ty: &Type,
+            target: &str,
+            mod_path: &[String],
+            use_aliases: &HashMap<String, Vec<String>>,
+            visiting: &mut HashSet<usize>,
+        ) -> bool {
+            resolver.type_matches_resolved_in_scope(
+                ty,
+                mod_path,
+                visiting,
+                &mut |resolved, cur_mod, v| match resolved {
+                    Type::Reference(tr) => {
+                        inner_check(resolver, &tr.elem, target, cur_mod, use_aliases, v)
+                    }
+                    Type::Path(tp) if tp.qself.is_none() => {
+                        tp.path.segments.last().is_some_and(|seg| {
+                            ident_eq_raw(&seg.ident, target)
+                                || (tp.path.segments.len() == 1
+                                    && !use_aliases.is_empty()
+                                    && crate::ast::alias_resolves_to(
+                                        &strip_raw_ident(&seg.ident),
+                                        target,
+                                        use_aliases,
+                                    ))
+                        })
+                    }
+                    _ => false,
+                },
+            )
+        }
+        inner_check(self, ty, target, mod_path, use_aliases, &mut HashSet::new())
+    }
+
     /// يتحقق مما إذا كان النوع يطابق أحد أغلفة الحجب المعلَنة (مباشرةً أو داخل `&`/`Option`/`Box`/`Arc`/`Rc` أو اسم مستعار محلي).
     pub fn type_matches_any_wrapper(
         &self,

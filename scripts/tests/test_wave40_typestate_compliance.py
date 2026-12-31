@@ -281,15 +281,20 @@ class TestWave40TransportTypestateGuards(unittest.TestCase):
             }
         }
         """
-        errors: list[str] = []
-        verify_rust_file_typestate_compliance(
-            _VIRTUAL_ROOT / "examples/level-20-network-edge/src/transport/quic.rs",
-            cfg_test_code,
-            _VIRTUAL_ROOT,
-            errors,
-            rel_posix="examples/level-20-network-edge/src/transport/quic.rs",
+        from verifier.rust_audit import audit_ast_checks_via_audit
+
+        prod_findings = audit_ast_checks_via_audit(
+            cfg_test_code, ["transport_typestate"], skip_cfg_test=True, repo_root=_VIRTUAL_ROOT
         )
-        self.assertEqual(errors, [], f"#[cfg(test)] items must be ignored: {errors}")
+        self.assertEqual(prod_findings, [], f"#[cfg(test)] items must be ignored when skip_cfg_test=True: {prod_findings}")
+        test_aware_findings = audit_ast_checks_via_audit(
+            cfg_test_code, ["transport_typestate"], skip_cfg_test=False, repo_root=_VIRTUAL_ROOT
+        )
+        self.assertEqual(
+            len(test_aware_findings),
+            2,
+            f"#[cfg(test)] items must be audited when skip_cfg_test=False: {test_aware_findings}",
+        )
 
         allow_rs_code = """
         pub struct QuicConnection { peer_addr: u32 }

@@ -11,4 +11,4 @@ pub mod index;
 pub mod shared;
 
 pub use ast::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
-pub use index::{ExpandedFileIndex, UseAliasTable};
+pub use index::{ExpandedFileIndex, UnresolvedInclude, UseAliasTable};

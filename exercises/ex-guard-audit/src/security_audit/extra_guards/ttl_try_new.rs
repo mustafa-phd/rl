@@ -326,6 +326,79 @@ fn scan_ttl_try_new_in_expr(
     }
 }
 
+pub(super) fn scan_ttl_try_new_expanded(
+    parsed: &ex_ast_core::ast::ParsedSource,
+    skip_cfg_test: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let opts = ex_ast_core::ast::ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _| {
+        if super::is_skipped_attrs_cfg(super::item_attrs(item), skip_cfg_test) {
+            return;
+        }
+        let mut bindings = Vec::new();
+        match item {
+            Item::Fn(func) => scan_ttl_try_new_in_block(&func.block, &mut bindings, findings),
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    bindings.clear();
+                    match ii {
+                        ImplItem::Fn(m)
+                            if !super::is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) =>
+                        {
+                            scan_ttl_try_new_in_block(&m.block, &mut bindings, findings);
+                        }
+                        ImplItem::Const(c)
+                            if !super::is_skipped_attrs_cfg(&c.attrs, skip_cfg_test) =>
+                        {
+                            scan_ttl_try_new_in_expr(&c.expr, &mut bindings, findings);
+                        }
+                        ImplItem::Macro(m)
+                            if !super::is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) =>
+                        {
+                            scan_ttl_try_new_in_macro(&m.mac, &mut bindings, findings);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    bindings.clear();
+                    match ti {
+                        TraitItem::Fn(m)
+                            if !super::is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) =>
+                        {
+                            if let Some(b) = &m.default {
+                                scan_ttl_try_new_in_block(b, &mut bindings, findings);
+                            }
+                        }
+                        TraitItem::Const(c)
+                            if !super::is_skipped_attrs_cfg(&c.attrs, skip_cfg_test) =>
+                        {
+                            if let Some((_, expr)) = &c.default {
+                                scan_ttl_try_new_in_expr(expr, &mut bindings, findings);
+                            }
+                        }
+                        TraitItem::Macro(m)
+                            if !super::is_skipped_attrs_cfg(&m.attrs, skip_cfg_test) =>
+                        {
+                            scan_ttl_try_new_in_macro(&m.mac, &mut bindings, findings);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Const(c) => scan_ttl_try_new_in_expr(&c.expr, &mut bindings, findings),
+            Item::Static(s) => scan_ttl_try_new_in_expr(&s.expr, &mut bindings, findings),
+            Item::Macro(im) => scan_ttl_try_new_in_macro(&im.mac, &mut bindings, findings),
+            _ => {}
+        }
+    });
+}
+
 pub(super) fn scan_ttl_try_new_in_items(items: &[Item], findings: &mut Vec<SecurityAuditFinding>) {
     walk_items_prod(items, &mut |item| {
         let mut bindings = Vec::new();
