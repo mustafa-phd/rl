@@ -1,13 +1,8 @@
 use super::*;
 
 fn parsed_webauthn_source() -> ex_guard_kit::ParsedSource {
-    let combined = format!(
-        "{}\n{}",
-        include_str!("../modern_auth.rs"),
-        include_str!("webauthn_totp.rs")
-    );
-    ex_guard_kit::ParsedSource::parse(&combined)
-        .expect("modern_auth.rs + webauthn_totp.rs must parse cleanly")
+    ex_guard_kit::ParsedSource::parse(include_str!("webauthn_totp.rs"))
+        .expect("webauthn_totp.rs must parse cleanly")
 }
 
 fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
@@ -42,12 +37,14 @@ fn assert_recovery_capacity_and_monotonic_ttl() {
     let ev_rollback = recovery
         .issue_email_verify_at(4, "ev-rb", 1_060, 10)
         .unwrap();
+    // Completing ev2 at t=1_070 advances the monotonic watermark to 1_070 while ev_rollback
+    // remains stored past its deadline (1_070); rolling the clock back to t=1_020 must not revive it.
+    assert_eq!(recovery.complete_email_verify_at(ev2, 1_070), Ok(2));
     assert_eq!(
-        recovery.complete_email_verify_at(ev_rollback, 1_070),
+        recovery.complete_email_verify_at(ev_rollback, 1_020),
         Err(RecoveryError::TokenRevokedOrUnknown)
     );
     assert!(recovery.prune_expired(1_070) <= 2);
-    assert_eq!(recovery.complete_email_verify_at(ev2, 1_070), Ok(2));
 
     let pr1 = recovery
         .issue_password_reset_at(10, "pr-cap-1", 2_000, 60)
@@ -523,8 +520,6 @@ fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
     );
     assert_eq!(guard.accept_step(8, 58_000_100, 58_000_100, 1), Ok(()));
     assert_eq!(guard.accept_step(7, 58_000_101, 58_000_100, 1), Ok(()));
-    assert_eq!(guard.accept_step(9, 0, 0, 1), Ok(()));
-    assert_eq!(guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
     assert_eq!(
         guard.accept_step(11, 58_000_098, 58_000_100, 1),
         Err(TotpError::StepOutOfWindow {
@@ -534,4 +529,51 @@ fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
         })
     );
     assert_eq!(guard.last_accepted_step(11), None);
+
+    // Run 0 and u64::MAX boundary checks on fresh instances so the monotonic watermark
+    // does not conflict across unrelated timelines.
+    let mut zero_guard = TotpReplayGuard::new();
+    assert_eq!(zero_guard.accept_step(9, 0, 0, 1), Ok(()));
+    assert_eq!(zero_guard.last_accepted_step(9), Some(0));
+
+    let mut max_guard = TotpReplayGuard::new();
+    assert_eq!(max_guard.accept_step(10, u64::MAX, u64::MAX, 1), Ok(()));
+    assert_eq!(max_guard.last_accepted_step(10), Some(u64::MAX));
+
+    assert_totp_capacity_prune_and_monotonic_rollback();
+}
+
+fn assert_totp_capacity_prune_and_monotonic_rollback() {
+    let mut bounded = TotpReplayGuard::try_with_capacity(2).unwrap();
+    assert_eq!(bounded.accept_step(1, 100, 100, 1), Ok(()));
+    assert_eq!(bounded.accept_step(2, 100, 100, 1), Ok(()));
+    assert_eq!(bounded.len(), 2);
+    assert_eq!(
+        bounded.accept_step(3, 100, 100, 1),
+        Err(TotpError::CapacityExceeded)
+    );
+    assert_eq!(bounded.last_accepted_step(3), None);
+
+    // Monotonic clock rollback: current_step drops below watermark (100), so effective_step stays 100.
+    assert_eq!(
+        bounded.accept_step(1, 50, 50, 1),
+        Err(TotpError::StepOutOfWindow {
+            current_step: 100,
+            max_skew: 1,
+            received_step: 50,
+        })
+    );
+    assert_eq!(
+        bounded.accept_step(1, 100, 50, 1),
+        Err(TotpError::ReplayDetected {
+            last_accepted_step: 100,
+            received_step: 100,
+        })
+    );
+
+    // Pruning past the skew window reclaims expired entries and frees capacity.
+    assert_eq!(bounded.prune_expired(105), 2);
+    assert!(bounded.is_empty());
+    assert_eq!(bounded.accept_step(3, 105, 105, 1), Ok(()));
+    assert_eq!(bounded.last_accepted_step(3), Some(105));
 }

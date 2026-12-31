@@ -55,7 +55,7 @@
 تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبار بداية فاشلًا عمدًا** (**34 وحدة**: 30 تمرينًا و[`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs)، مع `tests/drills.rs` و`tests/allocation_budgets.rs`) + **22 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **58 اختبارًا** عبر `cargo test`):
 
 - [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الخمس.
-- [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`policy.rs`](../exercises/ex-06-web-security/src/policy.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، سياسات التفويض (`RBAC`/`ABAC`/`ReBAC`)، `MFA`، `WebAuthn`، `OAuth`، و`JWT`.
+- [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`policy.rs`](../exercises/ex-06-web-security/src/policy.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، سياسات التفويض (`RBAC`/`ABAC`/`ReBAC`)، `MFA`، `WebAuthn`، و`OAuth`.
 - [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs): الحقن، `CSRF`، `SSRF`، التخزين المؤقت، `GraphQL`، وتوافر الخدمة.
 
 ```bash

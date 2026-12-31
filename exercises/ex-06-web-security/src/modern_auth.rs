@@ -454,6 +454,6 @@ pub use session_oauth::{
     DEFAULT_OAUTH_STATE_TTL_SECS, DEFAULT_REMEMBER_ME_TTL_SECS, OAuthMixUpGuard, RememberMeStore,
 };
 pub use webauthn_totp::{
-    AssertionInput, FLAG_UP, FLAG_UV, PasskeyStatus, PasskeySyncMode, StoredPasskey,
-    TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
+    AssertionInput, DEFAULT_MAX_TOTP_REPLAY_ENTRIES, FLAG_UP, FLAG_UV, PasskeyStatus,
+    PasskeySyncMode, StoredPasskey, TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
 };
