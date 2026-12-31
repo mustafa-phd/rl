@@ -55,7 +55,6 @@ fn l203_extracted_quic_migration_rejects_stale_and_recovers_on_spoof() {
 
     use l203_quic_migration::quic_migration::{MigrationError, QuicEdgeConn};
 
-    l203_quic_migration::run();
     let cid = [1u8; 8];
     let peer_a: SocketAddr = "198.51.100.10:50000".parse().unwrap();
     let peer_b: SocketAddr = "203.0.113.44:61000".parse().unwrap();

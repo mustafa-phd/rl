@@ -52,7 +52,9 @@ from .details_spacing import verify_details_spacing
 from .index_and_manifest import verify_bibliography_parity, verify_index_and_manifest_parity
 from .lesson_code_block import verify_external_snippet_hygiene, verify_lesson_code_block_governance
 from .lesson_nav_chain import verify_lesson_nav_chain
-from .lesson_readme_backlink import verify_lesson_readme_backlink
+from .lesson_readme_backlink import (
+    verify_lesson_readme_backlink, verify_upper_lesson_intra_duplication_and_guards,
+)
 from .let_underscore_drop import (
     verify_arabic_terminology_hygiene, verify_let_underscore_drop_myth,
     verify_level09_crate_symbol_parity, verify_level09_structure_and_anti_stub_guardrails,
@@ -256,6 +258,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("pedagogical_ordering", "common", _std(verify_pedagogical_ordering)),
     # --- Lesson-only rules ---
     MarkdownRule("lesson_readme_backlink", "lesson", _std(verify_lesson_readme_backlink)),
+    MarkdownRule("upper_lesson_intra_gates", "lesson", _std(verify_upper_lesson_intra_duplication_and_guards)),
     MarkdownRule(
         "curriculum_pedagogy",
         "lesson",

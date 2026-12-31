@@ -71,26 +71,30 @@ fn l10_nostd_and_mmio_extra_snippets() {
 #[test]
 fn l10_embedded_hal_and_sandbox_extra_snippets() {
     // External level-10-nostd HAL blocks
-    let mut gauge = l102b_ext_pressure_gauge::PressureGauge {
-        spi: l102b_ext_mock_spi_valve::MockSpi { reading: Ok(85) },
-        valve: l102b_ext_mock_spi_valve::MockValve { is_open: false },
+    let mut gauge = l102b_ext_opens_valve_above_limit::PressureGauge {
+        spi: l102b_ext_opens_valve_above_limit::MockSpi { reading: Ok(85) },
+        valve: l102b_ext_opens_valve_above_limit::MockValve { is_open: false },
     };
     assert_eq!(gauge.sample_and_flag(70), Ok(85));
     assert!(gauge.valve.is_open);
 
     assert!(l102b_ext_opens_valve_above_limit::opens_valve_only_above_limit());
     assert!(l102b_ext_isolates_spi_and_pin_faults::isolates_spi_and_pin_faults());
+    let mut tag_buf = String::new();
+    assert!(l101_write_tag::write_tag(&mut tag_buf, "ok").is_ok());
+    assert_eq!(tag_buf, "ok");
 
-    // SpiDeviceTx Operation
+    // SpiDeviceTx Operation + MockSpiTx
+    l102b_spi_mock_tx_order::run();
     struct FakeSpiTx;
-    impl l102b_spi_operation_tx::SpiDeviceTx for FakeSpiTx {
+    impl l102b_spi_mock_tx_order::SpiDeviceTx for FakeSpiTx {
         type Error = ();
         fn transaction(
             &mut self,
-            ops: &mut [l102b_spi_operation_tx::Operation<'_>],
+            ops: &mut [l102b_spi_mock_tx_order::Operation<'_>],
         ) -> Result<(), ()> {
             for op in ops {
-                if let l102b_spi_operation_tx::Operation::Read(rx) = op {
+                if let l102b_spi_mock_tx_order::Operation::Read(rx) = op {
                     rx.copy_from_slice(&[0x12, 0x34]);
                 }
             }
@@ -98,27 +102,8 @@ fn l10_embedded_hal_and_sandbox_extra_snippets() {
         }
     }
     assert_eq!(
-        l102b_spi_operation_tx::read_sensor_reg(&mut FakeSpiTx, 0x0F),
+        l102b_spi_mock_tx_order::read_sensor_reg(&mut FakeSpiTx, 0x0F),
         Ok([0x12, 0x34])
-    );
-    assert_eq!(l102b_spi_mock_tx_order::run(), 5);
-
-    // I2c trait
-    struct FakeI2c;
-    impl l102b_i2c_trait_read_temp::I2c for FakeI2c {
-        type Error = u8;
-        fn write_read(&mut self, addr: u8, _write: &[u8], read: &mut [u8]) -> Result<(), u8> {
-            if addr == 0x48 {
-                read.copy_from_slice(&[0x01, 0x90]);
-                Ok(())
-            } else {
-                Err(1)
-            }
-        }
-    }
-    assert_eq!(
-        l102b_i2c_trait_read_temp::read_temp_raw(&mut FakeI2c),
-        Ok(0x0190)
     );
 
     // DelayNs

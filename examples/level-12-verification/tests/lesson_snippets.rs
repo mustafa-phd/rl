@@ -362,8 +362,8 @@ fn l12_companion_crate_parity_and_expanded_verification_snippets() {
         l124_core_quota::core_quota::QuotaState::new(50).bounds(),
         (0, 50)
     );
-    let pending = l125_order_state::order_state::Order::new(7, 250);
-    assert_eq!(pending.payload(), (7, 250));
+    let pending = l125_order_state::capstone_gate::Order::new(7, 250);
+    assert_eq!((pending.seq(), pending.amt()), (7, 250));
 
     // Behavioral parity with companion crate `level_12_verification`.
     let mut crate_ring: RingQueue<u8, 2> = RingQueue::new();

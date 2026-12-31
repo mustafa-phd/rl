@@ -60,10 +60,8 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l203_quic_migration",
             "03-transport-tcp-udp-and-quic.md",
-            &["mod quic_migration {"],
-        )
-        .with_replacements(&[("mod quic_migration {", "pub(crate) mod quic_migration {")])
-        .with_module_and_run_from("let streams ="),
+            &["pub mod quic_migration {"],
+        ),
         SnippetSpec::new(
             "l203_zero_rtt_endpoint",
             "03-transport-tcp-udp-and-quic.md",

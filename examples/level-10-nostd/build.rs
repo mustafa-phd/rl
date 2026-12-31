@@ -114,7 +114,6 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[
             ("enum I2cError {", "pub(crate) enum I2cError {"),
-            ("trait I2c {", "pub(crate) trait I2c {"),
             ("fn read_temp_raw<", "pub(crate) fn read_temp_raw<"),
             ("struct MockI2c {", "pub(crate) struct MockI2c {"),
             ("expected_addr: u8,", "pub(crate) expected_addr: u8,"),
@@ -123,7 +122,7 @@ fn core_specs() -> Vec<SnippetSpec<'static>> {
         SnippetSpec::new(
             "l102b_gauge_error",
             "02b-embedded-hal-drivers.md",
-            &["pub enum GaugeError<S, P> {", "pub struct PressureGauge<S, P> {"],
+            &["pub enum GaugeError<S, P> {"],
         ),
         SnippetSpec::new(
             "l102b_mock_delay",
