@@ -102,9 +102,9 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
     def test_track_floor_rejects_sub_65_percent_track_even_when_all_lessons_pass_40(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Two lessons each 2/4 covered (50% >= 40% lesson floor, but track is 4/8 = 50% < 65%).
-            l1 = "\n".join(f"```rust\nfn a{i}() -> u32 {{ {i} }}\n```\n" for i in range(4))
-            l2 = "\n".join(f"```rust\nfn b{i}() -> u32 {{ {i} }}\n```\n" for i in range(4))
+            # Two lessons each 3/5 covered (60% >= 55% lesson floor, but track is 6/10 = 60% < 70%).
+            l1 = "\n".join(f"```rust\nfn a{i}() -> u32 {{ {i} }}\n```\n" for i in range(5))
+            l2 = "\n".join(f"```rust\nfn b{i}() -> u32 {{ {i} }}\n```\n" for i in range(5))
             _write_minimal_track_and_crate(
                 root,
                 "level-07-unsafe-ffi-and-miri",
@@ -113,8 +113,10 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
                 "fn main() {\n    let _ = [\n"
                 '        SnippetSpec::new("l71_a0", "01-a.md", &["fn a0()"]),\n'
                 '        SnippetSpec::new("l71_a1", "01-a.md", &["fn a1()"]),\n'
+                '        SnippetSpec::new("l71_a2", "01-a.md", &["fn a2()"]),\n'
                 '        SnippetSpec::new("l72_b0", "02-b.md", &["fn b0()"]),\n'
                 '        SnippetSpec::new("l72_b1", "02-b.md", &["fn b1()"]),\n'
+                '        SnippetSpec::new("l72_b2", "02-b.md", &["fn b2()"]),\n'
                 "    ];\n}\n",
                 "use level_07_unsafe_miri::SafeSlice;\n"
                 'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
@@ -122,19 +124,22 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
                 "    let _ = core::mem::size_of::<SafeSlice>();\n"
                 "    assert_eq!(l71_a0::a0(), 0);\n"
                 "    assert_eq!(l71_a1::a1(), 1);\n"
+                "    assert_eq!(l71_a2::a2(), 2);\n"
                 "    assert_eq!(l72_b0::b0(), 0);\n"
                 "    assert_eq!(l72_b1::b1(), 1);\n"
+                "    assert_eq!(l72_b2::b2(), 2);\n"
                 "}\n",
             )
             errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, errors)
+            expected_floor = f"{MIN_TRACK_BLOCK_COVERAGE_RATIO['level-07'] * 100.0:.1f}%"
             self.assertTrue(
-                any("below required floor 65.0%" in e for e in errors),
-                f"expected 65% track floor error, got: {errors}",
+                any(f"below required floor {expected_floor}" in e for e in errors),
+                f"expected {expected_floor} track floor error, got: {errors}",
             )
             self.assertFalse(
                 any("below required per-lesson floor" in e for e in errors),
-                f"both lessons are 50.0% >= 40%, should not trigger lesson floor: {errors}",
+                f"both lessons are 60.0% >= 55%, should not trigger lesson floor: {errors}",
             )
 
     def test_external_crate_gate_rejects_uncovered_external_blocks_even_when_track_passes(self) -> None:
@@ -238,9 +243,10 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
             )
             errors: list[str] = []
             verify_curriculum_snippet_harness_coverage(root, errors)
+            expected_ext_floor = f"{MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO * 100.0:.1f}%"
             self.assertTrue(
-                any("overall external-crate" in e and "2/4" in e and "80.0%" in e for e in errors),
-                f"expected overall 80% external-crate floor error, got: {errors}",
+                any("overall external-crate" in e and "2/4" in e and expected_ext_floor in e for e in errors),
+                f"expected overall {expected_ext_floor} external-crate floor error, got: {errors}",
             )
 
     def test_bare_run_without_tied_assertion_is_rejected(self) -> None:

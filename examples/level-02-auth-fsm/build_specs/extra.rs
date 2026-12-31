@@ -173,6 +173,36 @@ fn extra_specs_part2() -> Vec<SnippetSpec<'static>> {
         )
         .with_run_fn_return("first_big.copied()", "Option<i32>"),
         SnippetSpec::new(
+            "l26_covariant_plan",
+            "06-typestate-and-invariants.md",
+            &["pub struct CovariantPlan<T: Tag>(", "plan::label(plan::new::<&'static str>"],
+        )
+        .with_run_fn_return(
+            "plan::label(plan::new::<&'static str>(\"edge\"), &local)",
+            "String",
+        ),
+        SnippetSpec::new(
+            "l26_tagged_port_transparent",
+            "06-typestate-and-invariants.md",
+            &["pub struct TaggedPort<T: Tag>(", "ports::inspect(443)"],
+        )
+        .with_run_fn_return("(port, sz, al)", "(u16, usize, usize)"),
+        SnippetSpec::new(
+            "l26_pipeline_debug",
+            "06-typestate-and-invariants.md",
+            &["pub struct Pipeline<S: State>(", "pub const LIVE: Pipeline<Live>"],
+        )
+        .with_run_fn_return("format!(\"{:?}\", pipe::LIVE)", "String"),
+        SnippetSpec::new(
+            "l26_plan_size_zero_overhead",
+            "06-typestate-and-invariants.md",
+            &["type P = release::Plan<release::Approved>;", "std::mem::size_of::<P>()"],
+        )
+        .with_run_fn_return(
+            "(std::mem::size_of::<String>(), std::mem::size_of::<P>())",
+            "(usize, usize)",
+        ),
+        SnippetSpec::new(
             "l26b_sealed_release_state_zst",
             "06b-typestate-hardening-and-type-level-programming.md",
             &[

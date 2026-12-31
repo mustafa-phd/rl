@@ -52,6 +52,12 @@ fn l2_extra_snippets_behavior() {
     );
     assert_eq!(l25_inspect_find_lazy::run(), Some(10));
 
+    assert_eq!(l26_covariant_plan::run(), "edge@staging");
+    assert_eq!(l26_tagged_port_transparent::run(), (443, 2, 2));
+    assert_eq!(l26_pipeline_debug::run(), "Pipeline { svc: \"api\", .. }");
+    let (str_sz, plan_sz) = l26_plan_size_zero_overhead::run();
+    assert_eq!(str_sz, plan_sz);
+
     assert_eq!(l26b_sealed_release_state_zst::run(), 0);
     assert_eq!(l26b_deploy_approve_manifest::run(), "rel:edge-api");
     assert_eq!(l26b_cfg_builder_slot::run(), "api.internal");

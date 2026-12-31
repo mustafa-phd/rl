@@ -56,5 +56,29 @@ pub(crate) fn specs() -> Vec<SnippetSpec<'static>> {
         )
         .with_replacements(&[("fn early_data_status(", "pub(crate) fn early_data_status(")])
         .with_module_and_run_from("println!("),
+        SnippetSpec::new(
+            "l203_tcp_handshake_isn",
+            "03-transport-tcp-udp-and-quic.md",
+            &["let client_isn = 1_000u32;", "let server_isn = 5_000u32;"],
+        )
+        .with_replacements(&[
+            ("fn main()", "pub(crate) fn main() -> ((u32, u32), bool)"),
+            (
+                "println!(\"syn_ack={syn_ack:?} established={established}\");",
+                "println!(\"syn_ack={syn_ack:?} established={established}\");\n    (syn_ack, established)",
+            ),
+        ]),
+        SnippetSpec::new(
+            "l203_cwnd_reno_vs_cubic",
+            "03-transport-tcp-udp-and-quic.md",
+            &["let cwnd_mss = 100u32;", "let reno_after_loss = cwnd_mss / 2;"],
+        )
+        .with_run_fn_return("(reno_after_loss, cubic_after_loss)", "(u32, u32)"),
+        SnippetSpec::new(
+            "l203_quic_stream_deliverable",
+            "03-transport-tcp-udp-and-quic.md",
+            &["let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];"],
+        )
+        .with_run_fn_return("deliverable", "usize"),
     ]
 }

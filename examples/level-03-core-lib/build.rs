@@ -147,8 +147,7 @@ fn level3_specs() -> Vec<SnippetSpec<'static>> {
             "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md",
             &["let result = panic::catch_unwind(|| {"],
         )
-        .with_replacements(&[("result.ok()", "result.as_ref().ok()")])
-        .with_run_fn_return("result.ok()", "Option<u32>"),
+        .with_run_fn_return("outcome", "Option<u32>"),
     ]
 }
 

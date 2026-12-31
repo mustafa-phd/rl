@@ -441,6 +441,91 @@ class CurriculumSnippetHarnessCoverageTests(unittest.TestCase):
                 f"expected decoupled harness error, got: {errors}",
             )
 
+    def test_expression_edit_import_deletion_and_strip_tokio_main_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-05-web-and-databases"
+            track.mkdir(parents=True)
+            (track / "01-web.md").write_text("# Web\n```rust\nfn ok() {}\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-05-web-db"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() {\n'
+                '    let _ = [\n'
+                '        SnippetSpec::new("l51_ok", "01-web.md", &["fn ok()"])\n'
+                '            .with_strip_tokio_main()\n'
+                '            .with_replacements(&[\n'
+                '                ("result.ok()", "result.as_ref().ok()"),\n'
+                '                ("use async_graphql_axum::GraphQL;\\n", ""),\n'
+                '                ("transport::{Endpoint, Server},", ""),\n'
+                '            ]),\n'
+                '    ];\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                "use level_05_web_db::auth;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() { let _ = auth::TokenError::Expired; assert_eq!(l51_ok::ok(), ()); }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertTrue(
+                any("with_strip_tokio_main" in e for e in errors),
+                f"expected strip_tokio_main rejection, got: {errors}",
+            )
+            self.assertTrue(
+                any("semantic expression or code mutation" in e and "result.ok()" in e for e in errors),
+                f"expected expression edit rejection, got: {errors}",
+            )
+            self.assertTrue(
+                any("import deletion or mutation" in e and "async_graphql_axum" in e for e in errors),
+                f"expected use import deletion rejection, got: {errors}",
+            )
+            self.assertTrue(
+                any("import deletion or mutation" in e and "transport::{Endpoint, Server}" in e for e in errors),
+                f"expected nested import deletion rejection, got: {errors}",
+            )
+
+    def test_pure_visibility_upgrade_and_non_destructive_tokio_main_attr_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            track = root / "level-05-web-and-databases"
+            track.mkdir(parents=True)
+            (track / "01-web.md").write_text("# Web\n```rust\nfn ok() {}\n```\n", encoding="utf-8")
+
+            ex = root / "examples" / "level-05-web-db"
+            (ex / "tests").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            (ex / "build.rs").write_text(
+                'fn main() {\n'
+                '    let _ = [\n'
+                '        SnippetSpec::new("l51_ok", "01-web.md", &["fn ok()"])\n'
+                '            .with_replacements(&[\n'
+                '                ("#[tokio::main]", ""),\n'
+                '                ("fn ok()", "pub(crate) fn ok()"),\n'
+                '                ("struct Wrap(u32);", "pub(crate) struct Wrap(pub(crate) u32);"),\n'
+                '                ("async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_demo() -> Result<(), Box<dyn std::error::Error>>"),\n'
+                '            ]),\n'
+                '    ];\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            (ex / "tests" / "lesson_snippets.rs").write_text(
+                "use level_05_web_db::auth;\n"
+                'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                "#[test]\nfn ok() { let _ = auth::TokenError::Expired; assert_eq!(l51_ok::ok(), ()); }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_curriculum_snippet_harness_coverage(root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

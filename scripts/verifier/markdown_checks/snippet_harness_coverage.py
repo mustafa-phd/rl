@@ -20,6 +20,7 @@ from verifier.snapshot import (
 )
 
 from .snippet_assertion_gate import verify_snippet_assertions
+from .snippet_replacement_gate import verify_snippet_replacements
 
 # Canonical mapping from curriculum track prefix to its behavioral snippet harness crate.
 CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
@@ -42,39 +43,39 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
 # Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
 # build-time SnippetSpec declarations per curriculum track (anti-regression floor).
 MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.65,
-    "level-02": 0.65,
-    "level-03": 0.65,
-    "level-04": 0.65,
-    "level-05": 0.65,
+    "level-01": 0.70,
+    "level-02": 0.70,
+    "level-03": 0.70,
+    "level-04": 0.68,
+    "level-05": 0.68,
     "level-06": 0.65,
-    "level-07": 0.65,
-    "level-08": 0.65,
-    "level-09": 0.70,
-    "level-10": 0.65,
-    "level-11": 0.65,
-    "level-12": 0.70,
-    "level-20": 0.65,
-    "principal-judgment": 0.65,
+    "level-07": 0.70,
+    "level-08": 0.70,
+    "level-09": 0.80,
+    "level-10": 0.72,
+    "level-11": 0.70,
+    "level-12": 0.75,
+    "level-20": 0.75,
+    "principal-judgment": 0.70,
 }
 
 # Mandatory minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
 # lesson file across all 14 curriculum tracks (prevents single-lesson blind spots).
 MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.40,
-    "level-02": 0.40,
-    "level-03": 0.40,
-    "level-04": 0.40,
-    "level-05": 0.40,
-    "level-06": 0.40,
-    "level-07": 0.40,
-    "level-08": 0.40,
-    "level-09": 0.40,
+    "level-01": 0.50,
+    "level-02": 0.60,
+    "level-03": 0.50,
+    "level-04": 0.55,
+    "level-05": 0.50,
+    "level-06": 0.45,
+    "level-07": 0.55,
+    "level-08": 0.65,
+    "level-09": 0.70,
     "level-10": 0.40,
-    "level-11": 0.40,
-    "level-12": 0.40,
-    "level-20": 0.40,
-    "principal-judgment": 0.40,
+    "level-11": 0.50,
+    "level-12": 0.65,
+    "level-20": 0.60,
+    "principal-judgment": 0.50,
 }
 
 # Mandatory minimum fraction of runnable external-crate (`// [خارجي:`) blocks covered
@@ -84,18 +85,18 @@ MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
     "level-02": 0.80,
     "level-03": 0.75,
     "level-04": 1.00,
-    "level-05": 0.85,
+    "level-05": 0.90,
     "level-06": 1.00,
     "level-07": 0.50,
     "level-08": 0.65,
-    "level-09": 0.80,
-    "level-10": 0.30,
+    "level-09": 0.90,
+    "level-10": 0.55,
     "level-11": 0.80,
     "level-12": 1.00,
     "level-20": 0.80,
     "principal-judgment": 1.00,
 }
-MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: float = 0.80
+MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: float = 0.85
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
     r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
@@ -422,6 +423,7 @@ def _check_crate_harness_invariants(
             f"import replacement is forbidden in snippet harnesses (found: "
             f"{', '.join(stub_hits)}; test against real crates instead)"
         )
+    verify_snippet_replacements(crate_rel, test_rel, build_masked, errors)
     crate_ident = pathlib.PurePosixPath(crate_rel).name.replace("-", "_")
     escaped_ident = re.escape(crate_ident)
     imports_companion = bool(
