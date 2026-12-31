@@ -163,3 +163,38 @@ fn atomic_monotonic_watermark_advances_through_shared_ref_and_fails_closed_on_ov
         Err(ClockError::ClockOverflow)
     );
 }
+
+#[test]
+fn try_observe_with_horizon_guards_monotonic_and_atomic_watermarks() {
+    let mut wm = MonotonicWatermark::with_initial(1_000);
+    assert_eq!(
+        wm.try_observe_with_horizon(u64::MAX, 0),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        wm.try_observe_with_horizon(u64::MAX - 59, 60),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(wm.current(), Some(1_000));
+    assert_eq!(
+        wm.try_observe_with_horizon(u64::MAX - 60, 60),
+        Ok(u64::MAX - 60)
+    );
+    assert_eq!(wm.current(), Some(u64::MAX - 60));
+
+    let atomic = AtomicMonotonicWatermark::with_initial(2_000);
+    assert_eq!(
+        atomic.try_observe_with_horizon(u64::MAX, 0),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        atomic.try_observe_with_horizon(u64::MAX - 29, 30),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(atomic.current(), Some(2_000));
+    assert_eq!(
+        atomic.try_observe_with_horizon(u64::MAX - 30, 30),
+        Ok(u64::MAX - 30)
+    );
+    assert_eq!(atomic.current(), Some(u64::MAX - 30));
+}

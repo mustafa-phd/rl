@@ -162,3 +162,28 @@ fn lockout_state_and_split_store_fail_closed_on_overflow_and_preserve_lockouts()
     store.prune_expired(1_121);
     assert_eq!(store.active_lockout("198.51.100.7", 1_050), None);
 }
+
+#[test]
+fn fixed_window_and_split_lockout_prune_expired_reject_horizon_overflow() {
+    let limiter = FixedWindowLimiter::<TestRateLimitDomain>::try_new(2, 60, 4).unwrap();
+    limiter.check_at("user-a", 1_000).unwrap();
+    assert_eq!(limiter.watermark(), Some(1_000));
+
+    assert_eq!(limiter.prune_expired(u64::MAX), 0);
+    assert_eq!(limiter.prune_expired(u64::MAX - 59), 0);
+    assert_eq!(limiter.watermark(), Some(1_000));
+    assert_eq!(limiter.len(), 1);
+    limiter.check_at("user-a", 1_010).unwrap();
+
+    let policy = LockoutPolicy::new(2, 60, 120);
+    let mut lockout = SplitLockoutStore::<TestIpLockoutDomain>::try_new(policy, 4).unwrap();
+    assert_eq!(lockout.record_failure("ip-1", 1_000), Ok(None));
+    assert_eq!(lockout.record_failure("ip-1", 1_001), Ok(Some(1_121)));
+
+    // Both u64::MAX and timestamps within max(window_secs, lockout_secs) of u64::MAX must no-op.
+    lockout.prune_expired(u64::MAX);
+    lockout.prune_expired(u64::MAX - 119);
+    assert_eq!(lockout.locked_len(), 1);
+    assert_eq!(lockout.active_lockout("ip-1", 1_010), Some(1_121));
+    assert_eq!(lockout.record_failure("ip-2", 1_010), Ok(None));
+}

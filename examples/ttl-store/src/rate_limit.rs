@@ -219,10 +219,15 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
         }
     }
 
-    /// يزيل السجلات المنتهية عند `now_unix` ويعيد عدد السجلات المُزالة.
+    /// يزيل السجلات المنتهية عند `now_unix` ويعيد عدد السجلات المُزالة (أو `0` عند فيضان أفق النافذة دون تعديل العلامة المائية).
     pub fn prune_expired(&self, now_unix: u64) -> usize {
         let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        let effective_now = guard.watermark.observe(now_unix);
+        let Ok(effective_now) = guard
+            .watermark
+            .try_observe_with_horizon(now_unix, self.window_secs)
+        else {
+            return 0;
+        };
         guard.buckets.prune_expired(effective_now)
     }
 
@@ -442,9 +447,13 @@ impl<D: KeyDomain> SplitLockoutStore<D> {
         self.policy
     }
 
-    /// يزيل السجلات المنتهية من جدولي غير المقفل والمقفل عند `now_unix` وفق العلامة المائية الرتيبة.
+    /// يزيل السجلات المنتهية من جدولي غير المقفل والمقفل عند `now_unix` وفق العلامة المائية الرتيبة
+    /// مع التحقق المسبق من أفق `max(window_secs, lockout_secs)` دون تعديل العلامة المائية عند الفيضان.
     pub fn prune_expired(&mut self, now_unix: u64) {
-        let effective_now = self.watermark.observe(now_unix);
+        let horizon = self.policy.window_secs().max(self.policy.lockout_secs());
+        let Ok(effective_now) = self.watermark.try_observe_with_horizon(now_unix, horizon) else {
+            return;
+        };
         self.unlocked.prune_expired(effective_now);
         self.locked.prune_expired(effective_now);
     }

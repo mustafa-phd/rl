@@ -544,9 +544,11 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         self.revoke_blinded(&key)
     }
 
-    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة
+    /// (أو `0` عند فيضان أفق `default_ttl_secs` دون تعديل العلامة المائية).
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        self.store.prune_expired(now_unix)
+        self.store
+            .prune_expired_with_horizon(now_unix, self.default_ttl_secs)
     }
 
     /// يفرغ جميع الجلسات ويصفّر البصمات في موضعها مع الحفاظ الصارم على العلامة المائية الرتيبة.

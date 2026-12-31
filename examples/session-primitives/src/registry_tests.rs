@@ -236,3 +236,20 @@ fn rejected_register_and_rotate_with_future_timestamp_preserve_watermark_and_liv
     assert_eq!(reg.verify_blinded(&k1, 1_050), Some(&1));
     assert_eq!(reg.verify_blinded(&k2, 1_050), Some(&2));
 }
+
+#[test]
+fn blinded_session_registry_prune_expired_rejects_horizon_overflow() {
+    let mut reg =
+        BlindedSessionRegistry::<HmacCountDomain, u64>::try_with_capacity(4, 300).unwrap();
+    reg.register("tok-1", 10, 1_000).unwrap();
+    assert_eq!(reg.watermark(), Some(1_000));
+
+    assert_eq!(reg.prune_expired(u64::MAX), 0);
+    assert_eq!(reg.prune_expired(u64::MAX - 299), 0);
+    assert_eq!(reg.watermark(), Some(1_000));
+    assert_eq!(reg.verify("tok-1", 1_050), Some(&10));
+
+    // Normal writes continue working after rejected prune_expired calls.
+    reg.register("tok-2", 20, 1_050).unwrap();
+    assert_eq!(reg.len(), 2);
+}

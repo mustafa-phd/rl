@@ -126,3 +126,42 @@ fn webauthn_verifier_rejects_expired_challenge_after_clock_rollback() {
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
 }
+
+#[test]
+fn oauth_remember_me_and_totp_prune_expired_reject_horizon_overflow() {
+    let mut oauth = OAuthMixUpGuard::try_with_capacity(4).unwrap();
+    oauth
+        .start_flow_at("st-1", "sess-1", "https://idp.example.com", 1_000, 600)
+        .unwrap();
+    assert_eq!(oauth.prune_expired(u64::MAX), 0);
+    assert_eq!(
+        oauth.prune_expired(u64::MAX - DEFAULT_OAUTH_STATE_TTL_SECS + 1),
+        0
+    );
+    assert_eq!(oauth.watermark(), Some(1_000));
+    oauth
+        .start_flow_at("st-2", "sess-2", "https://idp.example.com", 1_010, 600)
+        .unwrap();
+    assert_eq!(oauth.pending_states_len(), 2);
+
+    let mut remember = RememberMeStore::try_with_capacity(4).unwrap();
+    let _cookie = remember.issue_at(7, "sel-1", "val-1", 1_000, 600).unwrap();
+    assert_eq!(remember.prune_expired(u64::MAX), 0);
+    assert_eq!(
+        remember.prune_expired(u64::MAX - DEFAULT_REMEMBER_ME_TTL_SECS + 1),
+        0
+    );
+    assert_eq!(remember.watermark(), Some(1_000));
+    assert_eq!(remember.len(), 1);
+    let _cookie2 = remember.issue_at(7, "sel-2", "val-2", 1_010, 600).unwrap();
+    assert_eq!(remember.len(), 2);
+
+    let mut totp = TotpReplayGuard::try_with_capacity(4).unwrap();
+    let skew = TotpMaxSkew::DEFAULT;
+    totp.accept_step(9, 100, 100, skew).unwrap();
+    assert_eq!(totp.prune_expired(u64::MAX), 0);
+    assert_eq!(totp.prune_expired(u64::MAX - MAX_TOTP_SKEW_STEPS), 0);
+    assert_eq!(totp.watermark(), Some(100));
+    totp.accept_step(9, 101, 101, skew).unwrap();
+    assert_eq!(totp.watermark(), Some(101));
+}
