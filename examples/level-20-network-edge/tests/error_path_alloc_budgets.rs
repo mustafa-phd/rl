@@ -269,6 +269,106 @@ fn assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc() {
         )
     });
     assert_eq!(sigv4_err, Err(CloudPrimitivesError::InvalidSigV4Input));
+
+    assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(&signer);
+}
+
+fn assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
+    let valid_headers = ["host", "x-amz-date"];
+    let bad_metadata_cases = [
+        (
+            "sigv4_bad_date_scope",
+            "20261227\r\n",
+            "eu-central-1",
+            "GET",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+        ),
+        (
+            "sigv4_bad_region",
+            "20261227",
+            "eu-central-1\n",
+            "GET",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+        ),
+        (
+            "sigv4_bad_method",
+            "20261227",
+            "eu-central-1",
+            "GET\r",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+        ),
+        (
+            "sigv4_bad_bucket",
+            "20261227",
+            "eu-central-1",
+            "GET",
+            "edge\0artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD",
+        ),
+        (
+            "sigv4_bad_key",
+            "20261227",
+            "eu-central-1",
+            "GET",
+            "edge-artifacts",
+            "releases/\nv1.bin",
+            "UNSIGNED-PAYLOAD",
+        ),
+        (
+            "sigv4_bad_content_sha256",
+            "20261227",
+            "eu-central-1",
+            "GET",
+            "edge-artifacts",
+            "releases/v1.bin",
+            "UNSIGNED-PAYLOAD\r\n",
+        ),
+    ];
+    for (label, date_scope, region, method, bucket, key, content_sha256) in bad_metadata_cases {
+        let err = ALLOC.assert_zero_allocs(label, || {
+            sign_presigned_s3_request(
+                signer,
+                date_scope,
+                region,
+                method,
+                bucket,
+                key,
+                content_sha256,
+                &valid_headers,
+                1_000,
+                1_600,
+            )
+        });
+        assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));
+    }
+
+    for (label, header) in [
+        ("sigv4_pre_trim_leading_crlf", "\r\nhost"),
+        ("sigv4_pre_trim_trailing_lf", "host\n"),
+    ] {
+        let err = ALLOC.assert_zero_allocs(label, || {
+            sign_presigned_s3_request(
+                signer,
+                "20261227",
+                "eu-central-1",
+                "GET",
+                "edge-artifacts",
+                "releases/v1.bin",
+                "UNSIGNED-PAYLOAD",
+                &[header],
+                1_000,
+                1_600,
+            )
+        });
+        assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));
+    }
 }
 
 rl_alloc_counter::allocation_budget_suite! {

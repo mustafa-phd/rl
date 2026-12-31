@@ -58,10 +58,7 @@ fn edge_stores_reject_clock_rollback_and_protocol_edge_cases() {
         fw.evaluate(mk_pkt(TrafficDirection::Egress, out), 100),
         FirewallAction::Allow
     );
-    assert_eq!(
-        fw.evaluate(mk_pkt(TrafficDirection::Ingress, rev), 120),
-        FirewallAction::Deny
-    );
+    assert_eq!(fw.prune_expired(120), 1);
     assert_eq!(
         fw.evaluate(mk_pkt(TrafficDirection::Ingress, rev), 105),
         FirewallAction::Deny
@@ -72,7 +69,7 @@ fn edge_stores_reject_clock_rollback_and_protocol_edge_cases() {
     let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
     let mac = MacAddr::new_unicast([0x02, 0x00, 0x00, 0x00, 0x00, 0x10]).unwrap();
     nbr.upsert_dynamic(ip, mac, 100, 10).unwrap();
-    assert_eq!(nbr.lookup(ip, 120), None);
+    assert_eq!(nbr.prune_expired(120), 1);
     assert_eq!(nbr.lookup(ip, 105), None);
 
     // 4) L7LoadBalancer: try_new fails on duplicate IDs; new deduplicates and drains/ejects cleanly
@@ -196,6 +193,10 @@ fn waf_single_pass_and_roa_table_match_reference_behavior() {
         ("..", "PATH_TRAVERSAL"),
         ("/a/b/..", "PATH_TRAVERSAL"),
         ("/files/../../etc/passwd", "PATH_TRAVERSAL"),
+        ("/admin/..?x=1", "PATH_TRAVERSAL"),
+        ("/admin/..#frag", "PATH_TRAVERSAL"),
+        ("..?x=1", "PATH_TRAVERSAL"),
+        ("..#frag", "PATH_TRAVERSAL"),
         ("/search?q=union%20select%201", "SQLI_SIGNATURE"),
         ("/login?u=' or 1=1--", "SQLI_SIGNATURE"),
         ("/login?u=' or '1'='1", "SQLI_SIGNATURE"),
@@ -290,4 +291,106 @@ fn multipart_upload_guard_drop_and_abort_never_exhaust_capacity() {
     guard.upload_part(part1, b"partial".to_vec()).unwrap();
     guard.abort();
     assert_eq!(s3.multipart_count(), 0);
+}
+
+#[test]
+fn edge_cache_handles_zero_ttl_rfc9111_eviction_and_rfc5861_swr() {
+    let fresh_dirs = CacheDirectives::parse("public, max-age=60");
+
+    // RFC 9111 §4.2: max-age=0 and s-maxage=0 without SWR evict existing fresh entries.
+    for zero_header in [
+        "public, max-age=0",
+        "public, s-maxage=0",
+        "public, max-age=0, stale-while-revalidate=60, must-revalidate",
+    ] {
+        let mut cache = EdgeCache::new();
+        assert!(cache.store("doc".into(), b"v1".to_vec(), fresh_dirs, 1_000));
+        assert!(matches!(
+            cache.lookup("doc", 1_010),
+            CacheDecision::HitFresh(_)
+        ));
+        assert!(!cache.store(
+            "doc".into(),
+            b"v2".to_vec(),
+            CacheDirectives::parse(zero_header),
+            1_015,
+        ));
+        assert_eq!(cache.lookup("doc", 1_015), CacheDecision::MissFetchOrigin);
+    }
+
+    // RFC 5861 §3: max-age=0, stale-while-revalidate=60 stores immediately-stale SWR entry.
+    let mut cache = EdgeCache::new();
+    let swr_dirs = CacheDirectives::parse("public, max-age=0, stale-while-revalidate=60");
+    assert!(cache.store("swr".into(), b"stale-ok".to_vec(), swr_dirs, 2_000));
+    assert_eq!(
+        cache.lookup("swr", 2_000),
+        CacheDecision::HitStaleWhileRevalidate(b"stale-ok".as_slice().into())
+    );
+    assert_eq!(
+        cache.lookup("swr", 2_010),
+        CacheDecision::HitStaleWhileRevalidateCoalesced(b"stale-ok".as_slice().into())
+    );
+    // Overflow with max-age=0, stale-while-revalidate=60 fails closed without poisoning clock.
+    assert!(!cache.store("swr-ovf".into(), b"bad".to_vec(), swr_dirs, u64::MAX));
+    assert_eq!(
+        cache.lookup("swr", 2_020),
+        CacheDecision::HitStaleWhileRevalidateCoalesced(b"stale-ok".as_slice().into())
+    );
+    assert_eq!(cache.lookup("swr", 2_060), CacheDecision::MissFetchOrigin);
+}
+
+#[test]
+fn sigv4_rejects_pre_trim_crlf_headers_in_stack_and_heap_paths() {
+    use level_20_network_edge::cloud_primitives::{
+        CloudPrimitivesError, SigV4Signer, canonicalize_signed_headers_into,
+        sign_presigned_s3_request,
+    };
+
+    let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
+    let mut buf = [0u8; 128];
+
+    for bad_header in ["\r\nhost", "host\n", "host\r", "\nhost\r\n"] {
+        assert_eq!(
+            canonicalize_signed_headers_into(&[bad_header], &mut buf),
+            Err(CloudPrimitivesError::InvalidSigV4Input),
+            "stack canonicalize must reject {bad_header:?}"
+        );
+        assert_eq!(
+            sign_presigned_s3_request(
+                &signer,
+                "20261227",
+                "eu-central-1",
+                "GET",
+                "edge-artifacts",
+                "releases/v1.bin",
+                "UNSIGNED-PAYLOAD",
+                &[bad_header],
+                1_000,
+                1_600,
+            ),
+            Err(CloudPrimitivesError::InvalidSigV4Input),
+            "stack sign must reject {bad_header:?}"
+        );
+
+        let heap_headers = [
+            "h01", "h02", "h03", "h04", "h05", "h06", "h07", "h08", "h09", "h10", "h11", "h12",
+            "h13", "h14", "h15", "h16", bad_header,
+        ];
+        assert_eq!(
+            sign_presigned_s3_request(
+                &signer,
+                "20261227",
+                "eu-central-1",
+                "GET",
+                "edge-artifacts",
+                "releases/v1.bin",
+                "UNSIGNED-PAYLOAD",
+                &heap_headers,
+                1_000,
+                1_600,
+            ),
+            Err(CloudPrimitivesError::InvalidSigV4Input),
+            "heap sign must reject {bad_header:?}"
+        );
+    }
 }

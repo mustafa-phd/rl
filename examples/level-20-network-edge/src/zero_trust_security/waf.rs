@@ -311,7 +311,11 @@ fn scan_waf_signatures_single_pass(canonical: &[u8]) -> u8 {
         }
         let rest = &canonical[idx..];
         match rest[0] {
-            b'.' if (mask & RULE_PATH_TRAVERSAL) == 0 && rest.starts_with(b"../") => {
+            b'.' if (mask & RULE_PATH_TRAVERSAL) == 0
+                && (rest.starts_with(b"../")
+                    || rest.starts_with(b"..?")
+                    || rest.starts_with(b"..#")) =>
+            {
                 mask |= RULE_PATH_TRAVERSAL;
             }
             b'u' if (mask & RULE_SQLI_SIGNATURE) == 0 && rest.starts_with(b"union select") => {
