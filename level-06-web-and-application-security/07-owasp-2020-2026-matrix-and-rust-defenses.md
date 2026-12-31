@@ -512,10 +512,14 @@ assert_eq!(
 
 - **بوابة المستوى 6 وعزل النطاقات:** [`lib.rs`](../examples/level-06-web-security/src/lib.rs) و[`key_domains.rs`](../examples/level-06-web-security/src/key_domains.rs).
 - **ساعة `ttl-store` والإخلاء:** [`clock.rs`](../examples/ttl-store/src/clock.rs) (`Clock` و`SystemClock` و`FixedClock` و`PendingWatermarkGuard`)، [`entry.rs`](../examples/ttl-store/src/entry.rs) (`TtlEntry` و`FutureDeadline`)، و[`eviction.rs`](../examples/ttl-store/src/eviction.rs).
-- **المخزن المقيّد ومنع الإعادة:** [`store.rs`](../examples/ttl-store/src/store.rs) (`BoundedTtlStore`)، [`store_ops.rs`](../examples/ttl-store/src/store_ops.rs)، [`replay.rs`](../examples/ttl-store/src/replay.rs) (`MonotonicReplayStore`)، و[`keyed/blinder.rs`](../examples/ttl-store/src/keyed/blinder.rs) (`KeyBlinder` و`DomainTag`) مع [`keyed/store.rs`](../examples/ttl-store/src/keyed/store.rs) (`KeyedTtlStore`) و[`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`).
+- **المخزن المقيّد ومنع الإعادة:** [`store.rs`](../examples/ttl-store/src/store.rs) (`BoundedTtlStore`)، [`store_ops.rs`](../examples/ttl-store/src/store_ops.rs)، و[`replay.rs`](../examples/ttl-store/src/replay.rs) (`MonotonicReplayStore`).
+- **المفاتيح المعتمة والالتزام المرحلي:** [`keyed/blinder.rs`](../examples/ttl-store/src/keyed/blinder.rs) (`KeyBlinder` و`DomainTag`)، [`keyed/store.rs`](../examples/ttl-store/src/keyed/store.rs) (`KeyedTtlStore` و`MonotonicKeyedTtlStore`)، و[`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`).
 - **حدّ المعدّل وقفل المحاولات:** [`rate_limit.rs`](../examples/ttl-store/src/rate_limit.rs) (`FixedWindowLimiter` و`LockoutPolicy` و`LockoutWindowState` و`SplitLockoutStore`).
+
+أما حزم البدائيات المشتركة للجلسات والتكافؤ وميزانيات التخصيص فتتوزّع كالآتي:
+
 - **الجلسات المعتمة (`session-primitives/`):** [`lib.rs`](../examples/session-primitives/src/lib.rs)، [`registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry` و`SessionRegistryError`)، و[`adapter.rs`](../examples/session-primitives/src/adapter.rs) (`AuthIssuer` و`SessionVerifier` و`SessionAuthIssuer` و`CapabilityVerifier`).
-- **التكافؤ الموحّد (`idempotency-primitives/`):** [`lib.rs`](../examples/idempotency-primitives/src/lib.rs) (`IdempotencyStore`)، [`config.rs`](../examples/idempotency-primitives/src/config.rs) (`IdempotencyConfig` و`IdempotencyError`)، و[`lease.rs`](../examples/idempotency-primitives/src/lease.rs) (`IdempotencyLease` و`IdempotencyDecision`).
+- **التكافؤ الموحّد (`idempotency-primitives/`):** [`lib.rs`](../examples/idempotency-primitives/src/lib.rs) (`IdempotencyStore`)، [`fingerprinted.rs`](../examples/idempotency-primitives/src/fingerprinted.rs) (`FingerprintedIdempotencyStore`)، [`config.rs`](../examples/idempotency-primitives/src/config.rs) (`IdempotencyConfig` و`IdempotencyError`)، و[`lease.rs`](../examples/idempotency-primitives/src/lease.rs) (`IdempotencyLease` و`IdempotencyDecision` و`LeaseSettlementError`).
 - **الاختبار وميزانيات التخصيص:** [`rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) والماكرو التصريحي `allocation_budget_suite!`، مع [`rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
 
 ---

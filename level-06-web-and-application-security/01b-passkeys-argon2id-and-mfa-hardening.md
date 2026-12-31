@@ -406,9 +406,13 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 ولكي لا يتمكّن طلب فاشل أو مفتاح مجهول من إفساد العلامة المائية بتقديمها مبكرًا، تُجهَّز العملية عبر [`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`) على غرار حارس الساعة في [`clock.rs`](../examples/ttl-store/src/clock.rs) (`PendingWatermarkGuard`). يحسب الحارس `effective_now` ويفحص السعة والمفتاح أولًا، ولا يقدّم العلامة المائية إلا داخل دوال `commit_*` المستهلِكة، بينما يُبقيها إسقاطه عند أي خطأ دون تعديل.
 
-وبالمثل لا يجوز تمرير نافذة الانحراف كعدد `u64` خام غير مقيَّد؛ لذلك يغلّفها [`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) داخل النوع `TotpMaxSkew` ذي الحقل الخاص. يفرض `TotpMaxSkew::try_new` سقف `MAX_TOTP_SKEW_STEPS` (`10` خطوات = `5` دقائق وفق `RFC 6238` §5.2) مع القيمة القياسية `TotpMaxSkew::DEFAULT` (خطوة واحدة = `±30` ثانية) ويرفض أي تجاوز مغلقًا بـ `TotpError::SkewOutOfBounds`.
+وبالمثل لا يجوز تمرير نافذة الانحراف كعدد `u64` خام غير مقيَّد؛ لذلك يغلّفها [`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) داخل النوع `TotpMaxSkew` ذي الحقل الخاص، حيث يفرض `TotpMaxSkew::try_new` سقف `MAX_TOTP_SKEW_STEPS` (`10` خطوات = `5` دقائق وفق `RFC 6238` §5.2) مع القيمة القياسية `TotpMaxSkew::DEFAULT` (خطوة واحدة = `±30` ثانية) ويرفض أي تجاوز مغلقًا بـ `TotpError::SkewOutOfBounds`.
 
-عند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
+والأهم من ذلك في عمر السجل نفسه: عندما تقبل [`TotpReplayGuard::accept_step`](../examples/level-06-web-security/src/modern_auth/totp.rs) خطوة زمنية `time_step`، لا تحسب موعد انتهاء سجل منع الإعادة من `max_skew` الممرَّر في تلك اللحظة، بل **تربطه بسقف الانحراف الأعلى** عبر `time_step + MAX_TOTP_SKEW_STEPS + 1` (بجمعٍ مُتحقَّق يمنع الفيضان).
+
+يضمن هذا التثبيت أن توسيع `max_skew` لاحقًا — حتى السقف `MAX_TOTP_SKEW_STEPS` — لا يمكنه أبدًا إعادة فتح خطوة سبق قبولها أو السماح بإعادة تشغيلها بعد تقليم مبكر.
+
+وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
 
 الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`. انظر التنفيذ الرتيب بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs):
 
