@@ -47,6 +47,8 @@ def verify_constant_time_helper_guardrails(
     code: str,
     loc: str,
     errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Reject positive Rust code defining `ct_eq*`/`constant_time_eq`/`constant_time_eq_choice`
     or `ct_select*`/`ct_swap*` without `black_box` or `subtle`, reject short-circuiting `==`/`!=`
@@ -59,7 +61,9 @@ def verify_constant_time_helper_guardrails(
             if "security-drift-lint:" in code
             else code
         )
-        for finding in audit_ast_checks_via_audit(ct_code, ["ct_helpers"]):
+        for finding in audit_ast_checks_via_audit(
+            ct_code, ["ct_helpers"], skip_cfg_test=skip_cfg_test
+        ):
             detail = str(finding.get("detail", ""))
             if detail:
                 errors.append(f"{loc}: {detail}")
@@ -70,7 +74,9 @@ def verify_constant_time_helper_guardrails(
             if "security-drift-lint:" in code
             else code
         )
-        for finding in audit_ast_checks_via_audit(mac_code, ["mac_verifier_ct"]):
+        for finding in audit_ast_checks_via_audit(
+            mac_code, ["mac_verifier_ct"], skip_cfg_test=skip_cfg_test
+        ):
             if (
                 loc.startswith(_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX)
                 and finding.get("item_name") == "verify_mac"

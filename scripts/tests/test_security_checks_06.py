@@ -210,7 +210,25 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             self.assertEqual(len(bad_errors), 1)
             self.assertIn("fn ct_eq", bad_errors[0])
 
-            # `#[cfg(test)]` or a prior `#[test]` function must NOT exempt a non-test helper.
+            # A prior `#[test]` function must NOT exempt a subsequent non-test helper in workspace `.rs` files.
+            after_test_text = (
+                "#[test]\n"
+                "fn unrelated_test() {}\n"
+                "fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {\n"
+                "    let mut diff = 0u8;\n"
+                "    for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; }\n"
+                "    diff == 0\n"
+                "}\n"
+            )
+            after_test_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, after_test_text, root, after_test_errors
+            )
+            self.assertEqual(len(after_test_errors), 1)
+            self.assertIn("fn constant_time_eq", after_test_errors[0])
+
+            # Workspace `.rs` callers pass `skip_cfg_test=True` (matching snapshot prewarms),
+            # while direct/Markdown callers default to `skip_cfg_test=False`.
             cfg_test_text = (
                 "#[test]\n"
                 "fn unrelated_test() {}\n"
@@ -225,8 +243,16 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             verify_course.verify_rust_file_security_drift_guardrails(
                 rs_file, cfg_test_text, root, cfg_errors
             )
-            self.assertEqual(len(cfg_errors), 1)
-            self.assertIn("fn constant_time_eq", cfg_errors[0])
+            self.assertEqual(cfg_errors, [])
+
+            from verifier.security_checks import verify_constant_time_helper_guardrails
+
+            direct_cfg_errors: list[str] = []
+            verify_constant_time_helper_guardrails(
+                cfg_test_text, "demo.md:1", direct_cfg_errors
+            )
+            self.assertEqual(len(direct_cfg_errors), 1)
+            self.assertIn("fn constant_time_eq", direct_cfg_errors[0])
 
     def test_prefixed_constant_time_helper_requires_black_box_or_subtle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

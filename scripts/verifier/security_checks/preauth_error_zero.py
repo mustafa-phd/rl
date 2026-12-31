@@ -386,7 +386,9 @@ def verify_rust_file_security_drift_guardrails(
     if not rel_posix.startswith(
         ("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")
     ):
-        verify_constant_time_helper_guardrails(_for_rule("ct_helpers")[1], rel_posix, errors)
+        verify_constant_time_helper_guardrails(
+            _for_rule("ct_helpers")[1], rel_posix, errors, skip_cfg_test=True
+        )
     verify_auth_extractor_encapsulation_guardrails(
         _for_rule("auth_extractor")[1], rel_posix, errors
     )
@@ -397,7 +399,9 @@ def verify_rust_file_security_drift_guardrails(
     verify_app_state_and_order_by_guardrails(app_state_ast, app_state_code, rel_posix, errors)
     if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS and rel.parts[0] != "exercises":
         _, frp_ast, frp_code = _for_rule("from_request_parts")
-        verify_from_request_parts_raw_header_guardrails(frp_ast, frp_code, rel_posix, errors)
+        verify_from_request_parts_raw_header_guardrails(
+            frp_ast, frp_code, rel_posix, errors, skip_cfg_test=True
+        )
         verify_no_self_attesting_provenance_structs(
             _for_rule("provenance")[1], rel_posix, errors
         )

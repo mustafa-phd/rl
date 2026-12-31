@@ -108,11 +108,14 @@ def _verify_transport_typestate_guardrails(
     *,
     exempt_lines: Optional[Set[int]] = None,
     repo_root: Optional[pathlib.Path] = None,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Reject public `QuicConnection` path-migration bypasses and runtime TCP state enums/structs."""
     if not any(tok in code for tok in ("QuicConnection", "TcpState", "TcpHandshake", "SynReceived")):
         return
-    findings = audit_ast_checks_via_audit(code, ["transport_typestate"], repo_root=repo_root)
+    findings = audit_ast_checks_via_audit(
+        code, ["transport_typestate"], skip_cfg_test=skip_cfg_test, repo_root=repo_root
+    )
     if any(f.get("kind") == "parse_error" for f in findings):
         masked = lex_rust2024_via_audit(code).masked_code
         if "QuicConnection" in masked and _PEER_ADDR_ASSIGN_RE.search(masked):
@@ -401,7 +404,9 @@ def verify_rust_file_typestate_compliance(
         ln = text.count("\n", 0, allow_m.start()) + 1
         errors.append(f"{rel_posix}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")
     exempt_lines, code_lines_exempted = _compute_exempted_lines(text, lex_rust2024_via_audit(text), allow_re=TYPESTATE_LINT_ALLOW_RE)
-    _verify_transport_typestate_guardrails(text, rel_posix, errors, exempt_lines=exempt_lines, repo_root=repo_root)
+    _verify_transport_typestate_guardrails(
+        text, rel_posix, errors, exempt_lines=exempt_lines, repo_root=repo_root, skip_cfg_test=True
+    )
     snap = get_active_snapshot(repo_root)
     siblings: Optional[List[Tuple[str, str]]] = _collect_crate_typestate_siblings(rs_file, cid, repo_root) if cid is not None and snap is None else None
     findings = audit_ast_checks_via_audit(text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True, repo_root=repo_root, crate_id=cid, crate_siblings=siblings)
