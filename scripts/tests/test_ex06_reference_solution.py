@@ -27,7 +27,7 @@ _CT_EQ_IMPL = """pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(diff) == 0
 }"""
 
-_WEBAUTHN_TOTP_REF_TEMPLATE = """use super::{{TotpError, WebAuthnError}};
+_WEBAUTHN_TOTP_REF_TEMPLATE = """use super::{{MAX_TOTP_SKEW_STEPS, TotpError, TotpMaxSkew, WebAuthnError}};
 {ct_import}
 use std::collections::HashMap;
 use std::fmt;
@@ -289,21 +289,24 @@ impl TotpReplayGuard {{
         user_id: u64,
         time_step: u64,
         current_step: u64,
-        max_skew: u64,
+        max_skew: TotpMaxSkew,
     ) -> Result<(), TotpError> {{
         let staged = self.last_accepted_step.stage(current_step);
         let effective_step = staged.effective_now();
-        let min_step = effective_step.saturating_sub(max_skew);
-        let max_step = effective_step.saturating_add(max_skew);
+        let skew = max_skew.steps();
+        let min_step = effective_step.saturating_sub(skew);
+        let max_step = effective_step.saturating_add(skew);
         if time_step < min_step || time_step > max_step {{
             return Err(TotpError::StepOutOfWindow {{
                 current_step: effective_step,
-                max_skew,
+                max_skew: skew,
                 received_step: time_step,
             }});
         }}
         let user_key = user_id.to_be_bytes();
-        let expires_at = time_step.checked_add(max_skew).and_then(|s| s.checked_add(1));
+        let expires_at = time_step
+            .checked_add(MAX_TOTP_SKEW_STEPS)
+            .and_then(|s| s.checked_add(1));
         if let Some(prev) = staged.get_live(&user_key[..]) {{
             let prev_step = **prev;
             if time_step <= prev_step {{

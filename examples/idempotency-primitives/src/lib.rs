@@ -17,10 +17,7 @@ use std::sync::Mutex;
 
 use secret_primitives::CtDigest32;
 use ttl_store::keyed::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
-use ttl_store::{
-    BoundedTtlStore, Clock, ClockError, FutureDeadline, MonotonicWatermark, OverflowPolicy,
-    TtlEntryRef,
-};
+use ttl_store::{BoundedTtlStore, Clock, MonotonicWatermark, OverflowPolicy, TtlEntryRef};
 use zeroize::ZeroizeOnDrop;
 
 pub use self::config::{
@@ -28,7 +25,7 @@ pub use self::config::{
     DEFAULT_MAX_INFLIGHT_IDEMPOTENCY, IdempotencyConfig, IdempotencyError,
 };
 pub use self::fingerprinted::FingerprintedIdempotencyStore;
-pub use self::lease::{IdempotencyDecision, IdempotencyLease};
+pub use self::lease::{IdempotencyDecision, IdempotencyLease, LeaseSettlementError};
 
 #[derive(Debug)]
 pub(crate) struct InFlightEntry {
@@ -108,6 +105,15 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
         &self.blinder
     }
 
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    pub fn watermark(&self) -> Option<u64> {
+        self.tables
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .watermark
+            .current()
+    }
+
     /// يفحص المفتاح عند الطابع الزمني `now_unix` ذرّيًا:
     /// - يعيد `Ok(IdempotencyDecision::Replay(v))` إذا كانت الاستجابة مكتملة وبصمة الحمولة مطابقة.
     /// - يعيد `Err(IdempotencyError::PayloadMismatch)` إذا اختلفت بصمة الحمولة.
@@ -129,20 +135,44 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             .tables
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let effective_now = guard.watermark.effective_now(now_unix);
-        let deadline = FutureDeadline::after(effective_now, self.config.inflight_ttl_secs().max(1))
-            .ok_or(ClockError::ClockOverflow)?;
-        guard.watermark.observe(effective_now);
-        guard.completed.prune_expired(effective_now);
+        let tables = &mut *guard;
+        let pending = tables.watermark.stage(now_unix);
+        let effective_now = pending.effective_now();
+        let deadline = pending
+            .try_deadline(self.config.inflight_ttl_secs().max(1))
+            .map_err(IdempotencyError::Clock)?;
 
-        if let Some(existing) = guard.completed.get_live(&blinded_key, effective_now) {
+        if let Some(existing) = tables.completed.get_live(&blinded_key, effective_now) {
             if existing.request_fingerprint == request_fingerprint {
-                return Ok(IdempotencyDecision::Replay(existing.response.clone()));
+                let response = existing.response.clone();
+                let effective_now = pending.commit();
+                tables.completed.prune_expired(effective_now);
+                return Ok(IdempotencyDecision::Replay(response));
             }
             return Err(IdempotencyError::PayloadMismatch);
         }
 
-        match guard.inflight.entry_live_ref(&blinded_key, effective_now) {
+        if let Some(existing) = tables.inflight.get_live(&blinded_key, effective_now) {
+            if existing.request_fingerprint == request_fingerprint {
+                return Err(IdempotencyError::InFlightConflict);
+            }
+            return Err(IdempotencyError::PayloadMismatch);
+        }
+
+        let has_inflight_capacity = tables.inflight.len() < tables.inflight.max_entries()
+            || tables.inflight.get(&blinded_key).is_some()
+            || tables
+                .inflight
+                .earliest_live_expiry()
+                .is_some_and(|exp| exp <= effective_now);
+        if !has_inflight_capacity {
+            return Err(IdempotencyError::CapacityExceeded);
+        }
+
+        let effective_now = pending.commit();
+        tables.completed.prune_expired(effective_now);
+
+        match tables.inflight.entry_live_ref(&blinded_key, effective_now) {
             TtlEntryRef::Occupied(occ) => {
                 if occ.get().request_fingerprint == request_fingerprint {
                     Err(IdempotencyError::InFlightConflict)
@@ -185,37 +215,53 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     }
 
     /// يكمل حجزًا عند الطابع الزمني `now_unix` (مغلّف مريح حول [`IdempotencyLease::complete_at`]).
-    pub fn complete_at(
+    ///
+    /// عند تمرير تذكرة تنتمي لمخزن آخر، يعيد [`LeaseSettlementError::StoreMismatch`] محمّلًا بالتذكرة
+    /// غير المستهلَكة دون إسقاطها أو تحرير قفل المخزن الأصلي.
+    pub fn complete_at<'a>(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'a, D, V>,
         response: V,
         now_unix: u64,
-    ) -> Result<(), IdempotencyError> {
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         if !std::ptr::eq(self, lease.store) {
-            return Err(IdempotencyError::StaleLease);
+            return Err(LeaseSettlementError::StoreMismatch { lease });
         }
-        lease.complete_at(response, now_unix)
+        lease
+            .complete_at(response, now_unix)
+            .map_err(LeaseSettlementError::Idempotency)
     }
 
     /// يكمل حجزًا باستخدام الساعة الجدارية `clock` (مغلّف مريح حول [`IdempotencyLease::complete`]).
-    pub fn complete(
+    ///
+    /// عند تمرير تذكرة تنتمي لمخزن آخر، يعيد [`LeaseSettlementError::StoreMismatch`] محمّلًا بالتذكرة
+    /// غير المستهلَكة دون إسقاطها أو تحرير قفل المخزن الأصلي.
+    pub fn complete<'a>(
         &self,
-        lease: IdempotencyLease<'_, D, V>,
+        lease: IdempotencyLease<'a, D, V>,
         response: V,
         clock: &dyn Clock,
-    ) -> Result<(), IdempotencyError> {
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         if !std::ptr::eq(self, lease.store) {
-            return Err(IdempotencyError::StaleLease);
+            return Err(LeaseSettlementError::StoreMismatch { lease });
         }
-        lease.complete(response, clock)
+        lease
+            .complete(response, clock)
+            .map_err(LeaseSettlementError::Idempotency)
     }
 
     /// يُلغي حجزًا صراحةً (مغلّف مريح حول [`IdempotencyLease::abort`]).
-    pub fn abort(&self, lease: IdempotencyLease<'_, D, V>) -> Result<(), IdempotencyError> {
+    ///
+    /// عند تمرير تذكرة تنتمي لمخزن آخر، يعيد [`LeaseSettlementError::StoreMismatch`] محمّلًا بالتذكرة
+    /// غير المستهلَكة دون إسقاطها أو تحرير قفل المخزن الأصلي.
+    pub fn abort<'a>(
+        &self,
+        lease: IdempotencyLease<'a, D, V>,
+    ) -> Result<(), LeaseSettlementError<'a, D, V>> {
         if !std::ptr::eq(self, lease.store) {
-            return Err(IdempotencyError::StaleLease);
+            return Err(LeaseSettlementError::StoreMismatch { lease });
         }
-        lease.abort()
+        lease.abort().map_err(LeaseSettlementError::Idempotency)
     }
 
     /// عدد السجلات الحالية في جدول `inflight`.

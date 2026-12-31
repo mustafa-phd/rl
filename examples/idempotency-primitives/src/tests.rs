@@ -236,57 +236,73 @@ fn clock_rollback_does_not_revive_expired_inflight_or_completed_entries() {
 }
 
 #[test]
-fn cross_store_complete_and_abort_release_original_inflight_slot_on_drop() {
+fn cross_store_complete_and_abort_return_unconsumed_lease_and_preserve_live_lock() {
     let cfg = IdempotencyConfig::try_new(4, 60).unwrap();
     let store_a = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
     let store_b = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
 
+    // 1. complete_at on wrong store returns unconsumed lease without dropping store_a's live lock.
     let IdempotencyDecision::Proceed(lease_1) =
         store_a.reserve_at("k1", digest(0x61), 1_000).unwrap()
     else {
         panic!("expected Proceed");
     };
-    assert_eq!(
-        store_b.complete_at(lease_1, 10, 1_001),
-        Err(IdempotencyError::StaleLease)
-    );
-    assert_eq!(store_a.inflight_len(), 0);
+    let err_1 = store_b.complete_at(lease_1, 10, 1_001).unwrap_err();
+    let LeaseSettlementError::StoreMismatch { lease: recovered_1 } = err_1 else {
+        panic!("expected StoreMismatch");
+    };
+    assert_eq!(store_a.inflight_len(), 1);
     assert_eq!(store_b.completed_len(), 0);
-    let retry_1 = store_a.reserve_at("k1", digest(0x61), 1_002).unwrap();
-    assert!(matches!(retry_1, IdempotencyDecision::Proceed(_)));
-    drop(retry_1);
+    assert_eq!(
+        store_a.reserve_at("k1", digest(0x61), 1_002),
+        Err(IdempotencyError::InFlightConflict)
+    );
+    assert_eq!(store_a.complete_at(recovered_1, 10, 1_002), Ok(()));
     assert_eq!(store_a.inflight_len(), 0);
+    assert_eq!(
+        store_a.reserve_at("k1", digest(0x61), 1_003),
+        Ok(IdempotencyDecision::Replay(10))
+    );
 
+    // 2. complete on wrong store returns unconsumed lease and allows settlement on store_a.
     let IdempotencyDecision::Proceed(lease_2) =
         store_a.reserve_at("k2", digest(0x62), 1_003).unwrap()
     else {
         panic!("expected Proceed");
     };
     let clock = FixedClock::new(1_004);
-    assert_eq!(
-        store_b.complete(lease_2, 20, &clock),
-        Err(IdempotencyError::StaleLease)
-    );
-    assert_eq!(store_a.inflight_len(), 0);
+    let err_2 = store_b.complete(lease_2, 20, &clock).unwrap_err();
+    let recovered_2 = err_2.into_lease().expect("expected StoreMismatch lease");
+    assert_eq!(store_a.inflight_len(), 1);
     assert_eq!(store_b.completed_len(), 0);
-    let retry_2 = store_a.reserve_at("k2", digest(0x62), 1_005).unwrap();
-    assert!(matches!(retry_2, IdempotencyDecision::Proceed(_)));
-    drop(retry_2);
-    assert_eq!(store_a.inflight_len(), 0);
+    assert_eq!(
+        store_a.reserve_at("k2", digest(0x62), 1_004),
+        Err(IdempotencyError::InFlightConflict)
+    );
+    assert_eq!(store_a.complete(recovered_2, 20, &clock), Ok(()));
+    assert_eq!(
+        store_a.reserve_at("k2", digest(0x62), 1_005),
+        Ok(IdempotencyDecision::Replay(20))
+    );
 
+    // 3. abort on wrong store returns unconsumed lease without releasing store_a's lock.
     let IdempotencyDecision::Proceed(lease_3) =
         store_a.reserve_at("k3", digest(0x63), 1_006).unwrap()
     else {
         panic!("expected Proceed");
     };
-    assert_eq!(store_b.abort(lease_3), Err(IdempotencyError::StaleLease));
-    assert_eq!(store_a.inflight_len(), 0);
-    let retry_3 = store_a.reserve_at("k3", digest(0x63), 1_007).unwrap();
-    assert!(matches!(retry_3, IdempotencyDecision::Proceed(_)));
-    drop(retry_3);
+    let err_3 = store_b.abort(lease_3).unwrap_err();
+    let recovered_3 = err_3.into_lease().expect("expected StoreMismatch lease");
+    assert_eq!(store_a.inflight_len(), 1);
+    assert_eq!(
+        store_a.reserve_at("k3", digest(0x63), 1_007),
+        Err(IdempotencyError::InFlightConflict)
+    );
+    assert_eq!(store_a.abort(recovered_3), Ok(()));
     assert_eq!(store_a.inflight_len(), 0);
 
-    // A stale-generation lease passed to store_b must still not remove a newer reservation on store_a.
+    // 4. A stale-generation lease passed to store_b returns StoreMismatch and settling it on
+    // store_a yields StaleLease without removing a newer reservation on store_a.
     let IdempotencyDecision::Proceed(old_lease) =
         store_a.reserve_at("k-gen", digest(0x64), 2_000).unwrap()
     else {
@@ -297,7 +313,17 @@ fn cross_store_complete_and_abort_release_original_inflight_slot_on_drop() {
     else {
         panic!("expected Proceed after TTL expiry");
     };
-    assert_eq!(store_b.abort(old_lease), Err(IdempotencyError::StaleLease));
+    let recovered_old = store_b
+        .abort(old_lease)
+        .unwrap_err()
+        .into_lease()
+        .expect("expected StoreMismatch lease");
+    assert_eq!(
+        store_a.abort(recovered_old),
+        Err(LeaseSettlementError::Idempotency(
+            IdempotencyError::StaleLease
+        ))
+    );
     assert_eq!(store_a.inflight_len(), 1);
     assert_eq!(
         store_a.reserve_at("k-gen", digest(0x64), 2_101),
@@ -397,4 +423,84 @@ fn reserve_at_and_complete_at_fail_closed_on_u64_max_deadline_overflow() {
         store3.reserve_at("k-live", digest(0x74), 1_012),
         Ok(IdempotencyDecision::Replay(42))
     );
+}
+
+#[test]
+fn rejected_reserve_and_stale_complete_preserve_watermark_and_entries() {
+    let cfg = IdempotencyConfig::try_new(1, 100)
+        .unwrap()
+        .try_with_max_completed(4)
+        .unwrap()
+        .try_with_inflight_ttl_secs(100)
+        .unwrap()
+        .try_with_completed_ttl_secs(50)
+        .unwrap();
+    let store = IdempotencyStore::<TestIdemDomain, u32>::try_new(cfg).unwrap();
+
+    // Complete c1 at t=1_000 (completed expires at 1_050).
+    let IdempotencyDecision::Proceed(c1_lease) =
+        store.reserve_at("c1", digest(0x81), 1_000).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    c1_lease.complete_at(10, 1_000).unwrap();
+
+    // Reserve in1 at t=1_010 (inflight expires at 1_110), filling max_inflight=1.
+    let IdempotencyDecision::Proceed(in1_lease) =
+        store.reserve_at("in1", digest(0x82), 1_010).unwrap()
+    else {
+        panic!("expected Proceed");
+    };
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+    assert_eq!(store.inflight_len(), 1);
+
+    // 1. PayloadMismatch on completed c1 at t=1_040 must NOT advance watermark.
+    assert_eq!(
+        store.reserve_at("c1", digest(0xFF), 1_040),
+        Err(IdempotencyError::PayloadMismatch)
+    );
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+
+    // 2. InFlightConflict on in1 at t=1_080 (past c1's completed expiry 1_050) must NOT advance
+    // watermark or prune c1.
+    assert_eq!(
+        store.reserve_at("in1", digest(0x82), 1_080),
+        Err(IdempotencyError::InFlightConflict)
+    );
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+
+    // 3. PayloadMismatch on in1 at t=1_080 must NOT advance watermark or prune c1.
+    assert_eq!(
+        store.reserve_at("in1", digest(0xFE), 1_080),
+        Err(IdempotencyError::PayloadMismatch)
+    );
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+
+    // 4. CapacityExceeded for in2 at t=1_080 must NOT advance watermark or prune c1.
+    assert_eq!(
+        store.reserve_at("in2", digest(0x83), 1_080),
+        Err(IdempotencyError::CapacityExceeded)
+    );
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+
+    // 5. StaleLease on complete_at at t=1_500 (past in1's inflight expiry 1_110) must NOT advance
+    // watermark or prune c1.
+    assert_eq!(
+        in1_lease.complete_at(20, 1_500),
+        Err(IdempotencyError::StaleLease)
+    );
+    assert_eq!(store.watermark(), Some(1_010));
+    assert_eq!(store.completed_len(), 1);
+
+    // c1 is still live and replays at t=1_020 because none of the rejected calls advanced watermark.
+    assert_eq!(
+        store.reserve_at("c1", digest(0x81), 1_020),
+        Ok(IdempotencyDecision::Replay(10))
+    );
+    assert_eq!(store.watermark(), Some(1_020));
 }

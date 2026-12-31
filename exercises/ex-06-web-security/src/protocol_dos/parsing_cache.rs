@@ -288,11 +288,11 @@ pub fn canonicalize_cache_key(
 ///    - عند وجود `vary = Some(raw)` (سواء كانت الاستجابة مصادَقًا عليها أم لا): ارفض بايتات التحكم،
 ///      والعناصر الفارغة أو المحتوية على `OWS` فقط، والفواصل البادئة/الختامية/المتتالية، وأي عنصر
 ///      ليس `*` ولا رمز HTTP صالحًا.
-/// 3. **قواعد الاستجابة المصادَق عليها (`auth_state == ResponseAuthState::Authenticated`):**
+/// 3. **قواعد الاستجابة المصادَق عليها (`visibility == CacheVisibility::Authenticated`):**
 ///    - يجب وجود توجيهات غير فارغة تشمل `no-store` و `private` **غير مقيَّدَين بقيمة** (`has_value == false`) معًا.
 ///    - ارفض أي ظهور لـ `private="..."` (مثل `private="Set-Cookie"`) أو `no-store=...` (حتى مع تكرار غير مقيّد)،
 ///      وارفض أي ظهور لـ `public` أو `s-maxage` أو `max-age` (بقيمة أو بدون قيمة).
-/// 4. **قواعد الاستجابة غير المصادَق عليها (`auth_state == ResponseAuthState::Unauthenticated`):**
+/// 4. **قواعد الاستجابة غير المصادَق عليها (`visibility == CacheVisibility::Public`):**
 ///    - يجب أن تضم مجموعة رموز `Vary` (دون حساسية لحالة الأحرف) كل ترويسة واردة في `influencing_headers`، أو أن تحتوي على الرمز العام `*` (`Vary: *` أو `Vary: *, Accept-Encoding`) الذي يستوفي جميع الترويسات المؤثّرة وفق `RFC 9110 §12.5.5` و `RFC 9111 §4.1` بعد اجتياز تحليل `Vary` الصارم.
 pub fn validate_cache_response_headers(
     _visibility: CacheVisibility,

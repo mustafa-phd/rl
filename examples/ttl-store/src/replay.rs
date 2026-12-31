@@ -119,11 +119,29 @@ where
         self.store.prune_expired(watermark)
     }
 
+    #[inline]
+    fn has_capacity_at<Q>(store: &BoundedTtlStore<K, ()>, key: &Q, effective_now: u64) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let max_entries = store.max_entries();
+        if max_entries == 0 {
+            return false;
+        }
+        if store.len() < max_entries || store.get(key).is_some() {
+            return true;
+        }
+        store
+            .earliest_live_expiry()
+            .is_some_and(|exp| exp <= effective_now)
+    }
+
     /// يتحقق ذريًا من عدم إعادة تشغيل `key` ويسجّله لمدة `ttl_secs` ثانية انطلاقًا من العلامة
     /// الزمنية الرتيبة، بفحص جدول تجزئة واحد وبصفر تخصيص في مسارات الرفض.
     ///
     /// يعيد العلامة الزمنية الرتيبة المستخدَمة عند النجاح، أو [`ReplayError`] عند التكرار أو الامتلاء
-    /// أو تشبّع الموعد عند `u64::MAX`.
+    /// أو تشبّع الموعد عند `u64::MAX` دون تعديل العلامة المائية أو تقليم السجلات الحية.
     pub fn check_and_record_with_ttl<Q>(
         &mut self,
         key: &Q,
@@ -134,10 +152,18 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
     {
-        let (watermark, deadline) = self
-            .watermark
-            .try_observe_with_ttl(raw_now_unix, ttl_secs)
+        let pending = self.watermark.stage(raw_now_unix);
+        let effective_now = pending.effective_now();
+        let deadline = pending
+            .try_deadline(ttl_secs.max(1))
             .map_err(|_| ReplayError::ExpiredDeadline)?;
+        if self.store.get_live(key, effective_now).is_some() {
+            return Err(ReplayError::Replayed);
+        }
+        if !Self::has_capacity_at(&self.store, key, effective_now) {
+            return Err(ReplayError::CapacityExceeded);
+        }
+        let watermark = pending.commit();
         match self.store.entry_live_ref(key, watermark) {
             TtlEntryRef::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntryRef::Vacant(vacant) => vacant
@@ -155,10 +181,18 @@ where
         raw_now_unix: u64,
         ttl_secs: u64,
     ) -> Result<u64, ReplayError> {
-        let (watermark, deadline) = self
-            .watermark
-            .try_observe_with_ttl(raw_now_unix, ttl_secs)
+        let pending = self.watermark.stage(raw_now_unix);
+        let effective_now = pending.effective_now();
+        let deadline = pending
+            .try_deadline(ttl_secs.max(1))
             .map_err(|_| ReplayError::ExpiredDeadline)?;
+        if self.store.get_live(&key, effective_now).is_some() {
+            return Err(ReplayError::Replayed);
+        }
+        if !Self::has_capacity_at(&self.store, &key, effective_now) {
+            return Err(ReplayError::CapacityExceeded);
+        }
+        let watermark = pending.commit();
         match self.store.entry_live(key, watermark) {
             TtlEntry::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntry::Vacant(vacant) => vacant
@@ -171,7 +205,8 @@ where
     /// يتحقق ذريًا من عدم إعادة تشغيل `key` ويسجّله حتى الموعد الصريح `expires_at_unix`
     /// وفق العلامة الزمنية الرتيبة، بفحص جدول تجزئة واحد وبصفر تخصيص في مسارات الرفض.
     ///
-    /// يرفض فورًا بـ [`ReplayError::ExpiredDeadline`] إذا كان `expires_at_unix <= watermark`.
+    /// يرفض فورًا بـ [`ReplayError::ExpiredDeadline`] إذا كان `expires_at_unix <= watermark`،
+    /// ويُبقي العلامة المائية والسجلات دون تغيير عند أي رفض.
     pub fn check_and_record_until<Q>(
         &mut self,
         key: &Q,
@@ -182,11 +217,18 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
     {
-        let candidate = self.watermark.effective_now(raw_now_unix);
-        if expires_at_unix <= candidate {
+        let pending = self.watermark.stage(raw_now_unix);
+        let effective_now = pending.effective_now();
+        if expires_at_unix <= effective_now {
             return Err(ReplayError::ExpiredDeadline);
         }
-        let watermark = self.watermark.observe(candidate);
+        if self.store.get_live(key, effective_now).is_some() {
+            return Err(ReplayError::Replayed);
+        }
+        if !Self::has_capacity_at(&self.store, key, effective_now) {
+            return Err(ReplayError::CapacityExceeded);
+        }
+        let watermark = pending.commit();
         match self.store.entry_live_ref(key, watermark) {
             TtlEntryRef::Occupied(_) => Err(ReplayError::Replayed),
             TtlEntryRef::Vacant(vacant) => vacant
@@ -203,6 +245,14 @@ where
         K: Borrow<Q>,
         Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
     {
+        if let Some(watermark) = self.watermark.current() {
+            if self.store.get_live(key, watermark).is_some() {
+                return Err(ReplayError::Replayed);
+            }
+            if !Self::has_capacity_at(&self.store, key, watermark) {
+                return Err(ReplayError::CapacityExceeded);
+            }
+        }
         let entry = match self.watermark.current() {
             Some(watermark) => self.store.entry_live_ref(key, watermark),
             None => self.store.entry_ref(key),

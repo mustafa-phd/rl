@@ -347,7 +347,7 @@ impl PolicyAuthority {
 /// let _forged = SubjectAttributes {
 ///     user_id: 1, tenant_id: 1, role: PolicyRole::Admin,
 ///     clearance: Classification::Restricted, mfa_status: MfaStatus::Verified,
-///     issuer: "forged", authority_tag: [0u8; 32],
+///     issuer: "forged", authority_tag: secret_primitives::CtDigest32::new([0u8; 32]),
 /// };
 /// ```
 #[derive(PartialEq, Eq, ZeroizeOnDrop)]

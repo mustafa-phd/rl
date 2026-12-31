@@ -235,16 +235,17 @@ fn totp_replay_guard_enforces_capacity_and_window_pruning() {
     assert_eq!(guard.accept_step(2, 100, 100, skew), Ok(()));
     assert_eq!(guard.len(), 2);
 
-    // At capacity while both entries are still inside their replay window (expires_at = 102).
+    // At capacity while both entries are still inside the protocol replay window (expires_at = 111).
     assert_eq!(
         guard.accept_step(3, 101, 101, skew),
         Err(TotpError::CapacityExceeded)
     );
+    assert_eq!(guard.prune_expired(102), 0);
 
-    // Advancing to step 102 expires both user 1 and user 2 watermarks (100 + 1 + 1 = 102 <= 102).
-    assert_eq!(guard.prune_expired(102), 2);
+    // Advancing to step 111 expires both user 1 and user 2 watermarks (100 + 10 + 1 = 111 <= 111).
+    assert_eq!(guard.prune_expired(111), 2);
     assert!(guard.is_empty());
-    assert_eq!(guard.accept_step(3, 102, 102, skew), Ok(()));
+    assert_eq!(guard.accept_step(3, 111, 111, skew), Ok(()));
     assert_eq!(guard.len(), 1);
 }
 
@@ -253,20 +254,20 @@ fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
     let skew = TotpMaxSkew::try_new(1).unwrap();
     let mut guard = TotpReplayGuard::try_with_capacity(2).unwrap();
 
-    // 1. Accept user 7 at step 100 (skew=1 -> expires at 102).
+    // 1. Accept user 7 at step 100 (anchored to MAX_TOTP_SKEW_STEPS=10 -> expires at 111).
     assert_eq!(guard.accept_step(7, 100, 100, skew), Ok(()));
     assert_eq!(guard.last_accepted_step(7), Some(100));
 
-    // 2. Advance clock to step 105 and prune user 7's expired replay record.
-    assert_eq!(guard.prune_expired(105), 1);
+    // 2. Advance clock to step 115 and prune user 7's expired replay record.
+    assert_eq!(guard.prune_expired(115), 1);
     assert!(guard.is_empty());
 
     // 3. Step server clock backward to 100 and replay step 100:
-    // monotonic watermark remains at 105, so step 100 is rejected as StepOutOfWindow.
+    // monotonic watermark remains at 115, so step 100 is rejected as StepOutOfWindow.
     assert_eq!(
         guard.accept_step(7, 100, 100, skew),
         Err(TotpError::StepOutOfWindow {
-            current_step: 105,
+            current_step: 115,
             max_skew: 1,
             received_step: 100,
         })
@@ -274,14 +275,14 @@ fn totp_replay_guard_rejects_pruned_code_replay_after_ntp_clock_rollback() {
     assert!(guard.is_empty());
 
     // 4. Pruning with a rolled-back clock does not drop live entries or regress the watermark.
-    assert_eq!(guard.accept_step(7, 106, 105, skew), Ok(()));
+    assert_eq!(guard.accept_step(7, 116, 115, skew), Ok(()));
     assert_eq!(guard.prune_expired(90), 0);
     assert_eq!(guard.len(), 1);
     assert_eq!(
-        guard.accept_step(7, 106, 90, skew),
+        guard.accept_step(7, 116, 90, skew),
         Err(TotpError::ReplayDetected {
-            last_accepted_step: 106,
-            received_step: 106,
+            last_accepted_step: 116,
+            received_step: 116,
         })
     );
 }

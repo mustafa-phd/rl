@@ -299,7 +299,7 @@ impl PolicyAuthority {
     }
 
     /// يُصدر [`SubjectAttributes`] موثَّقًا بوسم تشفيري (`HMAC-SHA256` بطول 32 بايت عبر
-    /// `secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed`)
+    /// `secret_primitives::hmac_framing::compute_hs256_mac_framed`)
     /// بعد ضمان أن `user_id` و`tenant_id` غير صفريين.
     pub fn issue_subject(
         &self,

@@ -575,9 +575,10 @@ fn assert_totp_capacity_prune_and_monotonic_rollback() {
         })
     );
 
-    // Pruning past the skew window reclaims expired entries and frees capacity.
-    assert_eq!(bounded.prune_expired(105), 2);
+    // Pruning past the protocol skew bound (100 + MAX_TOTP_SKEW_STEPS + 1 = 111) reclaims expired entries.
+    assert_eq!(bounded.prune_expired(105), 0);
+    assert_eq!(bounded.prune_expired(111), 2);
     assert!(bounded.is_empty());
-    assert_eq!(bounded.accept_step(3, 105, 105, skew), Ok(()));
-    assert_eq!(bounded.last_accepted_step(3), Some(105));
+    assert_eq!(bounded.accept_step(3, 111, 111, skew), Ok(()));
+    assert_eq!(bounded.last_accepted_step(3), Some(111));
 }
