@@ -1,6 +1,43 @@
 //! عقود `DrillContract` والفحوص الذاتية السلبية لملفات `src/framing.rs` و`src/fuzzing.rs` و`src/binary_vm.rs`.
 
-use ex_guard_kit::{DrillContract, ParsedSource};
+use ex_guard_kit::{DrillContract, FnBody, ParsedSource, reachable_private_helper_bodies};
+
+fn check_single_body_panic_free_and_checked(
+    body: &FnBody<'_>,
+    label: &str,
+    owner: &str,
+) -> Result<(), String> {
+    if body.contains_macro_call("panic") {
+        return Err(format!(
+            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `panic!` داخل `{owner}`."
+        ));
+    }
+    if body.has_as_cast_to("usize") {
+        return Err(format!(
+            "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` داخل `{owner}`؛ استخدم `usize::try_from` أو `usize::from`."
+        ));
+    }
+    if body.has_unchecked_arith_op() {
+        return Err(format!(
+            "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`) داخل `{owner}`؛ استخدم `checked_*` أو `saturating_*`."
+        ));
+    }
+    Ok(())
+}
+
+fn check_body_and_reachable_helpers(
+    parsed: &ParsedSource,
+    body: &FnBody<'_>,
+    label: &str,
+    owner: &str,
+) -> Result<(), String> {
+    check_single_body_panic_free_and_checked(body, label, owner)?;
+    for (helper_name, helper_body) in reachable_private_helper_bodies(parsed, body) {
+        let helper_owner = format!("{owner} -> {helper_name}");
+        check_single_body_panic_free_and_checked(&helper_body, label, &helper_owner)?;
+    }
+    Ok(())
+}
 
 fn check_fn_panic_free_and_checked(
     parsed: &ParsedSource,
@@ -10,39 +47,12 @@ fn check_fn_panic_free_and_checked(
 ) -> Result<(), String> {
     for &fn_name in fn_names {
         let body = parsed.unique_fn_body(label, fn_name)?;
-        if body.contains_macro_call("panic") {
-            return Err(format!(
-                "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `panic!` داخل `{fn_name}`."
-            ));
-        }
-        if body.has_as_cast_to("usize") {
-            return Err(format!(
-                "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` داخل `{fn_name}`؛ استخدم `usize::try_from` أو `usize::from`."
-            ));
-        }
-        if body.has_unchecked_arith_op() {
-            return Err(format!(
-                "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`) داخل `{fn_name}`؛ استخدم `checked_*` أو `saturating_*`."
-            ));
-        }
+        check_body_and_reachable_helpers(parsed, &body, label, fn_name)?;
     }
     for &(type_name, method_name) in method_targets {
         let body = parsed.unique_method_body(label, type_name, method_name)?;
-        if body.contains_macro_call("panic") {
-            return Err(format!(
-                "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `panic!` داخل `{type_name}::{method_name}`."
-            ));
-        }
-        if body.has_as_cast_to("usize") {
-            return Err(format!(
-                "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` داخل `{type_name}::{method_name}`؛ استخدم `usize::try_from` أو `usize::from`."
-            ));
-        }
-        if body.has_unchecked_arith_op() {
-            return Err(format!(
-                "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`) داخل `{type_name}::{method_name}`؛ استخدم `checked_*` أو `saturating_*`."
-            ));
-        }
+        let owner = format!("{type_name}::{method_name}");
+        check_body_and_reachable_helpers(parsed, &body, label, &owner)?;
     }
     Ok(())
 }
@@ -162,6 +172,26 @@ pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFram
                 "pub fn parse_frame_stream<'a>(_i: &'a [u8], m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; let _ = m + 1; todo!() }",
             ),
         ),
+        (
+            "panic! hidden in private helper called by parse_frame_stream",
+            &format!(
+                "fn helper_boom() {{ panic!(\"hidden\"); }}\n{}",
+                valid.replace(
+                    "pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; todo!() }",
+                    "pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFrame<'a>>, FrameError> { let _ = __ast_fragment_only; helper_boom(); todo!() }",
+                )
+            ),
+        ),
+        (
+            "as usize hidden in transitive private helper called by decode_quic_varint_raw",
+            &format!(
+                "fn h2(v: u64) -> usize {{ v as usize }}\nfn h1(v: u64) -> usize {{ h2(v) }}\n{}",
+                valid.replace(
+                    "pub fn decode_quic_varint_raw(_i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; todo!() }",
+                    "pub fn decode_quic_varint_raw(_i: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> { let _ = __ast_fragment_only; let _ = h1(1); todo!() }",
+                )
+            ),
+        ),
     ]);
 }
 
@@ -201,6 +231,16 @@ impl<'a> UnstructuredCursor<'a> {
             &valid.replace(
                 "pub fn fuzz_parse_tlv<'a>(_i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; todo!() }",
                 "pub fn fuzz_parse_tlv<'a>(i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; let _ = i.len() + 3; todo!() }",
+            ),
+        ),
+        (
+            "unchecked += hidden in private helper called by fuzz_parse_tlv",
+            &format!(
+                "fn bump(mut n: usize) -> usize {{ n += 1; n }}\n{}",
+                valid.replace(
+                    "pub fn fuzz_parse_tlv<'a>(_i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; todo!() }",
+                    "pub fn fuzz_parse_tlv<'a>(i: &'a [u8]) -> Result<Vec<TlvRecord<'a>>, TlvError> { let _ = __ast_fragment_only; let _ = bump(i.len()); todo!() }",
+                )
             ),
         ),
     ]);
@@ -266,6 +306,13 @@ impl Vm {
             &valid.replace(
                 "pub struct CheckedProgram<'a>(&'a [Op]);",
                 "pub struct CheckedProgram<'a>(pub &'a [Op]);",
+            ),
+        ),
+        (
+            "unchecked * hidden in private method helper called by Vm::exec_bounded",
+            &valid.replace(
+                "pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; todo!() }",
+                "fn helper_mul(a: usize, b: usize) -> usize { a * b }\n    pub fn exec_bounded(&mut self, _p: &[Op], _g: u64) -> Result<i64, VmError> { let _ = __ast_fragment_only; let _ = Self::helper_mul(2, 3); todo!() }",
             ),
         ),
     ]);

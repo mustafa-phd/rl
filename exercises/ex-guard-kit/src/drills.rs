@@ -56,11 +56,18 @@ pub(crate) fn check_forbidden_drill_directives(parsed: &ParsedSource) -> Result<
 fn check_verifier_sealing_audit(
     parsed: &ParsedSource,
     enforce_drop_scrubbing: bool,
+    file_contracts: &[&DrillContract],
 ) -> Result<(), String> {
     let findings: Vec<_> = audit_parsed_verifiers(parsed)
         .into_iter()
         .filter(|f| {
-            enforce_drop_scrubbing || f.kind != VerifierAuditKind::MissingSecretDropScrubbing
+            if f.kind != VerifierAuditKind::MissingSecretDropScrubbing {
+                return true;
+            }
+            enforce_drop_scrubbing
+                && !file_contracts
+                    .iter()
+                    .any(|c| c.enforces_volatile_drop_for(&f.item_name))
         })
         .collect();
     if findings.is_empty() {
@@ -80,6 +87,7 @@ fn check_verifier_sealing_audit(
 fn check_verifier_sealing_audit(
     _parsed: &ParsedSource,
     _enforce_drop_scrubbing: bool,
+    _file_contracts: &[&DrillContract],
 ) -> Result<(), String> {
     Err(
         "انتهاك إعدادات الحارس: يتطلّب `DrillSuite` تفعيل ميزة `verifier-audit` في `ex-guard-kit` لتدقيق ختم التحقق وحجب الأسرار (فشل مغلق بدل التخطي الصامت)."
@@ -291,13 +299,23 @@ impl DrillSuite {
                     continue;
                 }
             };
+            let file_contracts: Vec<&DrillContract> = self
+                .contracts
+                .iter()
+                .filter(|c| c.file_label() == f)
+                .collect();
             if let Err(m) = check_forbidden_lint_suppressions(&parsed)
                 .and_then(|()| check_forbidden_drill_directives(&parsed))
-                .and_then(|()| check_verifier_sealing_audit(&parsed, spec.enforce_drop_scrubbing))
                 .and_then(|()| {
-                    self.contracts
+                    check_verifier_sealing_audit(
+                        &parsed,
+                        spec.enforce_drop_scrubbing,
+                        &file_contracts,
+                    )
+                })
+                .and_then(|()| {
+                    file_contracts
                         .iter()
-                        .filter(|c| c.file_label() == f)
                         .try_for_each(|c| c.verify_parsed(&raw, &parsed))
                 })
                 .and_then(|()| self.source_guard.as_ref().map_or(Ok(()), |g| g(f, &raw)))

@@ -265,3 +265,32 @@ impl BypassMutator {
         out.extend(self.cases);
     }
 }
+
+#[cfg(feature = "verifier-audit")]
+impl super::DrillContract {
+    #[cfg(feature = "taint")]
+    pub(crate) fn enforces_volatile_drop_for(&self, target_type: &str) -> bool {
+        self.rules.iter().any(|rule| {
+            let super::ContractRule::RequireZeroizeDropImpl {
+                type_name,
+                zeroize_fn,
+            } = rule
+            else {
+                return false;
+            };
+            *type_name == target_type
+                && self.rules.iter().any(|other| {
+                    matches!(
+                        other,
+                        super::ContractRule::RequireVolatileZeroizeFn { fn_name, .. }
+                            if *fn_name == *zeroize_fn
+                    )
+                })
+        })
+    }
+
+    #[cfg(not(feature = "taint"))]
+    pub(crate) fn enforces_volatile_drop_for(&self, _target_type: &str) -> bool {
+        false
+    }
+}
