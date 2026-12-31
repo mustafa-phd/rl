@@ -8,7 +8,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
-from verifier.rust_audit import strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import (
     get_parsed_markdown_doc,
     is_course_track_dir,
@@ -325,17 +325,30 @@ def _resolve_covered_block_fingerprints(
     return covered_by_lesson
 
 
+def _strip_rust_comments(code: str) -> str:
+    """Blank all `//` and `/* ... */` comments via `lex_rust2024_via_audit`, preserving string literals."""
+    lex = lex_rust2024_via_audit(code)
+    if not lex.comment_spans:
+        return code
+    chars = list(code)
+    for span in lex.comment_spans:
+        for idx in range(span.start, span.end):
+            if chars[idx] not in ("\n", "\r"):
+                chars[idx] = " "
+    return "".join(chars)
+
+
 def _read_harness_sources(crate_dir: pathlib.Path) -> Tuple[str, List[str], str]:
     """Return `(comment_stripped_build_rs_text, test_file_raw_texts, test_rel_posix)` for an example crate."""
     build_parts: List[str] = []
     build_rs = crate_dir / "build.rs"
     if snapshot_is_file(build_rs):
-        build_parts.append(strip_line_comments(snapshot_read_text(build_rs)))
+        build_parts.append(_strip_rust_comments(snapshot_read_text(build_rs)))
     build_specs_dir = crate_dir / "build_specs"
     if snapshot_is_dir(build_specs_dir):
         for child in sorted(snapshot_iterdir(build_specs_dir)):
             if snapshot_is_file(child) and child.suffix == ".rs":
-                build_parts.append(strip_line_comments(snapshot_read_text(child)))
+                build_parts.append(_strip_rust_comments(snapshot_read_text(child)))
 
     test_rs = crate_dir / "tests" / "lesson_snippets.rs"
     test_parts: List[str] = []
@@ -358,33 +371,33 @@ def _track_key_for_dir(track_name: str) -> str:
 def _check_crate_harness_invariants(
     crate_rel: str,
     test_rel: str,
-    build_text: str,
-    test_text: str,
+    build_masked: str,
+    test_masked: str,
+    includes_gen: bool,
     test_files_raw: List[str],
     parsed_specs: List[_ParsedSnippetSpec],
     errors: List[str],
 ) -> None:
     """Enforce in-process `lesson_snippets_gen.rs` usage, assertion depth, and ban subprocess calls."""
-    if "lesson_snippets_gen.rs" not in test_text:
+    if not includes_gen:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: must include generated "
             "`lesson_snippets_gen.rs` from `OUT_DIR` for in-process snippet compilation"
         )
-    forbidden = sorted(set(_FORBIDDEN_SUBPROCESS_RE.findall(test_text)))
+    forbidden = sorted(set(_FORBIDDEN_SUBPROCESS_RE.findall(test_masked)))
     if forbidden:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: runnable snippets must compile "
             f"in-process via `lesson_snippets_gen.rs` (remove subprocess call(s): "
             f"{', '.join(forbidden)}; only `assert_std_snippet_compile_fails` may spawn rustc)"
         )
-    if not _TEST_ATTR_RE.search(test_text):
+    if not _TEST_ATTR_RE.search(test_masked):
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: must define at least one "
             "`#[test]` or `#[tokio::test]` exercising extracted lesson snippets"
         )
     declared_non_raw = sorted({spec.name for spec in parsed_specs if not spec.raw_only})
     declared_raw = sorted({spec.name for spec in parsed_specs if spec.raw_only})
-    includes_gen = "lesson_snippets_gen.rs" in test_text
     if includes_gen:
         verify_snippet_assertions(
             crate_rel, test_rel, test_files_raw, declared_non_raw, declared_raw, errors
@@ -399,7 +412,7 @@ def _check_crate_harness_invariants(
     stub_hits = sorted(
         {
             next(g for g in m.groups() if g is not None)
-            for src in (build_text, test_text)
+            for src in (build_masked, test_masked)
             for m in _FORBIDDEN_STUB_RE.finditer(src)
         }
     )
@@ -412,8 +425,8 @@ def _check_crate_harness_invariants(
     crate_ident = pathlib.PurePosixPath(crate_rel).name.replace("-", "_")
     escaped_ident = re.escape(crate_ident)
     imports_companion = bool(
-        re.search(rf"\b{escaped_ident}\s*::", test_text)
-        or re.search(rf"\buse\s+{escaped_ident}\b", test_text)
+        re.search(rf"\b{escaped_ident}\s*::", test_masked)
+        or re.search(rf"\buse\s+{escaped_ident}\b", test_masked)
     )
     if not imports_companion:
         errors.append(
@@ -462,12 +475,25 @@ def verify_curriculum_snippet_harness_coverage(
             continue
 
         build_text, test_files_raw, _ = _read_harness_sources(crate_dir)
-        test_text = "\n".join(strip_line_comments(part) for part in test_files_raw)
+        test_lexes = [lex_rust2024_via_audit(part) for part in test_files_raw]
+        test_masked = "\n".join(lx.masked_code for lx in test_lexes)
+        includes_gen = any(
+            "lesson_snippets_gen.rs" in lx.source[s:e]
+            for lx in test_lexes
+            for s, e in lx.literal_spans
+        )
         parsed_specs = _parse_snippet_specs(build_text)
         if crate_rel not in checked_crates:
             checked_crates.add(crate_rel)
             _check_crate_harness_invariants(
-                crate_rel, test_rel, build_text, test_text, test_files_raw, parsed_specs, errors
+                crate_rel,
+                test_rel,
+                build_text,
+                test_masked,
+                includes_gen,
+                test_files_raw,
+                parsed_specs,
+                errors,
             )
 
         spec_lesson_names = {

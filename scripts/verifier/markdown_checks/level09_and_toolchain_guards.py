@@ -199,8 +199,9 @@ def verify_level09_quic_varint_and_vm_guards(
         for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             if not block.info_tokens or block.info_tokens[0].lower() != "rust":
                 continue
-            for match in _DECODE_QUIC_VARINT_FN_RE.finditer(block.body):
-                body = extract_fn_body(block.body, match.end())
+            masked = lex_rust2024_via_audit(block.body).masked_code
+            for match in _DECODE_QUIC_VARINT_FN_RE.finditer(masked):
+                body = extract_fn_body(masked, match.end(), already_masked=True)
                 if _NON_MINIMAL_REJECT_RE.search(body):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-quic-varint lint: `decode_quic_varint` "
@@ -211,7 +212,8 @@ def verify_level09_quic_varint_and_vm_guards(
         for block in get_parsed_markdown_doc(md_file, text).code_blocks:
             if not block.info_tokens or block.info_tokens[0].lower() != "rust":
                 continue
-            for match in _RUN_SANDBOX_SIG_RE.finditer(block.body):
+            masked = lex_rust2024_via_audit(block.body).masked_code
+            for match in _RUN_SANDBOX_SIG_RE.finditer(masked):
                 params = match.group(1)
                 if "VerifiedProgram" not in params:
                     errors.append(

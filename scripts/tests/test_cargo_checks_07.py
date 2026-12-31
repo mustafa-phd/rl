@@ -73,7 +73,7 @@ class AuthorityPrimitivesBoundaryTests(unittest.TestCase):
             root,
             "exercises/ex-05-web-db/src/grpc_web.rs",
             'pub enum GrpcWebError { InvalidAllowOrigin(String) }\n'
-            '// tests: "null", "javascript:alert(1)"\n',
+            '#[test]\nfn rejects_bad_origins() { let _ = ["", "null", "javascript:alert(1)"]; }\n',
         )
 
     def test_passes_when_all_boundaries_use_authority_primitives(self) -> None:

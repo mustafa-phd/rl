@@ -184,7 +184,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SOURCE_URL_LEVELS_STR,
         help=(
             "Comma-separated level prefixes or numbers to enforce clickable source URLs "
-            "(default: level-01 through level-12)."
+            f"(default: {DEFAULT_SOURCE_URL_LEVELS_STR})."
         ),
     )
     parser.add_argument(

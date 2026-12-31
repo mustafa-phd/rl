@@ -13,6 +13,7 @@ import pathlib
 import re
 from typing import List, Optional
 
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import (
     get_active_snapshot,
     get_parsed_markdown_doc,
@@ -110,8 +111,8 @@ def _check_fletcher16_wire_width(
     expected_type = "u16"
     protocol_rs = repo_root / "examples" / "level-12-verification" / "src" / "protocol.rs"
     if snapshot_is_file(protocol_rs):
-        rs_text = snapshot_read_text(protocol_rs)
-        m_fn = _FLETCHER16_RS_FN_RE.search(rs_text)
+        rs_masked = lex_rust2024_via_audit(snapshot_read_text(protocol_rs)).masked_code
+        m_fn = _FLETCHER16_RS_FN_RE.search(rs_masked)
         if m_fn:
             expected_type = m_fn.group(1)
 
@@ -147,10 +148,11 @@ def _check_mm1_queueing_math(
     for block in blocks:
         if not block.info_tokens or block.info_tokens[0].lower() != "rust":
             continue
-        if "little_mm1" not in block.body:
+        masked_body = lex_rust2024_via_audit(block.body).masked_code
+        if "little_mm1" not in masked_body:
             continue
 
-        for m_def in _LITTLE_MM1_DEF_RE.finditer(block.body):
+        for m_def in _LITTLE_MM1_DEF_RE.finditer(masked_body):
             params = [p.strip() for p in m_def.group(1).split(",") if p.strip()]
             param_names = [p.split(":", 1)[0].strip() for p in params]
             if "rho" in param_names or len(params) != 2:
@@ -159,20 +161,19 @@ def _check_mm1_queueing_math(
                     "`(lambda_rps, service_s)` and derive `rho = lambda_rps * service_s` "
                     f"(found parameters: `{m_def.group(1).strip()}`)"
                 )
-            if "lambda_rps * service_s" not in block.body:
+            if "lambda_rps * service_s" not in masked_body:
                 errors.append(
                     f"{rel}:{block.line_no}: protocol-math lint: `little_mm1` must derive "
                     "`rho = lambda_rps * service_s`"
                 )
-            if "< 1.0" not in block.body and "0.0..1.0" not in block.body:
+            if "< 1.0" not in masked_body and "0.0..1.0" not in masked_body:
                 errors.append(
                     f"{rel}:{block.line_no}: protocol-math lint: `little_mm1` must enforce "
                     "the M/M/1 stability invariant `rho < 1.0`"
                 )
 
-        for offset, raw_line in enumerate(block.body.splitlines(), start=1):
-            stripped = raw_line.strip()
-            if stripped.startswith("//") or stripped.startswith("fn "):
+        for offset, raw_line in enumerate(masked_body.splitlines(), start=1):
+            if _LITTLE_MM1_DEF_RE.search(raw_line):
                 continue
             line_no = block.line_no + offset
             expects_unstable = ".is_none()" in raw_line or ".is_err()" in raw_line

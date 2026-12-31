@@ -12,7 +12,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import NONCE_WORD_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import mask_rust_literals, strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit, mask_rust_literals, strip_line_comments
 from verifier.snapshot import (
     get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir,
     snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files,
@@ -214,7 +214,7 @@ _AUTHORITY_RAW_ORIGIN_FIELD_RE = re.compile(r"\bexpected_origin\s*:\s*String\b")
 _AUTHORITY_RAW_ISSUER_FIELD_RE = re.compile(r"\bexpected_issuer\s*:\s*String\b")
 
 
-_AUTHORITY_HANDROLLED_DNS_RE = re.compile(r"\bdomain\.split\s*\(\s*'\.'\s*\)\s*\.all\s*\(")
+_AUTHORITY_HANDROLLED_DNS_RE = re.compile(r"\bdomain\.split\s*\(([^)]*)\)\s*\.all\s*\(")
 
 
 def verify_authority_primitives_boundaries(
@@ -238,8 +238,8 @@ def verify_authority_primitives_boundaries(
 
     l5_grpc_web = repo_root / "examples" / "level-05-web-db" / "src" / "grpc_web.rs"
     if snapshot_is_file(l5_grpc_web):
-        src = snapshot_read_text(l5_grpc_web)
-        if "authority_primitives" not in src or "CorsAllowOrigin" not in src:
+        masked = lex_rust2024_via_audit(snapshot_read_text(l5_grpc_web)).masked_code
+        if "authority_primitives" not in masked or "CorsAllowOrigin" not in masked:
             errors.append(
                 "examples/level-05-web-db/src/grpc_web.rs: authority-primitives-boundary lint: "
                 "must validate gRPC-Web CORS origins via `authority_primitives::CorsAllowOrigin`"
@@ -254,14 +254,14 @@ def verify_authority_primitives_boundaries(
         / "webauthn.rs"
     )
     if snapshot_is_file(l6_webauthn):
-        src = snapshot_read_text(l6_webauthn)
-        if "authority_primitives" not in src or "OwnedAuthority" not in src:
+        masked = lex_rust2024_via_audit(snapshot_read_text(l6_webauthn)).masked_code
+        if "authority_primitives" not in masked or "OwnedAuthority" not in masked:
             errors.append(
                 "examples/level-06-web-security/src/modern_auth/webauthn.rs: "
                 "authority-primitives-boundary lint: WebAuthnVerifier must use "
                 "`authority_primitives::OwnedAuthority<HttpOrigin>`"
             )
-        if _AUTHORITY_RAW_ORIGIN_FIELD_RE.search(src):
+        if _AUTHORITY_RAW_ORIGIN_FIELD_RE.search(masked):
             errors.append(
                 "examples/level-06-web-security/src/modern_auth/webauthn.rs: "
                 "authority-primitives-boundary lint: raw-string `expected_origin: String` "
@@ -277,14 +277,14 @@ def verify_authority_primitives_boundaries(
         / "oauth_mixup.rs"
     )
     if snapshot_is_file(l6_oauth):
-        src = snapshot_read_text(l6_oauth)
-        if "authority_primitives" not in src or "HttpsIssuer" not in src:
+        masked = lex_rust2024_via_audit(snapshot_read_text(l6_oauth)).masked_code
+        if "authority_primitives" not in masked or "HttpsIssuer" not in masked:
             errors.append(
                 "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs: "
                 "authority-primitives-boundary lint: OAuthMixUpGuard must validate "
                 "issuers via `authority_primitives::HttpsIssuer`"
             )
-        if _AUTHORITY_RAW_ISSUER_FIELD_RE.search(src):
+        if _AUTHORITY_RAW_ISSUER_FIELD_RE.search(masked):
             errors.append(
                 "examples/level-06-web-security/src/modern_auth/oauth_mixup.rs: "
                 "authority-primitives-boundary lint: raw-string `expected_issuer: String` "
@@ -295,8 +295,12 @@ def verify_authority_primitives_boundaries(
         repo_root / "examples" / "level-06-web-security" / "src" / "auth" / "email.rs"
     )
     if snapshot_is_file(l6_email):
-        src = snapshot_read_text(l6_email)
-        if "is_valid_dns_name" not in src or _AUTHORITY_HANDROLLED_DNS_RE.search(src):
+        lex = lex_rust2024_via_audit(snapshot_read_text(l6_email))
+        has_handrolled_dns = any(
+            lex.source[m.start(1) : m.end(1)].strip() == "'.'"
+            for m in _AUTHORITY_HANDROLLED_DNS_RE.finditer(lex.masked_code)
+        )
+        if "is_valid_dns_name" not in lex.masked_code or has_handrolled_dns:
             errors.append(
                 "examples/level-06-web-security/src/auth/email.rs: "
                 "authority-primitives-boundary lint: CanonicalEmail::parse must delegate "
@@ -305,14 +309,15 @@ def verify_authority_primitives_boundaries(
 
     ex05_grpc_web = repo_root / "exercises" / "ex-05-web-db" / "src" / "grpc_web.rs"
     if snapshot_is_file(ex05_grpc_web):
-        src = snapshot_read_text(ex05_grpc_web)
+        ex05_lexes = [lex_rust2024_via_audit(snapshot_read_text(ex05_grpc_web))]
         ex05_grpc_web_tests = ex05_grpc_web.with_name("grpc_web_tests.rs")
         if snapshot_is_file(ex05_grpc_web_tests):
-            src = f"{src}\n{snapshot_read_text(ex05_grpc_web_tests)}"
+            ex05_lexes.append(lex_rust2024_via_audit(snapshot_read_text(ex05_grpc_web_tests)))
+        ex05_lits = [lx.source[s:e] for lx in ex05_lexes for s, e in lx.literal_spans]
         if (
-            "InvalidAllowOrigin" not in src
-            or '"null"' not in src
-            or "javascript:alert(1)" not in src
+            not any("InvalidAllowOrigin" in lx.masked_code for lx in ex05_lexes)
+            or not any('"null"' in lit for lit in ex05_lits)
+            or not any("javascript:alert(1)" in lit for lit in ex05_lits)
         ):
             errors.append(
                 "exercises/ex-05-web-db/src/grpc_web.rs: authority-primitives-boundary lint: "
