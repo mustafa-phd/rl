@@ -16,6 +16,8 @@ fn parse_api_key_enforces_env_prefix_key_id_charset_and_secret_length() {
         .expect("حارس #[non_exhaustive] على ApiKeyError");
     ast.assert_newtype_private("src/api_keys.rs", "ApiKeyScope")
         .expect("حارس خصوصية الحقل الداخلي في ApiKeyScope");
+    ast.assert_newtype_private("src/api_keys.rs", "IssuedApiKey")
+        .expect("حارس خصوصية الحقل الداخلي في IssuedApiKey");
     assert!(
         ast.struct_all_fields_private("ParsedApiKey", &["env_prefix", "key_id", "secret"]),
         "يجب أن تبقى جميع حقول ParsedApiKey خاصة لمنع تسريب السرّ أو تزوير التحليل"
@@ -210,6 +212,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyRecord>();
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyStore>();
     rl_test_utils::assert_zeroize_on_drop::<CtDigest32>();
+    rl_test_utils::assert_zeroize_on_drop::<IssuedApiKey>();
 
     let mut store = ApiKeyStore::with_capacity([0xA5; 32], 2);
     assert_eq!(store.max_entries(), 2);
@@ -223,6 +226,9 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             Some(2_000),
         )
         .unwrap();
+    let key_dbg = format!("{key:?}");
+    assert!(key_dbg.contains("[REDACTED]"));
+    assert!(!key_dbg.contains(SECRET_V1));
     let store_dbg = format!("{store:?}");
     assert!(store_dbg.contains("[REDACTED]"));
     assert!(store_dbg.contains("record_count: 1"));
@@ -234,21 +240,24 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     assert!(!ct_digest_eq(&[0x11; 32], &[0x12; 32]));
 
     // 1) نجاح بنطاق مسموح مع استعارة صفرية النسخ VerifiedApiKey<'_>
-    let verified: VerifiedApiKey<'_> = store.verify(&key, "invoices:read", 1_000).unwrap();
+    let verified: VerifiedApiKey<'_> = store
+        .verify(key.expose_once(), "invoices:read", 1_000)
+        .unwrap();
     assert_eq!(verified.owner_id(), "svc-billing");
     assert_eq!(verified.key_id(), "k-01");
     assert!(verified.scopes().contains("invoices:read"));
+    assert_eq!(store.watermark(), Some(1_000));
 
     // 2) MAC-first: غياب key_id أو تبديل env_prefix أو سرّ مزوّر (حتى بعد انتهاء الصلاحية/نطاق خاطئ)
-    // يعيد نفس الخطأ المعتم InvalidKey دون كشف الحالة!
+    // يعيد نفس الخطأ المعتم InvalidKey دون كشف الحالة ودون تلويث العلامة المائية!
     let unknown = format!("sk_live_k-unknown_{SECRET_BAD}");
     assert_eq!(
-        store.verify(&unknown, "invoices:read", 1_000),
+        store.verify(&unknown, "invoices:read", 9_999),
         Err(ApiKeyError::InvalidKey)
     );
-    let swapped_prefix = key.replacen("sk_live_", "sk_test_", 1);
+    let swapped_prefix = key.expose_once().replacen("sk_live_", "sk_test_", 1);
     assert_eq!(
-        store.verify(&swapped_prefix, "invoices:read", 1_000),
+        store.verify(&swapped_prefix, "invoices:read", 9_999),
         Err(ApiKeyError::InvalidKey)
     );
     let forged = format!("sk_live_k-01_{SECRET_BAD}");
@@ -256,18 +265,25 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         store.verify(&forged, "admin:delete", 9_999),
         Err(ApiKeyError::InvalidKey)
     );
+    assert_eq!(store.watermark(), Some(1_000));
 
-    // 3) بعد صحة البصمة: فحص النطاق (بصفر تخصيص) والانتهاء والإلغاء
+    // 3) بعد صحة البصمة: فحص النطاق (بصفر تخصيص) والانتهاء وحماية تراجع الساعة والإلغاء
     assert_eq!(
-        store.verify(&key, "admin:delete", 1_000),
+        store.verify(key.expose_once(), "admin:delete", 1_000),
         Err(ApiKeyError::MissingScope)
     );
     assert_eq!(
-        store.verify(&key, "invoices:read", 2_000),
+        store.verify(key.expose_once(), "invoices:read", 2_000),
+        Err(ApiKeyError::Expired)
+    );
+    assert_eq!(store.watermark(), Some(2_000));
+    // تراجع الساعة إلى 1_500 لا يُحيي المفتاح المنتهي عند 2_000.
+    assert_eq!(
+        store.verify(key.expose_once(), "invoices:read", 1_500),
         Err(ApiKeyError::Expired)
     );
 
-    // 4) التحقق من سقف السعة وتقليم المنتهي
+    // 4) التحقق من سقف السعة وتقليم المنتهي مع احترام العلامة المائية الرتيبة
     let perm_key = store
         .issue(
             "sk_live",
@@ -279,19 +295,26 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         )
         .unwrap();
     assert_eq!(
-        store.issue(
-            "sk_live",
-            "k-full",
-            "svc-billing",
-            SECRET_BAD,
-            &[scope("invoices:read")],
-            None
-        ),
-        Err(ApiKeyError::CapacityExceeded)
+        store
+            .issue(
+                "sk_live",
+                "k-full",
+                "svc-billing",
+                SECRET_BAD,
+                &[scope("invoices:read")],
+                None
+            )
+            .unwrap_err(),
+        ApiKeyError::CapacityExceeded
     );
-    assert_eq!(store.prune_expired(2_000), 1);
+    // حتى عند تمرير طابع قديم (1_500)، العلامة المائية الرتيبة (2_000) تقلّم المفتاح المنتهي.
+    assert_eq!(store.prune_expired(1_500), 1);
     assert_eq!(store.len(), 1);
-    assert!(store.verify(&perm_key, "invoices:read", 2_000).is_ok());
+    assert!(
+        store
+            .verify(perm_key.expose_once(), "invoices:read", 2_000)
+            .is_ok()
+    );
 
     store.revoke("k-perm").unwrap();
     let forged_perm = format!("sk_live_k-perm_{SECRET_BAD}");
@@ -300,7 +323,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         Err(ApiKeyError::InvalidKey)
     );
     assert_eq!(
-        store.verify(&perm_key, "invoices:read", 1_000),
+        store.verify(perm_key.expose_once(), "invoices:read", 1_000),
         Err(ApiKeyError::Revoked)
     );
 }
@@ -310,15 +333,17 @@ fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
     let mut store = ApiKeyStore::new([0x5A; 32]);
     for bad_id in ["", "k:01", "k_01", "k 01"] {
         assert_eq!(
-            store.issue(
-                "sk_live",
-                bad_id,
-                "svc-billing",
-                SECRET_V1,
-                &[scope("read")],
-                None
-            ),
-            Err(ApiKeyError::MalformedFormat)
+            store
+                .issue(
+                    "sk_live",
+                    bad_id,
+                    "svc-billing",
+                    SECRET_V1,
+                    &[scope("read")],
+                    None
+                )
+                .unwrap_err(),
+            ApiKeyError::MalformedFormat
         );
     }
 
@@ -333,42 +358,77 @@ fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
         )
         .unwrap();
 
-    // رفض معرف غير صالح أو مكرر أو سرّ ضعيف دون إتلاف المفتاح القديم
+    // رفض معرف غير صالح أو مكرر أو سرّ ضعيف أو فيضان الساعة دون إتلاف المفتاح القديم أو تلويث العلامة المائية
     assert_eq!(
-        store.rotate_with_grace("k01", "bad:id", SECRET_V2, 1_000, 300),
-        Err(ApiKeyError::MalformedFormat)
+        store
+            .rotate_with_grace("k01", "bad:id", SECRET_V2, 1_000, 300)
+            .unwrap_err(),
+        ApiKeyError::MalformedFormat
     );
     assert_eq!(
-        store.rotate_with_grace("k01", "k01", SECRET_V2, 1_000, 300),
-        Err(ApiKeyError::DuplicateKeyId)
+        store
+            .rotate_with_grace("k01", "k01", SECRET_V2, 1_000, 300)
+            .unwrap_err(),
+        ApiKeyError::DuplicateKeyId
     );
     assert_eq!(
-        store.rotate_with_grace("k01", "k02", "short", 1_000, 300),
-        Err(ApiKeyError::WeakSecret)
+        store
+            .rotate_with_grace("k01", "k02", "short", 1_000, 300)
+            .unwrap_err(),
+        ApiKeyError::WeakSecret
     );
+    assert_eq!(
+        store
+            .rotate_with_grace("k01", "k02", SECRET_V2, u64::MAX, 60)
+            .unwrap_err(),
+        ApiKeyError::ClockOverflow
+    );
+    assert_eq!(
+        store
+            .rotate_with_grace("k01", "k02", SECRET_V2, u64::MAX - 59, 60)
+            .unwrap_err(),
+        ApiKeyError::ClockOverflow
+    );
+    assert_eq!(store.watermark(), None);
 
     // تدوير سليم بنافذة سماح 300 ثانية (1000..1300): المفتاحان يعملان معًا
     let key_v2 = store
         .rotate_with_grace("k01", "k02", SECRET_V2, 1_000, 300)
         .unwrap();
-    assert!(store.verify(&key_v1, "invoices:read", 1_200).is_ok());
-    assert!(store.verify(&key_v2, "invoices:read", 1_200).is_ok());
+    assert!(
+        store
+            .verify(key_v1.expose_once(), "invoices:read", 1_200)
+            .is_ok()
+    );
+    assert!(
+        store
+            .verify(key_v2.expose_once(), "invoices:read", 1_200)
+            .is_ok()
+    );
 
     // عند 1300: ينتهي k01 ويبقى k02 نشطًا
     assert_eq!(
-        store.verify(&key_v1, "invoices:read", 1_300),
+        store.verify(key_v1.expose_once(), "invoices:read", 1_300),
         Err(ApiKeyError::Expired)
     );
-    assert!(store.verify(&key_v2, "invoices:read", 1_300).is_ok());
+    assert!(
+        store
+            .verify(key_v2.expose_once(), "invoices:read", 1_300)
+            .is_ok()
+    );
 
     // رفض تدوير مفتاح منتهٍ أو ملغًى
     assert_eq!(
-        store.rotate_with_grace("k01", "k03", SECRET_BAD, 1_300, 300),
-        Err(ApiKeyError::Expired)
+        store
+            .rotate_with_grace("k01", "k03", SECRET_BAD, 1_300, 300)
+            .unwrap_err(),
+        ApiKeyError::Expired
     );
     store.revoke("k02").unwrap();
     assert_eq!(
-        store.rotate_with_grace("k02", "k03", SECRET_BAD, 1_301, 300),
-        Err(ApiKeyError::Revoked)
+        store
+            .rotate_with_grace("k02", "k03", SECRET_BAD, 1_301, 300)
+            .unwrap_err(),
+        ApiKeyError::Revoked
     );
 }

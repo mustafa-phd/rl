@@ -63,7 +63,7 @@ pub mod web_forms;
 
 pub use api_keys::{
     ApiKeyError, ApiKeyRecord, ApiKeyScope, ApiKeyStatus, ApiKeyStore, DEFAULT_MAX_API_KEYS,
-    EnvPrefix, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey, ct_digest_eq,
+    EnvPrefix, IssuedApiKey, MIN_SECRET_CHARS, ParsedApiKey, VerifiedApiKey, ct_digest_eq,
     educational_keyed_digest,
 };
 pub use auth_tokens::{

@@ -1,17 +1,34 @@
 use super::{TotpError, TotpMaxSkew, WebAuthnError};
-use std::collections::HashMap;
+use authority_primitives::{
+    AuthorityHost, AuthorityScheme, HttpOrigin, OwnedAuthority, ValidatedAuthority,
+};
+use secret_primitives::CtDigest32;
 use std::fmt;
+use token_primitives::CanonicalEd25519Key;
 use ttl_store::OverflowPolicy;
-use ttl_store::keyed::MonotonicKeyedTtlStore;
-use zeroize::{ZeroizeOnDrop, Zeroizing};
+use ttl_store::keyed::{KeyedTtlStore, MonotonicKeyedTtlStore};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 ttl_store::define_key_domains! {
     /// نطاق معرّفات المستخدمين في حارس منع إعادة استخدام `TOTP`.
     pub(crate) TotpReplayDomain => b"ex06.modern_auth.totp_replay",
+    /// نطاق تحدّيات `WebAuthn` المعلّقة في `WebAuthnVerifier`.
+    pub(crate) WebAuthnChallengeDomain => b"ex06.modern_auth.webauthn_challenge",
+    /// نطاق معرّفات مفاتيح `WebAuthn` المسجّلة في `WebAuthnVerifier`.
+    pub(crate) WebAuthnCredentialDomain => b"ex06.modern_auth.webauthn_credential",
 }
 
 /// السقف الافتراضي لعدد سجلات منع إعادة تشغيل `TOTP` النشطة في الذاكرة.
 pub const DEFAULT_MAX_TOTP_REPLAY_ENTRIES: usize = 10_000;
+
+/// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
+pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 10_000;
+
+/// السقف الافتراضي لعدد مفاتيح `WebAuthn` / `Passkeys` المسجّلة في الذاكرة.
+pub const DEFAULT_MAX_CREDENTIALS: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية تحدّي `WebAuthn` بالثواني (`5` دقائق).
+pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 300;
 
 // ============================================================================
 // التمرين 2 (درس 6.1ب): مدقّق WebAuthn / Passkeys (WebAuthnVerifier)
@@ -25,7 +42,7 @@ pub const FLAG_UV: u8 = 0x04;
 
 /// وضع مزامنة مفتاح `WebAuthn` (مربوط بعتاد محلي أم `Passkey` متزامن سحابيًا).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasskeySyncMode {
+pub enum PasskeySyncState {
     /// مفتاح عتادي مربوط بجهاز واحد (يسمح بـ `0 -> 0` للمصادِقات بلا عدّاد توقيع وفق مواصفة W3C WebAuthn، ويرفض عدم تقدّم العدّاد غير الصفري).
     DeviceBound,
     /// `Passkey` متزامن سحابيًا (يسمح بـ `0 -> 0` ويرفض عدم تقدّم العدّاد غير الصفري).
@@ -52,36 +69,51 @@ pub enum UserVerificationRequirement {
 
 /// سجل مفتاح `WebAuthn` مخزَّن لدى الخادم.
 ///
-/// الحقول خاصة لمنع تجاوز ثوابت التسجيل أو تعديل حالة التجميد خارج [`WebAuthnVerifier`]:
+/// الحقول خاصة ويُحقَّق المفتاح العام `Ed25519` مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
+/// لمنع تجاوز ثوابت التسجيل أو تعديل حالة التجميد خارج [`WebAuthnVerifier`]:
 ///
 /// ```compile_fail,E0451
-/// use ex_06_web_security::modern_auth::{PasskeyStatus, PasskeySyncMode, StoredPasskey};
+/// use ex_06_web_security::modern_auth::{PasskeyStatus, PasskeySyncState, StoredPasskey};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة
 /// let _forged = StoredPasskey {
 ///     owner_user_id: 7,
+///     public_key: todo!(),
 ///     last_sign_count: 0,
-///     sync_mode: PasskeySyncMode::DeviceBound,
+///     sync_state: PasskeySyncState::DeviceBound,
 ///     status: PasskeyStatus::Active,
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {
     owner_user_id: u64,
+    #[zeroize(skip)]
+    public_key: CanonicalEd25519Key,
     last_sign_count: u32,
-    sync_mode: PasskeySyncMode,
+    #[zeroize(skip)]
+    sync_state: PasskeySyncState,
+    #[zeroize(skip)]
     status: PasskeyStatus,
 }
 
 impl StoredPasskey {
-    /// ينشئ سجل مفتاح `WebAuthn` جديدًا نشطًا ([`PasskeyStatus::Active`]).
-    pub const fn new(owner_user_id: u64, last_sign_count: u32, sync_mode: PasskeySyncMode) -> Self {
-        Self {
+    /// ينشئ سجل مفتاح `WebAuthn` جديدًا نشطًا ([`PasskeyStatus::Active`]) بعد التحقق من التمثيل القياسي
+    /// لمفتاح `Ed25519` وعدم ضعف رتبته عبر [`CanonicalEd25519Key::try_from_bytes`].
+    pub fn try_new(
+        owner_user_id: u64,
+        public_key: [u8; 32],
+        last_sign_count: u32,
+        sync_state: PasskeySyncState,
+    ) -> Result<Self, WebAuthnError> {
+        let public_key = CanonicalEd25519Key::try_from_bytes(&public_key)
+            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        Ok(Self {
             owner_user_id,
+            public_key,
             last_sign_count,
-            sync_mode,
+            sync_state,
             status: PasskeyStatus::Active,
-        }
+        })
     }
 
     /// يعيد معرّف المستخدم المالك للمفتاح.
@@ -89,19 +121,24 @@ impl StoredPasskey {
         self.owner_user_id
     }
 
+    /// يعيد بايتات المفتاح العام `Ed25519` (32 بايت).
+    pub const fn public_key(&self) -> &[u8; 32] {
+        self.public_key.as_bytes()
+    }
+
     /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     pub const fn last_sign_count(&self) -> u32 {
         self.last_sign_count
     }
 
-    /// يعيد وضع مزامنة المفتاح ([`PasskeySyncMode::DeviceBound`] أو [`PasskeySyncMode::Synced`]).
-    pub const fn sync_mode(&self) -> PasskeySyncMode {
-        self.sync_mode
+    /// يعيد وضع مزامنة المفتاح ([`PasskeySyncState::DeviceBound`] أو [`PasskeySyncState::Synced`]).
+    pub const fn sync_state(&self) -> PasskeySyncState {
+        self.sync_state
     }
 
     /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
     pub const fn is_synced_passkey(&self) -> bool {
-        matches!(self.sync_mode, PasskeySyncMode::Synced)
+        matches!(self.sync_state, PasskeySyncState::Synced)
     }
 
     /// يعيد حالة صلاحية المفتاح الصريحة ([`PasskeyStatus`]).
@@ -141,50 +178,127 @@ impl fmt::Debug for AssertionInput<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool {
+    match origin.origin_scheme() {
+        AuthorityScheme::Https => true,
+        AuthorityScheme::Http => match origin.host() {
+            AuthorityHost::DnsName(host) => {
+                host.eq_ignore_ascii_case("localhost")
+                    || (host.len() > ".localhost".len()
+                        && host[host.len() - ".localhost".len()..]
+                            .eq_ignore_ascii_case(".localhost"))
+            }
+            AuthorityHost::Ipv4(addr) => addr.is_loopback(),
+            AuthorityHost::Ipv6(addr) => addr.is_loopback(),
+        },
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct PendingChallenge {
     #[allow(dead_code)]
     expected_user_id: u64,
     #[allow(dead_code)]
+    #[zeroize(skip)]
     uv_requirement: UserVerificationRequirement,
 }
 
-/// مدقّق تأكيدات `WebAuthn` / `Passkeys`.
+/// مدقّق تأكيدات `WebAuthn` / `Passkeys` بمخازن محدودة السعة ومُعمّاة المفاتيح
+/// (`MonotonicKeyedTtlStore` و`KeyedTtlStore`)، وأصل محقَّق (`HttpOrigin`)،
+/// وتجزئة `CtDigest32`، وتصفير تلقائي عند الإسقاط (`ZeroizeOnDrop`).
+#[derive(ZeroizeOnDrop)]
 pub struct WebAuthnVerifier {
     #[allow(dead_code)]
-    expected_origin: String,
+    #[zeroize(skip)]
+    expected_origin: OwnedAuthority<HttpOrigin>,
     #[allow(dead_code)]
-    expected_rp_id_hash: [u8; 32],
+    expected_rp_id_hash: CtDigest32,
     #[allow(dead_code)]
-    pending_challenges: HashMap<String, PendingChallenge>,
+    pending_challenges: MonotonicKeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
     #[allow(dead_code)]
-    credentials: HashMap<String, StoredPasskey>,
+    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,
 }
 
 impl fmt::Debug for WebAuthnVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebAuthnVerifier")
             .field("expected_origin", &self.expected_origin)
-            .field("expected_rp_id_hash", &"[REDACTED]")
-            .field("pending_challenges", &"[REDACTED]")
-            .field("pending_challenges_count", &self.pending_challenges.len())
-            .field("credentials_count", &self.credentials.len())
+            .field("expected_rp_id_hash", &self.expected_rp_id_hash)
+            .field("pending_challenges", &self.pending_challenges)
+            .field("credentials", &self.credentials)
             .finish()
     }
 }
 
 impl WebAuthnVerifier {
-    /// ينشئ مدقّق `WebAuthn` لأصل وتجزئة `rpIdHash` محدَّدين.
-    pub fn new(expected_origin: impl Into<String>, expected_rp_id_hash: [u8; 32]) -> Self {
-        Self {
-            expected_origin: expected_origin.into(),
+    /// ينشئ مدقّق `WebAuthn` لأصل محقَّق (`HttpOrigin`: `https://` أو `http://localhost`/loopback فقط)
+    /// وتجزئة `rpIdHash` محدَّدين بالسعات الافتراضية دون `panic!`.
+    pub fn try_new(
+        expected_origin: impl AsRef<str>,
+        expected_rp_id_hash: [u8; 32],
+    ) -> Result<Self, WebAuthnError> {
+        Self::try_with_capacity(
+            expected_origin,
             expected_rp_id_hash,
-            pending_challenges: HashMap::new(),
-            credentials: HashMap::new(),
-        }
+            DEFAULT_MAX_PENDING_CHALLENGES,
+            DEFAULT_MAX_CREDENTIALS,
+        )
     }
 
-    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateCredential`).
+    /// ينشئ مدقّق `WebAuthn` بسقوف سعة صريحة للتحدّيات المعلّقة والمفاتيح المسجّلة
+    /// تحت سياسة [`OverflowPolicy::RejectOnFull`] دون `panic!`.
+    pub fn try_with_capacity(
+        expected_origin: impl AsRef<str>,
+        expected_rp_id_hash: [u8; 32],
+        max_pending_challenges: usize,
+        max_credentials: usize,
+    ) -> Result<Self, WebAuthnError> {
+        let expected_origin = OwnedAuthority::<HttpOrigin>::parse_origin(expected_origin.as_ref())
+            .map_err(|_| WebAuthnError::InvalidOrigin)?;
+        if !is_secure_webauthn_origin(expected_origin.as_validated()) {
+            return Err(WebAuthnError::InvalidOrigin);
+        }
+        Ok(Self {
+            expected_origin,
+            expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
+            pending_challenges: MonotonicKeyedTtlStore::try_new(
+                max_pending_challenges,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| WebAuthnError::RngUnavailable)?,
+            credentials: KeyedTtlStore::try_new(max_credentials, OverflowPolicy::RejectOnFull)
+                .map_err(|_| WebAuthnError::RngUnavailable)?,
+        })
+    }
+
+    /// يعيد الأصل المتوقَّع المحقَّق بصفر نسخ (`ValidatedAuthority<HttpOrigin>`).
+    pub fn expected_origin(&self) -> ValidatedAuthority<'_, HttpOrigin> {
+        self.expected_origin.as_validated()
+    }
+
+    /// يعيد آخر علامة مائية رتيبة مرصودة لتحدّيات `WebAuthn`، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.pending_challenges.watermark()
+    }
+
+    /// يقلّم التحدّيات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
+    pub fn prune_expired_challenges(&mut self, now_unix: u64) -> usize {
+        self.pending_challenges.prune_expired(now_unix)
+    }
+
+    /// يعيد عدد التحدّيات المعلّقة المخزّنة حاليًا.
+    pub fn pending_challenges_len(&self) -> usize {
+        self.pending_challenges.len()
+    }
+
+    /// يعيد عدد المفاتيح المسجّلة حاليًا.
+    pub fn credentials_len(&self) -> usize {
+        self.credentials.len()
+    }
+
+    /// يسجّل مفتاحًا مربوطًا بمالكه؛ ارفض المعرّف الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`)
+    /// أو المكرّر (`DuplicateCredential`) أو عند امتلاء السعة (`CapacityExceeded`).
     pub fn register_credential(
         &mut self,
         _cred_id: &str,
@@ -193,8 +307,10 @@ impl WebAuthnVerifier {
         todo!("أكمل register_credential وفق المواصفة")
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة [`UserVerificationRequirement`].
-    /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`).
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بـ `expected_user_id` وسياسة [`UserVerificationRequirement`]
+    /// بمهلة الصلاحية الافتراضية ([`DEFAULT_CHALLENGE_TTL_SECS`]).
+    /// ارفض التحدّي الفارغ أو المكوّن من مسافات فقط (`EmptyTokenOrParameter`) أو المكرّر (`DuplicateChallenge`)
+    /// أو عند امتلاء السعة (`CapacityExceeded`).
     pub fn issue_challenge(
         &mut self,
         _challenge: &str,
@@ -202,6 +318,21 @@ impl WebAuthnVerifier {
         _uv_requirement: UserVerificationRequirement,
     ) -> Result<(), WebAuthnError> {
         todo!("أكمل issue_challenge وفق المواصفة")
+    }
+
+    /// يُصدر تحدّيًا أحادي الاستخدام بمهلة صلاحية صريحة (`ttl_secs`) عند اللحظة `now_unix`؛
+    /// ارفض `ttl_secs == 0` أو فيضان الموعد بـ [`WebAuthnError::InvalidTtl`]، والتحدّي الفارغ بـ
+    /// [`WebAuthnError::EmptyTokenOrParameter`]، والمكرّر الحيّ بـ [`WebAuthnError::DuplicateChallenge`]،
+    /// وامتلاء السعة بـ [`WebAuthnError::CapacityExceeded`].
+    pub fn issue_challenge_at(
+        &mut self,
+        _challenge: &str,
+        _expected_user_id: u64,
+        _uv_requirement: UserVerificationRequirement,
+        _now_unix: u64,
+        _ttl_secs: u64,
+    ) -> Result<(), WebAuthnError> {
+        todo!("أكمل issue_challenge_at وفق المواصفة")
     }
 
     /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.
@@ -220,16 +351,27 @@ impl WebAuthnVerifier {
     }
 
     /// يتحقق من تأكيد `WebAuthn` بالترتيب:
-    /// 1. استهلاك التحدّي لمرة واحدة أولًا (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
-    /// 2. مطابقة حرفية لـ `origin` (`OriginMismatch`) ومقارنة ثابتة الزمن لـ `rp_id_hash` (`RpIdHashMismatch`).
+    /// 1. استهلاك التحدّي الحيّ لمرة واحدة أولًا (`UnknownOrReplayedChallenge`) حتى يُستهلك عند الفشل.
+    /// 2. مطابقة الأصل المحلَّل عبر `ValidatedAuthority::<HttpOrigin>::parse_origin` (`OriginMismatch`)
+    ///    ومقارنة ثابتة الزمن لـ `rp_id_hash` مع `self.expected_rp_id_hash` (`RpIdHashMismatch`).
     /// 3. وجود علم `FLAG_UP` (`UserPresenceMissing`) ووجود `FLAG_UV` عند اشتراطه في سياسة الخادم (`UserVerificationRequired`).
     /// 4. تطابق `claimed_user_id` مع المستخدم المرتبط بالتحدّي (`CredentialOwnerMismatch`)، ووجود `credential_id` (`UnknownCredential`)،
     ///    وعدم تجميد المفتاح (`CredentialFrozen`)، وتطابق مالك المفتاح (`CredentialOwnerMismatch`).
     /// 5. كشف الاستنساخ بـ `sign_count` وفق مواصفة W3C WebAuthn: اسمح بـ `0 -> 0` لأي مصادِق لا يطبّق عدّاد توقيع
     ///    (سواء `DeviceBound` أو `Synced`)، وإذا كان العدّاد المخزَّن غير صفري ولم يتقدّم (`stored > 0 && incoming <= stored`)
-    ///    جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد.
+    ///    جمّد المفتاح فورًا وأعد `ClonedAuthenticatorSuspected`؛ وعند النجاح حدّث العدّاد وثبّت العلامة المائية الرتيبة.
     pub fn verify_assertion(&mut self, _input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {
         todo!("أكمل verify_assertion وفق المواصفة")
+    }
+
+    /// يتحقق من تأكيد `WebAuthn` عند اللحظة `now_unix` مع رفض التحدّيات المنتهية صلاحيتها
+    /// ومنع إحيائها عند تراجع الساعة عبر [`MonotonicKeyedTtlStore`].
+    pub fn verify_assertion_at(
+        &mut self,
+        _input: &AssertionInput<'_>,
+        _now_unix: u64,
+    ) -> Result<(), WebAuthnError> {
+        todo!("أكمل verify_assertion_at وفق المواصفة")
     }
 }
 

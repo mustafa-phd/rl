@@ -42,4 +42,8 @@ pub enum RestPatternError {
     InvalidEntityTag,
     /// صيغة مؤشر الترقيم غير صالحة.
     InvalidCursor,
+    /// تجاوز حساب موعد انتهاء الصلاحية حدود `u64::MAX` (فيضان زمني).
+    ClockOverflow,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تهيئة معمّي المفاتيح.
+    RngUnavailable,
 }
