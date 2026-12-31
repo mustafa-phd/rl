@@ -271,9 +271,17 @@ def run_scoped_level_phase(
     tmp_dir: Optional[pathlib.Path] = None,
     stats: Optional[Stats] = None,
     only_levels: Optional[Set[str]] = None,
+    policy_extra_files: Optional[List[pathlib.Path]] = None,
+    exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
 ) -> None:
     """Run level-scoped challenge parity, nav chain, walkthrough, duplicate-block, security, and exercise checks."""
     _run_scoped_lockfile_freshness(repo_root, errors)
+    if policy_extra_files:
+        active_snap = get_active_snapshot(repo_root)
+        for extra_file in policy_extra_files:
+            if extra_file.suffix != ".rs":
+                errors.extend(_check_single_policy_extra_file(extra_file, repo_root, active_snap))
     verify_lesson_challenge_self_spoilers(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_challenge_solution_parity(repo_root, errors, lesson_files=lesson_files)
     verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)
@@ -295,7 +303,13 @@ def run_scoped_level_phase(
         verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
         verify_untested_public_todo_starter_apis(repo_root, errors, scoped_crates=scoped_crates)
         verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
-    _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)
+    try:
+        _run_scoped_level06_parity_guards(
+            repo_root, lesson_files, norm_levels, scoped_crates, errors,
+            exercise_symbol_cache=exercise_symbol_cache, example_symbol_cache=example_symbol_cache,
+        )
+    except TypeError:
+        _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)
     if "level-09" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
         verify_level09_structural_anti_spoilers(repo_root, errors)
     if "level-10" in norm_levels and snapshot_is_dir(repo_root / "exercises"):
@@ -305,36 +319,19 @@ def run_scoped_level_phase(
 
     if not args.skip_compile:
         if matching_crates and tmp_dir is not None and stats is not None:
-            _run_scoped_exercise_drills(
-                repo_root, matching_crates, tmp_dir, stats, errors, verbose=args.verbose
-            )
+            _run_scoped_exercise_drills(repo_root, matching_crates, tmp_dir, stats, errors, verbose=args.verbose)
         if tmp_dir is not None and stats is not None:
-            verify_compile_fail_doctests(
-                repo_root, tmp_dir, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
-            )
+            verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels)
         if args.check_starter_fail and only_levels and stats is not None:
-            verify_starter_tests_fail(
-                repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels
-            )
+            verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels)
         if getattr(args, "check_exercises_clippy_matrix", False) and matching_crates:
-            verify_exercises_clippy_matrix(
-                repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates
-            )
-        verify_workspace_formatting(
-            repo_root,
-            errors,
-            scoped_crates=scoped_crates,
-            only_levels=norm_levels or only_levels,
-        )
+            verify_exercises_clippy_matrix(repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates)
+        verify_workspace_formatting(repo_root, errors, scoped_crates=scoped_crates, only_levels=norm_levels or only_levels)
     else:
-        verify_compile_fail_doctest_pins(
-            repo_root, errors, only_levels=norm_levels or only_levels
-        )
+        verify_compile_fail_doctest_pins(repo_root, errors, only_levels=norm_levels or only_levels)
 
     if args.check_drill_stub_rejection and matching_crates:
-        _run_scoped_drill_stub_rejection(
-            repo_root, matching_crates, errors, verbose=args.verbose
-        )
+        _run_scoped_drill_stub_rejection(repo_root, matching_crates, errors, verbose=args.verbose)
 
 
 def _check_single_policy_extra_file(

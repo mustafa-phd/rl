@@ -7,8 +7,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    LocalTypeResolver, ident_to_owned, unwrap_type_parens_groups, with_raw_ident,
-    with_stripped_ident,
+    LocalTypeResolver, ident_to_owned, unwrap_expr_parens_groups, unwrap_type_parens_groups,
+    with_raw_ident, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Pat, PathArguments, Type, TypeParamBound};
@@ -43,23 +43,31 @@ fn type_is_raw_bool_inner(
 ) -> bool {
     resolver.type_matches_resolved(ty, visiting, &mut |inner, v| match inner {
         Type::Reference(r) => type_is_raw_bool_inner(&r.elem, resolver, v),
+        Type::Paren(p) => type_is_raw_bool_inner(&p.elem, resolver, v),
+        Type::Group(g) => type_is_raw_bool_inner(&g.elem, resolver, v),
+        Type::Array(a) => type_is_raw_bool_inner(&a.elem, resolver, v),
+        Type::Slice(s) => type_is_raw_bool_inner(&s.elem, resolver, v),
+        Type::Tuple(t) => t
+            .elems
+            .iter()
+            .any(|elem| type_is_raw_bool_inner(elem, resolver, v)),
         Type::Path(tp) if tp.qself.is_none() => {
             if tp.path.is_ident("bool") {
                 return true;
             }
-            if let Some(last) = tp.path.segments.last()
-                && last.ident == "Option"
-                && let PathArguments::AngleBracketed(ab) = &last.arguments
-            {
-                return ab.args.iter().any(|arg| {
-                    matches!(
-                        arg,
-                        GenericArgument::Type(arg_ty)
-                            if type_is_raw_bool_inner(arg_ty, resolver, v)
-                    )
-                });
-            }
-            false
+            tp.path.segments.iter().any(|seg| {
+                if let PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    ab.args.iter().any(|arg| {
+                        matches!(
+                            arg,
+                            GenericArgument::Type(arg_ty)
+                                if type_is_raw_bool_inner(arg_ty, resolver, v)
+                        )
+                    })
+                } else {
+                    false
+                }
+            })
         }
         _ => false,
     })
@@ -213,8 +221,8 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
                         with_raw_ident(&m.sig.ident, |mname| {
-                            walk_block_nodes(&m.block, true, &mut |node| {
-                                if let WalkNode::Expr(Expr::MethodCall(mc)) = node {
+                            walk_block_nodes(&m.block, true, &mut |node| match node {
+                                WalkNode::Expr(Expr::MethodCall(mc)) => {
                                     with_stripped_ident(&mc.method, |method_name| {
                                         if matches!(
                                             method_name,
@@ -232,6 +240,29 @@ pub(super) fn audit_policy_bool_and_issuer_expect(
                                         }
                                     });
                                 }
+                                WalkNode::Expr(Expr::Call(ec)) => {
+                                    if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
+                                        && let Some(last) = ep.path.segments.last()
+                                    {
+                                        with_stripped_ident(&last.ident, |fn_name| {
+                                            if matches!(
+                                                fn_name,
+                                                "expect" | "unwrap" | "unwrap_unchecked"
+                                            ) {
+                                                findings.push(SecurityAuditFinding {
+                                                    line: line_of(last.ident.span()),
+                                                    kind: "https_issuer_expect",
+                                                    item_name: format!("HttpsIssuer::{mname}"),
+                                                    detail: format!(
+                                                        "`impl HttpsIssuer` must return `Result` instead of calling `{fn_name}(...)`"
+                                                    ),
+                                                    audit: "primitive_policy_enums",
+                                                });
+                                            }
+                                        });
+                                    }
+                                }
+                                _ => {}
                             });
                         });
                     }

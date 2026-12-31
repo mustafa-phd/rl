@@ -225,6 +225,42 @@ class Level06CrateHygieneTests(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_btreemap_btreeset_aliased_maps_and_non_decimal_u8_8_digests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex06_dir = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth"
+            ex06_dir.mkdir(parents=True)
+            (ex06_dir / "session_oauth.rs").write_text(
+                "use std::collections::{BTreeMap, HashMap as RawMap};\n"
+                "type SessionStore<K, V> = RawMap<K, V>;\n"
+                "pub struct S {\n"
+                "    ordered: BTreeMap<String, u64>,\n"
+                "    aliased: SessionStore<String, u64>,\n"
+                "    digest_hex: [u8; 0x8],\n"
+                "    digest_suffix: [u8; 8usize],\n"
+                "    digest_bin: [u8; 0b1000],\n"
+                "    digest_oct: [u8; 0o10],\n"
+                "    digest_ok: [u8; 0x20],\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex06_dir / "scoped_token.rs").write_text(
+                "use std::collections::BTreeSet;\n"
+                "pub struct T { revoked: BTreeSet<String> }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(any("session_oauth.rs:4" in e and "BTreeMap" in e for e in errors), errors)
+            self.assertTrue(any("session_oauth.rs:5" in e and "aliases" in e for e in errors), errors)
+            for line_no in (6, 7, 8, 9):
+                self.assertTrue(
+                    any(f"session_oauth.rs:{line_no}" in e and "[u8; 8]" in e for e in errors),
+                    f"missed weak digest at line {line_no}: {errors}",
+                )
+            self.assertFalse(any("session_oauth.rs:10" in e for e in errors), errors)
+            self.assertTrue(any("scoped_token.rs:2" in e and "BTreeSet" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

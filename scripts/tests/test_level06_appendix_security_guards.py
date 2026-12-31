@@ -793,6 +793,41 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         ):
             self.assertFalse(validate_upload_uses_sof_result(bad_bool_discard), bad_bool_discard)
 
+    def test_otp_local_binding_and_uncalled_cookie_helper_bypasses_rejected(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import (
+            _has_raw_otp_eq,
+            _has_strict_cookie_octet_guard,
+        )
+
+        for bad_local_otp in (
+            "fn verify(&self, c: &[u8]) -> bool { let exp = &self.otp[..]; exp == c }",
+            "fn verify(&self, c: &[u8]) -> bool { let a = self.0; let b = a.as_bytes(); c.eq(b) }",
+            "fn check(expected_otp: &str, got: &str) -> bool { let e = expected_otp.as_bytes(); PartialEq::eq(e, got.as_bytes()) }",
+        ):
+            self.assertTrue(_has_raw_otp_eq(bad_local_otp), f"missed local OTP eq: {bad_local_otp}")
+
+        self.assertFalse(
+            _has_raw_otp_eq(
+                "fn verify(&self, c: &[u8]) -> bool { let exp = self.otp.as_bytes(); bool::from(exp.ct_eq(c)) }"
+            )
+        )
+
+        uncalled_helper = (
+            "fn dead_cookie_helper(s: &str) -> bool {\n"
+            '    s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\\",:;\\\\".contains(&b)))\n'
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { !s.is_empty() }\n"
+        )
+        self.assertFalse(_has_strict_cookie_octet_guard(uncalled_helper))
+
+        called_helper = (
+            "fn ok_part(s: &str) -> bool {\n"
+            '    s.bytes().all(|b| matches!(b, 0x21..=0x7E if !b"\\",:;\\\\".contains(&b)))\n'
+            "}\n"
+            "fn rotate_or_revoke(s: &str) -> bool { ok_part(s) }\n"
+        )
+        self.assertTrue(_has_strict_cookie_octet_guard(called_helper))
+
 
 if __name__ == "__main__":
     unittest.main()

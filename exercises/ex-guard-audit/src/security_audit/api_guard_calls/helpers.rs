@@ -7,6 +7,38 @@ use ex_ast_core::shared::{
 };
 use syn::{Block, Expr, Lit, Pat, Stmt};
 
+fn expr_int_lit(expr: &Expr) -> Option<i128> {
+    match unwrap_ref_paren(expr) {
+        Expr::Lit(el) => match &el.lit {
+            Lit::Int(li) => li.base10_parse::<i128>().ok(),
+            _ => None,
+        },
+        Expr::Unary(eu) => match eu.op {
+            syn::UnOp::Neg(_) => expr_int_lit(&eu.expr)?.checked_neg(),
+            syn::UnOp::Not(_) => Some(!expr_int_lit(&eu.expr)?),
+            _ => None,
+        },
+        Expr::Binary(eb) => {
+            let l = expr_int_lit(&eb.left)?;
+            let r = expr_int_lit(&eb.right)?;
+            match eb.op {
+                syn::BinOp::Add(_) => l.checked_add(r),
+                syn::BinOp::Sub(_) => l.checked_sub(r),
+                syn::BinOp::Mul(_) => l.checked_mul(r),
+                syn::BinOp::Div(_) => l.checked_div(r),
+                syn::BinOp::Rem(_) => l.checked_rem(r),
+                syn::BinOp::BitAnd(_) => Some(l & r),
+                syn::BinOp::BitOr(_) => Some(l | r),
+                syn::BinOp::BitXor(_) => Some(l ^ r),
+                syn::BinOp::Shl(_) => u32::try_from(r).ok().and_then(|s| l.checked_shl(s)),
+                syn::BinOp::Shr(_) => u32::try_from(r).ok().and_then(|s| l.checked_shr(s)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn expr_bool_lit(expr: &Expr) -> Option<bool> {
     match unwrap_ref_paren(expr) {
         Expr::Lit(el) => match &el.lit {
@@ -15,6 +47,46 @@ pub(super) fn expr_bool_lit(expr: &Expr) -> Option<bool> {
         },
         Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
             expr_bool_lit(&eu.expr).map(|b| !b)
+        }
+        Expr::Binary(eb) => {
+            match eb.op {
+                syn::BinOp::And(_) => {
+                    let l = expr_bool_lit(&eb.left);
+                    let r = expr_bool_lit(&eb.right);
+                    if l == Some(false) || r == Some(false) {
+                        return Some(false);
+                    }
+                    return Some(l? && r?);
+                }
+                syn::BinOp::Or(_) => {
+                    let l = expr_bool_lit(&eb.left);
+                    let r = expr_bool_lit(&eb.right);
+                    if l == Some(true) || r == Some(true) {
+                        return Some(true);
+                    }
+                    return Some(l? || r?);
+                }
+                _ => {}
+            }
+            if let (Some(l), Some(r)) = (expr_int_lit(&eb.left), expr_int_lit(&eb.right)) {
+                return match eb.op {
+                    syn::BinOp::Eq(_) => Some(l == r),
+                    syn::BinOp::Ne(_) => Some(l != r),
+                    syn::BinOp::Lt(_) => Some(l < r),
+                    syn::BinOp::Le(_) => Some(l <= r),
+                    syn::BinOp::Gt(_) => Some(l > r),
+                    syn::BinOp::Ge(_) => Some(l >= r),
+                    _ => None,
+                };
+            }
+            if let (Some(l), Some(r)) = (expr_bool_lit(&eb.left), expr_bool_lit(&eb.right)) {
+                return match eb.op {
+                    syn::BinOp::Eq(_) => Some(l == r),
+                    syn::BinOp::Ne(_) => Some(l != r),
+                    _ => None,
+                };
+            }
+            None
         }
         _ => None,
     }

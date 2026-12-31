@@ -21,6 +21,11 @@ from .constant_time_helper import (
     _EXTRA_AUTH_BOOL_BYPASS_FNS, _EXTRA_SECURITY_STRUCT_NAMES, _find_async_fn_body_open_brace,
     _mask_cfg_test_using_audit,
 )
+from .policy_alias_helpers import (
+    find_manual_policy_authority_copy_clone_impls,
+    has_non_recursive_evaluate_abac_delegation,
+    strip_dead_false_branches,
+)
 
 
 def is_unvalidated_pending_order_input(code: str) -> bool:
@@ -115,7 +120,6 @@ def verify_auth_extractor_encapsulation_guardrails(
     _verify_policy_authority_capability_guardrails(code, loc, errors, sym_idx)
 
 
-_EVALUATE_ABAC_DELEGATE_RE = re.compile(r"\bevaluate_abac\s*\(")
 _CT_EQ_RE = re.compile(r"\.\s*ct_eq\s*\(|\bconstant_time_eq\b|\bverify_subject\b")
 
 
@@ -125,7 +129,7 @@ def _verify_policy_authority_capability_guardrails(
     errors: List[str],
     sym_idx: object,
 ) -> None:
-    """Reject `Copy`/`Clone` on `PolicyAuthority` and authority-unverified `evaluate_abac`."""
+    """Reject `Copy`/`Clone` (derived or manual impl) on `PolicyAuthority` and authority-unverified `evaluate_abac`."""
     if "PolicyAuthority" not in code and "evaluate_abac" not in code:
         return
     if not getattr(sym_idx, "parse_ok", False):
@@ -135,19 +139,21 @@ def _verify_policy_authority_capability_guardrails(
             continue
         bad_derives = [d for d in st.derives if d in ("Copy", "Clone")]
         if bad_derives:
-            joined = ", ".join(bad_derives)
             errors.append(
                 f"{loc}: security-drift lint: `struct PolicyAuthority` must not derive "
-                f"`{joined}`; authority capabilities must be non-copyable and non-cloneable"
+                f"`{', '.join(bad_derives)}`; authority capabilities must be non-copyable and non-cloneable"
             )
-    abac_fns = [
-        fn for fn in sym_idx.functions if not fn.in_cfg_test and fn.name == "evaluate_abac"
-    ]
+    if "PolicyAuthority" in code and "impl" in code:
+        for trait_name in find_manual_policy_authority_copy_clone_impls(code):
+            errors.append(
+                f"{loc}: security-drift lint: `struct PolicyAuthority` must not implement "
+                f"`{trait_name}`; authority capabilities must be non-copyable and non-cloneable"
+            )
+    abac_fns = [fn for fn in sym_idx.functions if not fn.in_cfg_test and fn.name == "evaluate_abac"]
     if not abac_fns:
         return
     lex = lex_rust2024_via_audit(code)
-    masked = lex.masked_code
-    line_ranges = lex.line_ranges
+    masked, line_ranges = lex.masked_code, lex.line_ranges
     for fn in abac_fns:
         has_authority_binding = fn.owner in ("PolicyAuthority", "PolicyEvaluator") or any(
             "PolicyAuthority" in pt or "PolicyEvaluator" in pt for pt in fn.param_types
@@ -166,10 +172,11 @@ def _verify_policy_authority_capability_guardrails(
                 if open_brace is not None
                 else ""
             ) or ""
-            delegates = fn.owner in ("PolicyAuthority", "PolicyEvaluator") and bool(
-                _EVALUATE_ABAC_DELEGATE_RE.search(body)
+            live_body = strip_dead_false_branches(body)
+            delegates = fn.owner in ("PolicyAuthority", "PolicyEvaluator") and (
+                has_non_recursive_evaluate_abac_delegation(live_body, fn.owner)
             )
-            if not delegates and not (_CT_EQ_RE.search(body) and "UntrustedAuthority" in body):
+            if not delegates and not (_CT_EQ_RE.search(live_body) and "UntrustedAuthority" in live_body):
                 errors.append(
                     f"{loc}: security-drift lint: `fn evaluate_abac` must verify subject "
                     "authority tags in constant time (`ct_eq`) and fail closed with "
@@ -575,20 +582,13 @@ _STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+(?:r#)?[a-z_][a-z0-
 
 def _match_generic_arg(enum_code: str, start_idx: int, expected_arg: str) -> bool:
     """Return True if `enum_code[start_idx:]` begins with `< expected_arg >` (ignoring whitespace)."""
-    n = len(enum_code)
-    k = start_idx
-    while k < n and enum_code[k].isspace():
-        k += 1
-    if k >= n or enum_code[k] != "<":
+    rest = enum_code[start_idx:].lstrip()
+    if not rest.startswith("<"):
         return False
-    k += 1
-    while k < n and enum_code[k].isspace():
-        k += 1
-    if not enum_code.startswith(expected_arg, k):
+    inner = rest[1:].lstrip()
+    if not inner.startswith(expected_arg):
         return False
-    k += len(expected_arg)
-    if k < n and (enum_code[k].isalnum() or enum_code[k] == "_"):
+    after = inner[len(expected_arg) :]
+    if after and (after[0].isalnum() or after[0] == "_"):
         return False
-    while k < n and enum_code[k].isspace():
-        k += 1
-    return k < n and enum_code[k] == ">"
+    return after.lstrip().startswith(">")

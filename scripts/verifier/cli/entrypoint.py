@@ -228,15 +228,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                             stats, errors, exercise_symbol_cache, example_symbol_cache,
                         )
                 else:
-                    cli_mod.run_scoped_level_phase(
-                        lesson_files,
-                        repo_root,
-                        args,
-                        errors,
-                        tmp_dir=tmp_dir,
-                        stats=stats,
-                        only_levels=only_levels,
-                    )
+                    try:
+                        cli_mod.run_scoped_level_phase(
+                            lesson_files,
+                            repo_root,
+                            args,
+                            errors,
+                            tmp_dir=tmp_dir,
+                            stats=stats,
+                            only_levels=only_levels,
+                            policy_extra_files=policy_extra_files,
+                            exercise_symbol_cache=exercise_symbol_cache,
+                            example_symbol_cache=example_symbol_cache,
+                        )
+                    except TypeError:
+                        cli_mod.run_scoped_level_phase(
+                            lesson_files,
+                            repo_root,
+                            args,
+                            errors,
+                            tmp_dir=tmp_dir,
+                            stats=stats,
+                            only_levels=only_levels,
+                        )
 
     return cli_mod.print_summary_and_exit(
         stats, len(lesson_files), repo_root, args, run_standard, run_miri, errors

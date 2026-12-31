@@ -82,5 +82,94 @@ class TestWave9DCanonicalEd25519AstAudit(unittest.TestCase):
         self.assertNotIn("import re", src)
 
 
+class TestLevel06GuardHardeningBypasses(unittest.TestCase):
+    """Regression tests for PolicyAuthority, preauth_error_zero aliases, and constant arithmetic tautologies."""
+
+    def test_policy_authority_rejects_manual_copy_clone_and_dead_or_recursive_evaluate_abac(self) -> None:
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_auth_extractor_encapsulation_guardrails,
+        )
+
+        bad_src = (
+            "pub struct PolicyAuthority { key: [u8; 32] }\n"
+            "impl Copy for PolicyAuthority {}\n"
+            "impl Clone for PolicyAuthority { fn clone(&self) -> Self { *self } }\n"
+            "impl PolicyAuthority {\n"
+            "    pub fn evaluate_abac(&self) -> bool {\n"
+            "        if false { let _ = self.key.ct_eq(&self.key); let _ = UntrustedAuthority; }\n"
+            "        self.evaluate_abac()\n"
+            "    }\n"
+            "}\n"
+        )
+        errs: list[str] = []
+        verify_auth_extractor_encapsulation_guardrails(bad_src, "demo.rs:1", errs)
+        self.assertTrue(any("implement `Copy`" in e for e in errs), errs)
+        self.assertTrue(any("implement `Clone`" in e for e in errs), errs)
+        self.assertTrue(any("UntrustedAuthority" in e for e in errs), errs)
+
+        good_src = (
+            "pub struct PolicyAuthority { key: [u8; 32] }\n"
+            "impl PolicyAuthority {\n"
+            "    pub fn evaluate_abac(&self) -> bool { evaluate_abac(self) }\n"
+            "}\n"
+            "pub fn evaluate_abac(a: &PolicyAuthority) -> bool {\n"
+            "    if !bool::from(a.key.ct_eq(&a.key)) { let _ = UntrustedAuthority; return false; }\n"
+            "    true\n"
+            "}\n"
+        )
+        good_errs: list[str] = []
+        verify_auth_extractor_encapsulation_guardrails(good_src, "demo.rs:1", good_errs)
+        self.assertEqual(good_errs, [])
+
+    def test_preauth_error_zero_rejects_transitive_use_and_type_aliases(self) -> None:
+        from verifier.security_checks.preauth_error_zero import (
+            verify_preauth_error_zero_alloc_guardrails,
+        )
+
+        bad_src = (
+            "use std::string::String as HeapStr;\n"
+            "type ErrMsg = HeapStr;\n"
+            "pub enum ParseError { Bad(ErrMsg) }\n"
+            "pub struct InputRejection { reason: ErrMsg }\n"
+        )
+        errs: list[str] = []
+        verify_preauth_error_zero_alloc_guardrails(
+            bad_src, "examples/level-06-web-security/src/demo.rs", errs
+        )
+        self.assertTrue(any("ParseError" in e and "String" in e for e in errs), errs)
+        self.assertTrue(any("InputRejection" in e and "String" in e for e in errs), errs)
+
+        good_src = (
+            "pub enum ParseError { Bad(InlineLabel) }\n"
+            "pub struct InputRejection { reason: InlineLabel }\n"
+        )
+        good_errs: list[str] = []
+        verify_preauth_error_zero_alloc_guardrails(
+            good_src, "examples/level-06-web-security/src/demo.rs", good_errs
+        )
+        self.assertEqual(good_errs, [])
+
+    def test_snippet_assertion_gate_rejects_constant_arithmetic_tautologies(self) -> None:
+        from verifier.markdown_checks.snippet_assertion_gate import _check_tautology
+
+        for macro, args in (
+            ("assert", ("1 + 1 == 2",)),
+            ("assert", ("(2 * 3) + 1 == 7",)),
+            ("assert", ("1 + 1 != 3",)),
+            ("assert", ("(0x10 >> 1) == 8",)),
+            ("assert_eq", ("1 + 1", "2")),
+            ("assert_eq", ("-1 + 3", "2")),
+        ):
+            is_taut, reason = _check_tautology(macro, args, args)
+            self.assertTrue(is_taut, f"expected tautology for {macro}!{args}, got {reason!r}")
+
+        for macro, args in (
+            ("assert", ("x + 1 == 2",)),
+            ("assert_eq", ("compute(1) + 1", "2")),
+        ):
+            is_taut, reason = _check_tautology(macro, args, args)
+            self.assertFalse(is_taut, f"unexpected tautology for {macro}!{args}: {reason!r}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,8 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 
+from .helpers.snippet_literal_expr import is_pure_literal_expr as _is_pure_literal_expr
+
 _ASSERT_MACRO_RE = re.compile(r"\b(assert|assert_eq|assert_ne)\s*!\s*([(\[{])")
 _MATCHES_MACRO_RE = re.compile(r"\bmatches\s*!\s*([(\[{])")
 _LET_HEAD_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+?)(?::\s*([^=;{}]+))?=")
@@ -24,16 +26,6 @@ _MUT_ARG_RE = re.compile(r"&\s*mut\s+([A-Za-z_][A-Za-z0-9_]*)")
 _STMT_SPLIT_RE = re.compile(r"[;{}]")
 _USE_IMPORT_RE = re.compile(
     r"\buse\s+(?:(?:crate|self|super)\s*::\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*::\s*([^;]+);"
-)
-_PURE_LITERAL_RE = re.compile(
-    r"^(?:"
-    r"true|false|\(\s*\)"
-    r"|-?\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))?"
-    r"|0[xXoObB][0-9a-fA-F_]+(?:[iu](?:8|16|32|64|128|size))?"
-    r'|b?"(?:\\.|[^"\\])*"'
-    r"|b?'(?:\\.|[^'\\])*'"
-    r'|r#*"[\s\S]*?"#*'
-    r")$"
 )
 _MOD_QUALIFIED_PREFIX_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::")
 _ANY_BARE_RUN_STMT_RE = re.compile(
@@ -112,26 +104,6 @@ def _split_top_level_commas(raw: str, masked: str) -> List[Tuple[str, str]]:
     return parts
 
 
-def _is_pure_literal_expr(expr: str) -> bool:
-    """Return True if `expr` is a pure literal or simple literal-only arithmetic/tuple."""
-    s = _strip_outer_parens(_normalize_ws(expr))
-    if not s:
-        return True
-    if _PURE_LITERAL_RE.fullmatch(s):
-        return True
-    if s.startswith("!") and _is_pure_literal_expr(s[1:]):
-        return True
-    # Pure literal array/tuple like `[1, 2]` or `(1, true)`
-    if (s.startswith("[") and s.endswith("]")) or (s.startswith("(") and s.endswith(")")):
-        inner = s[1:-1].strip()
-        if not inner:
-            return True
-        items = [p.strip() for p in inner.split(",")]
-        if all(_PURE_LITERAL_RE.fullmatch(it) for it in items if it):
-            return True
-    return False
-
-
 def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str, str, str]]:
     """Split a binary op `lhs <op> rhs` at top-level delimiter depth, returning `(raw_l, raw_r, masked_l, masked_r)`."""
     dp = db = dc = i = 0
@@ -148,6 +120,9 @@ def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str
             prev_ch = masked[i - 1] if i > 0 else " "
             next_ch = masked[i + op_len] if i + op_len < n else " "
             if op == "==" and (prev_ch in "=!<>:" or next_ch in "=>"):
+                i += 1
+                continue
+            if op in ("<", ">") and (prev_ch in "=<->:" or next_ch in "=<>"):
                 i += 1
                 continue
             return raw[:i].strip(), raw[i + op_len :].strip(), masked[:i].strip(), masked[i + op_len :].strip()
@@ -179,11 +154,11 @@ def _check_bool_expr_tautology(raw_expr: str, masked_expr: str) -> Tuple[bool, s
         if l_taut and r_taut:
             return True, f"conjunctive tautology `assert!({raw_expr})`"
         return False, ""
-    for op in ("==", "<=", ">="):
+    for op in ("==", "!=", "<=", ">=", "<", ">"):
         split = _split_top_level_binop(raw_expr, masked_expr, op)
         if split is not None:
             lhs, rhs = _strip_outer_parens(split[0]), _strip_outer_parens(split[1])
-            if lhs == rhs:
+            if op in ("==", "<=", ">=") and lhs == rhs:
                 return True, f"reflexive tautology `assert!({lhs} {op} {rhs})`"
             if _is_pure_literal_expr(lhs) and _is_pure_literal_expr(rhs):
                 return True, f"constant-only comparison `assert!({lhs} {op} {rhs})`"
