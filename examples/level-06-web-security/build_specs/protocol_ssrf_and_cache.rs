@@ -57,8 +57,8 @@ fn l65_specs() -> Vec<SnippetSpec<'static>> {
                 "use ssrf_pin::PinnedPublicEndpoint;",
                 "pub(crate) use ssrf_pin::PinnedPublicEndpoint;",
             ),
-        ])
-        .with_module_and_run_from("fn is_public_endpoint_ip("),
+            ("fn main() {", "pub(crate) fn run() {"),
+        ]),
         SnippetSpec::new(
             "l65_chunked_body_iter",
             "05-protocol-ssrf-and-request-smuggling.md",

@@ -442,15 +442,15 @@ assert_eq!(
 ```rust
 const fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
-    let mut i = 0;
-    while i < bytes.len() {
-        crc ^= bytes[i] as u32;
+    let mut byte_idx = 0;
+    while byte_idx < bytes.len() {
+        crc ^= bytes[byte_idx] as u32;
         let mut bit = 0;
         while bit < 8 {
             crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
             bit += 1;
         }
-        i += 1;
+        byte_idx += 1;
     }
     !crc
 }

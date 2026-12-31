@@ -180,8 +180,39 @@ async fn l63_transfer_cookie_auth_and_strict_cors_layer_parity() {
         .header("origin", l63_transfer_funds::ALLOWED_ORIGIN)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.oneshot(valid).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(valid).await.unwrap().status(),
+        StatusCode::OK
+    );
     assert_eq!(*balance.lock().unwrap(), 500);
+
+    let second_valid = Request::builder()
+        .method("POST")
+        .uri("/transfer")
+        .header("cookie", "sid=victim-1")
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", l63_transfer_funds::ALLOWED_ORIGIN)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(second_valid).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(*balance.lock().unwrap(), 0);
+
+    let overdraft = Request::builder()
+        .method("POST")
+        .uri("/transfer")
+        .header("cookie", "sid=victim-1")
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", l63_transfer_funds::ALLOWED_ORIGIN)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(overdraft).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(*balance.lock().unwrap(), 0);
 }
 
 #[test]

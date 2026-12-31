@@ -90,8 +90,11 @@ async fn transfer_funds(
         return Err(StatusCode::FORBIDDEN);
     }
     let mut current_balance = balance.lock().unwrap_or_else(|err| err.into_inner());
-    *current_balance = current_balance.saturating_sub(500);
-    Ok(format!("transferred $500; remaining balance=${}", *current_balance))
+    let Some(remaining_balance) = current_balance.checked_sub(500) else {
+        return Err(StatusCode::CONFLICT);
+    };
+    *current_balance = remaining_balance;
+    Ok(format!("transferred $500; remaining balance=${remaining_balance}"))
 }
 
 #[tokio::main]
@@ -105,7 +108,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-فحص `Sec-Fetch-Site` و`Origin` قبل تعديل الرصيد يوقف طلبات النماذج العابرة للمواقع والنطاقات الفرعية المخترقة (`same-site`)، وفي الإنتاج نُردفه برمز `CSRF` موقّع بـ `HMAC`.
+فحص `Sec-Fetch-Site` و`Origin` قبل تعديل الرصيد يوقف طلبات النماذج العابرة للمواقع والنطاقات الفرعية المخترقة (`same-site`)، كما يضمن الخصم عبر `checked_sub(500)` الفشل المغلق برمز `409 Conflict` عند عدم كفاية الرصيد بدل الخصم المشبَع (`saturating_sub`) الذي يعيد `200 OK` على رصيد صفري؛ وفي الإنتاج نُردف ذلك برمز `CSRF` موقّع بـ `HMAC`.
 
 ### إثبات الصدّ بالطلب نفسه (`curl`)
 

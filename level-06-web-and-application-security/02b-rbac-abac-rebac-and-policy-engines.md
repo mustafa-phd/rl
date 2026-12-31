@@ -348,14 +348,11 @@ fn can_view_object<'a>(tuples: &[RelationTuple<'a>], start: &'a str, target: &'a
         for idx in 0.. {
             let Some(&(cur, depth)) = queue.get(idx) else { break };
             for &next in adj.get(cur).into_iter().flatten() {
-                match (visited.contains(next), depth >= max_depth) {
-                    (true, _) => continue,
-                    (_, true) => outcome = Err(RebacError::DepthLimitExceeded),
-                    _ => {
-                        rem = rem.checked_sub(1).ok_or(RebacError::NodeBudgetExceeded)?;
-                        visited.insert(next);
-                        queue.push((next, depth + 1));
-                    }
+                if !visited.contains(next) && depth >= max_depth {
+                    outcome = Err(RebacError::DepthLimitExceeded);
+                } else if visited.insert(next) {
+                    rem = rem.checked_sub(1).ok_or(RebacError::NodeBudgetExceeded)?;
+                    queue.push((next, depth + 1));
                 }
             }
         }
@@ -374,6 +371,9 @@ let combined = [RelationTuple { subject: "u:a", relation: Relation::Member, obje
     RelationTuple { subject: "t:1", relation: Relation::Viewer, object: "f:1" },
     RelationTuple { subject: "f:1", relation: Relation::Parent, object: "d:1" }];
 assert_eq!(can_view_object(&combined, "u:a", "d:1", 2, 8), Ok(true));
+assert_eq!(can_view_object(&combined, "u:a", "d:1", 1, 8), Err(RebacError::DepthLimitExceeded));
+assert_eq!(can_view_object(&combined, "u:a", "d:1", 2, 1), Err(RebacError::NodeBudgetExceeded));
+assert_eq!(can_view_object(&combined, "u:other", "d:1", 2, 8), Ok(false));
 ```
 
 بهذا الفهرس يتجنب `can_view_object` المسح الخطي داخل حلقات البحث بالعرض، فيمرّ المالك المباشر فورًا، وتتوقف الحلقات عند `Ok(false)`، وتُقاس القفزات بميزانية `member_depth + depth <= max_depth` مع سقف `max_visited`.
@@ -391,6 +391,7 @@ assert_eq!(can_view_object(&combined, "u:a", "d:1", 2, 8), Ok(true));
 | **`RBAC`** | هل يملك دور الفاعل هذه القدرة؟ | بسيط، سريع، سهل التدقيق في لوحات الإدارة | يعاني من **انفجار الأدوار** عند تعدد الشروط السياقية |
 | **`ABAC`** | هل تحقق سمات الفاعل والمورد والبيئة السياسة؟ | مرن جدًا لقواعد الوقت والمستأجر والتصنيف و`MFA` | يصعب تتبّع أثر السياسات عند كثرة الشروط المتداخلة |
 | **`ReBAC`** | هل يوجد مسار علاقة صالح بين الفاعل والمورد؟ | مثالي للمجلدات والفرق المتداخلة والمشاركة الدقيقة | يحتاج تخزين رسم بياني وحدود عمق وتناسق فهرسة |
+
 في أنظمة الإنتاج الناضجة نادرًا ما نختار نموذجًا واحدًا بمعزل عن الآخر: نستخدم **`RBAC`** للوظائف الإدارية الواضحة، ونضيف **`ABAC`** لقيود المستأجر والبيئة و`MFA`، ونلجأ إلى **`ReBAC`** فقط في الموارد ذات التسلسل الهرمي والمشاركة التعاونية.
 
 ### خطأ قريب (`Near-Miss`): تزوير سياق التفويض من خارج وحدته (`E0451`)
@@ -560,7 +561,9 @@ assert_eq!(authorize_export(&no_mfa_actor, &sensitive), Err(E::MfaRequired));
 حتى لا يتحول خطأ في طبقة التطبيق إلى تسريب بيانات، يجب محاذاة سمات `ABAC` مع سياسات **أمن مستوى الصفوف (`PostgreSQL RLS` — Row-Level Security)** داخل المعاملة الواحدة:
 - اضبط المتغيرات المحلية داخل المعاملة عبر `SET LOCAL app.tenant_id = ...` و`SET LOCAL app.clearance = ...` بدل `SET` على مستوى الجلسة حتى لا تتسرّب عبر مجمّع الاتصالات.
 - فعّل `ALTER TABLE ... FORCE ROW LEVEL SECURITY` وشغّل التطبيق بدور يحمل `NOBYPASSRLS` فتعمل قاعدة البيانات كخط دفاع ثانٍ مطابق تمامًا لقرار `ABAC` في Rust.
+
 ---
+
 - افصل دائمًا بين **الأدوار (`Roles`)** و**القدرات (`Capabilities`)**، وطبّق **الرفض الافتراضي (`Deny-by-Default`)** وقاعدة أن **الرفض الصريح يغلب السماح**.
 - استخدم **`RBAC`** لصلاحيات الوظائف الواضحة، و **`ABAC`** للسمات السياقية (المستأجر، التصنيف، البيئة، و`MFA`)، و **`ReBAC`** للعلاقات الهرمية مع `visited` وسقف عمق صارم (`max_depth`).
 - عند توسّع السياسات عبر عدة خدمات، اعتمد محرّكًا قياسيًا مثل **`Cedar`** أو **`OPA`**، وأغلق ثغرة **النائب المرتبك** بمحاذاة سمات التفويض مع `PostgreSQL RLS`.

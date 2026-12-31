@@ -306,6 +306,7 @@ impl LoginRateLimiter {
     /// يسجّل محاولة فاشلة ويُفعّل القفل الزمني عند بلوغ السقف.
     pub fn record_failure(&mut self, key: &str, now_unix: u64) -> Result<(), RateLimitError> {
         let effective_now = self.watermark.effective_now(now_unix);
+        Self::validate_policy_deadlines(effective_now, self.ip_records.policy())?;
         Self::validate_policy_deadlines(effective_now, self.account_policy)?;
         let effective_now = self.watermark.observe(effective_now);
 

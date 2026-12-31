@@ -351,27 +351,27 @@ fn decode_ascii_path(raw: &str) -> Result<String, RouteError> {
     }).collect::<Result<_, _>>()?;
     let lower = folded.to_ascii_lowercase();
     let bad = ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"];
-    if folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
-        || bad.iter().any(|pat| lower.contains(pat))
-    {
+    let has_ctl = folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f);
+    if has_ctl || bad.iter().any(|pat| lower.contains(pat)) {
         return Err(RouteError::EncodedDelimiterOrControl);
     }
     let mut out = Vec::with_capacity(lower.len());
     let mut bytes = lower.bytes();
     while let Some(byte) = bytes.next() {
-        if byte != b'%' {
-            out.push(byte);
-            continue;
-        }
-        let hex = |opt: Option<u8>| opt.and_then(|digit| (digit as char).to_digit(16));
-        let value = match (hex(bytes.next()), hex(bytes.next())) {
-            (Some(hi), Some(lo)) if (0x21..0x7f).contains(&(hi * 16 + lo)) => (hi * 16 + lo) as u8,
-            _ => return Err(RouteError::EncodedDelimiterOrControl),
+        let value = if byte != b'%' {
+            byte
+        } else {
+            let hex = |opt: Option<u8>| opt.and_then(|digit| (digit as char).to_digit(16));
+            match (hex(bytes.next()), hex(bytes.next())) {
+                (Some(hi), Some(lo)) if (0x21..0x7f).contains(&(hi * 16 + lo)) => {
+                    (hi * 16 + lo) as u8
+                }
+                _ => return Err(RouteError::EncodedDelimiterOrControl),
+            }
         };
         out.push(value);
     }
-    let decoded = String::from_utf8(out).map_err(|_| RouteError::InvalidPath)?;
-    Ok(decoded.to_ascii_lowercase())
+    Ok(String::from_utf8(out).map_err(|_| RouteError::InvalidPath)?.to_ascii_lowercase())
 }
 fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
     if raw_path.is_empty() || !raw_path.starts_with('/') {
@@ -381,15 +381,17 @@ fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
     let segs: Vec<&str> = canonical.split(['?', '#']).next().unwrap_or("")
         .split(['/', '\\']).map(|seg| seg.split(';').next().unwrap_or(""))
         .filter(|seg| !seg.is_empty() && *seg != ".").collect();
-    if segs.contains(&"..") {
-        Err(RouteError::TraversalSegment)
-    } else if segs.first().is_some_and(|&head| head == "metrics" || head == "debug") {
-        Ok(RouteClass::Internal)
-    } else {
-        Ok(RouteClass::Public)
+    match (segs.contains(&".."), segs.first().copied()) {
+        (true, _) => Err(RouteError::TraversalSegment),
+        (false, Some("metrics" | "debug")) => Ok(RouteClass::Internal),
+        (false, _) => Ok(RouteClass::Public),
     }
 }
 assert_eq!(classify_route("/%6detrics"), Ok(RouteClass::Internal));
+assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), Ok(RouteClass::Internal));
+assert_eq!(classify_route("/health/%2e%2e/metrics"), Err(RouteError::EncodedDelimiterOrControl));
+assert_eq!(classify_route("/health/../metrics"), Err(RouteError::TraversalSegment));
+assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
 ```
 
 لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `Ok(RouteClass::Internal)` حتمًا، بينما يُرفض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)` أو `Err(RouteError::TraversalSegment)`.

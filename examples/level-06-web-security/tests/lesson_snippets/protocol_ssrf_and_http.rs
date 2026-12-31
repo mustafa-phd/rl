@@ -88,29 +88,35 @@ fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
     let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
     let priv_addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
     assert!(
-        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new(
-            "api.example.com",
-            pub_addr,
-            |_| true
-        )
-        .is_some()
+        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("api.example.com", pub_addr)
+            .is_some()
     );
     assert!(
-        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new(
-            "user@evil.com",
-            pub_addr,
-            |_| true
-        )
-        .is_none()
+        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("user@evil.com", pub_addr)
+            .is_none()
     );
-    assert!(
-        l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new(
-            "api.example.com",
-            priv_addr,
-            |ip| !ip.is_loopback()
-        )
-        .is_none()
-    );
+    for blocked_socket in [
+        "0.0.0.1:443",
+        "127.0.0.1:443",
+        "169.254.169.254:80",
+        "192.0.0.1:443",
+        "192.88.99.1:443",
+        "198.18.0.1:443",
+        "240.0.0.1:443",
+        "[2001::1]:443",
+        "[2001:2::1]:443",
+        "[2001:10::1]:443",
+        "[3fff::1]:443",
+        "[::ffff:0.0.0.1]:443",
+        "[::ffff:192.88.99.1]:443",
+    ] {
+        let socket: SocketAddr = blocked_socket.parse().unwrap();
+        assert!(
+            l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("api.example.com", socket)
+                .is_none(),
+            "PinnedPublicEndpoint must reject blocked socket {blocked_socket}"
+        );
+    }
 
     for bad_url in [
         "https://0x7f000001/cb",

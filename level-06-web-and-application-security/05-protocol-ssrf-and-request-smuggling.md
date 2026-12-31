@@ -141,11 +141,15 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 **التشبيه:** نمط **الحلّ مرة واحدة والتثبيت (`Resolve-Once + Pinning`)** يشبه قراءة العنوان من الدليل مرة واحدة وكتابته على المظروف المغلق بدل سؤال الموظف مرتين؛ **حدّ التشبيه** أن التثبيت وحده لا يمنع قفزة `302 Redirect` نحو عنوان داخلي، لذا يجب تعطيل إعادة التوجيه (`Policy::none()`).
 
-نُغلّف اسم المضيف والمقبس المثبّت داخل نوع `PinnedPublicEndpoint` بحقول خاصة، فلا يُبنى إلا بعد التحقق من سلامة المضيف وعمومية العنوان:
+نُغلّف اسم المضيف والمقبس المثبّت داخل نوع `PinnedPublicEndpoint` بحقول خاصة، ونجعل وحدة `ssrf_pin` تملك قاعدة فحص `IP` داخليًا عبر الحارس الإنتاجي `level_06_web_security::protocol::is_safe_ssrf_ip` بدل قبول دالة فحص من المستدعي.
+
+بهذا التصميم لا يمكن لأي مستدعٍ تمرير مرشّح ضعيف أو `|_| true`، ويُرفَض كل نطاق غير عام تلقائيًا بما في ذلك `0.0.0.0/8` و`192.0.0.0/24` و`192.88.99.0/24` و`198.18.0.0/15` و`240.0.0.0/4` وأنفاق `Teredo` (`2001::/32`) ونطاقات `2001:2::/48` و`2001:10::/28..2f` و`3fff::/20`:
 
 ```rust
+// [خارجي: يتطلب level_06_web_security]
 mod ssrf_pin {
-    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+    use level_06_web_security::protocol::is_safe_ssrf_ip;
+    use std::net::{Ipv6Addr, SocketAddr};
     fn is_valid_host(host: &str) -> bool {
         if let Some(bracketed) = host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
             return bracketed.parse::<Ipv6Addr>().is_ok();
@@ -159,10 +163,8 @@ mod ssrf_pin {
         pinned_addr: SocketAddr,
     }
     impl PinnedPublicEndpoint {
-        pub fn try_new(
-            host: &str, pinned_addr: SocketAddr, is_allowed_ip: fn(IpAddr) -> bool,
-        ) -> Option<Self> {
-            (is_valid_host(host) && is_allowed_ip(pinned_addr.ip()))
+        pub fn try_new(host: &str, pinned_addr: SocketAddr) -> Option<Self> {
+            (is_valid_host(host) && is_safe_ssrf_ip(pinned_addr.ip()))
                 .then(|| Self { host: host.to_string(), pinned_addr })
         }
         pub fn host(&self) -> &str {
@@ -174,37 +176,32 @@ mod ssrf_pin {
     }
 }
 use ssrf_pin::PinnedPublicEndpoint;
-fn is_public_endpoint_ip(addr: std::net::IpAddr) -> bool {
-    let is_public_v4 = |ipv4: std::net::Ipv4Addr| {
-        let is_cgnat = matches!(ipv4.octets(), [100, 64..=127, ..]);
-        !(ipv4.is_private() || ipv4.is_loopback() || ipv4.is_link_local()
-            || ipv4.is_unspecified() || ipv4.is_broadcast() || ipv4.is_documentation()
-            || ipv4.is_multicast() || is_cgnat)
-    };
-    match addr {
-        std::net::IpAddr::V4(ipv4) => is_public_v4(ipv4),
-        std::net::IpAddr::V6(ipv6) => ipv6.to_ipv4_mapped().map_or_else(
-            || {
-                let [seg0, seg1, ..] = ipv6.segments();
-                (seg0 & 0xe000) == 0x2000 && seg0 != 0x2002 && !(seg0 == 0x2001 && seg1 == 0x0db8)
-            },
-            is_public_v4,
-        ),
+fn main() {
+    let addr: std::net::SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+    let endpoint = PinnedPublicEndpoint::try_new("[2606:4700:4700::1111]", addr).unwrap();
+    assert_eq!(endpoint.host(), "[2606:4700:4700::1111]");
+    assert_eq!(endpoint.pinned_addr().port(), 443);
+    for blocked_socket in [
+        "0.0.0.1:443",
+        "127.0.0.1:443",
+        "169.254.169.254:80",
+        "192.0.0.1:443",
+        "192.88.99.1:443",
+        "198.18.0.1:443",
+        "240.0.0.1:443",
+        "[2001::1]:443",
+        "[2001:2::1]:443",
+        "[2001:10::1]:443",
+        "[3fff::1]:443",
+    ] {
+        let socket: std::net::SocketAddr = blocked_socket.parse().unwrap();
+        assert!(PinnedPublicEndpoint::try_new("api.example.io", socket).is_none());
     }
+    assert!(PinnedPublicEndpoint::try_new("evil@host", addr).is_none());
 }
-let addr: std::net::SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
-let ep = PinnedPublicEndpoint::try_new("[2606:4700:4700::1111]", addr, is_public_endpoint_ip)
-    .unwrap();
-assert_eq!(ep.host(), "[2606:4700:4700::1111]");
-assert_eq!(ep.pinned_addr().port(), 443);
-let loopback: std::net::SocketAddr = "127.0.0.1:443".parse().unwrap();
-let imds: std::net::SocketAddr = "169.254.169.254:80".parse().unwrap();
-assert!(PinnedPublicEndpoint::try_new("api.example.io", loopback, is_public_endpoint_ip).is_none());
-assert!(PinnedPublicEndpoint::try_new("metadata.internal", imds, is_public_endpoint_ip).is_none());
-assert!(PinnedPublicEndpoint::try_new("evil@host", addr, is_public_endpoint_ip).is_none());
 ```
 
-بإخفاء الحقول خلف `try_new` لا يمكن لأي دالة إرسال قبول رابط لم يمرّ بفحص `IpAddr` والتثبيت.
+بإخفاء الحقول خلف `try_new` وحصر سياسة فحص `IpAddr` داخل `ssrf_pin` عبر مصدر حقيقة واحد (`is_safe_ssrf_ip`)، لا يمكن لأي دالة إرسال قبول رابط لم يجتز التحقق الكامل والتثبيت.
 
 ### خطأ قريب (`Near-Miss`): تمرير رابط نصي خام بدل `PinnedPublicEndpoint`
 
