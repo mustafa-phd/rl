@@ -202,6 +202,7 @@ def _verify_webhook_nonce_mac_binding(
 def _verify_security_drift_code(
     raw_text: str, code: str, loc: str, errors: List[str], *,
     check_external_serde: bool = False, ast_raw: Optional[str] = None, crate_id: Optional[str] = None,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code)) if "Validation" in code else []
@@ -265,7 +266,11 @@ def _verify_security_drift_code(
                     "`fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks"
                 )
     sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(
-        raw_text if ast_raw is None else ast_raw, loc, errors, crate_id=crate_id
+        raw_text if ast_raw is None else ast_raw,
+        loc,
+        errors,
+        crate_id=crate_id,
+        skip_cfg_test=skip_cfg_test,
     )
     _verify_webhook_nonce_mac_binding(code, loc, errors)
 

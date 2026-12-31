@@ -45,12 +45,13 @@ def _verify_typestate_code(
     code: str, loc: str, errors: List[str], *, require_inline_mod: bool = True,
     check_sealed_unit_markers: bool = False, crate_id: Optional[str] = None,
     crate_siblings: Optional[Sequence[Tuple[str, str]]] = None, repo_root: Optional[pathlib.Path] = None,
+    skip_cfg_test: bool = False,
 ) -> None:
     """Shared typestate hardening checks for lesson Rust blocks and workspace `.rs` files."""
     findings = audit_ast_checks_via_audit(
         code, ["typestate"], require_inline_mod=require_inline_mod,
         check_sealed_unit_markers=check_sealed_unit_markers, repo_root=repo_root,
-        crate_id=crate_id, crate_siblings=crate_siblings,
+        crate_id=crate_id, crate_siblings=crate_siblings, skip_cfg_test=skip_cfg_test,
     )
     for finding in findings:
         if detail := str(finding.get("detail", "")):
@@ -409,7 +410,7 @@ def verify_rust_file_typestate_compliance(
     )
     snap = get_active_snapshot(repo_root)
     siblings: Optional[List[Tuple[str, str]]] = _collect_crate_typestate_siblings(rs_file, cid, repo_root) if cid is not None and snap is None else None
-    findings = audit_ast_checks_via_audit(text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True, repo_root=repo_root, crate_id=cid, crate_siblings=siblings)
+    findings = audit_ast_checks_via_audit(text, ["typestate"], require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, repo_root=repo_root, crate_id=cid, crate_siblings=siblings)
     if not exempt_lines:
         for finding in findings:
             if detail := str(finding.get("detail", "")):
@@ -426,7 +427,7 @@ def verify_rust_file_typestate_compliance(
         siblings = _collect_crate_typestate_siblings(rs_file, cid, repo_root)
     _verify_typestate_code(
         filtered_raw, rel_posix, errors, require_inline_mod=False, check_sealed_unit_markers=True,
-        crate_id=cid, crate_siblings=siblings, repo_root=repo_root,
+        crate_id=cid, crate_siblings=siblings, repo_root=repo_root, skip_cfg_test=True,
     )
 
 

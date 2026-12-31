@@ -1,6 +1,6 @@
 //! فحص مستهلكي `KeyedTtlStore` و`ZeroizeOnDrop` الفارغ المستخرج من `policy_ttl.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
@@ -94,30 +94,46 @@ fn type_param_has_zeroize_or_marker_bound(generics: &syn::Generics, param_name: 
 
 fn type_uses_param_outside_phantom(ty: &syn::Type, param_name: &str) -> bool {
     match ty {
-        syn::Type::Path(tp) if tp.qself.is_none() => {
-            if tp
-                .path
-                .get_ident()
-                .is_some_and(|id| ident_eq_raw(id, param_name))
+        syn::Type::Path(tp) => {
+            if let Some(qself) = &tp.qself
+                && type_uses_param_outside_phantom(&qself.ty, param_name)
             {
                 return true;
             }
-            if let Some(last) = tp.path.segments.last() {
-                if ident_eq_raw(&last.ident, "PhantomData") {
-                    return false;
-                }
-                if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
-                    return ab.args.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            syn::GenericArgument::Type(inner)
-                                if type_uses_param_outside_phantom(inner, param_name)
-                        )
-                    });
-                }
+            if tp.qself.is_none()
+                && tp
+                    .path
+                    .get_ident()
+                    .is_some_and(|id| ident_eq_raw(id, param_name))
+            {
+                return true;
             }
-            false
+            if tp.qself.is_none()
+                && tp
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|last| ident_eq_raw(&last.ident, "PhantomData"))
+            {
+                return false;
+            }
+            tp.path.segments.iter().any(|seg| {
+                if let syn::PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    ab.args.iter().any(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => {
+                            type_uses_param_outside_phantom(inner, param_name)
+                        }
+                        syn::GenericArgument::AssocType(assoc) => {
+                            type_uses_param_outside_phantom(&assoc.ty, param_name)
+                        }
+                        _ => false,
+                    })
+                } else {
+                    false
+                }
+            })
         }
+        syn::Type::Ptr(p) => type_uses_param_outside_phantom(&p.elem, param_name),
         syn::Type::Paren(p) => type_uses_param_outside_phantom(&p.elem, param_name),
         syn::Type::Group(g) => type_uses_param_outside_phantom(&g.elem, param_name),
         syn::Type::Reference(r) => type_uses_param_outside_phantom(&r.elem, param_name),
@@ -185,14 +201,93 @@ fn target_declared_type_param_at(generics: &syn::Generics, pos: usize) -> Option
         })
 }
 
-fn struct_or_enum_stores_param(
+fn collect_local_type_aliases_in_items<'a>(
+    items: &'a [Item],
+    aliases: &mut HashMap<String, &'a syn::ItemType>,
+) {
+    for item in items {
+        if is_skipped_attrs_cfg(ex_ast_core::shared::item_attrs(item), true) {
+            continue;
+        }
+        match item {
+            Item::Type(ty_alias) => {
+                aliases.insert(ident_to_owned_stripped(&ty_alias.ident), ty_alias);
+            }
+            Item::Mod(m) => {
+                if let Some((_, sub)) = &m.content {
+                    collect_local_type_aliases_in_items(sub, aliases);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_local_type_aliases(parsed: &ParsedSource) -> HashMap<String, &syn::ItemType> {
+    let mut aliases = HashMap::new();
+    collect_local_type_aliases_in_items(&parsed.file().items, &mut aliases);
+    aliases
+}
+
+fn resolve_alias_root_name(
+    type_name: &str,
+    type_aliases: &HashMap<String, &syn::ItemType>,
+) -> String {
+    let mut current = type_name.to_owned();
+    let mut visited = HashSet::new();
+    while visited.insert(current.clone()) {
+        let Some(alias) = type_aliases.get(&current) else {
+            break;
+        };
+        let Some(next) = type_root_ident_str(&alias.ty) else {
+            break;
+        };
+        current = next;
+    }
+    current
+}
+
+fn struct_or_enum_stores_param_inner(
     parsed: &ParsedSource,
+    type_aliases: &HashMap<String, &syn::ItemType>,
     type_name: &str,
     self_ty: &syn::Type,
     impl_param_name: &str,
+    visited: &mut HashSet<String>,
 ) -> bool {
+    if !visited.insert(type_name.to_owned()) {
+        return false;
+    }
     let has_self_ty_args = !self_ty_non_lifetime_generic_args(self_ty).is_empty();
     let arg_positions = declared_param_indices_for_impl_param(self_ty, impl_param_name);
+
+    if let Some(alias) = type_aliases.get(type_name) {
+        let mapped_params: Vec<String> = if !has_self_ty_args {
+            vec![impl_param_name.to_owned()]
+        } else {
+            arg_positions
+                .iter()
+                .filter_map(|&pos| target_declared_type_param_at(&alias.generics, pos))
+                .collect()
+        };
+        for declared_param in &mapped_params {
+            if let Some(rhs_name) = type_root_ident_str(&alias.ty) {
+                if struct_or_enum_stores_param_inner(
+                    parsed,
+                    type_aliases,
+                    &rhs_name,
+                    &alias.ty,
+                    declared_param,
+                    visited,
+                ) {
+                    return true;
+                }
+            } else if type_uses_param_outside_phantom(&alias.ty, declared_param) {
+                return true;
+            }
+        }
+    }
+
     let mut stores = false;
     walk_items_prod(&parsed.file().items, &mut |item| match item {
         Item::Struct(s) if ident_eq_raw(&s.ident, type_name) => {
@@ -235,6 +330,24 @@ fn struct_or_enum_stores_param(
     stores
 }
 
+fn struct_or_enum_stores_param(
+    parsed: &ParsedSource,
+    type_aliases: &HashMap<String, &syn::ItemType>,
+    type_name: &str,
+    self_ty: &syn::Type,
+    impl_param_name: &str,
+) -> bool {
+    let mut visited = HashSet::new();
+    struct_or_enum_stores_param_inner(
+        parsed,
+        type_aliases,
+        type_name,
+        self_ty,
+        impl_param_name,
+        &mut visited,
+    )
+}
+
 pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_without_drop(
     parsed: &ParsedSource,
     manual_drop_types: &HashSet<String>,
@@ -242,6 +355,7 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
+    let type_aliases = collect_local_type_aliases(parsed);
     let mut empty_impls: Vec<(String, usize)> = Vec::new();
     walk_expanded_items(
         parsed,
@@ -263,7 +377,13 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
                     if let syn::GenericParam::Type(type_param) = gp {
                         with_stripped_ident(&type_param.ident, |pname| {
                             if !type_param_has_zeroize_or_marker_bound(&imp.generics, pname)
-                                && struct_or_enum_stores_param(parsed, &tname, &imp.self_ty, pname)
+                                && struct_or_enum_stores_param(
+                                    parsed,
+                                    &type_aliases,
+                                    &tname,
+                                    &imp.self_ty,
+                                    pname,
+                                )
                             {
                                 findings.push(SecurityAuditFinding {
                                     line,
@@ -296,10 +416,15 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
         .map(|f| f.item_name)
         .collect();
     for (tname, line) in empty_impls {
-        if (!manual_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&tname))
-            && (is_ttl_consumer || !pure_wrappers.contains(&tname))
-        {
-            let detail = if manual_drop_types.contains(&tname) {
+        let resolved_name = resolve_alias_root_name(&tname, &type_aliases);
+        let has_manual_drop =
+            manual_drop_types.contains(&tname) || manual_drop_types.contains(&resolved_name);
+        let has_unscrubbed_drop =
+            unscrubbed_drop_types.contains(&tname) || unscrubbed_drop_types.contains(&resolved_name);
+        let is_pure_wrapper =
+            pure_wrappers.contains(&tname) || pure_wrappers.contains(&resolved_name);
+        if (!has_manual_drop || has_unscrubbed_drop) && (is_ttl_consumer || !is_pure_wrapper) {
+            let detail = if has_manual_drop {
                 format!(
                     "empty manual `impl ZeroizeOnDrop for {tname} {{}}` paired with non-scrubbing `impl Drop for {tname}`"
                 )

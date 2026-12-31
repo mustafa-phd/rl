@@ -297,7 +297,7 @@ def run_scoped_level_phase(
     if matching_examples or matching_crates:
         _run_scoped_exercise_static_guards(repo_root, [*matching_examples, *matching_crates], errors)
     if matching_crates:
-        verify_exercise_security_parity(repo_root, errors, scoped_crates=scoped_crates)
+        verify_exercise_security_parity(repo_root, errors, scoped_crates=scoped_crates | {"ex-ast-core", "ex-guard-kit", "ex-guard-audit"})
         verify_exercise_guard_anti_regression(repo_root, errors, scoped_crates=scoped_crates)
         verify_drill_harness_guard_coverage(repo_root, errors, scoped_crates=scoped_crates)
         verify_exercise_typestate_compile_fail_coverage(repo_root, errors, scoped_crates=scoped_crates)

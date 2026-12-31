@@ -18,6 +18,7 @@ from typing import List
 
 from verifier.rust_audit import extract_fn_body
 from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
     snapshot_is_dir,
     snapshot_is_file,
     snapshot_iter_rs_files,
@@ -31,10 +32,13 @@ __all__ = ("verify_fail_closed_clock_and_instant_guard",)
 
 _L4_WAL_RS_REL = "examples/level-04-tokio/src/durable_queue/wal.rs"
 _PERSISTENCE_FILENAMES = frozenset({"wal.rs", "checkpoint.rs", "replay.rs", "store.rs"})
+_INTERNAL_GUARD_CRATES = frozenset({"ex-ast-core", "ex-guard-kit", "ex-guard-audit"})
 
 _UNIX_EPOCH_FAIL_OPEN_RE = re.compile(
-    r"\.\s*duration_since\s*\(\s*(?:(?:std|core)::time::)?UNIX_EPOCH\s*\)"
-    r"\s*\.\s*(?:unwrap_or_default|unwrap_or|unwrap|expect)\s*\("
+    r"\.\s*duration_since\s*\(\s*(?:(?:std|core)::time::)?(?:SystemTime::)?UNIX_EPOCH\s*\)"
+    r"(?:\s*\.\s*ok\s*\(\s*\))?"
+    r"\s*\.\s*(?:(?:unwrap_or_default|unwrap_or_else|unwrap_or|unwrap|expect)\s*\("
+    r"|map_or\s*\(\s*(?:0(?:_?u(?:64|128|size))?\b|Duration::ZERO\b))"
 )
 
 _UNCHECKED_INSTANT_ADD_RE = re.compile(
@@ -115,43 +119,46 @@ def verify_fail_closed_clock_and_instant_guard(
     errors: List[str],
 ) -> None:
     """Reject fail-open `duration_since(UNIX_EPOCH)` fallbacks in `examples/*/src/` and
-    unchecked `Instant + Duration` arithmetic in durable persistence modules."""
-    examples_dir = repo_root / "examples"
-    if not snapshot_is_dir(examples_dir):
-        return
-
-    for rs_path in snapshot_iter_rs_files(examples_dir):
-        rel_posix = snapshot_rel_posix(rs_path, repo_root)
-        parts = rel_posix.split("/")
-        if len(parts) < 4 or parts[0] != "examples" or parts[2] != "src":
-            continue
-        if _is_test_source_path(rel_posix):
+    `exercises/*/src/`, and unchecked `Instant + Duration` arithmetic in durable persistence modules."""
+    for root_name in RUST_WORKSPACE_ROOTS:
+        root_dir = repo_root / root_name
+        if not snapshot_is_dir(root_dir):
             continue
 
-        raw_text = snapshot_read_text(rs_path)
-        has_clock_hint = "UNIX_EPOCH" in raw_text or "duration_since" in raw_text
-        is_persistence = _is_durable_persistence_module(rel_posix)
-        if not has_clock_hint and not is_persistence:
-            continue
+        for rs_path in snapshot_iter_rs_files(root_dir):
+            rel_posix = snapshot_rel_posix(rs_path, repo_root)
+            parts = rel_posix.split("/")
+            if len(parts) < 4 or parts[0] != root_name or parts[2] != "src":
+                continue
+            if root_name == "exercises" and parts[1] in _INTERNAL_GUARD_CRATES:
+                continue
+            if _is_test_source_path(rel_posix):
+                continue
 
-        prod_code = strip_comments_and_cfg_test(raw_text)
+            raw_text = snapshot_read_text(rs_path)
+            has_clock_hint = "UNIX_EPOCH" in raw_text or "duration_since" in raw_text
+            is_persistence = root_name == "examples" and _is_durable_persistence_module(rel_posix)
+            if not has_clock_hint and not is_persistence:
+                continue
 
-        if has_clock_hint:
-            for match in _UNIX_EPOCH_FAIL_OPEN_RE.finditer(prod_code):
-                line_no = line_number_at(prod_code, match.start())
-                errors.append(
-                    f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
-                    "fail-open `duration_since(UNIX_EPOCH)` fallback is forbidden in production code; "
-                    "propagate a typed clock error (e.g. `StoreError::ClockUnavailable`) instead of masking to `0`"
-                )
+            prod_code = strip_comments_and_cfg_test(raw_text)
 
-        if is_persistence:
-            for match in _UNCHECKED_INSTANT_ADD_RE.finditer(prod_code):
-                line_no = line_number_at(prod_code, match.start())
-                errors.append(
-                    f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
-                    "unchecked `Instant + Duration` arithmetic is forbidden in durable persistence modules; "
-                    "use `Instant::checked_add(...)` and return a structured `StoreError::Persistence` on overflow"
-                )
+            if has_clock_hint:
+                for match in _UNIX_EPOCH_FAIL_OPEN_RE.finditer(prod_code):
+                    line_no = line_number_at(prod_code, match.start())
+                    errors.append(
+                        f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
+                        "fail-open `duration_since(UNIX_EPOCH)` fallback is forbidden in production code; "
+                        "propagate a typed clock error (e.g. `StoreError::ClockUnavailable`) instead of masking to `0`"
+                    )
+
+            if is_persistence:
+                for match in _UNCHECKED_INSTANT_ADD_RE.finditer(prod_code):
+                    line_no = line_number_at(prod_code, match.start())
+                    errors.append(
+                        f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
+                        "unchecked `Instant + Duration` arithmetic is forbidden in durable persistence modules; "
+                        "use `Instant::checked_add(...)` and return a structured `StoreError::Persistence` on overflow"
+                    )
 
     _check_level04_wal_invariants(repo_root, errors)

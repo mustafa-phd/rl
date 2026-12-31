@@ -1,0 +1,254 @@
+"""Isolated fast-tier regression tests for Level 6 verifier and scoped-check hardening."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from verifier.cli import scoped_level_phase  # noqa: E402
+from verifier.markdown_checks.snippet_replacement_gate import (  # noqa: E402
+    _is_allowed_return_adapter,
+    classify_replacement_violation,
+)
+from verifier.rust_audit.ast_cache import canonical_ast_cache_key_for_check  # noqa: E402
+from verifier.security_checks.fail_closed_clock_guard import (  # noqa: E402
+    verify_fail_closed_clock_and_instant_guard,
+)
+from verifier.security_checks.level06_crate_hygiene import (  # noqa: E402
+    verify_level06_crate_hygiene,
+)
+from verifier.security_checks.monotonic_replay_guard import (  # noqa: E402
+    verify_monotonic_replay_watermark_guard,
+)
+
+
+class TestSnippetReturnAdapterHardening(unittest.TestCase):
+    """Ensure `_is_allowed_return_adapter` blocks destructive assertion/dealloc/multi-stmt bypasses."""
+
+    def test_rejects_security_assert_and_noop_replacements(self) -> None:
+        forbidden_pairs = [
+            ("assert!(is_verified);", "()"),
+            ("assert_eq!(role, Role::Admin);", "()"),
+            ("assert_ne!(sig, [0u8; 32]);", "();"),
+            ("dealloc(ptr.as_ptr().cast(), layout);", "()"),
+            ('println!("debug");', "()"),
+            ('println!("debug");', "{ () }"),
+            ('println!("a");\nassert!(is_verified);', "()"),
+            ('println!("a");\nassert!(is_verified);', 'println!("a");\n42'),
+            ("assert!(is_verified);", "true"),
+            ("assert_eq!(a, b);", "assert_eq!(a, b);"),
+            ("assert_eq!(a, b);", "assert_eq!(a, b);\n()"),
+        ]
+        for from_str, to_str in forbidden_pairs:
+            with self.subTest(from_str=from_str, to_str=to_str):
+                self.assertFalse(_is_allowed_return_adapter(from_str, to_str))
+                self.assertIsNotNone(classify_replacement_violation(from_str, to_str))
+
+    def test_accepts_legitimate_single_statement_return_adapters(self) -> None:
+        allowed_pairs = [
+            ("assert!(high.valve.is_open);", "assert!(high.valve.is_open);\n    high.valve.is_open"),
+            ("assert_eq!(timer.0, 10);", "assert_eq!(timer.0, 10);\n    timer.0"),
+            (
+                "dealloc(ptr.as_ptr().cast(), layout);\n    }",
+                "dealloc(ptr.as_ptr().cast(), layout);\n        (stack_val, heap_val)\n    }",
+            ),
+            ('println!("x={x}");', "x"),
+            ('println!("a={a}");', 'println!("a={a}");\n    a'),
+        ]
+        for from_str, to_str in allowed_pairs:
+            with self.subTest(from_str=from_str, to_str=to_str):
+                self.assertTrue(_is_allowed_return_adapter(from_str, to_str))
+                self.assertIsNone(classify_replacement_violation(from_str, to_str))
+
+
+class TestFailClosedClockGuardHardening(unittest.TestCase):
+    """Ensure fail-closed clock guard catches all four fail-open patterns and scans exercises/."""
+
+    def test_catches_all_four_patterns_across_examples_and_exercises(self) -> None:
+        cases = [
+            (
+                "examples/level-06-web-security/src/clock_a.rs",
+                "fn t() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() }\n",
+            ),
+            (
+                "examples/level-06-web-security/src/clock_b.rs",
+                "fn t() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_else(|_| Duration::ZERO).as_secs() }\n",
+            ),
+            (
+                "exercises/ex-06-web-security/src/clock_c.rs",
+                "fn t() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }\n",
+            ),
+            (
+                "exercises/ex-06-web-security/src/clock_d.rs",
+                "fn t() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok().unwrap_or_default().as_secs() }\n",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel, content in cases:
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            errors: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, errors)
+            for rel, _ in cases:
+                self.assertTrue(
+                    any(e.startswith(f"{rel}:") for e in errors),
+                    f"Expected fail-closed-clock-guard finding for {rel}, got {errors}",
+                )
+
+    def test_allows_fail_closed_clock_propagation_in_exercises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / "exercises" / "ex-06-web-security" / "src" / "clean_clock.rs"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "fn now() -> Result<u64, ClockErr> {\n"
+                "    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).map_err(|_| ClockErr)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, errors)
+            self.assertEqual(errors, [])
+
+
+class TestMonotonicReplayAndZeroizeHardening(unittest.TestCase):
+    """Ensure monotonic replay guard catches &'a self + arbitrary watermark field names, and crate hygiene catches generic fn zeroize<T>."""
+
+    def test_catches_explicit_lifetime_self_and_arbitrary_watermark_field_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            api_keys = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            api_keys.parent.mkdir(parents=True, exist_ok=True)
+            api_keys.write_text(
+                "pub struct ApiKeyStore {\n"
+                "    tracker: AtomicMonotonicWatermark,\n"
+                "}\n"
+                "impl ApiKeyStore {\n"
+                "    pub fn verify_token<'a>(&'a self, now: u64) -> u64 {\n"
+                "        self.tracker.effective_now(now)\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_monotonic_replay_watermark_guard(root, errors)
+            self.assertTrue(
+                any("read-only `.current()` / `.effective_now(...)`" in e for e in errors),
+                f"Expected read-only watermark finding for `&'a self` + `self.tracker`, got {errors}",
+            )
+
+    def test_catches_generic_adhoc_zeroize_fn_in_ex06(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            scoped = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth" / "scoped_token.rs"
+            scoped.parent.mkdir(parents=True, exist_ok=True)
+            scoped.write_text(
+                "pub fn zeroize<T>(buf: &mut [T]) { let _ = buf; }\n"
+                "pub fn zeroize<'a, T: Copy>(buf: &'a mut [T]) { let _ = buf; }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            zeroize_errs = [e for e in errors if "ad-hoc `fn zeroize(...)`" in e]
+            self.assertEqual(len(zeroize_errs), 2, f"Expected 2 generic fn zeroize errors, got {errors}")
+
+
+class TestAstCacheKeyIsolation(unittest.TestCase):
+    """Ensure `canonical_ast_cache_key_for_check` preserves `skip_cfg_test` for every check."""
+
+    def test_skip_cfg_test_never_collides_for_previously_collapsed_checks(self) -> None:
+        canon = "fn sample() {}"
+        for check in ("jwt", "auth_extractor", "session_auth", "provenance", "typestate"):
+            for crate_id in (None, "examples/level-06-web-security"):
+                with self.subTest(check=check, crate_id=crate_id):
+                    k_false = canonical_ast_cache_key_for_check(
+                        canon, check, False, True, False, crate_id
+                    )
+                    k_true = canonical_ast_cache_key_for_check(
+                        canon, check, False, True, True, crate_id
+                    )
+                    self.assertNotEqual(k_false, k_true)
+                    self.assertFalse(k_false[3])
+                    self.assertTrue(k_true[3])
+
+
+class TestScopedLevelPhaseParity(unittest.TestCase):
+    """Ensure `_error_matches_scope` admits workspace manifests and scoped parity runs all 9 guards."""
+
+    def test_error_matches_scope_admits_workspace_manifests_and_rejects_other_levels(self) -> None:
+        norm = {"level-06"}
+        crates = {"level-06-web-security", "ex-06-web-security"}
+        self.assertTrue(
+            scoped_level_phase._error_matches_scope(
+                "examples/Cargo.toml:1: bincode-ban lint: forbidden dependency", norm, crates
+            )
+        )
+        self.assertTrue(
+            scoped_level_phase._error_matches_scope(
+                "exercises/Cargo.toml:1: workspace-manifest-hygiene lint: bad config", norm, crates
+            )
+        )
+        self.assertFalse(
+            scoped_level_phase._error_matches_scope(
+                "examples/level-01-basics/src/lib.rs:10: unrelated error", norm, crates
+            )
+        )
+        self.assertFalse(
+            scoped_level_phase._error_matches_scope(
+                "level-01-basics/01-intro.md:5: unrelated lesson error", norm, crates
+            )
+        )
+
+    def test_scoped_level06_parity_guards_invokes_all_nine_repo_guards(self) -> None:
+        guard_names = (
+            "verify_lesson_prose_symbol_drift",
+            "verify_exercise_test_counts",
+            "verify_example_error_enums_non_exhaustive",
+            "check_sloc_ceilings_zero_slack",
+            "verify_drill_comment_spoilers",
+            "verify_workspace_manifest_hygiene",
+            "verify_guard_stack_hygiene",
+            "verify_verifier_meta_lint",
+            "verify_primitives_boilerplate_guard",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir()
+            (root / "exercises").mkdir()
+            errors: list[str] = []
+            patches = {}
+            for name in guard_names:
+                if name == "check_sloc_ceilings_zero_slack":
+                    patches[name] = mock.patch.object(scoped_level_phase, name, return_value=[])
+                else:
+                    patches[name] = mock.patch.object(scoped_level_phase, name, return_value=None)
+            with mock.patch.object(
+                scoped_level_phase,
+                "verify_no_option_unwrap_or_default_in_typestate_builders",
+                return_value=None,
+            ):
+                mocks = {name: p.start() for name, p in patches.items()}
+                try:
+                    scoped_level_phase._run_scoped_level06_parity_guards(
+                        root, [], {"level-06"}, {"ex-06-web-security"}, errors
+                    )
+                finally:
+                    for p in patches.values():
+                        p.stop()
+            for name, m in mocks.items():
+                self.assertEqual(
+                    m.call_count, 1, f"Expected `{name}` to be called once in scoped parity guards"
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

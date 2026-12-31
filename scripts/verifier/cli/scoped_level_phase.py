@@ -11,10 +11,12 @@ from verifier.cargo_checks import (
     verify_authority_primitives_boundaries,
     verify_bincode_ban_manifests,
     verify_canonical_auth_ownership,
+    verify_example_error_enums_non_exhaustive,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
     verify_offline_lockfile_drift,
     verify_protocol_struct_encapsulation,
+    verify_workspace_manifest_hygiene,
     verify_workspace_primitive_coverage,
 )
 from verifier.core import (
@@ -27,11 +29,15 @@ from verifier.core import (
     rustc_worker_count,
 )
 from verifier.exercise_checks import (
+    check_sloc_ceilings_zero_slack,
     verify_cross_level_challenge_anti_spoilers,
     verify_cross_level_drill_anti_spoilers,
+    verify_drill_comment_spoilers,
     verify_drill_file,
     verify_drill_stub_rejection_for_crates,
+    verify_exercise_test_counts,
     verify_lesson_exercise_anti_spoilers,
+    verify_lesson_prose_symbol_drift,
 )
 from verifier.markdown_checks import (
     verify_arabic_terminology_hygiene,
@@ -41,6 +47,7 @@ from verifier.markdown_checks import (
     verify_excluded_platform_domains,
     verify_let_underscore_drop_myth,
 )
+from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.security_checks import (
     verify_canonical_ed25519_key_guardrails,
     verify_canonical_encoder_no_panics,
@@ -54,6 +61,7 @@ from verifier.security_checks import (
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_policy_struct_encapsulation_guardrails,
     verify_primitive_facade_guard,
+    verify_primitives_boilerplate_guard,
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
@@ -64,6 +72,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
+from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text
 
 
@@ -188,6 +197,17 @@ def _error_matches_scope(
 ) -> bool:
     """Return True if a repo-wide diagnostic belongs to `norm_levels` or `scoped_crates`."""
     prefix = err.split(":", 1)[0].strip()
+    if prefix in ("examples/Cargo.toml", "exercises/Cargo.toml", "Cargo.toml"):
+        return True
+    if prefix.startswith(
+        (
+            "scripts/verifier/",
+            "exercises/ex-guard-audit/",
+            "exercises/ex-guard-kit/",
+            "exercises/ex-ast-core/",
+        )
+    ):
+        return True
     if any(crate in prefix for crate in scoped_crates):
         return True
     if any(prefix.startswith(f"{lvl}-") or f"/{lvl}-" in prefix for lvl in norm_levels):
@@ -222,14 +242,23 @@ def _run_scoped_level06_parity_guards(
     raw_errors: List[str] = []
     if norm_levels or scoped_crates:
         verify_bincode_ban_manifests(repo_root, raw_errors)
+        verify_workspace_manifest_hygiene(repo_root, raw_errors)
+        verify_guard_stack_hygiene(repo_root, raw_errors)
+        verify_verifier_meta_lint(repo_root, raw_errors)
+        verify_primitives_boilerplate_guard(repo_root, raw_errors)
         if snapshot_is_dir(repo_root / "exercises"):
             verify_lesson_exercise_anti_spoilers(repo_root, raw_errors)
             verify_cross_level_challenge_anti_spoilers(repo_root, raw_errors)
             verify_cross_level_drill_anti_spoilers(repo_root, raw_errors)
+            verify_drill_comment_spoilers(repo_root, raw_errors)
+            verify_lesson_prose_symbol_drift(repo_root, raw_errors)
+            verify_exercise_test_counts(repo_root, raw_errors)
+            raw_errors.extend(check_sloc_ceilings_zero_slack(repo_root))
             verify_exercise_readme_symbol_parity(
                 repo_root, raw_errors, crate_symbols_cache=exercise_symbol_cache
             )
         if snapshot_is_dir(repo_root / "examples"):
+            verify_example_error_enums_non_exhaustive(repo_root, raw_errors)
             verify_examples_readme_symbol_parity(
                 repo_root, raw_errors, example_symbols_cache=example_symbol_cache
             )
