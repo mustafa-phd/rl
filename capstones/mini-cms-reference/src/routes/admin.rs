@@ -130,7 +130,7 @@ pub(super) async fn admin_update_content(
     // Author is strictly scoped to own content at the SQL WHERE boundary (returns 404 on IDOR).
     let require_author = match actor.projection() {
         EditScope::Any => None,
-        EditScope::OwnOnly { author_id } => Some(author_id.as_str()),
+        EditScope::OwnOnly { author_id } => Some(author_id.as_ref()),
     };
     let actor = actor.actor();
 

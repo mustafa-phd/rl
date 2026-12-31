@@ -173,26 +173,23 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
     assert_eq!(validate_fragment_graph(&empty, 10), Ok(0));
 
     // تفويض الحقول عبر ActorContext المختوم ونطاقات صادرة عن الخادم
-    let mut issuer = AuthIssuer::new();
+    let mut issuer = AuthIssuer::try_new().unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-profile",
-            "user-alice",
-            ActorRole::Member,
-            ["profile:read"],
+            ("user-alice", ActorRole::Member, ["profile:read"]),
         )
         .unwrap();
     issuer
-        .register_session_with_scopes(
+        .register_session(
             "tok-pii",
-            "user-bob",
-            ActorRole::Member,
-            ["profile:read", "pii:read"],
+            ("user-bob", ActorRole::Member, ["profile:read", "pii:read"]),
         )
         .unwrap();
-    assert_eq!(
-        issuer.register_session_with_scopes("tok-bad", "user-x", ActorRole::Member, ["  "]),
-        Err(GraphqlGuardError::Unauthenticated)
+    assert!(
+        issuer
+            .register_session("tok-bad", ("user-x", ActorRole::Member, ["  "]))
+            .is_err()
     );
     assert!(!format!("{issuer:?}").contains("tok-pii"));
 

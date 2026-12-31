@@ -69,10 +69,10 @@ pub use injection_csrf::{
 };
 pub use modern_auth::{
     AssertionInput, EmailVerifyScope, FLAG_UP, FLAG_UV, INLINE_LABEL_CAP, InlineLabel,
-    OAuthMixUpError, OAuthMixUpGuard, PasskeyStatus, PasskeySyncMode, PasswordResetScope,
-    RecoveryError, RecoveryService, RememberMeError, RememberMeStore, ScopedToken, StoredPasskey,
-    TokenScope, TotpError, TotpReplayGuard, UserVerificationRequirement, WebAuthnError,
-    WebAuthnVerifier,
+    MAX_TOTP_SKEW_STEPS, OAuthMixUpError, OAuthMixUpGuard, PasskeyStatus, PasskeySyncMode,
+    PasswordResetScope, RecoveryError, RecoveryService, RememberMeError, RememberMeStore,
+    ScopedToken, StoredPasskey, TokenScope, TotpError, TotpMaxSkew, TotpReplayGuard,
+    UserVerificationRequirement, WebAuthnError, WebAuthnVerifier,
 };
 pub use policy::{
     Action, Capability, Classification, EntityRef, EnvironmentAttributes, MfaStatus, NetworkTrust,

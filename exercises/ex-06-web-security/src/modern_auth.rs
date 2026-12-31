@@ -262,10 +262,18 @@ impl fmt::Display for OAuthMixUpError {
 
 impl std::error::Error for OAuthMixUpError {}
 
+/// السقف الأقصى المسموح به لانحراف خطوات `TOTP` (`RFC 6238` §5.2: حتى `10` خطوات = `5` دقائق).
+pub const MAX_TOTP_SKEW_STEPS: u64 = 10;
+
 /// أخطاء حارس منع إعادة استخدام `TOTP` ([`TotpReplayGuard`]).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TotpError {
+    /// قيمة الانحراف الزمني `max_skew` تتجاوز السقف المسموح به (`MAX_TOTP_SKEW_STEPS`).
+    SkewOutOfBounds {
+        received_skew: u64,
+        max_allowed_skew: u64,
+    },
     /// الخطوة الزمنية لرمز `TOTP` خارج نافذة الانحراف المسموحة حول الوقت الحالي.
     StepOutOfWindow {
         current_step: u64,
@@ -286,6 +294,13 @@ pub enum TotpError {
 impl fmt::Display for TotpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SkewOutOfBounds {
+                received_skew,
+                max_allowed_skew,
+            } => write!(
+                f,
+                "TOTP max_skew {received_skew} exceeds maximum allowed skew of {max_allowed_skew} steps"
+            ),
             Self::StepOutOfWindow {
                 current_step,
                 max_skew,
@@ -308,6 +323,41 @@ impl fmt::Display for TotpError {
 }
 
 impl std::error::Error for TotpError {}
+
+/// نافذة انحراف خطوات `TOTP` المحقَّقة عند الإنشاء (`0..=MAX_TOTP_SKEW_STEPS`) وفق `RFC 6238`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TotpMaxSkew(u64);
+
+impl TotpMaxSkew {
+    /// الانحراف القياسي الموصى به في `RFC 6238` (§5.2): خطوة واحدة (`±30` ثانية).
+    pub const DEFAULT: Self = Self(1);
+
+    /// ينشئ [`TotpMaxSkew`] محقَّقًا أو يفشل مغلقًا بـ [`TotpError::SkewOutOfBounds`]
+    /// إذا تجاوزت `steps` الحد الأقصى [`MAX_TOTP_SKEW_STEPS`].
+    #[inline]
+    pub const fn try_new(steps: u64) -> Result<Self, TotpError> {
+        if steps > MAX_TOTP_SKEW_STEPS {
+            return Err(TotpError::SkewOutOfBounds {
+                received_skew: steps,
+                max_allowed_skew: MAX_TOTP_SKEW_STEPS,
+            });
+        }
+        Ok(Self(steps))
+    }
+
+    /// يعيد عدد خطوات الانحراف المحقَّق.
+    #[inline]
+    pub const fn steps(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for TotpMaxSkew {
+    #[inline]
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// أخطاء مدقّق `WebAuthn` / `Passkeys` ([`WebAuthnVerifier`]).
 #[non_exhaustive]

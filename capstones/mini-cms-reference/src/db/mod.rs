@@ -288,13 +288,11 @@ pub fn generate_random_id(prefix: &str) -> Result<String, CmsError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|err| CmsError::Internal(Cow::Owned(format!("OS CSPRNG unavailable: {err}"))))?;
+    let encoded = stack_buf_primitives::FixedAscii::<32>::from_lower_hex(&bytes);
     let mut hex = String::with_capacity(prefix.len() + 1 + 32);
     hex.push_str(prefix);
     hex.push('_');
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
+    hex.push_str(encoded.as_str());
     Ok(hex)
 }
 

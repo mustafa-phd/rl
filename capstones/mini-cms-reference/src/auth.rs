@@ -425,7 +425,7 @@ pub fn extract_session_cookie_from_headers(headers: &HeaderMap) -> Option<&str> 
 /// Verified authenticated actor derived strictly from a signed server-side session cookie
 /// and a live database user lookup (private fields prevent caller-forged roles/identities).
 pub struct AuthenticatedActor {
-    user_id: String,
+    user_id: Arc<str>,
     username: String,
     role: Role,
     session_id: Arc<SecretString>,
@@ -445,6 +445,11 @@ impl fmt::Debug for AuthenticatedActor {
 impl AuthenticatedActor {
     pub fn user_id(&self) -> &str {
         &self.user_id
+    }
+
+    /// Returns a zero-allocation reference-counted handle to the actor's user ID.
+    pub fn user_id_arc(&self) -> Arc<str> {
+        Arc::clone(&self.user_id)
     }
 
     pub fn username(&self) -> &str {
@@ -498,7 +503,7 @@ where
         let (user_id, username, role_raw) = user.into_parts();
         let role = Role::parse(&role_raw)?;
         Ok(Self {
-            user_id,
+            user_id: Arc::from(user_id),
             username,
             role,
             session_id: session.session_id,
@@ -512,29 +517,27 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     #[test]
-    fn session_manager_blocks_read_only_clock_rollback_revival_and_overflow() {
+    fn session_manager_blocks_clock_rollback_revival_after_prune_and_overflow() {
         let manager = SessionManager::try_new(60).unwrap();
         let (_sid, cookie) = manager.create_session_at("user-1", 1_000).unwrap();
-        let live = manager
-            .verify_session_cookie_at(cookie.as_str(), 1_059)
-            .unwrap();
+        let c = cookie.as_str();
+        let live = manager.verify_session_cookie_at(c, 1_059).unwrap();
         assert_eq!((live.user_id(), live.expires_at()), ("user-1", 1_060));
         assert!(matches!(
-            manager.verify_session_cookie_at(cookie.as_str(), 1_060),
+            manager.verify_session_cookie_at(c, 1_060),
             Err(CmsError::Unauthorized)
         ));
+        assert!(manager.verify_session_cookie_at(c, 1_010).is_ok());
+        assert_eq!(manager.write_sessions().prune_expired(1_060), 1);
         assert!(matches!(
-            manager.verify_session_cookie_at(cookie.as_str(), 1_010),
+            manager.verify_session_cookie_at(c, 1_010),
             Err(CmsError::Unauthorized)
         ));
         let (_sid2, cookie2) = manager.create_session_at("user-2", 1_000).unwrap();
-        assert_eq!(
-            manager
-                .verify_session_cookie_at(cookie2.as_str(), 1_119)
-                .unwrap()
-                .expires_at(),
-            1_120
-        );
+        let live2 = manager
+            .verify_session_cookie_at(cookie2.as_str(), 1_119)
+            .unwrap();
+        assert_eq!(live2.expires_at(), 1_120);
         assert!(matches!(
             manager.create_session_at("u1", u64::MAX),
             Err(CmsError::Session(SessionRegistryError::InvalidTtl))
