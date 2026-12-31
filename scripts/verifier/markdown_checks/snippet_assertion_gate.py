@@ -132,8 +132,8 @@ def _is_pure_literal_expr(expr: str) -> bool:
     return False
 
 
-def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str]]:
-    """Split a binary comparison `lhs <op> rhs` at top-level delimiter depth."""
+def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str, str, str]]:
+    """Split a binary op `lhs <op> rhs` at top-level delimiter depth, returning `(raw_l, raw_r, masked_l, masked_r)`."""
     dp = db = dc = 0
     op_len = len(op)
     n = len(masked)
@@ -158,9 +158,64 @@ def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str
             if op == "==" and (prev_ch in "=!<>:" or next_ch in "=>"):
                 i += 1
                 continue
-            return raw[:i].strip(), raw[i + op_len :].strip()
+            return (
+                raw[:i].strip(),
+                raw[i + op_len :].strip(),
+                masked[:i].strip(),
+                masked[i + op_len :].strip(),
+            )
         i += 1
     return None
+
+
+def _check_bool_expr_tautology(raw_expr: str, masked_expr: str) -> Tuple[bool, str]:
+    """Check whether a boolean expression in `assert!(...)` is a tautology."""
+    raw_expr = _strip_outer_parens(_normalize_ws(raw_expr))
+    masked_expr = _strip_outer_parens(_normalize_ws(masked_expr))
+    if raw_expr in ("true", "!false"):
+        return True, f"trivial tautology `assert!({raw_expr})`"
+    if _is_pure_literal_expr(raw_expr):
+        return True, f"constant-only assertion `assert!({raw_expr})`"
+    or_split = _split_top_level_binop(raw_expr, masked_expr, "||")
+    if or_split is not None:
+        lhs_r, rhs_r, lhs_m, rhs_m = or_split
+        l_taut, _ = _check_bool_expr_tautology(lhs_r, lhs_m)
+        r_taut, _ = _check_bool_expr_tautology(rhs_r, rhs_m)
+        if l_taut or r_taut:
+            return True, f"disjunctive tautology `assert!({raw_expr})`"
+        return False, ""
+    and_split = _split_top_level_binop(raw_expr, masked_expr, "&&")
+    if and_split is not None:
+        lhs_r, rhs_r, lhs_m, rhs_m = and_split
+        l_taut, _ = _check_bool_expr_tautology(lhs_r, lhs_m)
+        r_taut, _ = _check_bool_expr_tautology(rhs_r, rhs_m)
+        if l_taut and r_taut:
+            return True, f"conjunctive tautology `assert!({raw_expr})`"
+        return False, ""
+    for op in ("==", "<=", ">="):
+        split = _split_top_level_binop(raw_expr, masked_expr, op)
+        if split is not None:
+            lhs, rhs = _strip_outer_parens(split[0]), _strip_outer_parens(split[1])
+            if lhs == rhs:
+                return True, f"reflexive tautology `assert!({lhs} {op} {rhs})`"
+            if _is_pure_literal_expr(lhs) and _is_pure_literal_expr(rhs):
+                return True, f"constant-only comparison `assert!({lhs} {op} {rhs})`"
+    m_match = _MATCHES_MACRO_RE.match(masked_expr)
+    if m_match:
+        open_idx = m_match.end() - 1
+        open_ch = m_match.group(1)
+        end_after = skip_balanced_delims(masked_expr, open_idx, open_ch, _DELIM_CLOSE[open_ch])
+        if end_after is not None:
+            inner_r = raw_expr[open_idx + 1 : end_after - 1]
+            inner_m = masked_expr[open_idx + 1 : end_after - 1]
+            m_parts = _split_top_level_commas(inner_r, inner_m)
+            if len(m_parts) >= 2:
+                scrutinee, pattern = m_parts[0][0], m_parts[1][0]
+                if _strip_outer_parens(pattern) == "_":
+                    return True, f"wildcard tautology `assert!(matches!({scrutinee}, _))`"
+                if _is_pure_literal_expr(scrutinee):
+                    return True, f"constant-only `matches!` on `{scrutinee}`"
+    return False, ""
 
 
 def _check_tautology(
@@ -172,36 +227,7 @@ def _check_tautology(
     if not checked_raw:
         return True, f"empty `{macro_name}!` invocation"
     if macro_name == "assert":
-        raw_expr = _strip_outer_parens(_normalize_ws(checked_raw[0]))
-        masked_expr = _strip_outer_parens(_normalize_ws(checked_masked[0]))
-        if raw_expr in ("true", "!false"):
-            return True, f"trivial tautology `assert!({raw_expr})`"
-        if _is_pure_literal_expr(raw_expr):
-            return True, f"constant-only assertion `assert!({raw_expr})`"
-        for op in ("==", "<=", ">="):
-            split = _split_top_level_binop(raw_expr, masked_expr, op)
-            if split is not None:
-                lhs, rhs = _strip_outer_parens(split[0]), _strip_outer_parens(split[1])
-                if lhs == rhs:
-                    return True, f"reflexive tautology `assert!({lhs} {op} {rhs})`"
-                if _is_pure_literal_expr(lhs) and _is_pure_literal_expr(rhs):
-                    return True, f"constant-only comparison `assert!({lhs} {op} {rhs})`"
-        m_match = _MATCHES_MACRO_RE.match(masked_expr)
-        if m_match:
-            open_idx = m_match.end() - 1
-            open_ch = m_match.group(1)
-            end_after = skip_balanced_delims(masked_expr, open_idx, open_ch, _DELIM_CLOSE[open_ch])
-            if end_after is not None:
-                inner_r = raw_expr[open_idx + 1 : end_after - 1]
-                inner_m = masked_expr[open_idx + 1 : end_after - 1]
-                m_parts = _split_top_level_commas(inner_r, inner_m)
-                if len(m_parts) >= 2:
-                    scrutinee, pattern = m_parts[0][0], m_parts[1][0]
-                    if _strip_outer_parens(pattern) == "_":
-                        return True, f"wildcard tautology `assert!(matches!({scrutinee}, _))`"
-                    if _is_pure_literal_expr(scrutinee):
-                        return True, f"constant-only `matches!` on `{scrutinee}`"
-        return False, ""
+        return _check_bool_expr_tautology(checked_raw[0], checked_masked[0])
 
     if len(checked_raw) < 2:
         return True, f"incomplete `{macro_name}!` invocation"
@@ -286,6 +312,35 @@ def _bare_run_stmt_re(mod_name: str) -> re.Pattern[str]:
     return pat
 
 
+_RUN_CALL_EXPR_RE = re.compile(
+    r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+run\s*\(\s*\)(?:\s*\.\s*await)?"
+)
+_LET_RUN_BIND_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+run\s*\(\s*\)(?:\s*\.\s*await)?\s*;"
+)
+
+
+def _find_run_unit_vars(masked_body: str) -> Set[str]:
+    return set(_LET_RUN_BIND_RE.findall(masked_body))
+
+
+def _vacuous_run_unit_reason(a: _ParsedAssertion, run_unit_vars: Set[str]) -> Optional[str]:
+    if a.macro_name != "assert_eq" or len(a.checked_args_raw) < 2:
+        return None
+    lhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[0]))
+    rhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[1]))
+    if lhs in ("", "()"):
+        other = rhs
+    elif rhs in ("", "()"):
+        other = lhs
+    else:
+        return None
+    if _RUN_CALL_EXPR_RE.fullmatch(other) or other in run_unit_vars:
+        return f"vacuous `::run()` unit comparison `assert_eq!({lhs or '()'}, {rhs or '()'})`"
+    return None
+
+
 def _strip_bare_run_stmts(masked_body: str, mod_name: str) -> str:
     return _bare_run_stmt_re(mod_name).sub(";", masked_body)
 
@@ -322,7 +377,8 @@ def _body_asserts_snippet(
     mod_re = _mod_qualified_re(mod_name)
     imported_syms = file_imports.get(mod_name, set()) | local_imports.get(mod_name, set())
     body_idents = set(_IDENT_RE.findall(masked_body))
-    has_imported_use = bool(imported_syms and (imported_syms == {"*"} or (imported_syms & body_idents)))
+    explicit_syms = imported_syms - {"*"}
+    has_imported_use = bool(explicit_syms & body_idents)
     is_invoked = bool(mod_re.search(masked_body)) or has_imported_use
     if not is_invoked or not non_trivial_assertions:
         return is_invoked, False
@@ -333,10 +389,8 @@ def _body_asserts_snippet(
     if not has_substantive_use:
         return True, False
 
-    # Seed tainted identifiers with imported symbols from `mod_name`.
-    tainted: Set[str] = {s for s in imported_syms if s != "*"}
-    if "*" in imported_syms:
-        return True, True
+    # Seed tainted identifiers with explicitly imported symbols from `mod_name` (never glob `*`).
+    tainted: Set[str] = set(explicit_syms)
 
     # Nested `fn` declarations inside the test body that reference `mod_name::`
     for nfn in _NESTED_FN_RE.finditer(without_bare_run):
@@ -455,10 +509,13 @@ def verify_snippet_assertions(
                 continue
             raw_body, masked_body = pair
             assertions = _extract_assertions(raw_body, masked_body)
+            run_unit_vars = _find_run_unit_vars(masked_body)
             non_trivial: List[_ParsedAssertion] = []
             for a in assertions:
                 if a.is_tautology:
                     tautology_hits.append(f"`{fn_name}`: {a.tautology_reason}")
+                elif (run_reason := _vacuous_run_unit_reason(a, run_unit_vars)) is not None:
+                    tautology_hits.append(f"`{fn_name}`: {run_reason}")
                 else:
                     non_trivial.append(a)
             local_imports = _collect_imported_symbols_for_mod(masked_body)

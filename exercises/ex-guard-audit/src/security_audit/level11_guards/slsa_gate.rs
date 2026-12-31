@@ -1,16 +1,17 @@
 //! مدقّق بوابات SLSA/provenance المحصَّن ضد تجاوزات الـ AST (المسارات الوهمية، `match`/`matches!`،
 //! `.eq()`/`.starts_with()`، التعبيرات المنطقية المركّبة، ومعاملات `&bool`/`r#`).
 
-use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::symbol_resolver::{
     block_has_used_crypto_verifier, type_resolves_to_primitive_alias_first,
 };
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    last_type_ident, strip_raw_ident, strip_raw_ident_str, with_stripped_ident,
+    attrs_is_skipped_in_prod, last_type_ident, strip_raw_ident, strip_raw_ident_str,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, ImplItem, Item, Lit, Type};
+use syn::{BinOp, Expr, ImplItem, Item, Lit, TraitItem, Type};
 
 use super::super::{expr_last_ident, line_of, pat_ident, walk_all_fn_bodies, walk_items_cfg};
 use crate::security_audit::{SecurityAuditFinding, contains_ascii_case_insensitive};
@@ -283,8 +284,11 @@ fn has_slsa_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
     found
 }
 
+#[path = "slsa_gate/checks.rs"]
+mod checks;
 #[path = "slsa_gate/predicates.rs"]
 mod predicates;
+use checks::{check_fn_jwt_clock, check_fn_pae_and_dsse, collect_generic_signing_key_findings};
 use predicates::{
     block_has_slsa_crypto_verifier, call_is_plain_identity_eq, expr_is_caller_bool_gate,
     expr_is_slsa_identity, expr_is_str_lit_or_var, is_slsa_gate_fn, macro_is_slsa_matches_gate,
@@ -306,211 +310,43 @@ fn push(
     });
 }
 
-fn collect_generic_signing_key_findings(
-    items: &[Item],
-    skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
-    walk_items_cfg(items, skip_cfg_test, &mut |item| {
-        let Item::Impl(imp) = item else { return };
-        let generic = imp
-            .generics
-            .params
-            .iter()
-            .any(|p| matches!(p, syn::GenericParam::Type(_)));
-        let sig_key = imp.trait_.as_ref().is_some_and(|(_, p, _)| {
-            p.segments
-                .last()
-                .is_some_and(|s| with_stripped_ident(&s.ident, |n| n == "SigningKey"))
-        });
-        if !generic || !sig_key {
-            return;
-        }
-        for ii in &imp.items {
-            let ImplItem::Fn(m) = ii else { continue };
-            if !with_stripped_ident(&m.sig.ident, |n| n == "algorithm") {
-                continue;
-            }
-            let (mut refs_self, mut hardcoded) = (false, false);
-            let _ = walk_block_prunable(&m.block, true, |ev, _| {
-                if let AstEvent::Expr(Expr::Path(ep)) = ev {
-                    let s = &ep.path.segments;
-                    refs_self |= s.first().is_some_and(|seg| seg.ident == "self");
-                    hardcoded |= s.len() >= 2
-                        && s[s.len() - 2].ident == "SignatureAlgorithm"
-                        && s[s.len() - 1].ident != "Unknown";
-                }
-                WalkAction::Continue
-            });
-            if hardcoded && !refs_self {
-                let msg = "generic-signing-key-alg lint: generic `SigningKey::algorithm(&self)` hardcodes a `SignatureAlgorithm` variant instead of deriving or validating it from the wrapped signer's `scheme()`".to_owned();
-                push(
-                    findings,
-                    "generic_signing_key_hardcoded_alg",
-                    line_of(m.sig.ident.span()),
-                    "algorithm".to_owned(),
-                    msg,
-                );
-            }
-        }
-    });
-}
-
-fn check_fn_pae_and_dsse(
-    sig: &syn::Signature,
-    block: &syn::Block,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
-    let (mut has_payload, mut pae_param) = (false, None::<String>);
-    for arg in &sig.inputs {
-        if let syn::FnArg::Typed(pt) = arg
-            && type_is_u8_slice_ref(&pt.ty)
-            && let Some(raw) = pat_ident(&pt.pat)
-        {
-            match strip_raw_ident_str(&raw) {
-                "payload" | "raw_payload" | "body" | "statement" | "artifact_payload" => {
-                    has_payload = true;
-                }
-                c @ ("pae" | "pae_bytes" | "pre_auth" | "signing_input") => {
-                    pae_param = Some(c.to_owned());
-                }
-                _ => {}
-            }
-        }
-    }
-    if has_payload
-        && let Some(ref pae) = pae_param
-        && walk_block_prunable(block, true, |ev, _| {
-            if let AstEvent::Expr(Expr::MethodCall(mc)) = ev
-                && with_stripped_ident(&mc.method, |m| {
-                    matches!(
-                        m,
-                        "verify_strict"
-                            | "verify_slice"
-                            | "verify_signature"
-                            | "verify"
-                            | "verify_mac"
-                            | "verify_tag"
-                    )
-                })
-                && mc.args.iter().any(|a| {
-                    expr_last_ident(a).is_some_and(|id| strip_raw_ident_str(&id) == pae.as_str())
-                })
-            {
-                WalkAction::Break
-            } else {
-                WalkAction::Continue
-            }
-        })
-    {
-        let fn_name = strip_raw_ident(&sig.ident);
-        let msg = format!(
-            "slsa-unlinked-pae lint: `{fn_name}` accepts separate `payload` and `{pae}` slices and verifies `{pae}` directly; build DSSE PAE internally from `payload`"
-        );
-        let line = line_of(sig.ident.span());
-        push(findings, "slsa_unlinked_pae", line, fn_name, msg);
-    }
-    let is_enc = with_stripped_ident(&sig.ident, |n| {
-        matches!(
-            n,
-            "encode_canonical_fields" | "encode_policy_pae" | "encode_dsse_pae" | "build_dsse_pae"
-        ) || contains_ascii_case_insensitive(n, "dsse_pae")
-    });
-    if is_enc {
-        let (mut has_le, mut has_dsse) = (false, false);
-        let _ = walk_block_prunable(block, true, |ev, _| {
-            match ev {
-                AstEvent::Expr(Expr::MethodCall(mc))
-                    if with_stripped_ident(&mc.method, |m| m == "to_le_bytes") =>
-                {
-                    has_le = true;
-                }
-                AstEvent::Expr(Expr::Lit(el)) => match &el.lit {
-                    Lit::ByteStr(bs) if bs.value().starts_with(b"DSSEv1 ") => has_dsse = true,
-                    Lit::Str(ls) if ls.value().contains("DSSEv1 ") => has_dsse = true,
-                    _ => {}
-                },
-                AstEvent::Expr(Expr::Call(ec))
-                    if expr_last_ident(&ec.func).is_some_and(|id| {
-                        contains_ascii_case_insensitive(strip_raw_ident_str(&id), "dsse_pae")
-                    }) =>
-                {
-                    has_dsse = true;
-                }
-                _ => {}
-            }
-            WalkAction::Continue
-        });
-        if has_le || !has_dsse {
-            let fn_name = strip_raw_ident(&sig.ident);
-            let msg = format!(
-                "dsse-encoder-framing lint: `{fn_name}` must encode lengths with `u64::to_be_bytes()` (not `to_le_bytes()`) inside `\"DSSEv1 \"` PAE framing"
-            );
-            let line = line_of(sig.ident.span());
-            push(findings, "dsse_encoder_framing", line, fn_name, msg);
-        }
-    }
-}
-
-fn check_fn_jwt_clock(
-    sig: &syn::Signature,
-    block: &syn::Block,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
-    let has_clock = sig.inputs.iter().any(|arg| {
-        matches!(arg, syn::FnArg::Typed(pt) if pat_ident(&pt.pat).is_some_and(|r| {
-            matches!(strip_raw_ident_str(&r), "now_unix" | "now_secs" | "current_unix" | "clock_unix")
-        }))
-    });
-    if !has_clock {
-        return;
-    }
-    let (mut jwt_dec, mut no_exp, mut no_nbf, mut on_nbf) = (false, false, false, false);
-    let _ = walk_block_prunable(block, true, |ev, _| {
-        match ev {
-            AstEvent::Expr(Expr::Call(ec)) => {
-                if let Expr::Path(ep) = ec.func.as_ref() {
-                    let s = &ep.path.segments;
-                    jwt_dec |= s.len() >= 2
-                        && s[s.len() - 2].ident == "jsonwebtoken"
-                        && s[s.len() - 1].ident == "decode";
-                }
-            }
-            AstEvent::Expr(Expr::Assign(ea)) => {
-                if let Expr::Field(ef) = ea.left.as_ref()
-                    && let syn::Member::Named(f) = &ef.member
-                    && let Expr::Lit(el) = ea.right.as_ref()
-                    && let Lit::Bool(lb) = &el.lit
-                {
-                    no_exp |= f == "validate_exp" && !lb.value;
-                    no_nbf |= f == "validate_nbf" && !lb.value;
-                    on_nbf |= f == "validate_nbf" && lb.value;
-                }
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
-    if jwt_dec && (!no_exp || !no_nbf || on_nbf) {
-        let fn_name = strip_raw_ident(&sig.ident);
-        let msg = format!(
-            "jwt-split-clock lint: `{fn_name}` accepts `now_unix` while leaving wall-clock `validate_exp`/`validate_nbf` enabled in `jsonwebtoken::Validation`; set both to `false` and enforce claims against `now_unix`"
-        );
-        let line = line_of(sig.ident.span());
-        push(findings, "jwt_split_clock", line, fn_name, msg);
-    }
-}
-
 /// يدقّق بوابات SLSA/provenance عبر فحص عقد `syn::Expr` غير المقنّعة.
 #[must_use]
 pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
-    collect_generic_signing_key_findings(&parsed.file().items, skip_cfg_test, &mut findings);
-    walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        check_fn_pae_and_dsse(sig, block, &mut findings);
-        check_fn_jwt_clock(sig, block, &mut findings);
+    collect_generic_signing_key_findings(parsed, skip_cfg_test, &mut findings);
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| match item {
+        Item::Fn(func) => {
+            check_fn_pae_and_dsse(&func.sig, &func.block, walk_ctx.use_table, &mut findings);
+            check_fn_jwt_clock(&func.sig, &func.block, walk_ctx.use_table, &mut findings);
+        }
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
+                {
+                    check_fn_pae_and_dsse(&m.sig, &m.block, walk_ctx.use_table, &mut findings);
+                    check_fn_jwt_clock(&m.sig, &m.block, walk_ctx.use_table, &mut findings);
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
+                    && let Some(blk) = &m.default
+                {
+                    check_fn_pae_and_dsse(&m.sig, blk, walk_ctx.use_table, &mut findings);
+                    check_fn_jwt_clock(&m.sig, blk, walk_ctx.use_table, &mut findings);
+                }
+            }
+        }
+        _ => {}
     });
     if !parsed.may_have_slsa_tokens() {
         return findings;

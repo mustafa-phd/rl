@@ -432,9 +432,6 @@ fn struct_has_dto_derive(attrs: &[syn::Attribute]) -> bool {
 }
 
 fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn::Field) -> bool {
-    if !matches!(st.vis, Visibility::Public(_)) {
-        return true;
-    }
     if struct_has_dto_derive(&st.attrs) {
         return true;
     }
@@ -445,6 +442,7 @@ fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn
         || name.ends_with("Config")
         || name.ends_with("Options")
         || name.ends_with("Settings")
+        || name.ends_with("Entry")
     {
         return true;
     }

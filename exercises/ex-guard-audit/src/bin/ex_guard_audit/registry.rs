@@ -266,7 +266,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         false,
         audit_token_issuer_secret
     ),
-    rule_audit!("transport_typestate", audit_transport_typestate),
+    rule_audit_prod_default!("transport_typestate", audit_transport_typestate),
     rule_audit_prod_default!("ttl_store_hygiene", audit_ttl_store_hygiene),
     rule_audit_with_options!(
         "typestate",

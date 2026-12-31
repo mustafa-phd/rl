@@ -209,7 +209,7 @@ class TestWave7BLevel06SnippetSecurity(unittest.TestCase):
             self.assertTrue(any("%0d" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("GraphQL `#`" in e for e in bad_errors), bad_errors)
             self.assertTrue(any('"""' in e for e in bad_errors), bad_errors)
-            self.assertTrue(any("saturating_add" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("checked_add" in e for e in bad_errors), bad_errors)
             self.assertTrue(any("*exp >= now_unix" in e for e in bad_errors), bad_errors)
 
             good_md = (
@@ -218,7 +218,7 @@ class TestWave7BLevel06SnippetSecurity(unittest.TestCase):
                 'fn preflight_depth(q: &str, a: usize, b: usize) -> Result<usize, &\'static str> { let _ = (b\'#\', b\'\\\\\', b"\\"\\"\\""); Ok(1) }\n'
                 "trait MacVerifier { fn verify_hmac(&self, body: &[u8]) -> bool; }\n"
                 "struct WebhookGuard<M> { m: M }\n"
-                "impl<M: MacVerifier> WebhookGuard<M> { fn verify_webhook(&mut self, now_unix: i64, body: &[u8]) { let _ = (now_unix.saturating_add(60), self.m.verify_hmac(body)); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
+                "impl<M: MacVerifier> WebhookGuard<M> { fn verify_webhook(&mut self, now_unix: i64, body: &[u8]) { let _ = (now_unix.checked_add(60), self.m.verify_hmac(body)); self.seen.retain(|_, exp| *exp >= now_unix); } }\n"
                 "```\n"
             )
             good_errors: list[str] = []

@@ -36,19 +36,90 @@ pub(crate) fn is_include_macro_path(
     path: &syn::Path,
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
+    is_builtin_macro_path(path, "include", aliases)
+}
+
+fn is_builtin_macro_path(
+    path: &syn::Path,
+    target: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     let Some(last) = path.segments.last() else {
         return false;
     };
     crate::shared::with_raw_ident(&last.ident, |name| {
-        if name == "include" {
+        if name == target {
             return path.segments.len() == 1
                 || (path.segments.len() == 2
                     && crate::shared::with_raw_ident(&path.segments[0].ident, |first| {
                         matches!(first, "core" | "std")
                     }));
         }
-        path.segments.len() == 1 && alias_resolves_to(name, "include", aliases)
+        path.segments.len() == 1 && alias_resolves_to(name, target, aliases)
     })
+}
+
+const MAX_CONCAT_EVAL_DEPTH: usize = 16;
+
+fn eval_const_path_expr(
+    expr: &Expr,
+    aliases: &HashMap<String, Vec<String>>,
+    crate_root: Option<&Path>,
+    depth: usize,
+) -> Option<String> {
+    if depth > MAX_CONCAT_EVAL_DEPTH {
+        return None;
+    }
+    match expr {
+        Expr::Paren(p) => eval_const_path_expr(&p.expr, aliases, crate_root, depth + 1),
+        Expr::Group(g) => eval_const_path_expr(&g.expr, aliases, crate_root, depth + 1),
+        Expr::Lit(el) => match &el.lit {
+            Lit::Str(s) => Some(s.value()),
+            Lit::Char(c) => Some(c.value().to_string()),
+            Lit::Int(i) => Some(i.base10_digits().to_owned()),
+            Lit::Bool(b) => Some(b.value.to_string()),
+            _ => None,
+        },
+        Expr::Macro(em) => {
+            if is_builtin_macro_path(&em.mac.path, "concat", aliases) {
+                let args = em
+                    .mac
+                    .parse_body_with(
+                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
+                    )
+                    .ok()?;
+                let mut buf = String::new();
+                for arg in &args {
+                    let piece = eval_const_path_expr(arg, aliases, crate_root, depth + 1)?;
+                    buf.push_str(&piece);
+                }
+                return Some(buf);
+            }
+            if is_builtin_macro_path(&em.mac.path, "env", aliases) {
+                let key = em.mac.parse_body::<syn::LitStr>().ok()?;
+                if key.value() == "CARGO_MANIFEST_DIR" {
+                    return crate_root.and_then(|p| p.to_str().map(ToOwned::to_owned));
+                }
+                return None;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// يقيّم مسارًا ثابتًا داخل `include!(...)` بما في ذلك سلاسل النص المباشرة و`concat!(...)`
+/// المتداخلة و`env!("CARGO_MANIFEST_DIR")` مع حدّ عمق صارم، ويعيد `None` للتعابير غير القابلة للتقييم.
+pub(crate) fn eval_const_include_path(
+    mac: &syn::Macro,
+    aliases: &HashMap<String, Vec<String>>,
+    crate_root: Option<&Path>,
+) -> Option<String> {
+    if let Ok(lit) = mac.parse_body::<syn::LitStr>() {
+        return Some(lit.value());
+    }
+    let expr = mac.parse_body::<Expr>().ok()?;
+    eval_const_path_expr(&expr, aliases, crate_root, 0)
 }
 
 pub(crate) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {

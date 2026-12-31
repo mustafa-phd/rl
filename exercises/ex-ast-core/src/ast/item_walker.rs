@@ -48,6 +48,8 @@ impl ItemWalkOptions {
 pub struct ItemWalkContext<'a> {
     /// خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) النشطة عند هذا العنصر.
     pub aliases: &'a HashMap<String, Vec<String>>,
+    /// جدول الاستيرادات والأسماء المستعارة والاستيراد الشمولي الكامل النشط عند هذا العنصر.
+    pub use_table: &'a crate::index::UseAliasTable,
     /// معرّف النطاق الفريد (ملف / وحدة `mod` / كتلة دالة).
     /// تشترك عناصر `include!` و`Item::Macro` في `scope_id` النطاق الحاوي لها.
     pub scope_id: usize,

@@ -394,7 +394,7 @@ def _check_non_exhaustive_enum_guards(
                     continue
                 if "assert_non_exhaustive" in raw_text or "type_has_non_exhaustive" in raw_text:
                     guard_reqs.append(
-                        {"id": rel_rs_path, "source": raw_text, "checks": ["api_guard_calls"]}
+                        {"id": rel_rs_path, "source": raw_text, "checks": ["api_guard_calls"], "options": {"skip_cfg_test": False}}
                     )
                     req_to_crate[rel_rs_path] = crate_dir.name
 
@@ -406,7 +406,7 @@ def _check_non_exhaustive_enum_guards(
                 str(req["source"]),
                 ("api_guard_calls",),
                 require_inline_mod=False,
-                skip_cfg_test=True,
+                skip_cfg_test=False,
                 repo_root=repo_root,
             ):
                 if finding.get("kind") == "non_exhaustive":

@@ -271,8 +271,9 @@ def _verify_l06_05c_redirect_graphql_webhook(
     found_redirect = False
     found_preflight = False
     found_webhook = False
-    for block in rust_blocks:
-        code, raw = _lex_masked_and_raw(block.body)
+    lexed_blocks = [(b, *_lex_masked_and_raw(b.body)) for b in rust_blocks]
+    has_protocol_verifier = any("level_06_web_security::protocol" in c and "WebhookVerifier" in c for _, c, _ in lexed_blocks)
+    for block, code, raw in lexed_blocks:
         if "fn safe_redirect_path(" in code:
             found_redirect = True
             if not ("is_ascii_hexdigit()" in code and "is_control()" in code and "is_whitespace()" in code):
@@ -282,7 +283,6 @@ def _verify_l06_05c_redirect_graphql_webhook(
                             f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                             f"`safe_redirect_path` must reject encoded CRLF `{enc}` or use iterative percent decoding"
                         )
-
         if "fn preflight_depth(" in code:
             found_preflight = True
             if "b'#'" not in raw and "'#'" not in raw:
@@ -300,15 +300,14 @@ def _verify_l06_05c_redirect_graphql_webhook(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                     '`preflight_depth` must lex GraphQL triple-quoted block strings (`"""..."""`)'
                 )
-
         if "level_06_web_security::protocol" in code and "WebhookVerifier" in code:
             found_webhook = True
         elif "struct WebhookGuard" in code or "fn verify_webhook(" in code:
             found_webhook = True
-            if "saturating_add" not in code:
+            if not has_protocol_verifier and ("saturating_add" in code or ("checked_add" not in code and "FutureDeadline::after" not in code)):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
-                    "`WebhookGuard::verify_webhook` must anchor nonce expiry with `saturating_add`"
+                    "`WebhookGuard::verify_webhook` must use checked deadline arithmetic (`checked_add` or `FutureDeadline::after`), not `saturating_add`"
                 )
             if not re.search(r"\*exp\s*>=\s*now_unix", code):
                 errors.append(

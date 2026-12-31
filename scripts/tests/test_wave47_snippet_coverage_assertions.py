@@ -218,6 +218,55 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
             verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertEqual(errors, [])
 
+    def test_wave49_rejects_glob_import_unit_smoke_and_disjunctive_tautologies(self) -> None:
+        cases = [
+            (
+                "glob_import_unrelated_assert",
+                "use l11_intro::*;\n#[test]\nfn t() {\n    let _ = longest_slice;\n    let other = 2 + 2;\n    assert_eq!(other, 4);\n}\n",
+                "not included/tested",
+            ),
+            (
+                "direct_unit_assert_eq",
+                "#[test]\nfn t() {\n    let _ = longest_slice;\n    assert_eq!(l11_intro::run(), ());\n}\n",
+                "tautological assertion",
+            ),
+            (
+                "bound_unit_assert_eq",
+                "#[test]\nfn t() {\n    let _ = longest_slice;\n    let r = l11_intro::run();\n    assert_eq!(r, ());\n}\n",
+                "tautological assertion",
+            ),
+            (
+                "or_true_tautology",
+                "#[test]\nfn t() {\n    let _ = longest_slice;\n    let x = l11_intro::run();\n    assert!(x == x || true);\n}\n",
+                "tautological assertion",
+            ),
+            (
+                "flag_or_true_tautology",
+                "#[test]\nfn t() {\n    let _ = longest_slice;\n    assert!(l11_intro::flag() || true);\n}\n",
+                "tautological assertion",
+            ),
+        ]
+        for label, test_body, expected_substr in cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = pathlib.Path(tmp)
+                    _write_minimal_track_and_crate(
+                        root,
+                        "level-01-foundations",
+                        "examples/level-01-basics",
+                        {"01-intro.md": "# Intro\n```rust\nlet x = 1;\n```\n"},
+                        'fn main() { let _ = [SnippetSpec::new("l11_intro", "01-intro.md", &["let x = 1;"])]; }\n',
+                        "use level_01_basics::longest_slice;\n"
+                        'include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));\n'
+                        + test_body,
+                    )
+                    errors: list[str] = []
+                    verify_curriculum_snippet_harness_coverage(root, errors)
+                    self.assertTrue(
+                        any(expected_substr in e for e in errors),
+                        f"case {label}: expected `{expected_substr}`, got: {errors}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
