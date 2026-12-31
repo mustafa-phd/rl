@@ -162,8 +162,9 @@ fn blinded_session_registry_defaults_and_wall_clock_helpers_work_and_fail_closed
         None
     );
 
-    // Session registered in the distant past on a fresh registry must be rejected by verify_now
-    // (and stay rejected even if a subsequent lookup passes a rolled-back timestamp).
+    // Session registered in the distant past on a fresh registry must be rejected by read-only
+    // verify_now without mutating the watermark; explicit maintenance prune advances the watermark
+    // and blocks rollback revival.
     let mut past_reg =
         BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_defaults()
             .expect("OS CSPRNG available");
@@ -176,6 +177,8 @@ fn blinded_session_registry_defaults_and_wall_clock_helpers_work_and_fail_closed
             .expect("verify_now on expired session must succeed"),
         None
     );
+    assert_eq!(past_reg.watermark(), Some(1_000));
+    assert_eq!(past_reg.prune_expired(1_060), 1);
     assert_eq!(past_reg.verify("tok-past", 1_010), None);
 
     assert_eq!(
@@ -372,12 +375,16 @@ fn blinded_session_registry_blocks_read_only_rollback_revival_and_u64_max_overfl
         BlindedSessionRegistry::<TestSessionDomain, u64>::try_with_capacity(4, 60).unwrap();
     registry.register_with_ttl("tok-1", 7, 1_000, 60).unwrap();
 
-    // Read-only verify at expiry boundary advances the atomic monotonic watermark to 1_060.
+    // Read-only verify at expiry boundary returns None WITHOUT mutating the watermark.
     assert_eq!(registry.verify("tok-1", 1_060), None);
+    assert_eq!(registry.watermark(), Some(1_000));
     assert_eq!(
         registry.verify_status("tok-1", 1_059),
-        SessionStatus::Expired
+        SessionStatus::Live(&7)
     );
+
+    // Explicit maintenance prune at expiry boundary advances watermark to 1_060 and blocks rollback.
+    assert_eq!(registry.prune_expired(1_060), 1);
     assert_eq!(registry.verify("tok-1", 1_001), None);
     assert_eq!(registry.watermark(), Some(1_060));
 
@@ -407,8 +414,8 @@ fn blinded_session_registry_blocks_read_only_rollback_revival_and_u64_max_overfl
     // clear() drops all sessions while strictly preserving the monotonic watermark.
     registry.clear();
     assert!(registry.is_empty());
-    assert_eq!(registry.watermark(), Some(1_210));
-    assert_eq!(registry.effective_now(500), 1_210);
+    assert_eq!(registry.watermark(), Some(1_200));
+    assert_eq!(registry.effective_now(500), 1_200);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use token_primitives::{
     constant_time_dummy_digest_eq,
 };
 use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{AtomicMonotonicWatermark, OverflowPolicy, TtlEntry};
+use ttl_store::{AtomicMonotonicWatermark, OverflowPolicy, PendingAtomicWatermarkGuard, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::key_domains::ApiKeyDomain;
@@ -332,6 +332,12 @@ impl ApiKeyStore {
         self.records.max_entries()
     }
 
+    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
+    #[inline]
+    pub fn watermark(&self) -> Option<u64> {
+        self.clock_watermark.current()
+    }
+
     /// يقلّم جميع المفاتيح المنتهية صلاحيتها عند اللحظة `now_unix` بزمن `O(k log n)` ويعيد عدد السجلات المُزالة.
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
         let effective_now = self.clock_watermark.observe(now_unix);
@@ -349,13 +355,34 @@ impl ApiKeyStore {
         expires_at_unix: Option<u64>,
         now_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        let effective_now = now_unix.map(|raw_now| self.clock_watermark.observe(raw_now));
-        if let Some(now) = effective_now
+        let staged = now_unix.map(|t| self.clock_watermark.stage(t));
+        let eff_now = staged
+            .as_ref()
+            .map(PendingAtomicWatermarkGuard::effective_now);
+        if let Some(now) = eff_now
             && expires_at_unix.is_some_and(|exp| exp <= now)
         {
             return Err(ApiKeyError::Expired);
         }
         let key_id_str = key_id.as_str();
+        let is_dup = eff_now.map_or_else(
+            || self.records.contains_key(key_id_str),
+            |now| self.records.contains_live(key_id_str, now),
+        );
+        if is_dup {
+            return Err(ApiKeyError::DuplicateKeyId);
+        }
+        let can_fit = self.records.contains_key(key_id_str)
+            || (self.records.max_entries() > 0
+                && (self.records.len() < self.records.max_entries()
+                    || eff_now.is_some_and(|now| {
+                        self.records
+                            .earliest_live_expiry()
+                            .is_some_and(|exp| exp <= now)
+                    })));
+        if !can_fit {
+            return Err(ApiKeyError::CapacityExceeded);
+        }
         let mut secret_b64_buf = Zeroizing::new([0u8; API_KEY_SECRET_B64_LEN]);
         let secret_b64 = base64url_encode_into(secret_entropy, secret_b64_buf.as_mut())
             .map_err(|_| ApiKeyError::MalformedFormat)?;
@@ -369,27 +396,21 @@ impl ApiKeyStore {
             scopes,
             status: ApiKeyStatus::Active { expires_at_unix },
         };
-
-        let entry = match effective_now {
+        let entry = match eff_now {
             Some(now) => self.records.entry_live(key_id_str, now),
             None => self.records.entry(key_id_str),
         };
-        match entry {
+        let _ = match entry {
             TtlEntry::Occupied(_) => return Err(ApiKeyError::DuplicateKeyId),
-            TtlEntry::Vacant(vacant) => match expires_at_unix {
-                Some(exp) => {
-                    vacant
-                        .insert(record, exp)
-                        .map_err(|_| ApiKeyError::CapacityExceeded)?;
-                }
-                None => {
-                    vacant
-                        .insert_permanent(record)
-                        .map_err(|_| ApiKeyError::CapacityExceeded)?;
-                }
-            },
+            TtlEntry::Vacant(v) => match expires_at_unix {
+                Some(exp) => v.insert(record, exp),
+                None => v.insert_permanent(record),
+            }
+            .map_err(|_| ApiKeyError::CapacityExceeded)?,
+        };
+        if let Some(guard) = staged {
+            let _ = guard.commit();
         }
-
         let mut raw_key =
             String::with_capacity(env_str.len() + 1 + key_id_str.len() + 1 + secret_b64.len());
         raw_key.push_str(env_str);
@@ -410,7 +431,7 @@ impl ApiKeyStore {
         scopes: &[ApiKeyScope],
         expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        let scopes: Arc<HashSet<ApiKeyScope>> = Arc::new(scopes.iter().cloned().collect());
+        let scopes = Arc::new(scopes.iter().cloned().collect());
         self.insert_new_key(
             env_prefix,
             key_id,
@@ -434,7 +455,7 @@ impl ApiKeyStore {
         expires_at_unix: Option<u64>,
         now_unix: u64,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        let scopes: Arc<HashSet<ApiKeyScope>> = Arc::new(scopes.iter().cloned().collect());
+        let scopes = Arc::new(scopes.iter().cloned().collect());
         self.insert_new_key(
             env_prefix,
             key_id,
@@ -461,31 +482,26 @@ impl ApiKeyStore {
             parsed.key_id,
             parsed.secret,
         );
-
         let Some(record) = self.records.get(parsed.key_id) else {
-            // مقارنة وهمية ثابتة الزمن عند غياب key_id لإخفاء وجود المفتاح وإرجاع خطأ واحد معتم
             let _ = constant_time_dummy_digest_eq(&candidate);
             return Err(ApiKeyError::InvalidKey);
         };
-
-        let mac_matches = bool::from(candidate.ct_eq(&record.digest));
-        if !mac_matches || record.env_prefix != parsed.env_prefix {
+        if !bool::from(candidate.ct_eq(&record.digest)) || record.env_prefix != parsed.env_prefix {
             return Err(ApiKeyError::InvalidKey);
         }
-
         let effective_now = self.clock_watermark.observe(now_unix);
         match record.status {
             ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
-            ApiKeyStatus::Active { expires_at_unix } => {
-                if expires_at_unix.is_some_and(|exp| effective_now >= exp) {
-                    return Err(ApiKeyError::Expired);
-                }
+            ApiKeyStatus::Active { expires_at_unix }
+                if expires_at_unix.is_some_and(|exp| effective_now >= exp) =>
+            {
+                return Err(ApiKeyError::Expired);
             }
+            ApiKeyStatus::Active { .. } => {}
         }
         if !record.scopes.contains(required_scope) {
             return Err(ApiKeyError::MissingScope);
         }
-
         Ok(VerifiedApiKey {
             key_id: &record.key_id,
             owner_id: &record.owner_id,
@@ -506,7 +522,8 @@ impl ApiKeyStore {
         new_expires_at_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
         let parsed_new_id = ApiKeyId::parse(new_key_id)?;
-        let candidate = self.clock_watermark.effective_now(now_unix);
+        let staged = self.clock_watermark.stage(now_unix);
+        let candidate = staged.effective_now();
         let grace_exp = candidate
             .checked_add(grace_window_secs)
             .ok_or(ApiKeyError::ClockOverflow)?;
@@ -519,22 +536,17 @@ impl ApiKeyStore {
                 .get(old_key_id)
                 .ok_or(ApiKeyError::UnknownKeyId)?;
             match old.status {
-                ApiKeyStatus::Revoked => {
-                    let _ = self.clock_watermark.observe(now_unix);
-                    return Err(ApiKeyError::Revoked);
-                }
+                ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
                 ApiKeyStatus::Active { expires_at_unix }
                     if expires_at_unix.is_some_and(|exp| candidate >= exp) =>
                 {
-                    let _ = self.clock_watermark.observe(now_unix);
                     return Err(ApiKeyError::Expired);
                 }
                 ApiKeyStatus::Active { .. } => {}
             }
             if self
                 .records
-                .get_live(parsed_new_id.as_str(), candidate)
-                .is_some()
+                .contains_live(parsed_new_id.as_str(), candidate)
             {
                 return Err(ApiKeyError::DuplicateKeyId);
             }
@@ -544,8 +556,7 @@ impl ApiKeyStore {
                 Arc::clone(&old.scopes),
             )
         };
-
-        let _ = self.clock_watermark.observe(now_unix);
+        drop(staged);
         let issued = self.insert_new_key(
             env_prefix,
             &parsed_new_id,
@@ -553,23 +564,15 @@ impl ApiKeyStore {
             new_secret_entropy,
             scopes,
             new_expires_at_unix,
-            Some(now_unix),
+            Some(candidate),
         )?;
-
-        if let Some(mut occ) = self.records.occupied_entry(old_key_id) {
-            let updated_exp = match &mut occ.get_mut().status {
-                ApiKeyStatus::Active { expires_at_unix } => {
-                    let next = Some(expires_at_unix.map_or(grace_exp, |prev| prev.min(grace_exp)));
-                    *expires_at_unix = next;
-                    next
-                }
-                ApiKeyStatus::Revoked => None,
-            };
-            if updated_exp.is_some() {
-                occ.update_expiry(updated_exp);
-            }
+        if let Some(mut occ) = self.records.occupied_entry(old_key_id)
+            && let ApiKeyStatus::Active { expires_at_unix } = &mut occ.get_mut().status
+        {
+            let next = Some(expires_at_unix.map_or(grace_exp, |prev| prev.min(grace_exp)));
+            *expires_at_unix = next;
+            occ.update_expiry(next);
         }
-
         Ok(issued)
     }
 

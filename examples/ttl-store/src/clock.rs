@@ -240,6 +240,45 @@ impl MonotonicWatermark {
         self.last_seen = Some(candidate);
         Ok((candidate, deadline))
     }
+
+    /// يجهّز حارس تثبيت مرحليًا يحسب الطابع الفعّال دون تعديل العلامة المائية حتى استدعاء [`PendingWatermarkGuard::commit`].
+    #[inline]
+    pub fn stage(&mut self, raw_now_unix: u64) -> PendingWatermarkGuard<'_> {
+        let effective_now = self.effective_now(raw_now_unix);
+        PendingWatermarkGuard {
+            watermark: self,
+            effective_now,
+        }
+    }
+}
+
+/// حارس تثبيت مرحلي لـ [`MonotonicWatermark`] يحسب `effective_now` عند الإنشاء ولا يقدّم العلامة المائية
+/// إلا عند استدعاء [`Self::commit`]؛ إسقاط الحارس عند أي خطأ مبكر يُبقي العلامة المائية دون تغيير.
+#[must_use = "drop without commit leaves the monotonic watermark unchanged"]
+#[derive(Debug)]
+pub struct PendingWatermarkGuard<'a> {
+    watermark: &'a mut MonotonicWatermark,
+    effective_now: u64,
+}
+
+impl PendingWatermarkGuard<'_> {
+    /// يعيد الطابع الزمني الفعّال المحسوب عند التجهيز دون تعديل العلامة المائية.
+    #[inline]
+    pub const fn effective_now(&self) -> u64 {
+        self.effective_now
+    }
+
+    /// يحسب موعد انتهاء مستقبليًا مُتحقَّقًا منه انطلاقًا من `effective_now` دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_deadline(&self, ttl_secs: u64) -> Result<FutureDeadline, ClockError> {
+        FutureDeadline::after(self.effective_now, ttl_secs).ok_or(ClockError::ClockOverflow)
+    }
+
+    /// يثبّت الطابع الفعّال في العلامة المائية الرتيبة ويستهلك الحارس.
+    #[inline]
+    pub fn commit(self) -> u64 {
+        self.watermark.observe(self.effective_now)
+    }
 }
 
 /// علامة مائية زمنية رتيبة ذرّية (`AtomicMonotonicWatermark`) مبنية فوق [`AtomicU64`]
@@ -333,6 +372,44 @@ impl AtomicMonotonicWatermark {
                 Err(actual) => current = actual,
             }
         }
+    }
+
+    /// يجهّز حارس تثبيت مرحليًا يحسب الطابع الفعّال دون تعديل العلامة المائية الذرّية حتى [`PendingAtomicWatermarkGuard::commit`].
+    #[inline]
+    pub fn stage(&self, raw_now_unix: u64) -> PendingAtomicWatermarkGuard<'_> {
+        let effective_now = self.effective_now(raw_now_unix);
+        PendingAtomicWatermarkGuard {
+            watermark: self,
+            effective_now,
+        }
+    }
+}
+
+/// حارس تثبيت مرحلي لـ [`AtomicMonotonicWatermark`] لا يقدّم العلامة المائية الذرّية إلا عند [`Self::commit`].
+#[must_use = "drop without commit leaves the atomic monotonic watermark unchanged"]
+#[derive(Debug)]
+pub struct PendingAtomicWatermarkGuard<'a> {
+    watermark: &'a AtomicMonotonicWatermark,
+    effective_now: u64,
+}
+
+impl PendingAtomicWatermarkGuard<'_> {
+    /// يعيد الطابع الزمني الفعّال المحسوب عند التجهيز دون تعديل العلامة المائية.
+    #[inline]
+    pub const fn effective_now(&self) -> u64 {
+        self.effective_now
+    }
+
+    /// يحسب موعد انتهاء مستقبليًا مُتحقَّقًا منه انطلاقًا من `effective_now` دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_deadline(&self, ttl_secs: u64) -> Result<FutureDeadline, ClockError> {
+        FutureDeadline::after(self.effective_now, ttl_secs).ok_or(ClockError::ClockOverflow)
+    }
+
+    /// يثبّت الطابع الفعّال ذرّيًا في العلامة المائية الرتيبة ويستهلك الحارس.
+    #[inline]
+    pub fn commit(self) -> u64 {
+        self.watermark.observe(self.effective_now)
     }
 }
 

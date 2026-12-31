@@ -203,6 +203,24 @@ impl RecoveryService {
         self.session_versions.len()
     }
 
+    /// يعيد العلامة المائية الرتيبة لمخزن الرموز المستهلَكة.
+    #[inline]
+    pub fn used_tokens_watermark(&self) -> Option<u64> {
+        self.used_tokens.watermark()
+    }
+
+    /// يعيد العلامة المائية الرتيبة لمخزن رموز تفعيل البريد النشطة.
+    #[inline]
+    pub fn active_email_verifies_watermark(&self) -> Option<u64> {
+        self.active_email_verifies.watermark()
+    }
+
+    /// يعيد العلامة المائية الرتيبة لمخزن رموز إعادة تعيين كلمة المرور النشطة.
+    #[inline]
+    pub fn active_password_resets_watermark(&self) -> Option<u64> {
+        self.active_password_resets.watermark()
+    }
+
     fn issue_scoped_token_at<S, D>(
         used_tokens: &mut MonotonicKeyedTtlStore<RecoveryUsedTokenDomain, Zeroizing<()>>,
         active_tokens: &mut MonotonicKeyedTtlStore<D, CtDigest32>,
@@ -216,47 +234,45 @@ impl RecoveryService {
         S: TokenScope,
         D: KeyDomain,
     {
-        let deadline = active_tokens
-            .try_deadline_for(now_unix, ttl_secs)
-            .map_err(|_| RecoveryError::InvalidTtl)?;
-        let effective_now = active_tokens.effective_now(now_unix);
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return Err(RecoveryError::EmptyTokenOrParameter);
         }
+        let active_staged = active_tokens.stage(now_unix);
+        let deadline = active_staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| RecoveryError::InvalidTtl)?;
+        let effective_now = active_staged.effective_now();
         let token_id = SecretString::new(format!("{prefix}:{user_id}:{trimmed}"));
         let token_digest = Self::digest_token(token_id.as_str());
         let user_key = user_id.to_be_bytes();
 
-        used_tokens.prune_expired(effective_now);
-        if used_tokens.contains_live(token_digest.as_slice(), effective_now) {
+        let used_staged = used_tokens.stage(effective_now);
+        if used_staged.contains_live(token_digest.as_slice()) {
             return Err(RecoveryError::TokenAlreadyConsumed);
         }
 
-        match active_tokens.entry_live(&user_key, effective_now) {
-            TtlEntry::Occupied(mut occ) => {
-                if bool::from(occ.get().ct_eq(&token_digest)) {
-                    return Err(RecoveryError::DuplicateRecoveryToken);
-                }
-                let used_deadline = used_tokens
-                    .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs))
-                    .map_err(|_| RecoveryError::InvalidTtl)?;
-                let used_now = used_tokens.effective_now(effective_now);
-                used_tokens
-                    .insert(
-                        occ.get().as_slice(),
-                        Zeroizing::new(()),
-                        used_deadline.as_unix(),
-                        used_now,
-                    )
-                    .map_err(|_| RecoveryError::CapacityExceeded)?;
-                *occ.get_mut() = token_digest;
-                occ.update_expiry(Some(deadline.as_unix()));
+        if let Some(existing_digest) = active_staged.get_live(&user_key) {
+            if bool::from(existing_digest.ct_eq(&token_digest)) {
+                return Err(RecoveryError::DuplicateRecoveryToken);
             }
-            TtlEntry::Vacant(vac) => {
-                vac.insert_deadline(token_digest, deadline)
-                    .map_err(|_| RecoveryError::CapacityExceeded)?;
-            }
+            let used_deadline = used_staged
+                .try_deadline(DEFAULT_USED_TOKEN_TTL_SECS.max(ttl_secs))
+                .map_err(|_| RecoveryError::InvalidTtl)?;
+            let old_digest = existing_digest.clone();
+            used_staged
+                .commit_insert_deadline(old_digest.as_slice(), Zeroizing::new(()), used_deadline)
+                .map_err(|_| RecoveryError::CapacityExceeded)?;
+            let _ = active_staged.commit_update_with_expiry(
+                &user_key,
+                Some(deadline.as_unix()),
+                |digest| *digest = token_digest,
+            );
+        } else {
+            drop(used_staged);
+            active_staged
+                .commit_insert_deadline(&user_key, token_digest, deadline)
+                .map_err(|_| RecoveryError::CapacityExceeded)?;
         }
 
         Ok(ScopedToken {
@@ -345,33 +361,26 @@ impl RecoveryService {
         let token_digest = Self::digest_token(token.token_id());
         let user_key = token.user_id.to_be_bytes();
 
-        let effective_now = self.active_email_verifies.effective_now(now_unix);
-        let used_deadline = self
-            .used_tokens
-            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
+        let active_staged = self.active_email_verifies.stage(now_unix);
+        let effective_now = active_staged.effective_now();
+        let used_staged = self.used_tokens.stage(effective_now);
+        let used_deadline = used_staged
+            .try_deadline(DEFAULT_USED_TOKEN_TTL_SECS)
             .map_err(|_| RecoveryError::InvalidTtl)?;
-        let TtlEntry::Occupied(active_occ) = self
-            .active_email_verifies
-            .entry_live(&user_key, effective_now)
-        else {
+        let Some(active_digest) = active_staged.get_live(&user_key) else {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         };
-        if !bool::from(active_occ.get().ct_eq(&token_digest)) {
+        if !bool::from(active_digest.ct_eq(&token_digest)) {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
-
-        let used_now = self.used_tokens.effective_now(effective_now);
-        let TtlEntry::Vacant(used_vac) = self
-            .used_tokens
-            .entry_live(token_digest.as_slice(), used_now)
-        else {
+        if used_staged.contains_live(token_digest.as_slice()) {
             return Err(RecoveryError::TokenAlreadyConsumed);
-        };
+        }
 
-        used_vac
-            .insert_deadline(Zeroizing::new(()), used_deadline)
+        used_staged
+            .commit_insert_deadline(token_digest.as_slice(), Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
-        active_occ.remove();
+        let _ = active_staged.commit_remove(&user_key);
 
         Ok(token.user_id)
     }
@@ -396,28 +405,21 @@ impl RecoveryService {
         let token_digest = Self::digest_token(token.token_id());
         let user_key = token.user_id.to_be_bytes();
 
-        let effective_now = self.active_password_resets.effective_now(now_unix);
-        let used_deadline = self
-            .used_tokens
-            .try_deadline_for(effective_now, DEFAULT_USED_TOKEN_TTL_SECS)
+        let active_staged = self.active_password_resets.stage(now_unix);
+        let effective_now = active_staged.effective_now();
+        let used_staged = self.used_tokens.stage(effective_now);
+        let used_deadline = used_staged
+            .try_deadline(DEFAULT_USED_TOKEN_TTL_SECS)
             .map_err(|_| RecoveryError::InvalidTtl)?;
-        let TtlEntry::Occupied(active_occ) = self
-            .active_password_resets
-            .entry_live(&user_key, effective_now)
-        else {
+        let Some(active_digest) = active_staged.get_live(&user_key) else {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         };
-        if !bool::from(active_occ.get().ct_eq(&token_digest)) {
+        if !bool::from(active_digest.ct_eq(&token_digest)) {
             return Err(RecoveryError::TokenRevokedOrUnknown);
         }
-
-        let used_now = self.used_tokens.effective_now(effective_now);
-        let TtlEntry::Vacant(used_vac) = self
-            .used_tokens
-            .entry_live(token_digest.as_slice(), used_now)
-        else {
+        if used_staged.contains_live(token_digest.as_slice()) {
             return Err(RecoveryError::TokenAlreadyConsumed);
-        };
+        }
 
         let session_store_full = self.session_versions.len() >= self.session_versions.max_entries();
         let session_entry = self.session_versions.entry(&user_key);
@@ -425,10 +427,10 @@ impl RecoveryService {
             return Err(RecoveryError::CapacityExceeded);
         }
 
-        used_vac
-            .insert_deadline(Zeroizing::new(()), used_deadline)
+        used_staged
+            .commit_insert_deadline(token_digest.as_slice(), Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
-        active_occ.remove();
+        let _ = active_staged.commit_remove(&user_key);
 
         let new_version = match session_entry {
             TtlEntry::Occupied(mut occ) => {

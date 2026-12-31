@@ -34,39 +34,112 @@ fn verify_advances_atomic_watermark_after_mac_and_blocks_rollback_resurrection()
 }
 
 #[test]
-fn rotate_with_grace_advances_watermark_before_returning_expired_or_revoked() {
-    let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0xE2; 32])).unwrap();
-    let expiring = issue_live(&mut store, "k-exp", "svc", &[0x31; 32], "r", Some(1_100)).unwrap();
+fn rejected_issue_at_and_rotate_with_grace_preserve_watermark_and_live_keys() {
+    let mut store = ApiKeyStore::try_with_capacity(ApiKeyPepper::new([0xE2; 32]), 2).unwrap();
+    let k1 = store
+        .issue_at(
+            EnvPrefix::Live,
+            &kid("k-live"),
+            &owner("svc"),
+            &[0x31; 32],
+            &[scope("r")],
+            Some(2_000),
+            1_000,
+        )
+        .unwrap();
+    let _k2 = store
+        .issue_at(
+            EnvPrefix::Live,
+            &kid("k-rev"),
+            &owner("svc"),
+            &[0x32; 32],
+            &[scope("r")],
+            Some(2_000),
+            1_000,
+        )
+        .unwrap();
+    store.revoke("k-rev").unwrap();
+    assert_eq!(store.watermark(), Some(1_000));
 
-    // rotate_with_grace at t=1200 returns Expired and advances the watermark.
+    // Rejected issue_at branches with future timestamps must preserve watermark and live keys.
     assert_eq!(
         store
-            .rotate_with_grace("k-exp", "k-exp-2", &[0x32; 32], 1_200, 300, Some(5_000))
+            .issue_at(
+                EnvPrefix::Live,
+                &kid("k-exp"),
+                &owner("svc"),
+                &[0x33; 32],
+                &[scope("r")],
+                Some(5_000),
+                9_999,
+            )
             .unwrap_err(),
         ApiKeyError::Expired
     );
-    // Clock rollback to t=1050 must still reject the expired key.
     assert_eq!(
-        store.verify(expiring.expose_once(), "r", 1_050),
-        Err(ApiKeyError::Expired)
+        store
+            .issue_at(
+                EnvPrefix::Live,
+                &kid("k-live"),
+                &owner("svc"),
+                &[0x34; 32],
+                &[scope("r")],
+                Some(9_999),
+                1_500,
+            )
+            .unwrap_err(),
+        ApiKeyError::DuplicateKeyId
     );
-
-    // rotate_with_grace on a revoked key at t=1200 also advances watermark before returning Revoked.
-    let mut store2 = ApiKeyStore::try_new(ApiKeyPepper::new([0xE3; 32])).unwrap();
-    let other = issue_live(&mut store2, "k-other", "svc", &[0x41; 32], "r", Some(1_100)).unwrap();
-    issue_live(&mut store2, "k-rev", "svc", &[0x42; 32], "r", Some(5_000)).unwrap();
-    store2.revoke("k-rev").unwrap();
-
     assert_eq!(
-        store2
-            .rotate_with_grace("k-rev", "k-rev-2", &[0x43; 32], 1_200, 300, Some(5_000))
+        store
+            .issue_at(
+                EnvPrefix::Live,
+                &kid("k-cap"),
+                &owner("svc"),
+                &[0x35; 32],
+                &[scope("r")],
+                Some(9_999),
+                1_500,
+            )
+            .unwrap_err(),
+        ApiKeyError::CapacityExceeded
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+
+    // Rejected rotate_with_grace branches (UnknownKeyId, Revoked, Expired, DuplicateKeyId, CapacityExceeded)
+    // with large future timestamps must preserve watermark and live keys.
+    assert_eq!(
+        store
+            .rotate_with_grace("missing", "k-new", &[0x36; 32], 9_999, 60, Some(20_000))
+            .unwrap_err(),
+        ApiKeyError::UnknownKeyId
+    );
+    assert_eq!(
+        store
+            .rotate_with_grace("k-rev", "k-new", &[0x36; 32], 9_999, 60, Some(20_000))
             .unwrap_err(),
         ApiKeyError::Revoked
     );
     assert_eq!(
-        store2.verify(other.expose_once(), "r", 1_050),
-        Err(ApiKeyError::Expired)
+        store
+            .rotate_with_grace("k-live", "k-new", &[0x36; 32], 9_999, 60, Some(20_000))
+            .unwrap_err(),
+        ApiKeyError::Expired
     );
+    assert_eq!(
+        store
+            .rotate_with_grace("k-live", "k-rev", &[0x36; 32], 1_500, 60, Some(20_000))
+            .unwrap_err(),
+        ApiKeyError::DuplicateKeyId
+    );
+    assert_eq!(
+        store
+            .rotate_with_grace("k-live", "k-cap", &[0x36; 32], 1_500, 60, Some(20_000))
+            .unwrap_err(),
+        ApiKeyError::CapacityExceeded
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert!(store.verify(k1.expose_once(), "r", 1_050).is_ok());
 }
 
 #[test]

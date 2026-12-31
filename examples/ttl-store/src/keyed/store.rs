@@ -6,6 +6,7 @@ use zeroize::ZeroizeOnDrop;
 use crate::clock::{AtomicMonotonicWatermark, ClockError};
 use crate::entry::FutureDeadline;
 use crate::keyed::blinder::{BlindedKey, KeyBlinder, KeyDomain, KeyInput};
+use crate::keyed::staged::StagedTtlOp;
 use crate::{BoundedTtlStore, CapacityExceeded, OccupiedTtlEntry, OverflowPolicy, TtlEntry};
 
 /// مخزن `TTL` محدود السعة يحوّل المفاتيح الخام (`&str`، `&[u8]`، `&[&[u8]]`) أو المفاتيح
@@ -105,6 +106,11 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
     /// يعيد السقف الأقصى للسجلات المسموح بتخزينها.
     pub fn max_entries(&self) -> usize {
         self.store.max_entries()
+    }
+
+    /// يعيد سياسة التعامل مع امتلاء المخزن.
+    pub const fn overflow_policy(&self) -> OverflowPolicy {
+        self.store.overflow_policy()
     }
 
     /// يفرغ جميع السجلات ويصفّر بصمات المفاتيح في موضعها.
@@ -263,8 +269,8 @@ impl<D: KeyDomain, V> KeyedTtlStore<D, V> {
 /// يحافظ [`Self::clear`] على العلامة المائية الرتيبة دون إرجاعها للخلف، ويطبّق `ZeroizeOnDrop`
 /// عندما يطبّق `V: ZeroizeOnDrop` مع حجب مفتاح `HMAC-SHA256` في مخرجات `Debug`.
 pub struct MonotonicKeyedTtlStore<D: KeyDomain, V> {
-    store: KeyedTtlStore<D, V>,
-    watermark: AtomicMonotonicWatermark,
+    pub(crate) store: KeyedTtlStore<D, V>,
+    pub(crate) watermark: AtomicMonotonicWatermark,
 }
 
 impl<D: KeyDomain, V: ZeroizeOnDrop> ZeroizeOnDrop for MonotonicKeyedTtlStore<D, V> {}
@@ -322,6 +328,17 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
     /// يعيد السقف الأقصى للسجلات المسموح بتخزينها.
     pub fn max_entries(&self) -> usize {
         self.store.max_entries()
+    }
+
+    /// يعيد سياسة التعامل مع امتلاء المخزن.
+    pub const fn overflow_policy(&self) -> OverflowPolicy {
+        self.store.overflow_policy()
+    }
+
+    /// يجهّز عملية مرحلية على المخزن تحسب `effective_now` دون تعديل العلامة المائية حتى الاستهلاك الصريح عبر دوال `commit_*`.
+    #[inline]
+    pub fn stage(&mut self, raw_now_unix: u64) -> StagedTtlOp<'_, D, V> {
+        StagedTtlOp::new(self, raw_now_unix)
     }
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
@@ -424,9 +441,9 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.contains_key(key)
     }
 
-    /// يتحقق مما إذا كان المفتاح موجودًا وحيًا عند الطابع الفعّال غير المتناقص، ويقدّم العلامة الرتيبة ذرّيًا.
+    /// يتحقق مما إذا كان المفتاح موجودًا وحيًا عند الطابع الفعّال غير المتناقص دون تعديل العلامة الرتيبة.
     pub fn contains_live(&self, key: impl KeyInput<D>, raw_now_unix: u64) -> bool {
-        let effective = self.watermark.observe(raw_now_unix);
+        let effective = self.effective_now(raw_now_unix);
         self.store.contains_live(key, effective)
     }
 
@@ -435,9 +452,9 @@ impl<D: KeyDomain, V> MonotonicKeyedTtlStore<D, V> {
         self.store.get(key)
     }
 
-    /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند الطابع الفعّال غير المتناقص، ويقدّم العلامة الرتيبة ذرّيًا.
+    /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند الطابع الفعّال غير المتناقص دون تعديل العلامة الرتيبة.
     pub fn get_live(&self, key: impl KeyInput<D>, raw_now_unix: u64) -> Option<&V> {
-        let effective = self.watermark.observe(raw_now_unix);
+        let effective = self.effective_now(raw_now_unix);
         self.store.get_live(key, effective)
     }
 

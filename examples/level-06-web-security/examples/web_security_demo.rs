@@ -24,8 +24,8 @@ use level_06_web_security::injection::{
 };
 use level_06_web_security::modern_auth::{
     AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, PasskeySyncState, RecoveryService,
-    RememberMeStore, StoredPasskey, TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
-    build_authenticator_data, compute_rp_id_hash,
+    RememberMeStore, StoredPasskey, TotpMaxSkew, TotpReplayGuard, UserVerificationRequirement,
+    WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
 };
 use level_06_web_security::policy::{
     Action as PolicyAction, Capability, Classification, DEFAULT_MAX_TRAVERSAL_DEPTH, EntityRef,
@@ -136,10 +136,11 @@ fn demo_modern_auth(session_id: &str) -> DemoResult {
     })?;
 
     let mut totp_guard = TotpReplayGuard::try_new()?;
-    totp_guard.accept_step(42, 58_000_200, 58_000_200, 1)?;
+    let totp_skew = TotpMaxSkew::try_new(1)?;
+    totp_guard.accept_step(42, 58_000_200, 58_000_200, totp_skew)?;
     assert!(
         totp_guard
-            .accept_step(42, 58_000_200, 58_000_200, 1)
+            .accept_step(42, 58_000_200, 58_000_200, totp_skew)
             .is_err()
     );
 

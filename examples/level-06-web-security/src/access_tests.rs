@@ -214,12 +214,15 @@ fn actor_authenticate_at_read_only_prevents_clock_rollback_revival() {
         .register_session_at("tok-rollback", (10, 1001, Role::Member), 1_000, 60)
         .unwrap();
 
-    // Read-only verify at expiry boundary advances the atomic watermark to 1_060.
+    // Read-only verify at expiry boundary returns InvalidCredentials WITHOUT mutating watermark.
     assert_eq!(
         Actor::authenticate_at("tok-rollback", &issuer, 1_060),
         Err(AccessError::InvalidCredentials)
     );
-    // Rolling clock back to 1_059 must NOT revive the expired unpruned session.
+    assert!(Actor::authenticate_at("tok-rollback", &issuer, 1_059).is_ok());
+
+    // Explicit maintenance prune at expiry boundary advances watermark and blocks rollback revival.
+    assert_eq!(issuer.prune_expired_sessions(1_060), 1);
     assert_eq!(
         Actor::authenticate_at("tok-rollback", &issuer, 1_059),
         Err(AccessError::InvalidCredentials)

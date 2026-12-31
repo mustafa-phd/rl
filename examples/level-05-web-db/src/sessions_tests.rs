@@ -248,7 +248,8 @@ fn rotate_session_succeeds_one_for_one_at_exact_max_entries_capacity() {
 }
 
 #[test]
-fn verify_cookie_read_only_prevents_clock_rollback_revival_and_overflow_fails_closed() {
+fn verify_cookie_read_only_preserves_watermark_while_prune_prevents_rollback_and_overflow_fails_closed()
+ {
     let config = SessionCookieConfig::hardened_default(60);
     let mut store = SessionStore::try_with_capacity(Hs256Key::new([0x94; 32]), config, 4).unwrap();
     let now = 1_750_000_000;
@@ -257,15 +258,24 @@ fn verify_cookie_read_only_prevents_clock_rollback_revival_and_overflow_fails_cl
         .create_session("alice@example.com", &[0x55; SESSION_ID_ENTROPY_BYTES], now)
         .unwrap();
 
-    // Read-only verify_cookie at expiry boundary advances the atomic watermark to now + 60.
+    // Read-only `&self` verify_cookie at expiry boundary returns Expired WITHOUT mutating watermark.
     assert_eq!(
         store.verify_cookie(alice.cookie_value(), now + 60),
         Err(SessionError::Expired)
     );
-    // Subsequent clock rollback to now + 10 must NOT revive the expired unpruned session.
+    assert_eq!(
+        store
+            .verify_cookie(alice.cookie_value(), now + 10)
+            .unwrap()
+            .subject(),
+        "alice@example.com"
+    );
+
+    // Explicit maintenance prune at expiry boundary advances watermark and blocks rollback revival.
+    assert_eq!(store.prune_expired(now + 60), 1);
     assert_eq!(
         store.verify_cookie(alice.cookie_value(), now + 10),
-        Err(SessionError::Expired)
+        Err(SessionError::UnknownSession)
     );
 
     // Overflow at u64::MAX fails closed without poisoning the store.
