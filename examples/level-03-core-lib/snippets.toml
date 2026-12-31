@@ -1,0 +1,532 @@
+# Declarative lesson snippet manifest for level-03-core-lib.
+lessons_dir = "../.."
+
+[[snippet]]
+module = "l31_emit_build_directives"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["fn emit_build_directives("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let tag ="
+
+[[snippet]]
+module = "l32_auth_error_validate"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["pub enum AuthError", "pub fn validate_token("]
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l32b_run_isolated"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["fn run_isolated<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"ok="
+
+[[snippet]]
+module = "l33_normalize_percent"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["fn normalize_percent("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut rng ="
+
+[[snippet]]
+module = "l34_sum_all_macro"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! sum_all"]
+wrapper = "run_fn_return"
+return_expr = "(sum_all!(), sum_all!(100, 200, 300), sum_all!(u64::MAX, 1))"
+return_ty = "(Option<u64>, Option<u64>, Option<u64>)"
+
+[[snippet]]
+module = "l34b_validate_route"
+lesson = "level-03-tooling-errors-testing-macros/04b-procedural-macros.md"
+needles = ["fn validate_route("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(validate_route("
+
+[[snippet]]
+module = "l35_filter_log"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn filter_log<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let reader ="
+
+[[snippet]]
+module = "l35_ext_bounded_io_primitives"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn bounded_io_primitives_demo()"]
+replacements = [
+  ["#[test]\nfn bounded_io_primitives_demo()", "pub(crate) fn bounded_io_primitives_demo() -> usize"],
+  ["assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());", "assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());\n    lines.len()"],
+]
+
+[[snippet]]
+module = "l35_filter_zero_alloc"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["pub fn filter_zero_alloc<R: BufRead, W: Write>("]
+
+[[snippet]]
+module = "l35_write_audit"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn write_audit(sink: &mut dyn Write, msg: &str) -> io::Result<()> {"]
+wrapper = "run_fn_return"
+return_expr = "(file_buf, stdout_buf.is_empty())"
+return_ty = "(Vec<u8>, bool)"
+
+[[snippet]]
+module = "l35_write_msg"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn write_msg() -> io::Result<Vec<u8>> {"]
+wrapper = "run_fn_return"
+return_expr = "String::from_utf8(write_msg().unwrap()).unwrap()"
+return_ty = "String"
+
+[[snippet]]
+module = "l35_count_non_empty"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn count_non_empty<R: BufRead>(reader: R) -> io::Result<usize> {"]
+wrapper = "run_fn_return"
+return_expr = "non_empty"
+return_ty = "usize"
+
+[[snippet]]
+module = "l31_core_auth_mod"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["mod core_auth {"]
+wrapper = "run_fn_return"
+return_expr = "tok"
+return_ty = "String"
+
+[[snippet]]
+module = "l31_release_gate_mod"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["mod release_gate {"]
+wrapper = "run_fn_return"
+return_expr = "std::mem::size_of::<release_gate::Gate<release_gate::Approved>>() == std::mem::size_of::<String>()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l32_safe_div"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["fn safe_div(numerator: i32, denominator: i32) -> Result<i32, &'static str> {"]
+wrapper = "run_fn_return"
+return_expr = "(divide_and_double(10, 2), divide_and_double(10, 0))"
+return_ty = "(Result<i32, &'static str>, Result<i32, &'static str>)"
+
+[[snippet]]
+module = "l32_bind_port_error"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["enum BindPortError {"]
+wrapper = "run_fn_return"
+return_expr = "(ok, out == BindPortError::OutOfRange(80))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l32b_catch_unwind"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["let result = panic::catch_unwind(|| {"]
+wrapper = "run_fn_return"
+return_expr = "outcome"
+return_ty = "Option<u32>"
+
+[[snippet]]
+module = "l32b_extract_panic_msg"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["fn extract_panic_msg(payload: &dyn Any) -> &str {"]
+wrapper = "run_fn_return"
+return_expr = "extract_panic_msg(err.as_ref()).to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l32b_collect_chain"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["fn collect_chain(err: &(dyn Error + 'static)) -> Vec<String> {"]
+wrapper = "run_fn_return"
+return_expr = "collect_chain(&err)"
+return_ty = "Vec<String>"
+
+[[snippet]]
+module = "l33_apply_discount"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["pub fn apply_discount(price: u64, percent: u64) -> u64 {"]
+wrapper = "run_fn_return"
+return_expr = "(apply_discount(1000, 15), apply_discount(1000, 150))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l33_unprivileged_port"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["fn is_unprivileged_port(port: u16) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(is_unprivileged_port(1024), is_unprivileged_port(1023))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l33_clock_is_expired"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["trait Clock {", "fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(!is_expired(100, &FakeClock(99)), is_expired(100, &FakeClock(100)))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l34_double_macro"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! double {"]
+wrapper = "run_fn_return"
+return_expr = "double!(21)"
+return_ty = "i32"
+
+[[snippet]]
+module = "l34_twice_sum_macro"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! twice_sum {"]
+wrapper = "run_fn_return"
+return_expr = "(res, count)"
+return_ty = "(i32, i32)"
+
+[[snippet]]
+module = "l34_str_map_macro"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! str_map {"]
+wrapper = "run_fn_return"
+return_expr = "(ports[\"http\"], ports[\"https\"])"
+return_ty = "(u16, u16)"
+
+[[snippet]]
+module = "l34_policy_macro"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! policy {"]
+wrapper = "run_fn_return"
+return_expr = "(allow(\"admin\", \"write\"), allow(\"guest\", \"read\"), allow(\"guest\", \"write\"))"
+return_ty = "(bool, bool, bool)"
+
+[[snippet]]
+module = "l34b_clean_ident"
+lesson = "level-03-tooling-errors-testing-macros/04b-procedural-macros.md"
+needles = ["fn clean_ident(raw: &str) -> &str {"]
+wrapper = "run_fn_return"
+return_expr = "(clean_ident(\"r#type\"), clean_ident(\"Policy\"))"
+return_ty = "(&'static str, &'static str)"
+
+[[snippet]]
+module = "l34b_strip_raw_ident"
+lesson = "level-03-tooling-errors-testing-macros/04b-procedural-macros.md"
+needles = ["fn strip_raw_ident(raw: &str) -> &str {"]
+wrapper = "run_fn_return"
+return_expr = "(strip_raw_ident(\"r#type\"), strip_raw_ident(\"Policy\"))"
+return_ty = "(&'static str, &'static str)"
+
+[[snippet]]
+module = "l36_cargo_compat"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(cargo_compat((0, 2, 1), (0, 2, 5)), cargo_compat((0, 2, 1), (0, 3, 0)))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l36_request_id_copy_clone"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["pub struct RequestId {", "fn assert_copy_clone<T: Copy + Clone>() {"]
+wrapper = "run_fn_return"
+return_expr = "std::mem::size_of::<RequestId>()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l36_port_list_display"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["struct PortList(Vec<u16>);", "impl fmt::Display for PortList {"]
+wrapper = "run_fn_return"
+return_expr = "PortList(vec![8080, 8443]).to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l36_semver_compatible"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["struct SemVer", "fn compatible("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let current ="
+
+[[snippet]]
+module = "pj01_needs_revisit"
+lesson = "principal-judgment/01-adr-writing.md"
+needles = ["fn needs_revisit("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let today ="
+
+[[snippet]]
+module = "pj02_choose_policy"
+lesson = "principal-judgment/02-tradeoff-analysis.md"
+needles = ["fn choose_policy("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (wallet_pol,"
+
+[[snippet]]
+module = "pj03_lock_order"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["fn lock_order("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(lock_order("
+
+[[snippet]]
+module = "pj03_get_disjoint_mut"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["nums.get_disjoint_mut([0, 2])", "nums.get_disjoint_mut([1, 1])"]
+wrapper = "run_fn_return"
+return_expr = "(nums, same_idx)"
+return_ty = "([i32; 3], bool)"
+
+[[snippet]]
+module = "pj04_allow_retry"
+lesson = "principal-judgment/04-incident-postmortem.md"
+needles = ["fn allow_retry("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let calm ="
+
+[[snippet]]
+module = "pj05_should_page"
+lesson = "principal-judgment/05-slos-slis-and-error-budgets.md"
+needles = ["fn should_page("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let budget ="
+
+[[snippet]]
+module = "pj06_pick_p2c"
+lesson = "principal-judgment/06-load-balancing-and-traffic-management.md"
+needles = ["fn pick_p2c<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let node_a ="
+
+[[snippet]]
+module = "pj07_origin_rps"
+lesson = "principal-judgment/07-capacity-planning-and-cms-scale-architecture.md"
+needles = ["fn origin_rps("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let total ="
+
+[[snippet]]
+module = "pj04_amplified_pool"
+lesson = "principal-judgment/04-incident-postmortem.md"
+needles = ["fn amplified_pool_overload("]
+wrapper = "run_fn_return"
+return_expr = "(amplified_pool_overload(500, 0, 1_000), amplified_pool_overload(500, 3, 1_000))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "pj05_consumed_budget"
+lesson = "principal-judgment/05-slos-slis-and-error-budgets.md"
+needles = ["fn consumed_budget_pct("]
+wrapper = "run_fn_return"
+return_expr = "pct"
+return_ty = "f64"
+
+[[snippet]]
+module = "pj06_shed_priority"
+lesson = "principal-judgment/06-load-balancing-and-traffic-management.md"
+needles = ["fn shed_priority("]
+wrapper = "run_fn_return"
+return_expr = "(shed_priority(85, 3), shed_priority(85, 2), shed_priority(99, 1))"
+return_ty = "(bool, bool, bool)"
+
+[[snippet]]
+module = "pj08_serial_availability"
+lesson = "principal-judgment/08-principal-design-reviews-and-rfc-defense.md"
+needles = ["fn serial_availability("]
+wrapper = "run_fn_return"
+return_expr = "(down_4 > 170.0, down_2 < 90.0)"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "pj08_canary_decision"
+lesson = "principal-judgment/08-principal-design-reviews-and-rfc-defense.md"
+needles = ["fn canary_decision("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"step_5pct="
+
+[[snippet]]
+module = "l31_parent_child_super"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["mod parent {", "pub(super) fn secret() -> u32"]
+wrapper = "run_fn_return"
+return_expr = "parent::read()"
+return_ty = "u32"
+
+[[snippet]]
+module = "l31_storage_codec_super"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["mod storage {", "pub(super) fn encode(id: u32) -> String"]
+wrapper = "run_fn_return"
+return_expr = "storage::save(9)"
+return_ty = "String"
+
+[[snippet]]
+module = "l32_timeout_error_source"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["struct TimeoutError(ParseIntError);"]
+wrapper = "run_fn_return"
+return_expr = "err.source().unwrap().downcast_ref::<ParseIntError>().is_some()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l32_port_err_from"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["enum PortErr {", "fn parse_bind_port("]
+wrapper = "run_fn_return"
+return_expr = "(parse_bind_port(\"8080\").ok(), parse_bind_port(\"80\").is_err(), parse_bind_port(\"abc\").is_err())"
+return_ty = "(Option<u16>, bool, bool)"
+
+[[snippet]]
+module = "l32_ext_thiserror_transparent"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["#[derive(Debug, thiserror::Error)]", "#[error(transparent)]"]
+
+[[snippet]]
+module = "l32_ext_thiserror_parse_port"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["#[derive(Debug, thiserror::Error)]", "pub fn parse_port("]
+
+[[snippet]]
+module = "l32_ext_anyhow_context"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["use anyhow::Context;", "fn run_app("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l32b_service_error_source"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["struct ServiceError {", "source: io::Error,"]
+wrapper = "run_fn_return"
+return_expr = "err.source().unwrap().to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l32b_backtrace_capture"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["use std::backtrace::{Backtrace, BacktraceStatus};"]
+wrapper = "run_fn_return"
+return_expr = "bt_state"
+return_ty = "&'static str"
+
+[[snippet]]
+module = "l33_fake_clock_boundary"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["struct FakeClock(u64);", "fn token_valid_before_boundary()"]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\n", ""],
+]
+
+[[snippet]]
+module = "l33_mem_store_trait"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["trait Store {", "fn get_or_zero("]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\n", ""],
+]
+
+[[snippet]]
+module = "l34_flag_spec_muncher"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! flag_spec {"]
+wrapper = "run_fn_return"
+return_expr = "flag_spec!(flag tls; flag http2;)"
+return_ty = "Vec<&'static str>"
+
+[[snippet]]
+module = "l34b_ext_syn_route_table"
+lesson = "level-03-tooling-errors-testing-macros/04b-procedural-macros.md"
+needles = ["pub struct RouteEntry {", "pub struct RouteTable("]
+
+[[snippet]]
+module = "l35_bounded_read_until_crlf"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["let mut reader = BufReader::new(&b\"12345\\r\\n\"[..]);"]
+wrapper = "run_fn_return"
+return_expr = "line.to_vec()"
+return_ty = "Vec<u8>"
+
+[[snippet]]
+module = "l35_ext_clap_serde_report"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["use clap::Parser;", "struct Report {"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l36_api_error_non_exhaustive"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["#[non_exhaustive]", "pub enum ApiError {"]
+wrapper = "run_fn_return"
+return_expr = "ApiError::Timeout != ApiError::Unauthorized"
+return_ty = "bool"
+
+[[snippet]]
+module = "l36_sealed_hash_alg"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["mod crypto_api {", "println!(\"alg={}\""]
+wrapper = "run_fn_return"
+return_expr = "crypto_api::HashAlg::alg_name(&crypto_api::Sha256)"
+return_ty = "&'static str"
+
+[[snippet]]
+module = "pj03_ext_subtle_fetch_tenant_document"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["pub struct TenantDocument {", "pub fn fetch_tenant_document<"]
+
+[[snippet]]
+module = "pj03_ext_subtle_rejects_cross_tenant_idor"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["enum TenantDocError {", "fn rejects_cross_tenant_idor()"]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\n", ""],
+]
+
+[[snippet]]
+module = "pj06_bounded_cap"
+lesson = "principal-judgment/06-load-balancing-and-traffic-management.md"
+needles = ["fn bounded_cap(total_in_flight: u64"]
+wrapper = "run_fn_return"
+return_expr = "(cap, bounded_cap(0, 0, 0.25))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "pj06_circuit_breaker"
+lesson = "principal-judgment/06-load-balancing-and-traffic-management.md"
+needles = ["enum CircuitBreaker {", "fn transition_breaker("]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\n", ""],
+]
+
+[[snippet]]
+module = "pj07_little_mm1"
+lesson = "principal-judgment/07-capacity-planning-and-cms-scale-architecture.md"
+needles = ["fn little_mm1(lambda_rps: f64", "let (r60, wq60, w60, l60)"]
+first_match = true
+wrapper = "run_fn_return"
+return_expr = "(l60, l95, little_mm1(30.0, 0.04).is_none())"
+return_ty = "(f64, f64, bool)"
+
+[[snippet]]
+module = "pj07_mm1_times_ms"
+lesson = "principal-judgment/07-capacity-planning-and-cms-scale-architecture.md"
+needles = ["fn mm1_times_ms(service_ms: f64, rho: f64)"]
+wrapper = "run_fn_return"
+return_expr = "(wq, sojourn)"
+return_ty = "(f64, f64)"

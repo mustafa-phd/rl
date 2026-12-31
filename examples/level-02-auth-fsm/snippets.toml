@@ -1,0 +1,576 @@
+# Declarative lesson snippet manifest for level-02-auth-fsm.
+lessons_dir = "../../level-02-domain-and-abstractions"
+
+[[snippet]]
+module = "l21_api_error_adt"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["enum ApiError", "fn handle(err: &ApiError)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let timeout_err ="
+
+[[snippet]]
+module = "l22_vecn_const_generics"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["struct VecN<const N: usize>", "let sum_vec = VecN::<2>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let sum_vec = VecN::<2>"
+
+[[snippet]]
+module = "l23_access_rule_dyn"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait AccessRule", "fn any_allows("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let api_rule ="
+
+[[snippet]]
+module = "l24_sanitize_log_line"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["fn sanitize_log_line("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let clean ="
+
+[[snippet]]
+module = "l25_step_range"
+lesson = "05-iterators-and-closures.md"
+needles = ["struct StepRange"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"{:?}\""
+
+[[snippet]]
+module = "l26_sealed_typestate"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub trait State: sealed::Sealed", "pub fn manifest(plan: &Plan<Approved>)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"ready="
+
+[[snippet]]
+module = "l26_sealed_typestate_raw"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub trait State: sealed::Sealed", "pub fn manifest(plan: &Plan<Approved>)"]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l26b_valid_port_try_from"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["struct ValidPort(u16);", "impl std::str::FromStr for ValidPort"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"parsed="
+
+[[snippet]]
+module = "l21_port_or_default"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["fn port_or_default(line: &str) -> u16 {"]
+wrapper = "run_fn_return"
+return_expr = "(port_or_default(\"PORT=443\"), port_or_default(\"BAD\"), total)"
+return_ty = "(u16, u16, u8)"
+
+[[snippet]]
+module = "l21_classify_port"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["fn classify(port: u16) -> &'static str {"]
+wrapper = "run_fn_return"
+return_expr = "(classify(0), classify(80), classify(443), classify(9000))"
+return_ty = "(&'static str, &'static str, &'static str, &'static str)"
+
+[[snippet]]
+module = "l21_summarize_slice"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["fn summarize(nums: &[u8]) -> String {"]
+wrapper = "run_fn_return"
+return_expr = "(redirected.id, redirected.payload, summarize(&[]), summarize(&[7]), summarize(&[10, 20, 30]))"
+return_ty = "(u16, String, String, String, String)"
+
+[[snippet]]
+module = "l21_format_addr"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["let host = \"127.0.0.1\";", "let addr = format!(\"{host}:{port}\");"]
+wrapper = "run_fn_return"
+return_expr = "addr"
+return_ty = "String"
+
+[[snippet]]
+module = "l21_rust_vs_c_layout"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["struct RustLayout {", "struct CLayout {"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<RustLayout>(), std::mem::size_of::<CLayout>())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l21_wire_status_repr"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["enum WireStatus {", "Denied = 1,"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<WireStatus>(), WireStatus::Ok as u8, WireStatus::Denied as u8)"
+return_ty = "(usize, u8, u8)"
+
+[[snippet]]
+module = "l21_command_execute"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["enum Command {", "fn execute(cmd: &Command) -> String {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let cmd ="
+
+[[snippet]]
+module = "l22_count_nonzero"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["fn count_nonzero_inner(data: &[u8]) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "(count_nonzero(\"rust\\0\"), count_nonzero(vec![1u8, 0, 2]))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l22_byte_size_of_val"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["fn byte_size_of_val<T: ?Sized>(val: &T) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "(byte_size_of_val(\"rust\"), byte_size_of_val(&[1u8, 2, 3][..]))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l22_summarize_alert"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait Summarize {", "fn badge(&self) -> String {", "struct Alert(&'static str);"]
+wrapper = "run_fn_return"
+return_expr = "Alert(\"disk_full\").badge()"
+return_ty = "String"
+
+[[snippet]]
+module = "l22_turbofish_parse"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["let port = \"8080\".parse::<u16>().unwrap();", "Vec::<u16>::default()"]
+wrapper = "run_fn_return"
+return_expr = "(port, empty.len())"
+return_ty = "(u16, usize)"
+
+[[snippet]]
+module = "l22_quota_default_from"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["struct Quota(u64);", "impl Default for Quota {"]
+wrapper = "run_fn_return"
+return_expr = "total"
+return_ty = "u64"
+
+[[snippet]]
+module = "l22_protocol_assoc_const"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait Protocol {", "struct FastProto;"]
+wrapper = "run_fn_return"
+return_expr = "(FastProto.id(), FastProto::MAX_FRAME)"
+return_ty = "(u8, usize)"
+
+[[snippet]]
+module = "l23_hash_static"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["fn hash_static<H: Hasher>(hasher: &H, data: &[u8]) -> u64 {"]
+wrapper = "run_fn_return"
+return_expr = "(hash_static(&LenHash, b\"rust\"), hash_static(&LenHash, b\"\"))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l23_raw_codec"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait RawCodec {"]
+wrapper = "run_fn_return"
+return_expr = "<Token as RawCodec>::encode(&Token(7))"
+return_ty = "u16"
+
+[[snippet]]
+module = "l23_len_parser_assoc"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait Parser {", "struct LenParser;"]
+wrapper = "run_fn_return"
+return_expr = "LenParser.parse(b\"rust\")"
+return_ty = "usize"
+
+[[snippet]]
+module = "l23_valid_port_try_from"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["struct ValidPort(u16);", "impl TryFrom<u16> for ValidPort {"]
+wrapper = "run_fn_return"
+return_expr = "(ValidPort::try_from(8080).is_ok(), ValidPort::try_from(80).is_err())"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l23_step_meter_dyn"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait Meter {", "struct StepMeter(u32);"]
+wrapper = "run_fn_return"
+return_expr = "meter.0"
+return_ty = "u32"
+
+[[snippet]]
+module = "l24_strip_cr"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["fn strip_cr<'a>(text: &'a str) -> std::borrow::Cow<'a, str> {"]
+wrapper = "run_fn_return"
+return_expr = "(matches!(clean, std::borrow::Cow::Borrowed(_)), strip_cr(\"a\\rb\").into_owned())"
+return_ty = "(bool, String)"
+
+[[snippet]]
+module = "l24_clamp_bytes"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> std::borrow::Cow<'a, [u8]> {"]
+wrapper = "run_fn_return"
+return_expr = "clamp_bytes(&[1, 99, 3], 10).into_owned()"
+return_ty = "Vec<u8>"
+
+[[snippet]]
+module = "l24_expr_box_eval"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["enum Expr {", "Add(Box<Expr>, Box<Expr>),"]
+wrapper = "run_fn_return"
+return_expr = "ast.eval()"
+return_ty = "i32"
+
+[[snippet]]
+module = "l24_boxed_slice_sizes"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["let boxed_slice: Box<[u8]> = vec![1, 2, 3, 4].into_boxed_slice();"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<Box<[u8]>>() < std::mem::size_of::<Vec<u8>>(), boxed_slice.len())"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l24_once_lazy_cell"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["fn build_banner() -> String {", "fn init_once() -> String {"]
+wrapper = "run_fn_return"
+return_expr = "(v1 == v2, v1.clone(), (*banner).clone())"
+return_ty = "(bool, String, String)"
+
+[[snippet]]
+module = "l25_make_scaler"
+lesson = "05-iterators-and-closures.md"
+needles = ["fn make_scaler(factor: u32) -> impl Fn(u32) -> u32 {"]
+wrapper = "run_fn_return"
+return_expr = "(op(scale(5)), make_op(false)(scale(5)))"
+return_ty = "(u32, u32)"
+
+[[snippet]]
+module = "l25_countdown_iter"
+lesson = "05-iterators-and-closures.md"
+needles = ["struct Countdown(u32);"]
+wrapper = "run_fn_return"
+return_expr = "out"
+return_ty = "Vec<u32>"
+
+[[snippet]]
+module = "l26_fs_handle"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub mod fs_handle {"]
+wrapper = "run_fn_return"
+return_expr = "closed_again.contents().to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l26_valid_port_transparent"
+lesson = "06-typestate-and-invariants.md"
+needles = ["#[repr(transparent)]", "struct ValidPort(u16);"]
+wrapper = "run_fn_return"
+return_expr = "(ValidPort::new(80).is_none(), port.get())"
+return_ty = "(bool, u16)"
+
+[[snippet]]
+module = "l26_deploy_draft_zst"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub trait DeployState: sealed::Sealed {}", "pub struct Draft(());"]
+wrapper = "run_fn_return"
+return_expr = "std::mem::size_of::<deploy::Draft>()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l26b_secret_gate_byte_seal"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["trait SecretGate {", "struct ByteSeal(u8);"]
+wrapper = "run_fn_return"
+return_expr = "(seal.matches_byte(0xA5), seal.matches_byte(0x5A))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l26b_zst_slot_sizes"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["struct Approved;", "struct Unset;", "struct Set<T>(T);"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<Approved>(), std::mem::size_of::<Unset>(), std::mem::size_of::<Set<u16>>() == std::mem::size_of::<u16>())"
+return_ty = "(usize, usize, bool)"
+
+[[snippet]]
+module = "l27_btree_ports"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["let ports = std::collections::BTreeMap::from(["]
+wrapper = "run_fn_return"
+return_expr = "(well_known.len(), first, alerts.pop())"
+return_ty = "(usize, Option<&'static str>, Option<(u8, &'static str)>)"
+
+[[snippet]]
+module = "l27_min_heap"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["let mut min_heap = std::collections::BinaryHeap::from(["]
+wrapper = "run_fn_return"
+return_expr = "(min_heap.is_empty(), { let mut h = std::collections::BinaryHeap::from([std::cmp::Reverse(30), std::cmp::Reverse(10), std::cmp::Reverse(20)]); h.pop().map(|r| r.0) })"
+return_ty = "(bool, Option<i32>)"
+
+[[snippet]]
+module = "l27_sliding_window_max_sum"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["fn sliding_window_max_sum("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok ="
+
+[[snippet]]
+module = "l21_endpoint_and_port"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["struct Port(u16);", "let https = Port(443);"]
+wrapper = "run_fn_return"
+return_expr = "(ep.host, ep.port, https.0)"
+return_ty = "(String, u16, u16)"
+
+[[snippet]]
+module = "l21_auth_event_audit"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["enum AuthEvent {", "fn audit(ev: &AuthEvent) -> String"]
+wrapper = "run_fn_return"
+return_expr = "(audit(&AuthEvent::Anonymous), audit(&AuthEvent::Token { user_id: 7, scope: \"admin\" }))"
+return_ty = "(String, String)"
+
+[[snippet]]
+module = "l21_parse_bind_addr"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["enum ConfigError {", "fn parse_bind_addr(raw: &str)"]
+wrapper = "run_fn_return"
+return_expr = "(parse_bind_addr(\"localhost:8080\").ok(), parse_bind_addr(\"bad\").is_err())"
+return_ty = "(Option<(String, u16)>, bool)"
+
+[[snippet]]
+module = "l21_niche_sizes"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["std::mem::size_of::<Option<std::num::NonZeroU64>>()"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<Option<u64>>(), std::mem::size_of::<Option<std::num::NonZeroU64>>(), std::mem::size_of::<Option<Option<bool>>>())"
+return_ty = "(usize, usize, usize)"
+
+[[snippet]]
+module = "l22_blanket_audit_log"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait AuditLog {", "impl<T: std::fmt::Debug> AuditLog for T"]
+wrapper = "run_fn_return"
+return_expr = "alert.log_line()"
+return_ty = "String"
+
+[[snippet]]
+module = "l22_print_audit_summarize"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait Summarize {", "fn print_audit<T: Summarize + std::fmt::Debug>"]
+wrapper = "run_fn_return"
+return_expr = "Alert(\"disk_full\").title().to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l22_precise_capture_use_t"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["fn make_owned_label<T: std::fmt::Display>("]
+wrapper = "run_fn_return"
+return_expr = "format!(\"{ctx} -> {label}\")"
+return_ty = "String"
+
+[[snippet]]
+module = "l22_quota_ord"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["struct Quota(u64);", "let min_q = Quota(6144).min(Quota(1024));"]
+wrapper = "run_fn_return"
+return_expr = "min_q.0"
+return_ty = "u64"
+
+[[snippet]]
+module = "l22_display_list"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["struct DisplayList(Vec<String>);", "println!(\"tags={tags}\");"]
+wrapper = "run_fn_return"
+return_expr = "tags.to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l23_ufcs_text_codec"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait TextCodec {", "<Token as TextCodec>::encode(&Token(7))"]
+wrapper = "run_fn_return"
+return_expr = "(Token(7).encode(), <Token as TextCodec>::encode(&Token(7)))"
+return_ty = "(u16, String)"
+
+[[snippet]]
+module = "l23_xor_hasher"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["struct XorHash;", "XorHash.digest(b\"aa\")"]
+wrapper = "run_fn_return"
+return_expr = "(XorHash.digest(b\"aa\"), XorHash.digest(b\"ab\"))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l23_plugin_sized_method"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait Plugin {", "struct AuthPlugin;"]
+wrapper = "run_fn_return"
+return_expr = "((&plugin as &dyn Plugin).name(), plugin.tag_with(2026))"
+return_ty = "(&'static str, String)"
+
+[[snippet]]
+module = "l24_fat_vs_lean_event"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["enum FatEvent {", "enum LeanEvent {"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<FatEvent>() > std::mem::size_of::<LeanEvent>(), std::mem::size_of::<LeanEvent>())"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l24_deref_mut_guard"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["struct Guard(String);", "impl std::ops::DerefMut for Guard"]
+wrapper = "run_fn_return"
+return_expr = "(guard.len(), guard.0)"
+return_ty = "(usize, String)"
+
+[[snippet]]
+module = "l24_rc_weak_upgrade"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["let root = std::rc::Rc::new(\"config-v1\");", "std::rc::Rc::downgrade(&root)"]
+wrapper = "run_fn_return"
+return_expr = "observer.upgrade().is_none()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l24_cell_retry_budget"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["struct RetryBudget {", "last_reason: std::cell::Cell<String>"]
+wrapper = "run_fn_return"
+return_expr = "(budget.record(\"retry\"), budget.last_reason.take())"
+return_ty = "(u32, String)"
+
+[[snippet]]
+module = "l25_fn_and_fnmut_closures"
+lesson = "05-iterators-and-closures.md"
+needles = ["let is_slow = |ms: u32| ms > threshold;", "let mut count_hit ="]
+wrapper = "run_fn_return"
+return_expr = "(is_slow(45), hits)"
+return_ty = "(bool, u32)"
+
+[[snippet]]
+module = "l25_latencies_filter_map_sum"
+lesson = "05-iterators-and-closures.md"
+needles = ["let latencies_ms = [12u32, 45, 8, 120, 30, 5];"]
+wrapper = "run_fn_return"
+return_expr = "(slow_sum, hits)"
+return_ty = "(u32, u32)"
+
+[[snippet]]
+module = "l25_move_fn_and_fn_ptr"
+lesson = "05-iterators-and-closures.md"
+needles = ["fn call_twice<F: Fn(&str) -> String>(", "let add: fn(i32, i32) -> i32"]
+wrapper = "run_fn_return"
+return_expr = "(first, second, add(2, 3))"
+return_ty = "(String, String, i32)"
+
+[[snippet]]
+module = "l25_from_iterator_sum_stats"
+lesson = "05-iterators-and-closures.md"
+needles = ["struct SumStats {", "impl FromIterator<u32> for SumStats"]
+wrapper = "run_fn_return"
+return_expr = "(stats.count, stats.total)"
+return_ty = "(usize, u32)"
+
+[[snippet]]
+module = "l25_collect_result_short_circuit"
+lesson = "05-iterators-and-closures.md"
+needles = ["let raw = [\"80\", \"443\", \"not-a-port\", \"8080\"];"]
+wrapper = "run_fn_return"
+return_expr = "(parsed.is_err(), evaluated, ok.unwrap())"
+return_ty = "(bool, usize, Vec<u16>)"
+
+[[snippet]]
+module = "l25_inspect_find_lazy"
+lesson = "05-iterators-and-closures.md"
+needles = ["let first_big = [1, 2, 10, 20, 30]"]
+wrapper = "run_fn_return"
+return_expr = "first_big.copied()"
+return_ty = "Option<i32>"
+
+[[snippet]]
+module = "l26_covariant_plan"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub struct CovariantPlan<T: Tag>(", "plan::label(plan::new::<&'static str>"]
+wrapper = "run_fn_return"
+return_expr = "plan::label(plan::new::<&'static str>(\"edge\"), &local)"
+return_ty = "String"
+
+[[snippet]]
+module = "l26_tagged_port_transparent"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub struct TaggedPort<T: Tag>(", "ports::inspect(443)"]
+wrapper = "run_fn_return"
+return_expr = "(port, sz, al)"
+return_ty = "(u16, usize, usize)"
+
+[[snippet]]
+module = "l26_pipeline_debug"
+lesson = "06-typestate-and-invariants.md"
+needles = ["pub struct Pipeline<S: State>(", "pub const LIVE: Pipeline<Live>"]
+wrapper = "run_fn_return"
+return_expr = "format!(\"{:?}\", pipe::LIVE)"
+return_ty = "String"
+
+[[snippet]]
+module = "l26_plan_size_zero_overhead"
+lesson = "06-typestate-and-invariants.md"
+needles = ["type P = release::Plan<release::Approved>;", "std::mem::size_of::<P>()"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<String>(), std::mem::size_of::<P>())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l26b_sealed_release_state_zst"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["pub trait ReleaseState: sealed::Sealed {}", "fn takes_state<"]
+wrapper = "run_fn_return"
+return_expr = "std::mem::size_of::<release::Pending>()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l26b_deploy_approve_manifest"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["pub fn approve(service: &str) -> Gate<Approved>"]
+wrapper = "run_fn_return"
+return_expr = "deploy::manifest(&deploy::approve(\"edge-api\"))"
+return_ty = "String"
+
+[[snippet]]
+module = "l26b_cfg_builder_slot"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["pub struct Builder<H: Slot>(H);", "cfg::host(\"api.internal\")"]
+wrapper = "run_fn_return"
+return_expr = "cfg::build(cfg::host(\"api.internal\"))"
+return_ty = "String"
+
+[[snippet]]
+module = "l27_hashmap_word_freq"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["let mut freq: std::collections::HashMap<&str, u32>"]
+wrapper = "run_fn_return"
+return_expr = "(freq[\"rust\"], freq.len())"
+return_ty = "(u32, usize)"
+
+[[snippet]]
+module = "l27_borrow_str_lookup"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["struct ServiceName(String);", "impl std::borrow::Borrow<str> for ServiceName"]
+wrapper = "run_fn_return"
+return_expr = "ports.get(\"auth\").copied()"
+return_ty = "Option<u16>"

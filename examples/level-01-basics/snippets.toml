@@ -1,0 +1,418 @@
+# Declarative lesson snippet manifest for level-01-basics.
+lessons_dir = "../../level-01-foundations"
+
+[[snippet]]
+module = "l11_constants_and_tuples"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["const TIMEOUT_MS: u32", "static APP_NAME: &str"]
+wrapper = "run_fn_return"
+return_expr = "(service, retries, total)"
+return_ty = "(&'static str, u32, u32)"
+
+[[snippet]]
+module = "l12_first_multiple_of_7"
+lesson = "02-functions-and-control-flow.md"
+needles = ["fn first_multiple_of_7("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let out ="
+
+[[snippet]]
+module = "l13_append_tag"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["fn append_tag("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let scratch ="
+
+[[snippet]]
+module = "l14_trim_bearer"
+lesson = "04-borrowing-and-slices.md"
+needles = ["fn trim_bearer("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let header ="
+
+[[snippet]]
+module = "l15_take_word"
+lesson = "05-lifetimes.md"
+needles = ["fn take_word<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut rest ="
+
+[[snippet]]
+module = "l16_safe_path"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["fn safe_path("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (ok_good, good_path) ="
+
+[[snippet]]
+module = "l17_next_retry"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["fn next_retry("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let task_name ="
+
+[[snippet]]
+module = "l11_wrapping_add"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let wrapped = 255u8.wrapping_add(1);"]
+wrapper = "run_fn_return"
+return_expr = "(wrapped, saturated)"
+return_ty = "(u8, u8)"
+
+[[snippet]]
+module = "l11_narrowed_cast"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let narrowed = 300u16 as u8;"]
+wrapper = "run_fn_return"
+return_expr = "(narrowed, extended, nan_int)"
+return_ty = "(u8, u16, u32)"
+
+[[snippet]]
+module = "l11_mut_reassign"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let mut retries = 3;", "retries = 2;"]
+wrapper = "run_fn_return"
+return_expr = "retries"
+return_ty = "i32"
+
+[[snippet]]
+module = "l11_shadow_scope"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let count = count + 1;", "let count = count * 2;"]
+wrapper = "run_fn_return"
+return_expr = "count"
+return_ty = "i32"
+
+[[snippet]]
+module = "l11_explicit_types"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let port: u16 = 300;", "let delta: i8 = -1;"]
+wrapper = "run_fn_return"
+return_expr = "(port, delta)"
+return_ty = "(u16, i8)"
+
+[[snippet]]
+module = "l12_clamp_port"
+lesson = "02-functions-and-control-flow.md"
+needles = ["fn clamp_port(port: u16) -> u16 {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let chosen = clamp_port(80);"
+
+[[snippet]]
+module = "l12_add_offset"
+lesson = "02-functions-and-control-flow.md"
+needles = ["fn add_offset(port: u16, offset: u16) -> u16 {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let chosen = add_offset(8000, 80);"
+
+[[snippet]]
+module = "l12_while_for_loops"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let mut retries = 3u8;", "for step in 1..=3"]
+wrapper = "run_fn_return"
+return_expr = "(retries, sum)"
+return_ty = "(u8, u16)"
+
+[[snippet]]
+module = "l13_temp_buf_scope"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["let temp_buf = String::from(\"temporary-session-payload\");"]
+wrapper = "run_fn_return"
+return_expr = "local_1"
+return_ty = "String"
+
+[[snippet]]
+module = "l13_vec_services_remove"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["let mut services = vec![String::from(\"auth\"), String::from(\"billing\")];"]
+wrapper = "run_fn_return"
+return_expr = "(total, services.len(), last)"
+return_ty = "(usize, usize, String)"
+
+[[snippet]]
+module = "l14_first_word"
+lesson = "04-borrowing-and-slices.md"
+needles = ["fn first_word(text: &str) -> &str {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let title = String::from(\"Rust Systems\");"
+
+[[snippet]]
+module = "l14_fat_pointer_size"
+lesson = "04-borrowing-and-slices.md"
+needles = ["let thin = std::mem::size_of::<&u8>();"]
+wrapper = "run_fn_return"
+return_expr = "(thin, str_slice, owned_str)"
+return_ty = "(usize, usize, usize)"
+
+[[snippet]]
+module = "l14_push_byte"
+lesson = "04-borrowing-and-slices.md"
+needles = ["fn push_byte(buf: &mut Vec<u8>, byte: u8) {"]
+wrapper = "run_fn_return"
+return_expr = "packet"
+return_ty = "Vec<u8>"
+
+[[snippet]]
+module = "l15_packet_header"
+lesson = "05-lifetimes.md"
+needles = ["fn packet_header(raw: &[u8], len: usize) -> &[u8] {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let raw = [0xDE, 0xAD, 0xBE, 0xEF];"
+
+[[snippet]]
+module = "l15_longest_lifetime"
+lesson = "05-lifetimes.md"
+needles = ["fn longest<'a>(left: &'a str, right: &'a str) -> &'a str {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let s1 = String::from(\"systems\");"
+
+[[snippet]]
+module = "l15_first_only_two_lifetimes"
+lesson = "05-lifetimes.md"
+needles = ["fn first_only<'a, 'b>(first: &'a str, _second: &'b str) -> &'a str {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let outer = String::from(\"systems\");"
+
+[[snippet]]
+module = "l16_split_at_ceil"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["fn split_at_ceil_boundary(text: &str, min_bytes: usize) -> (&str, &str) {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ar = split_at_ceil_boundary("
+
+[[snippet]]
+module = "l16_config_path"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["fn config_path(base: &std::path::Path, name: &str) -> std::path::PathBuf {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let root = std::path::Path::new(\"/etc/app\");"
+
+[[snippet]]
+module = "l17_check_port"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["fn check_port(port: u16) -> bool {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = check_port(8080);"
+
+[[snippet]]
+module = "l17_normalize_score"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["fn normalize_score(raw: i32, bonus: i32) -> i32 {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let score = normalize_score(85, 20);"
+
+[[snippet]]
+module = "l18_call_on_local"
+lesson = "08-lifetime-variance.md"
+needles = ["fn call_on_local(callback: for<'a> fn(&'a str) -> usize) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "count"
+return_ty = "usize"
+
+[[snippet]]
+module = "l18_reborrow_append_tag"
+lesson = "08-lifetime-variance.md"
+needles = ["let mut text = String::from(\"release\");", "let text_ref: &mut String = &mut text;"]
+wrapper = "run_fn_return"
+return_expr = "text"
+return_ty = "String"
+
+[[snippet]]
+module = "l18_pick_longer_lived"
+lesson = "08-lifetime-variance.md"
+needles = ["fn pick_longer_lived<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let static_s:"
+
+[[snippet]]
+module = "l11_numeric_literals"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let port = 300u16;", "let mask: u8 = 0xFF;"]
+wrapper = "run_fn_return"
+return_expr = "(port, retries, max_conn, mask)"
+return_ty = "(u16, u8, u16, u8)"
+
+[[snippet]]
+module = "l11_float_and_bool"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let ratio: f64 = 0.75;", "let active: bool = true;"]
+wrapper = "run_fn_return"
+return_expr = "(ratio, active)"
+return_ty = "(f64, bool)"
+
+[[snippet]]
+module = "l11_char_and_str"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let letter: char = 'م';", "let label: &str = \"core-rx\";"]
+wrapper = "run_fn_return"
+return_expr = "(letter, label.len())"
+return_ty = "(char, usize)"
+
+[[snippet]]
+module = "l11_const_and_static"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["const MAX_CONN: u16 = 4_096;", "static SERVICE_TAG: &str"]
+wrapper = "run_fn_return"
+return_expr = "(MAX_CONN, SERVICE_TAG)"
+return_ty = "(u16, &'static str)"
+
+[[snippet]]
+module = "l11_fixed_array"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let bytes: [u8; 3] = [65, 66, 67];"]
+wrapper = "run_fn_return"
+return_expr = "bytes"
+return_ty = "[u8; 3]"
+
+[[snippet]]
+module = "l11_tuple_unpack"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let endpoint: (u16, bool) = (8080, true);"]
+wrapper = "run_fn_return"
+return_expr = "(port, active)"
+return_ty = "(u16, bool)"
+
+[[snippet]]
+module = "l11_as_casts"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let small: u8 = 42;", "let trimmed: i32 = 3.9 as i32;"]
+wrapper = "run_fn_return"
+return_expr = "(wide, as_float, trimmed)"
+return_ty = "(u16, f64, i32)"
+
+[[snippet]]
+module = "l11_size_and_align"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let u64_size = std::mem::size_of::<u64>();"]
+wrapper = "run_fn_return"
+return_expr = "(u64_size, u64_align, char_size, arr_size, tup_size, tup_align)"
+return_ty = "(usize, usize, usize, usize, usize, usize)"
+
+[[snippet]]
+module = "l12_mut_score"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let mut score = 10u16;", "score -= 3;"]
+wrapper = "run_fn_return"
+return_expr = "score"
+return_ty = "u16"
+
+[[snippet]]
+module = "l12_loop_break_value"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let first_big = loop {"]
+wrapper = "run_fn_return"
+return_expr = "first_big"
+return_ty = "u8"
+
+[[snippet]]
+module = "l12_match_port_tier"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let port: u16 = 443;", "let is_web = matches!(port, 80 | 443);"]
+wrapper = "run_fn_return"
+return_expr = "(tier, is_web)"
+return_ty = "(char, bool)"
+
+[[snippet]]
+module = "l12_labeled_block_matrix"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let matrix = [[10u16, 20, 30], [40, 55, 60]];"]
+wrapper = "run_fn_return"
+return_expr = "(found, row, col)"
+return_ty = "(bool, usize, usize)"
+
+[[snippet]]
+module = "l12_block_expr_and_search"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let picked = 'search: {"]
+wrapper = "run_fn_return"
+return_expr = "(val, picked)"
+return_ty = "(i32, i32)"
+
+[[snippet]]
+module = "l13_copy_primitive"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["let orig: i32 = 42;", "let copy_val = orig;"]
+wrapper = "run_fn_return"
+return_expr = "(orig, copy_val)"
+return_ty = "(i32, i32)"
+
+[[snippet]]
+module = "l14_split_tuple_and_slice"
+lesson = "04-borrowing-and-slices.md"
+needles = ["let mut metrics: (u64, u64) = (10, 20);", "frame.split_at_mut(2)"]
+wrapper = "run_fn_return"
+return_expr = "(metrics, frame)"
+return_ty = "((u64, u64), [u8; 4])"
+
+[[snippet]]
+module = "l14_two_phase_borrow"
+lesson = "04-borrowing-and-slices.md"
+needles = ["nums.push(nums.len());", "let ro: &Vec<usize> = &*mut_ref;"]
+wrapper = "run_fn_return"
+return_expr = "nums"
+return_ty = "Vec<usize>"
+
+[[snippet]]
+module = "l15_pick_or_fallback"
+lesson = "05-lifetimes.md"
+needles = ["fn pick_or_fallback<'a: 'b, 'b>("]
+wrapper = "run_fn_return"
+return_expr = "(static_tag, pick_or_fallback(&outer, \"short\", false).to_string())"
+return_ty = "(&'static str, String)"
+
+[[snippet]]
+module = "l15_first_only"
+lesson = "05-lifetimes.md"
+needles = ["fn first_only<'a>(first: &'a str, _second: &str) -> &'a str"]
+wrapper = "run_fn_return"
+return_expr = "result.to_string()"
+return_ty = "String"
+
+[[snippet]]
+module = "l16_utf8_boundaries"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["let text = \"Aع€🦀\";", "let bad_overlong ="]
+wrapper = "run_fn_return"
+return_expr = "(lead_ascii, lead_ar, cont_mask, on_boundary, cut, bad_overlong)"
+return_ty = "(u8, u8, u8, bool, usize, bool)"
+
+[[snippet]]
+module = "l16_cstr_and_cstring"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["let literal: &std::ffi::CStr = c\"hello-ffi\";"]
+wrapper = "run_fn_return"
+return_expr = "(raw.len(), rejected_nul)"
+return_ty = "(usize, bool)"
+
+[[snippet]]
+module = "l16_path_join_absolute_override"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["let root = std::path::Path::new(\"/srv\");", "root.join(\"/etc/passwd\")"]
+wrapper = "run_fn_return"
+return_expr = "escaped.to_string_lossy().into_owned()"
+return_ty = "String"
+
+[[snippet]]
+module = "l17_clamp_port"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["fn clamp_port(port: u16) -> u16"]
+wrapper = "run_fn_return"
+return_expr = "(low, high)"
+return_ty = "(u16, u16)"

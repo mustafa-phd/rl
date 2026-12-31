@@ -1,0 +1,473 @@
+# Declarative lesson snippet manifest for level-05-web-db.
+lessons_dir = "../../level-05-web-and-databases"
+
+[[snippet]]
+module = "l51_conditional_etag"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn conditional_get("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let get_status ="
+
+[[snippet]]
+module = "l51b_validate_raw_prefix"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["pub fn validate_raw_prefix("]
+
+[[snippet]]
+module = "l51b_prefix_service"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["struct PrefixService {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut svc ="
+
+[[snippet]]
+module = "l51b_ext_tower_router"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["async fn route_a()", "fn build_server_wide_app("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51c_plan_batch_fetch"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["fn plan_batch_fetch("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(plan_batch_fetch("
+
+[[snippet]]
+module = "l52_build_filter"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["fn build_filter("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (both_sql,"
+
+[[snippet]]
+module = "l52_ext_libsql_insert_user"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["async fn insert_user("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l52_ext_redb_put_user"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["const USERS_KV:", "fn put_user("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l53_ct_match"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["fn ct_match("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let challenge ="
+
+[[snippet]]
+module = "l53_ext_token_primitives_claims"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["fn sign_claims(", "fn verify_claims("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l53b_check_state"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["pub fn check_state("]
+
+[[snippet]]
+module = "l54_is_safe_pdf_upload"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["fn is_safe_pdf_upload("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    is_safe_pdf_upload("
+
+[[snippet]]
+module = "l5_adv_frame_audit_pair"
+lesson = "advanced-hardening.md"
+needles = ["fn frame_audit_pair("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let left ="
+
+[[snippet]]
+module = "l51b_dispatch"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["fn dispatch("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(dispatch("
+
+[[snippet]]
+module = "l53b_mini_vault"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["pub struct MiniVault"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut store = vault::MiniVault::with_capacity(2);"
+
+[[snippet]]
+module = "l53b_mini_vault_raw"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["pub struct MiniVault"]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l53b_expiry_vault"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["pub struct ExpiryVault"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut leases = expiry_vault::ExpiryVault::new();"
+
+[[snippet]]
+module = "l51_keyset_page"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn keyset_page("]
+wrapper = "run_fn_return"
+return_expr = "(page1, page2)"
+return_ty = "(Vec<(u64, u64)>, Vec<(u64, u64)>)"
+
+[[snippet]]
+module = "l51_route_path"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn route_path(method: &str, path: &str) -> (u16, String) {"]
+wrapper = "run_fn_return"
+return_expr = "(route_path(\"GET\", \"/health\"), route_path(\"GET\", \"/hello/Nadia\"), route_path(\"POST\", \"/health\"))"
+return_ty = "((u16, String), (u16, String), (u16, String))"
+
+[[snippet]]
+module = "l51_record_visit"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {"]
+wrapper = "run_fn_return"
+return_expr = "(record_visit(&hits, \"Ali\"), hits.load(Ordering::Relaxed))"
+return_ty = "(String, u64)"
+
+[[snippet]]
+module = "l51_admit"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn admit(in_flight: usize, max: usize) -> u16 {"]
+wrapper = "run_fn_return"
+return_expr = "(admit(0, 1), admit(1, 1))"
+return_ty = "(u16, u16)"
+
+[[snippet]]
+module = "l51_require_json_ct"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn require_json_content_type(header: Option<&str>) -> Result<(), u16> {"]
+wrapper = "run_fn_return"
+return_expr = "(require_json_content_type(Some(\"Application/JSON; charset=utf-8\")).is_ok(), require_json_content_type(Some(\"text/plain\")).unwrap_err())"
+return_ty = "(bool, u16)"
+
+[[snippet]]
+module = "l51b_rewrite_path"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["fn rewrite_path(prefix: &str, uri: &str) -> Option<String> {"]
+wrapper = "run_fn_return"
+return_expr = "(rewrite_path(\"/api/v1\", \"/hello?lang=rust\"), rewrite_path(\"/api/v1\", \"example.com:443\"))"
+return_ty = "(Option<String>, Option<String>)"
+
+[[snippet]]
+module = "l51b_grpc_status"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["enum GrpcStatus {"]
+wrapper = "run_fn_return"
+return_expr = "(admit_rpc(&mut tokens, \"/pay\", 20) == GrpcStatus::DeadlineExceeded, admit_rpc(&mut tokens, \"/pay\", 80) == GrpcStatus::ResourceExhausted)"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l51b_call_res"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["enum CallRes {"]
+wrapper = "run_fn_return"
+return_expr = "call_with_retry(&mut true, 2) == (CallRes::Ok, 2)"
+return_ty = "bool"
+
+[[snippet]]
+module = "l51b_run_retries"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["fn run_retries(max_retries: usize, fail_count: usize) -> usize {"]
+wrapper = "run_fn_return"
+return_expr = "(run_retries(2, 1), run_retries(2, 5))"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l51b_remaining_attempt_budget"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["fn remaining_attempt_budget_ms("]
+wrapper = "run_fn_return"
+return_expr = "(remaining_attempt_budget_ms(500, 120, 200), remaining_attempt_budget_ms(500, 450, 200), remaining_attempt_budget_ms(500, 500, 200))"
+return_ty = "(Option<u64>, Option<u64>, Option<u64>)"
+
+[[snippet]]
+module = "l51c_collect_missing"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["fn collect_missing(keys: &[u64], cached: &HashSet<u64>) -> Vec<u64> {"]
+wrapper = "run_fn_return"
+return_expr = "collect_missing(&[1, 2, 1, 3, 2], &cached)"
+return_ty = "Vec<u64>"
+
+[[snippet]]
+module = "l51c_dataloader_queries"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["let without_dataloader = 1 + orders;", "let with_dataloader = 1 + 1;"]
+wrapper = "run_fn_return"
+return_expr = "(without_dataloader, with_dataloader)"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l52_query_vulnerable"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {"]
+wrapper = "run_fn_return"
+return_expr = "leaked.len()"
+return_ty = "usize"
+
+[[snippet]]
+module = "l52_query_parameterized"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {"]
+wrapper = "run_fn_return"
+return_expr = "(safe.len(), query_parameterized(&table, \"alice\").len())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l53_encode_claims"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["fn encode_claims(fields: &[&str]) -> String {"]
+wrapper = "run_fn_return"
+return_expr = "encoded"
+return_ty = "String"
+
+[[snippet]]
+module = "l53_is_valid_verifier"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["fn is_valid_verifier(verifier: &str) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(is_valid_verifier(valid_verifier), is_valid_verifier(\"short\"))"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l53_check_scope"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {"]
+wrapper = "run_fn_return"
+return_expr = "(check_scope(&[], \"orders:write\"), check_scope(&[\"orders:read\"], \"orders:write\"), check_scope(&[\"orders:write\"], \"orders:write\"))"
+return_ty = "(Result<(), u16>, Result<(), u16>, Result<(), u16>)"
+
+[[snippet]]
+module = "l54_validate_upload"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["fn validate_image_upload(", "enum UploadError {"]
+wrapper = "run_fn_return"
+return_expr = "(validate_image_upload(\"image/png\", png, \"9f8e7d6c\").is_ok(), validate_image_upload(\"image/png\", b\"<svg>\", \"11aa\").is_err())"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l54_session_rotation"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["let mut sessions = HashMap::from([(\"sid_old\", \"guest\")]);"]
+wrapper = "run_fn_return"
+return_expr = "(sessions.get(\"sid_old\").copied(), sessions.get(\"sid_new\").copied())"
+return_ty = "(Option<&'static str>, Option<&'static str>)"
+
+[[snippet]]
+module = "l5_adv_can_admit"
+lesson = "advanced-hardening.md"
+needles = ["fn can_admit(active_count: usize, max_entries: usize) -> bool {"]
+wrapper = "run_fn_return"
+return_expr = "(admit, overlap)"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l5_adv_pae"
+lesson = "advanced-hardening.md"
+needles = ["fn pae(parts: &[&[u8]]) -> Vec<u8> {"]
+wrapper = "run_fn_return"
+return_expr = "pae(&[b\"ab\", b\"c\"]) != pae(&[b\"a\", b\"bc\"])"
+return_ty = "bool"
+
+[[snippet]]
+module = "l5_adv_stack_label"
+lesson = "advanced-hardening.md"
+needles = ["struct StackLabel {"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_hello_axum"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["async fn health()", "async fn hello(Path(name): Path<String>)"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l51_ext_notes_router"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn notes_router() -> Router"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_user_by_id_router"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn user_by_id_router() -> Router"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_users_query_router"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn users_query_router() -> Router"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_create_item_json"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["struct CreateItem {", "async fn create_item("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_stateful_router"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn stateful_router() -> Router", "struct VisitCounter"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_build_http_client"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["fn build_http_client() -> Result<reqwest::Client"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51_ext_fetch_item_reqwest"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["async fn fetch_item(client: &reqwest::Client)"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51b_ext_grpc_say_hello"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["async fn say_hello(request: Request<HelloRequest>)"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l51b_ext_prost_roundtrip"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["pub fn roundtrip_hello() -> Result<(usize, String), prost::DecodeError>"]
+
+[[snippet]]
+module = "l51b_ext_tower_service_trait"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["// [خارجي: التعريف الحقيقي لسمة tower::Service]", "pub trait Service<Request>"]
+
+[[snippet]]
+module = "l51b_ext_tower_layer_trait"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["// [خارجي: التعريف الحقيقي لسمة tower::Layer]", "pub trait Layer<S>"]
+
+[[snippet]]
+module = "l51b_ext_greeter_server"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["const SAY_HELLO_PATH: &str", "struct GreeterServer;"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+  ["async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_demo() -> Result<(), Box<dyn std::error::Error>>"],
+]
+
+[[snippet]]
+module = "l51b_ext_serve_grpc"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["fn build_grpc_stack<S>(", "TraceLayer::new_for_grpc()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51c_ext_graphql_axum_ok"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["async fn graphql_handler(", "async fn ok(&self) -> bool"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l51c_ext_graphql_dataloader_handler"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["async fn graphql_dataloader_handler(", "DataLoader::with_cache(load_authors"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51c_ext_graphql_simple_object"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["#[derive(SimpleObject)]", "async fn user(&self, id: String) -> User"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51c_ext_graphql_user_node"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["struct UserNode {", "async fn posts(&self) -> Vec<Post>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l51c_ext_graphql_mutation"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["struct MutationRoot;", "async fn create_user("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l52_ext_libsql_in_memory"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["libsql::Builder::new_local(\":memory:\")", "INSERT INTO users"]
+replacements = [
+  ["#[tokio::main]", ""],
+  ["async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_in_memory() -> Result<(), Box<dyn std::error::Error>>"],
+]
+
+[[snippet]]
+module = "l53_ext_axum_me_handler"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["async fn me(State(expires_at): State<u64>"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l53_ext_token_envelope_typestate"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["pub struct TokenEnvelope<S: Stage>", "compute_hs256_mac_pae"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l53b_ext_axum_orders_handler"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["const EXPECTED_KEY: &str", "async fn orders(headers: HeaderMap)"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l53b_ext_key_verifier"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["struct KeyVerifier<'a> {", "fn verify_key(&self, raw: &str)"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l54_ext_axum_greet_ammonia"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["async fn greet(Query(params): Query<HashMap<String, String>>)"]
+auto_pub_crate = true
+replacements = [
+  ["#[tokio::main]", ""],
+]
+
+[[snippet]]
+module = "l54_ext_ammonia_sanitize_demo"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["pub fn sanitize_demo() -> String", "ammonia::clean(raw)"]

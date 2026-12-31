@@ -1,13 +1,22 @@
-"""Semantic `.with_replacements()` and `.with_strip_tokio_main()` gate for `rl-snippet-harness`."""
+"""Declarative manifest parser, replacement gate, `strip_tokio_main`, and `build.rs` length gate."""
 
 from __future__ import annotations
 
+import dataclasses
 import re
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-# Level 6 is owned by a separate migration wave; all other tracks strictly ban `.with_strip_tokio_main()`.
+from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.snapshot import load_toml_text
+
+# Level 6 is owned by a separate migration wave; all other tracks strictly ban `strip_tokio_main`.
 LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES = frozenset({"examples/level-06-web-security"})
+MAX_BUILD_RS_FN_LINES = 150
 
+_SNIPPET_HEADER_RE = re.compile(r"^\s*\[\[snippet\]\]\s*(?:#.*)?$", re.M)
+_FN_DECL_RE = re.compile(
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
 _STRIP_TOKIO_MAIN_RE = re.compile(r"\.with_strip_tokio_main\s*\(\s*\)")
 _WITH_REPLACEMENTS_RE = re.compile(r"\.with_replacements\s*\(\s*&?\s*\[")
 _PUB_VIS_RE = re.compile(r"\bpub(?:\s*\(\s*crate\s*\))?\s+")
@@ -29,7 +38,89 @@ _IMPORT_RE = re.compile(r"(?:\buse\s+[A-Za-z0-9_:{}*,\s]+|::\s*\{)")
 _RETURN_ADAPTER_PREFIXES = ("println!(", "assert!(", "assert_eq!(", "assert_ne!(", "dealloc(")
 
 
-def _parse_rust_string(src: str, pos: int) -> Tuple[Optional[str], int]:
+@dataclasses.dataclass(frozen=True)
+class ParsedSnippetSpec:
+    name: str
+    lesson_arg: str
+    needles: Tuple[str, ...]
+    first_match: bool
+    raw_only: bool
+    strip_tokio_main: bool = False
+    auto_pub_crate: bool = False
+    replacements: Tuple[Tuple[str, str], ...] = ()
+    line_no: int = 1
+
+
+def parse_snippets_toml(toml_text: str) -> Tuple[str, List[ParsedSnippetSpec]]:
+    """Parse a declarative `snippets.toml` manifest into `(lessons_dir, specs)`."""
+    data = load_toml_text(toml_text)
+    lessons_dir = str(data.get("lessons_dir", ""))
+    header_lines = [
+        toml_text[: m.start()].count("\n") + 1
+        for m in _SNIPPET_HEADER_RE.finditer(toml_text)
+    ]
+    specs: List[ParsedSnippetSpec] = []
+    for idx, entry in enumerate(data.get("snippet", [])):
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("module", ""))
+        wrapper = str(entry.get("wrapper", "module"))
+        repls = tuple(
+            (str(pair[0]), str(pair[1]))
+            for pair in entry.get("replacements", [])
+            if isinstance(pair, list) and len(pair) == 2
+        )
+        specs.append(
+            ParsedSnippetSpec(
+                name=name,
+                lesson_arg=str(entry.get("lesson", "")),
+                needles=tuple(str(n) for n in entry.get("needles", [])),
+                first_match=bool(entry.get("first_match", False)),
+                raw_only=(wrapper == "raw_only") or name.endswith("_raw"),
+                strip_tokio_main=bool(entry.get("strip_tokio_main", False)),
+                auto_pub_crate=bool(entry.get("auto_pub_crate", False)),
+                replacements=repls,
+                line_no=header_lines[idx] if idx < len(header_lines) else 1,
+            )
+        )
+    return lessons_dir, specs
+
+
+def find_overlong_build_rs_functions(
+    build_rs_text: str,
+    max_lines: int = MAX_BUILD_RS_FN_LINES,
+) -> List[Tuple[str, int, int]]:
+    """Return `(fn_name, start_line, line_count)` for any function in `build.rs` exceeding `max_lines`."""
+    masked = lex_rust2024_via_audit(build_rs_text).masked_code
+    n = len(masked)
+    overlong: List[Tuple[str, int, int]] = []
+    for match in _FN_DECL_RE.finditer(masked):
+        fn_name = match.group(1)
+        pos = match.end()
+        while pos < n and masked[pos] not in "{;":
+            pos += 1
+        if pos >= n or masked[pos] != "{":
+            continue
+        depth = 0
+        end_pos = pos
+        while end_pos < n:
+            ch = masked[end_pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            end_pos += 1
+        start_line = masked[: match.start()].count("\n") + 1
+        end_line = masked[: end_pos + 1].count("\n") + 1
+        line_count = end_line - start_line + 1
+        if line_count > max_lines:
+            overlong.append((fn_name, start_line, line_count))
+    return overlong
+
+
+def parse_rust_string_literal(src: str, pos: int) -> Tuple[Optional[str], int]:
     """Parse a standard or raw Rust string literal starting at `pos`."""
     n = len(src)
     while pos < n and src[pos].isspace():
@@ -67,6 +158,36 @@ def _parse_rust_string(src: str, pos: int) -> Tuple[Optional[str], int]:
     return None, pos
 
 
+def scan_spec_chain_end(src: str, pos: int) -> int:
+    """Advance past chained builder methods on `SnippetSpec::new(...)` to the delimiting `,`, `;`, or `]`."""
+    n = len(src)
+    depth_p = 0
+    depth_b = 0
+    while pos < n:
+        ch = src[pos]
+        if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
+            lit, next_pos = parse_rust_string_literal(src, pos)
+            if lit is not None:
+                pos = next_pos
+                continue
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            if depth_p == 0:
+                break
+            depth_p -= 1
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]":
+            if depth_b == 0:
+                break
+            depth_b -= 1
+        elif ch in ",;" and depth_p == 0 and depth_b == 0:
+            break
+        pos += 1
+    return pos
+
+
 def _extract_replacement_pairs(build_text: str) -> List[Tuple[int, str, str]]:
     """Extract `(line_no, from_str, to_str)` pairs from all `.with_replacements(&[...])` calls."""
     pairs: List[Tuple[int, str, str]] = []
@@ -83,10 +204,10 @@ def _extract_replacement_pairs(build_text: str) -> List[Tuple[int, str, str]]:
                 continue
             line_no = build_text[:pos].count("\n") + 1
             pos += 1
-            from_lit, pos = _parse_rust_string(build_text, pos)
+            from_lit, pos = parse_rust_string_literal(build_text, pos)
             while pos < n and build_text[pos] in " \t\r\n,":
                 pos += 1
-            to_lit, pos = _parse_rust_string(build_text, pos)
+            to_lit, pos = parse_rust_string_literal(build_text, pos)
             while pos < n and build_text[pos] != ")":
                 pos += 1
             pos = min(pos + 1, n)
@@ -123,9 +244,9 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
 
 
 def classify_replacement_violation(from_str: str, to_str: str) -> Optional[str]:
-    """Return a violation reason if `(from_str, to_str)` is a forbidden semantic rewrite, else `None`."""
+    """Return a violation reason if `(from_str, to_str)` is forbidden, else `None`."""
     if _is_pure_visibility_upgrade(from_str, to_str):
-        return None
+        return "manual `pub(crate)` visibility-only replacement (use `auto_pub_crate = true` instead)"
     if _is_allowed_attr_strip(from_str, to_str):
         return None
     if _is_allowed_entrypoint_rename(from_str, to_str):
@@ -137,13 +258,59 @@ def classify_replacement_violation(from_str: str, to_str: str) -> Optional[str]:
     return "semantic expression or code mutation"
 
 
+def verify_build_rs_function_lengths(
+    crate_rel: str,
+    build_rs_raw: str,
+    errors: List[str],
+) -> None:
+    """Reject any function exceeding `MAX_BUILD_RS_FN_LINES` in `examples/*/build.rs`."""
+    if not build_rs_raw:
+        return
+    for fn_name, start_line, line_count in find_overlong_build_rs_functions(
+        build_rs_raw, max_lines=MAX_BUILD_RS_FN_LINES
+    ):
+        errors.append(
+            f"{crate_rel}/build.rs:{start_line}: snippet-harness-coverage lint: function "
+            f"`{fn_name}` spans {line_count} lines (limit {MAX_BUILD_RS_FN_LINES}); "
+            "move snippet specs into declarative `snippets.toml`"
+        )
+
+
+def verify_manifest_replacements(
+    crate_rel: str,
+    test_rel: str,
+    manifest_specs: Sequence[ParsedSnippetSpec],
+    errors: List[str],
+) -> None:
+    """Reject forbidden replacements and non-exempt `strip_tokio_main = true` in `snippets.toml`."""
+    if crate_rel not in LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES:
+        strip_specs = [sp for sp in manifest_specs if sp.strip_tokio_main]
+        if strip_specs:
+            errors.append(
+                f"{test_rel}:1: snippet-harness-coverage lint: `strip_tokio_main = true` drops "
+                f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_specs)} occurrence(s)); "
+                "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
+            )
+
+    for sp in manifest_specs:
+        for from_str, to_str in sp.replacements:
+            violation = classify_replacement_violation(from_str, to_str)
+            if violation is not None:
+                errors.append(
+                    f"{crate_rel}/snippets.toml:{sp.line_no}: snippet-harness-coverage lint: "
+                    f"forbidden replacement in `{sp.name}` ({violation}): `{from_str!r}` -> `{to_str!r}` "
+                    "(only crate/test attribute stripping, non-destructive entrypoint renames, "
+                    "and return-value adapters are allowed; use `auto_pub_crate = true` for visibility)"
+                )
+
+
 def verify_snippet_replacements(
     crate_rel: str,
     test_rel: str,
     build_masked: str,
     errors: List[str],
 ) -> None:
-    """Reject non-visibility `.with_replacements()` rewrites and `.with_strip_tokio_main()` wiring drops."""
+    """Reject forbidden `.with_replacements()` rewrites and `.with_strip_tokio_main()` wiring drops."""
     if crate_rel not in LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES:
         strip_hits = list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked))
         if strip_hits:
@@ -159,6 +326,6 @@ def verify_snippet_replacements(
             errors.append(
                 f"{crate_rel}/build.rs:{line_no}: snippet-harness-coverage lint: forbidden "
                 f"`.with_replacements()` {violation}: `{from_str!r}` -> `{to_str!r}` "
-                "(only pure `pub(crate)` visibility upgrades, crate/test attribute stripping, "
-                "and non-destructive entrypoint renames are allowed)"
+                "(only crate/test attribute stripping, non-destructive entrypoint renames, "
+                "and return-value adapters are allowed; use `auto_pub_crate = true` for visibility)"
             )

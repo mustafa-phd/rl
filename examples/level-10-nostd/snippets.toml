@@ -1,0 +1,392 @@
+# Declarative lesson snippet manifest for level-10-nostd.
+lessons_dir = "../../level-10-os-nostd-and-ebpf"
+
+[[snippet]]
+module = "l101_line_buf"
+lesson = "01-no-std-and-alloc.md"
+needles = ["struct LineBuf", "impl Write for LineBuf"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l101_bump_alloc"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub struct BumpAlloc", "unsafe impl GlobalAlloc for BumpAlloc"]
+
+[[snippet]]
+module = "l101_ext_verify_frame_demo"
+lesson = "01-no-std-and-alloc.md"
+needles = ["fn verify_frame_demo()"]
+replacements = [
+  ["#[test]\nfn verify_frame_demo()", "pub(crate) fn verify_frame_demo() -> usize"],
+  ["assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);", "assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);\n    ok.payload().len()"],
+]
+
+[[snippet]]
+module = "l101_sensor_sample"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub struct SensorSample {", "pub milli_c: i32,"]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l101_next_aligned_slot"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub fn next_aligned_slot("]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l102_batch_ring"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct BatchRing<const N: usize>", "pub fn push("]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l102_tx_ready_mask"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["const TX_READY: u32 = 1 << 0;", "let ctrl = TX_READY | ENABLE_IRQ;"]
+wrapper = "run_fn_return"
+return_expr = "ctrl"
+return_ty = "u32"
+
+[[snippet]]
+module = "l102_hw_reg"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct HwReg<T>(core::cell::UnsafeCell<T>);", "pub const fn new(init: T)"]
+
+[[snippet]]
+module = "l102_volatile_byte"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["let mut reg = 0u8;", "core::ptr::write_volatile(reg_ptr, b'A');"]
+wrapper = "run_fn_return"
+return_expr = "reg"
+return_ty = "u8"
+
+[[snippet]]
+module = "l102_hw_cell"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct HwCell<T: MmioWord, M>("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l102b_i2c_mock"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["fn read_temp_raw<B: I2c>", "struct MockI2c"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(read_temp_raw("
+
+[[snippet]]
+module = "l102b_gauge_error"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["pub enum GaugeError<S, P> {"]
+
+[[snippet]]
+module = "l102b_mock_delay"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["fn delay_ms_10_000_accumulates_full_ten_seconds()"]
+replacements = [
+  ["#[test]\nfn delay_ms_10_000_accumulates_full_ten_seconds()", "pub(crate) fn delay_ms_10_000_accumulates_full_ten_seconds() -> u64"],
+  ["assert_eq!(timer.0, 10_000_000_000);", "assert_eq!(timer.0, 10_000_000_000);\n    timer.0"],
+]
+
+[[snippet]]
+module = "l102b_led_low"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["struct Led(bool);", "led.set_low();"]
+wrapper = "run_fn_return"
+return_expr = "led.0"
+return_ty = "bool"
+
+[[snippet]]
+module = "l103_is_valid_fd"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["fn is_valid_fd("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let owned: OwnedFd ="
+
+[[snippet]]
+module = "l103_syscall_allowlist"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (bool, bool)"],
+  ["println!(\"Read={can_read} | Execve={can_exec}\");", "println!(\"Read={can_read} | Execve={can_exec}\");\n    (can_read, can_exec)"],
+]
+
+[[snippet]]
+module = "l103_safe_relative_join"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["fn safe_relative_join(base: &str, user_path: &str) -> Option<String> {"]
+wrapper = "run_fn_return"
+return_expr = "(ok, bad)"
+return_ty = "(Option<String>, Option<String>)"
+
+[[snippet]]
+module = "l103_sandbox_worker"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["pub struct BootstrapPolicy(());", "pub fn run_worker("]
+wrapper = "run_fn_return"
+return_expr = "sandbox::run_worker(&sandbox::BOOT.drop_privileges())"
+return_ty = "bool"
+
+[[snippet]]
+module = "l103_aarch64_policy"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["pub enum CpuArch {", "pub fn check_aarch64_policy("]
+
+[[snippet]]
+module = "l104_xdp_allow_or_drop"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["fn xdp_allow_or_drop("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(xdp_allow_or_drop("
+
+[[snippet]]
+module = "l104_validate_l4"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["pub fn validate_l4("]
+
+[[snippet]]
+module = "l104_read_be_u16"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["fn read_be_u16(packet: &[u8], offset: usize) -> Option<u16> {"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l104_ring_drop_counter"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["for pid in 100..104 {", "dropped += 1;"]
+wrapper = "run_fn_return"
+return_expr = "(buf, dropped)"
+return_ty = "(Vec<i32>, u32)"
+
+[[snippet]]
+module = "l104_parse_ipv6"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["pub fn parse_ipv6(buf: &[u8], mut next_header: u8)"]
+
+[[snippet]]
+module = "l101_fixed_bytes"
+lesson = "01-no-std-and-alloc.md"
+needles = ["struct FixedBytes<const N: usize>"]
+wrapper = "run_fn_return"
+return_expr = "(&store.buf[..store.used] == b\"O\", store.used)"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l101_fixed_vec"
+lesson = "01-no-std-and-alloc.md"
+needles = ["struct FixedVec<const N: usize>"]
+wrapper = "run_fn_return"
+return_expr = "(&readings.buf[..readings.len] == &[42, 99], readings.len)"
+return_ty = "(bool, usize)"
+
+[[snippet]]
+module = "l101_bump_slab"
+lesson = "01-no-std-and-alloc.md"
+needles = ["struct BumpSlab<const N: usize>"]
+wrapper = "run_fn_return"
+return_expr = "(got, slab.cursor)"
+return_ty = "([bool; 4], usize)"
+
+[[snippet]]
+module = "l102_uart_volatile_ctrl"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["const TX_READY: u32 = 1;", "ptr::read_volatile"]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> u32"],
+  ["println!(\"UART CTRL = {val:#06b}\");", "println!(\"UART CTRL = {val:#06b}\");\n    val"],
+]
+
+[[snippet]]
+module = "l102b_output_pin_error"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["pub enum PinError", "pub fn enable_pin"]
+
+[[snippet]]
+module = "l102b_activate_alarm"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["fn activate_alarm", "alarm_high="]
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> bool"],
+  ["println!(\"alarm_high={}\", activate_alarm(false));", "activate_alarm(false)"],
+]
+
+[[snippet]]
+module = "l104_ext_inspect_l2_l4"
+lesson = "04-ebpf-kernel-observability-aya.md"
+needles = ["pub fn inspect_l2_l4("]
+
+[[snippet]]
+module = "l101_stack_log"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub enum StackLogError", "pub struct StackLog<const N: usize>"]
+auto_pub_crate = true
+replacements = [
+  ["#![no_std]\n", ""],
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l101_append_safe_try_reserve"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub fn append_safe(buf: &mut Vec<u8>"]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l101_frame_typestate_sealed"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub mod frame {", "pub struct SecureFrame<'a, S: FrameState>"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l102_hw_reg_update"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct HwReg<T>(core::cell::UnsafeCell<T>);", "pub fn update<"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l102_spsc_push_from_isr"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct SpscRing<const N: usize>", "pub fn push_from_isr<"]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l102_spsc_pop_in_main"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct SpscRing<const N: usize>", "pub fn pop_in_main<"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l102_batch_ring_len"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["struct BatchRing<const N: usize>", "let ring = BatchRing { buf: b\"DEFC\""]
+wrapper = "run_fn_return"
+return_expr = "(ring.len(), ring.buf[0].load(Acquire))"
+return_ty = "(usize, u8)"
+
+[[snippet]]
+module = "l102_batch_ring_drain_to"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub struct BatchRing<const N: usize>", "pub fn drain_to("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l102_mmio_word_sealed"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub trait MmioWord: Copy + sealed::Sealed {}"]
+first_match = true
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l102b_ext_opens_valve_above_limit"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["pub struct PressureGauge<S, P> {", "fn opens_valve_only_above_limit()"]
+replacements = [
+  ["#[test]\nfn opens_valve_only_above_limit()", "pub(crate) fn opens_valve_only_above_limit() -> bool"],
+  ["assert!(high.valve.is_open);", "assert!(high.valve.is_open);\n    high.valve.is_open"],
+]
+
+[[snippet]]
+module = "l102b_ext_isolates_spi_and_pin_faults"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["fn isolates_spi_and_pin_faults()"]
+replacements = [
+  ["#[test]\nfn isolates_spi_and_pin_faults()", "pub(crate) fn isolates_spi_and_pin_faults() -> bool"],
+  ["assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));", "assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));\n    true"],
+]
+
+[[snippet]]
+module = "l101_write_tag"
+lesson = "01-no-std-and-alloc.md"
+needles = ["pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result"]
+replacements = [
+  ["#![cfg_attr(not(feature = \"std\"), no_std)]\n", ""],
+  ["#[cfg(feature = \"alloc\")]\nextern crate alloc;\n", ""],
+]
+
+[[snippet]]
+module = "l102b_spi_mock_tx_order"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["enum Operation<'a>", "fn read_sensor_reg<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut spi ="
+
+[[snippet]]
+module = "l102b_delay_ns_trait"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["pub trait DelayNs {", "fn delay_ms(&mut self, mut ms: u32)"]
+
+[[snippet]]
+module = "l102b_strobe_latch"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["fn strobe_latch<P: OutputPin>", "struct MockPin(Vec<bool>);"]
+replacements = [
+  ["#[test]\nfn strobe_latch_emits_high_low_high()", "pub(crate) fn run() -> Vec<bool>"],
+  ["assert_eq!(pin.0, [true, false, true]);", "assert_eq!(pin.0, [true, false, true]);\n    pin.0"],
+]
+
+[[snippet]]
+module = "l103_sandbox_policy_pub"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["pub enum Syscall {", "pub struct SandboxPolicy {"]
+
+[[snippet]]
+module = "l103_sandbox_policy_run"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["enum Syscall {", "let policy = SandboxPolicy::WORKER_STRICT;"]
+wrapper = "run_fn_return"
+return_expr = "(policy.check(Syscall::Read).is_ok(), policy.check(Syscall::Execve).is_err())"
+return_ty = "(bool, bool)"
+
+[[snippet]]
+module = "l102b_ext_read_id"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["use embedded_hal::{digital::OutputPin, spi::SpiDevice};", "pub fn read_id<"]
+
+[[snippet]]
+module = "l102b_ext_mock_spi"
+lesson = "02b-embedded-hal-drivers.md"
+needles = ["embedded_hal_mock::eh1::spi::{Mock, Transaction as Tx}", "fn reads_sensor_over_mock_spi()"]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\nfn reads_sensor_over_mock_spi()", "pub(crate) fn reads_sensor_over_mock_spi()"],
+]
+
+[[snippet]]
+module = "l103_ext_seccompiler"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};", "fn lock_down_worker()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l103_ext_rustix_write_all"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["use rustix::{io::{retry_on_intr, write, Errno}, stdio::stdout};", "fn write_all("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l103_ext_landlock_confine"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["use landlock::{Access, AccessFs, PathBeneath, PathFd, Ruleset", "fn confine_fs_with_landlock("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l103_ext_cap_std_open_confined"
+lesson = "03-syscalls-and-sandboxing.md"
+needles = ["fn open_confined(root: &Path, rel_path: &Path)", "cap_std::fs::Dir::open_ambient_dir"]
+auto_pub_crate = true

@@ -1,0 +1,510 @@
+# Declarative lesson snippet manifest for level-09-crypto-pqc.
+lessons_dir = "../../level-09-networking-crypto-and-pqc"
+
+[[snippet]]
+module = "l91_parse_frame"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn parse_frame("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let raw = [0x01,"
+
+[[snippet]]
+module = "l91_find_tlv"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn find_tlv<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let stream = [0x99,"
+
+[[snippet]]
+module = "l91_read_bounded_frame"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn read_bounded_frame<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut out = Vec::new();"
+
+[[snippet]]
+module = "l91_parse_tlv"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn parse_tlv<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(\n    parse_tlv("
+
+[[snippet]]
+module = "l91_decode_quic_varint"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn decode_quic_varint("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(decode_quic_varint("
+
+[[snippet]]
+module = "l91_decode_quic_frame_type"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn decode_quic_frame_type("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(decode_quic_frame_type("
+
+[[snippet]]
+module = "l91_mini_decoder"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["pub struct MiniDecoder"]
+
+[[snippet]]
+module = "l91_stream_buffer_guard"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["pub struct StreamBufferGuard"]
+
+[[snippet]]
+module = "l92_ct_tag_match_mask"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["fn ct_tag_match_mask("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(ct_tag_match_mask("
+
+[[snippet]]
+module = "l92_build_record_aad"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["fn build_record_aad("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let Ok(c2s) ="
+
+[[snippet]]
+module = "l92_derive_counter_nonce"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["fn derive_counter_nonce("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let iv = [0x10u8; 12];"
+
+[[snippet]]
+module = "l92_ext_demo_kek_handle"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn demo_kek_handle()"]
+
+[[snippet]]
+module = "l92_replay_window"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["enum ReplayWindow {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut window = ReplayWindow::default();"
+
+[[snippet]]
+module = "l92_ext_open_in_place"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn open_in_place("]
+
+[[snippet]]
+module = "l92b_verify_pinned_alg"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn verify_pinned_alg("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(verify_pinned_alg("
+
+[[snippet]]
+module = "l92b_is_safe_kid"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn is_safe_kid("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(is_safe_kid("
+
+[[snippet]]
+module = "l92b_encode_pae"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn encode_pae("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let Some(encoded_first) ="
+
+[[snippet]]
+module = "l92b_split_paseto_v4_public"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn split_paseto_v4_public<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut raw = b\"user-42\""
+
+[[snippet]]
+module = "l92b_normalize_typ"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn normalize_typ("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(verify_sender_bound("
+
+[[snippet]]
+module = "l92b_is_expired"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn is_expired("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let past_leeway ="
+
+[[snippet]]
+module = "l92b_frame_aad_envelope"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn frame_aad_envelope("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let Some(m1) = frame_aad_envelope("
+
+[[snippet]]
+module = "l92b_validated_jwt_header"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["struct SafeJwtHeader {", "struct ValidatedJwtHeader<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let Some(hdr) = SafeJwtHeader::eddsa()"
+
+[[snippet]]
+module = "l92b_lease_window"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["pub struct LeaseWindow<"]
+
+[[snippet]]
+module = "l93_all_coeffs_canonical"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn all_coeffs_canonical("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(all_coeffs_canonical("
+
+[[snippet]]
+module = "l93_stateful_leaf_counter"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub struct StatefulLeafCounter {"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l93_build_public_info"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn build_public_info("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(build_public_info("
+
+[[snippet]]
+module = "l93_combine_hybrid"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn combine_hybrid("]
+wrapper = "raw_only"
+
+[[snippet]]
+module = "l93_ext_ml_dsa_sign_release"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub enum MlDsaSignError", "pub fn sign_and_verify_release()"]
+
+[[snippet]]
+module = "l93_ext_hkdf_extract_and_expand"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub fn hkdf_extract_and_expand("]
+
+[[snippet]]
+module = "l94_parse_tlv_differential"
+lesson = "04-fuzzing-and-supply-chain-hardening.md"
+needles = ["fn parse_tlv_fast(", "fn parse_tlv_oracle("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "for sample in ["
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l94_parse_frame_safe"
+lesson = "04-fuzzing-and-supply-chain-hardening.md"
+needles = ["fn parse_frame_safe("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(parse_frame_safe("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l95_parse_elf64_arch"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn parse_elf64_arch("]
+auto_pub_crate = true
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ["fn main() {", "pub(crate) fn run() {"],
+]
+
+[[snippet]]
+module = "l95_phdr_wx_and_nx_ok"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn phdr_wx_and_nx_ok("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut load_rx ="
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l95_slice_phdrs"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn slice_phdrs("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let img = [0u8; 176];"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l95_host_emit"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn host_emit("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut output = [0i64; 2];"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l95_check_pt_load"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn check_pt_load("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(check_pt_load("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l95_ext_run_verified_demo"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub fn run_verified_demo()"]
+
+[[snippet]]
+module = "l95_decode_instruction"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn decode_instruction(", "assert_eq!(decode_instruction("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(decode_instruction("
+
+[[snippet]]
+module = "l95_verify_program"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["fn verify_program("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());"
+
+[[snippet]]
+module = "l95_vm_stack"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["struct VmStack {", "assert_eq!(stack.pop(), Err(SandboxError::StackUnderflow));"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut stack = VmStack::new();"
+
+[[snippet]]
+module = "l95_run_sandbox"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub fn run_sandbox("]
+
+[[snippet]]
+module = "l95_validate_elf64_header"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub fn validate_elf64_header("]
+
+[[snippet]]
+module = "l95_locate_phdr_table"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub fn locate_phdr_table("]
+
+[[snippet]]
+module = "l95_summarize_pt_load"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub fn summarize_pt_load("]
+
+[[snippet]]
+module = "l92_ext_aes_gcm_demo"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["enum AeadDemoError {"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() -> Result<(), AeadDemoError> {", "pub(crate) fn run() -> Result<(), AeadDemoError> {"],
+]
+
+[[snippet]]
+module = "l92_ext_verify_mac_ct"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn verify_mac_ct("]
+
+[[snippet]]
+module = "l92_ext_zeroize_demo"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn zeroize_demo()"]
+
+[[snippet]]
+module = "l92_ext_derive_c2s_key"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn derive_c2s_key("]
+
+[[snippet]]
+module = "l92_ext_nonce_sequence"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub struct NonceSequence {", "counter: AesGcmNonceCounter,"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l92_ext_aead_opener"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["impl ZeroizeOnDrop for AeadOpener {}"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l92_ext_kek_provider"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub trait KekProvider: Send + Sync {"]
+
+[[snippet]]
+module = "l92_ext_validate_record_before_kms"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub fn open_record("]
+
+[[snippet]]
+module = "l92b_ext_paseto_v4_local_demo"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["let local_key = PasetoLocalKey::new([0x42u8; 32]);"]
+replacements = [
+  ["fn main() -> Result<(), Box<dyn std::error::Error>> {", "pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {"],
+]
+
+[[snippet]]
+module = "l92b_ext_verify_pkce_s256"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["fn verify_pkce_s256("]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l93_ext_mlkem768_demo"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["enum KemRoundError {"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() -> Result<(), KemRoundError> {", "pub(crate) fn run() -> Result<(), KemRoundError> {"],
+]
+
+[[snippet]]
+module = "l93_ext_assemble_hybrid_ikm"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub fn assemble_hybrid_ikm("]
+
+[[snippet]]
+module = "l93_ext_run_mlkem768_round"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub fn run_mlkem768_round()"]
+
+[[snippet]]
+module = "l93_ext_build_hybrid_ikm"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub fn build_hybrid_ikm("]
+
+[[snippet]]
+module = "l91_ext_try_decode_zero_copy"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["pub fn try_decode_zero_copy("]
+
+[[snippet]]
+module = "l94_ext_bounded_frame_spec"
+lesson = "04-fuzzing-and-supply-chain-hardening.md"
+needles = ["pub struct BoundedFrameSpec<'a>"]
+
+[[snippet]]
+module = "l91_parse_wire"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn parse_wire("]
+auto_pub_crate = true
+replacements = [
+  ["fn main() {", "pub(crate) fn run() {"],
+]
+
+[[snippet]]
+module = "l91_check_flags"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn check_flags("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(check_flags("
+
+[[snippet]]
+module = "l91_effective_mss"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn effective_mss("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(effective_mss("
+
+[[snippet]]
+module = "l91_valid_quic_initial"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn valid_quic_initial("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(valid_quic_initial("
+
+[[snippet]]
+module = "l92b_pinned_alg"
+lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+needles = ["pub enum PinnedAlg {"]
+
+[[snippet]]
+module = "l93_hndl_urgent_today"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn hndl_urgent_today("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(hndl_urgent_today("
+
+[[snippet]]
+module = "l93_accept_sig_coeffs"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn accept_sig_coeffs("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(accept_sig_coeffs("
+
+[[snippet]]
+module = "l93_hybrid_policy"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["pub enum HybridPolicyError {"]
+
+[[snippet]]
+module = "l94_parse_tlv"
+lesson = "04-fuzzing-and-supply-chain-hardening.md"
+needles = ["fn parse_tlv(input: &[u8])"]
+auto_pub_crate = true
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+  ["fn main() {", "pub(crate) fn run() {"],
+]
+
+[[snippet]]
+module = "l95_arith_err"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["pub enum ArithErr {"]
+
+[[snippet]]
+module = "l95_fuel_error"
+lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
+needles = ["enum FuelError {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"fuel=2"

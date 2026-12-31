@@ -481,37 +481,38 @@ def count_crate_doctests(crate_dir: pathlib.Path) -> int:
 
 
 def _count_build_rs_snippet_tests(crate_dir: pathlib.Path) -> int:
-    """Count `#[test]` functions pulled into an example crate via `build.rs` `SnippetSpec`."""
-    build_rs = crate_dir / "build.rs"
-    if not snapshot_is_file(build_rs):
-        return 0
-    build_text = snapshot_read_text(build_rs)
-    dir_m = _BUILD_RS_LESSONS_DIR_RE.search(build_text)
-    if dir_m is None:
-        return 0
-    lessons_dir = snapshot_resolve(crate_dir / dir_m.group(1))
+    """Count `#[test]` functions pulled into an example crate via `snippets.toml` or `build.rs`."""
+    manifest_path = crate_dir / "snippets.toml"
+    if snapshot_is_file(manifest_path):
+        from verifier.snapshot import load_toml_text
+        data = load_toml_text(snapshot_read_text(manifest_path))
+        rel_dir = str(data.get("lessons_dir", ""))
+        lessons_dir = snapshot_resolve(crate_dir / rel_dir) if rel_dir else crate_dir
+        specs_pairs = [
+            (str(e.get("lesson", "")), tuple(str(n) for n in e.get("needles", [])))
+            for e in data.get("snippet", [])
+            if isinstance(e, dict) and str(e.get("wrapper", "module")) != "raw_only" and e.get("needles")
+        ]
+    else:
+        build_rs = crate_dir / "build.rs"
+        if not snapshot_is_file(build_rs):
+            return 0
+        build_text = snapshot_read_text(build_rs)
+        dir_m = _BUILD_RS_LESSONS_DIR_RE.search(build_text)
+        if dir_m is None:
+            return 0
+        lessons_dir = snapshot_resolve(crate_dir / dir_m.group(1))
+        sources = [build_text] + [snapshot_read_text(crate_dir / pm.group(1)) for pm in _BUILD_RS_PATH_MOD_RE.finditer(build_text) if snapshot_is_file(crate_dir / pm.group(1))]
+        specs_pairs = [(m.group(2), tuple(re.findall(r'"([^"]+)"', m.group(3)))) for m in _BUILD_RS_SNIPPET_SPEC_RE.finditer("\n".join(sources)) if ".with_raw_only(" not in m.group(4)]
+        specs_pairs = [(md, nds) for md, nds in specs_pairs if nds]
     if not snapshot_is_dir(lessons_dir):
         return 0
-    sources = [build_text] + [
-        snapshot_read_text(crate_dir / pm.group(1))
-        for pm in _BUILD_RS_PATH_MOD_RE.finditer(build_text)
-        if snapshot_is_file(crate_dir / pm.group(1))
-    ]
     md_blocks: Dict[str, List[str]] = {}
     extra = 0
-    for m in _BUILD_RS_SNIPPET_SPEC_RE.finditer("\n".join(sources)):
-        md_name, needles_raw, tail = m.group(2), m.group(3), m.group(4)
-        if ".with_raw_only(" in tail:
-            continue
-        needles = re.findall(r'"([^"]+)"', needles_raw)
-        if not needles:
-            continue
+    for md_name, needles in specs_pairs:
         if md_name not in md_blocks:
             md_path = lessons_dir / md_name
-            md_blocks[md_name] = (
-                [b for _, _, info, b, _ in get_parsed_markdown_view_for_text(snapshot_read_text(md_path)).raw_fenced_blocks if is_rust_fence_info(info)]
-                if snapshot_is_file(md_path) else []
-            )
+            md_blocks[md_name] = [b for _, _, info, b, _ in get_parsed_markdown_view_for_text(snapshot_read_text(md_path)).raw_fenced_blocks if is_rust_fence_info(info)] if snapshot_is_file(md_path) else []
         for body in md_blocks[md_name]:
             if all(n in body for n in needles):
                 extra += len(TEST_ATTR_LINE_RE.findall(body))
