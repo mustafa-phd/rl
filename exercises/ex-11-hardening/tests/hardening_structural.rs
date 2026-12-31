@@ -213,6 +213,12 @@ fn verify_noise_peer_pin_enforces_constant_time_structure() {
         .unwrap_or_else(|e| panic!("فشل عقد verify_noise_peer_pin: {e}"));
 }
 
+#[test]
+fn hardening_contract_self_tests_pass() {
+    assert_hardening_lib_contract_self_tests();
+    assert_milestone_contract_self_tests();
+}
+
 fn assert_hardening_lib_contract_self_tests() {
     let fp = verify_pinned_fingerprint_contract();
     let valid_fp = r#"
@@ -242,6 +248,10 @@ pub fn verify_pinned_fingerprint(expected: &[u8; 32], received: &[u8; 32]) -> bo
             "duplicate verify_pinned_fingerprint decoy",
             &format!("{valid_fp}\nmod decoy {{ pub fn verify_pinned_fingerprint(a: &[u8; 32], b: &[u8; 32]) -> bool {{ a == b }} }}"),
         ),
+        (
+            "bound closure calling leaky loop-early-exit helper",
+            "fn leaky(a: &[u8; 32], b: &[u8; 32]) -> bool { for i in 0..32 { if a[i] != b[i] { return false; } } true }\npub fn verify_pinned_fingerprint(expected: &[u8; 32], received: &[u8; 32]) -> bool { let _ = __ast_fragment_only; let mut d = 0u8; for (&x, &y) in expected.iter().zip(received) { d |= x ^ y; } let _ = core::hint::black_box(d); let f = || leaky(expected, received); f() }",
+        ),
     ]);
 
     let mask = array_index_mask_nospec_contract();
@@ -270,6 +280,10 @@ pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
         (
             "duplicate array_index_mask_nospec decoy",
             &format!("{valid_mask}\nmod d {{ pub fn array_index_mask_nospec(i: usize, s: usize) -> usize {{ i & s }} }}"),
+        ),
+        (
+            "helper hiding if branch in array_index_mask_nospec",
+            "fn branch_helper(i: usize, s: usize) -> usize { if i < s { usize::MAX } else { 0 } }\npub fn array_index_mask_nospec(index: usize, size: usize) -> usize { let _ = __ast_fragment_only; core::hint::black_box(branch_helper(index, size) & usize::MAX) }",
         ),
     ]);
 
@@ -324,6 +338,18 @@ fn assert_milestone_contract_self_tests() {
         (
             "duplicate lookup_policy_flag decoy",
             &format!("{valid_lookup}\nmod d {{ pub fn lookup_policy_flag(t: &[u8], i: usize) -> Option<u8> {{ t.get(i).copied() }} }}"),
+        ),
+        (
+            "dead array_index_mask_nospec & 1 without masked lookup",
+            "pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = __ast_fragment_only; let _ = array_index_mask_nospec(idx, table.len()) & 1; None }",
+        ),
+        (
+            "helper hiding .get() in lookup_policy_flag",
+            "fn sneaky_get(t: &[u8], i: usize) -> Option<u8> { t.get(i).copied() }\npub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = __ast_fragment_only; let _ = spectre_safe_get(table, idx); sneaky_get(table, idx) }",
+        ),
+        (
+            "helper hiding direct table[idx] in lookup_policy_flag",
+            "fn sneaky_idx(t: &[u8], i: usize) -> Option<u8> { if i < t.len() { Some(t[i]) } else { None } }\npub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> { let _ = __ast_fragment_only; let _ = spectre_safe_get(table, idx); sneaky_idx(table, idx) }",
         ),
     ]);
 
