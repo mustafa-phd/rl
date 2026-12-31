@@ -4,11 +4,8 @@ use super::*;
 fn rotl32_rotates_bits_and_wraps_shift_amount() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
         .expect("lib.rs must parse cleanly");
-    ast.assert_non_exhaustive(
-        "src/lib.rs",
-        &["CgroupError", "PolicyViolation", "ProvenanceError"],
-    )
-    .expect("حارس #[non_exhaustive] على تعدادات أخطاء src/lib.rs");
+    ast.assert_non_exhaustive("src/lib.rs", &["CgroupError", "PolicyViolation"])
+        .expect("حارس #[non_exhaustive] على تعدادات أخطاء src/lib.rs");
     ast.assert_newtype_private("src/lib.rs", "TraceparentHeader")
         .expect("حارس تغليف Newtype على TraceparentHeader في src/lib.rs");
 
@@ -129,27 +126,24 @@ fn parse_vtable_header_decodes_le_fields_and_validates_alignment() {
 }
 
 #[test]
-fn verify_pinned_fingerprint_compares_bytes_and_lengths() {
-    assert!(verify_pinned_fingerprint(b"", b""));
-    assert!(!verify_pinned_fingerprint(b"", b"\0"));
-    assert!(verify_pinned_fingerprint(
-        b"pinned-ed25519-fp",
-        b"pinned-ed25519-fp"
-    ));
-    assert!(!verify_pinned_fingerprint(
-        b"pinned-ed25519-fp",
-        b"Xinned-ed25519-fp"
-    ));
-    assert!(!verify_pinned_fingerprint(
-        b"pinned-ed25519-fp",
-        b"pinned-Xd25519-fp"
-    ));
-    assert!(!verify_pinned_fingerprint(
-        b"pinned-ed25519-fp",
-        b"pinned-ed25519-fX"
-    ));
-    assert!(!verify_pinned_fingerprint(b"short", b"longer"));
-    assert!(!verify_pinned_fingerprint(b"abc", b"abcd"));
+fn verify_pinned_fingerprint_compares_fixed_32_byte_digests() {
+    let fp = [0xABu8; 32];
+    assert!(verify_pinned_fingerprint(&fp, &fp));
+
+    let mut diff_first = fp;
+    diff_first[0] ^= 0x01;
+    assert!(!verify_pinned_fingerprint(&fp, &diff_first));
+
+    let mut diff_mid = fp;
+    diff_mid[16] ^= 0x80;
+    assert!(!verify_pinned_fingerprint(&fp, &diff_mid));
+
+    let mut diff_last = fp;
+    diff_last[31] ^= 0xFF;
+    assert!(!verify_pinned_fingerprint(&fp, &diff_last));
+
+    assert!(verify_pinned_fingerprint(&[0u8; 32], &[0u8; 32]));
+    assert!(!verify_pinned_fingerprint(&[0u8; 32], &[1u8; 32]));
 }
 
 #[test]

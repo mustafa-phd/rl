@@ -10,6 +10,7 @@
 //! 5. **حجب الأسرار (`Secret<T>`):** منع تسريب المفاتيح والرموز في `Debug`/`Display` (`[REDACTED]`).
 //! 6. **تعقيم خلايا CSV (`sanitize_csv_cell`):** منع حقن الصيغ (`CSV / Formula Injection`).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -40,12 +41,28 @@ pub fn constant_time_eq(_a: &[u8], _b: &[u8]) -> bool {
 // التمرين 2 (درس 6.1): أخطاء المصادقة وتطبيع البريد الإلكتروني (CanonicalEmail)
 // ============================================================================
 
-/// أخطاء المصادقة والهوية في وحدة `auth_access`.
+/// أخطاء تحليل وتطبيع البريد الإلكتروني.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuthError {
+pub enum EmailError {
     /// صيغة البريد الإلكتروني غير صالحة أو تحتوي على أحرف تحكم/مسافات داخلية.
     InvalidEmail,
+}
+
+impl fmt::Display for EmailError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidEmail => f.write_str("invalid email address"),
+        }
+    }
+}
+
+impl std::error::Error for EmailError {}
+
+/// أخطاء جلسة المصادقة ومدقّقات كلمة المرور و`MFA`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
     /// السرّ المُمرَّر (كلمة مرور أو رمز `OTP`) فارغ أو مكوَّن من مسافات فقط.
     EmptySecret,
     /// معرّف الجلسة فارغ أو مكوَّن من مسافات فقط.
@@ -54,23 +71,27 @@ pub enum AuthError {
     InvalidCredentials,
     /// رمز التحقق متعدد العوامل (`MFA`) غير صحيح.
     InvalidMfaCode,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تدوير معرّف الجلسة.
+    RngFailed,
 }
 
-impl fmt::Display for AuthError {
+impl fmt::Display for SessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidEmail => f.write_str("invalid email address"),
             Self::EmptySecret => f.write_str("secret must not be empty or whitespace-only"),
             Self::EmptySessionId => {
                 f.write_str("session identifier must not be empty or whitespace-only")
             }
             Self::InvalidCredentials => f.write_str("invalid credentials"),
             Self::InvalidMfaCode => f.write_str("invalid MFA code"),
+            Self::RngFailed => {
+                f.write_str("OS CSPRNG unavailable while rotating session identifier")
+            }
         }
     }
 }
 
-impl std::error::Error for AuthError {}
+impl std::error::Error for SessionError {}
 
 /// بريد إلكتروني مطبَّع بشكل حتمي لمنع ازدواجية الحسابات وهجمات Pre-Hijacking.
 ///
@@ -97,8 +118,8 @@ impl std::error::Error for AuthError {}
 pub struct CanonicalEmail(#[allow(dead_code)] String);
 
 impl CanonicalEmail {
-    /// يحلّل البريد الإلكتروني ويطبّعه؛ يرفض الصيغ المشوّهة أو أحرف التحكم بـ [`AuthError::InvalidEmail`].
-    pub fn parse(_raw: &str) -> Result<Self, AuthError> {
+    /// يحلّل البريد الإلكتروني ويطبّعه؛ يرفض الصيغ المشوّهة أو أحرف التحكم بـ [`EmailError::InvalidEmail`].
+    pub fn parse(_raw: &str) -> Result<Self, EmailError> {
         todo!("أكمل CanonicalEmail::parse وفق المواصفة")
     }
 
@@ -234,11 +255,11 @@ pub struct ConstantTimePasswordVerifier {
 }
 
 impl ConstantTimePasswordVerifier {
-    /// يُنشئ مدقّق كلمة مرور ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`AuthError::EmptySecret`].
-    pub fn new(expected_password: impl Into<String>) -> Result<Self, AuthError> {
+    /// يُنشئ مدقّق كلمة مرور ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`SessionError::EmptySecret`].
+    pub fn new(expected_password: impl Into<String>) -> Result<Self, SessionError> {
         let expected_password = expected_password.into();
         if expected_password.trim().is_empty() {
-            return Err(AuthError::EmptySecret);
+            return Err(SessionError::EmptySecret);
         }
         Ok(Self {
             expected_password: SecretString::new(expected_password),
@@ -267,11 +288,11 @@ pub struct ConstantTimeOtpVerifier {
 }
 
 impl ConstantTimeOtpVerifier {
-    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`AuthError::EmptySecret`].
-    pub fn new(expected_code: impl Into<String>) -> Result<Self, AuthError> {
+    /// يُنشئ مدقّق رمز `MFA` ثابت الزمن، ويرفض النص الفارغ أو المكوَّن من مسافات فقط بـ [`SessionError::EmptySecret`].
+    pub fn new(expected_code: impl Into<String>) -> Result<Self, SessionError> {
         let expected_code = expected_code.into();
         if expected_code.trim().is_empty() {
-            return Err(AuthError::EmptySecret);
+            return Err(SessionError::EmptySecret);
         }
         Ok(Self {
             expected_code: SecretString::new(expected_code),
@@ -295,8 +316,8 @@ impl MfaVerifier for ConstantTimeOtpVerifier {
 
 impl AuthSession<Unauthenticated> {
     /// يُنشئ جلسة جديدة في حالة `Unauthenticated`، ويرفض معرّف الجلسة الفارغ أو المكوَّن من مسافات فقط
-    /// بـ [`AuthError::EmptySessionId`].
-    pub fn new(_session_id: impl Into<String>) -> Result<Self, AuthError> {
+    /// بـ [`SessionError::EmptySessionId`].
+    pub fn new(_session_id: impl Into<String>) -> Result<Self, SessionError> {
         todo!("أكمل AuthSession::new وفق المواصفة")
     }
 
@@ -304,12 +325,12 @@ impl AuthSession<Unauthenticated> {
     /// مع تدوير فوري لمعرّف الجلسة إلى معرّف جديد غير فارغ ومختلف عن المعرّف السابق ولا يضمّنه
     /// ومختلف عبر الاستدعاءات المتكررة (مثل توليد رمز سداسي عبر `RandomState` + عدّاد `AtomicU64`
     /// في التمرين بصفر تبعيات، و`getrandom::fill` بطول 256 بت في الإنتاج وفق `OWASP ASVS V3.2.1`)؛
-    /// وإلا يعيد `Err(AuthError::InvalidCredentials)`.
+    /// وإلا يعيد `Err(SessionError::InvalidCredentials)`.
     pub fn verify_password(
         self,
         _password: &str,
         _verifier: &impl PasswordVerifier,
-    ) -> Result<AuthSession<PasswordVerified>, AuthError> {
+    ) -> Result<AuthSession<PasswordVerified>, SessionError> {
         todo!("أكمل AuthSession::verify_password وفق المواصفة")
     }
 }
@@ -318,12 +339,12 @@ impl AuthSession<PasswordVerified> {
     /// ينقل الجلسة إلى `MfaVerified` فقط إذا نجح `verifier.verify_mfa(otp_code)`،
     /// مع تدوير ثانٍ مستقل لمعرّف الجلسة إلى معرّف جديد غير فارغ ومختلف عن معرّف `PasswordVerified`
     /// وعن المعرّف الأولي ولا يضمّن أيًّا منهما ومختلف عبر الاستدعاءات المتكررة لمنع تثبيت الجلسة؛
-    /// وإلا يعيد `Err(AuthError::InvalidMfaCode)`.
+    /// وإلا يعيد `Err(SessionError::InvalidMfaCode)`.
     pub fn verify_mfa(
         self,
         _otp_code: &str,
         _verifier: &impl MfaVerifier,
-    ) -> Result<AuthSession<MfaVerified>, AuthError> {
+    ) -> Result<AuthSession<MfaVerified>, SessionError> {
         todo!("أكمل AuthSession::verify_mfa وفق المواصفة")
     }
 
@@ -445,10 +466,10 @@ impl<T: Zeroize> fmt::Display for Secret<T> {
 ///   بأحد بادئات الصيغ (`=`, `+`, `-`, `@`):
 ///   أعد سلسلة نصية مسبوقة بعلامة اقتباس مفردة `'` قبل محتوى الخلية الأصلي دون تعديل بقيته.
 /// - خلاف ذلك (بما يشمل النص الفارغ والنص العادي أو المبدوء بمسافة/BOM تليها أحرف عادية):
-///   أعد النص كما هو دون تعديل.
+///   أعد `Cow::Borrowed(cell)` بصفر تخصيص دون تعديل.
 /// - **افتراض التصدير (RFC 4180):** يُفترض تمرير الناتج لاحقًا إلى مُسلسِل CSV متوافق مع
 ///   **RFC 4180** (مثل حزمة `csv`) لتولّي التنصيص وهروب الفواصل والأسطر الجديدة.
-pub fn sanitize_csv_cell(_cell: &str) -> String {
+pub fn sanitize_csv_cell(_cell: &str) -> Cow<'_, str> {
     todo!("أكمل sanitize_csv_cell وفق المواصفة")
 }
 

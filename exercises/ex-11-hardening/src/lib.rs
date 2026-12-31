@@ -46,13 +46,16 @@ pub use symbol_and_vtable::{
 // الركيزة 2 (درسا 11.2 و 11.3): تحصين الذاكرة ونظافة المفاتيح
 // ============================================================================
 
-/// قارن بصمتين مثبَّتتين (`Noise_IK` / TLS Pinning وبصمات `SLSA` في `Artifact::verify`)
+/// قارن بصمتين مثبَّتتين بطول ثابت 32 بايت (`Noise_IK` / TLS Pinning وبصمات `SLSA` في `Artifact::verify`)
 /// بزمن ثابت دون خروج مبكر عند أول بايت مختلف.
+///
+/// استخدام طول ثابت `&[u8; 32]` يمنع فئة كاملة من أخطاء الطول المتغيّر والتمرير العرضي
+/// لبصمات مقطوعة وقت الترجمة.
 ///
 /// **الترابط والحدّ التعليمي:** للبدائيات التشفيرية العامة (`ct_eq`/`ct_select`) راجع مختبر
 /// `exercises/ex-09-constant-time` (درس 9.2). في الإنتاج اعتمد مباشرةً على `subtle::ConstantTimeEq`.
-pub fn verify_pinned_fingerprint(_expected: &[u8], _received: &[u8]) -> bool {
-    todo!("قارن البصمتين بزمن ثابت دون خروج مبكر عند اختلاف البايتات")
+pub fn verify_pinned_fingerprint(_expected: &[u8; 32], _received: &[u8; 32]) -> bool {
+    todo!("قارن البصمتين بطول 32 بايت بزمن ثابت دون خروج مبكر عند اختلاف البايتات")
 }
 
 /// احسب قناع حدود خاليًا من الفروع وفق خوارزمية نواة Linux (`array_index_mask_nospec`).
@@ -162,9 +165,22 @@ pub enum PolicyViolation<'a> {
     UnboundedMemory,
     UnboundedPids,
     EmptySyscallAllowlist,
-    SyscallAllowlistTooLarge { actual: usize, max: usize },
+    SyscallAllowlistTooLarge {
+        actual: usize,
+        max: usize,
+    },
     InvalidSyscallName(Cow<'a, str>),
     DeniedSyscall(Cow<'a, str>),
+    InvalidSignature,
+    UntrustedBuilder {
+        expected: Cow<'a, str>,
+        actual: Cow<'a, str>,
+    },
+    ArtifactNameMismatch {
+        expected: Cow<'a, str>,
+        actual: Cow<'a, str>,
+    },
+    DigestMismatch,
 }
 
 impl PolicyViolation<'_> {
@@ -185,6 +201,18 @@ impl PolicyViolation<'_> {
             Self::DeniedSyscall(syscall) => {
                 PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
             }
+            Self::InvalidSignature => PolicyViolation::InvalidSignature,
+            Self::UntrustedBuilder { expected, actual } => PolicyViolation::UntrustedBuilder {
+                expected: Cow::Owned(expected.into_owned()),
+                actual: Cow::Owned(actual.into_owned()),
+            },
+            Self::ArtifactNameMismatch { expected, actual } => {
+                PolicyViolation::ArtifactNameMismatch {
+                    expected: Cow::Owned(expected.into_owned()),
+                    actual: Cow::Owned(actual.into_owned()),
+                }
+            }
+            Self::DigestMismatch => PolicyViolation::DigestMismatch,
         }
     }
 }
@@ -363,27 +391,31 @@ impl IsolationPolicy<Validated> {
 // الركيزة 4 (درس 11.5): إثبات مصدر `SLSA` بـ Typestate ومحلّل W3C `traceparent`
 // ============================================================================
 
-/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] في الحالات الشرعية المعرّفة داخل الحزمة فقط.
+pub mod provenance;
+pub use provenance::{
+    SLSA_HMAC_DOMAIN, SignedSlsaProvenance, TrustedRootPolicy, VerifyingKey, sign_slsa_attestation,
+};
+
+/// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] وتحدّد نوع البصمة (`()` قبل التحقق، و`[u8; 32]` بعده).
 ///
 /// ```compile_fail,E0277
 /// use ex_11_hardening::ArtifactState;
-///
-/// struct ForgedState;
-/// // ❌ خطأ ترجمة E0277: السمة مختومة عبر `mod sealed` الخاص لمنع تزوير حالات جديدة
-/// impl ArtifactState for ForgedState {}
+/// struct ForgedArtifactState;
+/// impl ArtifactState for ForgedArtifactState { type Digest = (); }
 /// ```
-pub trait ArtifactState: sealed::Sealed {}
+pub trait ArtifactState: sealed::Sealed {
+    /// نوع البصمة المخزَّنة في هذه الحالة.
+    type Digest: fmt::Debug + PartialEq + Eq;
+}
 
 /// حالة حزمة برمجية قبل التحقق من إثبات مصدر `SLSA` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 #[derive(Debug)]
 pub struct Unverified(());
 
-/// حالة حزمة برمجية اجتازت التحقق من الباني الموثوق وبصمة `SHA-256` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+/// حالة حزمة برمجية اجتازت التحقق من الباني الموثوق وبصمة `SHA-256`.
 ///
 /// ```compile_fail,E0423
 /// use ex_11_hardening::ProvenanceVerified;
-///
-/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
 /// let _forged = ProvenanceVerified(());
 /// ```
 #[derive(Debug)]
@@ -391,83 +423,56 @@ pub struct ProvenanceVerified(());
 
 impl sealed::Sealed for Unverified {}
 impl sealed::Sealed for ProvenanceVerified {}
-
-impl ArtifactState for Unverified {}
-impl ArtifactState for ProvenanceVerified {}
-
-/// بادئة فصل النطاق لتوقيع إثبات مصدر `SLSA` بـ `HMAC-SHA256`.
-pub const SLSA_HMAC_DOMAIN: &[u8] = b"ex-11-hardening/slsa-attestation/v1";
-
-/// خطأ التحقق من إثبات مصدر `SLSA`.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProvenanceError {
-    InvalidSignature,
-    ArtifactNameMismatch,
-    UntrustedBuilder,
-    DigestMismatch,
+impl ArtifactState for Unverified {
+    type Digest = ();
 }
-
-/// إثبات مصدر بناء موقَّع تشفيريًا (`SLSA Attestation`) عبر `HMAC-SHA256`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SlsaAttestation {
-    pub artifact_name: &'static str,
-    pub expected_sha256: &'static str,
-    pub builder_id: &'static str,
-    pub signature_mac: [u8; 32],
-}
-
-/// يحسب توقيع `HMAC-SHA256` القانوني لإثبات مصدر `SLSA` فوق الحقول المؤطَّرة بالطول.
-pub fn sign_slsa_attestation(
-    key: &[u8; 32],
-    artifact_name: &str,
-    builder_id: &str,
-    expected_sha256: &str,
-) -> [u8; 32] {
-    let f = [
-        artifact_name.as_bytes(),
-        builder_id.as_bytes(),
-        expected_sha256.as_bytes(),
-    ];
-    *secret_primitives::hmac_framing::compute_hs256_mac_framed(key, SLSA_HMAC_DOMAIN, &f).as_bytes()
+impl ArtifactState for ProvenanceVerified {
+    type Digest = [u8; 32];
 }
 
 /// ثنائي محروس بنمط `Typestate` مختوم يمنع نشره قبل اجتياز التحقق من `SLSA`.
 ///
 /// ```compile_fail,E0599
 /// use ex_11_hardening::Artifact;
-///
-/// let raw = Artifact::new("edge-gw", "abcd");
-/// // ❌ خطأ ترجمة E0599: لا يمكن استدعاء `name` على ثنائي لم يجتز التحقق من `SLSA`
+/// let raw = Artifact::new("edge-gw", b"\x7fELF-unverified".to_vec());
 /// let _name = raw.name();
 /// ```
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Artifact<S: ArtifactState> {
-    name: &'static str,
-    sha256: &'static str,
+    name: String,
+    bytes: Vec<u8>,
+    digest: S::Digest,
     _state: PhantomData<fn() -> S>,
 }
 
+impl<S: ArtifactState> Artifact<S> {
+    /// بايتات الثنائي الخام.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 impl Artifact<Unverified> {
-    /// أنشئ حزمة غير متحقق منها بعد بالاسم وبصمة `SHA-256`.
-    pub const fn new(name: &'static str, sha256: &'static str) -> Self {
+    /// أنشئ حزمة غير متحقق منها بعد بالاسم وبايتات الثنائي الخام.
+    pub fn new(name: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
         Self {
-            name,
-            sha256,
+            name: name.into(),
+            bytes: bytes.into(),
+            digest: (),
             _state: PhantomData,
         }
     }
 
-    /// تحقّق أولًا من التوقيع التشفيري `HMAC-SHA256` باستخدام مفتاح التحقق المثبَّت (`verifying_key`)
+    /// تحقّق أولًا من التوقيع التشفيري `HMAC-SHA256` أمام [`TrustedRootPolicy`]
     /// عبر [`sign_slsa_attestation`] و[`verify_pinned_fingerprint`] (`Verify-Before-Trust`)، ثم
-    /// تحقّق بالترتيب من اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة الثنائي (غير الفارغة وبزمن ثابت)،
-    /// للانتقال إلى `Artifact<ProvenanceVerified>`.
+    /// تحقّق بالترتيب من اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة `SHA-256` للبايتات
+    /// (عبر [`verify_pinned_fingerprint`] بزمن ثابت)، للانتقال إلى `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
-        _att: &SlsaAttestation,
-        _trusted_builder: &str,
-        _verifying_key: &[u8; 32],
-    ) -> Result<Artifact<ProvenanceVerified>, ProvenanceError> {
+        _signed: &SignedSlsaProvenance,
+        _policy: &TrustedRootPolicy,
+    ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
+        let _ = (&self.name, &self.bytes, &self.digest);
         todo!(
             "تحقق من التوقيع التشفيري HMAC-SHA256 ثم ثوابت SLSA بالترتيب وانتقل إلى ProvenanceVerified"
         )
@@ -476,13 +481,13 @@ impl Artifact<Unverified> {
 
 impl Artifact<ProvenanceVerified> {
     /// اسم الثنائي المتحقق منه.
-    pub const fn name(&self) -> &'static str {
-        self.name
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    /// بصمة `SHA-256` المعتمدة للثنائي.
-    pub const fn sha256(&self) -> &'static str {
-        self.sha256
+    /// بصمة `SHA-256` المعتمدة للثنائي (32 بايت).
+    pub fn sha256_digest(&self) -> &[u8; 32] {
+        &self.digest
     }
 }
 
@@ -490,12 +495,10 @@ impl Artifact<ProvenanceVerified> {
 ///
 /// ```compile_fail,E0308
 /// use ex_11_hardening::{Artifact, deploy_verified};
-///
-/// let raw = Artifact::new("edge-gw", "abcd");
-/// // ❌ خطأ ترجمة E0308: لا يمكن تمرير ثنائي `Unverified` إلى بوابة النشر المحروسة
+/// let raw = Artifact::new("edge-gw", b"\x7fELF-unverified".to_vec());
 /// let _ = deploy_verified(&raw);
 /// ```
-pub const fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &'static str {
+pub fn deploy_verified(artifact: &Artifact<ProvenanceVerified>) -> &str {
     artifact.name()
 }
 

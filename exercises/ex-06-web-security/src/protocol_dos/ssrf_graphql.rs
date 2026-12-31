@@ -43,28 +43,113 @@ pub fn looks_like_legacy_numeric_ipv4(_host: &str) -> bool {
     todo!("أكمل looks_like_legacy_numeric_ipv4 وفق المواصفة")
 }
 
+/// أخطاء التحقق من عناوين `SSRF` الصادرة وتثبيت عناوين `IP`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SsrfError {
+    /// عنوان IP مستهدف محظور ضمن نطاق خاص أو محلي أو سحابي أو صيغة رقمية قديمة لـ SSRF.
+    BlockedIp,
+    /// رابط Webhook مشوّه أو بمخطط أو منفذ غير مسموح.
+    InvalidUrl,
+    /// عنوان IP الحرفي في الرابط لا يطابق عنوان المقبس المثبَّت (`pinned`).
+    PinnedIpMismatch,
+}
+
+impl fmt::Display for SsrfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockedIp => f.write_str(
+                "SSRF target IP address is blocked (private, loopback, link-local, or reserved)",
+            ),
+            Self::InvalidUrl => {
+                f.write_str("SSRF webhook URL is malformed or uses a disallowed scheme/host/port")
+            }
+            Self::PinnedIpMismatch => {
+                f.write_str("SSRF numeric IP literal in URL does not match pinned socket address")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SsrfError {}
+
+/// هدف `Webhook` مثبَّت ومحقَّق ضد `SSRF` وتجاوز تثبيت عناوين `IP` الرقمية (بحقول خاصة لمنع التزوير).
+///
+/// محاولة بناء الحقول مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::protocol_dos::PinnedWebhookTarget;
+/// use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+///
+/// let _forged = PinnedWebhookTarget {
+///     url: "http://127.0.0.1/admin".to_string(),
+///     host: "127.0.0.1".to_string(),
+///     pinned_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 80),
+/// };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedWebhookTarget {
+    url: String,
+    host: String,
+    pinned_addr: SocketAddr,
+}
+
+impl PinnedWebhookTarget {
+    /// يعيد الرابط المُتحقَّق منه للقراءة فقط.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// يعيد اسم المضيف المستخرَج للقراءة فقط.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// يعيد عنوان `SocketAddr` المثبَّت والعام للقراءة فقط.
+    pub const fn pinned_addr(&self) -> SocketAddr {
+        self.pinned_addr
+    }
+}
+
 /// يتحقق من رابط `Webhook` ومقبس `pinned` المثبَّت بعد حل DNS ضد تجاوز `SSRF` على مستوى اسم المضيف:
 /// - اقبل مخطط `http://` (منفذ افتراضي `80`) أو `https://` (منفذ افتراضي `443`) فقط،
-///   وارفض بـ [`ProtocolError::SsrfInvalidUrl`] عند الفراغ أو أحرف التحكم/المسافات أو `@` أو `\`.
-/// - ارفض بـ [`ProtocolError::SsrfBlockedIp`] مضيفات `localhost` و `*.localhost` (دون حساسية لحالة الأحرف
+///   وارفض بـ [`SsrfError::InvalidUrl`] عند الفراغ أو أحرف التحكم/المسافات أو `@` أو `\`.
+/// - ارفض بـ [`SsrfError::BlockedIp`] مضيفات `localhost` و `*.localhost` (دون حساسية لحالة الأحرف
 ///   ومع أو بدون نقطة ختامية مثل `LOCALHOST.` و `api.LocalHost.`) حتى لو كان `pinned` عنوانًا عامًا.
-/// - ارفض بـ [`ProtocolError::SsrfBlockedIp`] صيغ `IPv4` الرقمية القديمة عبر [`looks_like_legacy_numeric_ipv4`]
+/// - ارفض بـ [`SsrfError::BlockedIp`] صيغ `IPv4` الرقمية القديمة عبر [`looks_like_legacy_numeric_ipv4`]
 ///   (مثل `2130706433` و `0x7f000001` و `0177.0.0.1` و `127.1`) حتى لو كان `pinned` عنوانًا عامًا.
 /// - إذا كان مضيف الرابط عنوان `IP` حرفيًا (`127.0.0.1`، `169.254.169.254`، `[::1]`، `[::ffff:169.254.169.254]`):
-///   - افحصه عبر [`is_safe_ssrf_ip`] وارفض غير العام بـ [`ProtocolError::SsrfBlockedIp`].
+///   - افحصه عبر [`is_safe_ssrf_ip`] وارفض غير العام بـ [`SsrfError::BlockedIp`].
 ///   - تحقّق من [`is_safe_ssrf_ip`]`(pinned.ip())` ومطابقة المنفذ (`pinned.port() == url_port && pinned.port() != 0`).
-///   - إذا اختلف العنوان الحرفي العام عن `pinned.ip()` أعد [`ProtocolError::SsrfPinnedIpMismatch`].
-/// - للمضيفات النصية الصالحة: تحقّق من [`is_safe_ssrf_ip`]`(pinned.ip())` ومطابقة المنفذ وأعد `Ok(pinned)`.
+///   - إذا اختلف العنوان الحرفي العام عن `pinned.ip()` أعد [`SsrfError::PinnedIpMismatch`].
+/// - للمضيفات النصية الصالحة: تحقّق من [`is_safe_ssrf_ip`]`(pinned.ip())` ومطابقة المنفذ وأعد `Ok(PinnedWebhookTarget { .. })`.
 pub fn validate_pinned_webhook_target(
     _raw_url: &str,
     _pinned: SocketAddr,
-) -> Result<SocketAddr, ProtocolError> {
+) -> Result<PinnedWebhookTarget, SsrfError> {
     todo!("أكمل validate_pinned_webhook_target وفق المواصفة")
 }
 
 // ============================================================================
 // التمرين 2 (درس 6.5ج): حارس Open Redirect
 // ============================================================================
+
+/// أخطاء التحقق من أهداف إعادة التوجيه (`Open Redirect`).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedirectError {
+    /// تم رفض هدف إعادة توجيه غير آمن.
+    UnsafeRedirect,
+}
+
+impl fmt::Display for RedirectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsafeRedirect => f.write_str("unsafe redirect target rejected"),
+        }
+    }
+}
+
+impl std::error::Error for RedirectError {}
 
 /// تحقق من أن هدف إعادة التوجيه مسار نسبي آمن أو رابط `https://` لمضيف في قائمة السماح.
 ///
@@ -95,7 +180,10 @@ pub fn validate_pinned_webhook_target(
 ///     وأن يكون المنفذ الاختياري عددًا عشريًا قياسيًا `443` فقط
 ///     (قائمة سماح منافذ HTTPS في `1..=65535` مع رفض الأصفار البادئة وإشارات `+`/`-` مثل `:0443` و`:00080` و`:+443`).
 /// - ارفض `javascript:` و `http://` وأي مخطط غير `https://` وخدع `?`/`#` والمنافذ غير المسموحة (`:80`, `:8080`, `:8443`).
-pub fn validate_safe_redirect(_target: &str, _allowed_hosts: &[&str]) -> bool {
+pub fn validate_safe_redirect<'a>(
+    _target: &'a str,
+    _allowed_hosts: &[&str],
+) -> Result<&'a str, RedirectError> {
     todo!("أكمل validate_safe_redirect وفق المواصفة")
 }
 
@@ -253,6 +341,42 @@ pub fn check_graphql_budget(
 // التمرين 4 (درس 6.5ب): حارس الحجز الذرّي المتكافئ (IdempotentReservationGuard)
 // ============================================================================
 
+/// أخطاء حارس الحجز الذرّي المتكافئ (`IdempotentReservationGuard`).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReservationError {
+    /// الرصيد المتبقي لا يكفي لتنفيذ الحجز.
+    LimitOverrun,
+    /// مفتاح التكافؤ فارغ أو المبلغ يساوي صفرًا.
+    InvalidReservation,
+    /// إعادة استخدام نفس مفتاح التكافؤ بمبلغ مختلف.
+    IdempotencyConflict,
+    /// تسمّم قفل الحالة الداخلية (`Mutex` poisoned).
+    StatePoisoned,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تهيئة الحارس.
+    RngUnavailable,
+}
+
+impl fmt::Display for ReservationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LimitOverrun => f.write_str("insufficient balance or quota for reservation"),
+            Self::InvalidReservation => {
+                f.write_str("reservation requires a non-empty idempotency key and amount > 0")
+            }
+            Self::IdempotencyConflict => {
+                f.write_str("idempotency key reused with a different amount")
+            }
+            Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
+            Self::RngUnavailable => {
+                f.write_str("OS CSPRNG unavailable while initializing reservation guard")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReservationError {}
+
 /// نتيجة عملية الحجز الذرّي.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReservationOutcome {
@@ -308,12 +432,12 @@ impl IdempotentReservationGuard {
         &self,
         _idempotency_key: &str,
         _amount: u64,
-    ) -> Result<ReservationOutcome, ProtocolError> {
+    ) -> Result<ReservationOutcome, ReservationError> {
         todo!("أكمل IdempotentReservationGuard::reserve وفق المواصفة")
     }
 
     /// يعيد الرصيد المتبقي الحالي.
-    pub fn remaining(&self) -> Result<u64, ProtocolError> {
+    pub fn remaining(&self) -> Result<u64, ReservationError> {
         todo!("أكمل IdempotentReservationGuard::remaining وفق المواصفة")
     }
 }

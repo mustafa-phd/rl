@@ -4,100 +4,102 @@ use super::*;
 fn test_verify_fetch_metadata() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("injection_csrf.rs"))
         .expect("injection_csrf.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/injection_csrf.rs", &["InjectionError"])
-        .expect("حارس #[non_exhaustive] على InjectionError");
+    ast.assert_non_exhaustive("src/injection_csrf.rs", &["CsrfError", "InjectionError"])
+        .expect("حارس #[non_exhaustive] على CsrfError و InjectionError");
 
-    assert!(verify_fetch_metadata(
-        "POST",
-        Some("same-origin"),
-        Some("cors")
-    ));
-    assert!(verify_fetch_metadata("GET", Some("none"), Some("navigate")));
-    assert!(verify_fetch_metadata("HEAD", Some("none"), None));
-    assert!(verify_fetch_metadata("OPTIONS", Some("none"), None));
-    assert!(!verify_fetch_metadata("POST", Some("none"), None));
-    assert!(!verify_fetch_metadata("PUT", Some("none"), None));
-    assert!(!verify_fetch_metadata("PATCH", Some("none"), None));
-    assert!(!verify_fetch_metadata("DELETE", Some("none"), None));
-    assert!(verify_fetch_metadata(
-        "GET",
-        Some("same-site"),
-        Some("navigate")
-    ));
-    assert!(verify_fetch_metadata(
-        "HEAD",
-        Some("same-site"),
-        Some("navigate")
-    ));
-    assert!(verify_fetch_metadata(
-        "OPTIONS",
-        Some("same-site"),
-        Some("navigate")
-    ));
-    assert!(verify_fetch_metadata(
-        "GET",
-        Some("cross-site"),
-        Some("navigate")
-    ));
-    assert!(verify_fetch_metadata(
-        "HEAD",
-        Some("cross-site"),
-        Some("navigate")
-    ));
-    assert!(verify_fetch_metadata(
-        "OPTIONS",
-        Some("cross-site"),
-        Some("navigate")
-    ));
-    assert!(!verify_fetch_metadata(
-        "POST",
-        Some("cross-site"),
-        Some("no-cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "DELETE",
-        Some("same-site"),
-        Some("cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "POST",
-        Some("same-site"),
-        Some("no-cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "GET",
-        Some("same-site"),
-        Some("no-cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "POST",
-        Some("same-site"),
-        Some("navigate")
-    ));
-    assert!(!verify_fetch_metadata(
-        "GET",
-        Some("same-site"),
-        Some("cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "GET",
-        Some("cross-site"),
-        Some("no-cors")
-    ));
-    assert!(!verify_fetch_metadata(
-        "POST",
-        Some("cross-site"),
-        Some("navigate")
-    ));
-    assert!(!verify_fetch_metadata(
-        "GET",
-        Some("bogus"),
-        Some("navigate")
-    ));
-    assert!(!verify_fetch_metadata("POST", None, None));
-    assert!(verify_fetch_metadata("GET", None, None));
-    assert!(verify_fetch_metadata("HEAD", None, None));
-    assert!(verify_fetch_metadata("OPTIONS", None, None));
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("same-origin"), Some("cors")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("none"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(verify_fetch_metadata("HEAD", Some("none"), None), Ok(()));
+    assert_eq!(verify_fetch_metadata("OPTIONS", Some("none"), None), Ok(()));
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("none"), None),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("PUT", Some("none"), None),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("PATCH", Some("none"), None),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("DELETE", Some("none"), None),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("same-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("HEAD", Some("same-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("OPTIONS", Some("same-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("cross-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("HEAD", Some("cross-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("OPTIONS", Some("cross-site"), Some("navigate")),
+        Ok(())
+    );
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("cross-site"), Some("no-cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("DELETE", Some("same-site"), Some("cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("same-site"), Some("no-cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("same-site"), Some("no-cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("same-site"), Some("navigate")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("same-site"), Some("cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("cross-site"), Some("no-cors")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("POST", Some("cross-site"), Some("navigate")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("GET", Some("bogus"), Some("navigate")),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(
+        verify_fetch_metadata("POST", None, None),
+        Err(CsrfError::FetchMetadataBlocked)
+    );
+    assert_eq!(verify_fetch_metadata("GET", None, None), Ok(()));
+    assert_eq!(verify_fetch_metadata("HEAD", None, None), Ok(()));
+    assert_eq!(verify_fetch_metadata("OPTIONS", None, None), Ok(()));
 }
 
 #[test]
@@ -235,40 +237,64 @@ fn test_safe_join_relative_path() {
     let base = Path::new("/srv/uploads");
     assert_eq!(
         safe_join_relative_path(base, "avatars/u1/photo.png"),
-        Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        Ok(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
     );
     assert_eq!(
         safe_join_relative_path(base, "./avatars/u1/photo.png"),
-        Some(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
+        Ok(PathBuf::from("/srv/uploads/avatars/u1/photo.png"))
     );
-    assert_eq!(safe_join_relative_path(base, "."), None);
-    assert_eq!(safe_join_relative_path(base, "./."), None);
-    assert_eq!(safe_join_relative_path(base, "C:evil.txt"), None);
-    assert_eq!(safe_join_relative_path(base, "../../etc/passwd"), None);
+    assert_eq!(
+        safe_join_relative_path(base, "."),
+        Err(InjectionError::UnsafePath)
+    );
+    assert_eq!(
+        safe_join_relative_path(base, "./."),
+        Err(InjectionError::UnsafePath)
+    );
+    assert_eq!(
+        safe_join_relative_path(base, "C:evil.txt"),
+        Err(InjectionError::UnsafePath)
+    );
+    assert_eq!(
+        safe_join_relative_path(base, "../../etc/passwd"),
+        Err(InjectionError::UnsafePath)
+    );
     assert_eq!(
         safe_join_relative_path(base, "avatars/../../etc/passwd"),
-        None
+        Err(InjectionError::UnsafePath)
     );
-    assert_eq!(safe_join_relative_path(base, "/etc/passwd"), None);
-    assert_eq!(safe_join_relative_path(base, "a\\..\\b"), None);
-    assert_eq!(safe_join_relative_path(base, "pic.png\0.txt"), None);
+    assert_eq!(
+        safe_join_relative_path(base, "/etc/passwd"),
+        Err(InjectionError::UnsafePath)
+    );
+    assert_eq!(
+        safe_join_relative_path(base, "a\\..\\b"),
+        Err(InjectionError::UnsafePath)
+    );
+    assert_eq!(
+        safe_join_relative_path(base, "pic.png\0.txt"),
+        Err(InjectionError::UnsafePath)
+    );
     assert_eq!(
         safe_join_relative_path(base, "avatars/u1/photo\r.png"),
-        None
+        Err(InjectionError::UnsafePath)
     );
     assert_eq!(
         safe_join_relative_path(base, "avatars/u1/photo\n.png"),
-        None
+        Err(InjectionError::UnsafePath)
     );
     assert_eq!(
         safe_join_relative_path(base, "avatars/u1/\x1bphoto.png"),
-        None
+        Err(InjectionError::UnsafePath)
     );
     assert_eq!(
         safe_join_relative_path(base, "avatars/u1/photo\x7f.png"),
-        None
+        Err(InjectionError::UnsafePath)
     );
-    assert_eq!(safe_join_relative_path(base, ""), None);
+    assert_eq!(
+        safe_join_relative_path(base, ""),
+        Err(InjectionError::UnsafePath)
+    );
 }
 
 #[test]

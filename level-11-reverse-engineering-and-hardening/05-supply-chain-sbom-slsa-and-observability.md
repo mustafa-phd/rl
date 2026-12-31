@@ -394,7 +394,7 @@ pub mod gate {
 
 **كيف تمنع وحدة `gate` تزوير `Signed` أو تثبيت مفتاح ضعيف؟** يُحقَن `VerifyingKey` عند الإنشاء عبر `Verifier::new` في حقل خاص دون أي ثابت مفتاح مضمّن في الكود، وتستهلك `attest(&self, draft, signature)` المسودة بالقيمة ثم تتحقّق `verify_strict` من توقيع `Ed25519` فوق `DSSE PAE`؛ فلا تعيد `Ok(Signed(draft.0))` (المغلق بناؤه خارج `gate`) إلا بعد نجاح المصادقة أو تعيد `Err(AttestationError::InvalidSignature)`.
 
-> **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري بتوقيع Ed25519 فوق ترميز ما قبل المصادقة (DSSE/PAE) و`TrustedRootPolicy` و`traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
+> **حزمة عملية ومختبر بداية:** راجع `TrustedRootPolicy` و`traceparent` في [`provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`deploy_verified` و`parse_traceparent` في [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 
@@ -421,7 +421,7 @@ gate::publish(&pending); // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نحذف `Deserialize` عن أنواع الإثبات والمكوّنات ونفصل `TrustedRootPolicy`؟** إبقاء `Deserialize` يترك بابًا لتحليل JSON غير موقَّع؛ وحمل `trusted_builder` داخل ملف الإثبات يتيح للمهاجم تزويره! لذا نُزيل `Deserialize` وقت الترجمة ونثبّت جذر الثقة على الخادم (انظر `SlsaProvenance` و`SbomComponent` في [`examples/level-11-security/src/policy/provenance/types.rs`](../examples/level-11-security/src/policy/provenance/types.rs)).
+- **لماذا نحذف `Deserialize` عن أنواع الإثبات والمكوّنات ونفصل `TrustedRootPolicy`؟** إبقاء `Deserialize` يترك بابًا لتحليل JSON غير موقَّع؛ وحمل `trusted_builder` داخل الإثبات يتيح تزويره! لذا نثبّت جذر الثقة على الخادم (انظر [`types.rs`](../examples/level-11-security/src/policy/provenance/types.rs) ونظيره في [`provenance.rs`](../exercises/ex-11-hardening/src/provenance.rs)).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع `SLSA` يثبت أن الثنائي بُني بأمان من التزام (`Commit`) محدَّد في `CI` معزول، لكنه لا يضمن خلو الكود المصدري من ثغرات أو تبعيات خبيثة؛ لذا يتكامل مع `cargo-vet`/`cargo-deny` والاختبار العشوائي ([الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **حدود `cargo-auditable`:** يغطي حزم Rust فقط؛ فتظل `Trivy`/`Syft` لازمة لمكتبات C في صورة الحاوية.
 

@@ -15,25 +15,63 @@ use std::path::{Path, PathBuf};
 // التمرين 1 (درس 6.3): سياسة Fetch Metadata لمقاومة CSRF
 // ============================================================================
 
+/// أخطاء الحماية من `CSRF` وترويسات `Fetch Metadata` و`CORS`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CsrfError {
+    WeakSecret,
+    RngFailed,
+    TokenMismatch,
+    MalformedToken,
+    InvalidSignature,
+    FetchMetadataBlocked,
+    UntrustedOrigin,
+    InsecureCorsWildcardWithCredentials,
+    InvalidContentType,
+    InvalidSessionId,
+}
+
+impl fmt::Display for CsrfError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WeakSecret => f.write_str("CSRF HMAC secret must be at least 32 bytes"),
+            Self::RngFailed => f.write_str("random nonce generation failed"),
+            Self::TokenMismatch => f.write_str("CSRF token mismatch between cookie and header"),
+            Self::MalformedToken => f.write_str("malformed CSRF token"),
+            Self::InvalidSignature => f.write_str("CSRF HMAC verification failed"),
+            Self::FetchMetadataBlocked => f.write_str("request blocked by Fetch Metadata policy"),
+            Self::UntrustedOrigin => f.write_str("missing or untrusted Origin/Referer header"),
+            Self::InsecureCorsWildcardWithCredentials => {
+                f.write_str("CORS wildcard '*' cannot be combined with allow_credentials=true")
+            }
+            Self::InvalidContentType => f.write_str("Content-Type must be application/json"),
+            Self::InvalidSessionId => {
+                f.write_str("CSRF session_id must be non-empty and contain no control characters")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CsrfError {}
+
 /// قيّم ما إذا كان الطلب مسموحًا به وفق ترويسات `Fetch Metadata` (`Sec-Fetch-Site` و `Sec-Fetch-Mode`).
 ///
 /// القواعد المطلوبة:
-/// - اسمح دائمًا إذا كان `sec_fetch_site` هو `Some("same-origin")`.
+/// - اسمح دائمًا (`Ok(())`) إذا كان `sec_fetch_site` هو `Some("same-origin")`.
 /// - إذا كان `sec_fetch_site` هو `Some("none")` (دخول مباشر من شريط العنوان/المفضلة):
-///   اسمح **فقط** للطرق الآمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`)، وارفض (`false`) الطرق المغيِّرة
-///   للحالة (`"POST"`/`"PUT"`/`"PATCH"`/`"DELETE"`) حتى لا يُعامل `Sec-Fetch-Site: none` كتصريح
-///   مجاني يتجاوز التحقق الصارم من `Origin`.
+///   اسمح **فقط** للطرق الآمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`)، وارفض (`Err(CsrfError::FetchMetadataBlocked)`)
+///   الطرق المغيِّرة للحالة (`"POST"`/`"PUT"`/`"PATCH"`/`"DELETE"`).
 /// - إذا كان `sec_fetch_site` هو `Some("cross-site")` أو `Some("same-site")`:
 ///   اسمح **فقط** إذا كانت الطريقة آمنة (`"GET"` أو `"HEAD"` أو `"OPTIONS"`) وكان
 ///   `sec_fetch_mode == Some("navigate")`.
 /// - إذا كان `sec_fetch_site` غائبًا (`None`): اسمح بالطرق الآمنة فقط (`GET`/`HEAD`/`OPTIONS`)
 ///   وارفض الطرق المغيِّرة للحالة (`POST`/`PUT`/`DELETE`/`PATCH`).
-/// - أي قيمة أخرى غير معروفة لـ `sec_fetch_site` تُرفض (`false`).
+/// - أي قيمة أخرى غير معروفة لـ `sec_fetch_site` تُرفض بـ `Err(CsrfError::FetchMetadataBlocked)`.
 pub fn verify_fetch_metadata(
     _method: &str,
     _sec_fetch_site: Option<&str>,
     _sec_fetch_mode: Option<&str>,
-) -> bool {
+) -> Result<(), CsrfError> {
     todo!("أكمل verify_fetch_metadata وفق المواصفة")
 }
 
@@ -95,7 +133,10 @@ pub fn validate_cors_policy(_allow_origin: &str, _credentials: CorsCredentialsMo
 /// **تحذير أمني:** التطبيع المعجمي وحده لا يمنع الروابط الرمزية على القرص (`symlinks`) ولا سباقات
 /// `TOCTOU` (الإنتاج يتطلب `openat2(RESOLVE_BENEATH)` أو `cap-std`) ولا أسماء أجهزة Windows المحجوزة
 /// (`CON`, `NUL`, `COM1`, ...).
-pub fn safe_join_relative_path(_base_root: &Path, _untrusted_rel: &str) -> Option<PathBuf> {
+pub fn safe_join_relative_path(
+    _base_root: &Path,
+    _untrusted_rel: &str,
+) -> Result<PathBuf, InjectionError> {
     todo!("أكمل safe_join_relative_path وفق المواصفة")
 }
 
@@ -111,12 +152,18 @@ pub enum InjectionError {
     DisallowedSortColumn,
     /// اتجاه الفرز ليس `asc` ولا `desc`.
     DisallowedSortDirection,
+    /// مسار غير آمن: عبور مجلدات أو مسار مطلق أو بايتات تحكم.
+    UnsafePath,
     /// الملف المرفوع فارغ أو يتجاوز الحد الأقصى المسموح به.
     InvalidUploadSize,
     /// الملف يحتوي على وسوم نشطة (`<svg`, `<html`, `<script`, `<?xml`, `<img`) أو معالجات أحداث HTML (`onerror=`, ...) أو حمولة متعددة الأشكال.
     PolyglotRejected,
     /// البايتات السحرية (`Magic Bytes`) لا تطابق `PNG` ولا `JPEG`.
     UnsupportedImageFormat,
+    /// أبعاد الصورة تتجاوز الحد الأقصى للبكسلات المسموح بها (`Pixel Flood`).
+    ImageDimensionsExceeded,
+    /// دفق `JPEG` مشوّه أو غير صالح.
+    MalformedJpeg,
 }
 
 impl fmt::Display for InjectionError {
@@ -125,6 +172,9 @@ impl fmt::Display for InjectionError {
             Self::DisallowedSortColumn => f.write_str("unknown or disallowed SQL sort column"),
             Self::DisallowedSortDirection => {
                 f.write_str("unknown or disallowed SQL sort direction")
+            }
+            Self::UnsafePath => {
+                f.write_str("unsafe path: traversal, absolute path, or control bytes detected")
             }
             Self::InvalidUploadSize => {
                 f.write_str("uploaded file is empty or exceeds maximum allowed size")
@@ -135,6 +185,10 @@ impl fmt::Display for InjectionError {
             Self::UnsupportedImageFormat => {
                 f.write_str("uploaded file magic bytes do not match an allowed image format")
             }
+            Self::ImageDimensionsExceeded => f.write_str(
+                "uploaded image dimensions exceed maximum allowed pixel budget (Pixel Flood)",
+            ),
+            Self::MalformedJpeg => f.write_str("malformed JPEG stream"),
         }
     }
 }
@@ -196,8 +250,8 @@ impl OrderByClause {
         todo!("أكمل OrderByClause::parse وفق المواصفة")
     }
 
-    /// يعيد جملة `"ORDER BY <col> <dir>"` آمنة تمامًا من حقن SQL.
-    pub fn to_sql(self) -> String {
+    /// يعيد جملة `"ORDER BY <col> <dir>"` ثابتة (`&'static str`) بصفر تخصيص وآمنة تمامًا من حقن SQL.
+    pub fn to_sql(self) -> &'static str {
         todo!("أكمل OrderByClause::to_sql وفق المواصفة")
     }
 }

@@ -1,5 +1,5 @@
 use super::{
-    ModernAuthError, RecoveryEmailVerifyDomain, RecoveryPasswordResetDomain,
+    RecoveryEmailVerifyDomain, RecoveryError, RecoveryPasswordResetDomain,
     RecoverySessionVersionDomain, RecoveryUsedTokenDomain,
 };
 use secret_primitives::{CtDigest32, SecretString};
@@ -138,30 +138,30 @@ impl fmt::Debug for RecoveryService {
 
 impl RecoveryService {
     /// ينشئ خدمة استرداد فارغة بالسعة الافتراضية (`DEFAULT_MAX_RECOVERY_ENTRIES`) دون `panic!`.
-    pub fn try_new() -> Result<Self, ModernAuthError> {
+    pub fn try_new() -> Result<Self, RecoveryError> {
         Self::try_with_capacity(DEFAULT_MAX_RECOVERY_ENTRIES)
     }
 
     /// ينشئ خدمة استرداد فارغة بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, ModernAuthError> {
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RecoveryError> {
         Ok(Self {
             used_tokens: MonotonicKeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-                .map_err(|_| ModernAuthError::RngUnavailable)?,
+                .map_err(|_| RecoveryError::RngUnavailable)?,
             active_email_verifies: MonotonicKeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
             )
-            .map_err(|_| ModernAuthError::RngUnavailable)?,
+            .map_err(|_| RecoveryError::RngUnavailable)?,
             active_password_resets: MonotonicKeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
             )
-            .map_err(|_| ModernAuthError::RngUnavailable)?,
+            .map_err(|_| RecoveryError::RngUnavailable)?,
             session_versions: MonotonicKeyedTtlStore::try_new(
                 max_entries,
                 OverflowPolicy::RejectOnFull,
             )
-            .map_err(|_| ModernAuthError::RngUnavailable)?,
+            .map_err(|_| RecoveryError::RngUnavailable)?,
         })
     }
 
@@ -196,66 +196,66 @@ impl RecoveryService {
     }
 
     /// يُصدر رمزًا مقصورًا على [`EmailVerifyScope`] بصيغة `ev:{user_id}:{trimmed_id}` بمهلة افتراضية.
-    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`].
-    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
-    /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`ModernAuthError::DuplicateRecoveryToken`].
-    /// - ارفض امتلاء السعة بـ [`ModernAuthError::CapacityExceeded`].
+    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`RecoveryError::EmptyTokenOrParameter`].
+    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`RecoveryError::TokenAlreadyConsumed`].
+    /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`RecoveryError::DuplicateRecoveryToken`].
+    /// - ارفض امتلاء السعة بـ [`RecoveryError::CapacityExceeded`].
     /// - سجّل تجزئة الرمز الجديد ([`CtDigest32`]) كنشط، وإذا أبطل رمزًا نشطًا سابقًا فامنَع إعادة إصدار المعرّف السابق لاحقًا.
     pub fn issue_email_verify(
         &mut self,
         _user_id: u64,
         _id: &str,
-    ) -> Result<ScopedToken<EmailVerifyScope>, ModernAuthError> {
+    ) -> Result<ScopedToken<EmailVerifyScope>, RecoveryError> {
         todo!("أكمل issue_email_verify وفق المواصفة")
     }
 
     /// يُصدر رمزًا مقصورًا على [`EmailVerifyScope`] بمهلة صلاحية صريحة (`ttl_secs`) عند `now_unix`
-    /// مع رفض `ttl_secs == 0` بـ [`ModernAuthError::InvalidTtl`].
+    /// مع رفض `ttl_secs == 0` بـ [`RecoveryError::InvalidTtl`].
     pub fn issue_email_verify_at(
         &mut self,
         _user_id: u64,
         _id: &str,
         _now_unix: u64,
         _ttl_secs: u64,
-    ) -> Result<ScopedToken<EmailVerifyScope>, ModernAuthError> {
+    ) -> Result<ScopedToken<EmailVerifyScope>, RecoveryError> {
         todo!("أكمل issue_email_verify_at وفق المواصفة")
     }
 
     /// يُصدر رمزًا مقصورًا على [`PasswordResetScope`] بصيغة `pr:{user_id}:{trimmed_id}` بمهلة افتراضية.
-    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`ModernAuthError::EmptyTokenOrParameter`].
-    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`ModernAuthError::TokenAlreadyConsumed`].
-    /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`ModernAuthError::DuplicateRecoveryToken`].
-    /// - ارفض امتلاء السعة بـ [`ModernAuthError::CapacityExceeded`].
+    /// - ارفض المعرّف الفارغ بعد التشذيب بـ [`RecoveryError::EmptyTokenOrParameter`].
+    /// - ارفض المعرّف المستهلَك أو المُبطَل سابقًا بـ [`RecoveryError::TokenAlreadyConsumed`].
+    /// - ارفض المعرّف النشط حاليًا لنفس المستخدم بـ [`RecoveryError::DuplicateRecoveryToken`].
+    /// - ارفض امتلاء السعة بـ [`RecoveryError::CapacityExceeded`].
     /// - سجّل تجزئة الرمز الجديد ([`CtDigest32`]) كنشط، وإذا أبطل رمزًا نشطًا سابقًا فامنَع إعادة إصدار المعرّف السابق لاحقًا.
     pub fn issue_password_reset(
         &mut self,
         _user_id: u64,
         _id: &str,
-    ) -> Result<ScopedToken<PasswordResetScope>, ModernAuthError> {
+    ) -> Result<ScopedToken<PasswordResetScope>, RecoveryError> {
         todo!("أكمل issue_password_reset وفق المواصفة")
     }
 
     /// يُصدر رمزًا مقصورًا على [`PasswordResetScope`] بمهلة صلاحية صريحة (`ttl_secs`) عند `now_unix`
-    /// مع رفض `ttl_secs == 0` بـ [`ModernAuthError::InvalidTtl`].
+    /// مع رفض `ttl_secs == 0` بـ [`RecoveryError::InvalidTtl`].
     pub fn issue_password_reset_at(
         &mut self,
         _user_id: u64,
         _id: &str,
         _now_unix: u64,
         _ttl_secs: u64,
-    ) -> Result<ScopedToken<PasswordResetScope>, ModernAuthError> {
+    ) -> Result<ScopedToken<PasswordResetScope>, RecoveryError> {
         todo!("أكمل issue_password_reset_at وفق المواصفة")
     }
 
     /// يستهلك رمز [`EmailVerifyScope`] النشط في هذه الخدمة مرة واحدة فقط ويعيد `user_id` دون رفع `session_version`.
     /// - يتحقّق من عضوية الرمز في الخريطة النشطة (`active_email_verifies`) بمقارنة ثابتة الزمن **قبل** فحص `used_tokens`؛
-    ///   لذا يعيد [`ModernAuthError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو المنتهية أو الصادرة من نسخة أخرى،
-    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_email_verify` مرفوضة بـ [`ModernAuthError::TokenAlreadyConsumed`].
-    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`ModernAuthError::TokenAlreadyConsumed`].
+    ///   لذا يعيد [`RecoveryError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو المنتهية أو الصادرة من نسخة أخرى،
+    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_email_verify` مرفوضة بـ [`RecoveryError::TokenAlreadyConsumed`].
+    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`RecoveryError::TokenAlreadyConsumed`].
     pub fn complete_email_verify(
         &mut self,
         _token: ScopedToken<EmailVerifyScope>,
-    ) -> Result<u64, ModernAuthError> {
+    ) -> Result<u64, RecoveryError> {
         todo!("أكمل complete_email_verify وفق المواصفة")
     }
 
@@ -265,20 +265,20 @@ impl RecoveryService {
         &mut self,
         _token: ScopedToken<EmailVerifyScope>,
         _now_unix: u64,
-    ) -> Result<u64, ModernAuthError> {
+    ) -> Result<u64, RecoveryError> {
         todo!("أكمل complete_email_verify_at وفق المواصفة")
     }
 
     /// يستهلك رمز [`PasswordResetScope`] النشط في هذه الخدمة مرة واحدة فقط، ويرفع `session_version`
     /// بمقدار 1 (من 1 إلى 2...) بأمان من الفيض، ويعيد الإصدار الجديد.
     /// - يتحقّق من عضوية الرمز في الخريطة النشطة (`active_password_resets`) بمقارنة ثابتة الزمن **قبل** فحص `used_tokens`؛
-    ///   لذا يعيد [`ModernAuthError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو المنتهية أو الصادرة من نسخة أخرى،
-    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_password_reset` مرفوضة بـ [`ModernAuthError::TokenAlreadyConsumed`].
-    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`ModernAuthError::TokenAlreadyConsumed`].
+    ///   لذا يعيد [`RecoveryError::TokenRevokedOrUnknown`] للرموز المبطَلة بإصدار أحدث أو المنتهية أو الصادرة من نسخة أخرى،
+    ///   بينما تبقى إعادة إصدار المعرّف المبطَل أو المستهلَك عبر `issue_password_reset` مرفوضة بـ [`RecoveryError::TokenAlreadyConsumed`].
+    /// - وإذا كان الرمز نشطًا لكنه مسجَّل مسبقًا في `used_tokens` فيعيد [`RecoveryError::TokenAlreadyConsumed`].
     pub fn complete_password_reset(
         &mut self,
         _token: ScopedToken<PasswordResetScope>,
-    ) -> Result<u64, ModernAuthError> {
+    ) -> Result<u64, RecoveryError> {
         todo!("أكمل complete_password_reset وفق المواصفة")
     }
 
@@ -288,7 +288,7 @@ impl RecoveryService {
         &mut self,
         _token: ScopedToken<PasswordResetScope>,
         _now_unix: u64,
-    ) -> Result<u64, ModernAuthError> {
+    ) -> Result<u64, RecoveryError> {
         todo!("أكمل complete_password_reset_at وفق المواصفة")
     }
 }

@@ -452,7 +452,7 @@ impl std::error::Error for GatewayRejection {}
 ///    - عند وجود `redirect_target`: يجب أن يكون مسارًا نسبيًا آمنًا أو `https://` ضمن `policy.allowed_redirect_hosts`؛
 ///      وإلا -> [`GatewayRejection::SsrfOrRedirectBlocked`].
 /// 6. **سياسة التخزين المؤقت للطلب والاستجابة:**
-///    - تحقّق من ترويستَي الاستجابة `response_cache_control` و `response_vary` (مع `ResponseAuthState::Authenticated` عند وجود `req.actor` و `ResponseAuthState::Unauthenticated` عند غيابه،
+///    - تحقّق من ترويستَي الاستجابة `response_cache_control` و `response_vary` (مع `CacheVisibility::Authenticated` عند وجود `req.actor` و `CacheVisibility::PublicUnauthenticated` عند غيابه،
 ///      و `req.influencing_headers`)؛ عند الفشل -> [`GatewayRejection::CachePolicyViolation`].
 ///    - إذا كان الطلب عامًا (`req.actor.is_none()`) وطريقته `GET` أو `HEAD` (دون حساسية لحالة الأحرف):
 ///      ابنِ مفتاح التخزين المؤقت المعياري وارفُض أي مخالفة بـ [`GatewayRejection::CachePolicyViolation`].

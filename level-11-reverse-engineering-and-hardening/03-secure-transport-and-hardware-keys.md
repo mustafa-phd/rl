@@ -414,7 +414,7 @@ impl rustls::sign::Signer for Pkcs11Key {
 
 **كيف يمنع هذا الربط خروج المفتاح من العتاد؟** لا يحمل `Pkcs11Key` سوى مقبض الجلسة ومعرّف الكائن `key_handle`؛ فعند مصافحة `TLS 1.3` تفوّض `sign` توقيع `CertificateVerify` إلى العتاد بآلية `Ed25519 Pure` وتحوّل أي عطل إلى `rustls::Error::General` دون تسريب تفاصيل حساسة.
 
-> **حزمة عملية ومختبر بداية:** جرّب `HmacVault` في [`vault.rs`](../examples/level-11-security/src/vault.rs) و`VaultEd25519Key` مع مصافحة `TLS 1.3` في [`tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs)، وطبّق `verify_pinned_fingerprint` و`SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
+> **حزمة عملية ومختبر بداية:** جرّب `HmacVault` في [`vault.rs`](../examples/level-11-security/src/vault.rs) و`VaultEd25519Key` مع مصافحة `TLS 1.3` في [`tls_signer.rs`](../examples/level-11-security/src/tls_signer.rs)، وطبّق `verify_pinned_fingerprint` (بشرائح ثابتة الطول `&[u8; 32]` تمنع أخطاء الطول المتغيّر وقت الترجمة) و`SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 

@@ -1,316 +1,301 @@
 use super::*;
 
 #[test]
-fn rbac_matrix_enforces_least_privilege_and_separation_of_duties() {
+fn rbac_matrix_enforces_least_privilege_and_deny_by_default() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("policy.rs"))
         .expect("policy.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/policy.rs", &["DenyReason"])
-        .expect("حارس #[non_exhaustive] على DenyReason");
+    ast.assert_non_exhaustive("src/policy.rs", &["PolicyError"])
+        .expect("حارس #[non_exhaustive] على PolicyError");
+    assert!(
+        ast.struct_all_fields_private("PolicyDecision", &["allowed"]),
+        "حارس خصوصية حقل PolicyDecision::allowed"
+    );
+    assert!(
+        ast.struct_all_fields_private("PolicyAuthority", &["issuer", "signing_key"]),
+        "حارس خصوصية حقول PolicyAuthority"
+    );
+    assert!(
+        ast.struct_all_fields_private(
+            "SubjectAttributes",
+            &[
+                "user_id",
+                "tenant_id",
+                "role",
+                "clearance",
+                "mfa_status",
+                "issuer",
+                "authority_tag",
+            ],
+        ),
+        "حارس خصوصية حقول SubjectAttributes"
+    );
 
-    // Guest has zero capabilities (deny-by-default)
+    assert!(RbacPolicy::allows(
+        PolicyRole::Viewer,
+        Capability::ReadDocument
+    ));
+    assert!(!RbacPolicy::allows(
+        PolicyRole::Viewer,
+        Capability::EditOwnDocument
+    ));
+    assert_eq!(
+        RbacPolicy::authorize(PolicyRole::Viewer, Capability::DeleteDocument),
+        Err(PolicyError::MissingCapability)
+    );
+
+    assert!(RbacPolicy::allows(
+        PolicyRole::Contributor,
+        Capability::CreateDocument
+    ));
+    assert!(RbacPolicy::allows(
+        PolicyRole::Contributor,
+        Capability::EditOwnDocument
+    ));
+    assert!(!RbacPolicy::allows(
+        PolicyRole::Contributor,
+        Capability::EditAnyDocument
+    ));
+
+    assert!(RbacPolicy::allows(
+        PolicyRole::Reviewer,
+        Capability::ApproveDocument
+    ));
+    assert!(!RbacPolicy::allows(
+        PolicyRole::Reviewer,
+        Capability::DeleteDocument
+    ));
+
     for cap in [
-        Capability::ReadMetrics,
-        Capability::DeployService,
-        Capability::RotateSecrets,
-        Capability::ManagePolicies,
+        Capability::ReadDocument,
+        Capability::CreateDocument,
+        Capability::EditOwnDocument,
+        Capability::EditAnyDocument,
+        Capability::ApproveDocument,
+        Capability::DeleteDocument,
     ] {
-        assert!(!rbac_has_capability(PolicyRole::Guest, cap));
+        let decision = RbacPolicy::authorize(PolicyRole::Admin, cap).unwrap();
+        assert!(decision.is_allowed());
     }
-
-    // Operator: ReadMetrics only
-    assert!(rbac_has_capability(
-        PolicyRole::Operator,
-        Capability::ReadMetrics
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::Operator,
-        Capability::DeployService
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::Operator,
-        Capability::RotateSecrets
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::Operator,
-        Capability::ManagePolicies
-    ));
-
-    // Maintainer: ReadMetrics + DeployService
-    assert!(rbac_has_capability(
-        PolicyRole::Maintainer,
-        Capability::ReadMetrics
-    ));
-    assert!(rbac_has_capability(
-        PolicyRole::Maintainer,
-        Capability::DeployService
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::Maintainer,
-        Capability::RotateSecrets
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::Maintainer,
-        Capability::ManagePolicies
-    ));
-
-    // SecurityAdmin: ReadMetrics + RotateSecrets + ManagePolicies, NOT DeployService
-    assert!(rbac_has_capability(
-        PolicyRole::SecurityAdmin,
-        Capability::ReadMetrics
-    ));
-    assert!(!rbac_has_capability(
-        PolicyRole::SecurityAdmin,
-        Capability::DeployService
-    ));
-    assert!(rbac_has_capability(
-        PolicyRole::SecurityAdmin,
-        Capability::RotateSecrets
-    ));
-    assert!(rbac_has_capability(
-        PolicyRole::SecurityAdmin,
-        Capability::ManagePolicies
-    ));
 }
 
 #[test]
-fn abac_engine_enforces_tenant_clearance_mfa_network_and_precedence() {
-    let subject = SubjectAttrs {
-        tenant_id: 10,
-        department: "secops",
-        clearance: ClearanceLevel::Restricted,
-        mfa_verified: true,
-    };
-    let resource = ResourceAttrs {
-        tenant_id: 10,
-        department: "secops",
-        classification: ClearanceLevel::Confidential,
-        archived: false,
-    };
-    let trusted_env = EnvAttrs {
-        during_business_hours: true,
-        trusted_network: true,
-    };
+fn abac_engine_enforces_authority_mac_tenant_clearance_mfa_and_lock_state() {
+    assert_eq!(
+        PolicyAuthority::try_new("   ").unwrap_err(),
+        PolicyError::InvalidConfig
+    );
+    let authority = PolicyAuthority::try_new("idp.example.com").unwrap();
+    let rogue_authority = PolicyAuthority::try_new("idp.example.com").unwrap();
+    assert!(format!("{authority:?}").contains("[REDACTED]"));
 
     assert_eq!(
-        evaluate_abac_policy(&subject, &resource, PolicyAction::Export, &trusted_env),
-        PolicyDecision::Allow
+        authority
+            .issue_subject(
+                0,
+                10,
+                PolicyRole::Admin,
+                Classification::Restricted,
+                MfaStatus::Verified
+            )
+            .unwrap_err(),
+        PolicyError::InvalidSubject
     );
 
-    // Cross-tenant always denied first
-    let other_tenant = ResourceAttrs {
-        tenant_id: 99,
-        ..resource
-    };
-    assert_eq!(
-        evaluate_abac_policy(&subject, &other_tenant, PolicyAction::Read, &trusted_env),
-        PolicyDecision::Deny(DenyReason::CrossTenant)
+    let subject = authority
+        .issue_subject(
+            7,
+            10,
+            PolicyRole::Contributor,
+            Classification::Restricted,
+            MfaStatus::Verified,
+        )
+        .unwrap();
+    assert!(format!("{subject:?}").contains("[REDACTED]"));
+
+    let resource = ResourceAttributes::try_new(
+        100,
+        10,
+        7,
+        Classification::Confidential,
+        ResourceLockState::Unlocked,
+    )
+    .unwrap();
+    let corp_env =
+        EnvironmentAttributes::new(ScheduleWindow::BusinessHours, NetworkTrust::Corporate);
+
+    // Untrusted authority is rejected first with 401
+    let untrusted_err = rogue_authority
+        .evaluate_abac(&subject, &resource, Action::Read, &corp_env)
+        .unwrap_err();
+    assert_eq!(untrusted_err, PolicyError::UntrustedAuthority);
+    assert_eq!(untrusted_err.http_status_code(), 401);
+
+    // Owner contributor can write unlocked confidential resource with MFA
+    assert!(
+        authority
+            .evaluate_abac(&subject, &resource, Action::Write, &corp_env)
+            .unwrap()
+            .is_allowed()
     );
+
+    // Cross-tenant denied with 404
+    let other_tenant = ResourceAttributes::try_new(
+        101,
+        99,
+        7,
+        Classification::Public,
+        ResourceLockState::Unlocked,
+    )
+    .unwrap();
+    let cross_err = authority
+        .evaluate_abac(&subject, &other_tenant, Action::Read, &corp_env)
+        .unwrap_err();
+    assert_eq!(cross_err, PolicyError::CrossTenantDenied);
+    assert_eq!(cross_err.http_status_code(), 404);
 
     // Insufficient clearance
-    let low_clearance = SubjectAttrs {
-        clearance: ClearanceLevel::Internal,
-        ..subject
-    };
+    let low_clearance = authority
+        .issue_subject(
+            8,
+            10,
+            PolicyRole::Viewer,
+            Classification::Internal,
+            MfaStatus::Verified,
+        )
+        .unwrap();
     assert_eq!(
-        evaluate_abac_policy(&low_clearance, &resource, PolicyAction::Read, &trusted_env),
-        PolicyDecision::Deny(DenyReason::InsufficientClearance)
+        authority.evaluate_abac(&low_clearance, &resource, Action::Read, &corp_env),
+        Err(PolicyError::InsufficientClearance)
     );
 
-    // Archived resource blocks Write but allows Read
-    let archived = ResourceAttrs {
-        archived: true,
-        ..resource
-    };
+    // MFA required on Confidential/Restricted or Delete
+    let no_mfa = authority
+        .issue_subject(
+            7,
+            10,
+            PolicyRole::Admin,
+            Classification::Restricted,
+            MfaStatus::NotVerified,
+        )
+        .unwrap();
     assert_eq!(
-        evaluate_abac_policy(&subject, &archived, PolicyAction::Write, &trusted_env),
-        PolicyDecision::Deny(DenyReason::ArchivedResource)
-    );
-    assert_eq!(
-        evaluate_abac_policy(&subject, &archived, PolicyAction::Read, &trusted_env),
-        PolicyDecision::Allow
-    );
-
-    // Department mismatch blocks Write/Export but allows Read
-    let other_dept = ResourceAttrs {
-        department: "finance",
-        ..resource
-    };
-    assert_eq!(
-        evaluate_abac_policy(&subject, &other_dept, PolicyAction::Write, &trusted_env),
-        PolicyDecision::Deny(DenyReason::DepartmentMismatch)
-    );
-    assert_eq!(
-        evaluate_abac_policy(&subject, &other_dept, PolicyAction::Export, &trusted_env),
-        PolicyDecision::Deny(DenyReason::DepartmentMismatch)
-    );
-    assert_eq!(
-        evaluate_abac_policy(&subject, &other_dept, PolicyAction::Read, &trusted_env),
-        PolicyDecision::Allow
+        authority.evaluate_abac(&no_mfa, &resource, Action::Read, &corp_env),
+        Err(PolicyError::MfaRequired)
     );
 
-    // MFA required for Confidential/Restricted or Export (even on Public resource)
-    let no_mfa = SubjectAttrs {
-        mfa_verified: false,
-        ..subject
-    };
+    // Restricted non-read requires business hours + corporate network
+    let restricted = resource.with_classification(Classification::Restricted);
+    let untrusted_env =
+        EnvironmentAttributes::new(ScheduleWindow::OffHours, NetworkTrust::Untrusted);
     assert_eq!(
-        evaluate_abac_policy(&no_mfa, &resource, PolicyAction::Read, &trusted_env),
-        PolicyDecision::Deny(DenyReason::MfaRequired)
-    );
-    let public_res = ResourceAttrs {
-        classification: ClearanceLevel::Public,
-        ..resource
-    };
-    assert_eq!(
-        evaluate_abac_policy(&no_mfa, &public_res, PolicyAction::Export, &trusted_env),
-        PolicyDecision::Deny(DenyReason::MfaRequired)
+        authority.evaluate_abac(&subject, &restricted, Action::Write, &untrusted_env),
+        Err(PolicyError::DeniedByDefault)
     );
 
-    // Untrusted network blocks Export and Restricted Read/Write
-    let untrusted = EnvAttrs {
-        trusted_network: false,
-        ..trusted_env
-    };
+    // Locked resource blocks non-admin Write, allows Admin Write
+    let locked = resource.with_lock_state(ResourceLockState::Locked);
     assert_eq!(
-        evaluate_abac_policy(&subject, &resource, PolicyAction::Export, &untrusted),
-        PolicyDecision::Deny(DenyReason::UntrustedNetwork)
+        authority.evaluate_abac(&subject, &locked, Action::Write, &corp_env),
+        Err(PolicyError::ResourceLocked)
     );
-
-    // Restricted resources require trusted network for Read/Write and business hours for Export
-    let restricted = ResourceAttrs {
-        classification: ClearanceLevel::Restricted,
-        ..resource
-    };
-    assert_eq!(
-        evaluate_abac_policy(&subject, &restricted, PolicyAction::Read, &untrusted),
-        PolicyDecision::Deny(DenyReason::UntrustedNetwork)
-    );
-    assert_eq!(
-        evaluate_abac_policy(&subject, &restricted, PolicyAction::Write, &untrusted),
-        PolicyDecision::Deny(DenyReason::UntrustedNetwork)
-    );
-    let after_hours = EnvAttrs {
-        during_business_hours: false,
-        trusted_network: true,
-    };
-    assert_eq!(
-        evaluate_abac_policy(&subject, &restricted, PolicyAction::Export, &after_hours),
-        PolicyDecision::Deny(DenyReason::OutsideBusinessHours)
+    let admin = authority
+        .issue_subject(
+            1,
+            10,
+            PolicyRole::Admin,
+            Classification::Restricted,
+            MfaStatus::Verified,
+        )
+        .unwrap();
+    assert!(
+        authority
+            .evaluate_abac(&admin, &locked, Action::Write, &corp_env)
+            .unwrap()
+            .is_allowed()
     );
 }
 
 #[test]
-fn rebac_traversal_handles_groups_hierarchy_cycles_and_depth_limit() {
-    let tuples = [
-        RelationTuple {
-            subject: "user:alice",
-            relation: Relation::Member,
-            object: "group:eng",
-        },
-        RelationTuple {
-            subject: "group:eng",
-            relation: Relation::Editor,
-            object: "folder:specs",
-        },
-        RelationTuple {
-            subject: "folder:specs",
-            relation: Relation::Parent,
-            object: "doc:design",
-        },
-        RelationTuple {
-            subject: "user:bob",
-            relation: Relation::Owner,
-            object: "doc:private",
-        },
-    ];
-
-    // Direct owner implies editor and viewer, including at max_depth == 0
+fn rebac_graph_enforces_groups_hierarchy_cycles_and_budgets() {
     assert_eq!(
-        rebac_check_access(&tuples, "user:bob", Relation::Viewer, "doc:private", 0),
-        Ok(true)
+        EntityRef::try_new("", 1).unwrap_err(),
+        PolicyError::InvalidEntity
     );
     assert_eq!(
-        rebac_check_access(&tuples, "user:bob", Relation::Viewer, "doc:private", 4),
-        Ok(true)
+        EntityRef::try_new("user", 0).unwrap_err(),
+        PolicyError::InvalidEntity
     );
     assert_eq!(
-        rebac_check_access(&tuples, "user:alice", Relation::Viewer, "doc:private", 4),
-        Ok(false)
+        RebacGraph::try_with_limits(0, 4).unwrap_err(),
+        PolicyError::InvalidConfig
     );
 
-    // Group membership + folder parent inheritance
-    assert_eq!(
-        rebac_check_access(&tuples, "user:alice", Relation::Viewer, "doc:design", 4),
-        Ok(true)
+    let alice = EntityRef::try_new("user", 1).unwrap();
+    let bob = EntityRef::try_new("user", 2).unwrap();
+    let eng = EntityRef::try_new("group", 10).unwrap();
+    let specs = EntityRef::try_new("folder", 20).unwrap();
+    let design = EntityRef::try_new("doc", 30).unwrap();
+    let private_doc = EntityRef::try_new("doc", 31).unwrap();
+
+    let mut graph = RebacGraph::new();
+    assert!(graph.try_add_tuple(alice, Relation::MemberOf, eng).unwrap());
+    assert!(!graph.try_add_tuple(alice, Relation::MemberOf, eng).unwrap());
+    assert!(graph.try_add_tuple(eng, Relation::Editor, specs).unwrap());
+    assert!(
+        graph
+            .try_add_tuple(specs, Relation::ParentOf, design)
+            .unwrap()
     );
-    assert_eq!(
-        rebac_check_access(&tuples, "user:alice", Relation::Owner, "doc:design", 4),
-        Ok(false)
+    assert!(
+        graph
+            .try_add_tuple(bob, Relation::Owner, private_doc)
+            .unwrap()
     );
 
-    // Multi-hop transitive Member and Parent paths
-    let multi_hop = [
-        RelationTuple {
-            subject: "user:carol",
-            relation: Relation::Member,
-            object: "group:sub",
-        },
-        RelationTuple {
-            subject: "group:sub",
-            relation: Relation::Member,
-            object: "group:eng",
-        },
-        RelationTuple {
-            subject: "group:eng",
-            relation: Relation::Editor,
-            object: "folder:root",
-        },
-        RelationTuple {
-            subject: "folder:root",
-            relation: Relation::Parent,
-            object: "folder:specs",
-        },
-        RelationTuple {
-            subject: "folder:specs",
-            relation: Relation::Parent,
-            object: "doc:design",
-        },
-    ];
-    assert_eq!(
-        rebac_check_access(&multi_hop, "user:carol", Relation::Viewer, "doc:design", 4),
-        Ok(true)
+    // Direct owner satisfies Viewer even at max_depth == 0
+    assert!(
+        graph
+            .check_access(bob, Relation::Viewer, private_doc, 0)
+            .unwrap()
+            .is_allowed()
     );
     assert_eq!(
-        rebac_check_access(&multi_hop, "user:carol", Relation::Viewer, "doc:design", 1),
-        Err(DenyReason::TraversalDepthExceeded)
+        graph.check_access(alice, Relation::Viewer, private_doc, 4),
+        Err(PolicyError::DeniedByDefault)
     );
 
-    // Depth bound enforcement
+    // Transitive group + folder inheritance
+    let mut scratch = RebacScratch::with_capacity(16);
+    assert!(
+        graph
+            .check_access_with_scratch(alice, Relation::Viewer, design, 4, &mut scratch)
+            .unwrap()
+            .is_allowed()
+    );
     assert_eq!(
-        rebac_check_access(&tuples, "user:alice", Relation::Viewer, "doc:design", 0),
-        Err(DenyReason::TraversalDepthExceeded)
+        graph.check_access(alice, Relation::Owner, design, 4),
+        Err(PolicyError::DeniedByDefault)
+    );
+    assert_eq!(
+        graph.check_access(alice, Relation::Viewer, design, 0),
+        Err(PolicyError::GraphDepthExceeded)
     );
 
-    // Cyclic graph must terminate without infinite recursion
-    let cyclic = [
-        RelationTuple {
-            subject: "group:a",
-            relation: Relation::Member,
-            object: "group:b",
-        },
-        RelationTuple {
-            subject: "group:b",
-            relation: Relation::Member,
-            object: "group:a",
-        },
-        RelationTuple {
-            subject: "user:eve",
-            relation: Relation::Member,
-            object: "group:a",
-        },
-    ];
+    // Cyclic graph terminates safely
+    let g_a = EntityRef::try_new("group", 100).unwrap();
+    let g_b = EntityRef::try_new("group", 101).unwrap();
+    let eve = EntityRef::try_new("user", 99).unwrap();
+    let mut cyclic = RebacGraph::try_with_limits(8, 16).unwrap();
+    cyclic.try_add_tuple(g_a, Relation::MemberOf, g_b).unwrap();
+    cyclic.try_add_tuple(g_b, Relation::MemberOf, g_a).unwrap();
+    cyclic.try_add_tuple(eve, Relation::MemberOf, g_a).unwrap();
     assert_eq!(
-        rebac_check_access(&cyclic, "user:eve", Relation::Viewer, "doc:secret", 8),
-        Ok(false)
+        cyclic.check_access(
+            eve,
+            Relation::Viewer,
+            private_doc,
+            DEFAULT_MAX_TRAVERSAL_DEPTH
+        ),
+        Err(PolicyError::DeniedByDefault)
     );
 }

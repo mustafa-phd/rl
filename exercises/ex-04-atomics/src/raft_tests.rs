@@ -36,6 +36,52 @@ impl Envelope {
     }
 }
 
+struct SimClock(u64);
+
+impl TickClock for SimClock {
+    fn now(&self) -> u64 {
+        self.0
+    }
+}
+
+struct SimRng(u64);
+
+impl Rng for SimRng {
+    fn gen_range(&mut self, low: u64, high: u64) -> u64 {
+        let span = high.saturating_sub(low).max(1);
+        low + (next_splitmix64(&mut self.0) % span)
+    }
+}
+
+#[derive(Default)]
+struct CollectingNet {
+    sent: Vec<(NodeId, NodeId, Rpc)>,
+}
+
+impl Network for CollectingNet {
+    fn send(&mut self, from: NodeId, to: NodeId, rpc: Rpc) {
+        self.sent.push((from, to, rpc));
+    }
+}
+
+pub(super) fn trigger_node_election(
+    node: &mut RaftNode<InMemoryStorage>,
+    seed: u64,
+) -> Vec<(NodeId, RequestVoteArgs)> {
+    let clock = SimClock(seed);
+    let mut rng = SimRng(seed.wrapping_add(1));
+    let mut net = CollectingNet::default();
+    let mut trace = Vec::new();
+    node.start_election(&clock, &mut rng, &mut net, &mut trace);
+    net.sent
+        .into_iter()
+        .filter_map(|(_from, to, rpc)| match rpc {
+            Rpc::RequestVote(args) => Some((to, args)),
+            _ => None,
+        })
+        .collect()
+}
+
 struct SimCluster {
     nodes: Vec<Option<RaftNode<InMemoryStorage>>>,
     crashed_storage: BTreeMap<NodeId, InMemoryStorage>,
@@ -45,7 +91,7 @@ struct SimCluster {
     rng: u64,
     next_command: u64,
     leaders_by_term: BTreeMap<u64, NodeId>,
-    committed_history: BTreeMap<u64, LogEntry>,
+    committed_history: BTreeMap<usize, LogEntry>,
 }
 
 impl SimCluster {
@@ -123,10 +169,11 @@ impl SimCluster {
     }
 
     fn trigger_election(&mut self, id: NodeId, fault_mode: bool) {
+        let seed = next_splitmix64(&mut self.rng);
         let Some(node) = self.nodes[id].as_mut() else {
             return;
         };
-        let rpcs = node.start_election();
+        let rpcs = trigger_node_election(node, seed);
         if node.role() == Role::Leader {
             let term = node.current_term();
             self.record_leader(term, id, "single-node election");
@@ -166,7 +213,7 @@ impl SimCluster {
         }
     }
 
-    fn propose_on_any_leader(&mut self) -> Option<(NodeId, u64)> {
+    fn propose_on_any_leader(&mut self) -> Option<(NodeId, usize)> {
         for id in 0..self.cluster_size() {
             if let Some(node) = self.nodes[id].as_mut()
                 && node.role() == Role::Leader
@@ -249,15 +296,16 @@ impl SimCluster {
         }
 
         // 2. Log Matching: إذا تطابق الفهرس والدورة بين أي عقدتين فالسجل متطابق حتى ذلك الفهرس
-        let logs: Vec<&[LogEntry]> = self.nodes.iter().flatten().map(|n| n.log()).collect();
+        let logs: Vec<&VecDeque<LogEntry>> = self.nodes.iter().flatten().map(|n| n.log()).collect();
         for i in 0..logs.len() {
             for j in (i + 1)..logs.len() {
                 let common = logs[i].len().min(logs[j].len());
                 for k in (0..common).rev() {
                     if logs[i][k].term == logs[j][k].term {
-                        assert_eq!(
-                            logs[i][..=k],
-                            logs[j][..=k],
+                        let prefix_matches =
+                            logs[i].iter().take(k + 1).eq(logs[j].iter().take(k + 1));
+                        assert!(
+                            prefix_matches,
                             "seed {seed} step {step}: Log Matching violated at index {}",
                             k + 1
                         );

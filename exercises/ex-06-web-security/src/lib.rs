@@ -12,22 +12,23 @@
 //!    تطبيع البريد ضد Pre-Hijacking (`CanonicalEmail`)، آلة حالة `MFA` المغلقة (`AuthSession<State>`)،
 //!    عزل المستأجرين ضد BOLA/IDOR (`Role`, `authorize_tenant_resource`)، حجب الأسرار (`Secret<T>`)،
 //!    وتعقيم خلايا CSV ضد حقن الصيغ (`sanitize_csv_cell`).
-//! 2. **درس 6.2ب (`policy`):** مصفوفة قدرات `RBAC` وفق أقل امتياز (`rbac_has_capability`)،
-//!    محرك سياسات `ABAC` السياقي (`evaluate_abac_policy`)، واجتياز علاقات `ReBAC` المحدود
-//!    والمحصّن ضد الحلقات (`rebac_check_access`).
+//! 2. **درس 6.2ب (`policy`):** سلطة تفويض غير قابلة للتزوير ([`PolicyAuthority`]) تصدر سمات
+//!    موقّعة بـ `HMAC-SHA256` ([`SubjectAttributes`])، مصفوفة قدرات `RBAC` ([`RbacPolicy`])،
+//!    تقييم `ABAC` مع قرار خاص الحقول ([`PolicyDecision`])، واجتياز علاقات `ReBAC` المحدود
+//!    والمحصّن ضد الحلقات ([`RebacGraph`]).
 //! 3. **درسا 6.1ب و 6.1ج (`modern_auth`):** رموز الاسترداد المفصولة بالنطاق بـ `Sealed` (`ScopedToken<S>`،
 //!    `RecoveryService`)، مدقّق `WebAuthnVerifier` (الأصل، `rpIdHash` بزمن ثابت، التحدّي لمرة واحدة،
-//!    أعلام `UP`/`UV`، ربط المالك، وكشف استنساخ `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)،
+//!    أعلام `UP`/`UV` عبر [`UserVerificationRequirement`]، ربط المالك، وكشف استنساخ `signCount` مع دعم Passkeys المتزامنة `0 -> 0`)،
 //!    حارس `TotpReplayGuard`، مخزن `RememberMeStore` وكشف السرقة، وحارس `OAuthMixUpGuard` (`RFC 9207`).
 //! 4. **درسا 6.3 و 6.4 (`injection_csrf`):** سياسة `Fetch Metadata` لـ CSRF (`verify_fetch_metadata`)،
 //!    التحقق من `CORS` ضد `*`/`null` مع `credentials` (`validate_cors_policy`)، حلّ المسارات الآمن ضد
 //!    Path Traversal و Zip Slip (`safe_join_relative_path`)، قائمة سماح `ORDER BY` (`SortColumn`,
 //!    `SortDirection`, `OrderByClause`)، ترميز HTML ضد XSS (`escape_html`)، والتحقق من `Magic Bytes`
 //!    للصور ضد ملفات Polyglot (`ImageFormat`, `validate_image_magic_bytes`).
-//! 5. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`)، حارس `Open Redirect`
+//! 5. **دروس 6.5 و 6.5ب و 6.5ج و 6.6 (`protocol_dos`):** حارس `SSRF` (`is_safe_ssrf_ip`، `validate_pinned_webhook_target`، [`PinnedWebhookTarget`])، حارس `Open Redirect`
 //!    (`validate_safe_redirect`)، ميزانية `GraphQL` (`check_graphql_budget`)، الحجز الذرّي المتكافئ
 //!    (`IdempotentReservationGuard`)، مطبّع مفتاح التخزين المؤقت (`canonicalize_cache_key`)، مدقّق ترويسات استجابة التخزين المؤقت
-//!    وفق `RFC 9111 §5.2` (`validate_cache_response_headers`)، محلّل الترويسات المحدود بلا `panic!`
+//!    وفق `RFC 9111 §5.2` (`validate_cache_response_headers` و[`CacheVisibility`])، محلّل الترويسات المحدود بلا `panic!`
 //!    (`parse_bounded_header`)، حارس قنابل فك الضغط (`check_decompression_budget`)، تطبيع المسار ضد `Patch Bypass`
 //!    (`is_admin_path` بما فيها `/public/..;/admin` و `/public/..%3b/admin`)، وكشف سجلات `CNAME`
 //!    المعلّقة (`detect_dangling_cname`).
@@ -57,31 +58,33 @@ pub mod policy;
 pub mod protocol_dos;
 
 pub use auth_access::{
-    AuthError, AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
-    MfaVerified, MfaVerifier, PasswordVerified, PasswordVerifier, Role, Secret, SessionState,
-    Unauthenticated, authorize_tenant_resource, constant_time_eq, sanitize_csv_cell,
+    AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, EmailError,
+    MfaVerified, MfaVerifier, PasswordVerified, PasswordVerifier, Role, Secret, SessionError,
+    SessionState, Unauthenticated, authorize_tenant_resource, constant_time_eq, sanitize_csv_cell,
 };
 pub use injection_csrf::{
-    CorsCredentialsMode, ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection,
-    escape_html, safe_join_relative_path, validate_cors_policy, validate_image_magic_bytes,
-    verify_fetch_metadata,
+    CorsCredentialsMode, CsrfError, ImageFormat, InjectionError, OrderByClause, SortColumn,
+    SortDirection, escape_html, safe_join_relative_path, validate_cors_policy,
+    validate_image_magic_bytes, verify_fetch_metadata,
 };
 pub use modern_auth::{
     AssertionInput, EmailVerifyScope, FLAG_UP, FLAG_UV, INLINE_LABEL_CAP, InlineLabel,
-    ModernAuthError, OAuthMixUpGuard, PasskeyStatus, PasskeySyncMode, PasswordResetScope,
-    RecoveryService, RememberMeStore, ScopedToken, StoredPasskey, TokenScope, TotpReplayGuard,
-    UserVerificationPolicy, WebAuthnVerifier,
+    OAuthMixUpError, OAuthMixUpGuard, PasskeyStatus, PasskeySyncMode, PasswordResetScope,
+    RecoveryError, RecoveryService, RememberMeError, RememberMeStore, ScopedToken, StoredPasskey,
+    TokenScope, TotpError, TotpReplayGuard, UserVerificationRequirement, WebAuthnError,
+    WebAuthnVerifier,
 };
 pub use policy::{
-    Capability, ClearanceLevel, DenyReason, EnvAttrs, PolicyAction, PolicyDecision, PolicyRole,
-    Relation, RelationTuple, ResourceAttrs, SubjectAttrs, evaluate_abac_policy,
-    rbac_has_capability, rebac_check_access,
+    Action, Capability, Classification, EntityRef, EnvironmentAttributes, MfaStatus, NetworkTrust,
+    PolicyAuthority, PolicyDecision, PolicyError, PolicyRole, RbacPolicy, RebacGraph, RebacScratch,
+    Relation, RelationTuple, ResourceAttributes, ResourceLockState, ScheduleWindow,
+    SubjectAttributes, evaluate_abac,
 };
 pub use protocol_dos::{
-    CacheKeyPolicy, CacheKeyRequest, DosError, GraphQlLimits, GraphQlStats,
-    IdempotentReservationGuard, ProtocolError, ProxyTrust, ReservationOutcome, ResponseAuthState,
-    canonicalize_cache_key, check_decompression_budget, check_graphql_budget,
-    detect_dangling_cname, is_admin_path, is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4,
-    parse_bounded_header, validate_cache_response_headers, validate_pinned_webhook_target,
-    validate_safe_redirect,
+    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, DosError, GraphQlLimits,
+    GraphQlStats, IdempotentReservationGuard, PinnedWebhookTarget, ProxyTrust, RedirectError,
+    ReservationError, ReservationOutcome, SsrfError, canonicalize_cache_key,
+    check_decompression_budget, check_graphql_budget, detect_dangling_cname, is_admin_path,
+    is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4, parse_bounded_header,
+    validate_cache_response_headers, validate_pinned_webhook_target, validate_safe_redirect,
 };

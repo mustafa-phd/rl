@@ -21,10 +21,40 @@
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics raft::
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// معرّف عقدة في عنقود Raft (`0..cluster_size`).
 pub type NodeId = usize;
+
+/// ساعة محاكاة حتمية تُحقَن في `RaftNode::start_election` لتسجيل أحداث التتبّع بلا `SystemTime`.
+pub trait TickClock {
+    fn now(&self) -> u64;
+}
+
+/// مولّد أرقام عشوائية حتمي يُحقَن في `RaftNode::start_election` لتحديد مهلة الانتخاب.
+pub trait Rng {
+    fn gen_range(&mut self, low: u64, high: u64) -> u64;
+}
+
+/// رسالة RPC مُرسَلة عبر واجهة الشبكة الحتمية [`Network`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rpc {
+    RequestVote(RequestVoteArgs),
+    RequestVoteReply(RequestVoteReply),
+    AppendEntries(AppendEntriesArgs),
+    AppendEntriesReply(AppendEntriesReply),
+}
+
+/// واجهة شبكة حتمية تُحقَن في `RaftNode::start_election` لإرسال رسائل `Rpc` إلى الأقران.
+pub trait Network {
+    fn send(&mut self, from: NodeId, to: NodeId, rpc: Rpc);
+}
+
+/// حدث تتبّع حتمي يُسجَّل أثناء تشغيل آلة حالات Raft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceEvent {
+    ElectionStarted { tick: u64, node: NodeId, term: u64 },
+}
 
 /// قيد واحد في سجل Raft (الفهرسة المنطقية تبدأ من 1، والفهرس 0 حارس افتراضي بدورة 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +151,7 @@ pub enum Role {
 pub struct RequestVoteArgs {
     pub term: u64,
     pub candidate_id: NodeId,
-    pub last_log_index: u64,
+    pub last_log_index: usize,
     pub last_log_term: u64,
 }
 
@@ -137,10 +167,10 @@ pub struct RequestVoteReply {
 pub struct AppendEntriesArgs {
     pub term: u64,
     pub leader_id: NodeId,
-    pub prev_log_index: u64,
+    pub prev_log_index: usize,
     pub prev_log_term: u64,
     pub entries: Vec<LogEntry>,
-    pub leader_commit: u64,
+    pub leader_commit: usize,
 }
 
 /// رد `AppendEntries` من التابع إلى القائد.
@@ -148,7 +178,7 @@ pub struct AppendEntriesArgs {
 pub struct AppendEntriesReply {
     pub term: u64,
     pub success: bool,
-    pub match_index: u64,
+    pub match_index: usize,
 }
 
 /// عقدة Raft كاملة الحالة (دائمة + متطايرة) تعمل بحتمية كاملة باستخدام `BTreeMap` و `BTreeSet`.
@@ -160,14 +190,14 @@ pub struct RaftNode<S: RaftStorage> {
     // الحالة الدائمة
     current_term: u64,
     voted_for: Option<NodeId>,
-    log: Vec<LogEntry>,
+    log: VecDeque<LogEntry>,
     // الحالة المتطايرة لجميع العقد
     role: Role,
-    commit_index: u64,
+    commit_index: usize,
     // الحالة المتطايرة للمرشّح والقائد
     votes_received: BTreeSet<NodeId>,
-    next_index: BTreeMap<NodeId, u64>,
-    match_index: BTreeMap<NodeId, u64>,
+    next_index: BTreeMap<NodeId, usize>,
+    match_index: BTreeMap<NodeId, usize>,
 }
 
 impl<S: RaftStorage> RaftNode<S> {
@@ -209,39 +239,39 @@ impl<S: RaftStorage> RaftNode<S> {
         self.voted_for
     }
 
-    pub fn commit_index(&self) -> u64 {
+    pub fn commit_index(&self) -> usize {
         self.commit_index
     }
 
-    pub fn log(&self) -> &[LogEntry] {
+    pub fn log(&self) -> &VecDeque<LogEntry> {
         &self.log
     }
 
     /// فهرس آخر قيد في السجل (1-indexed؛ يُعيد `0` إذا كان السجل فارغًا).
-    pub fn last_log_index(&self) -> u64 {
-        self.log.len() as u64
+    pub fn last_log_index(&self) -> usize {
+        self.log.len()
     }
 
     /// دورة آخر قيد في السجل (أو `0` إذا كان السجل فارغًا).
     pub fn last_log_term(&self) -> u64 {
-        self.log.last().map_or(0, |e| e.term)
+        self.log.back().map_or(0, |e| e.term)
     }
 
     /// دورة القيد عند الفهرس المنطقي `index` (`0` يُعيد `Some(0)`).
-    pub fn term_at(&self, index: u64) -> Option<u64> {
+    pub fn term_at(&self, index: usize) -> Option<u64> {
         if index == 0 {
             Some(0)
         } else {
-            self.log.get((index - 1) as usize).map(|e| e.term)
+            self.log.get(index - 1).map(|e| e.term)
         }
     }
 
     /// القيد عند الفهرس المنطقي `index` (`1..=last_log_index`).
-    pub fn entry_at(&self, index: u64) -> Option<&LogEntry> {
+    pub fn entry_at(&self, index: usize) -> Option<&LogEntry> {
         if index == 0 {
             None
         } else {
-            self.log.get((index - 1) as usize)
+            self.log.get(index - 1)
         }
     }
 
@@ -252,10 +282,11 @@ impl<S: RaftStorage> RaftNode<S> {
 
     #[allow(dead_code)]
     fn persist(&mut self) {
+        let slice = self.log.make_contiguous();
         self.storage.save_state(PersistentStateRef {
             current_term: self.current_term,
             voted_for: self.voted_for,
-            log: &self.log,
+            log: slice,
         });
     }
 
@@ -268,18 +299,28 @@ impl<S: RaftStorage> RaftNode<S> {
         self.persist();
     }
 
-    /// ابدأ دورة انتخاب جديدة:
+    /// ابدأ دورة انتخاب جديدة عبر واجهات المحاكاة الحتمية (`TickClock`، `Rng`، `Network`، `TraceEvent`):
     ///
     /// - ارفع `current_term` بمقدار 1، حوّل الدور إلى `Role::Candidate`، صوّت لنفسك
     ///   (`voted_for = Some(self.id)`)، واحفظ الحالة الدائمة في `storage`.
-    /// - هيّئ `votes_received` لتحتوي على `self.id` فقط.
+    /// - هيّئ `votes_received` لتحتوي على `self.id` فقط، وسجّل [`TraceEvent::ElectionStarted`]
+    ///   في `trace` بالوقت `clock.now()`.
     /// - إذا بلغ عدد الأصوات النصاب فورًا (`cluster_size == 1`، أي `votes_received.len() >= self.majority()`):
     ///   يجب ترقية العقدة مباشرةً إلى `Role::Leader` وتهيئة `next_index` بقيمة `last_log_index + 1`
-    ///   و `match_index` بـ `0` (ولنفسك بـ `last_log_index`)، ثم إعادة قائمة فارغة (`Vec::new()`).
-    /// - وإلا أعد قائمة `(peer_id, RequestVoteArgs)` لجميع الأقران الآخرين بترتيب تصاعدي.
-    pub fn start_election(&mut self) -> Vec<(NodeId, RequestVoteArgs)> {
+    ///   و `match_index` بـ `0` (ولنفسك بـ `last_log_index`)، ثم العودة دون إرسال رسائل.
+    /// - وإلا أرسل `Rpc::RequestVote(RequestVoteArgs { ... })` عبر `net.send(self.id, peer, ...)`
+    ///   لجميع الأقران الآخرين بترتيب تصاعدي.
+    pub fn start_election(
+        &mut self,
+        _clock: &impl TickClock,
+        _rng: &mut impl Rng,
+        _net: &mut impl Network,
+        _trace: &mut Vec<TraceEvent>,
+    ) {
         let _ = (&self.votes_received, &self.next_index, &self.match_index);
-        todo!("ارفع الدورة وصوّت لنفسك واحفظ الحالة الدائمة وأرسل طلبات RequestVote للأقران")
+        todo!(
+            "ارفع الدورة وصوّت لنفسك واحفظ الحالة الدائمة وأرسل طلبات RequestVote للأقران عبر Network"
+        )
     }
 
     /// عالج طلب `RequestVote`:
@@ -314,7 +355,7 @@ impl<S: RaftStorage> RaftNode<S> {
     /// - إذا كان القائد وحده يحقّق نصاب الأغلبية (`self.majority() == 1`): يجب رفع `commit_index`
     ///   فورًا إلى `new_index` (دون انتظار ردود `AppendEntriesReply` من أقران غير موجودين).
     /// - أعد `Some(new_index)`.
-    pub fn propose(&mut self, _command: u64) -> Option<u64> {
+    pub fn propose(&mut self, _command: u64) -> Option<usize> {
         todo!("ألحق الأمر بسجل القائد واحفظ الحالة الدائمة وأعد الفهرس الجديد")
     }
 

@@ -164,7 +164,7 @@ fn assert_cache_key_query_and_path_deception(
         };
         assert_eq!(
             canonicalize_cache_key(&req, policy),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "must reject query {bad_query}"
         );
     }
@@ -213,7 +213,7 @@ fn assert_cache_key_query_and_path_deception(
         };
         assert_eq!(
             canonicalize_cache_key(&req, policy),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "must reject deception/unsafe path {bad_path}"
         );
     }
@@ -305,7 +305,7 @@ fn test_canonicalize_cache_key() {
                 },
                 &policy
             ),
-            Err(ProtocolError::CachePolicyViolation)
+            Err(CacheError::CachePolicyViolation)
         );
     }
     assert_eq!(
@@ -316,7 +316,7 @@ fn test_canonicalize_cache_key() {
             },
             &policy
         ),
-        Err(ProtocolError::CachePolicyViolation)
+        Err(CacheError::CachePolicyViolation)
     );
 
     for bad_hdr in [
@@ -347,7 +347,7 @@ fn test_canonicalize_cache_key() {
         };
         assert_eq!(
             canonicalize_cache_key(&poisoned, &policy),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "must reject unkeyed poison header {:?}",
             bad_hdr.0
         );
@@ -370,10 +370,7 @@ fn test_canonicalize_cache_key() {
     assert_cache_key_query_and_path_deception(&ok_req, &policy);
 }
 
-fn assert_unauthenticated_and_vary_header_checks(
-    authed: ResponseAuthState,
-    unauth: ResponseAuthState,
-) {
+fn assert_unauthenticated_and_vary_header_checks(authed: CacheVisibility, unauth: CacheVisibility) {
     assert!(
         validate_cache_response_headers(
             unauth,
@@ -411,7 +408,7 @@ fn assert_unauthenticated_and_vary_header_checks(
             None,
             &["Accept-Encoding"]
         ),
-        Err(ProtocolError::CachePolicyViolation)
+        Err(CacheError::CachePolicyViolation)
     );
     assert_eq!(
         validate_cache_response_headers(
@@ -420,7 +417,7 @@ fn assert_unauthenticated_and_vary_header_checks(
             Some("Accept-Encoding"),
             &["X-Custom-Lang"]
         ),
-        Err(ProtocolError::CachePolicyViolation)
+        Err(CacheError::CachePolicyViolation)
     );
     assert_eq!(
         validate_cache_response_headers(
@@ -429,7 +426,7 @@ fn assert_unauthenticated_and_vary_header_checks(
             Some("Accept-Encoding"),
             &["Accept-Encoding"]
         ),
-        Err(ProtocolError::CachePolicyViolation)
+        Err(CacheError::CachePolicyViolation)
     );
 
     for bad_vary in [
@@ -454,7 +451,7 @@ fn assert_unauthenticated_and_vary_header_checks(
                 Some(bad_vary),
                 &[]
             ),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "expected unauthenticated Vary rejection for {bad_vary:?}"
         );
         assert_eq!(
@@ -464,12 +461,12 @@ fn assert_unauthenticated_and_vary_header_checks(
                 Some(bad_vary),
                 &["Accept-Encoding"]
             ),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "expected unauthenticated Vary rejection with influencing headers for {bad_vary:?}"
         );
         assert_eq!(
             validate_cache_response_headers(authed, Some("no-store, private"), Some(bad_vary), &[]),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "expected authenticated Vary rejection for {bad_vary:?}"
         );
     }
@@ -477,8 +474,8 @@ fn assert_unauthenticated_and_vary_header_checks(
 
 #[test]
 fn test_validate_cache_response_headers() {
-    let authed = ResponseAuthState::Authenticated;
-    let unauth = ResponseAuthState::Unauthenticated;
+    let authed = CacheVisibility::Authenticated;
+    let unauth = CacheVisibility::Public;
 
     assert!(validate_cache_response_headers(authed, Some("no-store, private"), None, &[]).is_ok());
     assert!(
@@ -502,7 +499,7 @@ fn test_validate_cache_response_headers() {
 
     assert_eq!(
         validate_cache_response_headers(authed, None, None, &[]),
-        Err(ProtocolError::CachePolicyViolation)
+        Err(CacheError::CachePolicyViolation)
     );
     for bad_auth_cc in [
         "",
@@ -533,7 +530,7 @@ fn test_validate_cache_response_headers() {
     ] {
         assert_eq!(
             validate_cache_response_headers(authed, Some(bad_auth_cc), None, &[]),
-            Err(ProtocolError::CachePolicyViolation),
+            Err(CacheError::CachePolicyViolation),
             "expected authenticated Cache-Control rejection for {bad_auth_cc:?}"
         );
     }
