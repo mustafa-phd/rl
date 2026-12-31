@@ -18,7 +18,7 @@ from verifier.core import (
 )
 
 from .adjacent_fenced_blocks import _course_doc_label, _is_lesson_file
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_view_for_text, snapshot_rel_posix
 
 
 def verify_blockquote_length(
@@ -31,6 +31,7 @@ def verify_blockquote_length(
     max_block_chars: int = DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce len ceilings on blockquote lines, quoted bullets, and contiguous blocks."""
     if max_line_chars <= 0 and max_bullet_chars <= 0 and max_block_chars <= 0:
@@ -45,7 +46,12 @@ def verify_blockquote_length(
     cur_group: List[tuple[int, str, str]] = []
     prev_bq_line: Optional[int] = None
 
-    for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+    non_fenced = (
+        doc.non_fenced_lines
+        if doc is not None
+        else get_parsed_markdown_view_for_text(text).non_fenced_lines
+    )
+    for line_no, raw_line in non_fenced:
         stripped = raw_line.strip()
         if not stripped.startswith(">"):
             if cur_group:
@@ -129,6 +135,7 @@ def verify_closing_takeaway_length(
     max_chars: int = DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce the len closing-takeaway ceiling on bullets between the final `---` and `**المصادر:**`."""
     if max_chars <= 0:
@@ -137,7 +144,7 @@ def verify_closing_takeaway_length(
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
-    non_fenced = strip_fenced_blocks_for_links(text)
+    non_fenced = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
     sources_line: Optional[int] = None
     for line_no, raw_line in non_fenced:
         if "**المصادر:**" in raw_line:
@@ -180,6 +187,7 @@ def verify_post_table_duplication(
     lookahead_lines: int = DEFAULT_POST_TABLE_LOOKAHEAD_LINES,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Flag bullets within `lookahead_lines` below a Markdown table that duplicate table rows."""
     if not enabled:
@@ -188,8 +196,10 @@ def verify_post_table_duplication(
     if not _is_lesson_file(rel):
         return
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
-    non_fenced_map: Dict[int, str] = dict(strip_fenced_blocks_for_links(text))
+    lines = doc.lines if doc is not None else text.splitlines()
+    non_fenced_map: Dict[int, str] = dict(
+        doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    )
     n = len(lines)
     idx = 1
     while idx <= n:
@@ -251,12 +261,18 @@ def verify_heading_table_spacing(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject any non-fenced Markdown heading immediately followed by a pipe-delimited table row."""
     rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
     prev_was_heading = False
     prev_line_no = 0
-    for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+    non_fenced = (
+        doc.non_fenced_lines
+        if doc is not None
+        else get_parsed_markdown_view_for_text(text).non_fenced_lines
+    )
+    for line_no, raw_line in non_fenced:
         stripped = raw_line.lstrip()
         if prev_was_heading and line_no == prev_line_no + 1 and stripped.startswith("|"):
             errors.append(
@@ -302,10 +318,15 @@ def verify_gfm_table_columns(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify every GFM pipe table row matches its header column count (catching unescaped `|` inside backticks)."""
     rel_posix = rel_posix or snapshot_rel_posix(file_path, repo_root)
-    non_fenced = get_parsed_markdown_view_for_text(text).non_fenced_lines
+    non_fenced = (
+        doc.non_fenced_lines
+        if doc is not None
+        else get_parsed_markdown_view_for_text(text).non_fenced_lines
+    )
     n = len(non_fenced)
     i = 0
     while i + 1 < n:

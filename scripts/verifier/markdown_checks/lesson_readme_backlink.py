@@ -21,16 +21,12 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
-from verifier.snapshot import is_course_lesson_path, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, is_course_lesson_path, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 
 def verify_lesson_readme_backlink(
-    file_path: pathlib.Path,
-    text: str,
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    rel_posix: Optional[str] = None,
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Require every course lesson (`level-*/*.md` and `principal-judgment/*.md`) to link to sibling `README.md`."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
@@ -39,7 +35,7 @@ def verify_lesson_readme_backlink(
     if not snapshot_is_file(file_path.parent / "README.md"):
         return
 
-    for _line_no, line in strip_fenced_blocks_for_links(text):
+    for _line_no, line in (doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)):
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
             raw_target = m.group(1).strip()
@@ -514,9 +510,9 @@ _QUIC_RET_VALIDATED_RE = re.compile(r"->\s*(?:Result\s*<\s*)?QuicPathMigration\s
 _SPI_READ_SENSOR_SIG_RE = re.compile(r"\bfn\s+read_sensor_reg\b[^{]*")
 
 
-def _section_and_details_state(text: str) -> Tuple[List[int], List[Tuple[int, int]]]:
+def _section_and_details_state(doc: ParsedMarkdownDoc) -> Tuple[List[int], List[Tuple[int, int]]]:
     sec_lines, details_ranges, open_ln = [], [], None
-    for ln, raw in strip_fenced_blocks_for_links(text):
+    for ln, raw in doc.non_fenced_lines:
         s = raw.lstrip()
         if s.startswith("## ") or s.startswith("### "):
             sec_lines.append(ln)
@@ -526,12 +522,13 @@ def _section_and_details_state(text: str) -> Tuple[List[int], List[Tuple[int, in
             details_ranges.append((open_ln, ln))
             open_ln = None
     if open_ln is not None:
-        details_ranges.append((open_ln, len(text.splitlines()) + 1))
+        details_ranges.append((open_ln, len(doc.lines) + 1))
     return sec_lines, details_ranges
 
 
 def verify_upper_lesson_intra_duplication_and_guards(
-    file_path: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str], *, rel_posix: Optional[str] = None,
+    file_path: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
+    *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce intra-lesson anti-duplication (Levels 10, 12, 20) and L20.3 QUIC / L10.2b SPI regression guards."""
     active_snap = get_active_snapshot(repo_root)
@@ -540,12 +537,12 @@ def verify_upper_lesson_intra_duplication_and_guards(
     if not is_course_lesson_path(rel_path) or rel_path.parts[0] not in _UPPER_INTRA_GATE_LEVELS:
         return
     shingle_cache = active_snap.get_cache("_positive_block_shingles") if active_snap is not None else None
-    doc = get_parsed_markdown_doc(file_path, text)
-    h2_lines, details_ranges = _section_and_details_state(text)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    h2_lines, details_ranges = _section_and_details_state(parsed)
     exempt_syms = _LEGACY_REDEF_EXEMPT_SYMS.get(rel, frozenset())
 
     blocks_data: List[Tuple[int, int, bool, int, frozenset[Tuple[str, ...]], Set[Tuple[str, str]]]] = []
-    for block in doc.code_blocks:
+    for block in parsed.code_blocks:
         tokens = block.info_tokens
         if not tokens or tokens[0] != "rust" or "ignore" in tokens or classify_block(block)[0] in ("compile_fail", "runtime_fail"):
             continue

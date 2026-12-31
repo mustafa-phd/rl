@@ -7,16 +7,16 @@ import re
 from typing import List
 
 from verifier.core import (
+    ASSERT_MACRO_RE,
     H2_HEADING_PREFIX_RE,
     extract_all_fn_bodies,
     extract_braced_span,
     extract_fn_sig_and_body,
     skip_balanced,
-    strip_fenced_blocks_for_links,
 )
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit, strip_line_comments
-from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_parsed_markdown_doc
+from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_parsed_markdown_doc
 
 from .level10_xdp_mmio_guardrails import (  # noqa: F401
     _has_unsafe_get_ptr,
@@ -55,7 +55,6 @@ _STALE_AMP_PORTS_RE = re.compile(r"\[\s*19\s*,\s*11211\s*\]")
 _BLOCKED_23_2323_RE = re.compile(r"\[\s*23\s*,\s*2323\s*\]")
 _QEMU_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh", "toml"})
 _FN_MUT_BOUND_RE = re.compile(r"\bFnMut\b")
-_ASSERT_MACRO_RE = re.compile(r"\bassert(?:_eq|_ne)?!\s*\(")
 
 
 def _has_i2c_nack_assert(code: str) -> bool:
@@ -81,9 +80,11 @@ def _has_i2c_nack_assert(code: str) -> bool:
 
 def verify_level10_common_code_hygiene(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Reject `Ordering as Ord` / atomic alias shadowing and jammed `} } }` closing braces in Level 10."""
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -116,6 +117,7 @@ def verify_level10_04_parse_ipv6_parity(
 
 def _verify_level10_04_guardrails(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Enforce Lesson 10.4 XDP parity, RFC 791 IPv4 `MF=1` alignment, `parse_ipv6` fragment/post-loop parity, and `validate_l4` port parity."""
     has_h2 = bool(H2_HEADING_PREFIX_RE.search(text))
@@ -129,7 +131,8 @@ def _verify_level10_04_guardrails(
     found_parse_l2_l3 = False
     found_parse_ipv6 = False
     rust_masked_blocks: List[str] = []
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -160,12 +163,15 @@ def _verify_level10_04_guardrails(
         errors.append(f"{rel_posix}:1: level10-xdp-parity lint: Lesson 10.4 is missing required `fn parse_ipv6(` snippet")
 
 
-def verify_level10_01_unsafe_count(text: str, rel_posix: str, errors: List[str]) -> None:
+def verify_level10_01_unsafe_count(
+    text: str, rel_posix: str, errors: List[str], *, doc: ParsedMarkdownDoc | None = None,
+) -> None:
     """Enforce accurate `stack-buf-primitives` `unsafe` block count (5 blocks, never stale 1) in Lesson 10.1."""
     has_headings = bool(re.search(r"^#+\s+", text, re.M))
     require_five_count = "stack-buf-primitives" in text or "## ملحق:" in text
     found_five_count = False
-    for line_no, raw in strip_fenced_blocks_for_links(text):
+    parsed = doc if doc is not None else get_parsed_markdown_doc(pathlib.Path(rel_posix), text)
+    for line_no, raw in parsed.non_fenced_lines:
         if _STALE_SINGLE_UNSAFE_RE.search(raw):
             errors.append(f"{rel_posix}:{line_no}: level10-01-unsafe-count lint: stale claim of 1 `unsafe` block in `stack-buf-primitives`; document the actual 5 `unsafe` blocks accurately")
         if _STALE_FIXED_BUF_UNSAFE_LINK_RE.search(raw) and ("unsafe" in raw or "5 كتل" in raw) and "stack-buf-primitives/src/lib.rs" not in raw:
@@ -178,11 +184,13 @@ def verify_level10_01_unsafe_count(text: str, rel_posix: str, errors: List[str])
 
 def verify_level10_02b_real_hal_mocks(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Ensure Lesson 10.2b Section 3.ب and 3.ج implement real `SpiDevice`/`OutputPin` traits on mocks."""
-    prose_lines = list(strip_fenced_blocks_for_links(text))
-    total_lines = len(text.splitlines())
-    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = list(parsed.non_fenced_lines)
+    total_lines = len(parsed.lines)
+    rust_blocks = list(parsed.rust_blocks)
     sec3b = _find_h3_span(prose_lines, r"^##\s+3\.\s+", "### ب)", total_lines)
     if sec3b is not None:
         sec3b_blocks = [b for b in rust_blocks if sec3b[0] < b.line_no < sec3b[1]]
@@ -232,13 +240,14 @@ def verify_level10_02b_real_hal_mocks(
 
 def verify_level10_01_qemu_workflow(
     text: str, rel_posix: str, errors: List[str], file_path: pathlib.Path | None = None,
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Ensure Lesson 10.1 retains reproducible bare-metal QEMU build & run commands in fenced shell/toml blocks."""
     if not H2_HEADING_PREFIX_RE.search(text) and "QEMU" not in text and "qemu-system-arm" not in text:
         return
     src_path = file_path or pathlib.Path(rel_posix)
     fenced_cmd = "\n".join(
-        b.body for b in get_parsed_markdown_doc(src_path, text).code_blocks
+        b.body for b in (doc if doc is not None else get_parsed_markdown_doc(src_path, text)).code_blocks
         if (b.info_tokens[0].lower() if b.info_tokens else "") in _QEMU_FENCE_LANGS
     )
     if "qemu-system-arm" not in fenced_cmd:
@@ -277,11 +286,13 @@ def _check_delay_ns_chunked_impl(
 
 def verify_level10_02b_delay_ns_guards(
     file_path: pathlib.Path, text: str, repo_root: pathlib.Path, rel_posix: str, errors: List[str],
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Enforce chunked `DelayNs` (no `saturating_mul`) and `delay_ms(10_000)` tests across Lesson 10.2b and HAL crates."""
     has_sec7 = bool(re.search(r"^##\s+7\.\s+", text, re.M))
     found_delay_block = found_10k_in_lesson = False
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.code_blocks:
         if not is_rust_fence_info(block.info):
             continue
         code = lex_rust2024_via_audit(block.body).masked_code
@@ -350,11 +361,13 @@ def _find_h3_span(
 
 def verify_level10_02b_mock_driver_invocations(
     file_path: pathlib.Path, text: str, rel_posix: str, errors: List[str],
+    *, doc: ParsedMarkdownDoc | None = None,
 ) -> None:
     """Verify SPI/I2C mock sections and `embedded-hal-mock` appendix invoke real drivers against trait mocks."""
-    prose_lines = list(strip_fenced_blocks_for_links(text))
-    total_lines = len(text.splitlines())
-    rust_blocks = [b for b in get_parsed_markdown_doc(file_path, text).code_blocks if is_rust_fence_info(b.info)]
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = list(parsed.non_fenced_lines)
+    total_lines = len(parsed.lines)
+    rust_blocks = list(parsed.rust_blocks)
     has_appendix = "## ملحق:" in text
     has_sec6 = bool(re.search(r"^##\s+6\.\s+", text, re.M))
 
@@ -377,7 +390,7 @@ def verify_level10_02b_mock_driver_invocations(
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must define and use `MockSpiTx`")
             if not _SPI_TX_FN_SIG_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must implement `fn transaction(...)`")
-            if not _ASSERT_MACRO_RE.search(code):
+            if not ASSERT_MACRO_RE.search(code):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: Section 5.ب SPI mock must include assertions (`assert!`/`assert_eq!`) verifying the transaction")
             impl_spi_m = re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code)
             impl_spi_body = extract_braced_span(code, impl_spi_m.start()) if impl_spi_m is not None else None

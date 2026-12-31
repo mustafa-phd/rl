@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
+    CHALLENGE_H2_HEADING_RE,
     ANTI_SPOILER_EXERCISE_DIR_RE,
     ANTI_SPOILER_LEVEL_DIR_RE,
     extract_fenced_blocks,
@@ -19,7 +20,7 @@ from .drill_comment_spoilers import (
 )
 from .lesson_exercise_anti import (
     _CHALLENGE_BACKTICK_RE, _CHALLENGE_BARE_IDENT_CREATE_RE, _CHALLENGE_BARE_PREFIX_RE,
-    _CHALLENGE_CREATE_FN_BEFORE_RE, _CHALLENGE_FN_PREFIX_RE, _CHALLENGE_HEADING_RE,
+    _CHALLENGE_CREATE_FN_BEFORE_RE, _CHALLENGE_FN_PREFIX_RE,
     _CHALLENGE_HELPER_BEFORE_RE, _CHALLENGE_IMPL_HEADER_RE, _CHALLENGE_NEXT_SECTION_RE,
     _CHALLENGE_QUALIFIED_PREFIX_RE, _CHALLENGE_SELF_PARAM_RE, _CHALLENGE_TRAIT_CTX_BEFORE_RE,
     _CHALLENGE_TRAIT_INLINE_RE, _CHALLENGE_TYPED_PARAM_RE, _CHALLENGE_TYPE_CTX_AFTER_RE,
@@ -296,11 +297,11 @@ def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:
 
     for idx, line in view.non_fenced_lines:
         if current_start is None:
-            if _CHALLENGE_HEADING_RE.match(line):
+            if CHALLENGE_H2_HEADING_RE.match(line):
                 current_start = idx
         elif _CHALLENGE_NEXT_SECTION_RE.match(line):
             spans.append((current_start, idx))
-            current_start = idx if _CHALLENGE_HEADING_RE.match(line) else None
+            current_start = idx if CHALLENGE_H2_HEADING_RE.match(line) else None
 
     if current_start is not None:
         spans.append((current_start, len(view.lines) + 1))

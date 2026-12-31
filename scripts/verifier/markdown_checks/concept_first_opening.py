@@ -8,7 +8,6 @@ import sys
 from typing import List, Optional, Set, Tuple
 from verifier.core import (
     MARKDOWN_TABLE_SEP_RE, REBUILT_WORKING_OPENING_LEVELS,
-    strip_fenced_blocks_for_links,
     ARABIC_CHAR_RE,
 )
 from verifier.parsers import is_rust_fence_info
@@ -306,7 +305,7 @@ def verify_level10_prose_function_parity(
     known_symbols = code_idents | crate_fns | _L10_EXTERNAL_AND_KERNEL_SYMBOLS
 
     reported: Set[str] = set()
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    for line_no, line in parsed.non_fenced_lines:
         for match in _L10_PROSE_BACKTICK_FN_RE.finditer(line):
             sym = match.group(1) or match.group(2)
             if not sym or sym in known_symbols or sym in reported:

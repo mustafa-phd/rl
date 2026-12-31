@@ -80,6 +80,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'SKIP_COMMENT_PREFIXES', 'SOURCE_BOILERPLATE_RE', 'STRICT_MAX_NON_RUST_LINE_CHARS',
         'STRICT_MAX_RUST_LINE_CHARS', 'TEST_ATTR_NAME_RE', 'TYPESTATE_LINT_ALLOW_FILE_RE',
         'TYPESTATE_LINT_ALLOW_RE', 'UNSAFE_CODE_RE', 'WALKTHROUGH_MARKER_RE',
+        'WALKTHROUGH_OR_PITFALL_HEADING_RE',
         'WEBHOOK_MAC_CALL_RE', 'WEBHOOK_MAC_UPDATE_CALL_RE', 'WEBHOOK_NONCE_IDENT_RE',
         'WEBHOOK_NONCE_PARAM_RE', 'is_course_track_markdown_path', 'is_non_core_teaching_h2',
         'iter_course_track_markdown_files',
@@ -96,11 +97,15 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'normalize_level_prefixes', 'skip_balanced', 'strip_leading_rust_attrs',
     ),
     '.shared_patterns': (
-        'ARABIC_CHAR_RE', 'BACKTICK_SLUG_RE', 'BRACKETED_RS_FILE_RE', 'DETAILS_CLOSE_TAG_RE',
+        'ARABIC_CHAR_RE', 'ASSERT_MACRO_RE', 'BACKTICK_SLUG_RE', 'BRACKETED_RS_FILE_RE',
+        'CFG_FEATURE_ATTR_RE', 'CHALLENGE_H2_HEADING_RE', 'CHALLENGE_HEADING_RE',
+        'DETAILS_CLOSE_LINE_RE', 'DETAILS_CLOSE_ONLY_LINE_RE', 'DETAILS_CLOSE_TAG_RE',
+        'DETAILS_OPEN_LINE_RE', 'DETAILS_OPEN_SEARCH_RE',
         'EXACT_ERROR_CODE_RE', 'FN_OPEN_RECORD_RE', 'H2_HEADING_PREFIX_RE',
         'HTTP_URL_STRIP_RE', 'INLINE_BACKTICK_SPAN_RE', 'MOD_SEALED_OR_PRIVATE_RE',
         'MOD_SEALED_RE', 'NUMBERED_H2_PREFIX_RE', 'NUMBERED_LIST_LINE_RE',
-        'RUST_IDENT_CAPTURE_RE', 'RUST_IDENT_WORD_RE', 'UNWRAP_DEK_CALL_RE',
+        'RUST_IDENT_CAPTURE_RE', 'RUST_IDENT_WORD_RE', 'RUST_LINE_COMMENT_FULL_RE',
+        'RUST_LINE_COMMENT_TAIL_RE', 'UNWRAP_DEK_CALL_RE', 'WALKTHROUGH_BOLD_HEADING_RE',
     ),
     '.strip_fenced_blocks': (
         'ADDITIVE_AFTER_COUNT_RE', 'ADDITIVE_CLAUSE_LINE_RE', 'ALL_MILESTONE_COVERAGE_RE',
@@ -113,7 +118,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'ZERO_DEP_RUNTIME_SCOPE_RE', 'crate_package_name', 'find_matching_angle',
         'find_matching_paren_end', 'flush_block_buffer', 'has_test_attribute', 'mask_spans',
         'parse_workspace_members', 'skip_balanced_delims', 'split_top_level_commas',
-        'strip_fenced_blocks_for_links',
+        'split_top_level_commas_paired', 'strip_fenced_blocks_for_links',
     ),
 }
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(__name__, globals(), _EXPORTS)

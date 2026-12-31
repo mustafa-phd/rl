@@ -6,16 +6,14 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from verifier.core import CodeBlock
+from verifier.core import CodeBlock, DETAILS_CLOSE_LINE_RE, DETAILS_OPEN_LINE_RE
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
 from verifier.rust_audit import lex_rust2024_via_audit
-from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 from .short_fn_main import _compute_details_line_flags
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
-_DETAILS_OPEN_RE = re.compile(r"^\s*<details\b[^>]*>", re.IGNORECASE)
-_DETAILS_CLOSE_RE = re.compile(r"^\s*</details\s*>", re.IGNORECASE)
 _SUMMARY_RE = re.compile(r"<summary\b[^>]*>(.*?)</summary>", re.IGNORECASE | re.DOTALL)
 _ALLOWED_SPOILER_SUMMARY_RE = re.compile(r"(?:تحقق من توقعك|الحل المقترح)")
 _DEFINED_SYMBOL_RE = re.compile(
@@ -72,9 +70,9 @@ def _extract_details_sections(lines: Sequence[str]) -> List[Tuple[int, int, str]
     sections: List[Tuple[int, int, str]] = []
     open_stack: List[int] = []
     for idx, line in enumerate(lines, start=1):
-        if _DETAILS_OPEN_RE.match(line):
+        if DETAILS_OPEN_LINE_RE.match(line):
             open_stack.append(idx)
-        elif _DETAILS_CLOSE_RE.match(line) and open_stack:
+        elif DETAILS_CLOSE_LINE_RE.match(line) and open_stack:
             start_line = open_stack.pop()
             if not open_stack:
                 chunk = "\n".join(lines[start_line - 1 : idx])
@@ -161,6 +159,7 @@ def verify_level06_inline_guard_rules(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce visible unified Level 6 security guards and ban collapsed combined-code <details>."""
     rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
@@ -169,7 +168,7 @@ def verify_level06_inline_guard_rules(
     if rel.name == "README.md":
         return
     rel_str = rel.as_posix()
-    parsed = get_parsed_markdown_doc(file_path, text)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     in_details = _compute_details_line_flags(parsed.lines)
     visible_positive = [
         blk for blk in parsed.rust_blocks

@@ -6,7 +6,7 @@ import dataclasses
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-from verifier.core import skip_balanced_delims
+from verifier.core import ASSERT_MACRO_RE, skip_balanced_delims, split_top_level_commas_paired
 from verifier.core.shared_patterns import RUST_IDENT_WORD_RE as _IDENT_RE
 from verifier.rust_audit import (
     extract_fn_decl_and_body_spans,
@@ -16,7 +16,6 @@ from verifier.rust_audit import (
 
 from .helpers.snippet_literal_expr import is_pure_literal_expr as _is_pure_literal_expr
 
-_ASSERT_MACRO_RE = re.compile(r"\b(assert|assert_eq|assert_ne)\s*!\s*([(\[{])")
 _MATCHES_MACRO_RE = re.compile(r"\bmatches\s*!\s*([(\[{])")
 _LET_HEAD_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+?)(?::\s*([^=;{}]+))?=")
 _NESTED_FN_RE = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -80,26 +79,6 @@ def _strip_outer_parens(expr: str) -> str:
         else:
             break
     return s
-
-
-def _split_top_level_commas(raw: str, masked: str) -> List[Tuple[str, str]]:
-    """Split `(raw, masked)` at top-level commas respecting balanced delimiters."""
-    parts: List[Tuple[str, str]] = []
-    start = dp = db = dc = 0
-    for idx, ch in enumerate(masked):
-        if ch == "(": dp += 1
-        elif ch == ")" and dp > 0: dp -= 1
-        elif ch == "[": db += 1
-        elif ch == "]" and db > 0: db -= 1
-        elif ch == "{": dc += 1
-        elif ch == "}" and dc > 0: dc -= 1
-        elif ch == "," and dp == 0 and db == 0 and dc == 0:
-            parts.append((raw[start:idx].strip(), masked[start:idx].strip()))
-            start = idx + 1
-    tail_r, tail_m = raw[start:].strip(), masked[start:].strip()
-    if tail_r or tail_m:
-        parts.append((tail_r, tail_m))
-    return parts
 
 
 def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str, str, str]]:
@@ -168,7 +147,7 @@ def _check_bool_expr_tautology(raw_expr: str, masked_expr: str) -> Tuple[bool, s
         if end_after is not None:
             inner_r = raw_expr[open_idx + 1 : end_after - 1]
             inner_m = masked_expr[open_idx + 1 : end_after - 1]
-            m_parts = _split_top_level_commas(inner_r, inner_m)
+            m_parts = split_top_level_commas_paired(inner_r, inner_m)
             if len(m_parts) >= 2:
                 scrutinee, pattern = m_parts[0][0], m_parts[1][0]
                 if _strip_outer_parens(pattern) == "_":
@@ -229,7 +208,7 @@ def _extract_assertions(
     pos = 0
     n = len(masked_body)
     while pos < n:
-        m = _ASSERT_MACRO_RE.search(masked_body, pos)
+        m = ASSERT_MACRO_RE.search(masked_body, pos)
         if m is None:
             break
         macro_name = m.group(1)
@@ -241,7 +220,7 @@ def _extract_assertions(
             continue
         inner_raw = raw_clean[open_idx + 1 : end_after - 1]
         inner_masked = masked_body[open_idx + 1 : end_after - 1]
-        parts = _split_top_level_commas(inner_raw, inner_masked)
+        parts = split_top_level_commas_paired(inner_raw, inner_masked)
         needed = 1 if macro_name == "assert" else 2
         checked_raw = tuple(p[0] for p in parts[:needed])
         checked_masked = tuple(p[1] for p in parts[:needed])

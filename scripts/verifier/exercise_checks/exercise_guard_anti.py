@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import find_matching_paren_end
+from verifier.core import CFG_FEATURE_ATTR_RE, find_matching_paren_end
 from verifier.core.shared_patterns import TRAIT_KEYWORD_RE
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
@@ -162,7 +162,6 @@ def verify_exercise_guard_anti_regression(
 
 
 _STARTER_LAB_CRATE_RE = re.compile(r"^ex-\d+-")
-_CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
 _QUOTED_STR_PREFIX_RE = re.compile(r'\s*"([^"]*)"')
 _AST_GUARD_SYMBOL_RE = re.compile(
     r"\b(?:ex_guard_kit|DrillSuite|DrillContract|ParsedSource|src_guards)\b"
@@ -331,7 +330,7 @@ def _check_starter_guard_default_features(
             except OSError:
                 continue
             masked = lex_rust2024_via_audit(raw_text).masked_code
-            for m in _CFG_FEATURE_ATTR_RE.finditer(masked):
+            for m in CFG_FEATURE_ATTR_RE.finditer(masked):
                 # Read the feature name from raw_text immediately after `feature =` (masked blanks literals).
                 raw_m = _QUOTED_STR_PREFIX_RE.match(raw_text, m.end())
                 feat_label = raw_m.group(1) if raw_m else ""

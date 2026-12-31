@@ -47,15 +47,15 @@ SLOW_TEST_MODULES: dict[str, str] = {
     "test_cargo_checks_05.py": "cargo workspace verification (>15s)",
     "test_cargo_checks_09.py": "cargo external-crate compilation (>120s cold)",
     "test_cargo_checks_10.py": "cargo workspace/external verification",
+    "test_core_lex_cache_spans.py": "multi-snapshot full-repo lex batch parity (~21-30s)",
     "test_ex06_reference_solution.py": "cargo test/doc verification for Level 6 reference solutions",
     "test_exercise_checks_01.py": "rustc/cargo drill and compile-fail doctest verification (48 subprocesses)",
     "test_exercise_checks_07.py": "exercise cargo/rustc verification (~40-60s)",
     "test_exercise_checks_13.py": "full-repo exercise SLOC/encapsulation scan (~30s)",
-    "test_level10_wave9d_guardrails.py": "cargo Aya host compilation (~220s cold)",
+    "test_exercise_checks_16.py": "cargo Aya host compilation (~220s cold)",
     "test_real_repo_smoke.py": "consolidated full-repo snapshot smoke suite (~29s)",
     "test_security_checks_14.py": "full-repo stack-buf/zeroization audit (~26-30s)",
     "test_verifier_performance.py": "cargo build --release ex-guard-audit + nm symbol verification",
-    "test_wave11_lex_cache_spans.py": "multi-snapshot full-repo lex batch parity (~21-30s)",
 }
 
 _RAN_TESTS_RE = re.compile(r"^Ran\s+(\d+)\s+tests?\s+in\s+", re.MULTILINE)

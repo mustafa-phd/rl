@@ -22,7 +22,7 @@ from .security_markdown_rules import (
     verify_l06_02b_policy_and_rebac, verify_l06_wave10a_guards, verify_l06_wave36_guards,
 )
 from .short_fn_main import _compute_details_line_flags
-from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
 _L06_01_NAME = "01-authentication-identity-and-ato.md"
@@ -85,11 +85,13 @@ def _has_block_level_vulnerable_marker(body: str) -> bool:
     return False
 
 
-def _positive_rust_blocks(file_path: pathlib.Path, text: str, *, include_details: bool = False) -> List[CodeBlock]:
-    doc = get_parsed_markdown_doc(file_path, text)
-    in_details = {} if include_details else _compute_details_line_flags(doc.lines)
+def _positive_rust_blocks(
+    file_path: pathlib.Path, text: str, *, include_details: bool = False, doc: Optional[ParsedMarkdownDoc] = None,
+) -> List[CodeBlock]:
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    in_details = {} if include_details else _compute_details_line_flags(parsed.lines)
     return [
-        block for block in doc.rust_blocks
+        block for block in parsed.rust_blocks
         if not in_details.get(block.line_no, False)
         and not _has_block_level_vulnerable_marker(block.body)
         and not any(tok in ("compile_fail", "runtime_fail") for tok in block.info_tokens)
@@ -546,12 +548,12 @@ def _verify_l06_common_cross_lesson_guards(
 
 def verify_level06_snippet_security_guards(
     file_path: pathlib.Path, text: str, repo_root: pathlib.Path,
-    errors: List[str], *, rel_posix: Optional[str] = None,
+    errors: List[str], *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce permanent anti-regression checks for all hardened Level 6 lesson snippet invariants."""
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if is_l05_black_box_target(rel):
-        verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text), errors)
+        verify_l05_black_box_disclaimer(rel.as_posix(), text, _positive_rust_blocks(file_path, text, doc=doc), errors)
         return
     if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_06_DIR or rel.suffix != ".md":
         return
@@ -559,9 +561,10 @@ def verify_level06_snippet_security_guards(
     if rel.name == "README.md":
         verify_l06_wave36_guards(rel.name, rel_posix, text, (), errors)
         return
-    has_headings = bool(_HEADING_RE.search(text))
-    rust_blocks = _positive_rust_blocks(file_path, text)
-    all_blocks = _positive_rust_blocks(file_path, text, include_details=True)
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    has_headings = bool(parsed.headings) or bool(_HEADING_RE.search(text))
+    rust_blocks = _positive_rust_blocks(file_path, text, doc=parsed)
+    all_blocks = _positive_rust_blocks(file_path, text, include_details=True, doc=parsed)
 
     if rel.name == _L06_01_NAME:
         verify_l06_01_auth_machine(rel_posix, rust_blocks, has_headings, errors)

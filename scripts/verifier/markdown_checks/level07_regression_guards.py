@@ -6,8 +6,9 @@ import pathlib
 import re
 from typing import List, Optional
 
+from verifier.core import RUST_LINE_COMMENT_TAIL_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_parsed_markdown_doc, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 _L07_01_REL = "level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md"
 _L07_02_REL = "level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md"
@@ -19,21 +20,20 @@ _NEVER_RETURN_RE = re.compile(r"\bfn\s+\w+[^{;]*->\s*!")
 _HANDROLLED_SPAN_STRUCT_RE = re.compile(r"\bstruct\s+Span\b")
 _MIRI_QUOTED_SOURCE_LINE_RE = re.compile(r"^\s*\d+\s*\|\s*(.+?)\s*$")
 _MIRI_CARET_ONLY_RE = re.compile(r"^[\^~\-\s]+$")
-_RUST_LINE_COMMENT_RE = re.compile(r"\s*//.*$")
 _STALE_L07_02_REF_RE = re.compile(r"\bx\s*=\s*20\b|\bp:\s*\*mut\s+i32\b")
 
 
 def _strip_rust_code_line(line: str) -> str:
-    return _RUST_LINE_COMMENT_RE.sub("", line).strip()
+    return RUST_LINE_COMMENT_TAIL_RE.sub("", line).strip()
 
 
 def _check_stale_l07_02_refs(
-    text: str,
+    lines: tuple[str, ...],
     rel_posix: str,
     lint_tag: str,
     errors: List[str],
 ) -> None:
-    for line_no, raw_line in enumerate(text.splitlines(), 1):
+    for line_no, raw_line in enumerate(lines, 1):
         match = _STALE_L07_02_REF_RE.search(raw_line)
         if match:
             errors.append(
@@ -91,10 +91,12 @@ def verify_level07_regression_guards(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce technical-accuracy anti-regression gates across Level 7 lessons."""
     rel_posix = (rel_posix or snapshot_rel_posix(file_path, repo_root))
-    blocks = get_parsed_markdown_doc(file_path, text).code_blocks
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    blocks = parsed.code_blocks
 
     if rel_posix == _L07_01_REL:
         if "from_raw_parts_mut" in text and "خلف المراجع" not in text:
@@ -125,7 +127,7 @@ def verify_level07_regression_guards(
             )
         else:
             _check_l07_02_miri_source_parity(blocks, rel_posix, errors)
-        _check_stale_l07_02_refs(text, rel_posix, "level07-02-regression lint", errors)
+        _check_stale_l07_02_refs(parsed.lines, rel_posix, "level07-02-regression lint", errors)
         return
 
     if rel_posix == _L07_03_REL:
@@ -172,7 +174,7 @@ def verify_level07_regression_guards(
                 f"{rel_posix}: level07-05-regression lint: missing real verbatim "
                 "`ThreadSanitizer: data race` diagnostic report"
             )
-        _check_stale_l07_02_refs(text, rel_posix, "level07-05-regression lint", errors)
+        _check_stale_l07_02_refs(parsed.lines, rel_posix, "level07-05-regression lint", errors)
         return
 
     if rel_posix == _L07_06_REL:

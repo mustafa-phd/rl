@@ -25,7 +25,7 @@ from .lesson_readme_backlink import _append_lesson_safety_finding
 from .source_urls import verify_source_urls
 from .blockquote_length import _is_commonmark_punctuation, _is_commonmark_whitespace
 from .commonmark_spacing import verify_commonmark_spacing
-from verifier.snapshot import get_active_snapshot, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, get_active_snapshot, snapshot_rel_posix
 
 
 def verify_markdown_bold_delimiters(
@@ -35,6 +35,7 @@ def verify_markdown_bold_delimiters(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Detect glued bold delimiters that cannot open strong emphasis under CommonMark 0.31.2 §6.2.
 
@@ -44,7 +45,8 @@ def verify_markdown_bold_delimiters(
     before `` `code` ``) prevents strong emphasis from opening and renders literal `**`.
     """
     rel = (rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         n = len(line)
         i = 0
         in_bold = False
@@ -127,6 +129,7 @@ def verify_len_structure(
     source_url_levels: Optional[Set[str]] = None,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     for label, pattern in REQUIRED_LEN_PATTERNS:
@@ -143,7 +146,7 @@ def verify_len_structure(
             f"{rel}: opening meta-announcement 'في هذا الدرس' before lesson roadmap "
             "violates len direct-entry rule; start directly with the core concept or roadmap"
         )
-    non_fenced = strip_fenced_blocks_for_links(text)
+    non_fenced = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
     sources_line: Optional[int] = None
     for line_no, raw_line in non_fenced:
         stripped = raw_line.strip()
@@ -184,11 +187,12 @@ def verify_len_structure(
         errors,
         strict_all=strict_source_urls,
         enforced_levels=source_url_levels,
+        doc=doc,
     )
     verify_lesson_line_count(file_path, text, repo_root, errors)
-    verify_commonmark_spacing(file_path, text, repo_root, errors, rel_posix=rel.as_posix())
+    verify_commonmark_spacing(file_path, text, repo_root, errors, rel_posix=rel.as_posix(), doc=doc)
     sys.modules["verifier.markdown_checks"].verify_level05_03_regression_guards(file_path, text, repo_root, errors)
-    sys.modules["verifier.markdown_checks"].verify_level08_regression_guards(file_path, text, repo_root, errors)
+    sys.modules["verifier.markdown_checks"].verify_level08_regression_guards(file_path, text, repo_root, errors, doc=doc)
 
 
 DEFAULT_MAX_LESSON_LINES = 0

@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Set, Tuple, Optional
 from verifier.core import (
+    WALKTHROUGH_BOLD_HEADING_RE,
     INLINE_CODE_RE,
     BACKTICK_SLUG_RE, EXACT_ERROR_CODE_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
@@ -23,9 +24,6 @@ from .walkthrough_intro_and_single_word import (
 )
 
 
-_WALKTHROUGH_HEADING_RE = re.compile(
-    r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة|خطوةً?\s+بخطوة)\s*:\*\*"
-)
 
 
 _COMPANION_PATH_RE = re.compile(r"(?:\.\./)?((?:examples|exercises)/[A-Za-z0-9_./-]+)")
@@ -231,7 +229,7 @@ def _find_walkthrough_ranges(lines: List[str]) -> List[Tuple[int, int]]:
     i = 0
     n = len(lines)
     while i < n:
-        if _WALKTHROUGH_HEADING_RE.match(lines[i].strip()):
+        if WALKTHROUGH_BOLD_HEADING_RE.match(lines[i].strip()):
             start_ln = i + 1
             j = i + 1
             while j < n:

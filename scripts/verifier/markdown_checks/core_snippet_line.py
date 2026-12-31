@@ -17,10 +17,12 @@ from verifier.core.shared_patterns import ARABIC_WORD_RE, NONEMPTY_BACKTICK_SPAN
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit, should_skip_block
 from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_active_snapshot,
     get_parsed_markdown_doc,
     is_course_lesson_path,
     is_extended_teaching_markdown_path,
-    get_active_snapshot, snapshot_rel_posix,
+    snapshot_rel_posix,
 )
 
 from .short_fn_main import (
@@ -54,6 +56,7 @@ def verify_core_snippet_line_cap(
     *,
     max_non_empty_lines: int = _REBUILT_OPENING_MAX_NON_EMPTY_LINES,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce an optional line cap on non-appendix Rust and TOML blocks when `max_non_empty_lines > 0`.
 
@@ -66,14 +69,15 @@ def verify_core_snippet_line_cap(
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = parsed.non_fenced_lines
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
     capped_blocks = [
         b
-        for b in get_parsed_markdown_doc(file_path, text).code_blocks
+        for b in parsed.code_blocks
         if is_rust_fence_info(b.info)
         or (bool(b.info_tokens) and b.info_tokens[0].lower() == "toml")
     ]
@@ -98,6 +102,7 @@ def verify_per_section_four_step_flow(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Verify every main-body `## ` teaching section across all course tracks introduces concept
     prose before its first Rust snippet (rejecting divider/comment/blockquote-only headers)."""
@@ -105,8 +110,9 @@ def verify_per_section_four_step_flow(
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    lines = parsed.lines
+    prose_lines = parsed.non_fenced_lines
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
@@ -118,9 +124,8 @@ def verify_per_section_four_step_flow(
     ]
     rust_blocks = [
         b
-        for b in get_parsed_markdown_doc(file_path, text).code_blocks
-        if is_rust_fence_info(b.info)
-        and (appendix_line_no is None or b.line_no < appendix_line_no)
+        for b in parsed.rust_blocks
+        if appendix_line_no is None or b.line_no < appendix_line_no
     ]
     first_rust_ln = rust_blocks[0].line_no if rust_blocks else None
     for idx_h, (h_ln, h_raw) in enumerate(h2_entries):
@@ -172,13 +177,15 @@ def verify_no_mechanical_walkthrough_headings(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Ban mechanical walkthrough headings (`**شرح خطوةً? بخطوة:**`, `### الخطوة 1..4:`) across lessons."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, raw_line in prose_lines:
         st = raw_line.strip()
         if _MECHANICAL_WALKTHROUGH_HEADING_RE.match(st) or _MECHANICAL_STEP_H3_RE.match(st):
             errors.append(
@@ -205,6 +212,7 @@ def verify_post_code_walkthroughs(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Require a substantive post-code Arabic walkthrough after every positive main-body and appendix
     Rust block instead of jumping directly to the next heading/fence or using a trivial transition."""
@@ -212,16 +220,15 @@ def verify_post_code_walkthroughs(
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
-    lines = text.splitlines()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    lines = parsed.lines
+    prose_lines = parsed.non_fenced_lines
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
     in_details = _compute_details_line_flags(lines)
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         if in_details.get(block.line_no, False):
             continue
         expectation, _ = classify_block(block)
@@ -278,13 +285,14 @@ def verify_main_body_table_lead_ins(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Require an Arabic framing lead-in sentence between headings and main-body Markdown tables."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     if not is_course_lesson_path(rel):
         return
     rel_posix = rel.as_posix()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
     appendix_line_no = next(
         (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
@@ -430,6 +438,7 @@ def verify_appendix_snippet_guardrails(
     *,
     max_lines: int = _APPENDIX_RUST_BLOCK_MAX_LINES,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce appendix anti-golfing (zero jammed multi-statement lines) and an optional
     line cap (`max_lines > 0`) across all course tracks."""
@@ -437,16 +446,14 @@ def verify_appendix_snippet_guardrails(
     if not is_extended_teaching_markdown_path(rel):
         return
     rel_posix = rel.as_posix()
-    prose_lines = list(strip_fenced_blocks_for_links(text))
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     appendix_line_no = next(
-        (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
+        (ln for ln, raw in parsed.non_fenced_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
         None,
     )
     if appendix_line_no is None:
         return
-    for block in get_parsed_markdown_doc(file_path, text).code_blocks:
-        if not is_rust_fence_info(block.info):
-            continue
+    for block in parsed.rust_blocks:
         if block.line_no < appendix_line_no:
             continue
         if max_lines > 0:

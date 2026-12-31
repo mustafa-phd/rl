@@ -13,11 +13,13 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import (
+    ParsedMarkdownDoc,
     RUST_WORKSPACE_ROOTS,
     get_parsed_markdown_view_for_text,
     is_course_lesson_path,
     is_course_track_readme,
-    is_numbered_level_lesson_path, snapshot_rel_posix
+    is_numbered_level_lesson_path,
+    snapshot_rel_posix,
 )
 
 from .rust_block_length import _count_adjacent_block_separator_lines
@@ -65,8 +67,15 @@ def _check_table_row_lengths(
     errors: List[str],
     max_chars: int,
     label: str,
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
-    for line_no, raw_line in get_parsed_markdown_view_for_text(text).non_fenced_lines:
+    non_fenced = (
+        doc.non_fenced_lines
+        if doc is not None
+        else get_parsed_markdown_view_for_text(text).non_fenced_lines
+    )
+    for line_no, raw_line in non_fenced:
         stripped = raw_line.lstrip()
         if stripped.startswith("|") and len(raw_line) > max_chars:
             errors.append(
@@ -94,6 +103,7 @@ def verify_readme_table_row_length(
     max_chars: int = DEFAULT_MAX_README_TABLE_ROW_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce the len table-row width ceiling on top-level/workspace and sub-crate README files."""
     if max_chars <= 0:
@@ -101,7 +111,7 @@ def verify_readme_table_row_length(
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_readme_table_row_target(rel):
         return
-    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README")
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, "README", doc=doc)
 
 
 def verify_lesson_table_row_length(
@@ -112,6 +122,7 @@ def verify_lesson_table_row_length(
     max_chars: int = DEFAULT_MAX_LESSON_TABLE_ROW_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce the len table-row width ceiling on all level-* lessons and level-*/README.md."""
     if max_chars <= 0:
@@ -120,7 +131,7 @@ def verify_lesson_table_row_length(
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
         return
     label = "level README" if rel.name == "README.md" else "lesson"
-    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label)
+    _check_table_row_lengths(rel.as_posix(), text, errors, max_chars, label, doc=doc)
 
 
 def _is_lesson_file(rel: pathlib.Path) -> bool:
@@ -140,7 +151,11 @@ def _course_doc_label(rel: pathlib.Path) -> Optional[str]:
     return None
 
 
-def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
+def _iter_logical_list_blocks(
+    text: str,
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> List[List[Tuple[int, int, str]]]:
     """Parse non-fenced Markdown lines into contiguous list blocks of logical list items.
 
     Indented continuation lines immediately following a list item are joined into
@@ -169,7 +184,8 @@ def _iter_logical_list_blocks(text: str) -> List[List[Tuple[int, int, str]]]:
         _flush_item()
         flush_block_buffer(cur_block, blocks.append)
 
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, raw_line in prose_lines:
         if prev_line_no is not None and line_no > prev_line_no + 1:
             _flush_list_block()
         prev_line_no = line_no
@@ -209,6 +225,7 @@ def verify_lesson_bullet_length(
     max_chars: int = DEFAULT_MAX_LESSON_BULLET_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce the len bullet-length ceiling on logical list items in lessons and READMEs."""
     if max_chars <= 0:
@@ -218,7 +235,7 @@ def verify_lesson_bullet_length(
     if label is None:
         return
     rel_posix = rel.as_posix()
-    for block in _iter_logical_list_blocks(text):
+    for block in _iter_logical_list_blocks(text, doc=doc):
         for start_ln, end_ln, logical_item in block:
             char_len = len(logical_item)
             if char_len > max_chars:
@@ -239,6 +256,7 @@ def verify_list_block_limits(
     max_items: int = DEFAULT_MAX_LIST_BLOCK_ITEMS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce len volume and item-count ceilings on uninterrupted list blocks."""
     if max_chars <= 0 and max_items <= 0:
@@ -248,7 +266,7 @@ def verify_list_block_limits(
     if label is None:
         return
     rel_posix = rel.as_posix()
-    for block in _iter_logical_list_blocks(text):
+    for block in _iter_logical_list_blocks(text, doc=doc):
         start_ln = block[0][0]
         end_ln = block[-1][1]
         loc = f"{rel_posix}:{start_ln}" if start_ln == end_ln else f"{rel_posix}:{start_ln}-{end_ln}"
@@ -276,6 +294,7 @@ def verify_lesson_prose_length(
     max_chars: int = DEFAULT_MAX_LESSON_PROSE_CHARS,
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Enforce the len prose-length ceiling on logical prose paragraphs in lessons and READMEs."""
     if max_chars <= 0:
@@ -311,7 +330,8 @@ def verify_lesson_prose_length(
             )
         para_lines = []
 
-    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, raw_line in prose_lines:
         stripped = raw_line.strip()
         is_excluded = (
             not stripped

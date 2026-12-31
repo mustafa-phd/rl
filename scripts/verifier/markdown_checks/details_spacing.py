@@ -8,18 +8,15 @@ renderers reliably parse Markdown content inside collapsible blocks.
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Dict, List, Optional
 
+from verifier.core import DETAILS_CLOSE_LINE_RE, DETAILS_OPEN_LINE_RE
 from verifier.snapshot import (
     get_parsed_markdown_view_for_text,
     is_course_lesson_path,
     is_course_track_readme,
     snapshot_rel_posix,
 )
-
-_DETAILS_OPEN_RE = re.compile(r"^<details(?:\s|>)", re.IGNORECASE)
-_DETAILS_CLOSE_RE = re.compile(r"^</details\s*>", re.IGNORECASE)
 
 # Frozen per-file baseline for pre-existing untouched lessons outside Level 6.
 # Any new violation in any file (or any violation in Level 6 / clean files) fails.
@@ -79,7 +76,7 @@ def verify_details_spacing(
         stripped = raw_line.strip()
         idx = line_no - 1
 
-        if _DETAILS_OPEN_RE.match(stripped):
+        if DETAILS_OPEN_LINE_RE.match(stripped):
             if idx > 0 and lines[idx - 1].strip() != "":
                 file_errors.append(
                     f"{rel_str}:{line_no}: missing blank line before `<details>` tag; "
@@ -93,7 +90,7 @@ def verify_details_spacing(
                     "insert an empty line so inner Markdown parses reliably"
                 )
 
-        if _DETAILS_CLOSE_RE.match(stripped):
+        if DETAILS_CLOSE_LINE_RE.match(stripped):
             if idx > 0 and lines[idx - 1].strip() != "":
                 file_errors.append(
                     f"{rel_str}:{line_no}: missing blank line before `</details>` tag; "

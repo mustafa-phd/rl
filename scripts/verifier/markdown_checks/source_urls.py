@@ -17,7 +17,17 @@ from verifier.core import (
     strip_fenced_blocks_for_links,
 )
 from verifier.rust_audit import get_rust_symbol_index
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_lesson_path, is_course_track_readme, snapshot_exists, snapshot_is_file, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    RUST_WORKSPACE_ROOTS,
+    get_active_snapshot,
+    is_course_lesson_path,
+    is_course_track_readme,
+    snapshot_exists,
+    snapshot_is_file,
+    snapshot_rel_posix,
+    snapshot_resolve,
+)
 
 from .cross_level_topic import format_level_label
 
@@ -29,6 +39,8 @@ def verify_source_urls(
     errors: List[str],
     strict_all: bool = False,
     enforced_levels: Optional[Set[str]] = None,
+    *,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     rel = pathlib.PurePosixPath((_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root)))
     if not (is_course_lesson_path(rel) or is_course_track_readme(rel)):
@@ -40,7 +52,8 @@ def verify_source_urls(
         if not any(rel.parts[0].startswith(prefix) for prefix in active_levels):
             return
     level_label = format_level_label(rel.parts[0])
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         if "**المصادر:**" not in line:
             continue
         sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
@@ -84,6 +97,7 @@ def verify_course_exclusions(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     low = text.lower()
     if not any(
@@ -95,7 +109,8 @@ def verify_course_exclusions(
     scope_label = describe_exclusion_scope(rel)
     is_root_readme = rel == pathlib.Path("README.md")
 
-    for line_no, line in enumerate(text.splitlines(), 1):
+    lines = doc.lines if doc is not None else text.splitlines()
+    for line_no, line in enumerate(lines, 1):
         allow_readme_out_of_scope_disclaimer = is_root_readme and bool(
             README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
         )
@@ -144,11 +159,13 @@ def verify_standalone_framing(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject roadmap-only or non-standalone framing phrases in lessons and READMEs."""
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     scope_label = describe_exclusion_scope(rel)
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
         for m in COURSE_FORBIDDEN_ROADMAP_FRAMING_RE.finditer(line):
             errors.append(
                 f"{rel}:{line_no}: forbidden non-standalone roadmap framing '{m.group(0)}' in {scope_label}"
@@ -162,6 +179,7 @@ def verify_toolchain_policy_prose(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject stale pre-1.100.1 MSRV fallback advice, resolver = "2" baseline framing,
     stale rustc 1.8x+/1.9x+ toolchain pins, and leaked prompt-meta labels across
@@ -169,7 +187,8 @@ def verify_toolchain_policy_prose(
     """
     rel = pathlib.PurePosixPath((rel_posix or (_s.rel_posix(file_path) if (_s := get_active_snapshot(repo_root)) is not None else snapshot_rel_posix(file_path, repo_root))))
     scope_label = describe_exclusion_scope(rel)
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    lines = doc.lines if doc is not None else text.splitlines()
+    for line_no, line in enumerate(lines, start=1):
         for pattern, reason in TOOLCHAIN_POLICY_PROSE_RULES:
             for m in pattern.finditer(line):
                 errors.append(
@@ -184,6 +203,7 @@ def verify_companion_crate_links(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Require every lesson under level-*/*.md (excluding README.md) to contain
     at least one valid relative Markdown link outside fenced code blocks whose
@@ -194,7 +214,8 @@ def verify_companion_crate_links(
         return
 
     resolved_root = snapshot_resolve(repo_root)
-    for _, line in strip_fenced_blocks_for_links(text):
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for _, line in prose_lines:
         cleaned = INLINE_CODE_RE.sub("", line)
         for m in LINK_RE.finditer(cleaned):
             raw_target = m.group(1).strip()
@@ -240,6 +261,7 @@ def verify_starter_lab_no_facade_links(
     errors: List[str],
     *,
     rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
     """Reject Starter Lab links targeting zero-`todo!()` `exercises/.../src/*.rs` facades.
 
@@ -252,7 +274,7 @@ def verify_starter_lab_no_facade_links(
         return
 
     resolved_root = snapshot_resolve(repo_root)
-    lines = strip_fenced_blocks_for_links(text)
+    lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
     n = len(lines)
     reported: Set[Tuple[int, str]] = set()
     todo_cache: Dict[pathlib.Path, bool] = {}

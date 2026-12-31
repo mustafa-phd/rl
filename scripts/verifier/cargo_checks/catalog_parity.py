@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Set, Tuple
 from verifier.core import (
+    CFG_FEATURE_ATTR_RE,
     MARKDOWN_TABLE_SEP_RE, parse_workspace_members, strip_fenced_blocks_for_links,
     BACKTICK_SLUG_RE,
 )
@@ -23,7 +24,6 @@ _LESSON_RANGE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\.(\d+)([بجد]?)\s*[–-]\s*(?:\d{1,2}\.)?(\d+)([بجد]?)(?!\d)"
 )
 _PROC_MACRO_TRUE_RE = re.compile(r"(?m)^\s*proc-macro\s*=\s*true\b")
-_CFG_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*feature\s*=")
 _DOC_FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 _ARABIC_SUFFIX_MAP = {"b": "ب", "c": "ج", "d": "د"}
 
@@ -102,7 +102,7 @@ def _extract_crate_doc_required_pub_mods(lib_rs: pathlib.Path) -> Set[str]:
             header_lines.append(ln)
             if re.search(rf"\bpub\s+mod\s+{re.escape(m.name)}\b", ln):
                 break
-        if _CFG_FEATURE_ATTR_RE.search("\n".join(header_lines)):
+        if CFG_FEATURE_ATTR_RE.search("\n".join(header_lines)):
             continue
         out.add(m.name)
     return out

@@ -7,6 +7,7 @@ import re
 from typing import Dict, List, Set, Optional
 
 from verifier.core import (
+    CHALLENGE_HEADING_RE,
     DETAILS_CLOSE_TAG_RE,
     DETAILS_OPEN_TAG_RE,
     INLINE_BACKTICK_SPAN_RE,
@@ -17,7 +18,6 @@ from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import is_extended_teaching_markdown_path, snapshot_rel_posix, get_parsed_markdown_doc
 
 _PREDICT_HEADING_RE = re.compile(r"^#{2,3}\s+توقّ?ع\s+النتيجة\b")
-_CHALLENGE_HEADING_RE = re.compile(r"^#{2,3}\s+تحد")
 _H1_OR_H2_RE = re.compile(r"^#{1,2}\s+")
 _SAFETY_COMMENT_START_RE = re.compile(r"^(?://\s*SAFETY\s*:|///\s*#\s*Safety\b)", re.I)
 _PUB_MOD_DECL_RE = re.compile(r"\bpub\s+mod\s+([A-Za-z_][A-Za-z0-9_]*)\b")
@@ -260,7 +260,7 @@ def verify_no_duplicate_pub_mod_in_challenge_solution(
     current_group = 0
     for idx, raw in enumerate(lines, 1):
         s = raw.strip()
-        if _CHALLENGE_HEADING_RE.match(s):
+        if CHALLENGE_HEADING_RE.match(s):
             in_challenge = True
             details_depth = 0
         elif in_challenge and _H1_OR_H2_RE.match(s):
