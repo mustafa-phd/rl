@@ -4,8 +4,8 @@
 //! and strict per-request `CSP` nonce headers.
 
 use mini_cms::templates::{
-    PostListTemplate, PostPageTemplate, PostSummaryItem, build_csp_header, generate_csp_nonce,
-    render_markdown_safe,
+    CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce, CspNonceError, PostListTemplate,
+    PostPageTemplate, PostSummaryItem, build_csp_header, generate_csp_nonce, render_markdown_safe,
 };
 
 #[test]
@@ -98,4 +98,72 @@ fn askama_post_list_template_escapes_titles_and_csp_forbids_unsafe_inline() {
         "expected escaped img tag in rendered HTML: {html}"
     );
     assert!(!html.contains("<img src=x onerror=alert(1)>"));
+}
+
+#[test]
+fn csp_nonce_rejects_injection_and_malformed_bytes_and_header_builds_infallibly() {
+    let valid_bytes = *b"AbCdEf0123456789-_xyZW";
+    let nonce = CspNonce::from_array(valid_bytes).unwrap();
+    assert_eq!(CspNonce::from_bytes(&valid_bytes).unwrap(), nonce);
+
+    // Reject empty, short, and oversized inputs.
+    assert_eq!(
+        CspNonce::from_bytes(b""),
+        Err(CspNonceError::LengthMismatch {
+            expected: CSP_NONCE_LEN,
+            actual: 0,
+        })
+    );
+    assert_eq!(
+        CspNonce::from_bytes(b"short-nonce"),
+        Err(CspNonceError::LengthMismatch {
+            expected: CSP_NONCE_LEN,
+            actual: 11,
+        })
+    );
+    assert_eq!(
+        CspNonce::from_bytes(b"AbCdEf0123456789-_xyZW1"),
+        Err(CspNonceError::LengthMismatch {
+            expected: CSP_NONCE_LEN,
+            actual: 23,
+        })
+    );
+
+    // Reject CSP directive injection payloads and non-Base64url bytes at exact length 22.
+    let injection_payloads: [&[u8; CSP_NONCE_LEN]; 5] = [
+        b"'; script-src 'unsafe-",
+        b"abc def0123456789-_xyz",
+        b"abc;def0123456789-_xyz",
+        b"abc+def/123456789=0xyz",
+        b"abc\x00def0123456789-_xyz",
+    ];
+    for payload in injection_payloads {
+        assert!(
+            matches!(
+                CspNonce::from_array(*payload),
+                Err(CspNonceError::InvalidByte { .. })
+            ),
+            "expected InvalidByte for payload {:?}",
+            payload
+        );
+        assert!(
+            matches!(
+                CspNonce::from_bytes(payload),
+                Err(CspNonceError::InvalidByte { .. })
+            ),
+            "expected InvalidByte for slice payload {:?}",
+            payload
+        );
+    }
+
+    // Infallible CspHeader construction produces exact length and matches From<&CspNonce>.
+    let header = build_csp_header(&nonce);
+    assert_eq!(header, CspHeader::from(&nonce));
+    assert_eq!(header.len(), CSP_HEADER_LEN);
+    assert_eq!(
+        header.as_str(),
+        format!(
+            "default-src 'self'; script-src 'nonce-{nonce}'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        )
+    );
 }

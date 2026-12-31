@@ -1,6 +1,5 @@
 //! معالجات المصادقة (`POST /auth/login` و`POST /auth/logout`) — قوالب البدء للمرحلة 5.
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -8,7 +7,7 @@ use axum::response::Response;
 use crate::CmsAppState;
 use crate::error::CmsError;
 use crate::routes::LoginRequest;
-use crate::routes::extractors::{ClientSourceIp, CsrfActor};
+use crate::routes::extractors::{ClientSourceIp, CsrfActor, ValidatedJson};
 
 /// معرّف فاعل وهدف حارس خالٍ من البيانات الشخصية يُسجَّل في `audit_logs` عند محاولة
 /// دخول باسم مستخدم غير معروف (لا يسجّل أبدًا أسماء المستخدمين المجهولة أو كلمات المرور أو ملفات الارتباط).
@@ -23,7 +22,7 @@ pub(super) async fn login_handler(
     State(state): State<CmsAppState>,
     source_ip: ClientSourceIp,
     headers: HeaderMap,
-    Json(req): Json<LoginRequest>,
+    req: ValidatedJson<LoginRequest>,
 ) -> Result<Response, CmsError> {
     let _ = (
         state.password_verify_executor(),

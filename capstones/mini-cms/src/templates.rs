@@ -8,7 +8,7 @@ use std::sync::Arc;
 use askama::Template;
 
 use crate::error::CmsError;
-pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce};
+pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce, CspNonceError};
 
 /// يحوّل نص Markdown غير الموثوق إلى HTML معقَّم بصرامة باستخدام `pulldown-cmark` و`ammonia`.
 pub fn render_markdown_safe(markdown: &str) -> String {
@@ -29,8 +29,8 @@ pub fn generate_csp_nonce() -> Result<CspNonce, CmsError> {
 
 /// يبني ترويسة `Content-Security-Policy` صارمة باستخدام nonce مخصّص لكل طلب
 /// دون `unsafe-inline` أو `unsafe-eval`.
-pub fn build_csp_header(nonce: &str) -> CspHeader {
-    let _ = (nonce, CspHeader::try_from_nonce);
+pub fn build_csp_header(nonce: &CspNonce) -> CspHeader {
+    let _ = (nonce, CspHeader::from_nonce);
     todo!(
         "المرحلة 3: نسّق ترويسة CSP صارمة تتضمن `script-src 'nonce-...'` و`frame-ancestors 'none'` على المكدس"
     )
