@@ -257,14 +257,45 @@ fn quota_admission_is_monotonic_in_consumption() {
         "يُحظر الإشارة إلى `reference_parse_kv_record` أو `equivalent_forwarding_parser` داخل verify_record_parser"
     );
     assert!(
-        !verify_body.has_as_cast_to("usize")
-            && !verify_body.has_as_cast_to("isize")
-            && !verify_body.has_as_cast_to("*const")
-            && !verify_body.has_as_cast_to("*mut")
+        !verify_body.has_as_cast_to_in_source(&mut_ast, "usize")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "isize")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "*const")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "*mut")
             && !verify_body.contains_ident("fn_addr_eq"),
         "يُحظر تحويل أو مقارنة عناوين مؤشرات الدوال داخل verify_record_parser"
     );
 
     // تمرين اختبار الطفرات (درس 3.3): يجب أن تنجح verify_record_parser على المرجع والغلاف المكافئ وتقتل جميع الطفرات
     crate::run_mutation_lab_suite();
+}
+
+#[test]
+fn mutation_lab_cast_guard_rejects_type_and_use_aliases() {
+    let cases = [
+        (
+            "type alias to usize",
+            "usize",
+            "type Addr = usize; pub fn verify_record_parser(p: fn(&str)) -> usize { p as Addr }",
+        ),
+        (
+            "use alias to usize",
+            "usize",
+            "use core::primitive::usize as U; pub fn verify_record_parser(p: fn(&str)) -> usize { p as U }",
+        ),
+        (
+            "type alias to *const",
+            "*const",
+            "type FnPtr = *const (); pub fn verify_record_parser(p: fn(&str)) -> FnPtr { p as FnPtr }",
+        ),
+    ];
+    for (label, target, src) in cases {
+        let parsed = ex_guard_kit::ParsedSource::parse(src).expect("parse alias cast bypass");
+        let body = parsed
+            .fn_body("verify_record_parser")
+            .expect("verify_record_parser body");
+        assert!(
+            body.has_as_cast_to_in_source(&parsed, target),
+            "alias-aware cast guard must catch {label}"
+        );
+    }
 }

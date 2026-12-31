@@ -387,11 +387,128 @@ fn test_macro_arith_cast_and_callable_index() {
     assert_cast_and_callable_index_checks(&parsed);
 }
 
+#[cfg(feature = "taint")]
+fn test_bound_closure_reachability_and_alias_provenance() {
+    use ex_ast_core::ast::walker::WalkAction;
+    use ex_ast_core::ast::{ReachableEvent, walk_reachable_block};
+
+    let count_calls = |src: &str, fn_name: &str, target: &str| -> usize {
+        let parsed = ParsedSource::parse(src).expect("parse closure sample");
+        let body = parsed.fn_body(fn_name).expect("fn body");
+        let mut hits = 0usize;
+        walk_reachable_block(body.block(), 0, |ev, _| {
+            if let ReachableEvent::Expr(syn::Expr::Call(ec)) = ev
+                && let syn::Expr::Path(ep) = ec.func.as_ref()
+                && ep.path.segments.last().is_some_and(|s| s.ident == target)
+            {
+                hits += 1;
+            }
+            WalkAction::Continue
+        });
+        hits
+    };
+
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8, b: u8) { let c = || leaky(a, b); c(); }",
+            "f",
+            "leaky"
+        ),
+        1,
+        "invoked bound closure must be visited"
+    );
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8, b: u8) { let _dead = || leaky(a, b); }",
+            "f",
+            "leaky"
+        ),
+        0,
+        "uncalled dead closure must stay pruned"
+    );
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8) { let c = || leaky(a); { let c = || safe(a); c(); } }",
+            "f",
+            "leaky"
+        ),
+        0,
+        "shadowed inner closure must not visit outer closure"
+    );
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8) { let mut c = || safe(a); c = || leaky(a); c(); }",
+            "f",
+            "leaky"
+        ),
+        1,
+        "reassigned closure binding must visit new closure body"
+    );
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8) { let c = || leaky(a); std::thread::spawn(c); }",
+            "f",
+            "leaky"
+        ),
+        1,
+        "bound closure passed to eager primitive must be visited"
+    );
+    assert_eq!(
+        count_calls(
+            "fn f() { let c = || { c(); leaky(); }; c(); c(); }",
+            "f",
+            "leaky"
+        ),
+        1,
+        "self-referential or repeated closure invocation must terminate without infinite recursion"
+    );
+
+    for (label, src) in [
+        (
+            "type alias to usize",
+            r#"
+            type Addr = usize;
+            pub struct Ptr(*const u8);
+            impl Ptr {
+                pub fn bad(self) -> usize {
+                    let _ = self.0.addr();
+                    let _ = self.0.with_addr(0);
+                    self.0 as Addr
+                }
+            }
+            "#,
+        ),
+        (
+            "use alias to usize",
+            r#"
+            use core::primitive::usize as U;
+            pub struct Ptr(*const u8);
+            impl Ptr {
+                pub fn bad(self) -> usize {
+                    let _ = self.0.addr();
+                    let _ = self.0.with_addr(0);
+                    self.0 as U
+                }
+            }
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse provenance alias bypass");
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parsed.assert_strict_provenance("Ptr");
+        }));
+        assert!(res.is_err(), "assert_strict_provenance must reject {label}");
+    }
+}
+
 fn main() {
     test_core_parse_and_enum_inject();
     test_macro_arith_cast_and_callable_index();
     #[cfg(feature = "taint")]
-    test_diverging_preconds();
+    {
+        test_diverging_preconds();
+        test_bound_closure_reachability_and_alias_provenance();
+    }
     test_hygiene();
     println!("ex-ast-core self-tests: all groups passed.");
 }

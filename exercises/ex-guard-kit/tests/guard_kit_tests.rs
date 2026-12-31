@@ -347,9 +347,146 @@ fn check_loop_early_exit_dfs_hardening() {
 }
 
 #[cfg(feature = "taint")]
+fn check_bound_closure_and_spectre_mask_dataflow_hardening() {
+    use ex_guard_kit::{
+        DrillContract, ParsedSource, count_reachable_calls_in_source, reachable_callable_bodies,
+    };
+
+    // 1. Bound closure reachability & dead closure pruning
+    let closure_src = r#"
+        fn leaky(a: u8, b: u8) -> u8 { a ^ b }
+        fn dead_fn() {}
+        pub fn entry(a: u8, b: u8) -> u8 {
+            let _dead = || dead_fn();
+            let f = || leaky(a, b);
+            f()
+        }
+    "#;
+    let parsed = ParsedSource::parse(closure_src).expect("parse bound closure sample");
+    let entry = parsed.fn_body("entry").expect("entry body");
+    let names: Vec<String> = reachable_callable_bodies(&parsed, &entry)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, vec!["leaky"]);
+    assert_eq!(count_reachable_calls_in_source(&parsed, &entry, "leaky"), 1);
+    assert_eq!(
+        count_reachable_calls_in_source(&parsed, &entry, "dead_fn"),
+        0
+    );
+
+    // 2. Branchless mask helper-hidden branch rejection + branchless helper acceptance
+    let mask_contract =
+        DrillContract::new("mask.rs").require_branchless_mask_fn("array_index_mask_nospec");
+    mask_contract.assert_rejects_bypasses(&[
+        (
+            "helper hiding if branch in array_index_mask_nospec",
+            r#"
+            fn decide(i: usize, s: usize) -> usize { if i < s { usize::MAX } else { 0 } }
+            pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
+                let m = decide(index, size) & usize::MAX;
+                core::hint::black_box(m)
+            }
+            "#,
+        ),
+        (
+            "helper hiding match branch in array_index_mask_nospec",
+            r#"
+            fn decide(i: usize, s: usize) -> usize { match i < s { true => usize::MAX, false => 0 } }
+            pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
+                let m = decide(index, size) & usize::MAX;
+                core::hint::black_box(m)
+            }
+            "#,
+        ),
+    ]);
+    let valid_helper_mask = r#"
+        fn shift_mask(i: usize, s: usize) -> usize { core::hint::black_box((i ^ s) >> 1) }
+        pub fn array_index_mask_nospec(index: usize, size: usize) -> usize {
+            shift_mask(index, size)
+        }
+    "#;
+    mask_contract
+        .verify(valid_helper_mask)
+        .expect("branchless helper decomposition must pass");
+
+    // 3. Spectre v1 masked lookup: helper-hidden .get()/index & dead mask rejection + valid dataflow acceptance
+    let spectre_contract =
+        DrillContract::new("spectre.rs").require_spectre_masked_lookup("lookup_policy_flag");
+    spectre_contract.assert_rejects_bypasses(&[
+        (
+            "dead array_index_mask_nospec & 1 returning None",
+            r#"
+            pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> {
+                let _ = array_index_mask_nospec(idx, table.len()) & 1;
+                None
+            }
+            "#,
+        ),
+        (
+            "helper hiding .get() in lookup_policy_flag",
+            r#"
+            fn sneaky(t: &[u8], i: usize) -> Option<u8> { t.get(i).copied() }
+            pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> {
+                let _ = spectre_safe_get(table, idx);
+                sneaky(table, idx)
+            }
+            "#,
+        ),
+        (
+            "helper hiding direct table[idx] in lookup_policy_flag",
+            r#"
+            fn sneaky(t: &[u8], i: usize) -> Option<u8> { if i < t.len() { Some(t[i]) } else { None } }
+            pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> {
+                let _ = spectre_safe_get(table, idx);
+                sneaky(table, idx)
+            }
+            "#,
+        ),
+    ]);
+    for (label, src) in [
+        (
+            "direct masked index table[idx & mask]",
+            r#"
+            pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> {
+                if table.is_empty() || idx >= table.len() { return None; }
+                let mask = array_index_mask_nospec(idx, table.len());
+                Some(table[idx & mask])
+            }
+            "#,
+        ),
+        (
+            "compound &= mask into table[safe_idx]",
+            r#"
+            pub fn lookup_policy_flag(table: &[u8], mut idx: usize) -> Option<u8> {
+                if table.is_empty() || idx >= table.len() { return None; }
+                let mask = array_index_mask_nospec(idx, table.len());
+                idx &= mask;
+                Some(table[idx])
+            }
+            "#,
+        ),
+        (
+            "legitimate helper calling spectre_safe_get",
+            r#"
+            fn safe_helper(t: &[u8], i: usize) -> Option<u8> { spectre_safe_get(t, i) }
+            pub fn lookup_policy_flag(table: &[u8], idx: usize) -> Option<u8> {
+                safe_helper(table, idx)
+            }
+            "#,
+        ),
+    ] {
+        spectre_contract
+            .verify(src)
+            .unwrap_or_else(|e| panic!("valid spectre lookup ({label}) must pass: {e}"));
+    }
+}
+
+#[cfg(feature = "taint")]
 fn check_reachability_and_loop_early_exit_hardening() {
     check_reachable_private_helper_bodies_hardening();
     check_loop_early_exit_dfs_hardening();
+    check_bound_closure_and_spectre_mask_dataflow_hardening();
 }
 
 fn main() {

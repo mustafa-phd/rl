@@ -1,7 +1,7 @@
 //! قواعد `DrillContract` القابلة لإعادة الاستخدام لفحوصات بوابات الاستدعاء الملوّث،
 //! وتظليل الرموز، والأقنعة خالية التفرّع، وحماية `Spectre v1`، والفحص ثابت الزمن بين الدوال.
 
-use crate::reachability::reachable_callable_bodies;
+use crate::reachability::{reachable_callable_bodies, spectre_mask_dataflow};
 use crate::symbol_shadow::{
     FnDefPolicy, UseImportPolicy, check_fn_local_shadowing, check_symbol_shadowing,
 };
@@ -148,22 +148,59 @@ pub(crate) fn eval_branchless_mask_fn(
     check_black_box_shadowing(parsed, label)?;
     let body = parsed.unique_fn_body(label, fn_name)?;
     check_fn_local_shadowing(&body, fn_name, &["black_box"])?;
-    if body.has_branch() {
+    let reachable = reachable_callable_bodies(parsed, &body);
+    if body.has_branch() || reachable.iter().any(|(_, c)| c.has_branch()) {
         return Err(format!(
-            "{fn_name} في `{label}` يجب أن تكون خالية تمامًا من التفرّع الشرطي (`if` أو `match`)"
+            "{fn_name} في `{label}` يجب أن تكون خالية تمامًا من التفرّع الشرطي (`if` أو `match`) سواءً مباشرةً أو عبر دالة مساعدة"
         ));
     }
     let has_bitwise = ["|", "&", "^", ">>", "<<", "|=", "&=", "^=", ">>=", "<<="]
         .iter()
-        .any(|op| body.has_bitwise_op(op));
+        .any(|op| body.has_bitwise_op(op) || reachable.iter().any(|(_, c)| c.has_bitwise_op(op)));
     let has_reachable_bb = body.contains_reachable_call_in_source(parsed, "black_box")
         && body.has_call_with_tainted_param_arg(&["black_box"]);
-    if !(has_bitwise && has_reachable_bb) {
+    let helper_bb = reachable.iter().any(|(name, c)| {
+        let short = name.rsplit("::").next().unwrap_or(name);
+        body.has_call_with_tainted_param_arg(&[short])
+            && c.contains_reachable_call_in_source(parsed, "black_box")
+            && c.has_call_with_tainted_param_arg(&["black_box"])
+    });
+    if !(has_bitwise && (has_reachable_bb || helper_bb)) {
         return Err(format!(
             "{fn_name} في `{label}` يجب أن تستخدم عمليات بتّية مع تمرير قيمة مشتقة من المعاملات إلى `black_box` في مسار قابل للوصول"
         ));
     }
     Ok(())
+}
+
+fn callee_has_unmasked_direct_index(
+    parsed: &ParsedSource,
+    callee: &FnBody<'_>,
+    table_param: &str,
+    index_param: &str,
+) -> bool {
+    if spectre_mask_dataflow(parsed, callee, table_param, index_param).unmasked_index {
+        return true;
+    }
+    let params = callee.param_names();
+    params.iter().enumerate().any(|(i, p1)| {
+        params
+            .iter()
+            .enumerate()
+            .any(|(j, p2)| i != j && spectre_mask_dataflow(parsed, callee, p1, p2).unmasked_index)
+    })
+}
+
+fn body_calls_spectre_helper(parsed: &ParsedSource, body: &FnBody<'_>, index_param: &str) -> bool {
+    ["spectre_safe_get", "spectre_safe_get_with_mask"]
+        .iter()
+        .any(|c| body.contains_reachable_call_in_source(parsed, c))
+        && body.has_call_with_tainted_arg(
+            &["spectre_safe_get", "spectre_safe_get_with_mask"],
+            &[index_param],
+            &[],
+            &[],
+        )
 }
 
 pub(crate) fn eval_spectre_masked_lookup(
@@ -191,9 +228,10 @@ pub(crate) fn eval_spectre_masked_lookup(
     )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
     check_fn_local_shadowing(&body, fn_name, &spectre_helpers)?;
-    if body.contains_call("get") {
+    let reachable = reachable_callable_bodies(parsed, &body);
+    if body.contains_call("get") || reachable.iter().any(|(_, c)| c.contains_call("get")) {
         return Err(format!(
-            "{fn_name} في `{label}` يجب ألا تستخدم `.get()` المجردة بل القراءة المقنّعة ضد Spectre v1"
+            "{fn_name} في `{label}` يجب ألا تستخدم `.get()` المجردة (مباشرةً أو عبر دالة مساعدة) بل القراءة المقنّعة ضد Spectre v1"
         ));
     }
     let params = body.param_names();
@@ -203,26 +241,36 @@ pub(crate) fn eval_spectre_masked_lookup(
         ));
     };
     let (table_param, index_param) = (table_param.as_str(), index_param.as_str());
-    if body.has_direct_index(table_param, index_param) {
+    let root_flow = spectre_mask_dataflow(parsed, &body, table_param, index_param);
+    if root_flow.unmasked_index
+        || reachable
+            .iter()
+            .any(|(_, c)| callee_has_unmasked_direct_index(parsed, c, table_param, index_param))
+    {
         return Err(format!(
-            "{fn_name} في `{label}` يجب ألا تفهرس `{table_param}[{index_param}]` مباشرةً دون قناع Spectre v1"
+            "{fn_name} في `{label}` يجب ألا تفهرس `{table_param}[{index_param}]` مباشرةً دون قناع Spectre v1 (مباشرةً أو عبر دالة مساعدة)"
         ));
     }
-    let via_helper = ["spectre_safe_get", "spectre_safe_get_with_mask"]
-        .iter()
-        .any(|c| body.contains_reachable_call_in_source(parsed, c))
-        && body.has_call_with_tainted_arg(
-            &["spectre_safe_get", "spectre_safe_get_with_mask"],
-            &[index_param],
-            &[],
-            &[],
-        );
+    let via_helper = body_calls_spectre_helper(parsed, &body, index_param);
     let via_mask = body.contains_reachable_call_in_source(parsed, "array_index_mask_nospec")
         && body.has_call_with_tainted_arg(&["array_index_mask_nospec"], &[index_param], &[], &[])
-        && (body.has_bitwise_op("&") || body.has_bitwise_op("&="));
-    if !(via_helper || via_mask) {
+        && root_flow.masked_index;
+    let via_delegated = reachable.iter().any(|(name, c)| {
+        let short = name.rsplit("::").next().unwrap_or(name);
+        if !body.has_call_with_tainted_arg(&[short], &[index_param], &[], &[]) {
+            return false;
+        }
+        let cp = c.param_names();
+        cp.iter().any(|p| body_calls_spectre_helper(parsed, c, p))
+            || cp.iter().enumerate().any(|(i, t)| {
+                cp.iter()
+                    .enumerate()
+                    .any(|(j, idx)| i != j && spectre_mask_dataflow(parsed, c, t, idx).masked_index)
+            })
+    });
+    if !(via_helper || via_mask || via_delegated) {
         return Err(format!(
-            "{fn_name} في `{label}` يجب أن تمرّر `{index_param}` إلى `spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع قناع `&` في مسار قابل للوصول"
+            "{fn_name} في `{label}` يجب أن تمرّر `{index_param}` إلى `spectre_safe_get` أو `spectre_safe_get_with_mask` أو `array_index_mask_nospec` مع تدفّق القناع عبر `&` إلى فهرسة الجدول في مسار قابل للوصول"
         ));
     }
     Ok(())

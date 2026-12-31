@@ -60,13 +60,30 @@ impl ParsedSource {
         );
 
         let forbidden = [
-            ("as usize", impls.iter().any(|i| i.has_as_cast_to("usize"))),
-            ("as isize", impls.iter().any(|i| i.has_as_cast_to("isize"))),
+            (
+                "as usize",
+                impls
+                    .iter()
+                    .any(|i| i.has_as_cast_to_in_source(self, "usize")),
+            ),
+            (
+                "as isize",
+                impls
+                    .iter()
+                    .any(|i| i.has_as_cast_to_in_source(self, "isize")),
+            ),
             (
                 "as *const",
-                impls.iter().any(|i| i.has_as_cast_to("*const")),
+                impls
+                    .iter()
+                    .any(|i| i.has_as_cast_to_in_source(self, "*const")),
             ),
-            ("as *mut", impls.iter().any(|i| i.has_as_cast_to("*mut"))),
+            (
+                "as *mut",
+                impls
+                    .iter()
+                    .any(|i| i.has_as_cast_to_in_source(self, "*mut")),
+            ),
             (
                 "expose_provenance",
                 impls.iter().any(|i| i.contains_ident("expose_provenance")),
