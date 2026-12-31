@@ -214,6 +214,7 @@ dependencies = [
  "ex-guard-kit",
  "rl-alloc-counter",
  "rl-test-utils",
+ "secret-primitives",
 ]
 
 [[package]]

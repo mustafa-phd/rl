@@ -18,6 +18,7 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
+from .level20_exercise_parity import verify_level20_exercise_security_parity
 from .plaintext_secret_guard import _verify_ex05_session_cookie_parity
 from .preauth_error_zero import (
     _EX10_FN_CALL_VECTORS, _EX10_HARDENED_XDP_PARITY_VECTORS, _EX10_MMIO_REQUIRED_GUARD_CALLS,
@@ -349,6 +350,7 @@ def verify_exercise_security_parity(
             errors.append(f"{ex_rel}: security-parity lint: missing {label} parity vector(s): {', '.join(missing)}")
 
     _verify_wave42_raii_and_affine_leases(repo_root, errors, scoped_crates)
+    verify_level20_exercise_security_parity(repo_root, errors, scoped_crates)
 
 
 _DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")

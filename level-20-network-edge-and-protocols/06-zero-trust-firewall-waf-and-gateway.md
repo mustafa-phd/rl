@@ -37,16 +37,58 @@ fn main() {
 
 **أين ينكسر التشبيه:** جدول `Conntrack` محدود السعة في ذاكرة النواة، لذا يحتاج إلى مهل خمول قصيرة وحدود اتصال لمنع استنزافه، كما يجب تطبيق **ترشيح الخروج (`Egress Filtering`)** لمنع البرمجيات المخترقة من الاتصال بخوادم التحكم الخارجية.
 
+لكن ثمة فخًا تصميميًا شائعًا عند كتابة قرارات الجدار الناري: تمرير عدة قيم منطقية متجاورة (`bool`) لتمثيل حالة `Conntrack` وعلمَي `SYN` و`ACK` وقرار القاعدة (`allow: bool`). هذا ما يُعرف بـ **عمى القيم المنطقية (`Boolean Blindness`)**: إذا بدّل المبرمج موضع `false, true, false` بالخطأ إلى `true, false, false`، يترجم الكود بصمت ويسمح بحزمة حقن جلسة غير مشروعة!
+
+الحل في Rust هو استبدال كل علم منطقي بتعداد نطاق صريح (`FirewallAction` و`ConntrackPresence` و`TcpHandshakeFlags`)؛ فيرفض المترجم أي تبديل في ترتيب المعاملات فورًا بخطأ `E0308`:
+
 ```rust
-let allowed_egress_ports = [443u16, 53u16];
-let dst_port = 22u16;
-let egress_ok = allowed_egress_ports.contains(&dst_port);
-println!("egress_port_{dst_port}_allowed={egress_ok}");
-// egress_port_22_allowed=false
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirewallAction {
+    Allow,
+    Deny,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConntrackPresence {
+    Tracked,
+    Untracked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TcpHandshakeFlags {
+    BareSyn,
+    SynAck,
+    Ack,
+}
+
+fn evaluate_egress_demo(
+    dst_port: u16,
+    conntrack: ConntrackPresence,
+    flags: TcpHandshakeFlags,
+) -> FirewallAction {
+    if conntrack == ConntrackPresence::Tracked {
+        return FirewallAction::Allow;
+    }
+    if flags != TcpHandshakeFlags::BareSyn {
+        return FirewallAction::Deny;
+    }
+    if matches!(dst_port, 443 | 53) {
+        FirewallAction::Allow
+    } else {
+        FirewallAction::Deny
+    }
+}
+
+let new_https = evaluate_egress_demo(443, ConntrackPresence::Untracked, TcpHandshakeFlags::BareSyn);
+let established = evaluate_egress_demo(443, ConntrackPresence::Tracked, TcpHandshakeFlags::Ack);
+let spoofed = evaluate_egress_demo(443, ConntrackPresence::Untracked, TcpHandshakeFlags::SynAck);
+let ssh_out = evaluate_egress_demo(22, ConntrackPresence::Untracked, TcpHandshakeFlags::BareSyn);
+println!("https={new_https:?} est={established:?} spoofed={spoofed:?} ssh={ssh_out:?}");
+// https=Allow est=Allow spoofed=Deny ssh=Deny
 ```
 
-**لماذا لا يكفي تصفية الدخول دون تقييد الخروج (`Egress`)؟**
-حصر المنافذ الصادرة على القائمة البيضاء (`443` و`53`) يمنع أي خدمة مخترقة من فتح نفق **بروتوكول القشرة الآمنة (`SSH`)** عكسي على المنفذ `22` أو تسريب البيانات عبر منافذ غير معتمدة.
+**لماذا تمنع تعدادات النطاق الثغرات الصامتة في ترشيح الخروج (`Egress`)؟**
+قراءة `ConntrackPresence::Untracked` مع `TcpHandshakeFlags::SynAck` توضّح النية الأمنية فورًا بلا غموض وتمنع تبديل المعاملات وقت التصريف، كما تحصر المنافذ الصادرة على القائمة البيضاء (`443` و`53`) فتمنع أي خدمة مخترقة من فتح نفق **بروتوكول القشرة الآمنة (`SSH`)** عكسي على المنفذ `22` أو حقن جلسة `TCP` خارج `Conntrack`.
 
 وينفّذ [`StatefulFirewall`](../examples/level-20-network-edge/src/zero_trust_security.rs) جدول تتبّع الاتصالات المقيّد بالسعة عبر [`ttl-store`](../examples/ttl-store/) مع تنظيف الجلسات المنتهية.
 
@@ -315,7 +357,9 @@ println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}"
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/zero_trust_security.rs`](../exercises/ex-20-network-edge/src/zero_trust_security.rs) للجدار الناري ذي الحالة ودرجة شذوذ `WAF` وبوابة الخروج الآمنة، ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs`](../exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs) لفرض تحقق الهوية قبل تمرير الطلب للتطبيق الخاص.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/zero_trust_security.rs`](../exercises/ex-20-network-edge/src/zero_trust_security.rs): نفّذ قرار الجدار الناري ذي الحالة بالأنواع الصريحة (`FirewallAction` و`ConntrackPresence` و`TcpHandshakeFlags` دون أي `bool` خام)، ودرجة شذوذ `WAF`، وبوابة الخروج الآمنة.
+
+ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs`](../exercises/ex-20-network-edge/drills/05_zero_trust_access_typestate.rs) لفرض تحقق الهوية قبل تمرير الطلب للتطبيق الخاص.
 
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
 

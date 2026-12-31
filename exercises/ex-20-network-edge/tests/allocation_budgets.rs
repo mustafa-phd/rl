@@ -2,7 +2,8 @@
 
 use core::net::Ipv4Addr;
 use ex_20_network_edge::cloud_primitives::{
-    CloudDrillError, QueueDisposition, check_s3_presigned_scope, decide_queue_disposition,
+    CloudDrillError, QueueDisposition, S3PresignSigner, check_s3_presigned_scope,
+    decide_queue_disposition,
 };
 use ex_20_network_edge::http_edge::{
     BackendLoad, Http1Framing, HttpEdgeDrillError, select_p2c_backend, validate_http1_framing,
@@ -19,15 +20,15 @@ use ex_20_network_edge::rpc_mqtt::{
     RpcMqttDrillError, decode_proto_varint, mqtt_topic_matches, validate_xmlrpc_no_xxe,
 };
 use ex_20_network_edge::tls_pqc_tunnels::{
-    TLS12_SENTINEL, TlsTunnelDrillError, TunnelKind, WgAllowedRoute,
+    TLS12_SENTINEL, TlsTunnelDrillError, TlsVersion, TunnelKind, WgAllowedRoute,
     check_tls13_downgrade_sentinel, compute_tunnel_inner_mtu, lookup_wireguard_peer,
 };
 use ex_20_network_edge::transport::{
     TransportDrillError, admit_quic_zero_rtt, check_udp_amplification, parse_quic_varint,
 };
 use ex_20_network_edge::zero_trust_security::{
-    EgressRule, ZeroTrustDrillError, allow_gateway_egress, evaluate_stateful_egress,
-    score_waf_anomaly,
+    ConntrackPresence, EgressRule, FirewallAction, TcpHandshakeFlags, ZeroTrustDrillError,
+    allow_gateway_egress, evaluate_stateful_egress, score_waf_anomaly,
 };
 fn check_ip_link_and_routing_budgets() {
     assert!(ALLOC.assert_zero_allocs("is_rfc6598_cgnat_hit", || {
@@ -270,14 +271,16 @@ fn check_transport_http_tls_budgets() {
     let mut downgrade_rnd = [0x42u8; 32];
     downgrade_rnd[24..32].copy_from_slice(&TLS12_SENTINEL);
     assert_eq!(
-        ALLOC.assert_zero_allocs("check_tls13_downgrade_sentinel_ok", || {
-            check_tls13_downgrade_sentinel(false, &[0x11u8; 32])
-        }),
-        Ok(())
+        ALLOC
+            .assert_zero_allocs("check_tls13_downgrade_sentinel_ok", || {
+                check_tls13_downgrade_sentinel(TlsVersion::Tls12, &[0x11u8; 32])
+            })
+            .map(|w| w.negotiated_version()),
+        Ok(TlsVersion::Tls12)
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("check_tls13_downgrade_sentinel_err", || {
-            check_tls13_downgrade_sentinel(false, &downgrade_rnd)
+            check_tls13_downgrade_sentinel(TlsVersion::Tls12, &downgrade_rnd)
         }),
         Err(TlsTunnelDrillError::DowngradeDetected)
     );
@@ -326,18 +329,32 @@ fn check_security_rpc_cloud_budgets() {
         dst_network: Ipv4Addr::new(93, 184, 216, 0),
         prefix: PrefixLenV4::new(24).expect("/24"),
         dst_port: 443,
-        allow: true,
+        action: FirewallAction::Allow,
     }];
     let dst = Ipv4Addr::new(93, 184, 216, 34);
-    assert!(
+    assert_eq!(
         ALLOC.assert_zero_allocs("evaluate_stateful_egress_allow", || {
-            evaluate_stateful_egress(&fw_rules, dst, 443, false, true, false)
-        })
+            evaluate_stateful_egress(
+                &fw_rules,
+                dst,
+                443,
+                ConntrackPresence::Untracked,
+                TcpHandshakeFlags::BareSyn,
+            )
+        }),
+        FirewallAction::Allow
     );
-    assert!(
-        !ALLOC.assert_zero_allocs("evaluate_stateful_egress_deny", || {
-            evaluate_stateful_egress(&fw_rules, dst, 443, false, true, true)
-        })
+    assert_eq!(
+        ALLOC.assert_zero_allocs("evaluate_stateful_egress_deny", || {
+            evaluate_stateful_egress(
+                &fw_rules,
+                dst,
+                443,
+                ConntrackPresence::Untracked,
+                TcpHandshakeFlags::SynAck,
+            )
+        }),
+        FirewallAction::Deny
     );
 
     assert!(ALLOC.assert_zero_allocs("allow_gateway_egress_allow", || {
@@ -423,7 +440,9 @@ fn check_security_rpc_cloud_budgets() {
         }),
         Err(RpcMqttDrillError::InvalidMqttTopic)
     );
+}
 
+fn check_cloud_budgets() {
     assert_eq!(
         ALLOC.assert_zero_allocs("decide_queue_disposition", || {
             decide_queue_disposition(1, 3, 50, 50)
@@ -431,18 +450,34 @@ fn check_security_rpc_cloud_budgets() {
         QueueDisposition::LeaseNow
     );
 
+    let s3_signer = S3PresignSigner::new([0xA5u8; 32]);
+    let s3_req = s3_signer.sign("GET", "docs", "a/b.pdf", "sha256:abc", 100, 1_000);
     assert_eq!(
-        ALLOC.assert_zero_allocs("check_s3_presigned_scope_ok", || {
-            check_s3_presigned_scope(
-                "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 999,
-            )
-        }),
-        Ok(())
+        ALLOC
+            .assert_zero_allocs("check_s3_presigned_scope_ok", || {
+                check_s3_presigned_scope(
+                    &s3_signer,
+                    &s3_req,
+                    "GET",
+                    "docs",
+                    "a/b.pdf",
+                    "sha256:abc",
+                    999,
+                )
+            })
+            .map(|w| w.authorized_key()),
+        Ok("a/b.pdf")
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("check_s3_presigned_scope_expired", || {
             check_s3_presigned_scope(
-                "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 1_000,
+                &s3_signer,
+                &s3_req,
+                "GET",
+                "docs",
+                "a/b.pdf",
+                "sha256:abc",
+                1_000,
             )
         }),
         Err(CloudDrillError::PresignedExpired)
@@ -450,7 +485,13 @@ fn check_security_rpc_cloud_budgets() {
     assert_eq!(
         ALLOC.assert_zero_allocs("check_s3_presigned_scope_mismatch", || {
             check_s3_presigned_scope(
-                "GET", "docs", "a/b.pdf", 1_000, "GET", "other", "a/b.pdf", 500,
+                &s3_signer,
+                &s3_req,
+                "GET",
+                "other",
+                "a/b.pdf",
+                "sha256:abc",
+                500,
             )
         }),
         Err(CloudDrillError::ScopeMismatch)
@@ -462,5 +503,6 @@ rl_alloc_counter::allocation_budget_suite! {
         check_ip_link_and_routing_budgets,
         check_transport_http_tls_budgets,
         check_security_rpc_cloud_budgets,
+        check_cloud_budgets,
     }
 }

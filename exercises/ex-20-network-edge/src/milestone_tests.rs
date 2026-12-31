@@ -46,6 +46,8 @@ fn sample_request<'a>(
     http_headers: &'a [(&'a str, &'a str)],
     backends: &'a [BackendLoad],
     blocked_suffixes: &'a [&'a str],
+    s3_signer: &'a S3PresignSigner,
+    s3_presigned: &'a S3PresignedRequest<'a>,
 ) -> EdgeIngressRequest<'a> {
     EdgeIngressRequest {
         local_asn,
@@ -59,7 +61,7 @@ fn sample_request<'a>(
         udp_max_mtu_payload: 1200,
         udp_max_factor: 3,
         peer_address_validated: false,
-        negotiated_tls13: true,
+        negotiated_tls: TlsVersion::Tls13,
         server_random,
         tunnel_kind: TunnelKind::WireGuard,
         http_headers,
@@ -73,13 +75,12 @@ fn sample_request<'a>(
         blocked_suffixes,
         xmlrpc_body: "<methodCall><methodName>ping</methodName></methodCall>",
         xmlrpc_max_bytes: 256,
-        s3_signed_method: "GET",
-        s3_signed_bucket: "edge-assets",
-        s3_signed_key: "releases/v1.bin",
-        s3_expires_at: 2_000,
+        s3_signer,
+        s3_presigned,
         s3_req_method: "GET",
         s3_req_bucket: "edge-assets",
         s3_req_key: "releases/v1.bin",
+        s3_req_content_sha256: "UNSIGNED-PAYLOAD",
         now_secs: 1_500,
         age_secs: 45,
         max_age: 60,
@@ -103,6 +104,15 @@ fn edge_ingress_combines_all_level_20_lessons() {
     let headers = [("Content-Length", "64")];
     let backends = valid_backends();
     let blocked = ["evil.example"];
+    let s3_signer = S3PresignSigner::new([0xA5u8; 32]);
+    let s3_presigned = s3_signer.sign(
+        "GET",
+        "edge-assets",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        1_000,
+        2_000,
+    );
 
     let req = sample_request(
         local,
@@ -113,6 +123,8 @@ fn edge_ingress_combines_all_level_20_lessons() {
         &headers,
         &backends,
         &blocked,
+        &s3_signer,
+        &s3_presigned,
     );
     let decision = evaluate_edge_ingress(&req).expect("valid full-pipeline edge ingress decision");
     assert_eq!(decision.hostname, "cdn.edge");
@@ -199,6 +211,15 @@ fn edge_ingress_fails_closed_at_routing_link_and_transport_stages() {
     let headers = [("Content-Length", "64")];
     let backends = valid_backends();
     let blocked = ["evil.example"];
+    let s3_signer = S3PresignSigner::new([0xA5u8; 32]);
+    let s3_presigned = s3_signer.sign(
+        "GET",
+        "edge-assets",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        1_000,
+        2_000,
+    );
     let base = sample_request(
         local,
         &routes,
@@ -208,6 +229,8 @@ fn edge_ingress_fails_closed_at_routing_link_and_transport_stages() {
         &headers,
         &backends,
         &blocked,
+        &s3_signer,
+        &s3_presigned,
     );
 
     // 20.2 DNS loop
@@ -294,6 +317,15 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
     let headers = [("Content-Length", "64")];
     let backends = valid_backends();
     let blocked = ["evil.example"];
+    let s3_signer = S3PresignSigner::new([0xA5u8; 32]);
+    let s3_presigned = s3_signer.sign(
+        "GET",
+        "edge-assets",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        1_000,
+        2_000,
+    );
     let base = sample_request(
         local,
         &routes,
@@ -303,13 +335,15 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
         &headers,
         &backends,
         &blocked,
+        &s3_signer,
+        &s3_presigned,
     );
 
     // 20.5 TLS 1.3 downgrade sentinel & tunnel MTU too small
     let mut downgrade_rnd = [0x42u8; 32];
     downgrade_rnd[24..32].copy_from_slice(&TLS12_SENTINEL);
     let mut tls_downgrade = base;
-    tls_downgrade.negotiated_tls13 = false;
+    tls_downgrade.negotiated_tls = TlsVersion::Tls12;
     tls_downgrade.server_random = &downgrade_rnd;
     assert_eq!(
         evaluate_edge_ingress(&tls_downgrade),
@@ -407,7 +441,19 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
         Err(EdgeGatewayError::Rpc(RpcMqttDrillError::XxeForbidden))
     );
 
-    // 20.8 S3 presigned URL expired & scope mismatch
+    // 20.8 S3 presigned URL forged signature, expired, & scope mismatch
+    assert_s3_presigned_stage_failures(base);
+}
+
+fn assert_s3_presigned_stage_failures(base: EdgeIngressRequest<'_>) {
+    let wrong_signer = S3PresignSigner::new([0x5Au8; 32]);
+    let mut s3_forged = base;
+    s3_forged.s3_signer = &wrong_signer;
+    assert_eq!(
+        evaluate_edge_ingress(&s3_forged),
+        Err(EdgeGatewayError::Cloud(CloudDrillError::InvalidSignature))
+    );
+
     let mut s3_expired = base;
     s3_expired.now_secs = 2_000;
     assert_eq!(

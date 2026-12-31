@@ -50,69 +50,129 @@ fn saga_compensation_plan_reverses_completed_steps() {
 }
 
 #[test]
-fn s3_presigned_scope_enforces_expiry_and_exact_method_key() {
+fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
+    let signer = S3PresignSigner::new([0xA5u8; 32]);
+    let other_signer = S3PresignSigner::new([0x5Au8; 32]);
+    let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    let valid = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
+    let witness = check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 999)
+        .expect("valid SigV4 presigned request must yield VerifiedS3Scope witness");
+    assert_eq!(witness.authorized_method(), "GET");
+    assert_eq!(witness.authorized_bucket(), "docs");
+    assert_eq!(witness.authorized_key(), "a/b.pdf");
+    assert_eq!(witness.content_sha256(), sha);
+    let consumed = witness.execute_once(|m, b, k, h| format!("{m}:{b}/{k}#{h}"));
+    assert_eq!(consumed, format!("GET:docs/a/b.pdf#{sha}"));
+
+    // Forged signature (wrong key or flipped bit) must fail with InvalidSignature
     assert_eq!(
-        check_s3_presigned_scope(
-            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 999
-        ),
-        Ok(())
+        check_s3_presigned_scope(&other_signer, &valid, "GET", "docs", "a/b.pdf", sha, 500),
+        Err(CloudDrillError::InvalidSignature)
     );
+    let mut forged = valid.clone();
+    let mut bad_sig = *forged.signature.as_bytes();
+    bad_sig[0] ^= 0x01;
+    forged.signature = CtDigest32::new(bad_sig);
+    // Forged signature must fail BEFORE expiry/scope checks (no expiry oracle on forged requests)
     assert_eq!(
         check_s3_presigned_scope(
-            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 1_000
-        ),
-        Err(CloudDrillError::PresignedExpired)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(
-            "GET", "docs", "a/b.pdf", 1_000, "GET", "docs", "a/b.pdf", 1_001
-        ),
-        Err(CloudDrillError::PresignedExpired)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(
-            "GET", "docs", "a/b.pdf", 1_000, "PUT", "docs", "a/b.pdf", 500
-        ),
-        Err(CloudDrillError::ScopeMismatch)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(
-            "GET",
-            "docs",
-            "a/b.pdf",
-            1_000,
-            "GET",
-            "other-bucket",
-            "a/b.pdf",
-            500
-        ),
-        Err(CloudDrillError::ScopeMismatch)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(
-            "GET",
-            "docs",
-            "a/b.pdf",
-            1_000,
-            "GET",
-            "docs",
-            "a/other.pdf",
-            500
-        ),
-        Err(CloudDrillError::ScopeMismatch)
-    );
-    // Expiry must take precedence over scope mismatch when both fail
-    assert_eq!(
-        check_s3_presigned_scope(
-            "GET",
-            "docs",
-            "a/b.pdf",
-            1_000,
+            &signer,
+            &forged,
             "PUT",
             "other-bucket",
             "other.pdf",
-            1_000
+            "tampered",
+            2_000
         ),
+        Err(CloudDrillError::InvalidSignature)
+    );
+
+    // Tampering with signed payload fields invalidates the MAC
+    let mut tampered_key = valid.clone();
+    tampered_key.key = "a/other.pdf";
+    assert_eq!(
+        check_s3_presigned_scope(
+            &signer,
+            &tampered_key,
+            "GET",
+            "docs",
+            "a/other.pdf",
+            sha,
+            500
+        ),
+        Err(CloudDrillError::InvalidSignature)
+    );
+
+    // Scope mismatches (method, bucket, key, content_sha256)
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "PUT", "docs", "a/b.pdf", sha, 500),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "GET", "other-bucket", "a/b.pdf", sha, 500),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/other.pdf", sha, 500),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            &signer,
+            &valid,
+            "GET",
+            "docs",
+            "a/b.pdf",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+
+    // 7-day MAX_SIGV4_EXPIRES_SECS cap: exact 7 days passes, 7 days + 1s fails, inverted window fails
+    let exact_7d = signer.sign(
+        "GET",
+        "docs",
+        "a/b.pdf",
+        sha,
+        100,
+        100 + MAX_SIGV4_EXPIRES_SECS,
+    );
+    assert!(
+        check_s3_presigned_scope(&signer, &exact_7d, "GET", "docs", "a/b.pdf", sha, 500).is_ok()
+    );
+
+    let over_7d = signer.sign(
+        "GET",
+        "docs",
+        "a/b.pdf",
+        sha,
+        100,
+        100 + MAX_SIGV4_EXPIRES_SECS + 1,
+    );
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &over_7d, "GET", "docs", "a/b.pdf", sha, 500),
+        Err(CloudDrillError::ExpirationTooLong)
+    );
+
+    let inverted_ttl = signer.sign("GET", "docs", "a/b.pdf", sha, 1_000, 1_000);
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &inverted_ttl, "GET", "docs", "a/b.pdf", sha, 1_000),
+        Err(CloudDrillError::ExpirationTooLong)
+    );
+
+    // Temporal validity window: before issued_at and at/after expires_at
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 99),
+        Err(CloudDrillError::PresignedExpired)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 1_000),
+        Err(CloudDrillError::PresignedExpired)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 1_001),
         Err(CloudDrillError::PresignedExpired)
     );
 }
