@@ -1,8 +1,7 @@
 //! وحدة الدرس 20.1: عنونة `IPv4`/`IPv6`، `CIDR`، `ARP`/`NDP`، `ICMP`/`ICMPv6`،
 //! عقود `DHCP`/`DHCPv6`، ومحرّك ترجمة `NAT`/`PAT`/`CGNAT` (RFC 6598 / RFC 4787).
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use thiserror::Error;
@@ -313,84 +312,6 @@ impl NeighborCache {
     }
 }
 
-/// رسائل `ICMPv4` المصنَّفة (بما فيها `Fragmentation Needed` لاكتشاف `PMTUD`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IcmpMessage {
-    EchoReply { id: u16, seq: u16 },
-    DestUnreachFragNeeded { next_hop_mtu: u16 },
-    EchoRequest { id: u16, seq: u16 },
-    TimeExceeded { code: u8 },
-    Other { msg_type: u8, code: u8 },
-}
-
-/// يحلّل ترويسة `ICMPv4` بصفر نسخ دون `panic!`.
-pub fn parse_icmpv4(raw: &[u8]) -> Result<IcmpMessage, IpLinkError> {
-    let (hdr, _) = raw.split_at_checked(8).ok_or(IpLinkError::TruncatedIcmp {
-        needed: 8,
-        actual: raw.len(),
-    })?;
-    let msg_type = hdr[0];
-    let code = hdr[1];
-    let rest_hi = u16::from_be_bytes([hdr[4], hdr[5]]);
-    let rest_lo = u16::from_be_bytes([hdr[6], hdr[7]]);
-    Ok(match (msg_type, code) {
-        (0, 0) => IcmpMessage::EchoReply {
-            id: rest_hi,
-            seq: rest_lo,
-        },
-        (3, 4) => IcmpMessage::DestUnreachFragNeeded {
-            next_hop_mtu: rest_lo,
-        },
-        (8, 0) => IcmpMessage::EchoRequest {
-            id: rest_hi,
-            seq: rest_lo,
-        },
-        (11, c) => IcmpMessage::TimeExceeded { code: c },
-        _ => IcmpMessage::Other { msg_type, code },
-    })
-}
-
-/// رسائل `ICMPv6` المصنَّفة (تشمل `Packet Too Big` لـ `PMTUD` ورسائل `NDP` 133–136).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Icmpv6Message {
-    PacketTooBig { mtu: u32 },
-    EchoRequest { id: u16, seq: u16 },
-    EchoReply { id: u16, seq: u16 },
-    RouterSolicitation,
-    RouterAdvertisement,
-    NeighborSolicitation,
-    NeighborAdvertisement,
-    Other { msg_type: u8, code: u8 },
-}
-
-/// يحلّل ترويسة `ICMPv6` بصفر نسخ؛ لاحظ أهمية عدم حظر النوع 2 (`PacketTooBig`) والأنواع 133–136.
-pub fn parse_icmpv6(raw: &[u8]) -> Result<Icmpv6Message, IpLinkError> {
-    let (hdr, _) = raw.split_at_checked(8).ok_or(IpLinkError::TruncatedIcmp {
-        needed: 8,
-        actual: raw.len(),
-    })?;
-    let msg_type = hdr[0];
-    let code = hdr[1];
-    Ok(match (msg_type, code) {
-        (2, 0) => Icmpv6Message::PacketTooBig {
-            mtu: u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]),
-        },
-        (128, 0) => Icmpv6Message::EchoRequest {
-            id: u16::from_be_bytes([hdr[4], hdr[5]]),
-            seq: u16::from_be_bytes([hdr[6], hdr[7]]),
-        },
-        (129, 0) => Icmpv6Message::EchoReply {
-            id: u16::from_be_bytes([hdr[4], hdr[5]]),
-            seq: u16::from_be_bytes([hdr[6], hdr[7]]),
-        },
-        (133, 0) => Icmpv6Message::RouterSolicitation,
-        (134, 0) => Icmpv6Message::RouterAdvertisement,
-        (135, 0) => Icmpv6Message::NeighborSolicitation,
-        (136, 0) => Icmpv6Message::NeighborAdvertisement,
-        _ => Icmpv6Message::Other { msg_type, code },
-    })
-}
-
 /// وضع تخصيص العناوين التلقائي (`DHCPv4 DORA` أو `DHCPv6 SARR` أو `SLAAC` عديم الحالة).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DhcpMode {
@@ -408,39 +329,87 @@ impl DhcpMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// عقد تخصيص `DHCP`/`DHCPv6` مختوم صادر حصريًا عن [`DhcpLeaseTable::allocate`].
+///
+/// الحقول الخاصة ومنع `Clone` يمنعان تزوير العقود أو تعديل `expires_at` أو إعادة استخدام
+/// مقبض مُحرَّر خارج الجدول.
+///
+/// ```compile_fail,E0451
+/// use std::net::{IpAddr, Ipv4Addr};
+/// use std::sync::Arc;
+/// use level_20_network_edge::ip_link::{DhcpLease, DhcpMode};
+///
+/// let _forged = DhcpLease {
+///     client_id: Arc::from("attacker"),
+///     ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+///     mode: DhcpMode::Ipv4Dora,
+///     expires_at: u64::MAX,
+/// };
+/// ```
+///
+/// ```compile_fail,E0599
+/// use std::net::{IpAddr, Ipv4Addr};
+/// use level_20_network_edge::ip_link::{DhcpLeaseTable, DhcpMode};
+///
+/// let mut table = DhcpLeaseTable::new(vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))]);
+/// let lease = table.allocate("client-1", DhcpMode::Ipv4Dora, 0, 60).unwrap();
+/// let _cloned = lease.clone();
+/// ```
+#[derive(Debug)]
 pub struct DhcpLease {
-    pub client_id: Arc<str>,
-    pub ip: IpAddr,
-    pub mode: DhcpMode,
-    pub expires_at: u64,
+    client_id: Arc<str>,
+    ip: IpAddr,
+    mode: DhcpMode,
+    expires_at: u64,
+    generation: u64,
 }
 
+impl PartialEq for DhcpLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.client_id == other.client_id
+            && self.ip == other.ip
+            && self.mode == other.mode
+            && self.expires_at == other.expires_at
+    }
+}
+
+impl Eq for DhcpLease {}
+
 impl DhcpLease {
-    fn share(&self) -> Self {
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    pub const fn ip(&self) -> IpAddr {
+        self.ip
+    }
+
+    pub const fn mode(&self) -> DhcpMode {
+        self.mode
+    }
+
+    pub const fn expires_at(&self) -> u64 {
+        self.expires_at
+    }
+
+    fn issue_handle(&self, generation: u64) -> Self {
         Self {
             client_id: Arc::clone(&self.client_id),
             ip: self.ip,
             mode: self.mode,
             expires_at: self.expires_at,
+            generation,
         }
     }
 }
 
-#[derive(Debug)]
-struct LeaseEntry {
-    lease: DhcpLease,
-    generation: u64,
-}
-
-/// جدول عقود `DHCP`/`DHCPv6` يضمن عدم تعارض العناوين ويدير التجديد وانتهاء الصلاحية.
+/// جدول عقود `DHCP`/`DHCPv6` يضمن عدم تعارض العناوين ويدير التجديد وانتهاء الصلاحية
+/// عبر [`BoundedTtlStore`] دون كومة انتهاء يدوية.
 #[derive(Debug)]
 pub struct DhcpLeaseTable {
     free_v4: VecDeque<Ipv4Addr>,
     free_v6: VecDeque<Ipv6Addr>,
-    leases_by_client: HashMap<Arc<str>, LeaseEntry>,
-    expiry_heap: BinaryHeap<Reverse<(u64, u64, Arc<str>)>>,
-    next_gen: u64,
+    leases: BoundedTtlStore<Arc<str>, DhcpLease>,
     clock: MonotonicWatermark,
 }
 
@@ -457,12 +426,11 @@ impl DhcpLeaseTable {
                 }
             }
         }
+        let max_leases = free_v4.len() + free_v6.len();
         Self {
             free_v4,
             free_v6,
-            leases_by_client: HashMap::new(),
-            expiry_heap: BinaryHeap::new(),
-            next_gen: 0,
+            leases: BoundedTtlStore::new(max_leases, OverflowPolicy::RejectOnFull),
             clock: MonotonicWatermark::new(),
         }
     }
@@ -493,39 +461,13 @@ impl DhcpLeaseTable {
     }
 
     fn evict_expired(&mut self, now_secs: u64) {
-        while let Some(Reverse((expires_at, generation, _))) = self.expiry_heap.peek() {
-            if *expires_at > now_secs {
-                break;
-            }
-            let generation = *generation;
-            let Some(Reverse((_, _, client_id))) = self.expiry_heap.pop() else {
-                break;
-            };
-            let is_current = self
-                .leases_by_client
-                .get(&client_id)
-                .is_some_and(|entry| entry.generation == generation);
-            if is_current && let Some(removed) = self.leases_by_client.remove(&client_id) {
-                self.push_free(removed.lease.ip);
-            }
-        }
-    }
-
-    fn compact_expiry_heap(&mut self) {
-        let bound = self
-            .leases_by_client
-            .len()
-            .saturating_add(self.free_v4.len())
-            .saturating_add(self.free_v6.len())
-            .max(1)
-            .saturating_mul(4);
-        if self.expiry_heap.len() > bound {
-            self.expiry_heap.retain(|Reverse((_, g, cid))| {
-                self.leases_by_client
-                    .get(cid)
-                    .is_some_and(|entry| entry.generation == *g)
+        let free_v4 = &mut self.free_v4;
+        let free_v6 = &mut self.free_v6;
+        self.leases
+            .prune_expired_with(now_secs, |_, lease| match lease.ip {
+                IpAddr::V4(v4) => free_v4.push_back(v4),
+                IpAddr::V6(v6) => free_v6.push_back(v6),
             });
-        }
     }
 
     pub fn allocate(
@@ -541,60 +483,63 @@ impl DhcpLeaseTable {
         let now = self.clock.observe(now_secs);
         self.evict_expired(now);
         let expires_at = deadline.as_unix();
-        if let Some(existing) = self.leases_by_client.get_mut(client_id) {
-            if !mode.matches_ip(existing.lease.ip) {
+        if let Some(mut occ) = self.leases.occupied_entry(client_id) {
+            let existing_ip = occ.get().ip;
+            if !mode.matches_ip(existing_ip) {
                 return Err(IpLinkError::DhcpAddressFamilyMismatch {
-                    ip: existing.lease.ip,
+                    ip: existing_ip,
                     mode,
                 });
             }
-            self.next_gen = self.next_gen.wrapping_add(1);
-            let generation = self.next_gen;
-            existing.lease.expires_at = expires_at;
-            existing.lease.mode = mode;
-            existing.generation = generation;
-            let out = existing.lease.share();
-            let heap_id = Arc::clone(&existing.lease.client_id);
-            self.expiry_heap
-                .push(Reverse((expires_at, generation, heap_id)));
-            self.compact_expiry_heap();
-            return Ok(out);
+            let generation = occ.update_expiry(Some(expires_at));
+            let lease = occ.get_mut();
+            lease.expires_at = expires_at;
+            lease.mode = mode;
+            lease.generation = generation;
+            return Ok(lease.issue_handle(generation));
         }
         let chosen = self.pop_free_for_mode(mode)?;
-        self.next_gen = self.next_gen.wrapping_add(1);
-        let generation = self.next_gen;
         let shared_id: Arc<str> = Arc::from(client_id);
-        let lease = DhcpLease {
+        let stored = DhcpLease {
             client_id: Arc::clone(&shared_id),
             ip: chosen,
             mode,
             expires_at,
+            generation: 0,
         };
-        let out = lease.share();
-        let heap_id = Arc::clone(&shared_id);
-        self.leases_by_client
-            .insert(shared_id, LeaseEntry { lease, generation });
-        self.expiry_heap
-            .push(Reverse((expires_at, generation, heap_id)));
-        self.compact_expiry_heap();
-        Ok(out)
+        let generation = self
+            .leases
+            .insert(Arc::clone(&shared_id), stored, expires_at, now)
+            .map_err(|_| IpLinkError::DhcpPoolExhausted)?;
+        Ok(DhcpLease {
+            client_id: shared_id,
+            ip: chosen,
+            mode,
+            expires_at,
+            generation,
+        })
     }
 
-    pub fn release(&mut self, client_id: &str) -> bool {
-        if let Some(removed) = self.leases_by_client.remove(client_id) {
-            self.push_free(removed.lease.ip);
-            true
-        } else {
-            false
+    /// يُحرّر عقد `DHCP` باستهلاك مقبضه المختوم بالملكية والتحقق من تطابق الجيل والعنوان.
+    pub fn release(&mut self, lease: DhcpLease) -> bool {
+        let Some(occ) = self.leases.occupied_entry(lease.client_id()) else {
+            return false;
+        };
+        if occ.generation() != lease.generation || occ.get().ip != lease.ip {
+            return false;
         }
+        let removed = occ.remove();
+        self.push_free(removed.ip);
+        true
     }
 
     pub fn active_lease(&self, client_id: &str, now_secs: u64) -> Option<&DhcpLease> {
-        let entry = self.leases_by_client.get(client_id)?;
         let effective_now = self.clock.current().map_or(now_secs, |wm| wm.max(now_secs));
-        (effective_now < entry.lease.expires_at).then_some(&entry.lease)
+        self.leases.get_live(client_id, effective_now)
     }
 }
 
+pub(crate) mod icmp;
 pub(crate) mod nat;
+pub use icmp::{IcmpMessage, Icmpv6Message, parse_icmpv4, parse_icmpv6};
 pub use nat::{FiveTuple, NatMode, NatTable, TransportProto};

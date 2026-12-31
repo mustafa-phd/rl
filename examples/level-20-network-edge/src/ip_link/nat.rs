@@ -1,10 +1,9 @@
 //! محرّك ترجمة العناوين `NAT`/`PAT`/`CGNAT` (`RFC 6598` / `RFC 4787`) ببحث `O(1)` وإخلاء كسول.
 
 use super::{IpLinkError, Ipv4Class, classify_ipv4};
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
-use ttl_store::MonotonicWatermark;
+use ttl_store::{BoundedTtlStore, MonotonicWatermark, OverflowPolicy, TtlEntry};
 
 /// بروتوكول طبقة النقل لخماسية التدفق (`5-Tuple`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -42,14 +41,6 @@ struct NatBinding {
     internal: InternalEndpoint,
     external_port: u16,
     expires_at: u64,
-    generation: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct ExpiryItem {
-    expires_at: u64,
-    generation: u64,
-    internal: InternalEndpoint,
 }
 
 #[derive(Debug)]
@@ -71,18 +62,16 @@ impl PortPool {
 }
 
 /// محرّك ترجمة `NAT`/`PAT`/`CGNAT` بتعيين مستقل عن الوجهة (`RFC 4787`/`RFC 7857`)
-/// مع بحث `O(1)` في المسارين الصادر والوارد وإخلاء كسول عبر كومة انتهاء صغرى.
+/// مع بحث `O(1)` في المسارين الصادر والوارد وتقليم كسول عبر [`BoundedTtlStore`].
 #[derive(Debug)]
 pub struct NatTable {
     public_ip: Ipv4Addr,
     mode: NatMode,
     idle_ttl_secs: u64,
     ports: [PortPool; 2],
-    next_generation: u64,
     clock: MonotonicWatermark,
-    by_internal: HashMap<InternalEndpoint, NatBinding>,
+    by_internal: BoundedTtlStore<InternalEndpoint, NatBinding>,
     by_external: HashMap<(TransportProto, u16), NatBinding>,
-    expiry_heap: BinaryHeap<Reverse<ExpiryItem>>,
 }
 
 impl NatTable {
@@ -99,6 +88,7 @@ impl NatTable {
                 end: port_end,
             });
         }
+        let max_entries = (usize::from(port_end - port_start) + 1).saturating_mul(2);
         Ok(Self {
             public_ip,
             mode,
@@ -108,11 +98,9 @@ impl NatTable {
                 end: port_end,
                 recycled: VecDeque::new(),
             }),
-            next_generation: 0,
             clock: MonotonicWatermark::new(),
-            by_internal: HashMap::new(),
+            by_internal: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
             by_external: HashMap::new(),
-            expiry_heap: BinaryHeap::new(),
         })
     }
 
@@ -139,40 +127,35 @@ impl NatTable {
         };
         let expires_at = deadline.as_unix();
 
-        let external_port = if let Some(binding) = self.by_internal.get_mut(&key) {
-            if binding.expires_at == expires_at {
-                return Ok(FiveTuple {
-                    src_ip: self.public_ip,
-                    src_port: binding.external_port,
-                    ..tuple
-                });
+        let external_port = match self.by_internal.entry(key) {
+            TtlEntry::Occupied(mut occ) => {
+                if occ.get().expires_at == expires_at {
+                    return Ok(FiveTuple {
+                        src_ip: self.public_ip,
+                        src_port: occ.get().external_port,
+                        ..tuple
+                    });
+                }
+                occ.get_mut().expires_at = expires_at;
+                let updated = *occ.get();
+                let _ = occ.update_expiry(Some(expires_at));
+                self.by_external
+                    .insert((tuple.proto, updated.external_port), updated);
+                updated.external_port
             }
-            self.next_generation = self.next_generation.wrapping_add(1);
-            binding.expires_at = expires_at;
-            binding.generation = self.next_generation;
-            let updated = *binding;
-            self.by_external
-                .insert((tuple.proto, updated.external_port), updated);
-            updated.external_port
-        } else {
-            let port = self.ports[tuple.proto as usize].allocate()?;
-            self.next_generation = self.next_generation.wrapping_add(1);
-            let binding = NatBinding {
-                internal: key,
-                external_port: port,
-                expires_at,
-                generation: self.next_generation,
-            };
-            self.by_internal.insert(key, binding);
-            self.by_external.insert((tuple.proto, port), binding);
-            port
+            TtlEntry::Vacant(vac) => {
+                let port = self.ports[tuple.proto as usize].allocate()?;
+                let binding = NatBinding {
+                    internal: key,
+                    external_port: port,
+                    expires_at,
+                };
+                vac.insert_deadline(binding, deadline)
+                    .map_err(|_| IpLinkError::PortExhausted)?;
+                self.by_external.insert((tuple.proto, port), binding);
+                port
+            }
         };
-        self.expiry_heap.push(Reverse(ExpiryItem {
-            expires_at,
-            generation: self.next_generation,
-            internal: key,
-        }));
-        self.compact_expiry_heap();
         Ok(FiveTuple {
             src_ip: self.public_ip,
             src_port: external_port,
@@ -193,34 +176,14 @@ impl NatTable {
     }
 
     fn evict_expired(&mut self, now_secs: u64) {
-        while let Some(&Reverse(top)) = self.expiry_heap.peek() {
-            if top.expires_at > now_secs {
-                break;
-            }
-            let _ = self.expiry_heap.pop();
-            if let Some(current) = self.by_internal.get(&top.internal).copied()
-                && current.generation == top.generation
-                && current.expires_at <= now_secs
-            {
-                self.by_internal.remove(&top.internal);
-                self.by_external
-                    .remove(&(current.internal.proto, current.external_port));
-                self.ports[current.internal.proto as usize]
-                    .recycled
-                    .push_back(current.external_port);
-            }
-        }
-    }
-
-    fn compact_expiry_heap(&mut self) {
-        let bound = self.by_internal.len().max(1).saturating_mul(4);
-        if self.expiry_heap.len() > bound {
-            self.expiry_heap.retain(|Reverse(item)| {
-                self.by_internal
-                    .get(&item.internal)
-                    .is_some_and(|binding| binding.generation == item.generation)
-            });
-        }
+        let by_external = &mut self.by_external;
+        let ports = &mut self.ports;
+        self.by_internal.prune_expired_with(now_secs, |_, binding| {
+            by_external.remove(&(binding.internal.proto, binding.external_port));
+            ports[binding.internal.proto as usize]
+                .recycled
+                .push_back(binding.external_port);
+        });
     }
 }
 
@@ -229,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nat_table_skips_same_second_pushes_and_bounds_expiry_heap() {
+    fn nat_table_skips_same_second_pushes_and_bounds_expiry_state() {
         let mut nat = NatTable::new(
             Ipv4Addr::new(198, 51, 100, 1),
             NatMode::Pat,
@@ -247,19 +210,21 @@ mod tests {
         };
 
         let first = nat.translate_outbound(flow, 1_000).expect("first packet");
-        assert_eq!(nat.expiry_heap.len(), 1);
+        assert_eq!(nat.by_internal.len(), 1);
+        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(1_060));
         for _ in 0..1_000 {
             let out = nat.translate_outbound(flow, 1_000).expect("same second");
             assert_eq!(out.src_port, first.src_port);
         }
-        assert_eq!(nat.expiry_heap.len(), 1);
+        assert_eq!(nat.by_internal.len(), 1);
+        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(1_060));
         for t in 1_001..=101_000u64 {
             let out = nat.translate_outbound(flow, t).expect("advancing time");
             assert_eq!(out.src_port, first.src_port);
-            assert!(nat.expiry_heap.len() <= nat.by_internal.len().max(1) * 4);
         }
         assert_eq!(nat.by_internal.len(), 1);
-        assert!(nat.expiry_heap.len() <= 4);
+        assert_eq!(nat.by_external.len(), 1);
+        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(101_060));
     }
 
     #[test]

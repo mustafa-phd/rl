@@ -68,8 +68,8 @@ fn dhcp_lease_table_lazy_expiry_renewal_release_and_dedup() {
 
     let a = dhcp.allocate("c-a", DhcpMode::Ipv4Dora, 0, 10).unwrap();
     let b = dhcp.allocate("c-b", DhcpMode::Ipv4Dora, 0, 30).unwrap();
-    assert_eq!(a.ip, ip1);
-    assert_eq!(b.ip, ip2);
+    assert_eq!(a.ip(), ip1);
+    assert_eq!(b.ip(), ip2);
     assert_eq!(
         dhcp.allocate("c-c", DhcpMode::Ipv4Dora, 5, 10),
         Err(IpLinkError::DhcpPoolExhausted)
@@ -77,24 +77,26 @@ fn dhcp_lease_table_lazy_expiry_renewal_release_and_dedup() {
 
     // Renew c-a before expiry: old expiry at t=10 must NOT evict c-a at t=15
     let a_renewed = dhcp.allocate("c-a", DhcpMode::Ipv4Dora, 5, 50).unwrap();
-    assert_eq!(a_renewed.ip, ip1);
-    assert_eq!(a_renewed.expires_at, 55);
+    assert_eq!(a_renewed.ip(), ip1);
+    assert_eq!(a_renewed.expires_at(), 55);
     assert_eq!(
         dhcp.allocate("c-c", DhcpMode::Ipv4Dora, 15, 10),
         Err(IpLinkError::DhcpPoolExhausted)
     );
-    assert_eq!(dhcp.active_lease("c-a", 15).unwrap().ip, ip1);
+    assert_eq!(dhcp.active_lease("c-a", 15).unwrap().ip(), ip1);
 
     // At t=30, c-b expires lazily and its IP is reclaimed for c-c
     let c = dhcp.allocate("c-c", DhcpMode::Ipv4Dora, 30, 20).unwrap();
-    assert_eq!(c.ip, ip2);
+    assert_eq!(c.ip(), ip2);
     assert!(dhcp.active_lease("c-b", 30).is_none());
 
-    // Release c-a and immediately allocate to c-d
-    assert!(dhcp.release("c-a"));
-    assert!(!dhcp.release("c-a"));
+    // Stale pre-renewal handle cannot release the renewed lease; current handle succeeds
+    assert!(!dhcp.release(a));
+    assert!(dhcp.release(a_renewed));
+    // Expired handle b cannot release c's newly allocated lease either
+    assert!(!dhcp.release(b));
     let d = dhcp.allocate("c-d", DhcpMode::Ipv4Dora, 31, 20).unwrap();
-    assert_eq!(d.ip, ip1);
+    assert_eq!(d.ip(), ip1);
 }
 
 #[test]
@@ -365,8 +367,8 @@ fn dhcp_o1_ipv6_behind_thousands_of_ipv4_and_clock_rollback() {
         let lease = dhcp
             .allocate(client, DhcpMode::Ipv6SarrStateful, 100, 60)
             .expect("v6 lease");
-        assert!(lease.ip.is_ipv6());
-        assert_eq!(lease.expires_at, 160);
+        assert!(lease.ip().is_ipv6());
+        assert_eq!(lease.expires_at(), 160);
     }
     let v6_elapsed = t0.elapsed();
     assert!(
@@ -388,15 +390,15 @@ fn dhcp_o1_ipv6_behind_thousands_of_ipv4_and_clock_rollback() {
     let renewed_after_expiry = dhcp
         .allocate("v6-fresh", DhcpMode::Ipv6SarrStateful, 160, 30)
         .expect("expired v6 reclaimed at t=160");
-    assert!(renewed_after_expiry.ip.is_ipv6());
-    assert_eq!(renewed_after_expiry.expires_at, 190);
+    assert!(renewed_after_expiry.ip().is_ipv6());
+    assert_eq!(renewed_after_expiry.expires_at(), 190);
     assert!(dhcp.active_lease(&v6_clients[0], 120).is_none());
 
     // Allocation with rolled-back clock t=120 must still use watermark t=160 (expires_at=190).
     let rollback_lease = dhcp
         .allocate("v6-rollback", DhcpMode::Ipv6SarrStateful, 120, 30)
         .expect("v6 allocated under rollback");
-    assert_eq!(rollback_lease.expires_at, 190);
+    assert_eq!(rollback_lease.expires_at(), 190);
 
     // Exhaust both queues on a small table to verify DhcpPoolExhausted vs mismatch.
     let mut tiny = DhcpLeaseTable::new(vec![v4_first]);

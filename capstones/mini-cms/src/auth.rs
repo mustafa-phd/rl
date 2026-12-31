@@ -181,9 +181,12 @@ impl SessionManager {
         )
     }
 
-    /// ينسّق ترويسة `Set-Cookie` تمسح ملف تعريف ارتباط الجلسة فورًا.
+    /// ينسّق ترويسة `Set-Cookie` تمسح ملف تعريف ارتباط الجلسة فورًا عبر `session_primitives::format_clear_cookie_header`.
     pub fn format_clear_cookie(&self) -> String {
-        todo!("المرحلة 2: نسّق ترويسة `Set-Cookie` منتهية الصلاحية لمسح الجلسة")
+        let _ = session_primitives::format_clear_cookie_header;
+        todo!(
+            "المرحلة 2: نسّق ترويسة `Set-Cookie` منتهية الصلاحية عبر `session_primitives::format_clear_cookie_header` لمسح الجلسة"
+        )
     }
 }
 

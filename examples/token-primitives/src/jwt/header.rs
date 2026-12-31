@@ -158,6 +158,25 @@ where
         .map(Some)
 }
 
+pub(super) fn deserialize_borrowed_str_seq<'de, A>(
+    mut seq: A,
+) -> Result<Vec<Cow<'de, str>>, A::Error>
+where
+    A: serde::de::SeqAccess<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct BorrowedElem<'a>(
+        #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
+    );
+
+    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(16));
+    while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
+        out.push(elem.0);
+    }
+    Ok(out)
+}
+
 struct BorrowedCritVisitor;
 
 impl<'de> serde::de::Visitor<'de> for BorrowedCritVisitor {
@@ -167,21 +186,11 @@ impl<'de> serde::de::Visitor<'de> for BorrowedCritVisitor {
         formatter.write_str("a JSON array of strings")
     }
 
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
     where
         A: serde::de::SeqAccess<'de>,
     {
-        #[derive(Deserialize)]
-        #[serde(transparent)]
-        struct BorrowedElem<'a>(
-            #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
-        );
-
-        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(16));
-        while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
-            out.push(elem.0);
-        }
-        Ok(out)
+        deserialize_borrowed_str_seq(seq)
     }
 }
 

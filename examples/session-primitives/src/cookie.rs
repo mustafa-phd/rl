@@ -181,6 +181,33 @@ pub fn format_set_cookie_header(
     Ok(SecretString::new(header))
 }
 
+/// يتحقق من سلامة اسم ملف تعريف الارتباط وقواعد بادئتَي `__Host-` و`__Secure-` ثم ينسّق قيمة
+/// ترويسة `Set-Cookie` لمسح ملف تعريف الارتباط عند تسجيل الخروج (`Max-Age=0`) بتخصيص واحد محسوب مسبقًا.
+pub fn format_clear_cookie_header(
+    name: &str,
+    same_site: CookieSameSite,
+    secure: bool,
+) -> Result<String, CookieFormatError> {
+    validate_cookie_name_and_prefix(name, secure)?;
+    let secure_attr = if secure { "; Secure" } else { "" };
+    let same_site_str = same_site.as_str();
+    let capacity = name.len()
+        + "=; Path=/; HttpOnly".len()
+        + secure_attr.len()
+        + "; SameSite=".len()
+        + same_site_str.len()
+        + "; Max-Age=0".len();
+    let mut header = String::with_capacity(capacity);
+    header.push_str(name);
+    header.push_str("=; Path=/; HttpOnly");
+    header.push_str(secure_attr);
+    header.push_str("; SameSite=");
+    header.push_str(same_site_str);
+    header.push_str("; Max-Age=0");
+    debug_assert_eq!(header.len(), capacity);
+    Ok(header)
+}
+
 #[cfg(test)]
 #[path = "cookie_tests.rs"]
 mod tests;

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use secret_primitives::{CtDigest32, SecretString};
 use session_primitives::{
     BlindedSessionRegistry, CookieFormatError, CookieSameSite, SessionRegistryError, SessionStatus,
-    format_set_cookie_header, validate_cookie_name_and_prefix,
+    format_clear_cookie_header, format_set_cookie_header, validate_cookie_name_and_prefix,
 };
 use subtle::ConstantTimeEq;
 use thiserror::Error;
@@ -151,14 +151,14 @@ impl SessionCookieConfig {
         })
     }
 
-    /// يبني قيمة ترويسة `Set-Cookie` لمسح ملف تعريف الارتباط عند تسجيل الخروج (`Max-Age=0`).
+    /// يبني قيمة ترويسة `Set-Cookie` لمسح ملف تعريف الارتباط عند تسجيل الخروج (`Max-Age=0`)
+    /// عبر [`format_clear_cookie_header`] المشتركة.
     pub fn format_clear_cookie(&self) -> String {
-        let secure_attr = if self.secure { "; Secure" } else { "" };
-        format!(
-            "{}=; Path=/; HttpOnly{secure_attr}; SameSite={}; Max-Age=0",
-            self.name,
-            self.same_site.as_str()
-        )
+        let same_site = match self.same_site {
+            SameSite::Lax => CookieSameSite::Lax,
+            SameSite::Strict => CookieSameSite::Strict,
+        };
+        format_clear_cookie_header(&self.name, same_site, self.secure).unwrap_or_default()
     }
 }
 

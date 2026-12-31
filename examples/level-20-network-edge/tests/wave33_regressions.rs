@@ -136,7 +136,7 @@ fn dhcp_lease_table_enforces_ip_family_on_allocation_and_renewal() {
     let lease4 = v4_table
         .allocate("client-4", DhcpMode::Ipv4Dora, 100, 60)
         .expect("v4 lease");
-    assert_eq!(lease4.ip, v4);
+    assert_eq!(lease4.ip(), v4);
     assert_eq!(
         v4_table.allocate("client-4", DhcpMode::Ipv6SlaacStateless, 110, 60),
         Err(IpLinkError::DhcpAddressFamilyMismatch {
@@ -145,7 +145,7 @@ fn dhcp_lease_table_enforces_ip_family_on_allocation_and_renewal() {
         })
     );
     assert_eq!(
-        v4_table.active_lease("client-4", 110).unwrap().mode,
+        v4_table.active_lease("client-4", 110).unwrap().mode(),
         DhcpMode::Ipv4Dora
     );
 
@@ -154,11 +154,11 @@ fn dhcp_lease_table_enforces_ip_family_on_allocation_and_renewal() {
     let got_v6 = mixed
         .allocate("c6", DhcpMode::Ipv6SarrStateful, 100, 60)
         .expect("v6 from mixed pool");
-    assert_eq!(got_v6.ip, v6);
+    assert_eq!(got_v6.ip(), v6);
     let got_v4 = mixed
         .allocate("c4", DhcpMode::Ipv4Dora, 100, 60)
         .expect("v4 from mixed pool");
-    assert_eq!(got_v4.ip, v4);
+    assert_eq!(got_v4.ip(), v4);
 }
 
 #[test]

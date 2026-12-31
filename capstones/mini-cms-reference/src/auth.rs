@@ -17,7 +17,7 @@ use secret_primitives::hmac_framing::DomainHmacVerifier;
 use serde::Serialize;
 use session_primitives::{
     BlindedSessionRegistry, CookieSameSite, KeyBlinder, SessionRegistryError, SessionStatus,
-    format_set_cookie_header,
+    format_clear_cookie_header, format_set_cookie_header,
 };
 use token_primitives::{base64url_decode_fixed, base64url_encode};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -366,9 +366,10 @@ impl SessionManager {
         .map_err(|_| CmsError::BadRequest(Cow::Borrowed("invalid session cookie value")))
     }
 
-    /// Formats a `Set-Cookie` header that clears the session cookie on logout.
+    /// Formats a `Set-Cookie` header that clears the session cookie on logout via `session_primitives`.
     pub fn format_clear_cookie(&self) -> String {
-        format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")
+        format_clear_cookie_header(SESSION_COOKIE_NAME, CookieSameSite::Lax, true)
+            .unwrap_or_default()
     }
 
     fn sign_session_id(&self, session_id: &str) -> SecretString {
