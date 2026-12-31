@@ -4,9 +4,22 @@
 use std::collections::BTreeSet;
 
 use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only};
+use ex_ast_core::shared::{attrs_have_test_fn_attr, item_attrs as item_attrs_slice};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{ImplItem, Item};
+use syn::{Attribute, File, ImplItem, Item, TraitItem};
+
+fn attrs_have_any_test_or_cfg_test(attrs: &[Attribute]) -> bool {
+    attrs_is_test_only(attrs)
+        || attrs_have_test_fn_attr(attrs)
+        || attrs.iter().any(|attr| {
+            attr.path().is_ident("cfg_attr")
+                && attr.meta.require_list().is_ok_and(|list| {
+                    let s = list.tokens.to_string();
+                    s.contains("test")
+                })
+        })
+}
 
 fn compute_char_line_starts(src: &str) -> Vec<usize> {
     let mut starts = vec![0usize];
@@ -32,17 +45,16 @@ fn line_col_to_char_offset(
     base.saturating_add(col_0based).min(total_chars)
 }
 
-use ex_ast_core::shared::item_attrs as item_attrs_slice;
-
 pub(crate) fn collect_cfg_test_spans_and_lines(
     raw_src: &str,
-    items: &[Item],
-) -> (Vec<(usize, usize)>, usize) {
+    file: &File,
+) -> (Vec<(usize, usize)>, usize, bool) {
     struct CfgTestSpanCollector<'a> {
         char_line_starts: &'a [usize],
         total_chars: usize,
         spans: Vec<(usize, usize)>,
         lines: BTreeSet<usize>,
+        has_test_attr: bool,
     }
 
     impl CfgTestSpanCollector<'_> {
@@ -76,6 +88,9 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
         fn visit_item(&mut self, item: &'ast Item) {
             let attrs = item_attrs_slice(item);
             let is_test = attrs_is_test_only(attrs);
+            if attrs_have_any_test_or_cfg_test(attrs) {
+                self.has_test_attr = true;
+            }
             if is_test || attrs_has_cfg_ident(attrs, "kani") {
                 self.record_span(item.span(), is_test);
                 return;
@@ -83,6 +98,10 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
             match item {
                 Item::Mod(m) => visit::visit_item_mod(self, m),
                 Item::Impl(imp) => visit::visit_item_impl(self, imp),
+                Item::Trait(tr) => visit::visit_item_trait(self, tr),
+                Item::Fn(f) => visit::visit_block(self, &f.block),
+                Item::Const(c) => visit::visit_expr(self, &c.expr),
+                Item::Static(s) => visit::visit_expr(self, &s.expr),
                 _ => {}
             }
         }
@@ -95,21 +114,63 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
                 ImplItem::Macro(m) => &m.attrs,
                 _ => &[],
             };
-            if attrs_is_test_only(ii_attrs) {
-                self.record_span(ii.span(), true);
+            let is_test = attrs_is_test_only(ii_attrs);
+            if attrs_have_any_test_or_cfg_test(ii_attrs) {
+                self.has_test_attr = true;
             }
+            if is_test || attrs_has_cfg_ident(ii_attrs, "kani") {
+                self.record_span(ii.span(), is_test);
+                return;
+            }
+            visit::visit_impl_item(self, ii);
+        }
+
+        fn visit_trait_item(&mut self, ti: &'ast TraitItem) {
+            let ti_attrs: &[syn::Attribute] = match ti {
+                TraitItem::Const(c) => &c.attrs,
+                TraitItem::Fn(f) => &f.attrs,
+                TraitItem::Type(t) => &t.attrs,
+                TraitItem::Macro(m) => &m.attrs,
+                _ => &[],
+            };
+            let is_test = attrs_is_test_only(ti_attrs);
+            if attrs_have_any_test_or_cfg_test(ti_attrs) {
+                self.has_test_attr = true;
+            }
+            if is_test || attrs_has_cfg_ident(ti_attrs, "kani") {
+                self.record_span(ti.span(), is_test);
+                return;
+            }
+            visit::visit_trait_item(self, ti);
         }
     }
 
     let char_line_starts = compute_char_line_starts(raw_src);
     let total_chars = raw_src.chars().count();
+    let file_is_test = attrs_is_test_only(&file.attrs);
+    let file_has_test_attr = attrs_have_any_test_or_cfg_test(&file.attrs);
+    if file_is_test || attrs_has_cfg_ident(&file.attrs, "kani") {
+        let spans = if total_chars > 0 {
+            vec![(0, total_chars)]
+        } else {
+            Vec::new()
+        };
+        let line_count = if file_is_test {
+            raw_src.lines().count()
+        } else {
+            0
+        };
+        return (spans, line_count, file_has_test_attr);
+    }
+
     let mut collector = CfgTestSpanCollector {
         char_line_starts: &char_line_starts,
         total_chars,
         spans: Vec::new(),
         lines: BTreeSet::new(),
+        has_test_attr: file_has_test_attr,
     };
-    for item in items {
+    for item in &file.items {
         collector.visit_item(item);
     }
     let mut raw_spans = collector.spans;
@@ -127,5 +188,5 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
             merged.push((s, e));
         }
     }
-    (merged, covered_lines.len())
+    (merged, covered_lines.len(), collector.has_test_attr)
 }

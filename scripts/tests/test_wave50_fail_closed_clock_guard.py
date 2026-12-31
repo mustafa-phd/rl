@@ -143,6 +143,61 @@ class Wave50FailClosedClockGuardTests(unittest.TestCase):
                 f"expected missing checked_add error, got: {errors}",
             )
 
+    def test_wired_into_repo_phase_and_scoped_level_phase(self) -> None:
+        from verifier.cli import repo_phase, scoped_level_phase
+
+        repo_src = pathlib.Path(repo_phase.__file__).read_text(encoding="utf-8")
+        scoped_src = pathlib.Path(scoped_level_phase.__file__).read_text(encoding="utf-8")
+        self.assertIn("verify_fail_closed_clock_and_instant_guard(", repo_src)
+        self.assertIn("verify_fail_closed_clock_and_instant_guard(", scoped_src)
+
+    def test_meta_lint_rejects_unwired_security_checks_export_until_called_in_cli(self) -> None:
+        from verifier.meta_lint import verify_verifier_meta_lint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sec_dir = root / "scripts" / "verifier" / "security_checks"
+            cli_dir = root / "scripts" / "verifier" / "cli"
+            sec_dir.mkdir(parents=True)
+            cli_dir.mkdir(parents=True)
+            (sec_dir / "demo_guard.py").write_text(
+                "def verify_demo_unwired_guard(root, errors) -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (sec_dir / "__init__.py").write_text(
+                "from .demo_guard import verify_demo_unwired_guard\n"
+                "__all__ = ['verify_demo_unwired_guard']\n",
+                encoding="utf-8",
+            )
+            (cli_dir / "repo_phase.py").write_text(
+                "def run_repo_phase() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.cli.repo_phase import run_repo_phase\n"
+                "run_repo_phase()\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertTrue(
+                any("verify_demo_unwired_guard" in e and "zero production call sites" in e for e in errors),
+                f"Expected unwired security guard meta-lint error, got: {errors}",
+            )
+
+            (cli_dir / "repo_phase.py").write_text(
+                "from verifier.security_checks import verify_demo_unwired_guard\n"
+                "def run_repo_phase() -> None:\n"
+                "    verify_demo_unwired_guard(None, [])\n",
+                encoding="utf-8",
+            )
+            errors_wired: list[str] = []
+            verify_verifier_meta_lint(root, errors_wired)
+            self.assertFalse(
+                any("verify_demo_unwired_guard" in e for e in errors_wired),
+                f"Expected wired security guard to pass meta-lint, got: {errors_wired}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

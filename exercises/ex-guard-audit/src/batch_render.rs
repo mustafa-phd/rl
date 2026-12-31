@@ -162,8 +162,8 @@ pub fn render_batch_json(
             }
             let _ = write!(
                 out,
-                "],\"inline_cfg_test_lines\":{}}}",
-                insp.inline_cfg_test_lines
+                "],\"inline_cfg_test_lines\":{},\"has_test_attr\":{}}}",
+                insp.inline_cfg_test_lines, insp.has_test_attr
             );
         }
         if let Some(lex) = &item.lex {

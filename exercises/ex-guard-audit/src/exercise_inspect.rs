@@ -38,6 +38,7 @@ pub struct ExerciseInspection {
     pub string_candidates: Vec<DrillStringCandidate>,
     pub cfg_test_spans: Vec<(usize, usize)>,
     pub inline_cfg_test_lines: usize,
+    pub has_test_attr: bool,
 }
 
 /// يفحص شجرة [`ParsedSource`] والنص الخام ويعيد [`ExerciseInspection`] حتميًا ومرتبًا.
@@ -54,8 +55,8 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
     let mut string_candidates: Vec<DrillStringCandidate> = Vec::new();
 
     let line_starts = compute_line_starts(raw_src);
-    let (cfg_test_spans, inline_cfg_test_lines) =
-        collect_cfg_test_spans_and_lines(raw_src, &parsed.file().items);
+    let (cfg_test_spans, inline_cfg_test_lines, has_test_attr) =
+        collect_cfg_test_spans_and_lines(raw_src, parsed.file());
     let items = &parsed.file().items;
 
     // 1. Top-level items only (depth == 0) for todo_*_fns/methods
@@ -122,6 +123,7 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
         string_candidates,
         cfg_test_spans,
         inline_cfg_test_lines,
+        has_test_attr,
     }
 }
 

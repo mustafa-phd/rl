@@ -431,3 +431,111 @@ def check_repo_markdown_dispatcher_wired(
     )
 
 
+def _extract_security_check_verify_exports(tree: ast.Module) -> Set[str]:
+    """Extract all `verify_*` symbol names exported from relative submodules in `security_checks/__init__.py`."""
+    exported: Set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.level >= 1:
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                if name.startswith("verify_"):
+                    exported.add(name)
+            continue
+        target_name: Optional[str] = None
+        value_node: Optional[ast.AST] = None
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            target_name, value_node = stmt.targets[0].id, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            target_name, value_node = stmt.target.id, stmt.value
+        if target_name != "_EXPORTS" or not isinstance(value_node, ast.Dict):
+            continue
+        for key, val in zip(value_node.keys, value_node.values):
+            if key is None:
+                continue
+            mod_name = _extract_const_str(key)
+            if not mod_name or not mod_name.startswith("."):
+                continue
+            if isinstance(val, (ast.Tuple, ast.List, ast.Set)):
+                for elt in val.elts:
+                    sym = _extract_const_str(elt)
+                    if sym and sym.startswith("verify_"):
+                        exported.add(sym)
+    return exported
+
+
+def _collect_node_symbol_refs(node: ast.AST) -> Set[str]:
+    refs: Set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+            refs.add(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            refs.add(sub.attr)
+    return refs
+
+
+def check_security_guards_wired_in_cli(
+    verifier_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any `verify_*` guard exported in `security_checks/__init__.py` has zero production callers reachable from `scripts/verifier/cli/`."""
+    cli_dir = verifier_dir / "cli"
+    sec_init = verifier_dir / "security_checks" / "__init__.py"
+    if not snapshot_is_dir(cli_dir) or not snapshot_is_file(sec_init):
+        return
+    init_rel = snapshot_rel_posix(sec_init, repo_root)
+    try:
+        init_tree = ast.parse(snapshot_read_text(sec_init), filename=init_rel)
+    except (OSError, SyntaxError):
+        return
+    exported = _extract_security_check_verify_exports(init_tree)
+    if not exported:
+        return
+    skip_names = frozenset({"__init__.py", "facade_map.py", "meta_lint.py", "meta_lint_cache.py"})
+    exclude_dirs = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", "tests"})
+    fn_refs: Dict[str, Set[str]] = {}
+    cli_roots: Set[str] = set()
+    for py_file in snapshot_iter_files(verifier_dir, suffix=".py", exclude_dirs=exclude_dirs):
+        if py_file.name in skip_names:
+            continue
+        rel = snapshot_rel_posix(py_file, repo_root)
+        try:
+            tree = ast.parse(snapshot_read_text(py_file), filename=rel)
+        except (OSError, SyntaxError):
+            continue
+        is_cli = rel.startswith("scripts/verifier/cli/")
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                continue
+            refs = _collect_node_symbol_refs(stmt)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_refs.setdefault(stmt.name, set()).update(refs)
+                if is_cli:
+                    cli_roots.add(stmt.name)
+                    cli_roots.update(refs)
+            else:
+                if isinstance(stmt, ast.Assign):
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id != "__all__":
+                            fn_refs.setdefault(tgt.id, set()).update(refs)
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id != "__all__":
+                    fn_refs.setdefault(stmt.target.id, set()).update(refs)
+                if is_cli:
+                    cli_roots.update(refs)
+    reachable: Set[str] = set(cli_roots)
+    queue: List[str] = list(cli_roots)
+    while queue:
+        cur = queue.pop()
+        for nxt in fn_refs.get(cur, ()):
+            if nxt not in reachable:
+                reachable.add(nxt)
+                queue.append(nxt)
+    for fn_name in sorted(exported - reachable):
+        errors.append(
+            f"{init_rel}:1: verifier-meta-lint: exported security guard `{fn_name}` in "
+            "`scripts/verifier/security_checks/__init__.py` has zero production call sites "
+            "reachable from `scripts/verifier/cli/`; wire it into `repo_phase.py` / `scoped_level_phase.py`"
+        )
+
+
+

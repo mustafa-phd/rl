@@ -233,19 +233,14 @@ def _source_is_cfg_test_free(
     snap: object,
     canon: str,
 ) -> bool:
-    """Return True if cached inspection proves `canon` has no `#[cfg(test)]`/`#[test]` items."""
+    """Return True if cached AST inspection proves `canon` has no `#[cfg(test)]`/`#[test]` attributes."""
     insp_cache = _SNAPSHOT_EXERCISE_CACHE.get(snap)  # type: ignore[arg-type]
     if insp_cache is None:
         return False
     insp = insp_cache.get(canon)
     if not isinstance(insp, dict) or insp.get("cfg_test_spans"):
         return False
-    return (
-        "#[cfg(" not in canon
-        and "#[test" not in canon
-        and "::test]" not in canon
-        and "cfg_attr(" not in canon
-    )
+    return insp.get("has_test_attr") is False
 
 
 def _lookup_snapshot_ast_cache_entry(

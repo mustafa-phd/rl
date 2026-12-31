@@ -5,18 +5,15 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from verifier.core import crate_package_name, first_diagnostic_line, parse_workspace_members
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_dir, snapshot_is_file, snapshot_iterdir
 
 
-_FEATURE_MATRIX_CRATES: Tuple[str, ...] = ("ex-ast-core", "ex-guard-audit")
-
-
-def _discover_crate_features(exercises_dir: pathlib.Path, crate_name: str) -> List[str]:
-    """Return sorted non-`default` feature names declared in `exercises/<crate_name>/Cargo.toml`."""
-    manifest = exercises_dir / crate_name / "Cargo.toml"
+def _discover_crate_features(crate_dir: pathlib.Path) -> List[str]:
+    """Return sorted non-`default` feature names declared in `crate_dir/Cargo.toml`."""
+    manifest = crate_dir / "Cargo.toml"
     if not snapshot_is_file(manifest):
         return []
     try:
@@ -34,7 +31,7 @@ def build_exercises_clippy_matrix_commands(
     *,
     scoped_crates: Optional[Set[str]] = None,
 ) -> List[Tuple[str, List[str]]]:
-    """Build deterministic `--locked` per-crate and `ex-ast-core` feature-matrix Clippy commands.
+    """Build deterministic `--locked` per-crate and dynamic feature-matrix Clippy commands.
 
     All invocations share `exercises/target` via `--target-dir` to bound runtime and disk overhead.
     """
@@ -55,13 +52,12 @@ def build_exercises_clippy_matrix_commands(
     )
     if scoped_crates is not None:
         crate_dirs = [d for d in crate_dirs if d.name in scoped_crates]
-    pkg_names = sorted(
-        {
-            crate_package_name(d)
-            for d in crate_dirs
-            if snapshot_is_file(d / "Cargo.toml")
-        }
-    )
+    pkg_to_dir: Dict[str, pathlib.Path] = {
+        crate_package_name(d): d
+        for d in crate_dirs
+        if snapshot_is_file(d / "Cargo.toml")
+    }
+    pkg_names = sorted(pkg_to_dir)
 
     def _clippy_cmd(pkg: str, extra_args: List[str]) -> List[str]:
         return [
@@ -85,21 +81,23 @@ def build_exercises_clippy_matrix_commands(
     for pkg in pkg_names:
         commands.append((f"{pkg} (default)", _clippy_cmd(pkg, [])))
 
-    for matrix_pkg in _FEATURE_MATRIX_CRATES:
-        if matrix_pkg in pkg_names:
+    for pkg in pkg_names:
+        feats = _discover_crate_features(pkg_to_dir[pkg])
+        if not feats:
+            continue
+        commands.append(
+            (f"{pkg} (--no-default-features)", _clippy_cmd(pkg, ["--no-default-features"]))
+        )
+        for feat in feats:
             commands.append(
-                (f"{matrix_pkg} (--no-default-features)", _clippy_cmd(matrix_pkg, ["--no-default-features"]))
-            )
-            for feat in _discover_crate_features(exercises_dir, matrix_pkg):
-                commands.append(
-                    (
-                        f"{matrix_pkg} (--no-default-features --features {feat})",
-                        _clippy_cmd(matrix_pkg, ["--no-default-features", "--features", feat]),
-                    )
+                (
+                    f"{pkg} (--no-default-features --features {feat})",
+                    _clippy_cmd(pkg, ["--no-default-features", "--features", feat]),
                 )
-            commands.append(
-                (f"{matrix_pkg} (--all-features)", _clippy_cmd(matrix_pkg, ["--all-features"]))
             )
+        commands.append(
+            (f"{pkg} (--all-features)", _clippy_cmd(pkg, ["--all-features"]))
+        )
 
     return commands
 

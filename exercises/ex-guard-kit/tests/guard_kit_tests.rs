@@ -189,6 +189,158 @@ fn check_ct_trait_default_and_nested_bypasses() {
     )]);
 }
 
+#[cfg(feature = "taint")]
+fn check_reachability_and_loop_early_exit_hardening() {
+    use ex_guard_kit::{DrillContract, ParsedSource, reachable_private_helper_bodies};
+
+    // 1. Private-module `pub fn`, trait-impl methods, macro calls, fn pointers, and closures
+    //    passed to unknown helpers are all reachable via `reachable_private_helper_bodies`,
+    //    while public top-level/pub-mod fns, dead branches, and uninvoked closures are excluded.
+    let src = r#"
+        use priv_mod::priv_pub_helper as aliased_priv_pub;
+        mod priv_mod {
+            pub fn priv_pub_helper(x: usize) -> usize { x }
+        }
+        pub mod pub_mod {
+            pub fn truly_pub_helper(x: usize) -> usize { x }
+        }
+        pub fn top_pub_helper(x: usize) -> usize { x }
+        trait Step { fn trait_step(&self, x: usize) -> usize; }
+        struct S;
+        impl Step for S { fn trait_step(&self, x: usize) -> usize { x } }
+        fn macro_callee(x: usize) -> usize { x }
+        fn fn_ptr_callee(x: usize) -> usize { x }
+        fn closure_callee(x: usize) -> usize { x }
+        fn dead_callee(x: usize) -> usize { x }
+        fn uninvoked_callee(x: usize) -> usize { x }
+        macro_rules! invoke { ($f:ident, $x:expr) => { $f($x) }; }
+        pub fn entry(s: &S, x: usize) -> usize {
+            if false { let _ = dead_callee(x); }
+            let _uninvoked = || uninvoked_callee(x);
+            let _ = pub_mod::truly_pub_helper(x);
+            let _ = top_pub_helper(x);
+            let _ = aliased_priv_pub(x);
+            let _ = s.trait_step(x);
+            let _ = invoke!(macro_callee, x);
+            let f = fn_ptr_callee;
+            let _ = f(x);
+            unknown_hof(|| closure_callee(x))
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("parse reachability hardening sample");
+    let entry = parsed.fn_body("entry").expect("entry body");
+    let names: Vec<String> = reachable_private_helper_bodies(&parsed, &entry)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for expected in [
+        "priv_pub_helper",
+        "S::trait_step",
+        "macro_callee",
+        "fn_ptr_callee",
+        "closure_callee",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "expected `{expected}` in reachable_private_helper_bodies, got {names:?}"
+        );
+    }
+    for excluded in [
+        "truly_pub_helper",
+        "top_pub_helper",
+        "dead_callee",
+        "uninvoked_callee",
+    ] {
+        assert!(
+            !names.iter().any(|n| n == excluded),
+            "did not expect `{excluded}` in reachable_private_helper_bodies, got {names:?}"
+        );
+    }
+
+    // 2. Unified loop-early-exit DFS (`require_ct_eq_fn`) catches all 5 bypass forms.
+    let ct_contract = DrillContract::new("ct_hardening.rs").require_ct_eq_fn("ct_eq");
+    ct_contract.assert_rejects_bypasses(&[
+        (
+            "loop early exit in pub fn inside private inline mod",
+            r#"
+            mod hidden {
+                pub fn leaky(a: &[u8], b: &[u8]) -> u8 {
+                    for i in 0..a.len() { if a[i] != b[i] { return 1; } }
+                    0
+                }
+            }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = hidden::leaky(a, b);
+                for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop early exit in trait impl method",
+            r#"
+            trait Check { fn check(&self, a: &[u8], b: &[u8]) -> u8; }
+            struct S;
+            impl Check for S {
+                fn check(&self, a: &[u8], b: &[u8]) -> u8 {
+                    for i in 0..a.len() { if a[i] != b[i] { return 1; } }
+                    0
+                }
+            }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = S.check(a, b);
+                for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop early exit reached via macro invocation",
+            r#"
+            fn leaky(a: &[u8], b: &[u8]) -> u8 {
+                for i in 0..a.len() { if a[i] != b[i] { break; } }
+                0
+            }
+            macro_rules! run_it { ($a:expr, $b:expr) => { leaky($a, $b) }; }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = run_it!(a, b);
+                for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop early exit reached via function pointer value",
+            r#"
+            fn leaky(a: &[u8], b: &[u8]) -> u8 {
+                for i in 0..a.len() { if a[i] != b[i] { return 1; } }
+                0
+            }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let f: fn(&[u8], &[u8]) -> u8 = leaky;
+                let mut diff = f(a, b);
+                for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop early exit reached via closure passed to unknown helper",
+            r#"
+            fn leaky(a: &[u8], b: &[u8]) -> u8 {
+                for i in 0..a.len() { if a[i] != b[i] { return 1; } }
+                0
+            }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = invoke_cb(|| leaky(a, b));
+                for i in 0..a.len() { diff |= a[i] ^ b[i]; }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+    ]);
+}
+
 fn main() {
     #[cfg(feature = "verifier-audit")]
     {
@@ -204,6 +356,7 @@ fn main() {
     {
         check_reachability_o1_scaling();
         check_ct_trait_default_and_nested_bypasses();
+        check_reachability_and_loop_early_exit_hardening();
     }
     guard_kit::run_all();
     println!("ex-guard-kit self-tests: all groups passed.");

@@ -4,6 +4,9 @@
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+use super::{
+    bind_cond_let_ebpf_opt, call_is_add_trait_method, call_is_ufcs_data, call_is_unchecked_add_op,
+};
 use ex_ast_core::ast::{LexicalScopeStack, MacroIndex, MacroTokenItem};
 use ex_ast_core::shared::{
     ident_eq_raw, ident_to_owned_stripped, unwrap_expr, unwrap_expr_parens_groups,
@@ -58,42 +61,17 @@ impl EbpfTaint {
     }
 }
 
-pub(super) fn call_is_ufcs_data(func: &Expr) -> bool {
-    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
-        return false;
-    };
-    let Some(last) = ep.path.segments.last() else {
-        return false;
-    };
-    ident_eq_raw(&last.ident, "data") && (ep.qself.is_some() || ep.path.segments.len() >= 2)
-}
-
-fn call_is_trait_method(func: &Expr, method: &str, trait_name: &str) -> bool {
-    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
-        return false;
-    };
-    let Some(last) = ep.path.segments.last() else {
-        return false;
-    };
-    if !ident_eq_raw(&last.ident, method) {
-        return false;
+fn root_base_ident(mut expr: &Expr) -> Option<&syn::Ident> {
+    loop {
+        match unwrap_expr_parens_groups(expr) {
+            Expr::Field(ef) => expr = &ef.base,
+            Expr::Index(ei) => expr = &ei.expr,
+            Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
+                return Some(&ep.path.segments[0].ident);
+            }
+            _ => return None,
+        }
     }
-    ep.qself.is_some()
-        || ep
-            .path
-            .segments
-            .iter()
-            .rev()
-            .skip(1)
-            .any(|seg| ident_eq_raw(&seg.ident, trait_name))
-}
-
-pub(super) fn call_is_add_trait_method(func: &Expr) -> bool {
-    call_is_trait_method(func, "add", "Add")
-}
-
-pub(super) fn call_is_add_assign_trait_method(func: &Expr) -> bool {
-    call_is_trait_method(func, "add_assign", "AddAssign")
 }
 
 pub(super) fn expr_is_data_tainted(
@@ -196,7 +174,7 @@ fn apply_ebpf_assign_value(
                 }
             });
         }
-        Expr::Field(_) => {
+        Expr::Field(_) | Expr::Index(_) => {
             if let Some((root_ident, indices)) = collect_tuple_field_chain(lhs) {
                 with_stripped_ident(root_ident, |name| {
                     if let Some(slot) = tainted.lookup_str_mut(name) {
@@ -205,6 +183,16 @@ fn apply_ebpf_assign_value(
                         let mut root = EbpfTaint::Clean;
                         assign_tuple_slot(&mut root, &indices, rhs_taint, monotonic);
                         tainted.bind(name.to_owned(), root);
+                    }
+                });
+            } else if !rhs_taint.is_clean()
+                && let Some(root_ident) = root_base_ident(lhs)
+            {
+                with_stripped_ident(root_ident, |name| {
+                    if let Some(slot) = tainted.lookup_str_mut(name) {
+                        slot.merge_in_place(EbpfTaint::Tainted);
+                    } else {
+                        tainted.bind(name.to_owned(), EbpfTaint::Tainted);
                     }
                 });
             }
@@ -267,8 +255,11 @@ fn expr_taint_opt(
     match unwrap_expr(expr) {
         Expr::MethodCall(mc) => {
             let is_data = mc.args.is_empty() && ident_eq_raw(&mc.method, "data");
+            let is_add_like = ident_eq_raw(&mc.method, "add")
+                || ident_eq_raw(&mc.method, "wrapping_add")
+                || ident_eq_raw(&mc.method, "unchecked_add");
             let is_tainted_add = mc.args.len() == 1
-                && ident_eq_raw(&mc.method, "add")
+                && is_add_like
                 && (expr_is_data_tainted_opt(&mc.receiver, tainted, macro_index, monotonic)
                     || expr_is_data_tainted_opt(&mc.args[0], tainted, macro_index, monotonic));
             if is_data || is_tainted_add {
@@ -279,7 +270,8 @@ fn expr_taint_opt(
         }
         Expr::Call(ec) => {
             let is_ufcs_data = call_is_ufcs_data(&ec.func) && ec.args.len() == 1;
-            let is_tainted_add = call_is_add_trait_method(&ec.func)
+            let is_tainted_add = (call_is_add_trait_method(&ec.func)
+                || call_is_unchecked_add_op(&ec.func).is_some())
                 && ec.args.len() == 2
                 && (expr_is_data_tainted_opt(&ec.args[0], tainted, macro_index, monotonic)
                     || expr_is_data_tainted_opt(&ec.args[1], tainted, macro_index, monotonic));
@@ -312,18 +304,43 @@ fn expr_taint_opt(
                 .map(|e| expr_taint_opt(e, tainted, macro_index, monotonic))
                 .collect(),
         )),
-        Expr::Field(ef) => {
-            let Member::Unnamed(idx) = &ef.member else {
-                return EbpfTaint::Clean;
-            };
-            match expr_taint_opt(&ef.base, tainted, macro_index, monotonic) {
-                EbpfTaint::Tuple(elems) => elems
-                    .get(idx.index as usize)
-                    .map_or(EbpfTaint::Clean, EbpfTaint::share),
-                EbpfTaint::Tainted => EbpfTaint::Tainted,
-                EbpfTaint::Clean => EbpfTaint::Clean,
+        Expr::Field(ef) => match (
+            &ef.member,
+            expr_taint_opt(&ef.base, tainted, macro_index, monotonic),
+        ) {
+            (Member::Unnamed(idx), EbpfTaint::Tuple(elems)) => elems
+                .get(idx.index as usize)
+                .map_or(EbpfTaint::Clean, EbpfTaint::share),
+            (Member::Unnamed(_) | Member::Named(_), EbpfTaint::Tainted) => EbpfTaint::Tainted,
+            _ => EbpfTaint::Clean,
+        },
+        Expr::Index(ei) => expr_taint_opt(&ei.expr, tainted, macro_index, monotonic),
+        Expr::Struct(es) => {
+            let hit = es
+                .fields
+                .iter()
+                .any(|f| !expr_taint_opt(&f.expr, tainted, macro_index, monotonic).is_clean())
+                || es.rest.as_deref().is_some_and(|r| {
+                    !expr_taint_opt(r, tainted, macro_index, monotonic).is_clean()
+                });
+            if hit {
+                EbpfTaint::Tainted
+            } else {
+                EbpfTaint::Clean
             }
         }
+        Expr::Array(ea) => {
+            if ea
+                .elems
+                .iter()
+                .any(|e| !expr_taint_opt(e, tainted, macro_index, monotonic).is_clean())
+            {
+                EbpfTaint::Tainted
+            } else {
+                EbpfTaint::Clean
+            }
+        }
+        Expr::Repeat(er) => expr_taint_opt(&er.expr, tainted, macro_index, monotonic),
         Expr::Block(eb) => block_taint_opt(&eb.block, tainted, macro_index, monotonic),
         Expr::Unsafe(eu) => block_taint_opt(&eu.block, tainted, macro_index, monotonic),
         Expr::Async(ea) => block_taint_opt(&ea.block, tainted, macro_index, monotonic),
@@ -520,7 +537,7 @@ fn bind_ebpf_taint_pat(pat: &Pat, taint: &EbpfTaint, tainted: &mut LexicalScopeS
     }
 }
 
-fn bind_ebpf_pat_opt(
+pub(super) fn bind_ebpf_pat_opt(
     pat: &Pat,
     init_expr: &Expr,
     tainted: &mut LexicalScopeStack<EbpfTaint>,
@@ -563,28 +580,5 @@ fn bind_ebpf_pat_opt(
             let taint = expr_taint_opt(init_expr, tainted, macro_index, false);
             bind_ebpf_taint_pat(pat, &taint, tainted);
         }
-    }
-}
-
-pub(super) fn bind_cond_let_ebpf(
-    cond: &Expr,
-    tainted: &mut LexicalScopeStack<EbpfTaint>,
-    macro_index: &MacroIndex,
-) {
-    bind_cond_let_ebpf_opt(cond, tainted, Some(macro_index));
-}
-
-fn bind_cond_let_ebpf_opt(
-    cond: &Expr,
-    tainted: &mut LexicalScopeStack<EbpfTaint>,
-    macro_index: Option<&MacroIndex>,
-) {
-    match unwrap_expr_parens_groups(cond) {
-        Expr::Let(el) => bind_ebpf_pat_opt(&el.pat, &el.expr, tainted, macro_index),
-        Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
-            bind_cond_let_ebpf_opt(&eb.left, tainted, macro_index);
-            bind_cond_let_ebpf_opt(&eb.right, tainted, macro_index);
-        }
-        _ => {}
     }
 }
