@@ -160,6 +160,13 @@ fn auth_and_hardening_specs() -> Vec<SnippetSpec<'static>> {
             &["pub struct MiniVault"],
         )
         .with_raw_only(),
+        SnippetSpec::new(
+            "l53b_expiry_vault",
+            "03b-api-keys-and-modern-access-methods.md",
+            &["pub struct ExpiryVault"],
+        )
+        .with_replacements(&[("mod expiry_vault {", "pub(crate) mod expiry_vault {")])
+        .with_module_and_run_from("let mut leases = expiry_vault::ExpiryVault::new();"),
     ]
 }
 

@@ -554,16 +554,20 @@ pub fn try_decode_zero_copy(
 
 وبعد أي خطأ قاتل أو بتر عند نهاية التدفق، يفرّغ المفكّك المخزن وينتقل نهائيًا إلى حالة التسمّم (`DecoderState::Poisoned`)، فتُرفض جميع الاستدعاءات اللاحقة على `push` و `next_frame` و `finish` عبر `Err(DecodeError::Poisoned)` لمنع تهريب الإطارات.
 
-*(يعرض المقطع التالي نموذجًا تعليميًا مبسّطًا لآلة التسمّم وعدّاد الإطارات الفارغة، بينما يتوفّر التنفيذ التراكمي الكامل بواجهات `push`/`next_frame`/`finish` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).*
+*(يعرض المقطعان التاليان نموذجين تعليميين مترابطين: الأول لآلة التسمّم وفحص الترويسة وعدّاد الإطارات الفارغة، والثاني لسقف التغذية وكشف البتر عند نهاية التدفق، بينما يتوفّر التنفيذ التراكمي الكامل بواجهات `push`/`next_frame`/`finish` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`).*
+
+أولًا، يطبّق `MiniDecoder` فحص الترويسة الصارم (الإصدار، الأعلام المحجوزة، سقف الحجم، وعدّاد الإطارات الفارغة المتتالية `MAX_CONSECUTIVE_EMPTY_FRAMES`)، ويستدعي `self.poison(...)` فور أي مخالفة بحيث تُغلق الآلة نهائيًا وترفض كل استدعاء لاحق بـ `MiniError::Poisoned`:
 
 ```rust,lib
 const MAX_PAYLOAD: usize = 1024;
 const MAX_CONSECUTIVE_EMPTY_FRAMES: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiniState {
     ReadingHeader,
     Poisoned,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MiniError {
     Poisoned,
@@ -571,34 +575,23 @@ pub enum MiniError {
     ReservedFlagsSet,
     BodyTooLarge,
     EmptyFrameFlood,
-    TruncatedAtEof,
 }
+
 pub struct MiniDecoder {
-    buf: Vec<u8>,
-    pos: usize,
     empty_run: usize,
     state: MiniState,
 }
+
 impl MiniDecoder {
     pub fn new() -> Self {
-        Self { buf: Vec::new(), pos: 0, empty_run: 0, state: MiniState::ReadingHeader }
+        Self { empty_run: 0, state: MiniState::ReadingHeader }
     }
+
     fn poison(&mut self, error: MiniError) -> MiniError {
-        self.buf.clear();
-        self.pos = 0;
         self.state = MiniState::Poisoned;
         error
     }
-    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), MiniError> {
-        if self.state == MiniState::Poisoned {
-            return Err(MiniError::Poisoned);
-        }
-        if self.buf.len().saturating_add(chunk.len()) > 4 + MAX_PAYLOAD {
-            return Err(self.poison(MiniError::BodyTooLarge));
-        }
-        self.buf.extend_from_slice(chunk);
-        Ok(())
-    }
+
     pub fn validate_header(&mut self, header: [u8; 4]) -> Result<usize, MiniError> {
         if self.state == MiniState::Poisoned {
             return Err(MiniError::Poisoned);
@@ -623,19 +616,69 @@ impl MiniDecoder {
         }
         Ok(payload_len)
     }
-    pub fn finish(&mut self) -> Result<(), MiniError> {
-        if self.state == MiniState::Poisoned {
-            return Err(MiniError::Poisoned);
+}
+```
+
+يُغلق `MiniDecoder` كل مسار خطأ في الترويسة عبر `self.poison(...)` بحيث يتحوّل أي استدعاء لاحق فورًا إلى `MiniError::Poisoned`، ويُعيد تصفير `empty_run` عند وصول أول إطار غير فارغ لصدّ إغراق الإطارات الفارغة دون تعطيل الاتصالات السليمة.
+
+#### حراسة سعة المخزن ونهاية التدفق (`StreamBufferGuard`)
+
+بعد تأمين فحص الترويسة، نحتاج إلى بوابة مستقلّة تحرس المخزن المؤقّت أثناء تغذية البايتات الخام عبر `feed` وتتحقّق من نظافة الإغلاق عند نهاية التدفق عبر `finish`.
+
+إذا تجاوز الحجم `4 + MAX_PAYLOAD` أو بقيت بايتات مبتورة غير مستهلكة عند `EOF`، يفرّغ `StreamBufferGuard` المخزن بـ `buf.clear()` ويسمّم الحالة فورًا (`BufferError::TruncatedAtEof` أو `BufferError::BodyTooLarge`) لمنع إعادة استخدام محلّل تالف:
+
+```rust,lib
+const MAX_FRAME_BYTES: usize = 4 + 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferError {
+    Poisoned,
+    BodyTooLarge,
+    TruncatedAtEof,
+}
+
+pub struct StreamBufferGuard {
+    buf: Vec<u8>,
+    pos: usize,
+    poisoned: bool,
+}
+
+impl StreamBufferGuard {
+    pub fn new() -> Self {
+        Self { buf: Vec::new(), pos: 0, poisoned: false }
+    }
+
+    fn poison(&mut self, error: BufferError) -> BufferError {
+        self.buf.clear();
+        self.pos = 0;
+        self.poisoned = true;
+        error
+    }
+
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<(), BufferError> {
+        if self.poisoned {
+            return Err(BufferError::Poisoned);
+        }
+        if self.buf.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+            return Err(self.poison(BufferError::BodyTooLarge));
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<(), BufferError> {
+        if self.poisoned {
+            return Err(BufferError::Poisoned);
         }
         if self.pos == self.buf.len() {
             return Ok(());
         }
-        Err(self.poison(MiniError::TruncatedAtEof))
+        Err(self.poison(BufferError::TruncatedAtEof))
     }
 }
 ```
 
-**لماذا نجمع قواعد التسمّم في آلة حالة واحدة؟** توحيد الحالة داخل `FrameDecoder` (ونموذجه التعليمي `MiniDecoder`) يمنع تباين الحالة بين فحص الترويسة وعدّاد الإطارات الفارغة ونهاية التدفق: فكل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
+**لماذا نجمع قواعد التسمّم في آلة حالة صارمة؟** في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs) تتّحد مسؤوليتا فحص الترويسة (`MiniDecoder`) وحراسة المخزن ونهاية التدفق (`StreamBufferGuard`) داخل حالة واحدة: كل خطأ قاتل يمرّ عبر `self.poison(...)` ليفرّغ المخزن ويغلق الآلة نهائيًا (`Fail-Closed`)، فتستحيل إعادة استخدام محلّل تالف أو تهريب إطار عبر بقايا بايتات مبتورة.
 
 ### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 

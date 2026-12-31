@@ -537,31 +537,28 @@ println!("first={first}, second={second}");
 
 قبول `&mut [MaybeUninit<u8>]` فقط يرفض تمرير أي مؤشر خام مثل `NonNull::dangling()` وقت الترجمة (`E0308`) ويربط عمر `&mut T` و`rest` بعمر `buf`، بينما تفصل `split_at_mut(end)` موضع `head` عن `rest` بالكامل فتظل `first` و`second` حيّتين معًا بسلامة تامة تحت `Miri`، ويمنع `T: Copy` تسريب الهدّامات.
 
-وفي الخطوة الأخيرة نغلف الكتلة المخصّصة على الكومة داخل وحدة خاصة (`mod owned_arena`) بحقول خاصة تفرض ثوابته داخليًا: تعالج حالة السعة الصفرية (`bytes == 0`) عبر `NonNull::dangling()` دون استدعاء `std::alloc::alloc` (إذ إن تخصيص `0` بايت عبر `alloc` يسبّب سلوكًا غير معرّف `UB` فوريًا).
+وفي الخطوة الأخيرة نفصل مسؤولية الساحة المملوكة على الكومة إلى طبقتين واضحتين تفرضان ثوابت السلامة كلٌّ على حدة (راجع التنفيذ الكامل الذي يجمعهما في `BumpArena` مع اختبارات `compile_fail` و`Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)).
 
-كما تحمي `Drop` بشرط `self.cap > 0` قبل `dealloc` مع `reset(&mut self)` (راجع التنفيذ الكامل لـ `alloc_from` و `BumpArena` واختبارات `compile_fail` و `Miri` في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs)):
+أولًا، نُغلف امتلاك الكتلة الخام داخل وحدة خاصة (`mod owned_slab`) بحقول خاصة (`ptr` و`cap`) حتى لا تستطيع أي شيفرة آمنة تزوير المؤشّر أو تغيير السعة: تعالج `with_capacity` حالة السعة الصفرية (`bytes == 0`) بإعادة `NonNull::dangling()` دون استدعاء `std::alloc::alloc` (إذ إن تخصيص `0` بايت عبر `alloc` يسبّب سلوكًا غير معرّف `UB` فوريًا)، كما تحمي `Drop` بشرط `self.cap == 0` قبل استدعاء `dealloc`:
 
 ```rust
-mod owned_arena {
+mod owned_slab {
     use std::{
         alloc::{Layout, alloc, dealloc, handle_alloc_error},
-        cell::Cell,
         ptr::NonNull,
     };
 
-    pub struct OwnedArena {
+    pub struct OwnedSlab {
         ptr: NonNull<u8>,
         cap: usize,
-        cursor: Cell<usize>,
     }
 
-    impl OwnedArena {
+    impl OwnedSlab {
         pub fn with_capacity(bytes: usize) -> Self {
             if bytes == 0 {
                 return Self {
                     ptr: NonNull::dangling(),
                     cap: 0,
-                    cursor: Cell::new(0),
                 };
             }
             let layout = Layout::array::<u8>(bytes).expect("valid arena layout");
@@ -570,33 +567,15 @@ mod owned_arena {
             let Some(ptr) = NonNull::new(raw) else {
                 handle_alloc_error(layout);
             };
-            Self {
-                ptr,
-                cap: bytes,
-                cursor: Cell::new(0),
-            }
+            Self { ptr, cap: bytes }
         }
 
-        pub fn used(&self) -> usize {
-            self.cursor.get()
-        }
-
-        pub fn reserve_bytes(&self, len: usize) -> Option<usize> {
-            let start = self.cursor.get();
-            let end = start.checked_add(len)?;
-            if end > self.cap {
-                return None;
-            }
-            self.cursor.set(end);
-            Some(start)
-        }
-
-        pub fn reset(&mut self) {
-            *self.cursor.get_mut() = 0;
+        pub fn capacity(&self) -> usize {
+            self.cap
         }
     }
 
-    impl Drop for OwnedArena {
+    impl Drop for OwnedSlab {
         fn drop(&mut self) {
             if self.cap == 0 {
                 return;
@@ -608,19 +587,59 @@ mod owned_arena {
     }
 }
 
-use owned_arena::OwnedArena;
-
-let empty_arena = OwnedArena::with_capacity(0);
-assert_eq!(empty_arena.used(), 0);
-
-let mut arena = OwnedArena::with_capacity(64);
-assert_eq!(arena.reserve_bytes(24), Some(0));
-assert_eq!(arena.used(), 24);
-arena.reset();
-assert_eq!(arena.used(), 0);
+let empty_slab = owned_slab::OwnedSlab::with_capacity(0);
+assert_eq!(empty_slab.capacity(), 0);
+let heap_slab = owned_slab::OwnedSlab::with_capacity(64);
+assert_eq!(heap_slab.capacity(), 64);
 ```
 
-تجمع `OwnedArena` داخل `mod owned_arena` ثلاثة ضمانات سلامة معًا: إخفاء `ptr` و`cap` و`cursor` يمنع أي شيفرة آمنة من تزوير المؤشّر أو تجاوز السعة، وفحص `bytes == 0` يعيد `NonNull::dangling()` ويتخطّى `alloc` و`dealloc` لمنع السلوك غير المعرّف عند السعة الصفرية، ويشترط `reset(&mut self)` مرجعًا حصريًا فيمنع تصفير المؤشّر ما دامت أي مراجع مخصّصة حيّة.
+بإخفاء `ptr` و`cap` داخل `mod owned_slab` وتخطّي `alloc` و`dealloc` عند السعة الصفرية، يصبح دورة حياة الذاكرة محصّنة تمامًا ضد التخصيص الصفري والتحرير المزدوج.
+
+ثانيًا، نضيف فوق هذه الكتلة منطق **مؤشّر الدفع (`BumpCursor`)** بصفر `unsafe`: يعتمد `reserve_bytes(&self, len)` على `Cell<usize>` لتقديم الإزاحة بمرجع مشترك مع حماية الفيضان عبر `checked_add`، بينما يشترط **`reset(&mut self)`** مرجعًا حصريًا فيمنع المترجم تصفير المؤشّر ما دامت أي مراجع مخصّصة من الساحة لا تزال حيّة:
+
+```rust
+use std::cell::Cell;
+
+struct BumpCursor {
+    cap: usize,
+    cursor: Cell<usize>,
+}
+
+impl BumpCursor {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            cursor: Cell::new(0),
+        }
+    }
+
+    fn used(&self) -> usize {
+        self.cursor.get()
+    }
+
+    fn reserve_bytes(&self, len: usize) -> Option<usize> {
+        let start = self.cursor.get();
+        let end = start.checked_add(len)?;
+        if end > self.cap {
+            return None;
+        }
+        self.cursor.set(end);
+        Some(start)
+    }
+
+    fn reset(&mut self) {
+        *self.cursor.get_mut() = 0;
+    }
+}
+
+let mut bump = BumpCursor::new(64);
+assert_eq!(bump.reserve_bytes(24), Some(0));
+assert_eq!(bump.used(), 24);
+bump.reset();
+assert_eq!(bump.used(), 0);
+```
+
+فصل ملكية الكتلة الخام (`OwnedSlab`) عن حركة المؤشّر وإعادة التصفير (`BumpCursor`) يجعل كل ثابت سلامة واضحًا ومستقلًّا: `unsafe` محصور فقط في `alloc`/`dealloc` المحميين بشرط `cap > 0`، بينما يتولّى نظام الاستعارة حماية `reset(&mut self)` بصفر كلفة تشغيلية.
 
 ---
 

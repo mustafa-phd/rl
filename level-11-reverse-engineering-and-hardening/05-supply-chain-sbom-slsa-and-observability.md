@@ -569,24 +569,10 @@ pub mod rel {
 
 **لماذا نختم `BundleState` داخل `mod sealed`؟** يحصر الختم حالات الإصدار داخل الوحدة، ويحمل `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`) فتستحيل صناعتهما من الخارج قبل فحص `BuildPolicy` في الخطوة التالية.
 
-ثانيًا، ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق `DSSE PAE` لرفض أي حزمة مزوّرة مثل `"backdoor"` أو محاولة حقن `\0` بين الحقول (والتنفيذ المختوم الكامل لـ `Artifact` و`TrustedRootPolicy` بتوقيع Ed25519 في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) و[`verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs)):
+ثانيًا، نؤطّر حقول الإثبات حتميًا داخل ظرف `DSSE PAE` قبل أي توقيع أو تحقق عبر `encode_policy_pae`: فكتابة عدد الحقول ثم طول كل حقل بـ `u64` تمنع تمامًا تصادم حقن `\0` بين اسم الحزمة والمُصدِر (`["edge-gw\0gha", ""]` مقابل `["edge-gw", "gha"]`):
 
 ```rust
-// [خارجي: يتطلب حزمة ed25519-dalek]
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PolicyError {
-    UntrustedIssuer,
-    ForgedAttestation,
-}
-
-struct TrustedRootPolicy<'a> {
-    trusted_issuer: &'a str,
-    verifying_key: VerifyingKey,
-}
 
 fn encode_policy_pae(fields: &[&str]) -> Vec<u8> {
     let mut payload = Vec::new();
@@ -607,6 +593,41 @@ fn encode_policy_pae(fields: &[&str]) -> Vec<u8> {
     pae
 }
 
+assert_ne!(
+    encode_policy_pae(&["edge-gw", "gha"]),
+    encode_policy_pae(&["edge-gw\0gha", ""]),
+);
+```
+
+ثالثًا، ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق البايتات المؤطَّرة لرفض أي مُصدِر غير موثوق (`UntrustedIssuer`) أو حزمة مزوّرة مثل `"backdoor"` (`ForgedAttestation`).
+
+للاطلاع على التنفيذ المختوم الكامل لـ `Artifact` و`TrustedRootPolicy` بتوقيع Ed25519، راجع [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) و[`verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs):
+
+```rust
+// [خارجي: يتطلب حزمة ed25519-dalek]
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicyError {
+    UntrustedIssuer,
+    ForgedAttestation,
+}
+
+struct TrustedRootPolicy<'a> {
+    trusted_issuer: &'a str,
+    verifying_key: VerifyingKey,
+}
+
+fn frame_pair(artifact_name: &str, issuer: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"DSSEv1 29 application/vnd.in-toto+json ");
+    for field in [artifact_name, issuer] {
+        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        out.extend_from_slice(field.as_bytes());
+    }
+    out
+}
+
 fn verify(
     policy: &TrustedRootPolicy<'_>,
     artifact_name: &str,
@@ -616,7 +637,7 @@ fn verify(
     if issuer != policy.trusted_issuer {
         return Err(PolicyError::UntrustedIssuer);
     }
-    let pae = encode_policy_pae(&[artifact_name, issuer]);
+    let pae = frame_pair(artifact_name, issuer);
     policy
         .verifying_key
         .verify_strict(&pae, signature)
@@ -630,7 +651,7 @@ fn demo_policy() {
         trusted_issuer: "gha",
         verifying_key: signing_key.verifying_key(),
     };
-    let valid_pae = encode_policy_pae(&["edge-gw", "gha"]);
+    let valid_pae = frame_pair("edge-gw", "gha");
     let signature = signing_key.sign(&valid_pae);
 
     assert_eq!(verify(&policy, "edge-gw", "gha", &signature), Ok(()));
@@ -638,18 +659,10 @@ fn demo_policy() {
         verify(&policy, "backdoor", "gha", &signature),
         Err(PolicyError::ForgedAttestation),
     );
-
-    // منع تصادم حقن NUL بين اسم الحزمة والمُصدِر
-    let nul_pae = encode_policy_pae(&["edge-gw\0gha", ""]);
-    let nul_sig = signing_key.sign(&nul_pae);
-    assert_eq!(
-        verify(&policy, "edge-gw", "gha", &nul_sig),
-        Err(PolicyError::ForgedAttestation),
-    );
 }
 ```
 
-**كيف تحمي `TrustedRootPolicy` بوابة النشر؟** تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer` (`PolicyError::UntrustedIssuer`)، ثم تؤطّر الحقول داخل `encode_policy_pae` (عدد الحقول + طول كل حقل بـ `u64` داخل ظرف `DSSE PAE`) وتفحص توقيع `Ed25519` عبر `verify_strict`؛ فتُرفض الحزمة المزوّرة `"backdoor"` وكذلك أي محاولة حقن `\0` بين الحقول بخطأ `PolicyError::ForgedAttestation`.
+**كيف تحمي `TrustedRootPolicy` بوابة النشر؟** يضمن التأطير الحتمي بالأطوال (`encode_policy_pae`) عدم تصادم الحقول عبر حقن `\0`، ثم تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer` (`PolicyError::UntrustedIssuer`) وتفحص توقيع `Ed25519` عبر `verify_strict`؛ فتُرفض الحزمة المزوّرة `"backdoor"` بخطأ `PolicyError::ForgedAttestation`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<S: ArtifactState>` من `Unverified` إلى `ProvenanceVerified`).
 - **ترويسة التتبع على المكدّس (`telemetry.rs`):** يعالج [`examples/level-11-security/src/telemetry.rs`](../examples/level-11-security/src/telemetry.rs) سياق التتبع الموزَّع عبر `TraceContext` و`TraceparentHeader` بلا تخصيص كومة.

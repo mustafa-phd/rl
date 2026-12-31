@@ -334,7 +334,6 @@ fn l91_extracted_mini_decoder_enforces_poisoning_and_empty_frame_flood_cap() {
         Err(MiniError::EmptyFrameFlood)
     );
     assert_eq!(dec.validate_header([1, 0, 0, 2]), Err(MiniError::Poisoned));
-    assert_eq!(dec.finish(), Err(MiniError::Poisoned));
 
     let mut bad_ver = MiniDecoder::new();
     assert_eq!(
