@@ -327,23 +327,37 @@ impl EdgeCache {
             self.objects.remove(&key);
             return false;
         };
-        let Some(fresh_deadline) = FutureDeadline::after(effective_now, ttl) else {
-            self.in_flight.remove(&key);
-            return false;
-        };
-        let fresh_until = fresh_deadline.as_unix();
         let swr_window = if directives.must_revalidate || directives.proxy_revalidate {
             0
         } else {
             directives.stale_while_revalidate
         };
-        let Some(swr_until) = fresh_until.checked_add(swr_window) else {
-            self.in_flight.remove(&key);
-            return false;
+        let (fresh_until, swr_until) = if ttl == 0 {
+            if swr_window == 0 {
+                self.in_flight.remove(&key);
+                self.objects.remove(&key);
+                return false;
+            }
+            let Some(swr_deadline) = FutureDeadline::after(effective_now, swr_window) else {
+                self.in_flight.remove(&key);
+                return false;
+            };
+            (effective_now, swr_deadline.as_unix())
+        } else {
+            let Some(fresh_deadline) = FutureDeadline::after(effective_now, ttl) else {
+                self.in_flight.remove(&key);
+                return false;
+            };
+            let fresh_until = fresh_deadline.as_unix();
+            let Some(swr_until) = fresh_until.checked_add(swr_window) else {
+                self.in_flight.remove(&key);
+                return false;
+            };
+            (fresh_until, swr_until)
         };
-        let now = self.clock.observe(effective_now);
         self.in_flight.remove(&key);
-        self.objects
+        let inserted = self
+            .objects
             .insert(
                 key,
                 CachedObject {
@@ -352,9 +366,13 @@ impl EdgeCache {
                     swr_until,
                 },
                 swr_until,
-                now,
+                effective_now,
             )
-            .is_ok()
+            .is_ok();
+        if inserted {
+            let _ = self.clock.observe(effective_now);
+        }
+        inserted
     }
 }
 

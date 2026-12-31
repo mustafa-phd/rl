@@ -168,7 +168,6 @@ impl StatefulFirewall {
         if FutureDeadline::after(effective_now, self.linger_ttl_secs).is_none() {
             return FirewallAction::Deny;
         }
-        let now = self.clock.observe(effective_now);
         if pkt.tuple.proto == TransportProto::Tcp && TcpFlags::classify(pkt).is_none() {
             return FirewallAction::Deny;
         }
@@ -176,40 +175,46 @@ impl StatefulFirewall {
         let idle_ttl = self.idle_ttl_secs;
         let linger_ttl = self.linger_ttl_secs;
         let rev = reverse_tuple(pkt.tuple);
-        if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(rev, now) {
-            let mut meta = *entry.get();
+        if let Some(existing) = self.conntrack.get_live(&rev, effective_now) {
+            let mut meta = *existing;
             let Some(next_expiry) = Self::apply_existing_flow(
                 idle_ttl,
                 linger_ttl,
                 &mut meta,
                 pkt,
                 FlowDirection::ResponderToInitiator,
-                now,
+                effective_now,
             ) else {
                 return FirewallAction::Deny;
             };
-            *entry.get_mut() = meta;
-            if let Some(exp) = next_expiry {
-                let _ = entry.update_expiry(Some(exp));
+            let observed = self.clock.observe(effective_now);
+            if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(rev, observed) {
+                *entry.get_mut() = meta;
+                if let Some(exp) = next_expiry {
+                    let _ = entry.update_expiry(Some(exp));
+                }
             }
             return FirewallAction::Allow;
         }
 
-        if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(pkt.tuple, now) {
-            let mut meta = *entry.get();
+        if let Some(existing) = self.conntrack.get_live(&pkt.tuple, effective_now) {
+            let mut meta = *existing;
             let Some(next_expiry) = Self::apply_existing_flow(
                 idle_ttl,
                 linger_ttl,
                 &mut meta,
                 pkt,
                 FlowDirection::InitiatorToResponder,
-                now,
+                effective_now,
             ) else {
                 return FirewallAction::Deny;
             };
-            *entry.get_mut() = meta;
-            if let Some(exp) = next_expiry {
-                let _ = entry.update_expiry(Some(exp));
+            let observed = self.clock.observe(effective_now);
+            if let TtlEntry::Occupied(mut entry) = self.conntrack.entry_live(pkt.tuple, observed) {
+                *entry.get_mut() = meta;
+                if let Some(exp) = next_expiry {
+                    let _ = entry.update_expiry(Some(exp));
+                }
             }
             return FirewallAction::Allow;
         }
@@ -237,12 +242,13 @@ impl StatefulFirewall {
                         initiator_direction: pkt.direction,
                     },
                     idle_deadline.as_unix(),
-                    now,
+                    effective_now,
                 )
                 .is_err()
             {
                 return FirewallAction::Deny;
             }
+            let _ = self.clock.observe(effective_now);
         }
         decision
     }

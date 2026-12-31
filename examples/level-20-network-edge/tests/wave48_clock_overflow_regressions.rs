@@ -3,12 +3,16 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, EdgeQueue};
+use level_20_network_edge::http_edge::{Http2ResetGuard, HttpEdgeError};
 use level_20_network_edge::ip_link::{
-    DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, MacAddr, NatMode, NatTable, NeighborCache,
-    NeighborState, TransportProto,
+    DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, Ipv4Cidr, MacAddr, NatMode, NatTable,
+    NeighborCache, NeighborState, TransportProto,
 };
 use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosStage, MqttQosTracker, RpcMqttError};
 use level_20_network_edge::transport::{QuicConnection, TransportError};
+use level_20_network_edge::zero_trust_security::{
+    FirewallAction, FirewallRule, PacketMeta, StatefulFirewall, TrafficDirection,
+};
 
 #[test]
 fn neighbor_cache_upsert_dynamic_rejects_overflow_and_zero_ttl_without_poisoning() {
@@ -333,4 +337,211 @@ fn dhcp_lease_table_synchronizes_generation_and_preserves_pool() {
         .unwrap();
     assert_eq!(lease2.ip(), ip1);
     assert_eq!(table.active_lease("client-2", 1_025), Some(&lease2));
+}
+
+#[test]
+fn stateful_firewall_evaluate_denials_never_poison_clock_or_wipe_live_flows() {
+    let allowed_cidr = Ipv4Cidr::new(Ipv4Addr::new(93, 184, 216, 0), 24).unwrap();
+    let idle_ttl = 60u64;
+    let mut fw = StatefulFirewall::with_capacity(
+        vec![FirewallRule {
+            direction: TrafficDirection::Egress,
+            proto: TransportProto::Udp,
+            dst_cidr: allowed_cidr,
+            dst_port: 53,
+            action: FirewallAction::Allow,
+        }],
+        idle_ttl,
+        1,
+        ttl_store::OverflowPolicy::RejectOnFull,
+    );
+
+    let legit_tuple = FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, 0, 5),
+        src_port: 40_000,
+        dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+        dst_port: 53,
+        proto: TransportProto::Udp,
+    };
+    let legit_reply = FiveTuple {
+        src_ip: legit_tuple.dst_ip,
+        src_port: legit_tuple.dst_port,
+        dst_ip: legit_tuple.src_ip,
+        dst_port: legit_tuple.src_port,
+        proto: TransportProto::Udp,
+    };
+    let denied_tuple = FiveTuple {
+        src_ip: Ipv4Addr::new(198, 51, 100, 99),
+        src_port: 12_345,
+        dst_ip: Ipv4Addr::new(10, 0, 0, 5),
+        dst_port: 22,
+        proto: TransportProto::Tcp,
+    };
+
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Egress,
+                tuple: legit_tuple,
+                tcp_syn: false,
+                tcp_ack: false,
+                tcp_fin_or_rst: false,
+            },
+            1_000,
+        ),
+        FirewallAction::Allow
+    );
+    assert_eq!(fw.active_connections(), 1);
+
+    let poison_ts = u64::MAX - idle_ttl;
+    // 1) Denied ingress packet at u64::MAX - idle_ttl must not advance clock or wipe live flow.
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Ingress,
+                tuple: denied_tuple,
+                tcp_syn: true,
+                tcp_ack: false,
+                tcp_fin_or_rst: false,
+            },
+            poison_ts,
+        ),
+        FirewallAction::Deny
+    );
+    // 2) Invalid TCP flags (SYN+FIN) at poison_ts must not advance clock.
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Egress,
+                tuple: denied_tuple,
+                tcp_syn: true,
+                tcp_ack: false,
+                tcp_fin_or_rst: true,
+            },
+            poison_ts,
+        ),
+        FirewallAction::Deny
+    );
+    // 3) Non-BareSyn TCP packet at poison_ts must not advance clock.
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Egress,
+                tuple: denied_tuple,
+                tcp_syn: false,
+                tcp_ack: true,
+                tcp_fin_or_rst: false,
+            },
+            poison_ts,
+        ),
+        FirewallAction::Deny
+    );
+    // 4) Capacity-rejected new allowed flow at t=1_010 must not advance clock or evict live flow.
+    let second_allowed = FiveTuple {
+        src_port: 40_001,
+        ..legit_tuple
+    };
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Egress,
+                tuple: second_allowed,
+                tcp_syn: false,
+                tcp_ack: false,
+                tcp_fin_or_rst: false,
+            },
+            1_010,
+        ),
+        FirewallAction::Deny
+    );
+
+    // Live flow and clock remain intact: reply at t=1_020 is still allowed.
+    assert_eq!(fw.active_connections(), 1);
+    assert_eq!(
+        fw.evaluate(
+            PacketMeta {
+                direction: TrafficDirection::Ingress,
+                tuple: legit_reply,
+                tcp_syn: false,
+                tcp_ack: false,
+                tcp_fin_or_rst: false,
+            },
+            1_020,
+        ),
+        FirewallAction::Allow
+    );
+}
+
+#[test]
+fn neighbor_cache_shared_lookup_never_poisons_clock() {
+    let mut cache = NeighborCache::new();
+    let ip1 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    let ip2 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+    let mac1 = MacAddr::new_unicast([0x02, 0x11, 0x22, 0x33, 0x44, 0x01]).unwrap();
+    let mac2 = MacAddr::new_unicast([0x02, 0x11, 0x22, 0x33, 0x44, 0x02]).unwrap();
+
+    cache.upsert_dynamic(ip1, mac1, 1_000, 60).unwrap();
+
+    // Shared &self lookup at u64::MAX must compile, return None, and leave clock unpoisoned.
+    let shared: &NeighborCache = &cache;
+    assert_eq!(shared.lookup(ip1, u64::MAX), None);
+    assert_eq!(shared.lookup(ip2, u64::MAX), None);
+    assert_eq!(
+        shared.lookup(ip1, 1_020),
+        Some((mac1, NeighborState::Reachable))
+    );
+
+    // Subsequent upsert_dynamic continues succeeding without ClockOverflow.
+    cache.upsert_dynamic(ip2, mac2, 1_025, 30).unwrap();
+    assert_eq!(
+        cache.lookup(ip2, 1_030),
+        Some((mac2, NeighborState::Reachable))
+    );
+}
+
+#[test]
+fn http2_reset_guard_rejects_clock_overflow_without_pinning_window() {
+    let guard = Http2ResetGuard::new(4, 2, 10);
+
+    let s1 = guard.open_stream().unwrap();
+    assert_eq!(s1.reset(u64::MAX), Err(HttpEdgeError::ClockOverflow));
+    assert_eq!(guard.active_streams(), 0);
+
+    let s2 = guard.open_stream().unwrap();
+    assert_eq!(s2.reset(u64::MAX - 5), Err(HttpEdgeError::ClockOverflow));
+    assert_eq!(guard.active_streams(), 0);
+
+    // Window and clock remain unpoisoned for normal timestamps.
+    guard.open_stream().unwrap().reset(1_000).unwrap();
+    guard.open_stream().unwrap().reset(1_005).unwrap();
+    assert_eq!(
+        guard.open_stream().unwrap().reset(1_006),
+        Err(HttpEdgeError::Http2RapidResetAbuse { resets: 3 })
+    );
+    // Advancing to the next window resets the counter cleanly.
+    guard.open_stream().unwrap().reset(1_010).unwrap();
+    assert_eq!(guard.active_streams(), 0);
+}
+
+#[test]
+fn mqtt_qos_tracker_capacity_rejection_never_poisons_clock() {
+    let mut tracker = MqttQosTracker::with_capacity(1);
+    assert_eq!(
+        tracker.publish(1, MqttQos::AtLeastOnce1),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+
+    // Capacity rejection near u64::MAX must leave self.clock unchanged.
+    assert_eq!(
+        tracker.publish_with_ttl(2, MqttQos::AtLeastOnce1, u64::MAX - 30, 30),
+        Err(RpcMqttError::InflightLimitExceeded { max_inflight: 1 })
+    );
+
+    // Complete packet 1 and verify future timed publish succeeds without ClockOverflow.
+    assert_eq!(tracker.on_puback(1, 1_000), Ok(MqttQosStage::Delivered));
+    assert_eq!(
+        tracker.publish_with_ttl(2, MqttQos::AtLeastOnce1, 1_010, 30),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+    assert_eq!(tracker.on_puback(2, 1_020), Ok(MqttQosStage::Delivered));
 }

@@ -270,8 +270,11 @@ fn validate_and_dedup_header_slices<'a>(
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
     for (slot, &header) in buf.iter_mut().zip(raw.iter()) {
+        if has_forbidden_sigv4_bytes(header) {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
         let trimmed = header.trim();
-        if trimmed.is_empty() || has_forbidden_sigv4_bytes(trimmed) || trimmed.contains(';') {
+        if trimmed.is_empty() || trimmed.contains(';') {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
         *slot = trimmed;
@@ -339,8 +342,11 @@ fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitiv
     }
 
     for &header in headers {
+        if has_forbidden_sigv4_bytes(header) {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
         let trimmed = header.trim();
-        if trimmed.is_empty() || has_forbidden_sigv4_bytes(trimmed) || trimmed.contains(';') {
+        if trimmed.is_empty() || trimmed.contains(';') {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
     }
@@ -487,6 +493,11 @@ pub fn sign_presigned_s3_request(
             duration_secs: expires_at.saturating_sub(issued_at),
             max_secs: MAX_SIGV4_EXPIRES_SECS,
         });
+    }
+    for field in [date_scope, region, method, bucket, key, content_sha256] {
+        if has_forbidden_sigv4_bytes(field) {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
     }
     let canonical_headers = canonicalize_signed_headers(signed_headers)?;
     let signature = signer.compute_mac(

@@ -288,20 +288,20 @@ impl NeighborCache {
         let effective_now = self.clock.effective_now(now_secs);
         let deadline =
             FutureDeadline::after(effective_now, ttl_secs).ok_or(IpLinkError::ClockOverflow)?;
-        let now = self.clock.observe(now_secs);
         let max_entries = self.entries.max_entries();
         let entry = NeighborEntry {
             mac,
             state: NeighborState::Reachable,
         };
         self.entries
-            .insert(ip, entry, deadline.as_unix(), now)
-            .map(|_| ())
-            .map_err(|_| IpLinkError::TableCapacityExceeded { max_entries })
+            .insert(ip, entry, deadline.as_unix(), effective_now)
+            .map_err(|_| IpLinkError::TableCapacityExceeded { max_entries })?;
+        let _ = self.clock.observe(effective_now);
+        Ok(())
     }
 
-    pub fn lookup(&mut self, ip: IpAddr, now_secs: u64) -> Option<(MacAddr, NeighborState)> {
-        let now = self.clock.observe(now_secs);
+    pub fn lookup(&self, ip: IpAddr, now_secs: u64) -> Option<(MacAddr, NeighborState)> {
+        let now = self.clock.effective_now(now_secs);
         let entry = self.entries.get_live(&ip, now)?;
         Some((entry.mac, entry.state))
     }

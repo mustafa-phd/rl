@@ -347,13 +347,13 @@ impl MqttQosTracker {
         if packet_id == 0 || self.inflight.get_live(&packet_id, effective_now).is_some() {
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
-        let watermark = self.clock.observe(now_secs);
         self.inflight
-            .insert(packet_id, stage, deadline.as_unix(), watermark)
-            .map(|_| stage)
+            .insert(packet_id, stage, deadline.as_unix(), effective_now)
             .map_err(|_| RpcMqttError::InflightLimitExceeded {
                 max_inflight: self.inflight.max_entries(),
-            })
+            })?;
+        let _ = self.clock.observe(effective_now);
+        Ok(stage)
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {

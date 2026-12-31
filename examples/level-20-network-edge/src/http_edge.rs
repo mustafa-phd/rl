@@ -54,6 +54,8 @@ pub enum HttpEdgeError {
     MaxConcurrentStreamsExceeded { limit: u32 },
     #[error("HTTP/2 rapid RST_STREAM abuse detected ({resets} resets in window)")]
     Http2RapidResetAbuse { resets: u32 },
+    #[error("HTTP/2 reset window timestamp overflowed u64::MAX")]
+    ClockOverflow,
     #[error("no healthy backend available for load balancing")]
     NoHealthyBackend,
     #[error("duplicate load-balancer backend id at index {backend_index}")]

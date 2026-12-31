@@ -2,7 +2,7 @@
 
 use super::HttpEdgeError;
 use std::cell::Cell;
-use ttl_store::MonotonicWatermark;
+use ttl_store::{FutureDeadline, MonotonicWatermark};
 
 /// حارس بروتوكول `HTTP/2` لفرض `MAX_CONCURRENT_STREAMS` وكشف هجوم `Rapid Reset` (`RST_STREAM`).
 ///
@@ -107,6 +107,9 @@ impl Http2ResetGuard {
     fn record_reset(&self, now_sec: u64) -> Result<(), HttpEdgeError> {
         self.release_stream();
         let mut watermark = self.clock.get();
+        let effective_now = watermark.effective_now(now_sec);
+        let _ = FutureDeadline::after(effective_now, self.window_secs)
+            .ok_or(HttpEdgeError::ClockOverflow)?;
         let effective_now = watermark.observe(now_sec);
         self.clock.set(watermark);
 
