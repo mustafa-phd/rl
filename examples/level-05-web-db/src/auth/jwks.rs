@@ -21,6 +21,9 @@ use super::jwt::{
 };
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
+/// السقف الافتراضي لعدد مفاتيح `JWKS` المسموح بها في لقطة واحدة لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const MAX_JWKS_KEYS: usize = 64;
+
 /// أخطاء مخزن ومحقّق مفاتيح `JWKS` بصفر تخصيصات كومة (`Copy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -33,6 +36,8 @@ pub enum JwksError {
     UnknownKeyId(InlineLabel),
     #[error("JWKS refresh returned an empty key set")]
     EmptyJwks,
+    #[error("JWKS payload contains {actual} keys, exceeding max_keys limit of {max}")]
+    TooManyKeys { actual: usize, max: usize },
     #[error("JWKS refresh contains duplicate key id '{0}'")]
     DuplicateKeyId(InlineLabel),
     #[error("JWKS entry contains a weak or non-canonical Ed25519 public key")]
@@ -182,6 +187,7 @@ pub struct JwksVerifier<P: JwksProvider, C: MonotonicClock = SystemMonotonicCloc
     keys_tx: watch::Sender<Arc<HashMap<String, JwkKeyMaterial>>>,
     refresh_gate: AsyncMutex<Option<Instant>>,
     cooldown: Duration,
+    max_keys: usize,
     provider: P,
     clock: C,
 }
@@ -189,7 +195,14 @@ pub struct JwksVerifier<P: JwksProvider, C: MonotonicClock = SystemMonotonicCloc
 fn build_validated_jwks_map(
     entries: Vec<JwkEntry>,
     allow_empty: bool,
+    max_keys: usize,
 ) -> Result<HashMap<String, JwkKeyMaterial>, JwksError> {
+    if entries.len() > max_keys {
+        return Err(JwksError::TooManyKeys {
+            actual: entries.len(),
+            max: max_keys,
+        });
+    }
     if !allow_empty && entries.is_empty() {
         return Err(JwksError::EmptyJwks);
     }
@@ -213,36 +226,72 @@ fn build_validated_jwks_map(
 }
 
 impl<P: JwksProvider> JwksVerifier<P, SystemMonotonicClock> {
-    /// ينشئ محقّقًا بذاكرة تخزين مؤقت مبدئي وفترة تبريد دنيا (`cooldown_secs`) باستخدام الساعة الرتيبة للنظام (`Instant`).
+    /// ينشئ محقّقًا بذاكرة تخزين مؤقت مبدئي وفترة تبريد دنيا (`cooldown_secs`) وسقف مفاتيح افتراضي
+    /// ([`MAX_JWKS_KEYS`]) باستخدام الساعة الرتيبة للنظام (`Instant`).
     ///
-    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
-    /// فارغة (`vec![]`) لبدء التشغيل الكسول الذي يجلب المفاتيح عند أول طلب.
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر أو تجاوز السقف بفشل مغلق، مع السماح بقائمة
+    /// مبدئية فارغة (`vec![]`) لبدء التشغيل الكسول الذي يجلب المفاتيح عند أول طلب.
     pub fn new(
         initial_keys: Vec<JwkEntry>,
         cooldown_secs: u64,
         provider: P,
     ) -> Result<Self, JwksError> {
-        Self::with_clock(initial_keys, cooldown_secs, provider, SystemMonotonicClock)
+        Self::with_clock_and_max_keys(
+            initial_keys,
+            cooldown_secs,
+            MAX_JWKS_KEYS,
+            provider,
+            SystemMonotonicClock,
+        )
+    }
+
+    /// ينشئ محقّقًا بسقف مفاتيح مخصّص (`max_keys`) باستخدام الساعة الرتيبة للنظام (`Instant`).
+    pub fn with_max_keys(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        max_keys: usize,
+        provider: P,
+    ) -> Result<Self, JwksError> {
+        Self::with_clock_and_max_keys(
+            initial_keys,
+            cooldown_secs,
+            max_keys,
+            provider,
+            SystemMonotonicClock,
+        )
     }
 }
 
 impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
-    /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) لتسهيل الاختبارات الحتمية دون انتظار حقيقي.
+    /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) وسقف مفاتيح افتراضي ([`MAX_JWKS_KEYS`])
+    /// لتسهيل الاختبارات الحتمية دون انتظار حقيقي.
     ///
-    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر بفشل مغلق، مع السماح بقائمة مبدئية
-    /// فارغة (`vec![]`) لبدء التشغيل الكسول.
+    /// يرفض الباني أي `kid` مبدئي فارغ أو غير آمن أو مكرر أو تجاوز السقف بفشل مغلق، مع السماح بقائمة
+    /// مبدئية فارغة (`vec![]`) لبدء التشغيل الكسول.
     pub fn with_clock(
         initial_keys: Vec<JwkEntry>,
         cooldown_secs: u64,
         provider: P,
         clock: C,
     ) -> Result<Self, JwksError> {
-        let keys = build_validated_jwks_map(initial_keys, true)?;
+        Self::with_clock_and_max_keys(initial_keys, cooldown_secs, MAX_JWKS_KEYS, provider, clock)
+    }
+
+    /// ينشئ محقّقًا بساعة رتيبة مخصّصة (`MonotonicClock`) وسقف مفاتيح صريح (`max_keys`).
+    pub fn with_clock_and_max_keys(
+        initial_keys: Vec<JwkEntry>,
+        cooldown_secs: u64,
+        max_keys: usize,
+        provider: P,
+        clock: C,
+    ) -> Result<Self, JwksError> {
+        let keys = build_validated_jwks_map(initial_keys, true, max_keys)?;
         let (keys_tx, _keys_rx) = watch::channel(Arc::new(keys));
         Ok(Self {
             keys_tx,
             refresh_gate: AsyncMutex::new(None),
             cooldown: Duration::from_secs(cooldown_secs),
+            max_keys,
             provider,
             clock,
         })
@@ -251,6 +300,11 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
     /// يعيد عدد المفاتيح المخزَّنة حاليًا في أحدث لقطة ذاكرة تخزين مؤقت.
     pub fn cached_key_count(&self) -> usize {
         self.keys_tx.borrow().len()
+    }
+
+    /// يعيد السقف الأقصى المسموح به لعدد مفاتيح `JWKS` في اللقطة الواحدة.
+    pub const fn max_keys(&self) -> usize {
+        self.max_keys
     }
 
     /// يعيد مرجعًا لمزوّد `JWKS` المرتبط بهذا المحقّق.
@@ -346,9 +400,9 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         *last_refresh = Some(self.clock.now());
         let refreshed = fetch_res?;
 
-        // منع مسح ذاكرة تخزين مؤقت JWKS الصالح: نرفض اللقطة الفارغة أو التي تحوي `kid` فارغًا أو غير آمن أو مكررًا
-        // قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
-        let next_keys = build_validated_jwks_map(refreshed, false)?;
+        // منع مسح ذاكرة تخزين مؤقت JWKS الصالح: نرفض اللقطة التي تتجاوز `max_keys` أو الفارغة أو التي تحوي
+        // `kid` فارغًا أو غير آمن أو مكررًا قبل `send_replace` حتى تبقى المفاتيح المخزَّنة الصالحة تعمل دون انقطاع.
+        let next_keys = build_validated_jwks_map(refreshed, false, self.max_keys)?;
 
         let new_snapshot = Arc::new(next_keys);
         self.keys_tx.send_replace(Arc::clone(&new_snapshot));

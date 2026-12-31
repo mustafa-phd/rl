@@ -290,3 +290,57 @@ fn jwks_cache_pre_lookup_gate_protects_cooldown_and_rejects_bad_refreshed_entrie
         Ok(())
     );
 }
+
+#[test]
+fn jwks_cache_enforces_max_keys_ceiling_in_try_new_and_refresh_with_cooldown() {
+    // 1. try_with_max_keys يرفض القائمة المبدئية التي تتجاوز السقف بـ CapacityExceeded
+    assert_eq!(
+        JwksCache::try_with_max_keys(&[("k1", "EdDSA"), ("k2", "EdDSA")], 30, 1).unwrap_err(),
+        JwksResolveError::CapacityExceeded
+    );
+
+    let mut cache = JwksCache::try_with_max_keys(&[("k1", "EdDSA")], 30, 2).unwrap();
+    assert_eq!(cache.max_keys(), 2);
+    let mut refresh_calls = 0usize;
+
+    // 2. تحديث يعيد مفاتيح أكثر من max_keys يُرفض بـ CapacityExceeded ويختم التبريد دون مسح k1
+    assert_eq!(
+        cache.resolve_and_pin_alg("k3", "EdDSA", 4_000, || {
+            refresh_calls += 1;
+            Some(vec![
+                ("k1".to_string(), "EdDSA".to_string()),
+                ("k2".to_string(), "EdDSA".to_string()),
+                ("k3".to_string(), "EdDSA".to_string()),
+            ])
+        }),
+        Err(JwksResolveError::CapacityExceeded)
+    );
+    assert_eq!(refresh_calls, 1);
+
+    // 3. أثناء فترة التبريد لا يُستدعى refresh مجددًا ويبقى k1 صالحًا في الذاكرة
+    assert_eq!(
+        cache.resolve_and_pin_alg("k3", "EdDSA", 4_010, || {
+            refresh_calls += 1;
+            None
+        }),
+        Err(JwksResolveError::UnknownKeyId)
+    );
+    assert_eq!(refresh_calls, 1);
+    assert_eq!(
+        cache.resolve_and_pin_alg("k1", "EdDSA", 4_010, || unreachable!()),
+        Ok(())
+    );
+
+    // 4. بعد انقضاء التبريد: تحديث ضمن السقف (2 مفاتيح) ينجح ويحلّ k2
+    assert_eq!(
+        cache.resolve_and_pin_alg("k2", "EdDSA", 4_030, || {
+            refresh_calls += 1;
+            Some(vec![
+                ("k1".to_string(), "EdDSA".to_string()),
+                ("k2".to_string(), "EdDSA".to_string()),
+            ])
+        }),
+        Ok(())
+    );
+    assert_eq!(refresh_calls, 2);
+}

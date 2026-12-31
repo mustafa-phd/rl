@@ -32,6 +32,9 @@ pub fn guard_jwt_header(
 /// قائمة الخوارزميات المسموحة مسبقًا لمفاتيح `JWKS` غير المتماثلة قبل أي بحث في ذاكرة التخزين المؤقت أو تحديث.
 pub const SUPPORTED_JWKS_ALGORITHMS: &[&str] = &["EdDSA"];
 
+/// السقف الافتراضي لعدد مفاتيح `JWKS` المسموح بتخزينها في [`JwksCache`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_JWKS_KEYS: usize = 64;
+
 /// أخطاء حلّ مفاتيح `JWKS` مع التحديث الديناميكي وحارس التبريد.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub enum JwksResolveError {
     EmptyKeyId,
     /// تحتوي استجابة `JWKS` أو المفاتيح المبدئية على معرّف `kid` مكرر، فتُرفض دون مسح التخزين المؤقت الصالح.
     DuplicateKeyId,
+    /// يتجاوز عدد مفاتيح `JWKS` المبدئية أو المحدَّثة السقف الأقصى (`max_keys`)؛ يُرفض بفشل مغلق قبل التخصيص أو تعديل التخزين المؤقت.
+    CapacityExceeded,
 }
 
 /// يتحقق نقيًا بـ `std` من أمان معرّف المفتاح `kid` قبل أي بحث أو تحديث `JWKS`:
@@ -64,25 +69,40 @@ pub fn validate_safe_kid(_kid: &str) -> Result<(), JwksResolveError> {
 }
 
 /// ذاكرة تخزين مؤقت مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
-/// لمنع تضخيم الحرمان من الخدمة (`DoS Amplification`) عند إغراق `kid` عشوائية.
+/// وسقف سعة صريح (`max_keys`) لمنع تضخيم الحرمان من الخدمة واستنزاف الذاكرة (`DoS Amplification` / `OOM`).
 #[derive(Debug)]
 pub struct JwksCache {
     keys: HashMap<String, String>,
     cooldown_secs: u64,
     last_refresh_unix: Option<u64>,
+    max_keys: usize,
 }
 
 impl JwksCache {
-    /// ينشئ ذاكرة تخزين مؤقت `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني بفشل مغلق (`Fail-Closed`).
+    /// ينشئ ذاكرة تخزين مؤقت `JWKS` بمفاتيح مبدئية وفترة تبريد دنيا بالثواني والسقف الافتراضي
+    /// ([`DEFAULT_MAX_JWKS_KEYS`]) بفشل مغلق (`Fail-Closed`).
     ///
     /// - يسمح بقائمة مبدئية فارغة (`&[]`) لبدء التشغيل الكسول.
+    /// - يرفض تجاوز `max_keys` بـ `CapacityExceeded` قبل تخصيص الخريطة.
     /// - يرفض أي `kid` فارغ (`EmptyKeyId`) أو غير آمن (`UnsafeKeyId`) أو مكرر (`DuplicateKeyId`)،
     ///   وأي خوارزمية مبدئية غير مدرجة في `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`).
     pub fn try_new(
+        initial_keys: &[(&str, &str)],
+        cooldown_secs: u64,
+    ) -> Result<Self, JwksResolveError> {
+        Self::try_with_max_keys(initial_keys, cooldown_secs, DEFAULT_MAX_JWKS_KEYS)
+    }
+
+    /// ينشئ ذاكرة تخزين مؤقت `JWKS` بسقف مفاتيح صريح (`max_keys`) يرفض القوائم الزائدة بـ
+    /// [`JwksResolveError::CapacityExceeded`] قبل التخصيص.
+    pub fn try_with_max_keys(
         _initial_keys: &[(&str, &str)],
         _cooldown_secs: u64,
+        _max_keys: usize,
     ) -> Result<Self, JwksResolveError> {
-        todo!("أنشئ JwksCache مع التحقق من المفاتيح المبدئية وقائمة الخوارزميات المسموحة")
+        todo!(
+            "أنشئ JwksCache مع التحقق من سقف max_keys قبل التخصيص ومن المفاتيح المبدئية والخوارزميات المسموحة"
+        )
     }
 
     /// مرادف مختصر لـ [`JwksCache::try_new`] ينشئ ذاكرة تخزين مؤقت `JWKS` بفشل مغلق.
@@ -93,15 +113,21 @@ impl JwksCache {
         Self::try_new(initial_keys, cooldown_secs)
     }
 
+    /// يعيد السقف الأقصى لعدد المفاتيح المسموح بها في ذاكرة التخزين المؤقت.
+    pub const fn max_keys(&self) -> usize {
+        self.max_keys
+    }
+
     /// يحلّ `kid` ويتحقق من تثبيت `header_alg` ضد قائمة السماح والخوارزمية المسجّلة في `JWKS`.
     ///
     /// **الثوابت الأمنية والعقد:**
     /// - **حارس ما قبل ذاكرة التخزين المؤقت والتبريد:** أي `header_alg` خارج `SUPPORTED_JWKS_ALGORITHMS` (`UnsupportedAlgorithm`)
     ///   أو `kid` غير آمن (`EmptyKeyId`/`UnsafeKeyId`) يُرفَض قبل البحث في ذاكرة التخزين المؤقت أو استدعاء `refresh` أو استهلاك التبريد.
     /// - **المسار السريع:** `kid` الموجود في ذاكرة التخزين المؤقت لا يستدعي `refresh` ويُفحَص ضد خوارزميته المثبّتة (`AlgorithmMismatch`).
-    /// - **المسار البطيء والتبريد:** عند غياب `kid` لا يُستدعى `refresh` ما لم تنقضِ `cooldown_secs` منذ آخر محاولة
-    ///   (`UnknownKeyId`). كل استدعاء لـ `refresh` يختم طابع التبريد حتى عند الفشل (`RefreshFailed`) أو الحمولة الفارغة
-    ///   (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`) دون المساس بالتخزين المؤقت السليم.
+    /// - **المسار البطيء والتبريد وسقف السعة:** عند غياب `kid` لا يُستدعى `refresh` ما لم تنقضِ `cooldown_secs` منذ آخر محاولة
+    ///   (`UnknownKeyId`). كل استدعاء لـ `refresh` يختم طابع التبريد حتى عند الفشل (`RefreshFailed`) أو تجاوز `max_keys`
+    ///   (`CapacityExceeded`) أو الحمولة الفارغة (`EmptyJwks`) أو الفاسدة (`EmptyKeyId`/`UnsafeKeyId`/`DuplicateKeyId`/`UnsupportedAlgorithm`)
+    ///   قبل تخصيص الخريطة الجديدة ودون المساس بالتخزين المؤقت السليم.
     pub fn resolve_and_pin_alg<F>(
         &mut self,
         _kid: &str,
@@ -112,7 +138,12 @@ impl JwksCache {
     where
         F: FnOnce() -> Option<Vec<(String, String)>>,
     {
-        let _ = (&self.keys, self.cooldown_secs, self.last_refresh_unix);
-        todo!("حلّ kid وثبّت الخوارزمية مع احترام فترة التبريد وحماية التخزين المؤقت")
+        let _ = (
+            &self.keys,
+            self.cooldown_secs,
+            self.last_refresh_unix,
+            self.max_keys,
+        );
+        todo!("حلّ kid وثبّت الخوارزمية مع احترام فترة التبريد وسقف max_keys وحماية التخزين المؤقت")
     }
 }

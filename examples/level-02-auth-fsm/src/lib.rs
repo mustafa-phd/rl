@@ -129,7 +129,7 @@ mod session;
 mod task;
 
 pub use audit::{AuditEvent, AuditLog, AuditSink};
-pub use auth::AuthStore;
+pub use auth::{AuthStore, DEFAULT_MAX_IDENTITIES};
 pub use domain::{AuthError, Role, TaskId, TaskStatus, UserId, normalize_label};
 pub use session::{Authenticated, Revoked, Session, SessionState, Unauthenticated};
 pub use task::{Task, TaskIndex, TaskRepository};

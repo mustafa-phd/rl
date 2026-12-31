@@ -83,6 +83,9 @@ pub enum IncidentError {
         from: &'static str,
         to: &'static str,
     },
+    CapacityExceeded {
+        max: usize,
+    },
 }
 
 impl fmt::Display for IncidentError {
@@ -94,6 +97,9 @@ impl fmt::Display for IncidentError {
             Self::NotFound(id) => write!(f, "الحادث {} غير موجود", id.get()),
             Self::InvalidTransition { from, to } => {
                 write!(f, "انتقال غير مشروع من حالة `{from}` إلى `{to}`")
+            }
+            Self::CapacityExceeded { max } => {
+                write!(f, "تم بلوغ السعة القصوى لمخزن الحوادث ({max})")
             }
         }
     }
@@ -157,30 +163,71 @@ impl IncidentRecord {
     }
 }
 
+/// السقف الافتراضي لعدد الحوادث المخزَّنة في [`IncidentStore`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_INCIDENTS: usize = 10_000;
+
 /// مخزن حوادث أمنية يدير انتقالات الحالة وقت التشغيل (`Detected -> Triaged -> Contained -> Resolved`)
-/// مع فهرس ثانوي (`active_ids`) لاسترجاع الحوادث النشطة بترتيب حتمي دون مسح السجلات المغلقة.
-#[derive(Debug, Default)]
+/// بسقف سعة صارم مع فهرس ثانوي (`active_ids`) لاسترجاع الحوادث النشطة بترتيب حتمي دون مسح السجلات المغلقة.
+#[derive(Debug)]
 pub struct IncidentStore {
     rows: BTreeMap<IncidentId, IncidentRecord>,
     active_ids: BTreeSet<IncidentId>,
+    max_incidents: usize,
+}
+
+impl Default for IncidentStore {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_INCIDENTS)
+    }
 }
 
 impl IncidentStore {
-    /// ينشئ مخزن حوادث فارغًا.
+    /// ينشئ مخزن حوادث فارغًا بالسعة الافتراضية ([`DEFAULT_MAX_INCIDENTS`]).
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// يدرج حادثًا جديدًا ويرفض تكرار المعرّف ببحث واحد عبر `Entry API` مع تحديث فهرس الحوادث النشطة.
+    /// ينشئ مخزن حوادث فارغًا بسقف سعة صريح (`max_incidents`) يفشل مغلقًا عند الامتلاء.
+    pub fn with_capacity(max_incidents: usize) -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            active_ids: BTreeSet::new(),
+            max_incidents,
+        }
+    }
+
+    /// يعيد إجمالي عدد الحوادث المحفوظة في المخزن.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// يعيد `true` إذا كان المخزن خاليًا من الحوادث.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// يعيد السقف الأقصى لعدد الحوادث المسموح بها في المخزن.
+    pub const fn max_incidents(&self) -> usize {
+        self.max_incidents
+    }
+
+    /// يدرج حادثًا جديدًا ويرفض تكرار المعرّف أو تجاوز السقف ببحث واحد عبر `Entry API` قبل تعديل
+    /// `rows` أو `active_ids` أو تسجيل حدث التدقيق.
     pub fn insert(
         &mut self,
         record: IncidentRecord,
         audit: &dyn AuditSink,
     ) -> Result<(), IncidentError> {
         let id = record.id();
+        let is_full = self.rows.len() >= self.max_incidents;
         match self.rows.entry(id) {
             Entry::Occupied(_) => return Err(IncidentError::DuplicateIncident(id)),
             Entry::Vacant(slot) => {
+                if is_full {
+                    return Err(IncidentError::CapacityExceeded {
+                        max: self.max_incidents,
+                    });
+                }
                 slot.insert(record);
                 self.active_ids.insert(id);
             }
@@ -399,6 +446,38 @@ mod tests {
 
         let active_ids: Vec<u64> = store.active_incidents().map(|rec| rec.id().get()).collect();
         assert_eq!(active_ids, vec![10, 30, 40]);
+        Ok(())
+    }
+
+    #[test]
+    fn incident_store_enforces_max_incidents_fail_closed_without_mutating_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let audit = AuditLog::new();
+        let mut store = IncidentStore::with_capacity(2);
+        assert_eq!(store.max_incidents(), 2);
+        assert!(store.is_empty());
+
+        let i1 = IncidentId::new(101)?;
+        let i2 = IncidentId::new(102)?;
+        let i3 = IncidentId::new(103)?;
+        store.insert(IncidentRecord::new(i1, "api", "s1", "siem")?, &audit)?;
+        store.insert(IncidentRecord::new(i2, "api", "s2", "siem")?, &audit)?;
+        assert_eq!(store.len(), 2);
+
+        // التكرار يعيد DuplicateIncident حتى عند امتلاء المخزن
+        assert_eq!(
+            store.insert(IncidentRecord::new(i1, "api", "dup", "siem")?, &audit),
+            Err(IncidentError::DuplicateIncident(i1))
+        );
+        // حادث ثالث يتجاوز السقف يُرفض بفشل مغلق قبل تعديل rows أو active_ids أو audit
+        assert_eq!(
+            store.insert(IncidentRecord::new(i3, "api", "s3", "siem")?, &audit),
+            Err(IncidentError::CapacityExceeded { max: 2 })
+        );
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.active_incidents().count(), 2);
+        assert_eq!(store.get(i3), Err(IncidentError::NotFound(i3)));
+        assert_eq!(audit.entries().len(), 2);
         Ok(())
     }
 }

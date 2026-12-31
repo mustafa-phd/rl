@@ -179,3 +179,126 @@ impl JwksProvider for StaticJwksProvider {
         Ok(Vec::new())
     }
 }
+
+struct OversizedJwksProvider {
+    entries: Vec<JwkEntry>,
+    fetches: std::sync::atomic::AtomicUsize,
+}
+
+impl JwksProvider for OversizedJwksProvider {
+    async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
+        self.fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.entries.clone())
+    }
+}
+
+#[test]
+fn jwks_verifier_rejects_oversized_initial_keys_and_preserves_copy_error() {
+    rl_test_utils::assert_copy::<JwksError>();
+
+    let sk1 = SigningKey::from_bytes(&[0x31u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[0x32u8; 32]);
+    let entries = vec![
+        JwkEntry::try_ed25519("kid-1", sk1.verifying_key()).unwrap(),
+        JwkEntry::try_ed25519("kid-2", sk2.verifying_key()).unwrap(),
+    ];
+
+    let err = JwksVerifier::with_max_keys(entries, 60, 1, StaticJwksProvider)
+        .err()
+        .expect("oversized initial JWKS must fail closed");
+    assert_eq!(err, JwksError::TooManyKeys { actual: 2, max: 1 });
+}
+
+#[tokio::test]
+async fn jwks_verifier_rejects_oversized_refresh_without_mutating_snapshot() {
+    let sk1 = SigningKey::from_bytes(&[0x41u8; 32]);
+    let sk2 = SigningKey::from_bytes(&[0x42u8; 32]);
+    let sk3 = SigningKey::from_bytes(&[0x43u8; 32]);
+    let claims = sample_claims();
+    let policy = JwtValidationPolicy::try_strict(
+        "https://auth.example.internal",
+        "orders-api",
+        None,
+        1_750_000_100,
+        0,
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+
+    let provider = OversizedJwksProvider {
+        entries: vec![
+            JwkEntry::try_ed25519("kid-1", sk1.verifying_key()).unwrap(),
+            JwkEntry::try_ed25519("kid-2", sk2.verifying_key()).unwrap(),
+            JwkEntry::try_ed25519("kid-3", sk3.verifying_key()).unwrap(),
+        ],
+        fetches: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let verifier = JwksVerifier::with_max_keys(
+        vec![JwkEntry::try_ed25519("kid-1", sk1.verifying_key()).unwrap()],
+        60,
+        2,
+        provider,
+    )
+    .unwrap();
+    assert_eq!(verifier.max_keys(), 2);
+    assert_eq!(verifier.cached_key_count(), 1);
+
+    // 1. تحديث يعيد 3 مفاتيح مقابل max_keys=2 يُرفض بـ TooManyKeys
+    let tok_missing = sign_custom(
+        &sk3,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: Some("kid-3".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    assert_eq!(
+        verifier.verify_jwt(&tok_missing, &policy, None).await,
+        Err(AuthError::Jwks(JwksError::TooManyKeys {
+            actual: 3,
+            max: 2,
+        }))
+    );
+    assert_eq!(
+        verifier
+            .provider()
+            .fetches
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    // 2. اللقطة السابقة (kid-1) تبقى صالحة دون تعديل، والتبريد يمنع إعادة الجلب
+    assert_eq!(verifier.cached_key_count(), 1);
+    let tok_valid = sign_custom(
+        &sk1,
+        &JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ: Some("JWT".to_string()),
+            kid: Some("kid-1".to_string()),
+            jku: None,
+            x5u: None,
+            crit: None,
+        },
+        &claims,
+    );
+    assert_eq!(
+        verifier.verify_jwt(&tok_valid, &policy, None).await,
+        Ok(claims)
+    );
+    assert_eq!(
+        verifier.verify_jwt(&tok_missing, &policy, None).await,
+        Err(AuthError::Jwks(JwksError::UnknownKeyId("kid-3".into())))
+    );
+    assert_eq!(
+        verifier
+            .provider()
+            .fetches
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}

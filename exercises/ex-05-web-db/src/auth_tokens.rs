@@ -9,8 +9,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 #[path = "auth_tokens_jwks.rs"]
 mod jwks;
 pub use jwks::{
-    JwksCache, JwksResolveError, JwtHeaderError, SUPPORTED_JWKS_ALGORITHMS, guard_jwt_header,
-    validate_safe_kid,
+    DEFAULT_MAX_JWKS_KEYS, JwksCache, JwksResolveError, JwtHeaderError, SUPPORTED_JWKS_ALGORITHMS,
+    guard_jwt_header, validate_safe_kid,
 };
 
 ttl_store::define_key_domains! {

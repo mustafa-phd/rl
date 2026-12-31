@@ -2,7 +2,7 @@
 
 عند تخزين البيانات والبحث فيها، لا يكفي أن يعمل الكود؛ اختيار هيكل البيانات المناسب من `std::collections` يحسم السرعة والأمان معًا: **`Vec`** افتراضيًا للقوائم، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** للبحث السريع بمتوسط `O(1)` مع حماية ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للبيانات المرتّبة واستعلامات المجال، و **`BinaryHeap`** لطوابير الأولوية.
 
-**خريطة الدرس:** نبدأ بـ `HashMap` وواجهة `Entry API`، ثم الهياكل المرتّبة والطوابير (`BTreeMap`/`BTreeSet`، `VecDeque`، `BinaryHeap`) في **مثال عملي**، ثم عقد **`Borrow<Q>`** للبحث دون تخصيص ذاكرة، ونختم بقسم متقدم اختياري حول تصميم `SwissTable` و `BTreeMap` ودفاع `SipHash-1-3` وتبديل دالة التجزئة (`Hasher`).
+**خريطة الدرس:** نبدأ بـ `HashMap` وواجهة `Entry API`، ثم الهياكل المرتّبة والطوابير (`BTreeMap`/`BTreeSet`، `VecDeque`، `BinaryHeap`) في **مثال عملي**، ثم عقد **`Borrow<Q>`** للبحث دون تخصيص ذاكرة، ثم **سقوف السعة المغلقة** لحماية الخرائط من استنزاف الذاكرة (`OOM DoS`)، ونختم بقسم متقدم اختياري حول تصميم `SwissTable` و `BTreeMap` ودفاع `SipHash-1-3` وتبديل دالة التجزئة (`Hasher`).
 
 ## 1. `HashMap` وواجهة `Entry API`: التحديث ببحث واحد
 
@@ -110,6 +110,65 @@ println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: B
 ```
 
 **لماذا يفشل؟** لأن `RawKey` لم يطبّق `Borrow<str>`، فلا يملك المترجم ضمانًا بأن تجزئة `&str` تطابق تجزئة `RawKey` فيرفض الاستعلام بالخطأ **`E0277`**.
+
+---
+
+## 4. سقوف السعة المغلقة (`Fail-Closed Capacity Bounds`) ضد استنزاف الذاكرة
+
+**المشكلة في جملة:** لماذا يُعدّ إدراج مفاتيح قادمة من مدخلات غير موثوقة في `HashMap` أو `BTreeMap` بلا سقف أعلى ثغرة حرمان من الخدمة (`OOM DoS`) حتى عندما تكون التجزئة محمية بـ `SipHash-1-3`؟
+
+حماية `SipHash-1-3` تمنع تباطؤ البحث إلى `O(n²)`، لكنها لا تمنع مهاجمًا من إرسال ملايين المعرّفات المختلفة حتى تمتلئ الذاكرة وينهار الخادم (`OOM Abort`). لذلك، سقف السعة في أي مخزن أمني ليس «تحسين أداء» بل **ثابت أمني إلزامي**: نفحص `len() >= max_entries` **قبل** الإدراج أو التخصيص، ونفشل مغلقًا بخطأ صريح (`CapacityExceeded`) مع إبقاء الحالة السابقة سليمة.
+
+**تشبيه حسي واضح:** السجلّ المقيّد بسقف يشبه **خزانة أمانات بعدد أدراج ثابت**: عندما تمتلئ كل الأدراج يرفض الموظف استلام حقائب جديدة فورًا قبل محاولة حشرها بالقوة، فتبقى أمانات العملاء الحاليين سليمة دون فوضى.
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum StoreError {
+    Duplicate(u64),
+    CapacityExceeded { max: usize },
+}
+
+struct BoundedRegistry {
+    entries: std::collections::HashMap<u64, String>,
+    max_entries: usize,
+}
+
+impl BoundedRegistry {
+    fn with_capacity(max_entries: usize) -> Self {
+        // نستخدم HashMap::new() كي لا يسبّب رقم سقف كبير تخصيصًا مسبقًا مفرطًا
+        Self { entries: std::collections::HashMap::new(), max_entries }
+    }
+
+    fn insert(&mut self, id: u64, label: &str) -> Result<(), StoreError> {
+        let is_full = self.entries.len() >= self.max_entries;
+        match self.entries.entry(id) {
+            std::collections::hash_map::Entry::Occupied(_) => Err(StoreError::Duplicate(id)),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                if is_full {
+                    return Err(StoreError::CapacityExceeded { max: self.max_entries });
+                }
+                slot.insert(label.to_owned());
+                Ok(())
+            }
+        }
+    }
+}
+
+let mut registry = BoundedRegistry::with_capacity(2);
+let first = registry.insert(1, "alice");
+let second = registry.insert(2, "bob");
+let dup = registry.insert(1, "dup");
+let overflow = registry.insert(3, "charlie");
+println!(
+    "ok={first:?},{second:?} | dup={dup:?} | full={overflow:?} | len={}",
+    registry.entries.len()
+);
+// ok=Ok(()),Ok(()) | dup=Err(Duplicate(1)) | full=Err(CapacityExceeded { max: 2 }) | len=2
+```
+
+حساب `let is_full = self.entries.len() >= self.max_entries` قبل `match self.entries.entry(id)` يحقق شرطين معًا ببحث واحد: يبقى خطأ التكرار `Duplicate` دقيقًا للمفاتيح الموجودة، ويُرفض أي مفتاح جديد عند الامتلاء بـ `CapacityExceeded` **قبل** تخصيص `String` أو توسيع الجدول.
+
+طبّقنا النمط نفسه في `AuthStore` ([`auth.rs`](../examples/level-02-auth-fsm/src/auth.rs)) و`IncidentStore` ([`incident.rs`](../examples/level-02-auth-fsm/src/incident.rs)) ضمن [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/).
 
 ---
 
@@ -235,6 +294,6 @@ println!("ok={ok:?} | max={max_edge:?} | zero={zero:?} | over={over:?}");
 
 - اختر `Vec` افتراضيًا، `VecDeque` للطوابير `O(1)`، `HashMap` للبحث غير المرتّب، `BTreeMap` للترتيب واستعلامات المجال، و `BinaryHeap` للأولويات.
 - عقد `Borrow<Q>` (بشرط تطابق `Hash`/`Eq`/`Ord`) يتيح البحث في `HashMap` و `BTreeMap` بصفر تخصيصات Heap.
-- `SipHash-1-3` يحمي من هجمات **HashDoS**؛ لا تستبدله بدالة تجزئة غير تشفيرية إلا للمفاتيح الموثوقة داخليًا، وجرّب `Entry API` و `BTreeMap` في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- `SipHash-1-3` يحمي من **HashDoS**، بينما يحمي **سقف السعة المغلق (`CapacityExceeded`)** مخازن `HashMap`/`BTreeMap`/`BTreeSet` من استنزاف الذاكرة (`OOM DoS`)؛ راجع `AuthStore` و`IncidentStore` في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [توثيق `std::borrow::Borrow`](https://doc.rust-lang.org/std/borrow/trait.Borrow.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.6ب تحصين `Typestate` بالسمات المختومة والباني المؤمَّن بالأنواع](06b-typestate-hardening-and-type-level-programming.md) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) | **الدليل:** [دليل المستوى](./README.md)

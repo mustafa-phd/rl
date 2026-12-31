@@ -88,6 +88,8 @@ pub enum AuthError {
     DuplicateTask(TaskId),
     /// المهمة المطلوبة غير موجودة في الفهرس.
     TaskNotFound(TaskId),
+    /// امتلاء السعة القصوى لسجل الهويات (فشل مغلق).
+    CapacityExceeded { max: usize },
 }
 
 impl fmt::Display for AuthError {
@@ -105,6 +107,9 @@ impl fmt::Display for AuthError {
             }
             Self::DuplicateTask(id) => write!(f, "المهمة {} موجودة مسبقًا", id.get()),
             Self::TaskNotFound(id) => write!(f, "المهمة {} غير موجودة", id.get()),
+            Self::CapacityExceeded { max } => {
+                write!(f, "تم بلوغ السعة القصوى لسجل الهويات ({max})")
+            }
         }
     }
 }
