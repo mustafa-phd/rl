@@ -130,6 +130,8 @@ pub(super) fn format_macro_has_order_by_interpolation(mac: &syn::Macro) -> bool 
     has_order_by && has_brace
 }
 
+use std::collections::HashSet;
+
 use ex_ast_core::ast::{ScopedAstWalker, collect_pat_idents};
 use ex_ast_core::shared::{
     ident_eq_raw, ident_in_raw, ident_to_owned_stripped, line_of, unwrap_expr, with_stripped_ident,
@@ -192,7 +194,40 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
     }
 }
 
-fn expr_is_order_by_source(expr: &Expr, order_by_vars: &[String]) -> bool {
+#[derive(Default)]
+struct ScopedNameSet {
+    frames: Vec<HashSet<String>>,
+}
+
+impl ScopedNameSet {
+    fn enter(&mut self) {
+        self.frames.push(HashSet::new());
+    }
+
+    fn leave(&mut self) {
+        self.frames.pop();
+    }
+
+    fn insert(&mut self, name: String) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.insert(name);
+        }
+    }
+
+    fn insert_pat(&mut self, pat: &syn::Pat) {
+        let mut names = Vec::new();
+        collect_pat_idents(pat, &mut names);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.extend(names);
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.frames.iter().rev().any(|f| f.contains(name))
+    }
+}
+
+fn expr_is_order_by_source(expr: &Expr, order_by_vars: &ScopedNameSet) -> bool {
     if expr_contains_order_by_literal(expr) {
         return true;
     }
@@ -200,7 +235,7 @@ fn expr_is_order_by_source(expr: &Expr, order_by_vars: &[String]) -> bool {
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
-            .is_some_and(|id| order_by_vars.iter().any(|v| ident_eq_raw(id, v))),
+            .is_some_and(|id| with_stripped_ident(id, |name| order_by_vars.contains(name))),
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             expr_is_order_by_source(&eb.left, order_by_vars)
         }
@@ -212,9 +247,9 @@ fn expr_is_order_by_source(expr: &Expr, order_by_vars: &[String]) -> bool {
     }
 }
 
-fn collect_cond_let_idents(expr: &Expr, out: &mut Vec<String>) {
+fn collect_cond_let_idents(expr: &Expr, out: &mut ScopedNameSet) {
     match unwrap_expr(expr) {
-        Expr::Let(el) => collect_pat_idents(&el.pat, out),
+        Expr::Let(el) => out.insert_pat(&el.pat),
         Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
             collect_cond_let_idents(&eb.left, out);
             collect_cond_let_idents(&eb.right, out);
@@ -223,13 +258,13 @@ fn collect_cond_let_idents(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
-fn mark_var_if_ident(expr: &Expr, order_by_vars: &mut Vec<String>) {
+fn mark_var_if_ident(expr: &Expr, order_by_vars: &mut ScopedNameSet) {
     if let Expr::Path(ep) = unwrap_expr(expr)
         && ep.qself.is_none()
         && let Some(id) = ep.path.get_ident()
-        && !order_by_vars.iter().any(|v| ident_eq_raw(id, v))
+        && !with_stripped_ident(id, |name| order_by_vars.contains(name))
     {
-        order_by_vars.push(ident_to_owned_stripped(id));
+        order_by_vars.insert(ident_to_owned_stripped(id));
     }
 }
 
@@ -248,10 +283,10 @@ fn push_order_by_concat_finding(
 }
 
 struct OrderByConcatCtx<'a> {
-    file_consts: &'a [String],
-    local_consts: Vec<String>,
-    local_bindings: Vec<String>,
-    order_by_vars: Vec<String>,
+    file_consts: &'a HashSet<String>,
+    local_consts: ScopedNameSet,
+    local_bindings: ScopedNameSet,
+    order_by_vars: ScopedNameSet,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
@@ -275,11 +310,11 @@ impl OrderByConcatCtx<'_> {
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
                     with_stripped_ident(id, |name| {
-                        if self.local_bindings.iter().any(|b| b == name) {
+                        if self.local_bindings.contains(name) {
                             return false;
                         }
-                        self.file_consts.iter().any(|c| c == name)
-                            || self.local_consts.iter().any(|c| c == name)
+                        self.file_consts.contains(name)
+                            || self.local_consts.contains(name)
                             || is_screaming_const_ident(name)
                     })
                 } else {
@@ -294,19 +329,19 @@ impl OrderByConcatCtx<'_> {
                 let Some((_, else_expr)) = &ei.else_branch else {
                     return false;
                 };
-                let mark = self.local_bindings.len();
+                self.local_bindings.enter();
                 collect_cond_let_idents(&ei.cond, &mut self.local_bindings);
                 let then_ok = self.block_tail_is_static(&ei.then_branch);
-                self.local_bindings.truncate(mark);
+                self.local_bindings.leave();
                 then_ok && self.is_static(else_expr)
             }
             Expr::Match(em) => {
                 !em.arms.is_empty()
                     && em.arms.iter().all(|a| {
-                        let mark = self.local_bindings.len();
-                        collect_pat_idents(&a.pat, &mut self.local_bindings);
+                        self.local_bindings.enter();
+                        self.local_bindings.insert_pat(&a.pat);
                         let ok = self.is_static(&a.body);
-                        self.local_bindings.truncate(mark);
+                        self.local_bindings.leave();
                         ok
                     })
             }
@@ -323,17 +358,17 @@ impl OrderByConcatCtx<'_> {
     }
 
     fn block_tail_is_static(&mut self, block: &Block) -> bool {
-        let mark = self.local_bindings.len();
+        self.local_bindings.enter();
         for stmt in &block.stmts {
             if let Stmt::Local(loc) = stmt {
-                collect_pat_idents(&loc.pat, &mut self.local_bindings);
+                self.local_bindings.insert_pat(&loc.pat);
             }
         }
         let ok = block.stmts.last().is_some_and(|s| match s {
             Stmt::Expr(e, None) => self.is_static(e),
             _ => false,
         });
-        self.local_bindings.truncate(mark);
+        self.local_bindings.leave();
         ok
     }
 
@@ -348,15 +383,15 @@ impl OrderByConcatCtx<'_> {
     }
 
     fn scan_fn_body(&mut self, sig: &syn::Signature, block: &Block) {
-        let mark = self.local_bindings.len();
+        self.local_bindings.enter();
         for arg in &sig.inputs {
             match arg {
-                syn::FnArg::Receiver(_) => self.local_bindings.push("self".to_owned()),
-                syn::FnArg::Typed(pt) => collect_pat_idents(&pt.pat, &mut self.local_bindings),
+                syn::FnArg::Receiver(_) => self.local_bindings.insert("self".to_owned()),
+                syn::FnArg::Typed(pt) => self.local_bindings.insert_pat(&pt.pat),
             }
         }
         self.walk_block(block, ());
-        self.local_bindings.truncate(mark);
+        self.local_bindings.leave();
     }
 }
 
@@ -364,28 +399,28 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
     type Ctx = ();
 
     fn visit_block(&mut self, block: &'ast Block, _ctx: Self::Ctx) {
-        let const_mark = self.local_consts.len();
-        let binding_mark = self.local_bindings.len();
-        let var_mark = self.order_by_vars.len();
+        self.local_consts.enter();
+        self.local_bindings.enter();
+        self.order_by_vars.enter();
         self.walk_block_default(block, ());
-        self.local_consts.truncate(const_mark);
-        self.local_bindings.truncate(binding_mark);
-        self.order_by_vars.truncate(var_mark);
+        self.order_by_vars.leave();
+        self.local_bindings.leave();
+        self.local_consts.leave();
     }
 
     fn visit_stmt(&mut self, stmt: &'ast Stmt, _ctx: Self::Ctx, _is_tail: bool) {
         match stmt {
             Stmt::Item(Item::Const(c)) => {
-                self.local_consts.push(ident_to_owned_stripped(&c.ident));
+                self.local_consts.insert(ident_to_owned_stripped(&c.ident));
             }
             Stmt::Local(loc) => {
                 self.walk_stmt_default(stmt, (), false);
                 if let Some(init) = &loc.init
                     && expr_is_order_by_source(&init.expr, &self.order_by_vars)
                 {
-                    collect_pat_idents(&loc.pat, &mut self.order_by_vars);
+                    self.order_by_vars.insert_pat(&loc.pat);
                 }
-                collect_pat_idents(&loc.pat, &mut self.local_bindings);
+                self.local_bindings.insert_pat(&loc.pat);
             }
             Stmt::Expr(e, _) => self.visit_expr(e, ()),
             _ => {}
@@ -432,24 +467,24 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
             }
             Expr::While(ew) => {
                 self.visit_expr(&ew.cond, ());
-                let mark = self.local_bindings.len();
+                self.local_bindings.enter();
                 collect_cond_let_idents(&ew.cond, &mut self.local_bindings);
                 self.visit_block(&ew.body, ());
-                self.local_bindings.truncate(mark);
+                self.local_bindings.leave();
             }
             Expr::ForLoop(ef) => {
                 self.visit_expr(&ef.expr, ());
-                let mark = self.local_bindings.len();
-                collect_pat_idents(&ef.pat, &mut self.local_bindings);
+                self.local_bindings.enter();
+                self.local_bindings.insert_pat(&ef.pat);
                 self.visit_block(&ef.body, ());
-                self.local_bindings.truncate(mark);
+                self.local_bindings.leave();
             }
             Expr::If(ei) => {
                 self.visit_expr(&ei.cond, ());
-                let mark = self.local_bindings.len();
+                self.local_bindings.enter();
                 collect_cond_let_idents(&ei.cond, &mut self.local_bindings);
                 self.visit_block(&ei.then_branch, ());
-                self.local_bindings.truncate(mark);
+                self.local_bindings.leave();
                 if let Some((_, else_e)) = &ei.else_branch {
                     self.visit_expr(else_e, ());
                 }
@@ -457,22 +492,22 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
             Expr::Match(em) => {
                 self.visit_expr(&em.expr, ());
                 for arm in &em.arms {
-                    let mark = self.local_bindings.len();
-                    collect_pat_idents(&arm.pat, &mut self.local_bindings);
+                    self.local_bindings.enter();
+                    self.local_bindings.insert_pat(&arm.pat);
                     if let Some((_, g)) = &arm.guard {
                         self.visit_expr(g, ());
                     }
                     self.visit_expr(&arm.body, ());
-                    self.local_bindings.truncate(mark);
+                    self.local_bindings.leave();
                 }
             }
             Expr::Closure(ec) => {
-                let mark = self.local_bindings.len();
+                self.local_bindings.enter();
                 for pat in &ec.inputs {
-                    collect_pat_idents(pat, &mut self.local_bindings);
+                    self.local_bindings.insert_pat(pat);
                 }
                 self.visit_expr(&ec.body, ());
-                self.local_bindings.truncate(mark);
+                self.local_bindings.leave();
             }
             Expr::Assign(ea) => {
                 self.walk_expr_default(expr, ());
@@ -488,14 +523,14 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
 pub(super) fn audit_item_order_by_concat(
     item: &Item,
     skip_cfg_test: bool,
-    file_consts: &[String],
+    file_consts: &HashSet<String>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let mut ctx = OrderByConcatCtx {
         file_consts,
-        local_consts: Vec::new(),
-        local_bindings: Vec::new(),
-        order_by_vars: Vec::new(),
+        local_consts: ScopedNameSet::default(),
+        local_bindings: ScopedNameSet::default(),
+        order_by_vars: ScopedNameSet::default(),
         findings,
     };
     match item {

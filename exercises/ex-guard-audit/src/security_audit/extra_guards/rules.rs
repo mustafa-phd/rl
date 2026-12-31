@@ -21,7 +21,7 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
     let type_index = RawSecretTypeIndex::from_parsed(parsed);
-    let mut file_consts: Vec<String> = Vec::new();
+    let mut file_consts: HashSet<String> = HashSet::new();
     walk_expanded_items(
         parsed,
         ItemWalkOptions::default()
@@ -29,7 +29,7 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
             .with_fn_blocks(false),
         &mut |item, _| {
             if let Item::Const(c) = item {
-                file_consts.push(ident_to_owned_stripped(&c.ident));
+                file_consts.insert(ident_to_owned_stripped(&c.ident));
             }
         },
     );

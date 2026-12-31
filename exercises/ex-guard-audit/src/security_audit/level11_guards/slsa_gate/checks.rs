@@ -18,15 +18,11 @@ pub(super) fn effective_block_use_table<'a>(
     base: &'a UseAliasTable,
     block: &syn::Block,
 ) -> Cow<'a, UseAliasTable> {
-    let mut local: Option<UseAliasTable> = None;
-    for stmt in &block.stmts {
-        if let Stmt::Item(Item::Use(u)) = stmt {
-            local
-                .get_or_insert_with(|| base.clone())
-                .record_use_tree(&u.tree);
-        }
-    }
-    match local {
+    let trees = block.stmts.iter().filter_map(|stmt| match stmt {
+        Stmt::Item(Item::Use(u)) => Some(&u.tree),
+        _ => None,
+    });
+    match base.extend_from_trees(trees) {
         Some(t) => Cow::Owned(t),
         None => Cow::Borrowed(base),
     }

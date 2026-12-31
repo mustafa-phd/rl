@@ -131,6 +131,26 @@ pub fn use_tree_shadows_ident(
     shadowed
 }
 
+fn insert_unique_sorted(map: &mut HashMap<String, Vec<String>>, key: &str, value: &str) {
+    if let Some(entry) = map.get_mut(key) {
+        if let Err(idx) = entry.binary_search_by(|s| s.as_str().cmp(value)) {
+            entry.insert(idx, value.to_owned());
+        }
+    } else {
+        map.insert(key.to_owned(), vec![value.to_owned()]);
+    }
+}
+
+fn insert_unique_sorted_owned(map: &mut HashMap<String, Vec<String>>, key: &str, value: String) {
+    if let Some(entry) = map.get_mut(key) {
+        if let Err(idx) = entry.binary_search(&value) {
+            entry.insert(idx, value);
+        }
+    } else {
+        map.insert(key.to_owned(), vec![value]);
+    }
+}
+
 /// يجمع تعيينات الأسماء المستعارة بالمسار الكامل (`alias -> ["a::b::Target"]`) من شجرة `use`.
 pub fn collect_full_path_use_aliases(
     tree: &UseTree,
@@ -140,14 +160,8 @@ pub fn collect_full_path_use_aliases(
         if let UseLeaf::Rename { local } = leaf
             && !path.is_empty()
         {
-            let full = path.join("::");
-            let entry = out
-                .get_or_insert_with(HashMap::new)
-                .entry(local.to_owned())
-                .or_default();
-            if !entry.contains(&full) {
-                entry.push(full);
-            }
+            let map = out.get_or_insert_with(HashMap::new);
+            insert_unique_sorted_owned(map, local, path.join("::"));
         }
     });
 }
@@ -184,11 +198,7 @@ impl UseAliasTable {
         if path.is_empty() {
             return;
         }
-        let full = path.join("::");
-        let entry = self.imports.entry(local.to_owned()).or_default();
-        if !entry.contains(&full) {
-            entry.push(full);
-        }
+        insert_unique_sorted_owned(&mut self.imports, local, path.join("::"));
     }
 
     fn record_rename(&mut self, path: &[String], local: &str) {
@@ -196,22 +206,18 @@ impl UseAliasTable {
             return;
         };
         if local != target_leaf {
-            let entry = self.renames.entry(local.to_owned()).or_default();
-            if !entry.iter().any(|t| t == target_leaf) {
-                entry.push(target_leaf.clone());
-            }
+            insert_unique_sorted(&mut self.renames, local, target_leaf);
         }
         let full = path.join("::");
-        let full_entry = self.full_paths.entry(local.to_owned()).or_default();
-        if !full_entry.contains(&full) {
-            full_entry.push(full);
-        }
-        self.record_import(path, local);
+        insert_unique_sorted(&mut self.full_paths, local, &full);
+        insert_unique_sorted_owned(&mut self.imports, local, full);
     }
 
     fn record_glob(&mut self, path: &[String]) {
-        if !path.is_empty() && !self.globs.iter().any(|g| g.as_slice() == path) {
-            self.globs.push(path.to_vec());
+        if !path.is_empty()
+            && let Err(idx) = self.globs.binary_search_by(|g| g.as_slice().cmp(path))
+        {
+            self.globs.insert(idx, path.to_vec());
         }
     }
 
@@ -226,7 +232,7 @@ impl UseAliasTable {
 
     /// ينشئ نسخة فرعية ممتدة بعناصر `use` إضافية لنطاق داخلي (أو `None` إن لم تُضف أسماء جديدة).
     #[must_use]
-    pub(crate) fn extend_from_trees<'a>(
+    pub fn extend_from_trees<'a>(
         &self,
         trees: impl IntoIterator<Item = &'a UseTree>,
     ) -> Option<Self> {

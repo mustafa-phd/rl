@@ -263,6 +263,43 @@ pub struct LexicalShadowScope {
     stack: super::LexicalScopeStack<()>,
 }
 
+fn visit_use_tree_shadow_idents(tree: &syn::UseTree, f: &mut impl FnMut(&syn::Ident)) {
+    match tree {
+        syn::UseTree::Path(p) => visit_use_tree_shadow_idents(&p.tree, f),
+        syn::UseTree::Name(n) => f(&n.ident),
+        syn::UseTree::Rename(r) => f(&r.rename),
+        syn::UseTree::Group(g) => {
+            for sub in &g.items {
+                visit_use_tree_shadow_idents(sub, f);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
+    }
+}
+
+pub(super) fn visit_item_shadow_idents(item: &Item, f: &mut impl FnMut(&syn::Ident)) {
+    match item {
+        Item::Const(i) => f(&i.ident),
+        Item::Static(i) => f(&i.ident),
+        Item::Fn(i) => f(&i.sig.ident),
+        Item::Struct(i) => f(&i.ident),
+        Item::Enum(i) => f(&i.ident),
+        Item::Type(i) => f(&i.ident),
+        Item::Mod(i) => f(&i.ident),
+        Item::Trait(i) => f(&i.ident),
+        Item::Union(i) => f(&i.ident),
+        Item::ExternCrate(ec) => {
+            if let Some((_, alias)) = &ec.rename {
+                f(alias);
+            } else {
+                f(&ec.ident);
+            }
+        }
+        Item::Use(u) => visit_use_tree_shadow_idents(&u.tree, f),
+        _ => {}
+    }
+}
+
 impl LexicalShadowScope {
     #[must_use]
     pub fn new() -> Self {
@@ -305,40 +342,11 @@ impl LexicalShadowScope {
     }
 
     pub fn push_use_tree(&mut self, tree: &syn::UseTree) {
-        match tree {
-            syn::UseTree::Path(p) => self.push_use_tree(&p.tree),
-            syn::UseTree::Name(n) => self.push_ident(&n.ident),
-            syn::UseTree::Rename(r) => self.push_ident(&r.rename),
-            syn::UseTree::Group(g) => {
-                for sub in &g.items {
-                    self.push_use_tree(sub);
-                }
-            }
-            syn::UseTree::Glob(_) => {}
-        }
+        visit_use_tree_shadow_idents(tree, &mut |id| self.push_ident(id));
     }
 
     pub fn push_item_shadows(&mut self, item: &Item) {
-        match item {
-            Item::Const(i) => self.push_ident(&i.ident),
-            Item::Static(i) => self.push_ident(&i.ident),
-            Item::Fn(i) => self.push_ident(&i.sig.ident),
-            Item::Struct(i) => self.push_ident(&i.ident),
-            Item::Enum(i) => self.push_ident(&i.ident),
-            Item::Type(i) => self.push_ident(&i.ident),
-            Item::Mod(i) => self.push_ident(&i.ident),
-            Item::Trait(i) => self.push_ident(&i.ident),
-            Item::Union(i) => self.push_ident(&i.ident),
-            Item::ExternCrate(ec) => {
-                if let Some((_, alias)) = &ec.rename {
-                    self.push_ident(alias);
-                } else {
-                    self.push_ident(&ec.ident);
-                }
-            }
-            Item::Use(u) => self.push_use_tree(&u.tree),
-            _ => {}
-        }
+        visit_item_shadow_idents(item, &mut |id| self.push_ident(id));
     }
 
     pub fn push_stmt_shadows(&mut self, stmt: &syn::Stmt) {
