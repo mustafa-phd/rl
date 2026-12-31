@@ -59,9 +59,9 @@ printf 'INFO ok\nERROR disk full\n' \
   | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 30 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 28 اختبارًا افتراضيًا / 30 تحت `--all-features` + 6 اختبارات توثيق، الإجمالي 34 افتراضيًا و36 تحت `--all-features`)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **30 اختبارًا فاشلًا عمدًا** مقسّمةً حسب المسؤولية الهندسية حتى تختبر كل مهارة من مهارات البناء والأخطاء والماكروز بمعزل:
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **28 اختبار بداية فاشلًا عمدًا افتراضيًا** (**30 تحت `--all-features`**) + **6 اختبارات توثيق** (منها 4 اختبارات `compile_fail`) بإجمالي **34 اختبارًا افتراضيًا** (**36 اختبارًا تحت `--all-features`**) مقسّمةً حسب المسؤولية الهندسية حتى تختبر كل مهارة من مهارات البناء والأخطاء والماكروز بمعزل:
   - **التمارين الأساسية والتدفقات:** في [`src/lib.rs`](../exercises/ex-03-errors-and-macros/src/lib.rs) (`tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، `sum_squared!`/`header_rules!`، وتقييم ترقيات `ReleaseVer` و `HealthProbe`).
   - **تسلسل الأخطاء ورايات CLI والتأطير الثنائي (درسا 3.2 و3.5):** فُصلت هذه التمارين في [`src/cli_framing.rs`](../exercises/ex-03-errors-and-macros/src/cli_framing.rs) (`ConfigLoadError`، `load_retry_delay_from_pairs`، `parse_cli_args`، و`encode_length_prefixed`/`decode_length_prefixed`) لتعزل تحليل الإعدادات والمدخلات الثنائية المقيَّدة السقف عن بقية المختبر.
   - **احتواء الذعر وعزل الحالة (درس 3.2ب):** [`src/panic_containment.rs`](../exercises/ex-03-errors-and-macros/src/panic_containment.rs) (`contain_panic_boundary`، `extract_panic_payload`، و`IsolatedLedger`).
@@ -88,7 +88,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 30 (28 اختبارًا بالميزات الافتراضية و30 اختبارًا تحت `--all-features`، وتشمل التمارين الأساسية و`panic_containment` و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary` و`ui_diagnostics` و`tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 36 تحت `--all-features` في `ex-03-errors-and-macros` (28 اختبار بداية افتراضيًا و30 تحت `--all-features` + 6 اختبارات توثيق، بإجمالي 34 افتراضيًا و36 تحت `--all-features`، وتشمل التمارين الأساسية و`panic_containment` و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary` و`ui_diagnostics` و`tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
 - [ ] تكتب مجموعة اختبارات تقتل جميع الطفرات المعيبة في `exercises/ex-03-errors-and-macros/src/mutation_lab.rs` (`verify_record_parser` و `MUTANT_PARSERS`).

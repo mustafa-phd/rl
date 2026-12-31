@@ -6,13 +6,18 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from verifier.core import (
-    MARKDOWN_TABLE_SEP_RE, parse_workspace_members,
+    LEVEL_DIR_NUM_RE, MARKDOWN_TABLE_SEP_RE, TEST_ATTR_LINE_RE, parse_workspace_members,
     strip_fenced_blocks_for_links,
     BACKTICK_SLUG_RE,
 )
 from verifier.core.shared_patterns import NONCE_WORD_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text
+from verifier.rust_audit import mask_rust_literals, strip_line_comments
+from verifier.snapshot import (
+    get_parsed_markdown_view_for_text, snapshot_glob_files, snapshot_is_dir,
+    snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files,
+    snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve,
+)
 
 from .catalog_parity import (
     verify_examples_lesson_range_parity, verify_examples_reverse_pub_mod_coverage,
@@ -97,6 +102,7 @@ def verify_examples_readme_inventory(
             f"examples/README.md:{line_no}: examples-readme-inventory lint: table lists "
             f"phantom crate `{phantom}` which is not a member of `examples/Cargo.toml`"
         )
+    verify_level_readme_example_test_counts(repo_root, errors)
 
 
 def verify_examples_readme_symbol_parity(
@@ -420,3 +426,166 @@ def _has_jwt_vs_paseto_table(text: str) -> bool:
                 if has_jwt and has_paseto:
                     return True
     return False
+
+
+_DOC_COMMENT_FENCE_RE = re.compile(r"^\s*(?:///|//!)\s*([`~]{3,})(.*)$")
+_DOC_COMMENT_PREFIX_RE = re.compile(r"^\s*(?:///|//!)")
+_RUSTDOC_ATTR_TOKEN_RE = re.compile(
+    r"^(?:rust|ignore|no_run|should_panic|compile_fail|edition\d{4}|E\d{4}|standalone_crate|test_harness|allow_fail)$",
+    re.IGNORECASE,
+)
+_BUILD_RS_LESSONS_DIR_RE = re.compile(r'manifest_dir\.join\(\s*"([^"]+)"\s*\)')
+_BUILD_RS_PATH_MOD_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+_BUILD_RS_SNIPPET_SPEC_RE = re.compile(
+    r'SnippetSpec::new\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*&\[([^\]]*)\]\s*,?\s*\)([^;]*?)(?=\n\s*SnippetSpec::new|\n\s*\])',
+    re.S,
+)
+_EXAMPLE_PATH_REF_RE = re.compile(r"examples/([A-Za-z0-9_-]+)(?:/|`|\)|\]|\s|$)")
+_EXAMPLE_UNIT_DOCTEST_RE = re.compile(
+    r"(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار)\s+و\s*(\d+)\s+(?:اختبار(?:ات|ًا)?\s+توثيق)"
+)
+_EXAMPLE_COMBINED_TOTAL_RE = re.compile(
+    r"(?:بإجمالي|الإجمالي)\s+(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار)"
+)
+
+
+def count_crate_doctests(crate_dir: pathlib.Path) -> int:
+    """Count all Rustdoc doctest fences (`///` and `//!`) across `src/**/*.rs`."""
+    src_dir = crate_dir / "src"
+    if not snapshot_is_dir(src_dir):
+        return 0
+    total = 0
+    for rs_file in snapshot_iter_rs_files(src_dir):
+        if not snapshot_is_file(rs_file):
+            continue
+        in_fence, fence_char, fence_len = False, "", 0
+        for line in snapshot_read_text(rs_file).splitlines():
+            m = _DOC_COMMENT_FENCE_RE.match(line)
+            if m:
+                ch, flen, info = m.group(1)[0], len(m.group(1)), m.group(2).strip()
+                if not in_fence:
+                    in_fence, fence_char, fence_len = True, ch, flen
+                    tokens = [t for t in re.split(r"[,\s]+", info) if t]
+                    if not tokens or all(_RUSTDOC_ATTR_TOKEN_RE.match(t) for t in tokens):
+                        total += 1
+                elif ch == fence_char and flen >= fence_len and not info:
+                    in_fence = False
+            elif not _DOC_COMMENT_PREFIX_RE.match(line):
+                in_fence = False
+    return total
+
+
+def _count_build_rs_snippet_tests(crate_dir: pathlib.Path) -> int:
+    """Count `#[test]` functions pulled into an example crate via `build.rs` `SnippetSpec`."""
+    build_rs = crate_dir / "build.rs"
+    if not snapshot_is_file(build_rs):
+        return 0
+    build_text = snapshot_read_text(build_rs)
+    dir_m = _BUILD_RS_LESSONS_DIR_RE.search(build_text)
+    if dir_m is None:
+        return 0
+    lessons_dir = snapshot_resolve(crate_dir / dir_m.group(1))
+    if not snapshot_is_dir(lessons_dir):
+        return 0
+    sources = [build_text] + [
+        snapshot_read_text(crate_dir / pm.group(1))
+        for pm in _BUILD_RS_PATH_MOD_RE.finditer(build_text)
+        if snapshot_is_file(crate_dir / pm.group(1))
+    ]
+    md_blocks: Dict[str, List[str]] = {}
+    extra = 0
+    for m in _BUILD_RS_SNIPPET_SPEC_RE.finditer("\n".join(sources)):
+        md_name, needles_raw, tail = m.group(2), m.group(3), m.group(4)
+        if ".with_raw_only(" in tail:
+            continue
+        needles = re.findall(r'"([^"]+)"', needles_raw)
+        if not needles:
+            continue
+        if md_name not in md_blocks:
+            md_path = lessons_dir / md_name
+            md_blocks[md_name] = (
+                [b for _, _, info, b, _ in get_parsed_markdown_view_for_text(snapshot_read_text(md_path)).raw_fenced_blocks if is_rust_fence_info(info)]
+                if snapshot_is_file(md_path) else []
+            )
+        for body in md_blocks[md_name]:
+            if all(n in body for n in needles):
+                extra += len(TEST_ATTR_LINE_RE.findall(body))
+                break
+    return extra
+
+
+def count_example_crate_tests_static(crate_dir: pathlib.Path) -> Tuple[int, int]:
+    """Return `(unit_and_integration_tests, doctests)` for an example crate statically."""
+    unit_and_int = _count_build_rs_snippet_tests(crate_dir)
+    for subdir_name in ("src", "tests"):
+        subdir = crate_dir / subdir_name
+        if not snapshot_is_dir(subdir):
+            continue
+        for _rel, rs_file in snapshot_iter_rs_entries(subdir, crate_dir):
+            if snapshot_is_file(rs_file):
+                cleaned = mask_rust_literals(strip_line_comments(snapshot_read_text(rs_file)))
+                unit_and_int += len(TEST_ATTR_LINE_RE.findall(cleaned))
+                if "allocation_budget_suite!" in cleaned and "harness_main" not in cleaned:
+                    unit_and_int += 1
+    return unit_and_int, count_crate_doctests(crate_dir)
+
+
+def collect_claimed_example_crates(repo_root: pathlib.Path) -> List[str]:
+    """Return sorted example workspace crates whose test counts are claimed in `level-NN-*/README.md`."""
+    manifest = repo_root / "examples" / "Cargo.toml"
+    if not snapshot_is_file(manifest):
+        return []
+    members = {m.strip().rstrip("/") for m in parse_workspace_members(manifest) if m.strip()}
+    claimed: Set[str] = set()
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        readme = entry / "README.md"
+        if not (snapshot_is_dir(entry) and LEVEL_DIR_NUM_RE.match(entry.name) and snapshot_is_file(readme)):
+            continue
+        for _line_no, line in strip_fenced_blocks_for_links(snapshot_read_text(readme)):
+            if _EXAMPLE_UNIT_DOCTEST_RE.search(line) or _EXAMPLE_COMBINED_TOTAL_RE.search(line):
+                claimed.update(m.group(1) for m in _EXAMPLE_PATH_REF_RE.finditer(line) if m.group(1) in members)
+    return sorted(claimed)
+
+
+def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Verify any claimed example crate test/doctest/total counts in `level-NN-*/README.md`."""
+    manifest = repo_root / "examples" / "Cargo.toml"
+    if not snapshot_is_file(manifest):
+        return
+    members = {m.strip().rstrip("/") for m in parse_workspace_members(manifest) if m.strip()}
+    cache: Dict[str, Tuple[int, int]] = {}
+    for entry in sorted(snapshot_iterdir(repo_root)):
+        readme = entry / "README.md"
+        if not (snapshot_is_dir(entry) and LEVEL_DIR_NUM_RE.match(entry.name) and snapshot_is_file(readme)):
+            continue
+        lvl_rel = snapshot_rel_posix(readme, repo_root)
+        for line_no, line in strip_fenced_blocks_for_links(snapshot_read_text(readme)):
+            crates = [m.group(1) for m in _EXAMPLE_PATH_REF_RE.finditer(line) if m.group(1) in members]
+            if len(set(crates)) != 1:
+                continue
+            crate_name = crates[0]
+            actual_tests, actual_docs = cache.setdefault(
+                crate_name, count_example_crate_tests_static(repo_root / "examples" / crate_name)
+            )
+            actual_total = actual_tests + actual_docs
+            for m in _EXAMPLE_UNIT_DOCTEST_RE.finditer(line):
+                c_tests, c_docs = int(m.group(1)), int(m.group(2))
+                if c_tests != actual_tests:
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
+                        f"{c_tests} test(s) for `examples/{crate_name}`, but disk has {actual_tests}"
+                    )
+                if c_docs != actual_docs:
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
+                        f"{c_docs} doctest(s) for `examples/{crate_name}`, but disk has {actual_docs}"
+                    )
+            for m in _EXAMPLE_COMBINED_TOTAL_RE.finditer(line):
+                c_total = int(m.group(1))
+                if c_total != actual_total:
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
+                        f"{c_total} combined test(s) for `examples/{crate_name}`, "
+                        f"but disk has {actual_total} ({actual_tests} + {actual_docs} doctests)"
+                    )
+

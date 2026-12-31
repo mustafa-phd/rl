@@ -89,6 +89,7 @@ from verifier.exercise_checks import (
     verify_starter_tests_fail,
     verify_untested_public_todo_starter_apis,
 )
+from verifier.exercise_checks.exercise_test_counts import verify_live_cargo_test_inventory
 from verifier.markdown_checks import (
     dispatch_repo_markdown_rules,
     verify_arabic_terminology_hygiene,
@@ -544,6 +545,7 @@ def run_repo_wide_phase(
         _run_exercises_phase(repo_root, tmp_dir, args, stats, errors)
     if not args.skip_compile:
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
+        verify_live_cargo_test_inventory(repo_root, errors, verbose=args.verbose)
         verify_workspace_formatting(repo_root, errors)
 
 
