@@ -415,7 +415,7 @@ fn proc_macro_ui_diagnostics() {
 
 > **مختبر بداية عملي (`Starter Lab`):** نفّذ الماكروز الإجرائية في [`ex-03-proc-macro/src/lib.rs`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs): أكمل **`#[derive(AuditFields)]`** لاستخراج أسماء الحقول وعددها، و **`#[trace_tag]`** للتحقق من الوسم النصي وتوليد الدالة المرافقة، ثم شغّل `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
-> **مرجع مقارنة بعد الحل:** قارن حلّك بحزمة `proc-macro = true` المبنية بـ `syn`/`quote` و `trybuild` (`#[derive(TypeName)]`، `#[audit_call]`، و `route_table!`) في [`level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و [`derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
+> **مرجع مقارنة بعد الحل:** قارن حلّك بحزمة `proc-macro = true` المبنية بـ `syn`/`quote` و `trybuild` (`#[derive(TypeName)]`، `#[audit_call]`، و `route_table!`) في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs) و [`examples/level-03-derive/tests/derive_type_name.rs`](../examples/level-03-derive/tests/derive_type_name.rs):
 > ```bash
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```

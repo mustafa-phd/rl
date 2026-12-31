@@ -5,6 +5,11 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import List, Optional, Set, Tuple
+from verifier.cargo_checks.examples_readme_inventory import (
+    count_example_crate_rs_files,
+    count_example_crate_tests_static,
+    extract_example_file_and_test_counts,
+)
 from verifier.rust_audit import (
     count_inline_cfg_test_lines_via_audit, get_rust_symbol_index, lex_rust2024_via_audit,
 )
@@ -263,9 +268,6 @@ def verify_ex04_concurrency_completeness(
     verify_level04_readme_parity(repo_root, errors)
 
 
-_L04_EXAMPLES_COUNT_RE = re.compile(r"(\d+)\s+اختبارًا.*?(?:ضمن|في)\s+(\d+)\s+ملف(?:ًا)?\s+Rust")
-
-
 _L04_TOKIO_TEST_ATTR_RE = re.compile(r"#\[\s*tokio::test(?:\s*\([^)]*\))?\s*\]")
 
 
@@ -288,32 +290,24 @@ def verify_level04_readme_parity(
 
     l4_examples_dir = repo_root / "examples" / "level-04-tokio"
     if snapshot_is_dir(l4_examples_dir):
-        rs_files = [
-            p
-            for p in snapshot_iter_rs_files(l4_examples_dir)
-            if "target" not in pathlib.PurePosixPath(snapshot_rel_posix(p, l4_examples_dir)).parts
-        ]
-        actual_tests = 0
-        for p in rs_files:
-            actual_tests += sum(1 for fn in get_rust_symbol_index(p).functions if fn.is_test)
-            src_txt = snapshot_read_text(p)
-            if "allocation_budget_suite!" in src_txt and "harness_main" not in src_txt:
-                actual_tests += 1
-        actual_files = len(rs_files)
+        actual_tests, _actual_docs = count_example_crate_tests_static(l4_examples_dir)
+        actual_files = count_example_crate_rs_files(l4_examples_dir)
         for line_no, line in enumerate(text.splitlines(), start=1):
             if "examples/level-04-tokio" not in line:
                 continue
-            m = _L04_EXAMPLES_COUNT_RE.search(line)
-            if m:
-                stated_tests = int(m.group(1))
-                stated_files = int(m.group(2))
-                if stated_tests != actual_tests or stated_files != actual_files:
-                    errors.append(
-                        f"{rel_readme}:{line_no}: level04-readme-parity lint: README states "
-                        f"{stated_tests} tests across {stated_files} Rust files in "
-                        f"`examples/level-04-tokio`, but crate has {actual_tests} tests across "
-                        f"{actual_files} Rust files"
-                    )
+            stated_tests, stated_files = extract_example_file_and_test_counts(line)
+            if stated_files is None:
+                continue
+            if stated_files != actual_files or (
+                stated_tests is not None and stated_tests != actual_tests
+            ):
+                tests_desc = f"{stated_tests} tests across " if stated_tests is not None else ""
+                errors.append(
+                    f"{rel_readme}:{line_no}: level04-readme-parity lint: README states "
+                    f"{tests_desc}{stated_files} Rust files in "
+                    f"`examples/level-04-tokio`, but crate has {actual_tests} tests across "
+                    f"{actual_files} Rust files"
+                )
 
     ex04_src = repo_root / "exercises" / "ex-04-atomics" / "src"
     if snapshot_is_dir(ex04_src):

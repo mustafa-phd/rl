@@ -68,48 +68,26 @@ def verify_examples_readme_inventory(
                 if crate_m is not None:
                     crate_name = crate_m.group(1)
                     if crate_name in seen_crates:
-                        errors.append(
-                            f"examples/README.md:{line_no}: examples-readme-inventory lint: "
-                            f"duplicate table row for crate `{crate_name}` "
-                            f"(first listed at line {seen_crates[crate_name]})"
-                        )
+                        errors.append(f"examples/README.md:{line_no}: examples-readme-inventory lint: duplicate table row for crate `{crate_name}` (first listed at line {seen_crates[crate_name]})")
                     else:
                         seen_crates[crate_name] = line_no
                     readme_crates.add(crate_name)
 
-        for count_re in (
-            _EXAMPLES_README_COUNT_HEADING_RE,
-            _EXAMPLES_README_COUNT_PROSE_RE,
-        ):
+        for count_re in (_EXAMPLES_README_COUNT_HEADING_RE, _EXAMPLES_README_COUNT_PROSE_RE):
             for cm in count_re.finditer(line):
-                claimed = int(cm.group(1))
-                actual = len(workspace_members)
+                claimed, actual = int(cm.group(1)), len(workspace_members)
                 if claimed != actual:
-                    errors.append(
-                        f"examples/README.md:{line_no}: examples-readme-inventory lint: "
-                        f"README claims {claimed} example crates, but `examples/Cargo.toml` "
-                        f"declares {actual} workspace member(s)"
-                    )
+                    errors.append(f"examples/README.md:{line_no}: examples-readme-inventory lint: README claims {claimed} example crates, but `examples/Cargo.toml` declares {actual} workspace member(s)")
 
     for missing in sorted(workspace_members - readme_crates):
-        errors.append(
-            f"examples/README.md: examples-readme-inventory lint: workspace member "
-            f"`{missing}` from `examples/Cargo.toml` is missing from the inventory table"
-        )
+        errors.append(f"examples/README.md: examples-readme-inventory lint: workspace member `{missing}` from `examples/Cargo.toml` is missing from the inventory table")
     for phantom in sorted(readme_crates - workspace_members):
         line_no = seen_crates.get(phantom, 1)
-        errors.append(
-            f"examples/README.md:{line_no}: examples-readme-inventory lint: table lists "
-            f"phantom crate `{phantom}` which is not a member of `examples/Cargo.toml`"
-        )
+        errors.append(f"examples/README.md:{line_no}: examples-readme-inventory lint: table lists phantom crate `{phantom}` which is not a member of `examples/Cargo.toml`")
     verify_level_readme_example_test_counts(repo_root, errors)
 
 
-def verify_examples_readme_symbol_parity(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    example_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
-) -> None:
+def verify_examples_readme_symbol_parity(repo_root: pathlib.Path, errors: List[str], example_symbols_cache: Optional[Dict[str, CrateSymbolIndex]] = None) -> None:
     """Verify backticked crate-local Rust symbols in `examples/README.md` table rows exist
     as non-deprecated public items in the corresponding `examples/<crate>/` workspace member,
     and require `--all-features` in the milestone `cargo test` column when optional non-default
@@ -117,9 +95,7 @@ def verify_examples_readme_symbol_parity(
     readme_path = repo_root / "examples" / "README.md"
     if not snapshot_is_file(readme_path):
         return
-
-    text = snapshot_read_text(readme_path)
-    for line_no, line in strip_fenced_blocks_for_links(text):
+    for line_no, line in strip_fenced_blocks_for_links(snapshot_read_text(readme_path)):
         stripped = line.strip()
         if not stripped.startswith("|") or MARKDOWN_TABLE_SEP_RE.match(stripped):
             continue
@@ -134,16 +110,9 @@ def verify_examples_readme_symbol_parity(
         if not snapshot_is_dir(crate_dir):
             continue
         crate_syms = get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
-        desc_cell = cells[2]
-        for sym in extract_candidate_rust_symbols(
-            desc_cell, extra_non_crate=NON_CRATE_EXAMPLE_PROSE_SYMBOLS
-        ):
+        for sym in extract_candidate_rust_symbols(cells[2], extra_non_crate=NON_CRATE_EXAMPLE_PROSE_SYMBOLS):
             if not symbol_exists_in_crate(sym, crate_syms, strict_visibility=True):
-                errors.append(
-                    f"examples/README.md:{line_no}: example-symbol-drift lint: table row "
-                    f"references `{sym}` which is missing, private-only, deprecated, or has an "
-                    f"invalid enum variant in example crate `{crate_name}`"
-                )
+                errors.append(f"examples/README.md:{line_no}: example-symbol-drift lint: table row references `{sym}` which is missing, private-only, deprecated, or has an invalid enum variant in example crate `{crate_name}`")
         if len(cells) >= 4:
             cmd_cell = cells[3]
             opt_features = _crate_optional_non_default_features(crate_dir)
@@ -446,12 +415,11 @@ _BUILD_RS_SNIPPET_SPEC_RE = re.compile(
     re.S,
 )
 _EXAMPLE_PATH_REF_RE = re.compile(r"examples/([A-Za-z0-9_-]+)(?:/|`|\)|\]|\s|$)")
-_EXAMPLE_UNIT_DOCTEST_RE = re.compile(
-    r"(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار)\s+و\s*(\d+)\s+(?:اختبار(?:ات|ًا)?\s+توثيق)"
-)
-_EXAMPLE_COMBINED_TOTAL_RE = re.compile(
-    r"(?:بإجمالي|الإجمالي)\s+(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار)"
-)
+_EXAMPLE_UNIT_DOCTEST_RE = re.compile(r"(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار)\s+و\s*(\d+)\s+(?:اختبار(?:ات|ًا)?\s+توثيق)")
+_EXAMPLE_COMBINED_TOTAL_RE = re.compile(r"(?:بإجمالي|الإجمالي)\s+(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار)")
+_EXAMPLE_RS_FILE_COUNT_RE = re.compile(r"(?:\*\*)?(\d+)\s+ملف(?:ًا|ات)?\s+Rust")
+_EXAMPLE_TESTS_THEN_FILES_RE = re.compile(r"(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار).*?(?:ضمن|في)\s+(?:\*\*)?(\d+)\s+ملف(?:ًا|ات)?\s+Rust")
+_EXAMPLE_FILES_THEN_TESTS_RE = re.compile(r"(?:\*\*)?(\d+)\s+ملف(?:ًا|ات)?\s+Rust.*?(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار)")
 
 
 def count_crate_doctests(crate_dir: pathlib.Path) -> int:
@@ -553,13 +521,35 @@ def collect_claimed_example_crates(repo_root: pathlib.Path) -> List[str]:
     return sorted(claimed)
 
 
+def count_example_crate_rs_files(crate_dir: pathlib.Path) -> int:
+    """Count `.rs` files in an example crate directory, excluding `target/`."""
+    if not snapshot_is_dir(crate_dir):
+        return 0
+    return sum(1 for p in snapshot_iter_rs_files(crate_dir) if "target" not in pathlib.PurePosixPath(snapshot_rel_posix(p, crate_dir)).parts)
+
+
+def extract_example_file_and_test_counts(line: str) -> Tuple[Optional[int], Optional[int]]:
+    """Extract `(stated_tests, stated_files)` from a README line regardless of Arabic clause order."""
+    m = _EXAMPLE_TESTS_THEN_FILES_RE.search(line)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _EXAMPLE_FILES_THEN_TESTS_RE.search(line)
+    if m:
+        return int(m.group(2)), int(m.group(1))
+    m = _EXAMPLE_RS_FILE_COUNT_RE.search(line)
+    if m:
+        return None, int(m.group(1))
+    return None, None
+
+
 def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Verify any claimed example crate test/doctest/total counts in `level-NN-*/README.md`."""
+    """Verify claimed example crate `.rs` file and test/doctest/total counts in `level-NN-*/README.md`."""
     manifest = repo_root / "examples" / "Cargo.toml"
     if not snapshot_is_file(manifest):
         return
     members = {m.strip().rstrip("/") for m in parse_workspace_members(manifest) if m.strip()}
     cache: Dict[str, Tuple[int, int]] = {}
+    file_cache: Dict[str, int] = {}
     for entry in sorted(snapshot_iterdir(repo_root)):
         readme = entry / "README.md"
         if not (snapshot_is_dir(entry) and LEVEL_DIR_NUM_RE.match(entry.name) and snapshot_is_file(readme)):
@@ -570,28 +560,28 @@ def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: Lis
             if len(set(crates)) != 1:
                 continue
             crate_name = crates[0]
-            actual_tests, actual_docs = cache.setdefault(
-                crate_name, count_example_crate_tests_static(repo_root / "examples" / crate_name)
-            )
+            crate_dir = repo_root / "examples" / crate_name
+            unit_matches = list(_EXAMPLE_UNIT_DOCTEST_RE.finditer(line))
+            total_matches = list(_EXAMPLE_COMBINED_TOTAL_RE.finditer(line))
+            stated_tests, stated_files = extract_example_file_and_test_counts(line)
+            if not (unit_matches or total_matches or stated_files is not None):
+                continue
+            actual_tests, actual_docs = cache.setdefault(crate_name, count_example_crate_tests_static(crate_dir))
             actual_total = actual_tests + actual_docs
-            for m in _EXAMPLE_UNIT_DOCTEST_RE.finditer(line):
+            if stated_files is not None:
+                actual_files = file_cache.setdefault(crate_name, count_example_crate_rs_files(crate_dir))
+                if stated_files != actual_files:
+                    errors.append(f"{lvl_rel}:{line_no}: example-file-count lint: README claims {stated_files} Rust file(s) for `examples/{crate_name}`, but disk has {actual_files}")
+                if not unit_matches and not total_matches and stated_tests is not None and stated_tests != actual_tests:
+                    errors.append(f"{lvl_rel}:{line_no}: example-test-count lint: README claims {stated_tests} test(s) for `examples/{crate_name}`, but disk has {actual_tests}")
+            for m in unit_matches:
                 c_tests, c_docs = int(m.group(1)), int(m.group(2))
                 if c_tests != actual_tests:
-                    errors.append(
-                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
-                        f"{c_tests} test(s) for `examples/{crate_name}`, but disk has {actual_tests}"
-                    )
+                    errors.append(f"{lvl_rel}:{line_no}: example-test-count lint: README claims {c_tests} test(s) for `examples/{crate_name}`, but disk has {actual_tests}")
                 if c_docs != actual_docs:
-                    errors.append(
-                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
-                        f"{c_docs} doctest(s) for `examples/{crate_name}`, but disk has {actual_docs}"
-                    )
-            for m in _EXAMPLE_COMBINED_TOTAL_RE.finditer(line):
+                    errors.append(f"{lvl_rel}:{line_no}: example-test-count lint: README claims {c_docs} doctest(s) for `examples/{crate_name}`, but disk has {actual_docs}")
+            for m in total_matches:
                 c_total = int(m.group(1))
                 if c_total != actual_total:
-                    errors.append(
-                        f"{lvl_rel}:{line_no}: example-test-count lint: README claims "
-                        f"{c_total} combined test(s) for `examples/{crate_name}`, "
-                        f"but disk has {actual_total} ({actual_tests} + {actual_docs} doctests)"
-                    )
+                    errors.append(f"{lvl_rel}:{line_no}: example-test-count lint: README claims {c_total} combined test(s) for `examples/{crate_name}`, but disk has {actual_total} ({actual_tests} + {actual_docs} doctests)")
 

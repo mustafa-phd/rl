@@ -219,7 +219,7 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 
 استخدام الإغلاق الكسول `.with_context(|| format!(...))` بدل `.context(format!(...))` يمنع تخصيص `String` في المسار الناجح ولا يبني السياق إلا عند حدوث الخطأ فعلًا، ثم يغلّف `?` خطأ `ParseIntError` داخل `anyhow::Error`.
 
-راجع التطبيق العملي (`ConfigError` و`ServiceConfig` و`parse_port`) في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
+راجع التطبيق العملي (`ConfigError` و`ServiceConfig` و`parse_port`) في [`examples/level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`examples/level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
 ### خطأ قريب: استخدام `?` داخل دالة تُرجع `()`
 
