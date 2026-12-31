@@ -37,18 +37,16 @@ _RAW_BINDING_INCLUDE_RE = re.compile(
     r"include(?:_str)?\s*!\s*\([^;]*?([A-Za-z0-9_]+)\.rs\""
 )
 _INLINE_INCLUDE_RAW_RE = re.compile(r"\binclude(?:_str)?\s*!\s*\([^;]*?([A-Za-z0-9_]+)\.rs\"")
-_ASSERT_HELPER_CALL_RE = re.compile(r"\bassert_[a-z0-9_]+\s*\(")
+_ASSERT_HELPER_CALL_RE = re.compile(r"\b(assert_[a-z0-9_]+)\s*\(")
+_KNOWN_ASSERT_HELPERS = frozenset({"assert_std_snippet_compile_fails"})
 _DELIM_CLOSE = {"(": ")", "[": "]", "{": "}"}
-_RUST_KEYWORDS = frozenset(
-    {
-        "as", "async", "await", "break", "const", "continue", "crate", "else",
-        "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let",
-        "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
-        "Self", "static", "struct", "super", "trait", "true", "type", "unsafe",
-        "use", "where", "while", "Some", "None", "Ok", "Err", "matches",
-        "assert", "assert_eq", "assert_ne", "vec", "format", "println",
-    }
-)
+_RUST_KEYWORDS = frozenset({
+    "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "Some", "None", "Ok", "Err", "matches", "assert",
+    "assert_eq", "assert_ne", "vec", "format", "println",
+})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -374,13 +372,47 @@ def _propagate_tainted(
                 changed = changed or len(tainted) > before
 
 
-def _assert_helper_args_idents(masked_body: str) -> Set[str]:
+def _verified_assert_helper_names(fn_bodies: Dict[str, Tuple[str, str]]) -> Set[str]:
+    """Return known plus local `assert_*` helpers that transitively perform a real assertion."""
+    verified: Set[str] = set(_KNOWN_ASSERT_HELPERS)
+    local_helpers = [name for name in fn_bodies if name.startswith("assert_")]
+    if not local_helpers:
+        return verified
+    direct: Set[str] = set()
+    callees: Dict[str, Set[str]] = {}
+    for fn_name, (raw_body, masked_body) in fn_bodies.items():
+        assertions = _extract_assertions(raw_body, masked_body, comments_stripped=True)
+        run_vars = _find_run_unit_vars(masked_body)
+        if any(not a.is_tautology and _vacuous_run_unit_reason(a, run_vars) is None for a in assertions):
+            direct.add(fn_name)
+        callees[fn_name] = set(_IDENT_RE.findall(masked_body))
+    changed = True
+    while changed:
+        changed = False
+        for fn_name in fn_bodies:
+            if fn_name not in direct and (callees[fn_name] & (direct | _KNOWN_ASSERT_HELPERS)):
+                direct.add(fn_name)
+                changed = True
+    verified.update(name for name in local_helpers if name in direct)
+    return verified
+
+
+def _assert_helper_args_idents(
+    masked_body: str,
+    raw_body: str = "",
+    verified_helpers: Sequence[str] | Set[str] = _KNOWN_ASSERT_HELPERS,
+) -> Tuple[Set[str], List[str]]:
     idents: Set[str] = set()
+    raw_args: List[str] = []
     for m in _ASSERT_HELPER_CALL_RE.finditer(masked_body):
+        if m.group(1) not in verified_helpers:
+            continue
         end_after = skip_balanced_delims(masked_body, m.end() - 1, "(", ")")
         if end_after is not None:
             idents.update(_IDENT_RE.findall(masked_body[m.end() : end_after - 1]))
-    return idents
+            if raw_body:
+                raw_args.append(raw_body[m.end() : end_after - 1])
+    return idents, raw_args
 
 
 def _raw_spec_asserted_in_body(
@@ -389,15 +421,17 @@ def _raw_spec_asserted_in_body(
     masked_body: str,
     non_trivial: Sequence[_ParsedAssertion],
     file_raw_bindings: Dict[str, Set[str]],
+    verified_helpers: Sequence[str] | Set[str] = _KNOWN_ASSERT_HELPERS,
 ) -> bool:
-    helper_idents = _assert_helper_args_idents(masked_body)
-    if not non_trivial and not helper_idents:
+    helper_idents, helper_raw_args = _assert_helper_args_idents(masked_body, raw_body, verified_helpers)
+    if not non_trivial and not helper_idents and not helper_raw_args:
         return False
-    if any(m.group(1) == spec_name for m in _INLINE_INCLUDE_RAW_RE.finditer(raw_body)):
+    checked_raw = [arg for a in non_trivial for arg in a.checked_args_raw] + helper_raw_args
+    if any(m.group(1) == spec_name for c in checked_raw for m in _INLINE_INCLUDE_RAW_RE.finditer(c)):
         return True
-    bound = set(file_raw_bindings.get(spec_name, ()))
+    bound = {b for b in file_raw_bindings.get(spec_name, ()) if b != "_"}
     for m in _RAW_BINDING_INCLUDE_RE.finditer(raw_body):
-        if m.group(2) == spec_name:
+        if m.group(2) == spec_name and m.group(1) != "_":
             bound.add(m.group(1))
     if not bound:
         return False
@@ -493,6 +527,7 @@ def verify_snippet_assertions(
             fn_name: (raw_no_comments[body_s:body_e], masked_text[body_s:body_e])
             for fn_name, _decl_s, body_s, body_e in spans
         }
+        verified_helpers = _verified_assert_helper_names(fn_bodies)
         reachable_fns: Set[str] = set(test_fn_names)
         queue = list(test_fn_names)
         while queue:
@@ -521,7 +556,9 @@ def verify_snippet_assertions(
                 else:
                     non_trivial.append(a)
             for raw_name in declared_raw_set - verified_raw_specs:
-                if _raw_spec_asserted_in_body(raw_name, raw_body, masked_body, non_trivial, file_raw_bindings):
+                if _raw_spec_asserted_in_body(
+                    raw_name, raw_body, masked_body, non_trivial, file_raw_bindings, verified_helpers
+                ):
                     verified_raw_specs.add(raw_name)
             if not declared_non_raw_set:
                 continue
@@ -545,27 +582,12 @@ def verify_snippet_assertions(
 
     missing_raw = [name for name in declared_raw_specs if name not in verified_raw_specs]
     if missing_raw:
-        errors.append(
-            f"{test_rel}:1: snippet-harness-coverage lint: extracted raw snippet(s) "
-            f"from `{crate_rel}/build.rs` are not included/tested with a reachable assertion in "
-            f"`{test_rel}`: {', '.join(missing_raw)}"
-        )
+        errors.append(f"{test_rel}:1: snippet-harness-coverage lint: extracted raw snippet(s) from `{crate_rel}/build.rs` are not included/tested with a reachable assertion in `{test_rel}`: {', '.join(missing_raw)}")
     if tautology_hits:
-        errors.append(
-            f"{test_rel}:1: snippet-harness-coverage lint: tautological assertion(s) "
-            f"rejected in snippet harness: {'; '.join(sorted(set(tautology_hits)))}"
-        )
+        errors.append(f"{test_rel}:1: snippet-harness-coverage lint: tautological assertion(s) rejected in snippet harness: {'; '.join(sorted(set(tautology_hits)))}")
     uninvoked = [s for s in declared_non_raw_specs if s not in invoked_in_test]
     if uninvoked:
-        errors.append(
-            f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) "
-            f"from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: "
-            f"{', '.join(uninvoked)}"
-        )
+        errors.append(f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) from `{crate_rel}/build.rs` are not included/tested in `{test_rel}`: {', '.join(uninvoked)}")
     unasserted = [s for s in declared_non_raw_specs if s in invoked_in_test and s not in asserted_in_test]
     if unasserted:
-        errors.append(
-            f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) in `{test_rel}` "
-            "lack a non-trivial behavioral assertion tied to the snippet "
-            f"(bare `::run()` smoke calls are forbidden): {', '.join(unasserted)}"
-        )
+        errors.append(f"{test_rel}:1: snippet-harness-coverage lint: extracted snippet(s) in `{test_rel}` lack a non-trivial behavioral assertion tied to the snippet (bare `::run()` smoke calls are forbidden): {', '.join(unasserted)}")

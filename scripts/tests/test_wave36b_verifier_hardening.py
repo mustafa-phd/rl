@@ -112,6 +112,49 @@ class TestWave36BScopedParityAndBypasses(unittest.TestCase):
         self.assertTrue(cmds)
         self.assertTrue(all("ex-06-web-security" in cmd for _, cmd in cmds), cmds)
 
+    def test_exercises_clippy_matrix_dynamically_discovers_optional_feature_crates(self) -> None:
+        cmds = build_exercises_clippy_matrix_commands(REPO_ROOT)
+        labels = [label for label, _ in cmds]
+        for expected in (
+            "ex-ast-core (--no-default-features)",
+            "ex-ast-core (--all-features)",
+            "ex-guard-audit (--no-default-features)",
+            "ex-guard-audit (--all-features)",
+            "ex-guard-kit (--no-default-features)",
+            "ex-guard-kit (--all-features)",
+            "ex-03-errors-and-macros (--no-default-features)",
+            "ex-03-errors-and-macros (--all-features)",
+        ):
+            self.assertIn(expected, labels, f"Missing {expected} in {labels}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-99-future").mkdir(parents=True)
+            (ex_dir / "ex-98-plain").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-99-future", "ex-98-plain"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-99-future" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-99-future"\nversion = "0.1.0"\n'
+                '[features]\ndefault = []\nextra = []\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-98-plain" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-98-plain"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            syn_cmds = build_exercises_clippy_matrix_commands(root)
+            syn_labels = [label for label, _ in syn_cmds]
+            self.assertIn("ex-99-future (--no-default-features)", syn_labels)
+            self.assertIn("ex-99-future (--all-features)", syn_labels)
+            self.assertIn("ex-98-plain (default)", syn_labels)
+            self.assertFalse(
+                any("ex-98-plain" in l and "--" in l for l in syn_labels),
+                syn_labels,
+            )
+
     def test_l06_02b_bypasses_are_rejected(self) -> None:
         bad_delete = (
             "```rust\n"

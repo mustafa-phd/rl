@@ -27,11 +27,10 @@ enum IdentSlot {
 impl IdentSlot {
     fn from_ident(ident: &syn::Ident) -> Self {
         let buf = StackIdentBuf::format_ident(ident);
-        if buf.as_stripped_str().is_some() {
-            Self::Stack(buf)
-        } else {
-            Self::Heap(ident_to_owned_stripped(ident))
-        }
+        buf.as_stripped_str().map_or_else(
+            || Self::Heap(ident_to_owned_stripped(ident)),
+            |_| Self::Stack(buf),
+        )
     }
 
     fn as_str(&self) -> &str {
@@ -74,11 +73,9 @@ impl EntryBucket {
             rest: Vec::new(),
         }
     }
-
     fn push(&mut self, idx: usize) {
         self.rest.push(idx);
     }
-
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         std::iter::once(self.first).chain(self.rest.iter().copied())
     }
@@ -110,15 +107,15 @@ pub struct CallableRef<'a> {
 }
 
 impl CallableRef<'_> {
-    /// يعيد `true` فقط للدوال الحرة والأساليب الذاتية غير العامة (عقد `reachable_private_helper_bodies`).
+    /// يعيد `true` للدوال الحرة والأساليب الذاتية غير العامة (بما فيها `pub fn` داخل وحدة خاصة)
+    /// وأساليب تطبيقات السمات (عقد `reachable_private_helper_bodies`).
     #[must_use]
     pub const fn is_private_helper(&self) -> bool {
         match self.kind {
             CallableKind::FreeFn => !self.is_public,
             CallableKind::InherentMethod => !self.is_public && self.owner.is_some(),
-            CallableKind::TraitImplMethod
-            | CallableKind::TraitDefaultMethod
-            | CallableKind::NestedFn => false,
+            CallableKind::TraitImplMethod => true,
+            CallableKind::TraitDefaultMethod | CallableKind::NestedFn => false,
         }
     }
 }
@@ -322,7 +319,7 @@ impl CallableIndex {
             by_name: HashMap::with_capacity(approx),
         };
         let mut mod_stack = Vec::new();
-        index.collect_items(&file.items, &mut mod_stack);
+        index.collect_items(&file.items, &mut mod_stack, true);
         index
     }
 
@@ -368,7 +365,12 @@ impl CallableIndex {
         visitor.visit_block(block);
     }
 
-    fn collect_items(&mut self, items: &[Item], mod_stack: &mut Vec<usize>) {
+    fn collect_items(
+        &mut self,
+        items: &[Item],
+        mod_stack: &mut Vec<usize>,
+        in_public_ancestry: bool,
+    ) {
         for (item_idx, item) in items.iter().enumerate() {
             match item {
                 Item::Fn(f) if !is_skipped_callable_attrs(&f.attrs) => {
@@ -380,13 +382,9 @@ impl CallableIndex {
                             item_idx,
                         }
                     };
-                    let host = self.push_entry(
-                        &f.sig.ident,
-                        None,
-                        CallableKind::FreeFn,
-                        matches!(f.vis, Visibility::Public(_)),
-                        loc,
-                    );
+                    let is_pub = in_public_ancestry && matches!(f.vis, Visibility::Public(_));
+                    let host =
+                        self.push_entry(&f.sig.ident, None, CallableKind::FreeFn, is_pub, loc);
                     self.collect_nested_in_block(host, &f.block);
                 }
                 Item::Impl(imp) if !is_skipped_callable_attrs(&imp.attrs) => {
@@ -414,13 +412,9 @@ impl CallableIndex {
                                     member_idx,
                                 }
                             };
-                            let host = self.push_entry(
-                                &m.sig.ident,
-                                owner,
-                                kind,
-                                is_trait_impl || matches!(m.vis, Visibility::Public(_)),
-                                loc,
-                            );
+                            let is_pub = is_trait_impl
+                                || (in_public_ancestry && matches!(m.vis, Visibility::Public(_)));
+                            let host = self.push_entry(&m.sig.ident, owner, kind, is_pub, loc);
                             self.collect_nested_in_block(host, &m.block);
                         }
                     }
@@ -453,8 +447,9 @@ impl CallableIndex {
                 }
                 Item::Mod(m) if !is_skipped_callable_attrs(&m.attrs) => {
                     if let Some((_, sub_items)) = &m.content {
+                        let next_pub = in_public_ancestry && matches!(m.vis, Visibility::Public(_));
                         mod_stack.push(item_idx);
-                        self.collect_items(sub_items, mod_stack);
+                        self.collect_items(sub_items, mod_stack, next_pub);
                         mod_stack.pop();
                     }
                 }
@@ -464,33 +459,34 @@ impl CallableIndex {
     }
 
     fn resolve_loc<'a>(&self, file: &'a File, loc: &CallableLoc) -> Option<FnBody<'a>> {
+        let impl_fn = |item: &'a Item, member_idx: usize| match item {
+            Item::Impl(imp) => match imp.items.get(member_idx)? {
+                ImplItem::Fn(m) => Some(FnBody::from_impl_fn(m)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let trait_fn = |item: &'a Item, member_idx: usize| match item {
+            Item::Trait(tr) => match tr.items.get(member_idx)? {
+                TraitItem::Fn(m) => m.default.as_ref().map(|block| FnBody {
+                    vis: None,
+                    sig: Some(&m.sig),
+                    attrs: &m.attrs,
+                    block,
+                }),
+                _ => None,
+            },
+            _ => None,
+        };
         match loc {
             CallableLoc::RootFn(item_idx) => match file.items.get(*item_idx)? {
                 Item::Fn(f) => Some(FnBody::from_item_fn(f)),
                 _ => None,
             },
-            CallableLoc::RootImplFn(item_idx, member_idx) => match file.items.get(*item_idx)? {
-                Item::Impl(imp) => match imp.items.get(*member_idx)? {
-                    ImplItem::Fn(m) => Some(FnBody::from_impl_fn(m)),
-                    _ => None,
-                },
-                _ => None,
-            },
-            CallableLoc::RootTraitFn(item_idx, member_idx) => match file.items.get(*item_idx)? {
-                Item::Trait(tr) => match tr.items.get(*member_idx)? {
-                    TraitItem::Fn(m) => m.default.as_ref().map(|block| FnBody {
-                        vis: None,
-                        sig: Some(&m.sig),
-                        attrs: &m.attrs,
-                        block,
-                    }),
-                    _ => None,
-                },
-                _ => None,
-            },
+            CallableLoc::RootImplFn(i, m) => impl_fn(file.items.get(*i)?, *m),
+            CallableLoc::RootTraitFn(i, m) => trait_fn(file.items.get(*i)?, *m),
             CallableLoc::ModFn { mods, item_idx } => {
-                let items = items_at_mod_path(file, mods.as_slice())?;
-                match items.get(*item_idx)? {
+                match items_at_mod_path(file, mods.as_slice())?.get(*item_idx)? {
                     Item::Fn(f) => Some(FnBody::from_item_fn(f)),
                     _ => None,
                 }
@@ -499,35 +495,18 @@ impl CallableIndex {
                 mods,
                 item_idx,
                 member_idx,
-            } => {
-                let items = items_at_mod_path(file, mods.as_slice())?;
-                match items.get(*item_idx)? {
-                    Item::Impl(imp) => match imp.items.get(*member_idx)? {
-                        ImplItem::Fn(m) => Some(FnBody::from_impl_fn(m)),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
+            } => impl_fn(
+                items_at_mod_path(file, mods.as_slice())?.get(*item_idx)?,
+                *member_idx,
+            ),
             CallableLoc::ModTraitFn {
                 mods,
                 item_idx,
                 member_idx,
-            } => {
-                let items = items_at_mod_path(file, mods.as_slice())?;
-                match items.get(*item_idx)? {
-                    Item::Trait(tr) => match tr.items.get(*member_idx)? {
-                        TraitItem::Fn(m) => m.default.as_ref().map(|block| FnBody {
-                            vis: None,
-                            sig: Some(&m.sig),
-                            attrs: &m.attrs,
-                            block,
-                        }),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
+            } => trait_fn(
+                items_at_mod_path(file, mods.as_slice())?.get(*item_idx)?,
+                *member_idx,
+            ),
             CallableLoc::NestedInCallable {
                 host_entry,
                 ordinal,

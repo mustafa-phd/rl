@@ -328,6 +328,89 @@ class SnippetAssertionGateHardeningTests(unittest.TestCase):
         )
         self.assertEqual(errors_valid, [])
 
+    def test_discarded_inline_include_str_and_noop_assert_helper_are_rejected(self) -> None:
+        # Case 1: discarded inline include_str! expression statement + unrelated assertion
+        discarded_expr = (
+            '#[test]\n'
+            'fn check_raw() {\n'
+            '    include_str!(concat!(env!("OUT_DIR"), "/l11_raw_demo.rs"));\n'
+            '    let x = 2 + 2;\n'
+            '    assert_eq!(x, 4);\n'
+            '}\n'
+        )
+        errs_expr: list[str] = []
+        snippet_assertion_gate.verify_snippet_assertions(
+            "examples/level-01-basics",
+            "examples/level-01-basics/tests/lesson_snippets.rs",
+            [discarded_expr],
+            [],
+            ["l11_raw_demo"],
+            errs_expr,
+        )
+        self.assertTrue(any("l11_raw_demo" in e for e in errs_expr), errs_expr)
+
+        # Case 2: let _ = include_str!(...); + unrelated assertion
+        discarded_let = (
+            '#[test]\n'
+            'fn check_raw() {\n'
+            '    let _ = include_str!(concat!(env!("OUT_DIR"), "/l11_raw_demo.rs"));\n'
+            '    let x = 2 + 2;\n'
+            '    assert_eq!(x, 4);\n'
+            '}\n'
+        )
+        errs_let: list[str] = []
+        snippet_assertion_gate.verify_snippet_assertions(
+            "examples/level-01-basics",
+            "examples/level-01-basics/tests/lesson_snippets.rs",
+            [discarded_let],
+            [],
+            ["l11_raw_demo"],
+            errs_let,
+        )
+        self.assertTrue(any("l11_raw_demo" in e for e in errs_let), errs_let)
+
+        # Case 3: no-op local assert_* helper
+        noop_helper = (
+            'const RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l11_raw_demo.rs"));\n'
+            'fn assert_noop(_s: &str) {}\n'
+            '#[test]\n'
+            'fn check_raw() {\n'
+            '    assert_noop(RAW);\n'
+            '}\n'
+        )
+        errs_noop: list[str] = []
+        snippet_assertion_gate.verify_snippet_assertions(
+            "examples/level-01-basics",
+            "examples/level-01-basics/tests/lesson_snippets.rs",
+            [noop_helper],
+            [],
+            ["l11_raw_demo"],
+            errs_noop,
+        )
+        self.assertTrue(any("l11_raw_demo" in e for e in errs_noop), errs_noop)
+
+        # Case 4: verified local asserting helper and harness compile-fail helper pass
+        valid_helper = (
+            'const RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l11_raw_demo.rs"));\n'
+            'fn assert_contains_demo(s: &str) {\n'
+            '    assert!(s.contains("fn demo"));\n'
+            '}\n'
+            '#[test]\n'
+            'fn check_raw() {\n'
+            '    assert_contains_demo(RAW);\n'
+            '}\n'
+        )
+        errs_valid: list[str] = []
+        snippet_assertion_gate.verify_snippet_assertions(
+            "examples/level-01-basics",
+            "examples/level-01-basics/tests/lesson_snippets.rs",
+            [valid_helper],
+            [],
+            ["l11_raw_demo"],
+            errs_valid,
+        )
+        self.assertEqual(errs_valid, [])
+
 
 class ExternsLevel12And20FeatureTests(unittest.TestCase):
     def test_level12_and_level20_registered_in_externs_features(self) -> None:

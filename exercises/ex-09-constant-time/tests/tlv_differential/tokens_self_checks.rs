@@ -5,17 +5,12 @@ use super::tokens_contract;
 const VALID_DPOP_FN: &str = r#"
 pub fn validate_dpop_binding(
     proof: &DpopProofView<'_>,
-    expected_htm: &str,
-    expected_htu: &str,
+    _expected_htm: &str,
+    _expected_htu: &str,
     expected_cnf_jkt: &[u8; 32],
-    now_unix: u64,
-    max_skew_secs: u64,
+    _now_unix: u64,
+    _max_skew_secs: u64,
 ) -> Result<(), TokenValidationError> {
-    if !proof.typ.eq_ignore_ascii_case("dpop+jwt") { return Err(TokenValidationError::InvalidTokenType); }
-    if proof.htm != expected_htm || proof.htu != expected_htu { return Err(TokenValidationError::InvalidDpopProof); }
-    if proof.iat < now_unix.saturating_sub(max_skew_secs) || proof.iat > now_unix.saturating_add(max_skew_secs) {
-        return Err(TokenValidationError::InvalidDpopProof);
-    }
     if !ct_eq(proof.jkt, expected_cnf_jkt) { return Err(TokenValidationError::DpopBindingMismatch); }
     Ok(())
 }

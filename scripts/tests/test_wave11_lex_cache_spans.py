@@ -208,6 +208,46 @@ class TestWave11LexCacheSpans(unittest.TestCase):
                 errors,
             )
 
+    def test_ast_verified_cfg_test_free_rejects_spaced_inner_trait_and_stmt_test_attrs(self) -> None:
+        from verifier.rust_audit.lex_rust2024_via import (
+            _canonical_cache_key,
+            _source_is_cfg_test_free,
+            inspect_exercise_via_audit,
+        )
+
+        must_not_be_free = [
+            ("inner file #![cfg(test)]", "#![cfg(test)]\npub fn f() {}\n"),
+            ("spaced #[ cfg(test) ]", "#[ cfg(test) ]\nmod t {}\n"),
+            ("spaced #[ test ]", "#[ test ]\nfn t() {}\n"),
+            ("trait item #[cfg(test)]", "pub trait T { #[cfg(test)] fn t(&self) {} }\n"),
+            ("stmt item #[cfg(test)]", "pub fn f() { #[cfg(test)] fn h() {} }\n"),
+        ]
+        clean_with_comment_and_str = (
+            "// cfg(test) and #[test] in comments are not test attributes\n"
+            'pub fn prod() -> &\'static str { "#[cfg(test)] #[test]" }\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                for label, src in must_not_be_free:
+                    insp = inspect_exercise_via_audit(src)
+                    self.assertTrue(
+                        insp.get("has_test_attr"),
+                        f"Expected has_test_attr=True for {label}, got {insp}",
+                    )
+                    self.assertFalse(
+                        _source_is_cfg_test_free(snap, _canonical_cache_key(src)),
+                        f"Expected _source_is_cfg_test_free to return False for {label}",
+                    )
+
+                insp_clean = inspect_exercise_via_audit(clean_with_comment_and_str)
+                self.assertIs(insp_clean.get("has_test_attr"), False, insp_clean)
+                self.assertTrue(
+                    _source_is_cfg_test_free(snap, _canonical_cache_key(clean_with_comment_and_str)),
+                    "Clean production file with cfg(test) only in comments/strings must be cfg_test_free",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -401,12 +401,11 @@ pub(in crate::security_audit::extra_guards) fn audit_ttl_consumer_hygiene(
                 }
             }
         }
-        Item::Fn(func) => {
+        Item::Fn(func)
             if matches!(func.vis, syn::Visibility::Public(_))
-                && !is_skipped_attrs_cfg(&func.attrs, skip_cfg_test)
-            {
-                check_sig(&func.sig, &empty_generics, None, findings);
-            }
+                && !is_skipped_attrs_cfg(&func.attrs, skip_cfg_test) =>
+        {
+            check_sig(&func.sig, &empty_generics, None, findings);
         }
         _ => {}
     });

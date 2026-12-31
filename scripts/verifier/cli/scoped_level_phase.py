@@ -44,6 +44,7 @@ from verifier.markdown_checks import (
 from verifier.security_checks import (
     verify_canonical_ed25519_key_guardrails,
     verify_canonical_encoder_no_panics,
+    verify_fail_closed_clock_and_instant_guard,
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
     verify_level06_crate_hygiene,
@@ -241,6 +242,7 @@ def _run_scoped_level06_parity_guards(
         verify_canonical_ed25519_key_guardrails(repo_root, raw_errors)
         verify_ttl_store_consumer_hygiene(repo_root, raw_errors)
         verify_monotonic_replay_watermark_guard(repo_root, raw_errors)
+        verify_fail_closed_clock_and_instant_guard(repo_root, raw_errors)
         verify_invariant_secret_zeroize_guard(repo_root, raw_errors)
         verify_stack_buf_and_zeroization_guardrails(repo_root, raw_errors)
         verify_protocol_struct_encapsulation(repo_root, raw_errors)

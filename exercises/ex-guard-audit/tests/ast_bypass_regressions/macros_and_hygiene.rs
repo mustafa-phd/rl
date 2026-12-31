@@ -196,3 +196,56 @@ pub struct MultiFieldTuple(pub String, pub u16);
         "private newtypes and multi-field non-ZST structs must pass: {valid_findings:?}"
     );
 }
+
+#[test]
+fn cfg_test_spans_and_has_test_attr_cover_file_attrs_trait_items_and_stmt_items() {
+    use ex_guard_audit::inspect_exercise_ast;
+
+    let inspect = |src: &str| {
+        let parsed = ParsedSource::parse_preserving_tests(src).expect("parse sample");
+        inspect_exercise_ast(src, &parsed)
+    };
+
+    let inner_src = "#![cfg(test)]\npub fn only_in_test() { let _ = 1; }\n";
+    let insp_inner = inspect(inner_src);
+    assert!(insp_inner.has_test_attr);
+    assert_eq!(insp_inner.cfg_test_spans, vec![(0, inner_src.len())]);
+    assert_eq!(insp_inner.inline_cfg_test_lines, 2);
+
+    let insp_spaced = inspect("#[ cfg(test) ]\nmod t {}\n");
+    assert!(insp_spaced.has_test_attr);
+    assert!(!insp_spaced.cfg_test_spans.is_empty());
+
+    let insp_trait = inspect(
+        r#"
+pub trait Demo {
+    #[cfg(test)]
+    fn test_only_default(&self) {}
+    fn prod_method(&self);
+}
+"#,
+    );
+    assert!(insp_trait.has_test_attr);
+    assert!(!insp_trait.cfg_test_spans.is_empty());
+
+    let insp_stmt = inspect(
+        r#"
+pub fn prod_fn() {
+    #[cfg(test)]
+    fn inner_test_helper() {}
+    let _ = 1;
+}
+"#,
+    );
+    assert!(insp_stmt.has_test_attr);
+    assert!(!insp_stmt.cfg_test_spans.is_empty());
+
+    let insp_clean = inspect(
+        r##"
+// cfg(test) and #[test] in comments or strings are not test attributes.
+pub fn prod_fn() -> &'static str { "#[cfg(test)] #[test]" }
+"##,
+    );
+    assert!(!insp_clean.has_test_attr);
+    assert!(insp_clean.cfg_test_spans.is_empty());
+}

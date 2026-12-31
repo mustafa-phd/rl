@@ -14,15 +14,95 @@ use ex_ast_core::ast::{
     ItemWalkOptions, LexicalScopeStack, MacroIndex, MacroTokenItem, attrs_is_false_in_prod,
     attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_eq_raw, with_stripped_ident};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, ident_eq_raw, unwrap_expr_parens_groups, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 
 use super::SecurityAuditFinding;
 use taint::{
-    EbpfTaint, apply_ebpf_assign, bind_cond_let_ebpf, bind_ebpf_pat, bind_pat_clean,
-    call_is_add_assign_trait_method, call_is_add_trait_method, expr_is_data_tainted,
+    EbpfTaint, apply_ebpf_assign, bind_ebpf_pat, bind_ebpf_pat_opt, bind_pat_clean,
+    expr_is_data_tainted,
 };
+
+fn bind_cond_let_ebpf(
+    cond: &Expr,
+    tainted: &mut LexicalScopeStack<EbpfTaint>,
+    macro_index: &MacroIndex,
+) {
+    bind_cond_let_ebpf_opt(cond, tainted, Some(macro_index));
+}
+
+fn bind_cond_let_ebpf_opt(
+    cond: &Expr,
+    tainted: &mut LexicalScopeStack<EbpfTaint>,
+    macro_index: Option<&MacroIndex>,
+) {
+    match unwrap_expr_parens_groups(cond) {
+        Expr::Let(el) => bind_ebpf_pat_opt(&el.pat, &el.expr, tainted, macro_index),
+        Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
+            bind_cond_let_ebpf_opt(&eb.left, tainted, macro_index);
+            bind_cond_let_ebpf_opt(&eb.right, tainted, macro_index);
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn call_is_ufcs_data(func: &Expr) -> bool {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
+        return false;
+    };
+    let Some(last) = ep.path.segments.last() else {
+        return false;
+    };
+    ident_eq_raw(&last.ident, "data") && (ep.qself.is_some() || ep.path.segments.len() >= 2)
+}
+
+fn call_is_trait_method(func: &Expr, method: &str, trait_name: &str) -> bool {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
+        return false;
+    };
+    let Some(last) = ep.path.segments.last() else {
+        return false;
+    };
+    if !ident_eq_raw(&last.ident, method) {
+        return false;
+    }
+    ep.qself.is_some()
+        || ep
+            .path
+            .segments
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|seg| ident_eq_raw(&seg.ident, trait_name))
+}
+
+pub(super) fn call_is_add_trait_method(func: &Expr) -> bool {
+    call_is_trait_method(func, "add", "Add")
+}
+
+pub(super) fn call_is_unchecked_add_op(func: &Expr) -> Option<&'static str> {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
+        return None;
+    };
+    let last = ep.path.segments.last()?;
+    if ep.qself.is_none() && ep.path.segments.len() < 2 {
+        return None;
+    }
+    if ident_eq_raw(&last.ident, "wrapping_add") {
+        Some("wrapping_add")
+    } else if ident_eq_raw(&last.ident, "unchecked_add") {
+        Some("unchecked_add")
+    } else {
+        None
+    }
+}
+
+pub(super) fn call_is_add_assign_trait_method(func: &Expr) -> bool {
+    call_is_trait_method(func, "add_assign", "AddAssign")
+}
 
 struct EbpfScanCtx<'a> {
     macro_index: &'a MacroIndex,
@@ -70,6 +150,12 @@ impl EbpfScanCtx<'_> {
                         || expr_is_data_tainted(&ec.args[1], tainted, self.macro_index))
                 {
                     self.record(ec.func.span().start().line.max(1), "Add::add", item);
+                } else if let Some(op_name) = call_is_unchecked_add_op(&ec.func)
+                    && ec.args.len() == 2
+                    && (expr_is_data_tainted(&ec.args[0], tainted, self.macro_index)
+                        || expr_is_data_tainted(&ec.args[1], tainted, self.macro_index))
+                {
+                    self.record(ec.func.span().start().line.max(1), op_name, item);
                 } else if call_is_add_assign_trait_method(&ec.func)
                     && ec.args.len() == 2
                     && expr_is_data_tainted(&ec.args[0], tainted, self.macro_index)
@@ -86,12 +172,21 @@ impl EbpfScanCtx<'_> {
                 }
             }
             Expr::MethodCall(mc) => {
+                let unchecked_method = if ident_eq_raw(&mc.method, "add") {
+                    Some("add")
+                } else if ident_eq_raw(&mc.method, "wrapping_add") {
+                    Some("wrapping_add")
+                } else if ident_eq_raw(&mc.method, "unchecked_add") {
+                    Some("unchecked_add")
+                } else {
+                    None
+                };
                 if mc.args.len() == 1
-                    && ident_eq_raw(&mc.method, "add")
+                    && let Some(op_name) = unchecked_method
                     && (expr_is_data_tainted(&mc.receiver, tainted, self.macro_index)
                         || expr_is_data_tainted(&mc.args[0], tainted, self.macro_index))
                 {
-                    self.record(mc.method.span().start().line.max(1), "add", item);
+                    self.record(mc.method.span().start().line.max(1), op_name, item);
                 } else if mc.args.len() == 1
                     && ident_eq_raw(&mc.method, "add_assign")
                     && expr_is_data_tainted(&mc.receiver, tainted, self.macro_index)

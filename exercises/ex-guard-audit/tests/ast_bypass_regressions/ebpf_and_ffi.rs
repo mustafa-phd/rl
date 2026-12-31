@@ -372,3 +372,126 @@ pub fn xdp_safe(ctx: &XdpContext, flag: bool) -> Option<usize> {
         );
     }
 }
+
+#[test]
+fn ebpf_unchecked_data_add_catches_wrapping_unchecked_struct_and_array_bypasses() {
+    let bypasses = [
+        (
+            "wrapping_add method on tainted data",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let d = ctx.data();
+    d.wrapping_add(14)
+}
+"#,
+        ),
+        (
+            "unchecked_add method on tainted data",
+            r#"
+pub unsafe fn xdp(ctx: &XdpContext) -> usize {
+    let d = ctx.data();
+    unsafe { d.unchecked_add(14) }
+}
+"#,
+        ),
+        (
+            "UFCS usize::wrapping_add on ctx.data()",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    usize::wrapping_add(ctx.data(), 14)
+}
+"#,
+        ),
+        (
+            "UFCS usize::unchecked_add on tainted var",
+            r#"
+pub unsafe fn xdp(ctx: &XdpContext) -> usize {
+    let d = ctx.data();
+    unsafe { usize::unchecked_add(d, 14) }
+}
+"#,
+        ),
+        (
+            "named struct field taint from literal",
+            r#"
+struct Wrap { ptr: usize }
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let w = Wrap { ptr: ctx.data() };
+    w.ptr + 14
+}
+"#,
+        ),
+        (
+            "named struct field taint via field assignment",
+            r#"
+struct Wrap { ptr: usize }
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut w = Wrap { ptr: 0 };
+    w.ptr = ctx.data();
+    w.ptr + 14
+}
+"#,
+        ),
+        (
+            "array literal index taint",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let arr = [ctx.data(), 0usize];
+    arr[0] + 14
+}
+"#,
+        ),
+        (
+            "array repeat index taint",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let arr = [ctx.data(); 2];
+    arr[1] + 14
+}
+"#,
+        ),
+        (
+            "array element assignment taint",
+            r#"
+pub fn xdp(ctx: &XdpContext) -> usize {
+    let mut arr = [0usize; 2];
+    arr[1] = ctx.data();
+    arr[1] + 14
+}
+"#,
+        ),
+    ];
+
+    for (label, src) in bypasses {
+        let parsed = ParsedSource::parse(src).expect("parse ebpf bypass");
+        let findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed));
+        assert!(
+            findings.iter().any(|f| f.kind == "ebpf_unchecked_data_add"),
+            "eBPF bypass `{label}` must be flagged: {findings:?}"
+        );
+    }
+
+    let valid_controls = [(
+        "clean wrapping_add and struct/array without ctx.data()",
+        r#"
+struct Wrap { ptr: usize }
+pub fn xdp_safe(ctx: &XdpContext) -> Option<usize> {
+    let clean = 1usize;
+    let _ = clean.wrapping_add(14);
+    let w = Wrap { ptr: ctx.data() };
+    let arr = [ctx.data(), 0usize];
+    let a = w.ptr.checked_add(14)?;
+    let b = arr[0].checked_add(14)?;
+    if a > ctx.data_end() || b > ctx.data_end() { None } else { Some(a) }
+}
+"#,
+    )];
+    for (label, src) in valid_controls {
+        let parsed = ParsedSource::parse(src).expect("parse valid ebpf control");
+        let findings = audit_ebpf_unchecked_data_add(&AuditContext::new(&parsed));
+        assert!(
+            findings.is_empty(),
+            "eBPF positive control `{label}` must pass: {findings:?}"
+        );
+    }
+}
