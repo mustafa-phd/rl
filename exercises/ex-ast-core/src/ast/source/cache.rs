@@ -14,6 +14,7 @@ use super::super::aliases::ident_eq;
 use super::super::cfg::attrs_is_false_in_prod;
 use super::super::macro_index::MacroIndex;
 use super::ParsedSource;
+use super::callable_index::CallableIndex;
 use super::queries::item_use_reexports_sealed;
 
 /// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
@@ -108,6 +109,7 @@ pub(super) struct ParsedAst {
     pub(super) may_have_slsa_tokens: bool,
     pub(super) macro_index: OnceLock<MacroIndex>,
     pub(super) local_type_resolver: OnceLock<crate::shared::LocalTypeResolver<'static>>,
+    pub(super) callable_index: OnceLock<CallableIndex>,
     pub(super) ext_cache: OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -123,6 +125,7 @@ impl ParsedAst {
             may_have_slsa_tokens: crate::shared::source_may_contain_slsa_tokens(raw_src),
             macro_index: OnceLock::new(),
             local_type_resolver: OnceLock::new(),
+            callable_index: OnceLock::new(),
             ext_cache: OnceLock::new(),
         }
     }

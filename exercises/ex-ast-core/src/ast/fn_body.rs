@@ -5,6 +5,8 @@ mod structural_queries;
 #[cfg(feature = "taint")]
 mod taint_queries;
 
+pub(crate) use expr_queries::{type_matches_cast_target, type_matches_cast_target_in_source};
+
 #[cfg(feature = "quote-display")]
 use quote::ToTokens;
 use syn::{Attribute, Block, Expr, FnArg, GenericArgument, Signature, Type, Visibility};

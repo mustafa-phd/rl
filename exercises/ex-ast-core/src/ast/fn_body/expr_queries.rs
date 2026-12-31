@@ -1,28 +1,86 @@
 //! استعلامات التعبيرات والاستدعاءات والمصفوفات على `FnBody<'a>` المستخرجة من `ast/fn_body.rs`.
 
+use std::collections::HashSet;
+
 use syn::{BinOp, Expr, ExprLit, GenericArgument, Lit, Type};
 
 use super::FnBody;
-use crate::ast::aliases::ident_eq;
+use crate::ast::aliases::{alias_resolves_to, ident_eq};
 use crate::ast::pat_expr::{
     expr_int_literal, pat_binds_ident, path_args_have_const_int, type_root_ident,
     unwrap_parens_and_groups,
 };
+use crate::ast::source::ParsedSource;
 use crate::ast::walker::{AstEvent, any_in_block, count_calls_in_block};
+use crate::shared::{unwrap_type_parens_groups, with_stripped_ident};
+
+pub(crate) fn type_matches_cast_target(ty: &Type, target: &str) -> bool {
+    match (target, unwrap_type_parens_groups(ty)) {
+        ("*const", Type::Ptr(p)) => p.const_token.is_some(),
+        ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
+        (name, Type::Path(tp)) if tp.qself.is_none() => {
+            let segs = &tp.path.segments;
+            (segs.len() == 1 && ident_eq(&segs[0].ident, name))
+                || (segs.len() == 3
+                    && (ident_eq(&segs[0].ident, "core") || ident_eq(&segs[0].ident, "std"))
+                    && ident_eq(&segs[1].ident, "primitive")
+                    && ident_eq(&segs[2].ident, name))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn type_matches_cast_target_in_source(
+    ty: &Type,
+    parsed: &ParsedSource,
+    target: &str,
+) -> bool {
+    if type_matches_cast_target(ty, target) {
+        return true;
+    }
+    let resolver = parsed.local_type_resolver();
+    let use_aliases = parsed.use_aliases();
+    let mut visiting = HashSet::new();
+    resolver.type_matches_resolved(ty, &mut visiting, &mut |resolved, _| {
+        if type_matches_cast_target(resolved, target) {
+            return true;
+        }
+        if matches!(target, "*const" | "*mut") {
+            return false;
+        }
+        matches!(
+            resolved,
+            Type::Path(tp)
+                if tp.qself.is_none()
+                    && tp.path.segments.len() == 1
+                    && !use_aliases.is_empty()
+                    && with_stripped_ident(&tp.path.segments[0].ident, |name| {
+                        alias_resolves_to(name, target, use_aliases)
+                    })
+        )
+    })
+}
 
 impl<'a> FnBody<'a> {
-    /// يتحقق من وجود تحويل `as <target>` (`usize`, `isize`, `*const`, `*mut`) داخل جسم الدالة.
+    /// يتحقق من وجود تحويل `as <target>` (`usize`, `isize`, `*const`, `*mut`، بما في ذلك
+    /// المسارات البدائية المؤهَّلة مثل `core::primitive::usize` و`std::primitive::usize`) داخل جسم الدالة.
     pub fn has_as_cast_to(&self, target: &str) -> bool {
         any_in_block(self.block, |ev| {
             let AstEvent::ExprCast(node) = ev else {
                 return false;
             };
-            match (target, node.ty.as_ref()) {
-                ("*const", Type::Ptr(p)) => p.const_token.is_some(),
-                ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
-                (name, Type::Path(tp)) => tp.path.is_ident(name),
-                _ => false,
-            }
+            type_matches_cast_target(&node.ty, target)
+        })
+    }
+
+    /// نسخة واعية بالمصدر من [`Self::has_as_cast_to`] تفكّ أسماء `use ... as` و`type ... = ...` المحلية
+    /// عبر [`ParsedSource::local_type_resolver`] و[`ParsedSource::use_aliases`].
+    pub fn has_as_cast_to_in_source(&self, parsed: &ParsedSource, target: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCast(node) = ev else {
+                return false;
+            };
+            type_matches_cast_target_in_source(&node.ty, parsed, target)
         })
     }
 
@@ -174,18 +232,28 @@ impl<'a> FnBody<'a> {
         any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprIndex(_)))
     }
 
-    /// يتحقق من وجود استدعاء ماكرو باسم `macro_name` (مثل `format` أو `println`) داخل جسم الدالة.
-    pub fn contains_macro_call(&self, macro_name: &str) -> bool {
+    /// يتحقق في تمريرة AST واحدة من وجود أي استدعاء ماكرو يطابق أحد الأسماء في `macro_names`.
+    pub fn contains_any_macro_call(&self, macro_names: &[&str]) -> bool {
+        if macro_names.is_empty() {
+            return false;
+        }
         any_in_block(self.block, |ev| {
             matches!(
                 ev,
                 AstEvent::Macro(node)
-                    if node.path.segments.last().is_some_and(|seg| seg.ident == macro_name)
+                    if node.path.segments.last().is_some_and(|seg| {
+                        macro_names.iter().any(|&name| ident_eq(&seg.ident, name))
+                    })
             )
         })
     }
 
-    /// يتحقق من وجود عملية حسابية غير مفحوصة (`+`, `-`, `*`, `/`, `+=`, `-=`, `*=`, `/=`) داخل جسم الدالة.
+    /// يتحقق من وجود استدعاء ماكرو باسم `macro_name` (مثل `format` أو `println`) داخل جسم الدالة.
+    pub fn contains_macro_call(&self, macro_name: &str) -> bool {
+        self.contains_any_macro_call(&[macro_name])
+    }
+
+    /// يتحقق من وجود عملية حسابية غير مفحوصة (`+`, `-`, `*`, `/`, `%`, `+=`, `-=`, `*=`, `/=`, `%=`) داخل جسم الدالة.
     pub fn has_unchecked_arith_op(&self) -> bool {
         any_in_block(self.block, |ev| {
             matches!(
@@ -197,10 +265,12 @@ impl<'a> FnBody<'a> {
                             | BinOp::Sub(_)
                             | BinOp::Mul(_)
                             | BinOp::Div(_)
+                            | BinOp::Rem(_)
                             | BinOp::AddAssign(_)
                             | BinOp::SubAssign(_)
                             | BinOp::MulAssign(_)
                             | BinOp::DivAssign(_)
+                            | BinOp::RemAssign(_)
                     )
             )
         })

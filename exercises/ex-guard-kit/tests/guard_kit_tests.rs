@@ -63,6 +63,130 @@ fn check_reachability_o1_scaling() {
         ],
         "O(1) reachability must preserve deterministic BFS order, resolve use aliases, skip dead branches/public methods, and terminate on mutual recursion"
     );
+
+    let full_src = r#"
+        mod inner {
+            pub fn pub_mod_helper(x: usize) -> usize { extra_pub(x) }
+        }
+        pub fn extra_pub(x: usize) -> usize {
+            fn nested_leaf(v: usize) -> usize { mutual_a(v) }
+            nested_leaf(x)
+        }
+        fn mutual_a(x: usize) -> usize { mutual_b(x) }
+        fn mutual_b(x: usize) -> usize { mutual_a(x) }
+        trait TraitWork {
+            fn default_step(&self, x: usize) -> usize { inner::pub_mod_helper(x) }
+            fn impl_step(&self, x: usize) -> usize;
+        }
+        struct Runner;
+        impl Runner {
+            pub fn pub_inherent(&self, x: usize) -> usize { self.impl_step(x) }
+        }
+        impl TraitWork for Runner {
+            fn impl_step(&self, x: usize) -> usize { self.default_step(x) }
+        }
+        pub fn entry(r: &Runner, x: usize) -> usize {
+            if false {
+                fn dead_nested() {}
+                dead_nested();
+            }
+            r.pub_inherent(x)
+        }
+    "#;
+    let parsed_full = ex_guard_kit::ParsedSource::parse(full_src).expect("parse full callables");
+    let full_entry = parsed_full.fn_body("entry").expect("full entry");
+    let expected = vec![
+        "Runner::pub_inherent",
+        "Runner::impl_step",
+        "TraitWork::default_step",
+        "pub_mod_helper",
+        "extra_pub",
+        "nested_leaf",
+        "mutual_a",
+        "mutual_b",
+    ];
+    let callable_names: Vec<String> =
+        ex_guard_kit::reachable_callable_bodies(&parsed_full, &full_entry)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+    let local_names: Vec<String> =
+        ex_guard_kit::reachable_local_helper_bodies(&parsed_full, &full_entry)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+    assert_eq!(callable_names, expected);
+    assert_eq!(local_names, expected);
+}
+
+#[cfg(feature = "taint")]
+fn check_ct_trait_default_and_nested_bypasses() {
+    use ex_guard_kit::DrillContract;
+
+    let ct_fn_contract = DrillContract::new("ct.rs").require_ct_eq_fn("ct_eq");
+    ct_fn_contract.assert_rejects_bypasses(&[
+        (
+            "loop early exit hidden in trait default method",
+            r#"
+            trait EarlyTrait {
+                fn scan(&self, a: &[u8], b: &[u8]) -> u8 {
+                    let mut diff = 0u8;
+                    for i in 0..a.len() {
+                        if a[i] != b[i] { return 1; }
+                        diff |= a[i] ^ b[i];
+                    }
+                    diff
+                }
+            }
+            struct S;
+            impl EarlyTrait for S {}
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let mut diff = S.scan(a, b);
+                for i in 0..a.len() {
+                    diff |= a[i] ^ b[i];
+                }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "loop early exit hidden in nested fn",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                fn nested_scan(a: &[u8], b: &[u8]) -> u8 {
+                    let mut d = 0u8;
+                    for i in 0..a.len() {
+                        if a[i] != b[i] { break; }
+                        d |= a[i] ^ b[i];
+                    }
+                    d
+                }
+                let mut diff = nested_scan(a, b);
+                for i in 0..a.len() {
+                    diff |= a[i] ^ b[i];
+                }
+                core::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+    ]);
+
+    let pos_contract =
+        DrillContract::new("pos.rs").require_positional_secret_ct_accum("verify_mac", &[0, 1]);
+    pos_contract.assert_rejects_bypasses(&[(
+        "short-circuit hidden in nested fn on positional CT accum",
+        r#"
+        pub fn verify_mac(expected: &[u8], actual: &[u8]) -> bool {
+            fn sneaky_eq(x: &[u8], y: &[u8]) -> bool { x == y }
+            let _ = sneaky_eq(expected, actual);
+            let mut diff = 0u8;
+            for i in 0..expected.len() {
+                diff |= expected[i] ^ actual[i];
+            }
+            diff == 0
+        }
+        "#,
+    )]);
 }
 
 fn main() {
@@ -77,7 +201,10 @@ fn main() {
         );
     }
     #[cfg(feature = "taint")]
-    check_reachability_o1_scaling();
+    {
+        check_reachability_o1_scaling();
+        check_ct_trait_default_and_nested_bypasses();
+    }
     guard_kit::run_all();
     println!("ex-guard-kit self-tests: all groups passed.");
 }

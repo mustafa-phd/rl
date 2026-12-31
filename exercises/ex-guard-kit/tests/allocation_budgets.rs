@@ -133,6 +133,19 @@ fn check_taint_budgets() {
         names,
         vec!["mid_helper", "Engine::step_method", "leaf_helper"]
     );
+
+    let parsed_local = ParsedSource::parse(&reach_src).expect("parse local reachability sample");
+    let local_entry = parsed_local.fn_body("entry").expect("local entry body");
+    let local_helpers = ALLOC.assert_max_allocs(
+        "reachable_local_helper_bodies_220_unused",
+        AllocDelta::new(48, 4),
+        || ex_guard_kit::reachable_local_helper_bodies(&parsed_local, &local_entry),
+    );
+    let local_names: Vec<&str> = local_helpers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        local_names,
+        vec!["mid_helper", "Engine::step_method", "leaf_helper"]
+    );
 }
 
 rl_alloc_counter::allocation_budget_suite! {
