@@ -447,7 +447,7 @@ pub fn run_sandbox(
 }
 
 #[test]
-fn vm_verifier_stack_and_sandbox_invariants() {
+fn vm_verifier_stack_and_sandbox_invariants() -> Result<(), VmError> {
     assert_eq!(decode_instruction(&[1, 42, 0], 0), Some((DecodedInstr::Push(42), 2)));
     assert_eq!(decode_instruction(&[1], 0), None);
     // رفض القفز إلى منتصف معامل Push ورفض البرامج فوق MAX_CODE_LEN
@@ -462,9 +462,10 @@ fn vm_verifier_stack_and_sandbox_invariants() {
     assert_eq!(stack.push(42), Ok(()));
     assert_eq!(stack.pop(), Ok(42));
 
-    let verified = VerifiedProgram::verify(&[1, 42, 1, 7, 9, 0]).expect("valid program");
+    let verified = VerifiedProgram::verify(&[1, 42, 1, 7, 9, 0])?;
     assert_eq!(run_sandbox(&verified, 50, CAP_EMIT), Ok((42, 1)));
     assert_eq!(run_sandbox(&verified, 50, 0), Err(VmError::CapabilityDenied));
+    Ok(())
 }
 ```
 

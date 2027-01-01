@@ -6,11 +6,8 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    ALL_MILESTONE_COVERAGE_RE,
-    EX_CRATE_LEVEL_RE,
-    crate_package_name,
-    parse_workspace_members,
-    extract_fenced_blocks,
+    ALL_MILESTONE_COVERAGE_RE, EX_CRATE_LEVEL_RE, crate_package_name, find_matching_paren_end,
+    parse_workspace_members, extract_fenced_blocks, skip_balanced_delims, split_top_level_commas,
 )
 from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, collect_all_declared_dep_extra_features,
@@ -65,19 +62,48 @@ _L09_EXTRA_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 _L09_NONCE_TUPLE_12_RE = re.compile(
     r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*12\s*\]\s*\)"
 )
-_L09_VERIFIED_PROGRAM_BYPASS_CTOR_RE = re.compile(
-    r"\bpub(?:\s*\([^)]*\))?\s+(?:const\s+)?fn\s+"
-    r"(?:from_checked_bytecode|from_verified|from_unchecked|new_unchecked|from_raw(?:_bytes)?)\s*\("
+_L09_VP_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bVerifiedProgram\b[^{]*\{")
+_L09_VP_PUB_FN_RE = re.compile(
+    r"\bpub(?:\s*\([^)]*\))?\s+(?:(?:const|async|unsafe)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
 )
+_L09_VP_RESULT_RET_RE = re.compile(r"^(?:(?:core|std)\s*::\s*result\s*::\s*)?Result\s*<")
+
+
+def _check_verified_program_constructors(
+    rel_md: str, line_no: int, masked_body: str, errors: List[str]
+) -> None:
+    """Reject any public `impl VerifiedProgram` constructor other than `verify(...) -> Result<...>`."""
+    if "VerifiedProgram" not in masked_body:
+        return
+    for impl_m in _L09_VP_IMPL_RE.finditer(masked_body):
+        impl_end = skip_balanced_delims(masked_body, impl_m.end() - 1, "{", "}")
+        if impl_end is None:
+            continue
+        impl_body, pos = masked_body[impl_m.end() : impl_end - 1], 0
+        while (fn_m := _L09_VP_PUB_FN_RE.search(impl_body, pos)) is not None:
+            fn_name, close_paren = fn_m.group(1), find_matching_paren_end(impl_body, fn_m.end() - 1)
+            if close_paren is None:
+                break
+            params = [p.strip() for p in split_top_level_commas(impl_body[fn_m.end() : close_paren - 1]) if p.strip()]
+            brace_idx = impl_body.find("{", close_paren)
+            pos = (skip_balanced_delims(impl_body, brace_idx, "{", "}") or close_paren) if brace_idx != -1 else close_paren
+            if params and params[0].split(":", 1)[0].replace("&", "").replace("mut", "").strip() == "self":
+                continue
+            sig_tail = impl_body[close_paren : brace_idx if brace_idx != -1 else len(impl_body)]
+            if (arrow_idx := sig_tail.find("->")) == -1:
+                continue
+            ret_type = re.split(r"\bwhere\b", sig_tail[arrow_idx + 2 :], maxsplit=1)[0].strip()
+            if re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type) and (
+                fn_name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type)
+            ):
+                errors.append(
+                    f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram::{fn_name}` "
+                    "must not bypass checked construction; expose only `pub fn verify(...) -> Result<Self, _>`"
+                )
 
 
 def _check_level09_drill_structural_mirrors(
-    rel_md: str,
-    line_no: int,
-    raw_body: str,
-    masked_body: str,
-    expectation: str,
-    errors: List[str],
+    rel_md: str, line_no: int, raw_body: str, masked_body: str, expectation: str, errors: List[str],
 ) -> None:
     """Check one fenced Rust block for renamed structural mirrors of Level 9 drills."""
     # Structural mirror of drills/01_oneshot_nonce_move.rs (tuple `[u8; 12]` nonce +
@@ -132,12 +158,7 @@ def _check_level09_drill_structural_mirrors(
 
 
 def _check_level09_block_structural_mirrors(
-    rel_md: str,
-    line_no: int,
-    raw_body: str,
-    masked_body: str,
-    expectation: str,
-    errors: List[str],
+    rel_md: str, line_no: int, raw_body: str, masked_body: str, expectation: str, errors: List[str],
 ) -> None:
     """Check one fenced Rust block for renamed structural mirrors of Level 9 exercises."""
     # Structural fingerprint for renamed framing.rs bounded frame parser:
@@ -175,15 +196,8 @@ def _check_level09_block_structural_mirrors(
             "(hybrid combiner or HybridPolicy fields/errors); keep lesson examples in an orthogonal domain"
         )
 
-    # Typestate bypass guard: reject unchecked/bypass constructors on VerifiedProgram.
-    if re.search(r"\bVerifiedProgram\b", masked_body) and _L09_VERIFIED_PROGRAM_BYPASS_CTOR_RE.search(
-        masked_body
-    ):
-        errors.append(
-            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram` "
-            "exposes a bypass constructor (`from_checked_bytecode`/`from_verified`/unchecked); "
-            "expose only a single checked `VerifiedProgram::verify` constructor"
-        )
+    # Typestate bypass guard: require checked `Result`-returning `verify` constructor on VerifiedProgram.
+    _check_verified_program_constructors(rel_md, line_no, masked_body, errors)
 
     # Structural fingerprint for renamed fuzzing.rs TLV parser:
     # mirrors TlvError variants (Truncated, TooManyRecords) with big-endian u16 length decoding.

@@ -43,9 +43,12 @@ fn l93_extracted_combine_hybrid_prevents_secret_swapping_at_compile_time() {
 #[test]
 fn l93_ext_hkdf_extract_and_expand_is_deterministic_and_domain_separated() {
     let ikm = [0x42u8; 64];
-    let k1 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-a", b"ct");
-    let k2 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-a", b"ct");
-    let k3 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-b", b"ct");
+    let k1 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-a", b"ct")
+        .expect("HKDF derivation succeeds");
+    let k2 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-a", b"ct")
+        .expect("HKDF derivation succeeds");
+    let k3 = l93_ext_hkdf_extract_and_expand::hkdf_extract_and_expand(&ikm, b"ctx-b", b"ct")
+        .expect("HKDF derivation succeeds");
     assert_eq!(&*k1, &*k2);
     assert_ne!(&*k1, &*k3);
 }

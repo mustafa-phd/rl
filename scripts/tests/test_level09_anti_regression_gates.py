@@ -14,6 +14,9 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from verifier.exercise_checks.level09_structural_anti import (  # noqa: E402
     verify_level09_structural_anti_spoilers,
 )
+from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E402
+    verify_level09_security_helper_and_vm_invariants,
+)
 from verifier.markdown_checks.snippet_assertion_gate import (  # noqa: E402
     verify_snippet_assertions,
 )
@@ -101,11 +104,26 @@ class TestLevel09AntiRegressionGates(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
+    def _run_l09_guard(self, filename: str, md_text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l09 = root / "level-09-networking-crypto-and-pqc"
+            l09.mkdir(parents=True)
+            md_path = l09 / filename
+            md_path.write_text(md_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_level09_security_helper_and_vm_invariants(md_path, md_text, root, errors)
+            return errors
+
     def test_rejects_verified_program_bypass_constructors(self) -> None:
         for ctor in (
             "pub fn from_checked_bytecode(code: &'a [u8]) -> Result<Self, ()> { Ok(Self(code)) }",
             "pub(crate) fn from_verified(code: &'a [u8]) -> Self { Self(code) }",
             "pub fn new_unchecked(code: &'a [u8]) -> Self { Self(code) }",
+            "pub fn new(code: &'a [u8]) -> Self { Self(code) }",
+            "pub fn wrap(code: &'a [u8]) -> VerifiedProgram<'a> { Self(code) }",
+            "pub fn verify(code: &'a [u8]) -> Self { Self(code) }",
+            "pub fn verify(code: &'a [u8]) -> Option<Self> { Some(Self(code)) }",
         ):
             bad_md = (
                 "# Lesson 9.5\n\n"
@@ -128,10 +146,12 @@ class TestLevel09AntiRegressionGates(unittest.TestCase):
         good_md = (
             "# Lesson 9.5\n\n"
             "```rust,lib\n"
+            "pub enum VmError { CodeTooLarge }\n"
             "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
             "impl<'a> VerifiedProgram<'a> {\n"
-            "    pub fn verify(code: &'a [u8]) -> Option<Self> {\n"
-            "        (code.len() <= 256).then_some(Self(code))\n"
+            "    pub fn verify(code: &'a [u8]) -> Result<Self, VmError> {\n"
+            "        if code.len() > 256 { return Err(VmError::CodeTooLarge); }\n"
+            "        Ok(Self(code))\n"
             "    }\n"
             "    pub const fn as_bytes(&self) -> &'a [u8] { self.0 }\n"
             "}\n"
@@ -190,6 +210,146 @@ class TestLevel09AntiRegressionGates(unittest.TestCase):
             errors,
         )
         self.assertEqual(errors, [])
+
+    def test_snippet_gate_rejects_vacuous_assert_run_unit_patterns(self) -> None:
+        for body in (
+            "assert!(l91_demo::run() == ());",
+            "assert!(() == l91_demo::run());",
+            "assert!(matches!(l91_demo::run(), ()));",
+            "let r = l91_demo::run();\n    assert!(r == ());",
+            "let r = l91_demo::run();\n    assert!(matches!(r, ()));",
+        ):
+            bad_test = f"#[test]\nfn checks_vacuous_run() {{\n    {body}\n}}\n"
+            errors: list[str] = []
+            verify_snippet_assertions(
+                "examples/level-09-crypto-pqc",
+                "examples/level-09-crypto-pqc/tests/lesson_snippets.rs",
+                [bad_test],
+                ["l91_demo"],
+                [],
+                errors,
+            )
+            self.assertTrue(
+                any("vacuous `::run()`" in err for err in errors),
+                f"expected vacuous ::run() rejection for `{body}`, got: {errors}",
+            )
+
+    def test_compiled_rust_fence_with_leading_cross_comment_is_not_exempt(self) -> None:
+        bad_md = (
+            "```rust\n"
+            "// ❌ leading comment must not exempt compiled rust block\n"
+            "let _ = Some(1).unwrap();\n"
+            "```\n"
+        )
+        errors = self._run_l09_guard(
+            "05-hardened-binary-parsers-and-bytecode-vms.md", bad_md
+        )
+        self.assertTrue(any("level09-no-unwrap lint" in e for e in errors), errors)
+
+        for tag in ("compile_fail", "runtime_fail", "ignore", "no_run"):
+            exempt_md = f"```rust,{tag}\nlet _ = Some(1).unwrap();\n```\n"
+            self.assertEqual(
+                self._run_l09_guard(
+                    "05-hardened-binary-parsers-and-bytecode-vms.md", exempt_md
+                ),
+                [],
+            )
+
+    def test_level09_no_unwrap_rejects_expect_and_allows_checked_propagation(self) -> None:
+        bad_md = (
+            "```rust\n"
+            "pub fn parse(v: Option<u8>) -> u8 {\n"
+            '    v.expect("must exist")\n'
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l09_guard(
+            "03-quantum-threats-and-post-quantum-crypto.md", bad_md
+        )
+        self.assertTrue(any("level09-no-unwrap lint" in e for e in errors), errors)
+
+        good_md = (
+            "```rust\n"
+            "pub fn parse(v: Option<u8>) -> Result<u8, ()> {\n"
+            "    v.ok_or(())\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_l09_guard(
+                "03-quantum-threats-and-post-quantum-crypto.md", good_md
+            ),
+            [],
+        )
+
+    def test_typ_case_insensitive_catches_multiline_and_ignores_comments(self) -> None:
+        bad_multiline = (
+            "```rust\n"
+            "fn normalize_typ(raw: &str) -> &str {\n"
+            "    raw\n"
+            "        .strip_prefix(\n"
+            '            "application/",\n'
+            "        )\n"
+            "        .unwrap_or(raw)\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l09_guard(
+            "02b-cryptographic-token-security-jwt-paseto-oauth.md", bad_multiline
+        )
+        self.assertTrue(
+            any("level09-typ-case-insensitive lint" in e for e in errors), errors
+        )
+
+        good_commented = (
+            "```rust\n"
+            "fn normalize_typ(raw: &str) -> &str {\n"
+            '    /* avoid raw.strip_prefix("application/") */\n'
+            '    // raw.strip_prefix("application/")\n'
+            "    let Some((p, r)) = raw.split_once('/') else { return raw };\n"
+            '    if p.eq_ignore_ascii_case("application") { r } else { raw }\n'
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_l09_guard(
+                "02b-cryptographic-token-security-jwt-paseto-oauth.md", good_commented
+            ),
+            [],
+        )
+
+    def test_verify_program_rejects_trivial_len_and_get0_stub(self) -> None:
+        stub_md = (
+            "```rust\n"
+            "struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, ()> {\n"
+            "    let _ = code.len();\n"
+            "    let _ = code.get(0);\n"
+            "    Ok(VerifiedProgram(code))\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_l09_guard(
+            "05-hardened-binary-parsers-and-bytecode-vms.md", stub_md
+        )
+        self.assertTrue(any("level09-vm-typestate lint" in e for e in errors), errors)
+
+        good_md = (
+            "```rust\n"
+            "struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, ()> {\n"
+            "    if code.len() > 256 { return Err(()); }\n"
+            "    for &op in code { if op > 11 { return Err(()); } }\n"
+            "    Ok(VerifiedProgram(code))\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_l09_guard(
+                "05-hardened-binary-parsers-and-bytecode-vms.md", good_md
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":
