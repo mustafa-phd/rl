@@ -9,7 +9,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ScopedAstWalker, collect_pat_idents};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, line_of, unwrap_expr, with_stripped_ident,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
+    line_of, unwrap_expr, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
@@ -155,6 +156,7 @@ fn push_order_by_concat_finding(
 }
 
 struct OrderByConcatCtx<'a> {
+    skip_cfg_test: bool,
     file_consts: &'a HashSet<String>,
     local_consts: ScopedNameSet,
     local_bindings: ScopedNameSet,
@@ -253,13 +255,25 @@ impl OrderByConcatCtx<'_> {
             return;
         };
         let mut iter = args.iter();
-        if is_write {
-            let _ = iter.next();
-        }
+        let (mut has_base, mut has_dynamic) = (false, false);
+        let write_dst = if is_write {
+            let Some(dst_arg) = iter.next() else {
+                return;
+            };
+            let dst = match unwrap_expr(dst_arg) {
+                Expr::Reference(er) => unwrap_expr(&er.expr),
+                other => other,
+            };
+            if expr_is_order_by_source(dst, &self.order_by_vars) {
+                has_base = true;
+            }
+            Some(dst)
+        } else {
+            None
+        };
         let Some(fmt_arg) = iter.next() else {
             return;
         };
-        let (mut has_base, mut has_dynamic) = (false, false);
         if let Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(ls),
             ..
@@ -300,6 +314,8 @@ impl OrderByConcatCtx<'_> {
         }
         if has_base && has_dynamic {
             push_order_by_concat_finding(line_of(mac.path.span()), "format!", self.findings);
+        } else if has_base && let Some(dst) = write_dst {
+            mark_var_if_ident(dst, &mut self.order_by_vars);
         }
     }
 
@@ -322,6 +338,45 @@ impl OrderByConcatCtx<'_> {
         self.walk_block(block, ());
         self.local_bindings.leave();
     }
+
+    fn scan_item(&mut self, item: &Item) {
+        if self.skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
+            return;
+        }
+        match item {
+            Item::Fn(f) => self.scan_fn_body(&f.sig, &f.block),
+            Item::Const(c) => self.visit_expr(&c.expr, ()),
+            Item::Static(s) => self.visit_expr(&s.expr, ()),
+            Item::Macro(m) => self.check_format_macro_order_by(&m.mac),
+            Item::Mod(m) => {
+                if let Some((_, items)) = &m.content {
+                    for child in items {
+                        self.scan_item(child);
+                    }
+                }
+            }
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii
+                        && !(self.skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
+                    {
+                        self.scan_fn_body(&m.sig, &m.block);
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    if let TraitItem::Fn(m) = ti
+                        && let Some(blk) = &m.default
+                        && !(self.skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
+                    {
+                        self.scan_fn_body(&m.sig, blk);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
@@ -337,10 +392,17 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
         self.local_consts.leave();
     }
 
+    fn visit_macro(&mut self, mac: &'ast syn::Macro, _ctx: Self::Ctx) {
+        self.check_format_macro_order_by(mac);
+    }
+
     fn visit_stmt(&mut self, stmt: &'ast Stmt, _ctx: Self::Ctx, _is_tail: bool) {
         match stmt {
-            Stmt::Item(Item::Const(c)) => {
-                self.local_consts.insert(ident_to_owned_stripped(&c.ident));
+            Stmt::Item(item) => {
+                if let Item::Const(c) = item {
+                    self.local_consts.insert(ident_to_owned_stripped(&c.ident));
+                }
+                self.scan_item(item);
             }
             Stmt::Local(loc) => {
                 self.walk_stmt_default(stmt, (), false);
@@ -352,7 +414,7 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                 self.local_bindings.insert_pat(&loc.pat);
             }
             Stmt::Expr(e, _) => self.visit_expr(e, ()),
-            _ => {}
+            Stmt::Macro(sm) => self.visit_macro(&sm.mac, ()),
         }
     }
 
@@ -486,35 +548,12 @@ pub(super) fn audit_item_order_by_concat(
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let mut ctx = OrderByConcatCtx {
+        skip_cfg_test,
         file_consts,
         local_consts: ScopedNameSet::default(),
         local_bindings: ScopedNameSet::default(),
         order_by_vars: ScopedNameSet::default(),
         findings,
     };
-    let mut scan = |attrs: &[syn::Attribute], sig: &syn::Signature, blk: &Block| {
-        if !(skip_cfg_test && ex_ast_core::shared::attrs_is_skipped_in_prod(attrs)) {
-            ctx.scan_fn_body(sig, blk);
-        }
-    };
-    match item {
-        Item::Fn(f) => scan(&f.attrs, &f.sig, &f.block),
-        Item::Impl(imp) => {
-            for ii in &imp.items {
-                if let ImplItem::Fn(m) = ii {
-                    scan(&m.attrs, &m.sig, &m.block);
-                }
-            }
-        }
-        Item::Trait(tr) => {
-            for ti in &tr.items {
-                if let TraitItem::Fn(m) = ti
-                    && let Some(blk) = &m.default
-                {
-                    scan(&m.attrs, &m.sig, blk);
-                }
-            }
-        }
-        _ => {}
-    }
+    ctx.scan_item(item);
 }

@@ -2,12 +2,14 @@
 
 use std::collections::HashSet;
 
+use ex_ast_core::ast::attrs::attrs_have_any_derive_with_polarity;
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::{
     alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
 use ex_ast_core::shared::{
-    LocalTypeResolver, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
-    last_type_ident, with_stripped_ident,
+    LocalTypeResolver, ident_in_stripped_string_set, ident_to_owned_stripped, last_type_ident,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Fields, FnArg, Item, Visibility};
@@ -464,21 +466,11 @@ fn type_is_zst_marker(
 }
 
 fn struct_has_dto_derive(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if !attr.path().is_ident("derive") {
-            return false;
-        }
-        let mut found = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(last) = meta.path.segments.last()
-                && ident_in_raw(&last.ident, &["Serialize", "Deserialize", "Message"])
-            {
-                found = true;
-            }
-            Ok(())
-        });
-        found
-    })
+    attrs_have_any_derive_with_polarity(
+        attrs,
+        &["Serialize", "Deserialize", "Message"],
+        CfgPolarity::MustHold,
+    )
 }
 
 fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn::Field) -> bool {

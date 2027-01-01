@@ -9,6 +9,7 @@ use ex_ast_core::shared::{
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Pat, Stmt, Type};
 
+use super::clock_guards::{clock_unix_epoch_call_line, is_zero_fallback_method_call};
 use crate::security_audit::SecurityAuditFinding;
 
 const AUTH_CONTEXT_IDENTS: &[&str] = &[
@@ -53,41 +54,6 @@ fn is_router_new(expr: &Expr) -> bool {
     segs.len() >= 2 && segs[segs.len() - 2].ident == "Router" && segs[segs.len() - 1].ident == "new"
 }
 
-fn is_duration_since_or_unix_elapsed(expr: &Expr) -> bool {
-    let Expr::MethodCall(mc) = expr else {
-        return false;
-    };
-    let m = ident_to_owned_stripped(&mc.method);
-    if m == "duration_since" {
-        return mc.args.iter().any(|a| expr_contains_ident(a, "UNIX_EPOCH"));
-    }
-    if m == "elapsed" {
-        return expr_contains_ident(&mc.receiver, "UNIX_EPOCH");
-    }
-    false
-}
-
-fn is_zero_or_duration_zero(expr: &Expr) -> bool {
-    match expr {
-        Expr::Paren(p) => is_zero_or_duration_zero(&p.expr),
-        Expr::Lit(ExprLit {
-            lit: Lit::Int(li), ..
-        }) => li.base10_digits() == "0",
-        Expr::Path(ep) => {
-            let segs = &ep.path.segments;
-            segs.len() >= 2
-                && segs[segs.len() - 2].ident == "Duration"
-                && segs[segs.len() - 1].ident == "ZERO"
-        }
-        Expr::Closure(cl) => is_zero_or_duration_zero(&cl.body),
-        Expr::Block(eb) if eb.block.stmts.len() == 1 => match eb.block.stmts.first() {
-            Some(Stmt::Expr(e, None)) => is_zero_or_duration_zero(e),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
 fn check_test_attrs(attrs: &[syn::Attribute], has_test_attr: &mut bool) {
     for attr in attrs {
         if attr
@@ -104,23 +70,16 @@ fn check_test_attrs(attrs: &[syn::Attribute], has_test_attr: &mut bool) {
 
 fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<SecurityAuditFinding>) {
     with_stripped_ident(&node.method, |m| {
-        if is_duration_since_or_unix_elapsed(&node.receiver) {
-            let fail_open = match m {
-                "unwrap_or_default" => true,
-                "map_or" | "unwrap_or" | "unwrap_or_else" => {
-                    node.args.first().is_some_and(is_zero_or_duration_zero)
-                }
-                _ => false,
-            };
-            if fail_open {
-                findings.push(SecurityAuditFinding {
-                    audit: "hardcoded_past_and_router",
-                    kind: "unix_epoch_fail_open_zero",
-                    line: line_of(node.method.span()),
-                    item_name: m.to_owned(),
-                    detail: String::new(),
-                });
-            }
+        if clock_unix_epoch_call_line(&node.receiver).is_some()
+            && is_zero_fallback_method_call(m, &node.args)
+        {
+            findings.push(SecurityAuditFinding {
+                audit: "hardcoded_past_and_router",
+                kind: "unix_epoch_fail_open_zero",
+                line: line_of(node.method.span()),
+                item_name: m.to_owned(),
+                detail: String::new(),
+            });
         }
         if m == "layer"
             && node

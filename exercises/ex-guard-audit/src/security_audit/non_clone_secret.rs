@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use ex_ast_core::ast::attrs::{attrs_derive_line_with_polarity, attrs_have_derive_with_polarity};
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident};
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprCall, ExprMethodCall, Fields, Item, ItemImpl, Meta, Token, Type};
+use syn::{Expr, ExprCall, ExprMethodCall, Fields, Item, ItemImpl, Type};
 
 use super::SecurityAuditFinding;
 
@@ -29,37 +30,13 @@ struct TypeCloneSecretInfo {
     all_fields_arc_or_scalar: Option<bool>,
 }
 
-fn collect_derives_from_meta(meta: &Meta, out: &mut Vec<(String, usize)>) {
-    if meta.path().is_ident("derive")
-        && let Meta::List(ml) = meta
-        && let Ok(paths) = ml.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
-    {
-        for p in &paths {
-            if let Some(seg) = p.segments.last() {
-                out.push((
-                    ident_to_owned_stripped(&seg.ident),
-                    seg.ident.span().start().line.max(1),
-                ));
-            }
-        }
-        return;
+fn record_type_derives(attrs: &[syn::Attribute], entry: &mut TypeCloneSecretInfo) {
+    if attrs_have_derive_with_polarity(attrs, "ZeroizeOnDrop", CfgPolarity::MustHold) {
+        entry.has_zeroize_on_drop = true;
     }
-    if meta.path().is_ident("cfg_attr")
-        && let Meta::List(ml) = meta
-        && let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    {
-        for nested_meta in nested.iter().skip(1) {
-            collect_derives_from_meta(nested_meta, out);
-        }
+    if let Some(line) = attrs_derive_line_with_polarity(attrs, "Clone", CfgPolarity::MayHold) {
+        entry.clone_line.get_or_insert(line);
     }
-}
-
-fn collect_attr_derives(attrs: &[Attribute]) -> Vec<(String, usize)> {
-    let mut out = Vec::new();
-    for attr in attrs {
-        collect_derives_from_meta(&attr.meta, &mut out);
-    }
-    out
 }
 
 fn is_arc_or_scalar_type(ty: &Type) -> bool {
@@ -210,26 +187,14 @@ pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             let arc_only = fields_all_arc_or_scalar(&st.fields);
             let entry = info_by_type.entry(name).or_default();
             entry.all_fields_arc_or_scalar = Some(arc_only);
-            for (trait_name, line) in collect_attr_derives(&st.attrs) {
-                if trait_name == "ZeroizeOnDrop" {
-                    entry.has_zeroize_on_drop = true;
-                } else if trait_name == "Clone" {
-                    entry.clone_line.get_or_insert(line);
-                }
-            }
+            record_type_derives(&st.attrs, entry);
         }
         Item::Enum(en) => {
             let name = ident_to_owned_stripped(&en.ident);
             let arc_only = enum_fields_all_arc_or_scalar(en);
             let entry = info_by_type.entry(name).or_default();
             entry.all_fields_arc_or_scalar = Some(arc_only);
-            for (trait_name, line) in collect_attr_derives(&en.attrs) {
-                if trait_name == "ZeroizeOnDrop" {
-                    entry.has_zeroize_on_drop = true;
-                } else if trait_name == "Clone" {
-                    entry.clone_line.get_or_insert(line);
-                }
-            }
+            record_type_derives(&en.attrs, entry);
         }
         Item::Impl(imp) => {
             let Some((_, trait_path, _)) = &imp.trait_ else {

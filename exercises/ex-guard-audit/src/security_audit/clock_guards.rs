@@ -3,9 +3,12 @@
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
 };
-use ex_ast_core::shared::{attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of};
+use ex_ast_core::shared::{
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
+    line_of,
+};
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, ExprMethodCall, Pat};
+use syn::{BinOp, Expr, ExprCall, ExprMethodCall, Pat};
 
 use crate::security_audit::SecurityAuditFinding;
 
@@ -39,7 +42,9 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
 }
 
 fn path_last_ident_eq(path: &syn::Path, target: &str) -> bool {
-    path.segments.last().is_some_and(|s| s.ident == target)
+    path.segments
+        .last()
+        .is_some_and(|s| ident_eq_raw(&s.ident, target))
 }
 
 fn expr_is_zero_int(expr: &Expr) -> bool {
@@ -49,8 +54,9 @@ fn expr_is_zero_int(expr: &Expr) -> bool {
     )
 }
 
-fn expr_is_zero_fallback(expr: &Expr) -> bool {
+pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
     let inner = match strip_parens(expr) {
+        Expr::Closure(cl) => return expr_is_zero_fallback(&cl.body),
         Expr::Block(eb) if eb.block.stmts.len() == 1 => match eb.block.stmts.first() {
             Some(syn::Stmt::Expr(e, None)) => strip_parens(e),
             _ => return false,
@@ -64,8 +70,8 @@ fn expr_is_zero_fallback(expr: &Expr) -> bool {
         Expr::Path(ep) => {
             let segs = &ep.path.segments;
             segs.len() >= 2
-                && segs[segs.len() - 2].ident == "Duration"
-                && segs[segs.len() - 1].ident == "ZERO"
+                && ident_eq_raw(&segs[segs.len() - 2].ident, "Duration")
+                && ident_eq_raw(&segs[segs.len() - 1].ident, "ZERO")
         }
         Expr::Call(ec) => {
             let Expr::Path(ep) = strip_parens(&ec.func) else {
@@ -77,20 +83,23 @@ fn expr_is_zero_fallback(expr: &Expr) -> bool {
             }
             let ty = &segs[segs.len() - 2].ident;
             let func = &segs[segs.len() - 1].ident;
-            if ty == "Default" && func == "default" && ec.args.is_empty() {
+            if ident_eq_raw(ty, "Default") && ident_eq_raw(func, "default") && ec.args.is_empty() {
                 return true;
             }
-            if ty == "Duration" {
-                if func == "default" && ec.args.is_empty() {
+            if ident_eq_raw(ty, "Duration") {
+                if ident_eq_raw(func, "default") && ec.args.is_empty() {
                     return true;
                 }
-                if ZERO_DURATION_CTORS.iter().any(|c| func == c)
+                if ident_in_raw(func, ZERO_DURATION_CTORS)
                     && ec.args.len() == 1
                     && ec.args.first().is_some_and(expr_is_zero_int)
                 {
                     return true;
                 }
-                if func == "new" && ec.args.len() == 2 && ec.args.iter().all(expr_is_zero_int) {
+                if ident_eq_raw(func, "new")
+                    && ec.args.len() == 2
+                    && ec.args.iter().all(expr_is_zero_int)
+                {
                     return true;
                 }
             }
@@ -100,32 +109,74 @@ fn expr_is_zero_fallback(expr: &Expr) -> bool {
     }
 }
 
-fn is_duration_since_unix_epoch(mc: &ExprMethodCall) -> bool {
-    mc.method == "duration_since"
-        && mc.args.len() == 1
-        && mc
-            .args
-            .first()
-            .is_some_and(|arg| matches!(strip_parens(arg), Expr::Path(ep) if path_last_ident_eq(&ep.path, "UNIX_EPOCH")))
+fn expr_is_unix_epoch(expr: &Expr) -> bool {
+    let inner = match strip_parens(expr) {
+        Expr::Reference(er) => strip_parens(&er.expr),
+        other => other,
+    };
+    matches!(inner, Expr::Path(ep) if path_last_ident_eq(&ep.path, "UNIX_EPOCH"))
 }
 
-fn chain_root_duration_since_line(expr: &Expr) -> Option<usize> {
+fn is_duration_since_unix_epoch_method(mc: &ExprMethodCall) -> bool {
+    ident_eq_raw(&mc.method, "duration_since")
+        && mc.args.len() == 1
+        && mc.args.first().is_some_and(expr_is_unix_epoch)
+}
+
+fn is_unix_epoch_elapsed_method(mc: &ExprMethodCall) -> bool {
+    ident_eq_raw(&mc.method, "elapsed") && mc.args.is_empty() && expr_is_unix_epoch(&mc.receiver)
+}
+
+fn ufcs_clock_unix_epoch_call_line(ec: &ExprCall) -> Option<usize> {
+    let Expr::Path(ep) = strip_parens(&ec.func) else {
+        return None;
+    };
+    let last = ep.path.segments.last()?;
+    if ident_eq_raw(&last.ident, "duration_since")
+        && ec.args.len() == 2
+        && ec.args.get(1).is_some_and(expr_is_unix_epoch)
+    {
+        return Some(line_of(last.ident.span()));
+    }
+    if ident_eq_raw(&last.ident, "elapsed")
+        && ec.args.len() == 1
+        && ec.args.first().is_some_and(expr_is_unix_epoch)
+    {
+        return Some(line_of(last.ident.span()));
+    }
+    None
+}
+
+pub(super) fn clock_unix_epoch_call_line(expr: &Expr) -> Option<usize> {
     let mut cur = strip_parens(expr);
     loop {
-        let Expr::MethodCall(mc) = cur else {
-            return None;
-        };
-        if is_duration_since_unix_epoch(mc) {
-            return Some(line_of(mc.method.span()));
+        match cur {
+            Expr::MethodCall(mc) => {
+                if is_duration_since_unix_epoch_method(mc) || is_unix_epoch_elapsed_method(mc) {
+                    return Some(line_of(mc.method.span()));
+                }
+                if ident_in_raw(&mc.method, &["ok", "map", "and_then"]) {
+                    cur = strip_parens(&mc.receiver);
+                    continue;
+                }
+                return None;
+            }
+            Expr::Call(ec) => return ufcs_clock_unix_epoch_call_line(ec),
+            _ => return None,
         }
-        if matches!(
-            ident_to_owned_stripped(&mc.method).as_str(),
-            "ok" | "map" | "and_then"
-        ) {
-            cur = strip_parens(&mc.receiver);
-            continue;
+    }
+}
+
+pub(super) fn is_zero_fallback_method_call(
+    method: &str,
+    args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>,
+) -> bool {
+    match method {
+        "unwrap_or_default" => true,
+        "map_or" | "map_or_else" | "unwrap_or" | "unwrap_or_else" => {
+            args.first().is_some_and(expr_is_zero_fallback)
         }
-        return None;
+        _ => false,
     }
 }
 
@@ -258,8 +309,8 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             AstEvent::Expr(Expr::MethodCall(node)) => {
                 let method = ident_to_owned_stripped(&node.method);
                 let is_fail_open = FAIL_OPEN_METHODS.contains(&method.as_str())
-                    || (method == "map_or" && node.args.first().is_some_and(expr_is_zero_fallback));
-                if is_fail_open && let Some(line) = chain_root_duration_since_line(&node.receiver) {
+                    || is_zero_fallback_method_call(&method, &node.args);
+                if is_fail_open && let Some(line) = clock_unix_epoch_call_line(&node.receiver) {
                     findings.push(SecurityAuditFinding {
                         audit: "fail_closed_clock",
                         kind: "fail_open_duration_since",
@@ -270,7 +321,7 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                 }
             }
             AstEvent::Expr(Expr::Match(node)) => {
-                if let Some(line) = chain_root_duration_since_line(&node.expr) {
+                if let Some(line) = clock_unix_epoch_call_line(&node.expr) {
                     let has_zero_err_arm = node.arms.iter().any(|arm| {
                         pat_is_err_or_wildcard(&arm.pat) && expr_is_zero_fallback(&arm.body)
                     });

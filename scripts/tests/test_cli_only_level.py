@@ -190,6 +190,7 @@ class TestCliOnlyLevel(unittest.TestCase):
                 mock.patch("verifier.cli.collect_crate_features_map", return_value={}),
                 mock.patch("verifier.cli.prewarm_snapshot_snippets"),
                 mock.patch("verifier.cli.repo_phase._run_scoped_lockfile_freshness"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_markdown_repo_rules"),
                 mock.patch("verifier.cli.repo_phase._run_scoped_level06_parity_guards"),
                 mock.patch("verifier.cli.repo_phase.verify_compile_fail_doctests"),
                 mock.patch("verifier.cli.repo_phase.verify_starter_tests_fail"),
@@ -576,9 +577,11 @@ class TestCliOnlyLevel(unittest.TestCase):
                     [], repo, args, errors, tmp_dir=repo, stats=Stats(), only_levels={"level-06"}
                 )
 
+            from verifier.markdown_checks import MARKDOWN_REPO_RULE_REGISTRY
+
             self.assertEqual(
                 seen_rules,
-                ["prose_acronym_coverage", "glossary_acronym_completeness", "no_zwnj_in_glossary_json", "index_and_manifest_parity", "bibliography_parity"],
+                [rule.rule_id for rule in MARKDOWN_REPO_RULE_REGISTRY],
             )
             mock_struct.assert_called_once()
             mock_drill_sol.assert_called_once()

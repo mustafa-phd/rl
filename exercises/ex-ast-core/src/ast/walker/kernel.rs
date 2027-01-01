@@ -3,7 +3,9 @@
 //! تجمع هذه النواة الموزّع القانوني الوحيد لأبناء `Block` و`Stmt` و`Expr` مع خطافات
 //! صفرية الكلفة للتوقّف المبكر والتقليم ودخول/خروج النطاق المعجمي وتوسيع الماكروات.
 
-use syn::{Block, Expr, Macro, Stmt};
+use syn::{Block, Expr, ImplItem, Item, Macro, Stmt, TraitItem};
+
+use super::super::cfg::{attrs_is_false_in_prod, item_attrs};
 
 /// النواة القانونية الموحّدة لاجتياز الكتل والجمل والتعابير في `syn` 2.
 ///
@@ -34,6 +36,12 @@ pub trait AstTraversalKernel<'ast> {
     /// خطاف تقليم صفري الكلفة قبل الهبوط في تعبير [`Expr`].
     #[inline]
     fn should_prune_expr(&self, _expr: &'ast Expr, _ctx: Self::Ctx) -> bool {
+        false
+    }
+
+    /// خطاف تقليم صفري الكلفة قبل الهبوط في عنصر متداخل [`Item`].
+    #[inline]
+    fn should_prune_item(&self, _item: &'ast Item, _ctx: Self::Ctx) -> bool {
         false
     }
 
@@ -89,6 +97,17 @@ pub trait AstTraversalKernel<'ast> {
         self.walk_expr_default(expr, ctx);
     }
 
+    /// يُستدعى عند كل عنصر متداخل (`Stmt::Item`) داخل كتلة.
+    fn visit_item(&mut self, item: &'ast Item, ctx: Self::Ctx)
+    where
+        Self: Sized,
+    {
+        if self.should_stop() || self.should_prune_item(item, ctx) {
+            return;
+        }
+        self.walk_item_default(item, ctx);
+    }
+
     /// يُستدعى عند كل استدعاء ماكرو (`Stmt::Macro` أو `Expr::Macro`).
     fn visit_macro(&mut self, _mac: &'ast Macro, _ctx: Self::Ctx) {}
 
@@ -128,7 +147,76 @@ pub trait AstTraversalKernel<'ast> {
             }
             Stmt::Expr(expr, _) => self.visit_expr(expr, ctx),
             Stmt::Macro(sm) => self.visit_macro(&sm.mac, ctx),
-            Stmt::Item(_) => {}
+            Stmt::Item(item) => self.visit_item(item, ctx),
+        }
+    }
+
+    /// التنفيذ القانوني الافتراضي لاجتياز عنصر متداخل [`Item`] مع تقليم عناصر `#[cfg(test)]`/الإنتاج المعطّلة.
+    fn walk_item_default(&mut self, item: &'ast Item, ctx: Self::Ctx)
+    where
+        Self: Sized,
+    {
+        if self.should_stop() || attrs_is_false_in_prod(item_attrs(item)) {
+            return;
+        }
+        match item {
+            Item::Fn(f) => self.visit_block(&f.block, ctx),
+            Item::Const(c) => self.visit_expr(&c.expr, ctx),
+            Item::Static(s) => self.visit_expr(&s.expr, ctx),
+            Item::Macro(m) => self.visit_macro(&m.mac, ctx),
+            Item::Mod(m) => {
+                if let Some((_, items)) = &m.content {
+                    for child in items {
+                        if self.should_stop() {
+                            break;
+                        }
+                        self.visit_item(child, ctx);
+                    }
+                }
+            }
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if self.should_stop() {
+                        break;
+                    }
+                    match ii {
+                        ImplItem::Fn(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                            self.visit_block(&m.block, ctx);
+                        }
+                        ImplItem::Const(c) if !attrs_is_false_in_prod(&c.attrs) => {
+                            self.visit_expr(&c.expr, ctx);
+                        }
+                        ImplItem::Macro(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                            self.visit_macro(&m.mac, ctx);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    if self.should_stop() {
+                        break;
+                    }
+                    match ti {
+                        TraitItem::Fn(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                            if let Some(blk) = &m.default {
+                                self.visit_block(blk, ctx);
+                            }
+                        }
+                        TraitItem::Const(c) if !attrs_is_false_in_prod(&c.attrs) => {
+                            if let Some((_, expr)) = &c.default {
+                                self.visit_expr(expr, ctx);
+                            }
+                        }
+                        TraitItem::Macro(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                            self.visit_macro(&m.mac, ctx);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
