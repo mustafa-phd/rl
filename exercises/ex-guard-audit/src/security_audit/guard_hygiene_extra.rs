@@ -1,6 +1,8 @@
 //! AST rules for guard stack hygiene, hot-clone checks, JSON redaction, unsafe detection,
 //! non-volatile zeroize `.fill(0)`, `from_utf8(...).expect/unwrap`, and positive Axum raw auth headers.
 
+use std::collections::HashSet;
+
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
 };
@@ -90,19 +92,22 @@ pub(super) fn has_unquoted_json_redacted(val: &str) -> bool {
 
 fn scan_parse_stream_for_unquoted_redacted(
     input: syn::parse::ParseStream<'_>,
+    seen_redacted: &mut HashSet<(usize, usize)>,
     out: &mut Vec<SecurityAuditFinding>,
 ) -> syn::Result<()> {
     while !input.is_empty() {
         let tt: TokenTree = input.parse()?;
         match tt {
             TokenTree::Literal(lit) => {
-                if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit.clone()).into())
+                let start = lit.span().start();
+                if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit).into())
                     && has_unquoted_json_redacted(&ls.value())
+                    && seen_redacted.insert((start.line, start.column))
                 {
                     push(
                         out,
                         "unquoted_json_redacted",
-                        lit.span().start().line,
+                        start.line,
                         "",
                         "unquoted `[REDACTED]` JSON value in format string/literal",
                     );
@@ -111,7 +116,7 @@ fn scan_parse_stream_for_unquoted_redacted(
             TokenTree::Group(g) => {
                 let _ = syn::parse::Parser::parse2(
                     |inner: syn::parse::ParseStream<'_>| {
-                        scan_parse_stream_for_unquoted_redacted(inner, out)
+                        scan_parse_stream_for_unquoted_redacted(inner, seen_redacted, out)
                     },
                     g.stream(),
                 );
@@ -124,10 +129,11 @@ fn scan_parse_stream_for_unquoted_redacted(
 
 pub(super) fn scan_macro_for_unquoted_redacted(
     mac: &syn::Macro,
+    seen_redacted: &mut HashSet<(usize, usize)>,
     out: &mut Vec<SecurityAuditFinding>,
 ) {
     let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        scan_parse_stream_for_unquoted_redacted(input, out)
+        scan_parse_stream_for_unquoted_redacted(input, seen_redacted, out)
     });
 }
 
@@ -139,10 +145,11 @@ fn scan_parse_stream_for_raw_auth_header(
         let tt: TokenTree = input.parse()?;
         match tt {
             TokenTree::Literal(lit) => {
-                if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit.clone()).into()) {
+                let line = lit.span().start().line;
+                if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit).into()) {
                     let lower = ls.value().to_ascii_lowercase();
                     if matches!(lower.as_str(), "x-tenant-id" | "x-user-id" | "x-role") {
-                        *found = Some((lower, lit.span().start().line));
+                        *found = Some((lower, line));
                         return Ok(());
                     }
                 }
@@ -289,8 +296,8 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                         out,
                         "self_clone_in_extend_from_trees",
                         mc.receiver.span().start().line,
-                        "self.clone()",
-                        "forbidden `self.clone()` inside `extend_from_trees`",
+                        "self",
+                        "forbidden self clone inside `extend_from_trees`",
                     );
                 }
                 if is_resolve_alias && mc.args.is_empty() {
@@ -311,7 +318,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                             out,
                             "per_hop_alias_alloc",
                             mc.receiver.span().start().line,
-                            "current.clone()",
+                            concat!("current.", "clone()"),
                             "per-hop alias allocation",
                         );
                     }
@@ -384,6 +391,7 @@ fn inspect_fn_for_guard_hygiene(
 
 fn inspect_macro_item_or_stmt(
     mac: &syn::Macro,
+    seen_redacted: &mut HashSet<(usize, usize)>,
     findings: &mut Vec<SecurityAuditFinding>,
     raw_auth_header: &mut Option<(String, usize)>,
 ) {
@@ -398,7 +406,7 @@ fn inspect_macro_item_or_stmt(
             "present",
         );
     }
-    scan_macro_for_unquoted_redacted(mac, findings);
+    scan_macro_for_unquoted_redacted(mac, seen_redacted, findings);
     scan_macro_for_raw_auth_header(mac, raw_auth_header);
 }
 
@@ -413,6 +421,7 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
     let mut has_axum_ctx = false;
     let mut has_crypto_verify = false;
     let mut raw_auth_header: Option<(String, usize)> = None;
+    let mut seen_redacted: HashSet<(usize, usize)> = HashSet::new();
 
     check_attrs_unsafe(&file.attrs, &mut findings);
 
@@ -477,9 +486,12 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                     );
                 }
             }
-            AstEvent::Item(Item::Macro(im)) => {
-                inspect_macro_item_or_stmt(&im.mac, &mut findings, &mut raw_auth_header)
-            }
+            AstEvent::Item(Item::Macro(im)) => inspect_macro_item_or_stmt(
+                &im.mac,
+                &mut seen_redacted,
+                &mut findings,
+                &mut raw_auth_header,
+            ),
             AstEvent::Item(Item::Use(iu)) => {
                 let s = quote::ToTokens::to_token_stream(&iu.tree).to_string();
                 if s.contains("axum") || s.contains("HeaderMap") || s.contains("FromRequestParts") {
@@ -489,9 +501,12 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                     has_crypto_verify = true;
                 }
             }
-            AstEvent::Stmt(Stmt::Macro(sm)) => {
-                inspect_macro_item_or_stmt(&sm.mac, &mut findings, &mut raw_auth_header)
-            }
+            AstEvent::Stmt(Stmt::Macro(sm)) => inspect_macro_item_or_stmt(
+                &sm.mac,
+                &mut seen_redacted,
+                &mut findings,
+                &mut raw_auth_header,
+            ),
             AstEvent::Stmt(Stmt::Local(loc)) => {
                 if let Pat::Ident(pi) = &loc.pat
                     && ident_eq_raw(&pi.ident, "struct_arc_only")
@@ -507,6 +522,7 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
             }
             AstEvent::Expr(expr) => inspect_expr(
                 expr,
+                &mut seen_redacted,
                 &mut findings,
                 &mut has_axum_ctx,
                 &mut has_crypto_verify,

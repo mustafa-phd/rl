@@ -3,9 +3,14 @@
 use std::collections::HashMap;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, line_of};
+use ex_ast_core::shared::{
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+};
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, ExprLit, FnArg, GenericArgument, Lit, PathArguments, ReturnType, Type};
+use syn::{
+    BinOp, Expr, ExprLit, FnArg, GenericArgument, ImplItem, Item, Lit, PathArguments, ReturnType,
+    Stmt, Type,
+};
 
 use super::SecurityAuditFinding;
 
@@ -13,16 +18,97 @@ pub(super) fn push_finding(
     findings: &mut Vec<SecurityAuditFinding>,
     kind: &'static str,
     line: usize,
-    item_name: String,
-    detail: String,
+    item_name: impl Into<String>,
+    detail: impl Into<String>,
 ) {
     findings.push(SecurityAuditFinding {
         audit: "level_hygiene",
         kind,
         line,
-        item_name,
-        detail,
+        item_name: item_name.into(),
+        detail: detail.into(),
     });
+}
+
+fn collect_usize_const_refs_in_block<'a>(
+    block: &'a syn::Block,
+    skip_cfg_test: bool,
+    out: &mut Vec<(String, &'a Expr)>,
+) {
+    for stmt in &block.stmts {
+        if let Stmt::Item(it) = stmt {
+            collect_usize_const_refs_in_item(it, skip_cfg_test, out);
+        }
+    }
+}
+
+fn collect_usize_const_refs_in_item<'a>(
+    it: &'a Item,
+    skip_cfg_test: bool,
+    out: &mut Vec<(String, &'a Expr)>,
+) {
+    if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) {
+        return;
+    }
+    match it {
+        Item::Const(c) => {
+            if let Type::Path(tp) = c.ty.as_ref()
+                && tp
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| ident_eq_raw(&s.ident, "usize"))
+            {
+                out.push((ident_to_owned_stripped(&c.ident), &c.expr));
+            }
+        }
+        Item::Mod(m) => {
+            if let Some((_, items)) = &m.content {
+                for child in items {
+                    collect_usize_const_refs_in_item(child, skip_cfg_test, out);
+                }
+            }
+        }
+        Item::Fn(f) => collect_usize_const_refs_in_block(&f.block, skip_cfg_test, out),
+        Item::Impl(imp) => {
+            for member in &imp.items {
+                if let ImplItem::Fn(m) = member
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
+                {
+                    collect_usize_const_refs_in_block(&m.block, skip_cfg_test, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn collect_usize_consts(
+    file: &syn::File,
+    skip_cfg_test: bool,
+) -> HashMap<String, usize> {
+    let mut raw_consts: Vec<(String, &Expr)> = Vec::new();
+    for it in &file.items {
+        collect_usize_const_refs_in_item(it, skip_cfg_test, &mut raw_consts);
+    }
+    let mut resolved = HashMap::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut i = 0;
+        while i < raw_consts.len() {
+            if resolved.contains_key(&raw_consts[i].0) {
+                raw_consts.swap_remove(i);
+            } else if let Some(v) = eval_usize_expr(raw_consts[i].1, &resolved) {
+                let (name, _) = raw_consts.swap_remove(i);
+                resolved.insert(name, v);
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
+    resolved
 }
 
 pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) -> Option<usize> {

@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
-use ex_ast_core::shared::{attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of};
+use ex_ast_core::shared::{
+    attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of, with_stripped_ident,
+};
 use syn::{Expr, FnArg, GenericArgument, Item, PathArguments, Type};
 
 use super::monotonic_body::inspect_monotonic_body;
@@ -75,6 +77,21 @@ fn has_shared_self_receiver(sig: &syn::Signature) -> bool {
     )
 }
 
+fn push_mr(
+    findings: &mut Vec<SecurityAuditFinding>,
+    kind: &'static str,
+    line: usize,
+    item_name: impl Into<String>,
+) {
+    findings.push(SecurityAuditFinding {
+        audit: "monotonic_replay",
+        kind,
+        line,
+        item_name: item_name.into(),
+        detail: String::new(),
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn inspect_fn_item(
     sig: &syn::Signature,
@@ -86,7 +103,6 @@ fn inspect_fn_item(
     reported_non_atomic: &mut bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let fn_name = ident_to_owned_stripped(&sig.ident);
     let line = line_of(sig.ident.span());
 
     for inp in &sig.inputs {
@@ -98,118 +114,80 @@ fn inspect_fn_item(
         collect_monotonic_types_in_ty(ty, used_types);
     }
 
-    if fn_name == "observe_with_ttl" || fn_name == "expires_at_unix" {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "forbidden_saturating_clock_fn",
-            line,
-            item_name: fn_name.clone(),
-            detail: String::new(),
-        });
-    }
+    with_stripped_ident(&sig.ident, |fn_name| {
+        if fn_name == "observe_with_ttl" || fn_name == "expires_at_unix" {
+            push_mr(findings, "forbidden_saturating_clock_fn", line, fn_name);
+        }
 
-    let bi = inspect_monotonic_body(block, wm_fields, skip_cfg_test);
+        let bi = inspect_monotonic_body(block, wm_fields, skip_cfg_test);
 
-    if bi.has_forbidden_observe_with_ttl {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "forbidden_observe_with_ttl_call",
-            line,
-            item_name: fn_name.clone(),
-            detail: String::new(),
-        });
-    }
-    if bi.has_saturating_deadline {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "saturating_deadline_arith",
-            line,
-            item_name: fn_name.clone(),
-            detail: String::new(),
-        });
-    }
+        if bi.has_forbidden_observe_with_ttl {
+            push_mr(findings, "forbidden_observe_with_ttl_call", line, fn_name);
+        }
+        if bi.has_saturating_deadline {
+            push_mr(findings, "saturating_deadline_arith", line, fn_name);
+        }
 
-    if has_shared_self_receiver(sig) && !READONLY_WM_EXEMPT_METHODS.contains(&fn_name.as_str()) {
-        let touches_readonly = bi.has_readonly_wm_call && !bi.has_observe && !bi.has_observe_time;
-        if has_non_atomic_wm
-            && !*reported_non_atomic
-            && (fn_name.starts_with("verify") || touches_readonly)
+        if has_shared_self_receiver(sig) && !READONLY_WM_EXEMPT_METHODS.contains(&fn_name) {
+            let touches_readonly =
+                bi.has_readonly_wm_call && !bi.has_observe && !bi.has_observe_time;
+            if has_non_atomic_wm
+                && !*reported_non_atomic
+                && (fn_name.starts_with("verify") || touches_readonly)
+            {
+                *reported_non_atomic = true;
+                push_mr(findings, "non_atomic_self_verify", line, fn_name);
+            }
+            if touches_readonly {
+                push_mr(findings, "readonly_self_verify", line, fn_name);
+            }
+        }
+
+        if fn_name.starts_with("prune_expired") && bi.has_observe {
+            push_mr(findings, "prune_expired_direct_observe", line, fn_name);
+        }
+        if fn_name == "prune_expired_with_horizon" && bi.has_try_observe_horizon && !bi.has_observe
         {
-            *reported_non_atomic = true;
-            findings.push(SecurityAuditFinding {
-                audit: "monotonic_replay",
-                kind: "non_atomic_self_verify",
-                line,
-                item_name: fn_name.clone(),
-                detail: String::new(),
-            });
+            push_mr(findings, "prune_expired_with_horizon_ok", line, fn_name);
         }
-        if touches_readonly {
-            findings.push(SecurityAuditFinding {
-                audit: "monotonic_replay",
-                kind: "readonly_self_verify",
-                line,
-                item_name: fn_name.clone(),
-                detail: String::new(),
-            });
-        }
-    }
-
-    if fn_name.starts_with("prune_expired") && bi.has_observe {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "prune_expired_direct_observe",
-            line,
-            item_name: fn_name.clone(),
-            detail: String::new(),
-        });
-    }
-    if fn_name == "prune_expired_with_horizon" && bi.has_try_observe_horizon && !bi.has_observe {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "prune_expired_with_horizon_ok",
-            line,
-            item_name: fn_name.clone(),
-            detail: String::new(),
-        });
-    }
-    if fn_name == "prune_expired" {
-        let kind =
-            if !bi.has_observe && (bi.has_delegate_prune_horizon || bi.has_try_observe_horizon) {
+        if fn_name == "prune_expired" {
+            let kind = if !bi.has_observe
+                && (bi.has_delegate_prune_horizon || bi.has_try_observe_horizon)
+            {
                 "prune_expired_ok"
             } else {
                 "prune_expired_bad"
             };
-        let mode = if bi.has_try_observe_horizon {
-            "try_observe"
-        } else {
-            "delegate"
-        };
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind,
-            line,
-            item_name: mode.to_owned(),
-            detail: String::new(),
-        });
-    }
-    if MQTT_ACK_HANDLERS.contains(&fn_name.as_str()) {
-        let valid = matches!(
-            (bi.pkt_zero_ord, bi.stage_ord, bi.live_ord, bi.deadline_ord, bi.commit_ord),
-            (Some(p), Some(s), Some(l), Some(d), Some(c)) if p < l && l < d && d < c && s < d
-        );
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: if valid {
-                "mqtt_ack_handler_ok"
+            let mode = if bi.has_try_observe_horizon {
+                "try_observe"
             } else {
-                "mqtt_ack_handler_bad"
-            },
-            line,
-            item_name: fn_name,
-            detail: String::new(),
-        });
-    }
+                "delegate"
+            };
+            push_mr(findings, kind, line, mode);
+        }
+        if MQTT_ACK_HANDLERS.contains(&fn_name) {
+            let valid = matches!(
+                (
+                    bi.pkt_zero_ord,
+                    bi.stage_ord,
+                    bi.live_ord,
+                    bi.deadline_ord,
+                    bi.commit_ord
+                ),
+                (Some(p), Some(s), Some(l), Some(d), Some(c)) if p < l && l < d && d < c && s < d
+            );
+            push_mr(
+                findings,
+                if valid {
+                    "mqtt_ack_handler_ok"
+                } else {
+                    "mqtt_ack_handler_bad"
+                },
+                line,
+                fn_name,
+            );
+        }
+    });
 }
 
 /// Audits monotonic watermark usage, self-verification guards, saturating deadlines,
@@ -222,7 +200,7 @@ pub fn audit_monotonic_replay(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
     let mut wm_fields = HashSet::new();
     let mut has_non_atomic_wm = false;
     let mut used_types: HashSet<&'static str> = HashSet::new();
-    let mut struct_embeds: Vec<(String, &'static str)> = Vec::new();
+    let mut struct_embeds: Vec<String> = Vec::new();
     let mut findings = Vec::new();
     let mut reported_non_atomic = false;
 
@@ -254,23 +232,24 @@ pub fn audit_monotonic_replay(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             }
             AstEvent::Item(Item::Use(_)) => return WalkAction::SkipChildren,
             AstEvent::ItemStruct(node) => {
-                let sname = ident_to_owned_stripped(&node.ident);
-                for f in &node.fields {
-                    let mut ftypes = HashSet::new();
-                    collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
-                    for mt in ftypes {
-                        used_types.insert(mt);
-                        struct_embeds.push((sname.clone(), mt));
-                        if mt == "MonotonicWatermark" {
-                            has_non_atomic_wm = true;
-                        }
-                        if (mt == "MonotonicWatermark" || mt == "AtomicMonotonicWatermark")
-                            && let Some(fid) = &f.ident
-                        {
-                            wm_fields.insert(ident_to_owned_stripped(fid));
+                with_stripped_ident(&node.ident, |sname| {
+                    for f in &node.fields {
+                        let mut ftypes = HashSet::new();
+                        collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
+                        for mt in ftypes {
+                            used_types.insert(mt);
+                            struct_embeds.push(format!("{sname}::{mt}"));
+                            if mt == "MonotonicWatermark" {
+                                has_non_atomic_wm = true;
+                            }
+                            if (mt == "MonotonicWatermark" || mt == "AtomicMonotonicWatermark")
+                                && let Some(fid) = &f.ident
+                            {
+                                wm_fields.insert(ident_to_owned_stripped(fid));
+                            }
                         }
                     }
-                }
+                });
                 return WalkAction::SkipChildren;
             }
             AstEvent::ItemImpl(node) => {
@@ -331,22 +310,10 @@ pub fn audit_monotonic_replay(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
     });
 
     for mt in used_types {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "uses_monotonic_type",
-            line: 1,
-            item_name: mt.to_owned(),
-            detail: String::new(),
-        });
+        push_mr(&mut findings, "uses_monotonic_type", 1, mt);
     }
-    for (sname, mt) in struct_embeds {
-        findings.push(SecurityAuditFinding {
-            audit: "monotonic_replay",
-            kind: "struct_embeds_monotonic",
-            line: 1,
-            item_name: format!("{sname}::{mt}"),
-            detail: String::new(),
-        });
+    for embed in struct_embeds {
+        push_mr(&mut findings, "struct_embeds_monotonic", 1, embed);
     }
     audit_monotonic_l5_invariants(file, skip_cfg_test, &mut findings);
     findings

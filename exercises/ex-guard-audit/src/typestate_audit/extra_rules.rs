@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, attrs_is_test_only, walk_expanded_items};
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of, with_stripped_ident,
+};
 use quote::ToTokens;
 use syn::{
     Fields, GenericParam, Item, ItemMod, ItemStruct, ItemTrait, Type, TypeParamBound, Visibility,
@@ -206,6 +208,22 @@ fn is_public_unit_unset(st: &ItemStruct) -> bool {
     }
 }
 
+fn push_ts(
+    findings: &mut Vec<SecurityAuditFinding>,
+    kind: &'static str,
+    line: usize,
+    item_name: impl Into<String>,
+    detail: impl Into<String>,
+) {
+    findings.push(SecurityAuditFinding {
+        audit: "typestate_extra",
+        kind,
+        line,
+        item_name: item_name.into(),
+        detail: detail.into(),
+    });
+}
+
 fn check_wave10c_struct(
     st: &ItemStruct,
     has_mod_boundary: bool,
@@ -213,185 +231,185 @@ fn check_wave10c_struct(
     has_public_unit_unset: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let name = ident_to_owned_stripped(&st.ident);
     let line = line_of(st.ident.span());
-
-    if name == "Builder" && has_type_params(&st.generics) {
-        if !has_mod_boundary {
-            findings.push(SecurityAuditFinding {
-                audit: "typestate_extra",
-                kind: "wave10c_builder_no_mod",
-                line,
-                item_name: name.clone(),
-                detail: "typestate builder 'Builder' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)".to_owned(),
-            });
-        }
-        if !has_sealed_mod {
-            findings.push(SecurityAuditFinding {
-                audit: "typestate_extra",
-                kind: "wave10c_builder_no_sealed_mod",
-                line,
-                item_name: name.clone(),
-                detail: "typestate builder 'Builder' must seal its state parameters via `mod sealed` and a public `sealed::Sealed` supertrait (or tag intentional demos with `// typestate-lint: allow`)".to_owned(),
-            });
-        } else {
-            let unbounded = unbounded_type_params(&st.generics);
-            if !unbounded.is_empty() {
-                findings.push(SecurityAuditFinding {
-                    audit: "typestate_extra",
-                    kind: "wave10c_builder_unbounded",
+    with_stripped_ident(&st.ident, |name| {
+        if name == "Builder" && has_type_params(&st.generics) {
+            if !has_mod_boundary {
+                push_ts(
+                    findings,
+                    "wave10c_builder_no_mod",
                     line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "typestate builder 'Builder' has unbounded state parameter(s) ({}); bind them to a `mod sealed` trait (or tag intentional demos with `// typestate-lint: allow`)",
-                        unbounded.join(", ")
-                    ),
-                });
+                    name,
+                    "typestate builder 'Builder' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)",
+                );
+            }
+            if !has_sealed_mod {
+                push_ts(
+                    findings,
+                    "wave10c_builder_no_sealed_mod",
+                    line,
+                    name,
+                    "typestate builder 'Builder' must seal its state parameters via `mod sealed` and a public `sealed::Sealed` supertrait (or tag intentional demos with `// typestate-lint: allow`)",
+                );
+            } else {
+                let unbounded = unbounded_type_params(&st.generics);
+                if !unbounded.is_empty() {
+                    push_ts(
+                        findings,
+                        "wave10c_builder_unbounded",
+                        line,
+                        name,
+                        format!(
+                            "typestate builder 'Builder' has unbounded state parameter(s) ({}); bind them to a `mod sealed` trait (or tag intentional demos with `// typestate-lint: allow`)",
+                            unbounded.join(", ")
+                        ),
+                    );
+                }
+            }
+            if has_public_unit_unset {
+                push_ts(
+                    findings,
+                    "wave10c_public_unit_unset",
+                    line,
+                    "Unset",
+                    "typestate builder marker 'Unset' must use a private-field zero-byte tuple `pub struct Unset(());` instead of a publicly constructible marker",
+                );
             }
         }
-        if has_public_unit_unset {
-            findings.push(SecurityAuditFinding {
-                audit: "typestate_extra",
-                kind: "wave10c_public_unit_unset",
+
+        if matches!(st.vis, Visibility::Public(_))
+            && has_type_params(&st.generics)
+            && let Some(pb) = find_private_bound_path(&st.generics)
+        {
+            push_ts(
+                findings,
+                "wave10c_private_bounds",
                 line,
-                item_name: "Unset".to_owned(),
-                detail: "typestate builder marker 'Unset' must use a private-field zero-byte tuple `pub struct Unset(());` instead of a publicly constructible marker".to_owned(),
-            });
+                name,
+                format!(
+                    "`pub struct {name}` bounds a generic parameter directly on private trait `{pb}` (`private_bounds`); expose a public sealed supertrait `pub trait State: sealed::Sealed {{}}` instead"
+                ),
+            );
         }
-    }
 
-    if matches!(st.vis, Visibility::Public(_))
-        && has_type_params(&st.generics)
-        && let Some(pb) = find_private_bound_path(&st.generics)
-    {
-        findings.push(SecurityAuditFinding {
-            audit: "typestate_extra",
-            kind: "wave10c_private_bounds",
-            line,
-            item_name: name.clone(),
-            detail: format!(
-                "`pub struct {name}` bounds a generic parameter directly on private trait `{pb}` (`private_bounds`); expose a public sealed supertrait `pub trait State: sealed::Sealed {{}}` instead"
-            ),
-        });
-    }
-
-    if attrs_has_derive(&st.attrs, "Default")
-        && has_type_params(&st.generics)
-        && (fields_mention_phantom_data(&st.fields)
-            || (has_sealed_mod && has_any_bounded_type_param(&st.generics)))
-    {
-        findings.push(SecurityAuditFinding {
-            audit: "typestate_extra",
-            kind: "wave10c_derive_default",
-            line,
-            item_name: name.clone(),
-            detail: format!(
-                "affine typestate handle '{name}' must not derive `Default`; provide an explicit constructor (e.g., `new()`) on the initial state instead (or tag intentional demos with `// typestate-lint: allow`)"
-            ),
-        });
-    }
-
-    if name == "Order" && has_type_params(&st.generics) {
-        let generics_str = st
-            .generics
-            .params
-            .iter()
-            .map(|p| p.to_token_stream().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let bounded = unbounded_type_params(&st.generics).is_empty();
-        let has_phantom = fields_mention_phantom_data(&st.fields);
-        let has_pub = fields_have_pub(&st.fields);
-        match &st.fields {
-            Fields::Unnamed(uf) => {
-                if !has_phantom || has_pub || !bounded || !has_sealed_mod {
-                    let inner_str = uf
-                        .unnamed
-                        .iter()
-                        .map(|f| f.to_token_stream().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    findings.push(SecurityAuditFinding {
-                        audit: "typestate_extra",
-                        kind: "sealed_order_tuple",
-                        line,
-                        item_name: name,
-                        detail: format!(
-                            "sealed-typestate lint: `struct Order<{generics_str}>({inner_str})` exposes an unsealed or public-field state handle; seal the state trait via `mod sealed`, bind `S: State`, and store `PhantomData<S>` with private fields"
-                        ),
-                    });
-                }
-            }
-            Fields::Named(_) => {
-                if has_pub || !has_phantom || !bounded || !has_sealed_mod {
-                    findings.push(SecurityAuditFinding {
-                        audit: "typestate_extra",
-                        kind: "sealed_order_brace",
-                        line,
-                        item_name: name,
-                        detail: format!(
-                            "sealed-typestate lint: `struct Order<{generics_str}>` must keep all fields private, include `PhantomData`, bind its state parameter to a sealed trait (e.g., `S: State`), and define `mod sealed` in scope"
-                        ),
-                    });
-                }
-            }
-            Fields::Unit => {}
+        if attrs_has_derive(&st.attrs, "Default")
+            && has_type_params(&st.generics)
+            && (fields_mention_phantom_data(&st.fields)
+                || (has_sealed_mod && has_any_bounded_type_param(&st.generics)))
+        {
+            push_ts(
+                findings,
+                "wave10c_derive_default",
+                line,
+                name,
+                format!(
+                    "affine typestate handle '{name}' must not derive `Default`; provide an explicit constructor (e.g., `new()`) on the initial state instead (or tag intentional demos with `// typestate-lint: allow`)"
+                ),
+            );
         }
-    }
+
+        if name == "Order" && has_type_params(&st.generics) {
+            let generics_str = st
+                .generics
+                .params
+                .iter()
+                .map(|p| p.to_token_stream().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let bounded = unbounded_type_params(&st.generics).is_empty();
+            let has_phantom = fields_mention_phantom_data(&st.fields);
+            let has_pub = fields_have_pub(&st.fields);
+            match &st.fields {
+                Fields::Unnamed(uf) => {
+                    if !has_phantom || has_pub || !bounded || !has_sealed_mod {
+                        let inner_str = uf
+                            .unnamed
+                            .iter()
+                            .map(|f| f.to_token_stream().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        push_ts(
+                            findings,
+                            "sealed_order_tuple",
+                            line,
+                            name,
+                            format!(
+                                "sealed-typestate lint: `struct Order<{generics_str}>({inner_str})` exposes an unsealed or public-field state handle; seal the state trait via `mod sealed`, bind `S: State`, and store `PhantomData<S>` with private fields"
+                            ),
+                        );
+                    }
+                }
+                Fields::Named(_) => {
+                    if has_pub || !has_phantom || !bounded || !has_sealed_mod {
+                        push_ts(
+                            findings,
+                            "sealed_order_brace",
+                            line,
+                            name,
+                            format!(
+                                "sealed-typestate lint: `struct Order<{generics_str}>` must keep all fields private, include `PhantomData`, bind its state parameter to a sealed trait (e.g., `S: State`), and define `mod sealed` in scope"
+                            ),
+                        );
+                    }
+                }
+                Fields::Unit => {}
+            }
+        }
+    });
 }
 
 fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>) {
-    let name = ident_to_owned_stripped(&st.ident);
     let line = line_of(st.ident.span());
-
-    if name == "LeasedJob" {
-        if attrs_has_derive(&st.attrs, "Clone") {
-            findings.push(SecurityAuditFinding {
-                audit: "typestate_extra",
-                kind: "leased_job_clone_derive",
-                line,
-                item_name: name.clone(),
-                detail: "typestate lint: affine `LeasedJob` must not derive `Clone`; keep `LeasedJob` move-only so terminal lease transitions consume it once".to_owned(),
-            });
-        }
-        if fields_have_pub(&st.fields) {
-            findings.push(SecurityAuditFinding {
-                audit: "typestate_extra",
-                kind: "leased_job_pub_fields",
-                line,
-                item_name: name.clone(),
-                detail: "typestate lint: affine `LeasedJob` must keep all fields private (expose read-only getters and crate-private `lease_token()`) to prevent forgery".to_owned(),
-            });
-        }
-    }
-
-    if LEVEL20_AFFINE_TOKENS.contains(&name.as_str()) {
-        for forbidden in ["Copy", "Clone"] {
-            if attrs_has_derive(&st.attrs, forbidden) {
-                findings.push(SecurityAuditFinding {
-                    audit: "typestate_extra",
-                    kind: "level20_affine_copy_clone_derive",
+    with_stripped_ident(&st.ident, |name| {
+        if name == "LeasedJob" {
+            if attrs_has_derive(&st.attrs, "Clone") {
+                push_ts(
+                    findings,
+                    "leased_job_clone_derive",
                     line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "typestate lint: affine `{name}` must not derive `{forbidden}`; keep verified capabilities move-only so single-use ownership is enforced at compile time"
-                    ),
-                });
+                    name,
+                    "typestate lint: affine `LeasedJob` must not derive `Clone`; keep `LeasedJob` move-only so terminal lease transitions consume it once",
+                );
+            }
+            if fields_have_pub(&st.fields) {
+                push_ts(
+                    findings,
+                    "leased_job_pub_fields",
+                    line,
+                    name,
+                    "typestate lint: affine `LeasedJob` must keep all fields private (expose read-only getters and crate-private `lease_token()`) to prevent forgery",
+                );
             }
         }
-    }
 
-    if LEVEL20_PRIVATE_FIELD_TYPES.contains(&name.as_str()) && fields_have_pub(&st.fields) {
-        findings.push(SecurityAuditFinding {
-            audit: "typestate_extra",
-            kind: "level20_private_fields",
-            line,
-            item_name: name.clone(),
-            detail: format!(
-                "typestate lint: `{name}` must keep all fields private to protect security and state-machine invariants from external mutation"
-            ),
-        });
-    }
+        if LEVEL20_AFFINE_TOKENS.contains(&name) {
+            for forbidden in ["Copy", "Clone"] {
+                if attrs_has_derive(&st.attrs, forbidden) {
+                    push_ts(
+                        findings,
+                        "level20_affine_copy_clone_derive",
+                        line,
+                        name,
+                        format!(
+                            "typestate lint: affine `{name}` must not derive `{forbidden}`; keep verified capabilities move-only so single-use ownership is enforced at compile time"
+                        ),
+                    );
+                }
+            }
+        }
+
+        if LEVEL20_PRIVATE_FIELD_TYPES.contains(&name) && fields_have_pub(&st.fields) {
+            push_ts(
+                findings,
+                "level20_private_fields",
+                line,
+                name,
+                format!(
+                    "typestate lint: `{name}` must keep all fields private to protect security and state-machine invariants from external mutation"
+                ),
+            );
+        }
+    });
 }
 
 fn check_attested_tuple_in_mod(
@@ -399,64 +417,69 @@ fn check_attested_tuple_in_mod(
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let mod_name = ident_to_owned_stripped(&m.ident);
-    if matches!(mod_name.as_str(), "sealed" | "private") {
-        return;
-    }
-    let Some((_, items)) = &m.content else {
-        return;
-    };
-    for it in items {
-        let Item::Struct(st) = it else {
-            continue;
+    with_stripped_ident(&m.ident, |mod_name| {
+        if matches!(mod_name, "sealed" | "private") {
+            return;
+        }
+        let Some((_, items)) = &m.content else {
+            return;
         };
-        if skip_cfg_test && attrs_is_test_only(&st.attrs) {
-            continue;
+        for it in items {
+            let Item::Struct(st) = it else {
+                continue;
+            };
+            if skip_cfg_test && attrs_is_test_only(&st.attrs) {
+                continue;
+            }
+            let Fields::Unnamed(uf) = &st.fields else {
+                continue;
+            };
+            if !fields_have_pub(&st.fields) {
+                continue;
+            }
+            if uf.unnamed.len() == 1 && is_unit_type(&uf.unnamed[0].ty) {
+                continue;
+            }
+            with_stripped_ident(&st.ident, |name| {
+                if is_attested_name(name) {
+                    push_ts(
+                        findings,
+                        "sealed_attested_tuple_pub",
+                        line_of(st.ident.span()),
+                        name,
+                        format!(
+                            "sealed-typestate lint: attested tuple struct `pub struct {name}(pub ...)` inside `mod {mod_name}` exposes a `pub` inner field allowing callers to forge attested state; keep inner fields private"
+                        ),
+                    );
+                }
+            });
         }
-        let Fields::Unnamed(uf) = &st.fields else {
-            continue;
-        };
-        let name = ident_to_owned_stripped(&st.ident);
-        if !is_attested_name(&name) || !fields_have_pub(&st.fields) {
-            continue;
-        }
-        if uf.unnamed.len() == 1 && is_unit_type(&uf.unnamed[0].ty) {
-            continue;
-        }
-        findings.push(SecurityAuditFinding {
-            audit: "typestate_extra",
-            kind: "sealed_attested_tuple_pub",
-            line: line_of(st.ident.span()),
-            item_name: name.clone(),
-            detail: format!(
-                "sealed-typestate lint: attested tuple struct `pub struct {name}(pub ...)` inside `mod {mod_name}` exposes a `pub` inner field allowing callers to forge attested state; keep inner fields private"
-            ),
-        });
-    }
+    });
 }
 
 fn check_can_rw_trait(tr: &ItemTrait, findings: &mut Vec<SecurityAuditFinding>) {
     if !matches!(tr.vis, Visibility::Public(_)) {
         return;
     }
-    let name = ident_to_owned_stripped(&tr.ident);
-    if !matches!(name.as_str(), "CanRead" | "CanWrite") {
-        return;
-    }
-    let has_sealed = tr.supertraits.iter().any(|b| {
-        matches!(b, TypeParamBound::Trait(tb) if tb.path.segments.last().is_some_and(|s| ident_eq_raw(&s.ident, "Sealed")))
-    });
-    if !has_sealed {
-        findings.push(SecurityAuditFinding {
-            audit: "typestate_extra",
-            kind: "sealed_can_rw_trait",
-            line: line_of(tr.ident.span()),
-            item_name: name.clone(),
-            detail: format!(
-                "sealed-typestate lint: `pub trait {name}` must be sealed via a private `sealed::Sealed` supertrait so external crates cannot forge register capabilities"
-            ),
+    with_stripped_ident(&tr.ident, |name| {
+        if !matches!(name, "CanRead" | "CanWrite") {
+            return;
+        }
+        let has_sealed = tr.supertraits.iter().any(|b| {
+            matches!(b, TypeParamBound::Trait(tb) if tb.path.segments.last().is_some_and(|s| ident_eq_raw(&s.ident, "Sealed")))
         });
-    }
+        if !has_sealed {
+            push_ts(
+                findings,
+                "sealed_can_rw_trait",
+                line_of(tr.ident.span()),
+                name,
+                format!(
+                    "sealed-typestate lint: `pub trait {name}` must be sealed via a private `sealed::Sealed` supertrait so external crates cannot forge register capabilities"
+                ),
+            );
+        }
+    });
 }
 
 /// Audits affine `LeasedJob` / Level 20 capability tokens, Wave 10C typestate rules,
@@ -489,7 +512,7 @@ pub fn audit_typestate_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding
 
     let mut findings = Vec::new();
     let mut seen_leased_clone_impl = false;
-    let mut seen_l20_impls: HashSet<(String, &'static str)> = HashSet::new();
+    let mut seen_l20_impls: HashSet<(&'static str, &'static str)> = HashSet::new();
 
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Struct(st) => {
@@ -527,37 +550,38 @@ pub fn audit_typestate_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding
             let Some(owner_ident) = last_type_ident(&imp.self_ty) else {
                 return;
             };
-            let owner = ident_to_owned_stripped(owner_ident);
             let line = imp.impl_token.span.start().line.max(1);
-            if owner == "LeasedJob"
-                && ident_eq_raw(&trait_last.ident, "Clone")
-                && !seen_leased_clone_impl
-            {
-                seen_leased_clone_impl = true;
-                findings.push(SecurityAuditFinding {
-                    audit: "typestate_extra",
-                    kind: "leased_job_clone_impl",
-                    line,
-                    item_name: owner.clone(),
-                    detail: "typestate lint: affine `LeasedJob` must not implement `Clone`; keep `LeasedJob` move-only so terminal lease transitions consume it once".to_owned(),
-                });
-            }
-            if LEVEL20_AFFINE_TOKENS.contains(&owner.as_str())
-                && let Some(tr) = ["Copy", "Clone"]
-                    .into_iter()
-                    .find(|t| ident_eq_raw(&trait_last.ident, t))
-                && seen_l20_impls.insert((owner.clone(), tr))
-            {
-                findings.push(SecurityAuditFinding {
-                    audit: "typestate_extra",
-                    kind: "level20_affine_copy_clone_impl",
-                    line,
-                    item_name: owner.clone(),
-                    detail: format!(
-                        "typestate lint: affine `{owner}` must not implement `{tr}`; keep verified capabilities move-only so single-use ownership is enforced at compile time"
-                    ),
-                });
-            }
+            with_stripped_ident(owner_ident, |owner| {
+                if owner == "LeasedJob"
+                    && ident_eq_raw(&trait_last.ident, "Clone")
+                    && !seen_leased_clone_impl
+                {
+                    seen_leased_clone_impl = true;
+                    push_ts(
+                        &mut findings,
+                        "leased_job_clone_impl",
+                        line,
+                        owner,
+                        "typestate lint: affine `LeasedJob` must not implement `Clone`; keep `LeasedJob` move-only so terminal lease transitions consume it once",
+                    );
+                }
+                if let Some(&l20_tok) = LEVEL20_AFFINE_TOKENS.iter().find(|&&tok| tok == owner)
+                    && let Some(tr) = ["Copy", "Clone"]
+                        .into_iter()
+                        .find(|t| ident_eq_raw(&trait_last.ident, t))
+                    && seen_l20_impls.insert((l20_tok, tr))
+                {
+                    push_ts(
+                        &mut findings,
+                        "level20_affine_copy_clone_impl",
+                        line,
+                        l20_tok,
+                        format!(
+                            "typestate lint: affine `{l20_tok}` must not implement `{tr}`; keep verified capabilities move-only so single-use ownership is enforced at compile time"
+                        ),
+                    );
+                }
+            });
         }
         _ => {}
     });

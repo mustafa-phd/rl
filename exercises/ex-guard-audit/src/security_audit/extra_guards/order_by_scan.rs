@@ -1,4 +1,4 @@
-//! فحص نصي/توكنات لـ `ORDER BY` داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات).
+//! فحص نصي وللرموز لـ `ORDER BY` داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات).
 
 pub(super) fn skip_sql_ws_and_comments(mut s: &str) -> &str {
     loop {
