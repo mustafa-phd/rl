@@ -8,7 +8,51 @@
 
 #![forbid(unsafe_code)]
 
-use proc_macro::{Delimiter, TokenStream, TokenTree};
+use core::fmt::Write as _;
+use proc_macro::{Delimiter, Ident, TokenStream, TokenTree};
+
+struct StackIdentBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+    overflowed: bool,
+}
+
+impl<const N: usize> core::fmt::Write for StackIdentBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let Some(end) = self.len.checked_add(bytes.len()) else {
+            self.overflowed = true;
+            return Ok(());
+        };
+        if end > N {
+            self.overflowed = true;
+            return Ok(());
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn ident_keyword(ident: &Ident) -> Option<&'static str> {
+    let mut buf = StackIdentBuf::<16> {
+        buf: [0; 16],
+        len: 0,
+        overflowed: false,
+    };
+    let _ = write!(&mut buf, "{ident}");
+    if buf.overflowed {
+        return None;
+    }
+    match &buf.buf[..buf.len] {
+        b"pub" => Some("pub"),
+        b"struct" => Some("struct"),
+        b"enum" => Some("enum"),
+        b"union" => Some("union"),
+        b"fn" => Some("fn"),
+        _ => None,
+    }
+}
 
 fn compile_error(msg: &str) -> TokenStream {
     format!("::core::compile_error!({msg:?});")
@@ -22,7 +66,7 @@ fn compile_error(msg: &str) -> TokenStream {
 /// عبر رسائل `compile_error!` المطابقة لاختبارات `tests/ui_diagnostics.rs`.
 fn parse_named_struct(input: TokenStream) -> Result<(String, TokenStream), &'static str> {
     let mut iter = input.into_iter().peekable();
-    let mut item_name: Option<String> = None;
+    let mut item_ident: Option<Ident> = None;
 
     while let Some(tt) = iter.next() {
         match tt {
@@ -31,17 +75,17 @@ fn parse_named_struct(input: TokenStream) -> Result<(String, TokenStream), &'sta
                     let _ = iter.next();
                 }
             }
-            TokenTree::Ident(ident) => match ident.to_string().as_str() {
-                "pub" => {
+            TokenTree::Ident(ident) => match ident_keyword(&ident) {
+                Some("pub") => {
                     if let Some(TokenTree::Group(g)) = iter.peek()
                         && g.delimiter() == Delimiter::Parenthesis
                     {
                         let _ = iter.next();
                     }
                 }
-                "struct" | "enum" | "union" => {
+                Some("struct" | "enum" | "union") => {
                     if let Some(TokenTree::Ident(name)) = iter.next() {
-                        item_name = Some(name.to_string());
+                        item_ident = Some(name);
                         break;
                     }
                 }
@@ -51,9 +95,10 @@ fn parse_named_struct(input: TokenStream) -> Result<(String, TokenStream), &'sta
         }
     }
 
-    let Some(name) = item_name else {
+    let Some(name_ident) = item_ident else {
         return Err("AuditFields expected a type identifier");
     };
+    let name = name_ident.to_string();
 
     for tt in iter {
         if let TokenTree::Group(g) = tt
@@ -112,6 +157,7 @@ fn parse_non_empty_tag(attr: TokenStream) -> Result<String, &'static str> {
 /// عبر رسالة `compile_error!` المطابقة لاختبارات `tests/ui_diagnostics.rs`.
 fn parse_fn_name(item: &TokenStream) -> Result<String, &'static str> {
     let mut iter = item.clone().into_iter().peekable();
+    let mut fn_ident: Option<Ident> = None;
     while let Some(tt) = iter.next() {
         match tt {
             TokenTree::Punct(p) if p.as_char() == '#' => {
@@ -119,13 +165,17 @@ fn parse_fn_name(item: &TokenStream) -> Result<String, &'static str> {
                     let _ = iter.next();
                 }
             }
-            TokenTree::Ident(ident) if ident.to_string() == "fn" => {
+            TokenTree::Ident(ident) if ident_keyword(&ident) == Some("fn") => {
                 if let Some(TokenTree::Ident(name)) = iter.next() {
-                    return Ok(name.to_string());
+                    fn_ident = Some(name);
+                    break;
                 }
             }
             _ => {}
         }
+    }
+    if let Some(name) = fn_ident {
+        return Ok(name.to_string());
     }
     if item.is_empty() {
         return Err("trace_tag expected an item");

@@ -12,7 +12,7 @@ use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ExprLit, Item, Lit, Pat, Stmt};
 
 use super::SecurityAuditFinding;
-use super::guard_hygiene_expr::inspect_expr;
+use super::guard_hygiene_expr::{inspect_expr, scan_fn_hot_audit};
 
 const AUDIT: &str = "guard_hygiene_extra";
 
@@ -387,6 +387,7 @@ fn inspect_fn_for_guard_hygiene(
         *has_axum_ctx = true;
     }
     scan_fn_specific_rules(&name, block, findings);
+    scan_fn_hot_audit(&name, block, findings);
 }
 
 fn inspect_macro_item_or_stmt(
@@ -408,6 +409,36 @@ fn inspect_macro_item_or_stmt(
     }
     scan_macro_for_unquoted_redacted(mac, seen_redacted, findings);
     scan_macro_for_raw_auth_header(mac, raw_auth_header);
+}
+
+fn inspect_trait_for_guard_hygiene(tr: &syn::ItemTrait, findings: &mut Vec<SecurityAuditFinding>) {
+    check_attrs_unsafe(&tr.attrs, findings);
+    if tr.unsafety.is_some() {
+        push(
+            findings,
+            "production_unsafe",
+            tr.ident.span().start().line,
+            "unsafe trait",
+            "unsafe trait",
+        );
+    }
+    if ident_eq_raw(&tr.ident, "DataLoaderCache") {
+        for item in &tr.items {
+            if let syn::TraitItem::Fn(tf) = item
+                && let Some(default_block) = &tf.default
+                && ident_eq_raw(&tf.sig.ident, "get_or_insert_ref_with")
+            {
+                push(
+                    findings,
+                    "dataloader_cache_default_double_probe",
+                    tf.sig.ident.span().start().line,
+                    "get_or_insert_ref_with",
+                    "DataLoaderCache::get_or_insert_ref_with must be a required trait method",
+                );
+                scan_fn_hot_audit("get_or_insert_ref_with", default_block, findings);
+            }
+        }
+    }
 }
 
 /// Audits guard stack hygiene, hot clones, JSON redaction, production unsafe,
@@ -462,18 +493,7 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                     has_axum_ctx = true;
                 }
             }
-            AstEvent::Item(Item::Trait(tr)) => {
-                check_attrs_unsafe(&tr.attrs, &mut findings);
-                if tr.unsafety.is_some() {
-                    push(
-                        &mut findings,
-                        "production_unsafe",
-                        tr.ident.span().start().line,
-                        "unsafe trait",
-                        "unsafe trait",
-                    );
-                }
-            }
+            AstEvent::Item(Item::Trait(tr)) => inspect_trait_for_guard_hygiene(tr, &mut findings),
             AstEvent::Item(Item::ForeignMod(fm)) => {
                 check_attrs_unsafe(&fm.attrs, &mut findings);
                 if fm.unsafety.is_some() {

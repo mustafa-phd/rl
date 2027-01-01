@@ -36,6 +36,29 @@ _NON_CLONE_SECRET_REL = "exercises/ex-guard-audit/src/security_audit/non_clone_s
 _RAFT_REPLICATION_REL = "examples/level-04-tokio/src/raft_dst/node/replication.rs"
 _EX04_RAFT_REL = "exercises/ex-04-atomics/src/raft.rs"
 _EX02_MILESTONE_REL = "exercises/ex-02-typestate/src/milestone.rs"
+_L02_AUDIT_REL = "examples/level-02-auth-fsm/src/audit.rs"
+_L03_DERIVE_REL = "examples/level-03-derive/src/lib.rs"
+_EX03_PROC_MACRO_REL = "exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs"
+_L05_GRAPHQL_GUARD_REL = "examples/level-05-web-db/src/graphql_guard.rs"
+
+_ALLOWED_HOT_CLONE_FNS = frozenset(
+    {
+        (_L02_AUDIT_REL, "events"),
+        (_EX02_MILESTONE_REL, "snapshot"),
+        ("exercises/ex-ast-core/src/ast/macro_index/matcher.rs", "replace_metavars_from_slice"),
+        ("exercises/ex-ast-core/src/shared/type_resolver/subst.rs", "try_rewrite"),
+    }
+)
+
+_MACRO_LOOP_TO_STRING_FILES = (
+    _L03_DERIVE_REL,
+    _EX03_PROC_MACRO_REL,
+)
+
+_OWNED_SNAPSHOT_AUDIT_FILES = (
+    _L02_AUDIT_REL,
+    _EX02_MILESTONE_REL,
+)
 
 
 def _check_borrowing_accessors(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -56,6 +79,85 @@ def _check_borrowing_accessors(repo_root: pathlib.Path, errors: List[str]) -> No
                 f"{_EX02_MILESTONE_REL}: hot-clone lint: `MemoryAuditSink` must expose borrowing "
                 "`pub fn events(&self)` alongside `snapshot`."
             )
+
+
+def _check_chained_or_indexed_clone(
+    rel_posix: str,
+    kind: str,
+    line_no: int,
+    fn_name: str,
+    errors: List[str],
+) -> None:
+    if (rel_posix, fn_name) in _ALLOWED_HOT_CLONE_FNS:
+        return
+    if kind == "chained_hot_clone":
+        errors.append(
+            f"{rel_posix}:{line_no}: hot-clone lint: forbidden chained `expr().clone()` in `{fn_name}`; "
+            "borrow references or use an O(1) handle (`Arc::clone`, `Bytes`, `HeaderValue`)."
+        )
+    elif kind == "indexed_hot_clone":
+        errors.append(
+            f"{rel_posix}:{line_no}: hot-clone lint: forbidden indexed `slice[i].clone()` in `{fn_name}`; "
+            "borrow `&slice[i]` instead of cloning indexed elements on the hot path."
+        )
+
+
+def _check_macro_and_dataloader_guards(repo_root: pathlib.Path, errors: List[str]) -> None:
+    for rel_posix in _OWNED_SNAPSHOT_AUDIT_FILES:
+        rs_path = repo_root / rel_posix
+        if not snapshot_is_file(rs_path):
+            continue
+        text = snapshot_read_text(rs_path)
+        if "clone" not in text:
+            continue
+        for finding in audit_ast_checks_via_audit(
+            text, ("guard_hygiene_extra",), skip_cfg_test=True
+        ):
+            _check_chained_or_indexed_clone(
+                rel_posix,
+                str(finding.get("kind", "")),
+                int(finding.get("line", 1)),
+                str(finding.get("item_name", "")),
+                errors,
+            )
+
+    for rel_posix in _MACRO_LOOP_TO_STRING_FILES:
+        rs_path = repo_root / rel_posix
+        if not snapshot_is_file(rs_path):
+            continue
+        text = snapshot_read_text(rs_path)
+        if "to_string" not in text:
+            continue
+        for finding in audit_ast_checks_via_audit(
+            text, ("guard_hygiene_extra",), skip_cfg_test=True
+        ):
+            if str(finding.get("kind", "")) == "loop_to_string":
+                line_no = int(finding.get("line", 1))
+                fn_name = str(finding.get("item_name", ""))
+                errors.append(
+                    f"{rel_posix}:{line_no}: hot-clone lint: forbidden `.to_string()` inside loop in "
+                    f"`{fn_name}`; compare `syn::Ident` directly against `&str` or use a stack `core::fmt::Write` buffer."
+                )
+
+    gql_path = repo_root / _L05_GRAPHQL_GUARD_REL
+    if snapshot_is_file(gql_path):
+        text = snapshot_read_text(gql_path)
+        for finding in audit_ast_checks_via_audit(
+            text, ("guard_hygiene_extra",), skip_cfg_test=True
+        ):
+            kind = str(finding.get("kind", ""))
+            line_no = int(finding.get("line", 1))
+            detail = str(finding.get("detail", ""))
+            if kind == "dataloader_cache_default_double_probe":
+                errors.append(
+                    f"{_L05_GRAPHQL_GUARD_REL}:{line_no}: hot-clone lint: `DataLoaderCache::get_or_insert_ref_with` "
+                    "must be a required single-probe trait method without a default double-probing body."
+                )
+            elif kind == "dataloader_double_probe":
+                errors.append(
+                    f"{_L05_GRAPHQL_GUARD_REL}:{line_no}: hot-clone lint: forbidden `DataLoaderCache` "
+                    f"double-probe sequence ({detail})."
+                )
 
 
 def verify_hot_clone_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -112,5 +214,8 @@ def verify_hot_clone_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
                         f"{rel_posix}:{line_no}: hot-clone lint: forbidden `.cloned()` in Raft replication/apply "
                         "hot path; share immutable `LogEntry` entries via `LogEntry::share` / `Arc::clone`."
                     )
+                elif kind in ("chained_hot_clone", "indexed_hot_clone"):
+                    _check_chained_or_indexed_clone(rel_posix, kind, line_no, item, errors)
 
+    _check_macro_and_dataloader_guards(repo_root, errors)
     _check_borrowing_accessors(repo_root, errors)
