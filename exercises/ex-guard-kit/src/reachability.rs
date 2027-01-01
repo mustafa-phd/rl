@@ -6,48 +6,14 @@ use std::ops::ControlFlow;
 
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
-    CallableIndex, CallableRef, FnBody, MacroTokenItem, ParsedSource, ReachableEvent,
-    collect_alias_candidates, ident_eq, ident_matches_with_aliases, walk_macro_cursor_tokens,
-    walk_reachable_block, walk_reachable_expr,
+    CallableIndex, CallableRef, FnBody, MacroExpandConfig, MacroExpandingWalker, MacroIndex,
+    ParsedSource, ReachableEvent, collect_alias_candidates, ident_eq, ident_matches_with_aliases,
+    walk_macro_cursor_tokens, walk_reachable_block, walk_reachable_expr,
 };
-use ex_ast_core::shared::with_stripped_ident;
-use syn::{Block, Expr, Stmt};
+use ex_ast_core::shared::{unwrap_closure_expr, unwrap_expr_parens_groups, with_stripped_ident};
+use syn::{Block, Expr};
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 4;
-const CLOSURE_WRAPPER_CALLEES: &[&str] = &["new", "Some", "Ok"];
-
-fn unwrap_parens_groups(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(ep) => expr = &ep.expr,
-            Expr::Group(eg) => expr = &eg.expr,
-            _ => return expr,
-        }
-    }
-}
-
-fn unwrap_closure_expr(mut expr: &Expr) -> Option<&syn::ExprClosure> {
-    loop {
-        match unwrap_parens_groups(expr) {
-            Expr::Closure(closure) => return Some(closure),
-            Expr::Reference(er) => expr = &er.expr,
-            Expr::Call(ec) if ec.args.len() == 1 => {
-                let is_wrapper = matches!(
-                    unwrap_parens_groups(&ec.func),
-                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| {
-                        CLOSURE_WRAPPER_CALLEES.iter().any(|&w| ident_eq(&seg.ident, w))
-                    })
-                );
-                if is_wrapper {
-                    expr = &ec.args[0];
-                } else {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-    }
-}
 
 fn count_calls_in_expr_event(
     expr: &Expr,
@@ -56,7 +22,7 @@ fn count_calls_in_expr_event(
 ) -> usize {
     match expr {
         Expr::Call(ec) => {
-            if let Expr::Path(ep) = unwrap_parens_groups(&ec.func)
+            if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                 && ep
                     .path
                     .segments
@@ -73,141 +39,77 @@ fn count_calls_in_expr_event(
     }
 }
 
-fn count_calls_in_macro(
-    parsed: &ParsedSource,
-    mac: &syn::Macro,
-    callee: &str,
-    aliases: &HashMap<String, Vec<String>>,
+struct ReachableCallCounter<'a> {
+    parsed: &'a ParsedSource,
+    callee: &'a str,
+    aliases: &'a HashMap<String, Vec<String>>,
     macro_depth: usize,
-) -> usize {
-    let mut count = 0usize;
-    let mut expanded_any = false;
-    if macro_depth < MAX_MACRO_EXPANSION_DEPTH {
-        let _ = parsed
-            .macro_index()
-            .walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
-                expanded_any = true;
-                match tok {
-                    MacroTokenItem::Expr(expr) => {
-                        count +=
-                            count_calls_in_expr(parsed, expr, callee, aliases, macro_depth + 1);
-                    }
-                    MacroTokenItem::Block(block) => {
-                        count +=
-                            count_calls_in_block(parsed, &block, callee, aliases, macro_depth + 1);
-                    }
-                    MacroTokenItem::Stmt(stmt) => match *stmt {
-                        Stmt::Expr(expr, _) => {
-                            count += count_calls_in_expr(
-                                parsed,
-                                &expr,
-                                callee,
-                                aliases,
-                                macro_depth + 1,
-                            );
-                        }
-                        Stmt::Local(local) => {
-                            if let Some(init) = &local.init {
-                                count += count_calls_in_expr(
-                                    parsed,
-                                    &init.expr,
-                                    callee,
-                                    aliases,
-                                    macro_depth + 1,
-                                );
-                                if let Some((_, div)) = &init.diverge {
-                                    count += count_calls_in_expr(
-                                        parsed,
-                                        div,
-                                        callee,
-                                        aliases,
-                                        macro_depth + 1,
-                                    );
-                                }
-                            }
-                        }
-                        Stmt::Macro(sm) => {
-                            count += count_calls_in_macro(
-                                parsed,
-                                &sm.mac,
-                                callee,
-                                aliases,
-                                macro_depth + 1,
-                            );
-                        }
-                        Stmt::Item(_) => {}
-                    },
-                    _ => {}
-                }
-                ControlFlow::Continue(())
-            });
+    count: usize,
+}
+
+impl ReachableCallCounter<'_> {
+    fn handle_event(&mut self, ev: ReachableEvent<'_>) {
+        match ev {
+            ReachableEvent::Expr(expr) => {
+                self.count += count_calls_in_expr_event(expr, self.callee, self.aliases);
+            }
+            ReachableEvent::Macro(mac) => self.visit_macro(mac, ()),
+            ReachableEvent::Stmt(_) => {}
+        }
     }
-    if !expanded_any {
+}
+
+impl<'a> MacroExpandingWalker<'a> for ReachableCallCounter<'a> {
+    type Ctx = ();
+
+    fn macro_index(&self) -> Option<&'a MacroIndex> {
+        Some(self.parsed.macro_index())
+    }
+
+    fn macro_expand_config(&self) -> MacroExpandConfig {
+        MacroExpandConfig::new(MAX_MACRO_EXPANSION_DEPTH)
+    }
+
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn visit_block(&mut self, block: &Block, (): ()) {
+        walk_reachable_block(block, 0, |ev, _| {
+            self.handle_event(ev);
+            WalkAction::Continue
+        });
+    }
+
+    fn visit_expr(&mut self, expr: &Expr, (): ()) {
+        walk_reachable_expr(expr, 0, |ev, _| {
+            self.handle_event(ev);
+            WalkAction::Continue
+        });
+    }
+
+    fn visit_macro(&mut self, mac: &syn::Macro, (): ()) {
+        if self.walk_macro_default(mac, ()) {
+            return;
+        }
         if let Ok(args) = mac
             .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
         {
             for expr in &args {
-                count += count_calls_in_expr(parsed, expr, callee, aliases, macro_depth);
+                self.visit_expr(expr, ());
             }
         } else {
             let _ = walk_macro_cursor_tokens(mac, |cursor| {
                 if let Some((ident, next)) = cursor.ident()
-                    && ident_matches_with_aliases(&ident, callee, aliases)
+                    && ident_matches_with_aliases(&ident, self.callee, self.aliases)
                     && next.group(proc_macro2::Delimiter::Parenthesis).is_some()
                 {
-                    count += 1;
+                    self.count += 1;
                 }
                 ControlFlow::<()>::Continue(())
             });
         }
     }
-    count
-}
-
-fn count_calls_in_block(
-    parsed: &ParsedSource,
-    block: &Block,
-    callee: &str,
-    aliases: &HashMap<String, Vec<String>>,
-    macro_depth: usize,
-) -> usize {
-    let mut count = 0usize;
-    walk_reachable_block(block, 0, |ev, _| {
-        match ev {
-            ReachableEvent::Expr(expr) => {
-                count += count_calls_in_expr_event(expr, callee, aliases);
-            }
-            ReachableEvent::Macro(mac) => {
-                count += count_calls_in_macro(parsed, mac, callee, aliases, macro_depth);
-            }
-            ReachableEvent::Stmt(_) => {}
-        }
-        WalkAction::Continue
-    });
-    count
-}
-
-fn count_calls_in_expr(
-    parsed: &ParsedSource,
-    expr: &Expr,
-    callee: &str,
-    aliases: &HashMap<String, Vec<String>>,
-    macro_depth: usize,
-) -> usize {
-    let mut count = 0usize;
-    walk_reachable_expr(expr, 0, |ev, _| {
-        match ev {
-            ReachableEvent::Expr(e) => {
-                count += count_calls_in_expr_event(e, callee, aliases);
-            }
-            ReachableEvent::Macro(mac) => {
-                count += count_calls_in_macro(parsed, mac, callee, aliases, macro_depth);
-            }
-            ReachableEvent::Stmt(_) => {}
-        }
-        WalkAction::Continue
-    });
-    count
 }
 
 /// يعدّ استدعاءات `callee` القابلة للوصول فقط داخل `body` (مع تشذيب الفروع الميتة ساكنًا
@@ -233,7 +135,15 @@ pub fn count_reachable_calls_in_source(
     body: &FnBody<'_>,
     callee: &str,
 ) -> usize {
-    count_calls_in_block(parsed, body.block(), callee, parsed.use_aliases(), 0)
+    let mut counter = ReachableCallCounter {
+        parsed,
+        callee,
+        aliases: parsed.use_aliases(),
+        macro_depth: 0,
+        count: 0,
+    };
+    counter.walk_block(body.block(), ());
+    counter.count
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,47 +208,11 @@ impl<'a> ReachabilityState<'a> {
         });
     }
 
-    fn scan_macro(&mut self, mac: &syn::Macro) {
-        let _ = walk_macro_cursor_tokens(mac, |cursor| {
-            if let Some((ident, _)) = cursor.ident() {
-                self.visit_ident_with_aliases(&ident);
-            }
-            ControlFlow::<()>::Continue(())
-        });
-        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH {
-            return;
-        }
-        self.macro_depth += 1;
-        let macro_index = self.parsed.macro_index();
-        let _ = macro_index.walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
-            match tok {
-                MacroTokenItem::Expr(expr) => self.scan_expr(expr),
-                MacroTokenItem::Block(block) => self.scan_block(&block),
-                MacroTokenItem::Stmt(stmt) => match *stmt {
-                    syn::Stmt::Expr(expr, _) => self.scan_expr(&expr),
-                    syn::Stmt::Local(local) => {
-                        if let Some(init) = &local.init {
-                            self.scan_expr(&init.expr);
-                            if let Some((_, div)) = &init.diverge {
-                                self.scan_expr(div);
-                            }
-                        }
-                    }
-                    syn::Stmt::Macro(sm) => self.scan_macro(&sm.mac),
-                    syn::Stmt::Item(_) => {}
-                },
-                _ => {}
-            }
-            ControlFlow::Continue(())
-        });
-        self.macro_depth -= 1;
-    }
-
     fn handle_event(&mut self, ev: ReachableEvent<'_>) {
         match ev {
             ReachableEvent::Expr(expr) => match expr {
                 Expr::Call(ec) => {
-                    if let Expr::Path(ep) = unwrap_parens_groups(&ec.func)
+                    if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                         && let Some(seg) = ep.path.segments.last()
                     {
                         self.visit_ident_with_aliases(&seg.ident);
@@ -348,7 +222,7 @@ impl<'a> ReachabilityState<'a> {
                     // for unknown higher-order functions (e.g. `unknown_hof(|| helper())`).
                     for arg in &ec.args {
                         if let Some(closure) = unwrap_closure_expr(arg) {
-                            self.scan_expr(&closure.body);
+                            self.visit_expr(&closure.body, ());
                         }
                     }
                 }
@@ -358,7 +232,7 @@ impl<'a> ReachabilityState<'a> {
                     });
                     for arg in &mc.args {
                         if let Some(closure) = unwrap_closure_expr(arg) {
-                            self.scan_expr(&closure.body);
+                            self.visit_expr(&closure.body, ());
                         }
                     }
                 }
@@ -369,23 +243,49 @@ impl<'a> ReachabilityState<'a> {
                 }
                 _ => {}
             },
-            ReachableEvent::Macro(mac) => self.scan_macro(mac),
+            ReachableEvent::Macro(mac) => self.visit_macro(mac, ()),
             ReachableEvent::Stmt(_) => {}
         }
     }
+}
 
-    fn scan_block(&mut self, block: &Block) {
+impl<'a> MacroExpandingWalker<'a> for ReachabilityState<'a> {
+    type Ctx = ();
+
+    fn macro_index(&self) -> Option<&'a MacroIndex> {
+        Some(self.parsed.macro_index())
+    }
+
+    fn macro_expand_config(&self) -> MacroExpandConfig {
+        MacroExpandConfig::new(MAX_MACRO_EXPANSION_DEPTH)
+    }
+
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn visit_block(&mut self, block: &Block, (): ()) {
         walk_reachable_block(block, 0, |ev, _| {
             self.handle_event(ev);
             WalkAction::Continue
         });
     }
 
-    fn scan_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &Expr, (): ()) {
         walk_reachable_expr(expr, 0, |ev, _| {
             self.handle_event(ev);
             WalkAction::Continue
         });
+    }
+
+    fn visit_macro(&mut self, mac: &syn::Macro, (): ()) {
+        let _ = walk_macro_cursor_tokens(mac, |cursor| {
+            if let Some((ident, _)) = cursor.ident() {
+                self.visit_ident_with_aliases(&ident);
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        let _ = self.walk_macro_default(mac, ());
     }
 }
 
@@ -416,7 +316,7 @@ fn reachable_bodies_with_scope<'a>(
     while idx < state.queue.len() {
         let cur = state.queue[idx];
         idx += 1;
-        state.scan_block(cur.block());
+        state.walk_block(cur.block(), ());
     }
 
     state.out

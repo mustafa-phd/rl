@@ -37,6 +37,7 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
+from .guard_walker_boundaries import verify_guard_walker_boundaries
 from .rust_scan_utils import line_number_at
 
 _EX_GUARD_AUDIT_SRC_PREFIX = "exercises/ex-guard-audit/src/"
@@ -83,10 +84,12 @@ def _ex_guard_audit_harnesses_disabled(repo_root: pathlib.Path) -> Tuple[bool, b
 
 
 def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Verify RAII scope-guard exclusivity, topic-grouped tests, StackIdentBuf, dead cfg(test) ban, and test repo paths."""
+    """Verify RAII scope-guard exclusivity, topic-grouped tests, StackIdentBuf, dead cfg(test) ban, walker boundaries, and test repo paths."""
     exercises_dir = repo_root / "exercises"
     if not snapshot_is_dir(exercises_dir):
         return
+
+    verify_guard_walker_boundaries(repo_root, errors)
 
     lib_tests_disabled, bin_tests_disabled = _ex_guard_audit_harnesses_disabled(repo_root)
 

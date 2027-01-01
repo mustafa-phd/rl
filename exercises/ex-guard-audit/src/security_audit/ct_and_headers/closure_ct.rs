@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, unwrap_expr, with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, unwrap_closure_expr, unwrap_expr, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, Pat, Stmt};
@@ -22,18 +22,6 @@ fn pat_bound_ident(pat: &Pat) -> Option<&syn::Ident> {
         Pat::Paren(pp) => pat_bound_ident(&pp.pat),
         Pat::Reference(pr) => pat_bound_ident(&pr.pat),
         _ => None,
-    }
-}
-
-fn unwrap_closure_expr(mut expr: &Expr) -> Option<&syn::ExprClosure> {
-    loop {
-        match expr {
-            Expr::Closure(cl) => return Some(cl),
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Cast(c) => expr = &c.expr,
-            _ => return None,
-        }
     }
 }
 

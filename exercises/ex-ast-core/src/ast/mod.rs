@@ -26,10 +26,8 @@ pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 #[rustfmt::skip]
 pub use aliases::{alias_resolves_to, collect_alias_candidates, ident_eq, ident_matches_with_aliases, ident_name};
 pub use attrs::attrs_may_have_derive_with_aliases;
-pub use cfg::{
-    attrs_has_cfg_ident, attrs_has_effective_ident_in_prod, attrs_is_false_in_prod,
-    attrs_is_test_only, visit_prod_items,
-};
+#[rustfmt::skip]
+pub use cfg::{attrs_has_cfg_ident, attrs_has_effective_ident_in_prod, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 #[rustfmt::skip]
 pub use expr_helpers::{any_expr_child, any_value_expr_child, expr_is_empty_slice_check, visit_value_expr_children, walk_expr_children};
 pub use fn_body::FnBody;
@@ -50,11 +48,13 @@ pub use source::{CallableIndex, CallableKind, CallableRef, FilteredAstView, Pars
 #[cfg(feature = "taint")]
 #[rustfmt::skip]
 pub use taint::{
-    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, bind_pat_const_val_in,
-    block_has_non_volatile_write_to_locals, block_has_non_volatile_write_to_locals_in_source, block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
-    block_has_non_volatile_zero_write_to_locals, block_has_non_volatile_zero_write_to_locals_in_source, block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields,
-    expr_const_bool_in, expr_const_val_in, expr_is_statically_empty_range, expr_is_unconditional_terminator_in,
-    has_reachable_short_circuit_on_tainted_bindings_with_source, has_short_circuit_on_tainted_bindings_with_source,
-    iter_chain_repeat_with_closure, pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
+    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
+    block_has_non_volatile_write_to_locals_in_source, block_has_non_volatile_write_to_locals_in_source_ignoring_fields, block_has_non_volatile_zero_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals_in_source, block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, expr_const_bool_in, expr_const_val_in,
+    expr_is_statically_empty_range, expr_is_unconditional_terminator_in, has_reachable_short_circuit_on_tainted_bindings_with_source,
+    has_short_circuit_on_tainted_bindings_with_source, iter_chain_repeat_with_closure, pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
 };
-pub use walker::ScopedAstWalker;
+#[rustfmt::skip]
+pub use crate::shared::{CLOSURE_WRAPPER_CALLEES, UnwrapClosureOptions, unwrap_closure_expr, unwrap_closure_expr_with_options};
+#[rustfmt::skip]
+pub use walker::{MacroExpandConfig, MacroExpandingWalker, ScopedAstWalker, count_calls_in_block, expand_macro_into_walker};

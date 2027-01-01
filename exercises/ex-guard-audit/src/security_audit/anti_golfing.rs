@@ -116,7 +116,7 @@ impl AntiGolfingCollector {
         if let Some((line, detail)) = check_single_letter_bindings(sig, block) {
             self.push("anti_golfing_single_letter_bindings", line, mname, detail);
         }
-        self.scan_block(block, mname);
+        self.walk_block(block, mname);
     }
 
     fn check_impl_item(&mut self, imp: &syn::ItemImpl) {
@@ -145,7 +145,7 @@ impl AntiGolfingCollector {
                 ImplItem::Const(c) if !self.is_skipped(&c.attrs) => {
                     let cname = ItemName::Ident(&c.ident);
                     self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, cname);
-                    self.scan_expr(&c.expr, cname);
+                    self.walk_expr(&c.expr, cname);
                 }
                 ImplItem::Type(t) if !self.is_skipped(&t.attrs) => {
                     let tname = ItemName::Ident(&t.ident);
@@ -211,7 +211,7 @@ impl AntiGolfingCollector {
                     let cname = ItemName::Ident(&c.ident);
                     self.check_inline_attrs(&c.attrs, c.const_token.span.start().line, cname);
                     if let Some((_, expr)) = &c.default {
-                        self.scan_expr(expr, cname);
+                        self.walk_expr(expr, cname);
                     }
                 }
                 TraitItem::Type(t) if !self.is_skipped(&t.attrs) => {
@@ -312,8 +312,8 @@ impl AntiGolfingCollector {
                     );
                 }
             }
-            Item::Const(c) => self.scan_expr(&c.expr, ItemName::Ident(&c.ident)),
-            Item::Static(s) => self.scan_expr(&s.expr, ItemName::Ident(&s.ident)),
+            Item::Const(c) => self.walk_expr(&c.expr, ItemName::Ident(&c.ident)),
+            Item::Static(s) => self.walk_expr(&s.expr, ItemName::Ident(&s.ident)),
             _ => {}
         }
     }
@@ -442,14 +442,6 @@ impl AntiGolfingCollector {
                 ),
             );
         }
-    }
-
-    fn scan_block(&mut self, block: &Block, item_name: ItemName<'_>) {
-        self.walk_block(block, item_name);
-    }
-
-    fn scan_expr(&mut self, expr: &Expr, item_name: ItemName<'_>) {
-        self.walk_expr(expr, item_name);
     }
 }
 

@@ -292,7 +292,7 @@ fn event_call_count(ev: AstEvent<'_>, callee: &str) -> usize {
 }
 
 /// يحسب عدد استدعاءات `callee` (دالة أو أسلوب أو داخل ماكرو تنفيذي) داخل كتلة عبر `AstWalker`.
-pub(in crate::ast) fn count_calls_in_block(block: &Block, callee: &str) -> usize {
+pub fn count_calls_in_block(block: &Block, callee: &str) -> usize {
     let mut count = 0usize;
     {
         let mut adapter = |ev: AstEvent<'_>, _: WalkContext| {

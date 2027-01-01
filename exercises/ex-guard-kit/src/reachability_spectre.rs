@@ -9,7 +9,7 @@ use ex_ast_core::ast::{
 };
 use syn::{BinOp, Expr, Stmt};
 
-use super::unwrap_parens_groups;
+use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_parens_groups;
 
 #[derive(Clone, Copy, Default)]
 struct MaskFlow {

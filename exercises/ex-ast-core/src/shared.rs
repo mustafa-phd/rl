@@ -348,6 +348,74 @@ pub fn unwrap_expr(mut expr: &syn::Expr) -> &syn::Expr {
     }
 }
 
+/// أسماء دوال التغليف القياسية ذات الوسيط الواحد التي قد تُغَلِّف إغلاقًا (`Box::new(|| ...)`, `Some(|| ...)`, `Ok(|| ...)`).
+pub const CLOSURE_WRAPPER_CALLEES: &[&str] = &["new", "Some", "Ok"];
+
+/// خيارات فكّ الأغلفة المحيطة بتعبير إغلاق في [`unwrap_closure_expr_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwrapClosureOptions {
+    pub unwrap_reference: bool,
+    pub unwrap_cast: bool,
+    pub unwrap_wrapper_calls: bool,
+}
+
+impl UnwrapClosureOptions {
+    /// فكّ كامل يشمل الأقواس والمجموعات والمراجع (`&`) والتحويلات (`as`) ونداءات التغليف (`new`/`Some`/`Ok`).
+    pub const ALL: Self = Self {
+        unwrap_reference: true,
+        unwrap_cast: true,
+        unwrap_wrapper_calls: true,
+    };
+
+    /// فكّ صارم للأقواس والمجموعات فقط دون مراجع أو تحويلات أو نداءات تغليف.
+    pub const PARENS_ONLY: Self = Self {
+        unwrap_reference: false,
+        unwrap_cast: false,
+        unwrap_wrapper_calls: false,
+    };
+}
+
+impl Default for UnwrapClosureOptions {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// يفكّ الأغلفة الشفافة حول إغلاق `syn::ExprClosure` وفق خيارات [`UnwrapClosureOptions`].
+#[must_use]
+pub fn unwrap_closure_expr_with_options(
+    mut expr: &syn::Expr,
+    options: UnwrapClosureOptions,
+) -> Option<&syn::ExprClosure> {
+    loop {
+        match unwrap_expr_parens_groups(expr) {
+            syn::Expr::Closure(closure) => return Some(closure),
+            syn::Expr::Reference(er) if options.unwrap_reference => expr = &er.expr,
+            syn::Expr::Cast(ec) if options.unwrap_cast => expr = &ec.expr,
+            syn::Expr::Call(ec) if options.unwrap_wrapper_calls && ec.args.len() == 1 => {
+                let is_wrapper = matches!(
+                    unwrap_expr_parens_groups(&ec.func),
+                    syn::Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| {
+                        ident_in_raw(&seg.ident, CLOSURE_WRAPPER_CALLEES)
+                    })
+                );
+                if is_wrapper {
+                    expr = &ec.args[0];
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// يفكّ الأغلفة القياسية حول إغلاق `syn::ExprClosure` (`Paren`, `Group`, `Reference`, `Cast`, و`CLOSURE_WRAPPER_CALLEES`).
+#[must_use]
+pub fn unwrap_closure_expr(expr: &syn::Expr) -> Option<&syn::ExprClosure> {
+    unwrap_closure_expr_with_options(expr, UnwrapClosureOptions::ALL)
+}
+
 /// يستخرج المعرّف الوحيد البسيط من نمط `syn::Pat` (مع فك `Type`/`Paren`) وإشارة قابلية التعديل `mut`.
 #[must_use]
 pub fn pat_single_ident(mut pat: &syn::Pat) -> Option<(&syn::Ident, bool)> {

@@ -183,6 +183,7 @@ struct VerifierUseScan<'a> {
     source: Option<&'a ParsedSource>,
     verifiers: &'a [&'a str],
     scope: VerifierScope,
+    macro_depth: usize,
     used: bool,
 }
 
@@ -236,52 +237,43 @@ impl<'a> VerifierUseScan<'a> {
             _ => false,
         }
     }
-
-    fn scan_macro(&mut self, mac: &syn::Macro, in_used: bool) {
-        let is_assert = mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| crate::shared::ident_in_raw(&s.ident, ASSERT_MACROS));
-        let child_used = in_used || is_assert;
-        if !child_used {
-            return;
-        }
-        let Ok(args) = mac
-            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        use crate::ast::ScopedAstWalker;
-        for arg in &args {
-            self.walk_expr(arg, true);
-        }
-    }
 }
 
-impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
+impl<'a> crate::ast::MacroExpandingWalker<'a> for VerifierUseScan<'a> {
     type Ctx = bool;
 
     fn should_stop(&self) -> bool {
         self.used
     }
 
-    fn visit_block(&mut self, block: &'ast Block, tail_is_used: bool) {
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn on_scope_enter(&mut self) {
         self.scope.enter();
-        for stmt in &block.stmts {
-            if let Stmt::Item(item) = stmt
-                && !matches!(item, Item::Const(_))
-            {
-                visit_item_shadow_idents(item, &mut |id| {
-                    self.scope.insert(ident_to_owned_stripped(id), false);
-                });
-            }
-        }
-        self.walk_block_default(block, tail_is_used);
+    }
+
+    fn on_scope_exit(&mut self) {
         self.scope.leave();
     }
 
-    fn visit_stmt(&mut self, stmt: &'ast Stmt, tail_is_used: bool, is_tail: bool) {
+    fn visit_block(&mut self, block: &Block, tail_is_used: bool) {
+        self.with_lexical_scope(|this| {
+            for stmt in &block.stmts {
+                if let Stmt::Item(item) = stmt
+                    && !matches!(item, Item::Const(_))
+                {
+                    visit_item_shadow_idents(item, &mut |id| {
+                        this.scope.insert(ident_to_owned_stripped(id), false);
+                    });
+                }
+            }
+            this.walk_block_default(block, tail_is_used);
+        });
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt, tail_is_used: bool, is_tail: bool) {
         match stmt {
             Stmt::Local(loc) => {
                 let mut init_produces = false;
@@ -301,12 +293,32 @@ impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
             Stmt::Expr(expr, _) => {
                 self.visit_expr(expr, is_tail && tail_is_used);
             }
-            Stmt::Macro(sm) => self.scan_macro(&sm.mac, false),
+            Stmt::Macro(sm) => self.visit_macro(&sm.mac, false),
             Stmt::Item(_) => {}
         }
     }
 
-    fn visit_expr(&mut self, expr: &'ast Expr, in_used: bool) {
+    fn visit_macro(&mut self, mac: &syn::Macro, in_used: bool) {
+        let is_assert = mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| crate::shared::ident_in_raw(&s.ident, ASSERT_MACROS));
+        let child_used = in_used || is_assert;
+        if !child_used {
+            return;
+        }
+        let Ok(args) = mac
+            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        else {
+            return;
+        };
+        for arg in &args {
+            self.walk_expr(arg, true);
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr, in_used: bool) {
         if self.used {
             return;
         }
@@ -373,7 +385,7 @@ impl<'ast> crate::ast::ScopedAstWalker<'ast> for VerifierUseScan<'_> {
                     self.used = true;
                 }
             }
-            Expr::Macro(em) => self.scan_macro(&em.mac, in_used),
+            Expr::Macro(em) => self.visit_macro(&em.mac, in_used),
             Expr::Assign(a) => {
                 self.visit_expr(&a.left, false);
                 self.visit_expr(&a.right, false);
@@ -392,11 +404,12 @@ pub fn block_has_used_crypto_verifier(
     source: Option<&ParsedSource>,
     verifiers: &[&str],
 ) -> bool {
-    use crate::ast::ScopedAstWalker;
+    use crate::ast::MacroExpandingWalker;
     let mut scan = VerifierUseScan {
         source,
         verifiers,
         scope: VerifierScope::default(),
+        macro_depth: 0,
         used: false,
     };
     scan.walk_block(block, true);
