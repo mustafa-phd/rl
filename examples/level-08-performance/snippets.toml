@@ -263,7 +263,7 @@ needles = ["let total = black_box(&data)", "let elapsed = start.elapsed();"]
 replacements = [
   ["#![forbid(unsafe_code)]\n", ""],
   ["fn main()", "pub(crate) fn main() -> u64"],
-  ["println!(\"result={result}, elapsed={elapsed:?}\");", "let _ = elapsed;\n    result"],
+  ["println!(\"result={result}, elapsed={elapsed:?}\");", "println!(\"result={result}, elapsed={elapsed:?}\");\n    result"],
 ]
 
 [[snippet]]

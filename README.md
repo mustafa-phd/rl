@@ -262,7 +262,7 @@
 | [`session-primitives`](examples/session-primitives/) | سجل الجلسات المعتمة ومحوّل القدرات المختوم فوق `ttl-store` (`BlindedSessionRegistry`، `AuthIssuer`، `SessionVerifier`، و`CapabilityVerifier`) |
 | [`stack-buf-primitives`](examples/stack-buf-primitives/) | مخازن المكدّس في `#![no_std]` (`FixedBuf`، `FixedStr`، `FixedAscii`، و`volatile_zeroize` المقاوم لحذف الكتابات الميتة `DSE` والمدقّق بـ Miri) |
 | [`token-primitives`](examples/token-primitives/) | بدائيات الرموز التشفيرية (`Base64url`، `CanonicalEd25519Key`، `SecretKey32<Domain>`، `PASETO v4.local`، `PKCE S256`، و`jwt`) |
-| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore`، `KeyedTtlStore`، `MonotonicKeyedTtlStore`، `MonotonicReplayStore`، `PendingWatermarkGuard`، `FixedWindowLimiter`، و`SplitLockoutStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
+| [`ttl-store`](examples/ttl-store/) | مخزن مدة البقاء `TTL` محصور السعة (`BoundedTtlStore`، `KeyedTtlStore`، `MonotonicKeyedTtlStore`، `MonotonicReplayStore`، `PendingWatermarkGuard`، `CheckedMonotonicCounter`، `FixedWindowLimiter`، و`SplitLockoutStore` مع `KeyBlinder` وسياسات `OverflowPolicy`) |
 
 ---
 
