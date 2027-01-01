@@ -3,17 +3,26 @@
 //! - رفض دمج توجيهات/مصادر CSP ديناميكية (`format!`, `push_str`, `+`) دون التحقق من حقن الفاصلة المنقوطة أو أسطر CRLF.
 //! - رفض التوجيهات غير الآمنة (`'unsafe-inline'`, `'unsafe-eval'`) في شيفرة الإنتاج.
 
+use std::collections::{HashMap, HashSet};
+
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::ident_to_owned_stripped;
+use ex_ast_core::shared::{ident_to_owned_stripped, unwrap_expr_parens_groups};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Block, Expr, ExprBinary, ExprCall, ExprLit, ExprMacro, ExprMethodCall, ImplItem, Item,
-    Lit, Token, TraitItem,
+    BinOp, Block, Expr, ExprBinary, ExprLit, ExprMacro, ExprMethodCall, ImplItem, Item, Lit, Local,
+    StmtMacro, Token, TraitItem,
 };
 
 use super::{SecurityAuditFinding, contains_ascii_case_insensitive};
+
+mod validation;
+
+use validation::{
+    collect_validated_vars, expr_is_validated, expr_root_ident, extract_named_format_placeholders,
+    has_any_format_placeholder, pat_ident_name,
+};
 
 const CSP_DIRECTIVE_MARKERS: &[&str] = &[
     "content-security-policy",
@@ -29,17 +38,13 @@ const CSP_DIRECTIVE_MARKERS: &[&str] = &[
 
 const UNSAFE_CSP_TOKENS: &[&str] = &["'unsafe-inline'", "'unsafe-eval'"];
 
-const VALIDATION_HELPER_HINTS: &[&str] = &[
-    "is_ascii_alphanumeric",
-    "is_ascii_hexdigit",
-    "is_ascii_graphic",
-    "validate_csp",
-    "validate_nonce",
-    "sanitize_csp",
-    "is_valid_csp",
-    "is_valid_nonce",
-    "csp_nonce",
-    "encode_nonce",
+const STRING_BUILDER_METHODS: &[&str] = &[
+    "push_str",
+    "push",
+    "extend",
+    "append",
+    "insert_str",
+    "write_str",
 ];
 
 fn is_csp_text(s: &str) -> bool {
@@ -78,86 +83,11 @@ fn has_static_hardcoded_nonce(s: &str) -> bool {
     false
 }
 
-fn block_has_csp_validation(block: &Block) -> bool {
-    struct ValidationFinder {
-        found: bool,
-    }
-    impl<'ast> Visit<'ast> for ValidationFinder {
-        fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-            if self.found {
-                return;
-            }
-            let m = ident_to_owned_stripped(&node.method).to_ascii_lowercase();
-            if VALIDATION_HELPER_HINTS.iter().any(|h| m.contains(h)) {
-                self.found = true;
-                return;
-            }
-            visit::visit_expr_method_call(self, node);
-        }
-
-        fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-            if self.found {
-                return;
-            }
-            if let Expr::Path(ep) = node.func.as_ref()
-                && let Some(seg) = ep.path.segments.last()
-            {
-                let name = ident_to_owned_stripped(&seg.ident).to_ascii_lowercase();
-                if VALIDATION_HELPER_HINTS.iter().any(|h| name.contains(h)) {
-                    self.found = true;
-                    return;
-                }
-            }
-            visit::visit_expr_call(self, node);
-        }
-
-        fn visit_expr_lit(&mut self, node: &'ast ExprLit) {
-            if self.found {
-                return;
-            }
-            match &node.lit {
-                Lit::Char(c) if matches!(c.value(), ';' | '\r' | '\n' | '\'') => {
-                    self.found = true;
-                }
-                Lit::Byte(b) if matches!(b.value(), b';' | b'\r' | b'\n' | b'\'') => {
-                    self.found = true;
-                }
-                Lit::Str(s) => {
-                    let v = s.value();
-                    if (v.contains(';') || v.contains('\r') || v.contains('\n'))
-                        && !is_csp_text(&v)
-                        && v.len() <= 16
-                    {
-                        self.found = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut finder = ValidationFinder { found: false };
-    visit::visit_block(&mut finder, block);
-    finder.found
-}
-
-fn sig_uses_validated_csp_newtypes_only(sig: &syn::Signature) -> bool {
-    let mut has_any_param = false;
-    for arg in &sig.inputs {
-        let syn::FnArg::Typed(pt) = arg else {
-            continue;
-        };
-        has_any_param = true;
-        let ty_str = quote::ToTokens::to_token_stream(&pt.ty).to_string();
-        if ty_str.contains("str") || ty_str.contains("String") {
-            return false;
-        }
-    }
-    has_any_param
-}
-
 struct CspBlockVisitor<'a> {
     fn_name: &'a str,
-    validated: bool,
+    validated_vars: HashSet<String>,
+    csp_builder_vars: HashSet<String>,
+    csp_nonce_builder_vars: HashSet<String>,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
@@ -172,23 +102,18 @@ impl CspBlockVisitor<'_> {
         });
     }
 
-    fn audit_format_literal(&mut self, fmt_lit: &syn::LitStr) {
-        let fmt_val = fmt_lit.value();
-        if !is_csp_text(&fmt_val) {
-            return;
-        }
-        let line = fmt_lit.span().start().line.max(1);
-        if let Some(unsafe_tok) = has_unsafe_csp_directive(&fmt_val) {
+    fn audit_csp_literal_text(&mut self, val: &str, line: usize, context_verb: &str) {
+        if let Some(unsafe_tok) = has_unsafe_csp_directive(val) {
             self.push_finding(
                 "csp_unsafe_directive",
                 line,
                 format!(
-                    "csp-policy lint: `{}` builds a Content-Security-Policy header containing `{unsafe_tok}`; use cryptographic per-request nonces or strict hashes instead",
+                    "csp-policy lint: `{}` {context_verb} a Content-Security-Policy header containing `{unsafe_tok}`; use cryptographic per-request nonces or strict hashes instead",
                     self.fn_name
                 ),
             );
         }
-        if has_static_hardcoded_nonce(&fmt_val) {
+        if has_static_hardcoded_nonce(val) {
             self.push_finding(
                 "csp_static_nonce",
                 line,
@@ -198,7 +123,41 @@ impl CspBlockVisitor<'_> {
                 ),
             );
         }
-        if fmt_val.contains('{') && !self.validated {
+    }
+
+    fn format_args_all_validated(&self, fmt_val: &str, fmt_args: &[&Expr]) -> bool {
+        let mut named_args: HashMap<String, &Expr> = HashMap::new();
+        for arg in fmt_args {
+            if let Expr::Assign(ea) = unwrap_expr_parens_groups(arg)
+                && let Some(lhs_name) = expr_root_ident(&ea.left)
+            {
+                named_args.insert(lhs_name, &ea.right);
+                if !expr_is_validated(&ea.right, &self.validated_vars) {
+                    return false;
+                }
+            } else if !expr_is_validated(arg, &self.validated_vars) {
+                return false;
+            }
+        }
+        for placeholder in extract_named_format_placeholders(fmt_val) {
+            if !named_args.contains_key(&placeholder) && !self.validated_vars.contains(&placeholder)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn audit_format_call(&mut self, fmt_lit: &syn::LitStr, fmt_args: &[&Expr]) {
+        let fmt_val = fmt_lit.value();
+        if !is_csp_text(&fmt_val) {
+            return;
+        }
+        let line = fmt_lit.span().start().line.max(1);
+        self.audit_csp_literal_text(&fmt_val, line, "builds");
+        if has_any_format_placeholder(&fmt_val)
+            && !self.format_args_all_validated(&fmt_val, fmt_args)
+        {
             let is_nonce = contains_ascii_case_insensitive(&fmt_val, "nonce-");
             let (kind, detail) = if is_nonce {
                 (
@@ -220,51 +179,185 @@ impl CspBlockVisitor<'_> {
             self.push_finding(kind, line, detail);
         }
     }
-}
-
-fn expr_is_csp_str_lit(expr: &Expr) -> bool {
-    match expr {
-        Expr::Lit(ExprLit {
-            lit: Lit::Str(s), ..
-        }) => is_csp_text(&s.value()),
-        Expr::Paren(p) => expr_is_csp_str_lit(&p.expr),
-        Expr::Reference(r) => expr_is_csp_str_lit(&r.expr),
-        Expr::MethodCall(mc)
-            if mc.method == "to_owned" || mc.method == "to_string" || mc.method == "into" =>
-        {
-            expr_is_csp_str_lit(&mc.receiver)
-        }
-        Expr::Call(call) if call.args.len() == 1 => expr_is_csp_str_lit(&call.args[0]),
-        _ => false,
-    }
-}
-
-impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
-    fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
-        if node
-            .mac
+    fn audit_macro(&mut self, mac: &syn::Macro) {
+        let mac_name = mac
             .path
             .segments
             .last()
-            .is_some_and(|s| s.ident == "format")
-            && let Ok(args) = node
-                .mac
-                .parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
-            && let Some(Expr::Lit(ExprLit {
-                lit: Lit::Str(fmt_lit),
-                ..
-            })) = args.first()
+            .map(|s| ident_to_owned_stripped(&s.ident));
+        if let Some(name) = mac_name.as_deref()
+            && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
         {
-            self.audit_format_literal(fmt_lit);
+            match name {
+                "format" => {
+                    if let Some(Expr::Lit(ExprLit {
+                        lit: Lit::Str(fmt_lit),
+                        ..
+                    })) = args.first()
+                    {
+                        let rest: Vec<&Expr> = args.iter().skip(1).collect();
+                        self.audit_format_call(fmt_lit, &rest);
+                    }
+                }
+                "write" | "writeln" => {
+                    if let Some(Expr::Lit(ExprLit {
+                        lit: Lit::Str(fmt_lit),
+                        ..
+                    })) = args.iter().nth(1)
+                    {
+                        let fmt_val = fmt_lit.value();
+                        if is_csp_text(&fmt_val)
+                            && let Some(writer_expr) = args.first()
+                            && let Some(writer_id) = expr_root_ident(writer_expr)
+                        {
+                            if contains_ascii_case_insensitive(&fmt_val, "nonce-") {
+                                self.csp_nonce_builder_vars.insert(writer_id.clone());
+                            }
+                            self.csp_builder_vars.insert(writer_id);
+                        }
+                        let rest: Vec<&Expr> = args.iter().skip(2).collect();
+                        self.audit_format_call(fmt_lit, &rest);
+                    }
+                }
+                "concat" => {
+                    let mut combined = String::new();
+                    for arg in &args {
+                        if let Expr::Lit(ExprLit {
+                            lit: Lit::Str(s), ..
+                        }) = unwrap_expr_parens_groups(arg)
+                        {
+                            combined.push_str(&s.value());
+                        }
+                    }
+                    if is_csp_text(&combined) {
+                        let line = mac.span().start().line.max(1);
+                        self.audit_csp_literal_text(&combined, line, "builds");
+                    }
+                }
+                _ => {}
+            }
         }
+    }
+}
+
+fn expr_str_lit_value(expr: &Expr) -> Option<String> {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(s), ..
+        }) => Some(s.value()),
+        Expr::Reference(r) => expr_str_lit_value(&r.expr),
+        Expr::MethodCall(mc)
+            if mc.method == "to_owned" || mc.method == "to_string" || mc.method == "into" =>
+        {
+            expr_str_lit_value(&mc.receiver)
+        }
+        Expr::Call(call) if call.args.len() == 1 => expr_str_lit_value(&call.args[0]),
+        _ => None,
+    }
+}
+
+fn expr_is_csp_str_lit(expr: &Expr) -> bool {
+    expr_str_lit_value(expr).is_some_and(|v| is_csp_text(&v))
+}
+
+fn expr_has_nonce_str_lit(expr: &Expr) -> bool {
+    expr_str_lit_value(expr).is_some_and(|v| contains_ascii_case_insensitive(&v, "nonce-"))
+}
+
+impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
+    fn visit_local(&mut self, node: &'ast Local) {
+        if let Some(init) = &node.init
+            && let Some(var_name) = pat_ident_name(&node.pat)
+            && expr_is_csp_str_lit(&init.expr)
+        {
+            if expr_has_nonce_str_lit(&init.expr) {
+                self.csp_nonce_builder_vars.insert(var_name.clone());
+            }
+            self.csp_builder_vars.insert(var_name);
+        }
+        visit::visit_local(self, node);
+    }
+
+    fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
+        self.audit_macro(&node.mac);
         visit::visit_expr_macro(self, node);
     }
 
+    fn visit_stmt_macro(&mut self, node: &'ast StmtMacro) {
+        self.audit_macro(&node.mac);
+        visit::visit_stmt_macro(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        let method = ident_to_owned_stripped(&node.method);
+        if STRING_BUILDER_METHODS.contains(&method.as_str()) {
+            let arg_opt = if method == "insert_str" {
+                node.args.iter().nth(1)
+            } else {
+                node.args.first()
+            };
+            if let Some(arg) = arg_opt {
+                let recv_id = expr_root_ident(&node.receiver);
+                let mut recv_is_csp = expr_is_csp_str_lit(&node.receiver)
+                    || recv_id
+                        .as_deref()
+                        .is_some_and(|id| self.csp_builder_vars.contains(id));
+                let recv_is_nonce = expr_has_nonce_str_lit(&node.receiver)
+                    || recv_id
+                        .as_deref()
+                        .is_some_and(|id| self.csp_nonce_builder_vars.contains(id));
+
+                if let Some(lit_val) = expr_str_lit_value(arg) {
+                    if is_csp_text(&lit_val) {
+                        recv_is_csp = true;
+                        if let Some(id) = recv_id {
+                            if contains_ascii_case_insensitive(&lit_val, "nonce-") {
+                                self.csp_nonce_builder_vars.insert(id.clone());
+                            }
+                            self.csp_builder_vars.insert(id);
+                        }
+                    } else if recv_is_csp
+                        && contains_ascii_case_insensitive(&lit_val, "nonce-")
+                        && let Some(id) = recv_id
+                    {
+                        self.csp_nonce_builder_vars.insert(id);
+                    }
+                    if recv_is_csp {
+                        let line = arg.span().start().line.max(1);
+                        self.audit_csp_literal_text(&lit_val, line, "builds");
+                    }
+                } else if recv_is_csp && !expr_is_validated(arg, &self.validated_vars) {
+                    let line = node.method.span().start().line.max(1);
+                    let (kind, detail) = if recv_is_nonce {
+                        (
+                            "csp_unvalidated_nonce",
+                            format!(
+                                "csp-policy lint: `{}` appends an unvalidated dynamic CSP nonce via `{method}` without charset/CRLF/quote validation",
+                                self.fn_name
+                            ),
+                        )
+                    } else {
+                        (
+                            "csp_directive_injection",
+                            format!(
+                                "csp-policy lint: `{}` appends dynamic input onto a Content-Security-Policy header via `{method}` without rejecting `;`, `\\r`, or `\\n`",
+                                self.fn_name
+                            ),
+                        )
+                    };
+                    self.push_finding(kind, line, detail);
+                }
+            }
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
     fn visit_expr_binary(&mut self, node: &'ast ExprBinary) {
-        if matches!(node.op, BinOp::Add(_)) && !self.validated {
-            let lhs_csp = expr_is_csp_str_lit(&node.left);
-            let rhs_dynamic = !matches!(node.right.as_ref(), Expr::Lit(_));
-            if lhs_csp && rhs_dynamic {
+        if matches!(node.op, BinOp::Add(_)) {
+            let lhs_csp = expr_is_csp_str_lit(&node.left)
+                || expr_root_ident(&node.left)
+                    .is_some_and(|id| self.csp_builder_vars.contains(&id));
+            if lhs_csp && !expr_is_validated(&node.right, &self.validated_vars) {
                 let line = node.left.span().start().line.max(1);
                 self.push_finding(
                     "csp_directive_injection",
@@ -284,26 +377,7 @@ impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
             let val = s.value();
             if is_csp_text(&val) {
                 let line = s.span().start().line.max(1);
-                if let Some(unsafe_tok) = has_unsafe_csp_directive(&val) {
-                    self.push_finding(
-                        "csp_unsafe_directive",
-                        line,
-                        format!(
-                            "csp-policy lint: `{}` defines a Content-Security-Policy literal containing `{unsafe_tok}`; use cryptographic per-request nonces or strict hashes instead",
-                            self.fn_name
-                        ),
-                    );
-                }
-                if has_static_hardcoded_nonce(&val) {
-                    self.push_finding(
-                        "csp_static_nonce",
-                        line,
-                        format!(
-                            "csp-policy lint: `{}` embeds a static hardcoded CSP nonce literal; generate a fresh cryptographically random per-request nonce",
-                            self.fn_name
-                        ),
-                    );
-                }
+                self.audit_csp_literal_text(&val, line, "defines");
             }
         }
         visit::visit_expr_lit(self, node);
@@ -316,13 +390,26 @@ fn audit_csp_in_block(
     block: &Block,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let validated = block_has_csp_validation(block) || sig_uses_validated_csp_newtypes_only(sig);
+    let validated_vars = collect_validated_vars(sig, block);
     let mut visitor = CspBlockVisitor {
         fn_name,
-        validated,
+        validated_vars,
+        csp_builder_vars: HashSet::new(),
+        csp_nonce_builder_vars: HashSet::new(),
         findings,
     };
     visit::visit_block(&mut visitor, block);
+}
+
+fn audit_csp_in_expr(item_name: &str, expr: &Expr, findings: &mut Vec<SecurityAuditFinding>) {
+    let mut visitor = CspBlockVisitor {
+        fn_name: item_name,
+        validated_vars: HashSet::new(),
+        csp_builder_vars: HashSet::new(),
+        csp_nonce_builder_vars: HashSet::new(),
+        findings,
+    };
+    visit::visit_expr(&mut visitor, expr);
 }
 
 /// يدقّق ترويسات `Content-Security-Policy` ضد حقن التوجيهات والرموز المؤقتة (`nonce`) غير
@@ -336,24 +423,57 @@ pub fn audit_csp_policy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFindi
             let name = ident_to_owned_stripped(&f.sig.ident);
             audit_csp_in_block(&name, &f.sig, &f.block, &mut findings);
         }
+        Item::Const(c) => {
+            let name = ident_to_owned_stripped(&c.ident);
+            audit_csp_in_expr(&name, &c.expr, &mut findings);
+        }
+        Item::Static(s) => {
+            let name = ident_to_owned_stripped(&s.ident);
+            audit_csp_in_expr(&name, &s.expr, &mut findings);
+        }
         Item::Impl(imp) => {
             for ii in &imp.items {
-                if let ImplItem::Fn(m) = ii
-                    && !(ctx.skip_cfg_test() && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
-                {
-                    let name = ident_to_owned_stripped(&m.sig.ident);
-                    audit_csp_in_block(&name, &m.sig, &m.block, &mut findings);
+                match ii {
+                    ImplItem::Fn(m)
+                        if !(ctx.skip_cfg_test()
+                            && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
+                    {
+                        let name = ident_to_owned_stripped(&m.sig.ident);
+                        audit_csp_in_block(&name, &m.sig, &m.block, &mut findings);
+                    }
+                    ImplItem::Const(c)
+                        if !(ctx.skip_cfg_test()
+                            && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
+                    {
+                        let name = ident_to_owned_stripped(&c.ident);
+                        audit_csp_in_expr(&name, &c.expr, &mut findings);
+                    }
+                    _ => {}
                 }
             }
         }
         Item::Trait(tr) => {
             for ti in &tr.items {
-                if let TraitItem::Fn(m) = ti
-                    && let Some(default_block) = &m.default
-                    && !(ctx.skip_cfg_test() && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
-                {
-                    let name = ident_to_owned_stripped(&m.sig.ident);
-                    audit_csp_in_block(&name, &m.sig, default_block, &mut findings);
+                match ti {
+                    TraitItem::Fn(m)
+                        if !(ctx.skip_cfg_test()
+                            && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
+                    {
+                        if let Some(default_block) = &m.default {
+                            let name = ident_to_owned_stripped(&m.sig.ident);
+                            audit_csp_in_block(&name, &m.sig, default_block, &mut findings);
+                        }
+                    }
+                    TraitItem::Const(c)
+                        if !(ctx.skip_cfg_test()
+                            && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
+                    {
+                        if let Some((_, default_expr)) = &c.default {
+                            let name = ident_to_owned_stripped(&c.ident);
+                            audit_csp_in_expr(&name, default_expr, &mut findings);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

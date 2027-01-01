@@ -169,6 +169,7 @@ _SCALAR_NON_SECRET_TYPES: frozenset[str] = frozenset({
     "i8", "i16", "i32", "i64", "i128", "isize",
 })
 _AUDITED_BLINDED_DIGEST_CLONE_TYPES: frozenset[str] = frozenset({"BlindedKey"})
+_NON_CLONE_DROP_SCRUB_TOKENS: tuple[str, ...] = ("zeroize", "write_volatile")
 
 
 def _is_arc_or_scalar_field_type(ty: str) -> bool:
@@ -194,11 +195,11 @@ def _is_explicit_arc_clone_impl(
     impl_body = lex_masked[line_ranges[start_line - 1][0] : line_ranges[clamped_end - 1][1]]
     if "Arc::clone" not in impl_body:
         return False
-    if struct_fields is not None:
-        return bool(struct_fields) and all(
-            _is_arc_or_scalar_field_type(getattr(f, "ty", "")) for f in struct_fields
-        )
-    return True
+    if struct_fields is None:
+        return False
+    return bool(struct_fields) and all(
+        _is_arc_or_scalar_field_type(getattr(f, "ty", "")) for f in struct_fields
+    )
 
 
 def _collect_item_traits_via_ast(code: str, *, skip_cfg_test: bool) -> Dict[str, Set[str]]:
@@ -289,7 +290,8 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     has_len_bytes = ".len()" in raw_code and ("_bytes" in raw_code or "fn " in raw_code or has_format_braces)
     has_format_set_cookie = "format_set_cookie" in raw_code
     has_zeroize_clone = "Clone" in raw_code and (
-        "ZeroizeOnDrop" in raw_code or ("Drop" in raw_code and "zeroize" in raw_code)
+        "ZeroizeOnDrop" in raw_code
+        or ("Drop" in raw_code and any(tok in raw_code for tok in _NON_CLONE_DROP_SCRUB_TOKENS))
     )
     has_try_new_fallback = "try_new" in raw_code and "unwrap_or_default" in raw_code
     if not (

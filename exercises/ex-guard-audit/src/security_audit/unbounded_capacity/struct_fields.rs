@@ -9,31 +9,55 @@ use syn::{GenericArgument, ImplItem, Item, PathArguments, Type};
 use super::match_collection_type;
 use crate::security_audit::SecurityAuditFinding;
 
-fn cell_inner_ty(ty: &Type, allow_opt_box: bool) -> Option<&Type> {
-    let Type::Path(tp) = ty else { return None };
-    let seg = tp.path.segments.last()?;
-    let n = ident_to_owned_stripped(&seg.ident);
-    let ok = matches!(n.as_str(), "RefCell" | "Mutex" | "RwLock")
-        || (allow_opt_box && matches!(n.as_str(), "Option" | "Box"));
-    match (ok, &seg.arguments) {
-        (true, PathArguments::AngleBracketed(ab)) => match ab.args.first() {
-            Some(GenericArgument::Type(inner)) => Some(inner),
-            _ => None,
-        },
+fn peel_wrapper_ty(ty: &Type) -> Option<(&Type, bool)> {
+    match ty {
+        Type::Paren(p) => Some((&p.elem, false)),
+        Type::Group(g) => Some((&g.elem, false)),
+        Type::Array(arr) => Some((&arr.elem, false)),
+        Type::Path(tp) => {
+            let seg = tp.path.segments.last()?;
+            let n = ident_to_owned_stripped(&seg.ident);
+            let is_cell = matches!(n.as_str(), "RefCell" | "Mutex" | "RwLock");
+            let is_container = is_cell || matches!(n.as_str(), "Arc" | "Rc" | "Box" | "Option");
+            if !is_container {
+                return None;
+            }
+            let PathArguments::AngleBracketed(ab) = &seg.arguments else {
+                return None;
+            };
+            match ab.args.first() {
+                Some(GenericArgument::Type(inner)) => Some((inner, is_cell)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
-fn extract_unbounded_collection_type(ty: &Type) -> Option<&'static str> {
-    if let Type::Array(arr) = ty {
-        return extract_unbounded_collection_type(&arr.elem);
+fn unwrap_leaf_ty(mut ty: &Type) -> (&Type, bool) {
+    let mut has_interior_mut = false;
+    while let Some((inner, is_cell)) = peel_wrapper_ty(ty) {
+        has_interior_mut |= is_cell;
+        ty = inner;
     }
-    if let Some(inner) = cell_inner_ty(ty, true) {
-        return extract_unbounded_collection_type(inner);
-    }
-    let Type::Path(tp) = ty else { return None };
+    (ty, has_interior_mut)
+}
+
+fn extract_unbounded_collection_type(ty: &Type) -> Option<(&'static str, bool)> {
+    let (leaf, has_interior_mut) = unwrap_leaf_ty(ty);
+    let Type::Path(tp) = leaf else { return None };
     let m = match_collection_type(&ident_to_owned_stripped(&tp.path.segments.last()?.ident))?;
-    (!matches!(m, "Vec" | "String")).then_some(m)
+    (!matches!(m, "Vec" | "String")).then_some((m, has_interior_mut))
+}
+
+fn extract_cell_inner_struct_name(ty: &Type) -> Option<String> {
+    let (leaf, has_interior_mut) = unwrap_leaf_ty(ty);
+    if !has_interior_mut {
+        return None;
+    }
+    let Type::Path(tp) = leaf else { return None };
+    let seg = tp.path.segments.last()?;
+    Some(ident_to_owned_stripped(&seg.ident))
 }
 
 fn field_is_capacity_bound(field: &syn::Field) -> bool {
@@ -82,6 +106,7 @@ struct StructAuditInfo {
     is_pub: bool,
     line: usize,
     has_bound: bool,
+    has_interior_mut_collection: bool,
     unbounded_fields: Vec<(String, &'static str)>,
     cell_inners: Vec<String>,
 }
@@ -96,29 +121,42 @@ pub(super) fn audit_unbounded_struct_fields(
     let skip_test = ctx.skip_cfg_test();
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Struct(s) if !(skip_test && ex_ast_core::ast::attrs_is_test_only(&s.attrs)) => {
-            let syn::Fields::Named(named) = &s.fields else {
-                return;
+            let fields_iter: Vec<(String, &syn::Field)> = match &s.fields {
+                syn::Fields::Named(named) => named
+                    .named
+                    .iter()
+                    .map(|f| {
+                        let fname = f
+                            .ident
+                            .as_ref()
+                            .map_or_else(String::new, ident_to_owned_stripped);
+                        (fname, f)
+                    })
+                    .collect(),
+                syn::Fields::Unnamed(unnamed) => unnamed
+                    .unnamed
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, f)| (idx.to_string(), f))
+                    .collect(),
+                syn::Fields::Unit => return,
             };
             let mut info = StructAuditInfo {
                 is_pub: matches!(s.vis, syn::Visibility::Public(_)),
                 line: s.ident.span().start().line.max(1),
                 has_bound: false,
+                has_interior_mut_collection: false,
                 unbounded_fields: Vec::new(),
                 cell_inners: Vec::new(),
             };
-            for f in &named.named {
+            for (fname, f) in fields_iter {
                 info.has_bound |= field_is_capacity_bound(f);
-                if let Some(coll) = extract_unbounded_collection_type(&f.ty) {
-                    let fname = f
-                        .ident
-                        .as_ref()
-                        .map_or_else(String::new, ident_to_owned_stripped);
+                if let Some((coll, has_interior_mut)) = extract_unbounded_collection_type(&f.ty) {
+                    info.has_interior_mut_collection |= has_interior_mut;
                     info.unbounded_fields.push((fname, coll));
                 }
-                if let Some(Type::Path(inner)) = cell_inner_ty(&f.ty, false)
-                    && let Some(seg) = inner.path.segments.last()
-                {
-                    info.cell_inners.push(ident_to_owned_stripped(&seg.ident));
+                if let Some(inner_name) = extract_cell_inner_struct_name(&f.ty) {
+                    info.cell_inners.push(inner_name);
                 }
             }
             structs.insert(ident_to_owned_stripped(&s.ident), info);
@@ -166,11 +204,14 @@ pub(super) fn audit_unbounded_struct_fields(
         .iter()
         .enumerate()
         .filter_map(|(idx, (name, info))| {
+            let has_mut_method = struct_methods.get(name.as_str()) == Some(&true);
+            let has_any_method = struct_methods.contains_key(name.as_str());
+            let pub_stateful = info.is_pub
+                && (has_mut_method || (has_any_method && info.has_interior_mut_collection));
             let is_flagged = !info.unbounded_fields.is_empty()
                 && !info.has_bound
                 && !name.ends_with("Scratch")
-                && ((info.is_pub && struct_methods.get(name.as_str()) == Some(&true))
-                    || cell_bounded.get(name.as_str()) == Some(&false));
+                && (pub_stateful || cell_bounded.get(name.as_str()) == Some(&false));
             is_flagged.then_some(idx)
         })
         .collect();
