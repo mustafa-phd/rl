@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.cargo_checks import (
@@ -74,6 +75,11 @@ from verifier.security_checks import (
 from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .guard_registry import build_full_repo_guard_tasks
+from .lpt_scheduler import (
+    SEEDED_REPO_TASK_LPT_WEIGHTS as _REPO_TASK_LPT_WEIGHTS,
+    resolve_repo_task_weights,
+    update_calibrated_lpt_weights,
+)
 
 
 def run_rust_compile_phase(
@@ -305,25 +311,14 @@ def _check_single_policy_extra_file(
 _FORK_POLICY_CTX: Optional[Tuple[pathlib.Path, object]] = None
 _FORK_POLICY_CHUNKS: Optional[Sequence[Sequence[pathlib.Path]]] = None
 _FORK_REPO_TASKS: Optional[Sequence[Callable[[List[str]], None]]] = None
+_FORK_REPO_TASK_NAMES: Optional[Sequence[str]] = None
 _POLICY_CHUNK_SIZE = 48
-_REPO_TASK_LPT_WEIGHTS: Dict[str, int] = {
-    "verify_no_near_duplicate_positive_blocks": 1320, "repo_md:curriculum_snippet_harness_coverage": 1130,
-    "verify_lesson_prose_symbol_drift": 1070, "verify_ttl_store_consumer_hygiene": 810,
-    "verify_exercise_guard_anti_regression": 790, "verify_exercise_test_counts": 540,
-    "repo_md:prose_acronym_coverage": 520, "verify_exercise_typestate_compile_fail_coverage": 420,
-    "verify_verifier_meta_lint": 390, "verify_stack_buf_and_zeroization_guardrails": 390,
-    "verify_compile_fail_doctest_pins": 360, "verify_workspace_manifest_hygiene": 290,
-    "_run_cached_offline_lockfile_drift": 260, "verify_drill_harness_guard_coverage": 250,
-    "verify_lesson_walkthrough_consistency": 240, "verify_no_exercise_test_fallback_engines": 240,
-    "verify_embedded_drill_solutions_and_l05_anti_spoilers": 220, "repo_md:glossary_acronym_completeness": 210,
-    "verify_no_option_unwrap_or_default_in_typestate_builders": 200, "verify_lesson_exercise_coverage": 180,
-    "verify_untested_public_todo_starter_apis": 170, "verify_exercise_structural_and_level3_parity": 150,
-}
 
 
-def _fork_run_unified_work_item(work_item: Tuple[str, int]) -> Tuple[str, int, List[str]]:
+def _fork_run_unified_work_item(work_item: Tuple[str, int]) -> Tuple[str, int, List[str], float]:
     kind, idx = work_item
     local_errors: List[str] = []
+    t0 = time.perf_counter()
     if kind == "policy":
         assert _FORK_POLICY_CTX is not None and _FORK_POLICY_CHUNKS is not None
         repo_root, active_snap = _FORK_POLICY_CTX
@@ -332,7 +327,8 @@ def _fork_run_unified_work_item(work_item: Tuple[str, int]) -> Tuple[str, int, L
     else:
         assert _FORK_REPO_TASKS is not None
         _FORK_REPO_TASKS[idx](local_errors)
-    return kind, idx, local_errors
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return kind, idx, local_errors, elapsed_ms
 
 
 def _run_cached_offline_lockfile_drift(repo_root: pathlib.Path, errors: List[str], active_snap: object) -> None:
@@ -415,8 +411,11 @@ def _build_repo_readonly_tasks(
         and (spec.requires_file is None or snapshot_is_file(repo_root / spec.requires_file))
     ]
     named_tasks.extend(zip(guard_names, guard_fns))
+    task_names = [name for name, _ in named_tasks]
     tasks = [fn for _, fn in named_tasks]
-    weights = [_REPO_TASK_LPT_WEIGHTS.get(name, 50) for name, _ in named_tasks]
+    weights = resolve_repo_task_weights(task_names)
+    global _FORK_REPO_TASK_NAMES
+    _FORK_REPO_TASK_NAMES = task_names
     return tasks, lockfile_task_idx, weights
 
 
@@ -458,10 +457,11 @@ def prepare_fork_repo_context(
 
 def clear_fork_repo_context() -> None:
     """Clear module-global repo-phase fork worker context."""
-    global _FORK_POLICY_CTX, _FORK_POLICY_CHUNKS, _FORK_REPO_TASKS
+    global _FORK_POLICY_CTX, _FORK_POLICY_CHUNKS, _FORK_REPO_TASKS, _FORK_REPO_TASK_NAMES
     _FORK_POLICY_CTX = None
     _FORK_POLICY_CHUNKS = None
     _FORK_REPO_TASKS = None
+    _FORK_REPO_TASK_NAMES = None
 
 
 def _build_lpt_work_order(
@@ -490,10 +490,16 @@ def _dispatch_unified_lpt_pool(
     lpt_items = _build_lpt_work_order(chunks, task_weights)
     policy_results: List[List[str]] = [[] for _ in range(len(chunks))]
     task_results: List[List[str]] = [[] for _ in range(len(tasks))]
-    for kind, idx, local_errors in pool.imap_unordered(  # type: ignore[attr-defined]
+    observed_ms: Dict[str, float] = {}
+    task_names = _FORK_REPO_TASK_NAMES or ()
+    for kind, idx, local_errors, elapsed_ms in pool.imap_unordered(  # type: ignore[attr-defined]
         _fork_run_unified_work_item, lpt_items, chunksize=1
     ):
         (policy_results if kind == "policy" else task_results)[idx] = local_errors
+        if kind == "task" and idx < len(task_names):
+            observed_ms[task_names[idx]] = elapsed_ms
+    if observed_ms:
+        update_calibrated_lpt_weights(observed_ms)
     if active_snap is not None:
         active_snap.get_cache("_offline_lockfile_drift")["errors"] = list(task_results[lockfile_task_idx])  # type: ignore[attr-defined]
     for local_errors in policy_results:

@@ -11,9 +11,29 @@ from verifier.snapshot import (
     snapshot_is_file,
     snapshot_read_text,
 )
-from verifier.rust_audit import audit_ast_checks_via_audit, symbol_index_via_audit
+from verifier.rust_audit import (
+    AstPrewarmContract,
+    audit_ast_checks_via_audit,
+    register_ast_prewarm_contract,
+    symbol_index_via_audit,
+)
 
 from .constant_time_helper import _EXTRA_SECURITY_STRUCT_NAMES
+
+register_ast_prewarm_contract(
+    AstPrewarmContract(
+        name="auth_boundary:primitive_policy_enums",
+        checks=("auth_boundary",),
+        skip_cfg_test=True,
+        path_prefixes=(
+            "examples/token-primitives/src/",
+            "examples/authority-primitives/src/",
+            "examples/graphql-guard-primitives/src/",
+            "examples/level-06-web-security/src/",
+            "exercises/ex-06-web-security/src/",
+        ),
+    )
+)
 
 
 def is_unvalidated_pending_order_input(code: str) -> bool:

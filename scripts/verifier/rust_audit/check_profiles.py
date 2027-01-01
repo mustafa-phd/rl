@@ -2,11 +2,45 @@
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from verifier.snapshot import RUST_WORKSPACE_ROOTS
 
 from .rust_exemption_index import mask_typestate_allow_lines_unified
 
 STRUCTURAL_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index")
+
+
+def _needs_ident_tokens_for_rs(rel_posix: Optional[str], crate_id: Optional[str]) -> bool:
+    """Return True iff `CrateSymbolIndex` (`miri_block.py`) indexes `ident_tokens` for this `.rs` file."""
+    if not rel_posix or is_internal_tooling_crate(crate_id) or is_non_prod_test_or_drill_rel(rel_posix):
+        return False
+    parts = rel_posix.split("/")
+    return len(parts) >= 3 and parts[0] in RUST_WORKSPACE_ROOTS
+
+
+def projection_options_for_rs_request(
+    rel_posix: Optional[str],
+    crate_id: Optional[str],
+) -> Dict[str, bool]:
+    """Return per-request `ex-guard-audit` JSON projection flags for a prewarmed workspace `.rs` file."""
+    return {
+        "omit_lex_masked_code": True,
+        "omit_lex_ident_tokens": not _needs_ident_tokens_for_rs(rel_posix, crate_id),
+        "compact_symbol_index": True,
+    }
+
+
+def projection_options_for_snippet(*, include_symbol_index: bool = True) -> Dict[str, bool]:
+    """Return per-request `ex-guard-audit` JSON projection flags for a prewarmed Markdown/doctest snippet."""
+    opts: Dict[str, bool] = {
+        "omit_lex_masked_code": True,
+        "omit_lex_ident_tokens": True,
+        "compact_symbol_index": True,
+    }
+    if not include_symbol_index:
+        opts["omit_symbol_index"] = True
+    return opts
 
 INTERNAL_TOOLING_CRATES: frozenset[str] = frozenset(
     {

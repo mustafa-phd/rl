@@ -18,12 +18,14 @@ from .ast_cache import (
 )
 from .check_profiles import (
     mask_typestate_allow_lines, needs_safety_check,
+    projection_options_for_rs_request, projection_options_for_snippet,
     resolve_rs_batch_checks, resolve_snippet_batch_checks,
 )
 from .close_snapshot_audit import (
     _decode_item_symbols, _decode_lex_result, _decode_symbol_index,
     run_ex_guard_audit_batch,
 )
+from .prewarm_registry import merge_extra_ast_requests as _merge_extra_ast_requests
 from .lazy_variants import (
     _SNAPSHOT_RAW_RS_META,
     _canonical_cache_key,
@@ -142,6 +144,7 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
 
 _RS_ONLY_AST_CHECKS: Tuple[str, ...] = (
     "api_guard_calls",
+    "ctor_safety",
     "safe_unsafe_fn_trampoline",
     "contains_key_before_insert",
     "generic_zeroize_on_drop",
@@ -265,6 +268,7 @@ def _build_rs_batch_requests(
             seen_entries[entry_key] = (req_id, text)
             opts: Dict[str, object] = {
                 "require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": True,
+                **projection_options_for_rs_request(rel_posix, cid),
             }
             if want_drills:
                 opts["prewarm_drill_literals"] = True
@@ -414,70 +418,6 @@ def get_cached_rust_ident_tokens(code: str, repo_root: Optional[pathlib.Path] = 
     return None
 
 
-def _merge_extra_ast_requests(
-    extra_ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]],
-    rs_requests: List[Dict[str, object]],
-    rs_seen: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
-    sec_cache: Mapping[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
-) -> Tuple[List[Dict[str, object]], Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]]]:
-    """Merge `extra_ast_requests` into primary `rs_requests` where sound, returning residual batch items."""
-    if not extra_ast_requests:
-        return [], {}
-    rs_by_id = {str(r["id"]): r for r in rs_requests}
-    rs_req_by_canon: Dict[str, List[Dict[str, object]]] = {}
-    for (canon, _cid), (req_id, _orig) in rs_seen.items():
-        req_obj = rs_by_id.get(req_id)
-        if req_obj is not None and isinstance(req_obj.get("checks"), list) and "exercise_inspect" in req_obj["checks"]:
-            rs_req_by_canon.setdefault(canon, []).append(req_obj)
-
-    grouped: Dict[Tuple[str, bool, Optional[str]], Tuple[str, List[str]]] = {}
-    for code, checks, skip_cfg_test, crate_id in extra_ast_requests:
-        if not code or not checks:
-            continue
-        canon = _canonical_cache_key(code)
-        candidates = rs_req_by_canon.get(canon)
-        matched_rs = [r for r in candidates if crate_id is None or r.get("crate_id") == crate_id] if candidates else []
-        if matched_rs:
-            for rs_req in matched_rs:
-                if isinstance(existing := rs_req["checks"], list):
-                    existing_set = set(existing)
-                    for chk in checks:
-                        if chk not in existing_set:
-                            existing.append(chk)
-                            existing_set.add(chk)
-                if not skip_cfg_test and isinstance(rs_req.get("options"), dict):
-                    ov = rs_req["options"].setdefault("check_skip_cfg_test", {})  # type: ignore[union-attr]
-                    if isinstance(ov, dict):
-                        for chk in checks:
-                            ov[chk] = False
-            continue
-        missing = [
-            chk for chk in checks
-            if (e := sec_cache.get(canonical_ast_cache_key_for_check(canon, chk, False, True, skip_cfg_test, crate_id))) is None
-            or chk not in e.executed_checks
-        ]
-        if not missing:
-            continue
-        bucket = grouped.setdefault((canon, skip_cfg_test, crate_id), (code, []))[1]
-        for chk in missing:
-            if chk not in bucket:
-                bucket.append(chk)
-
-    extra_reqs: List[Dict[str, object]] = []
-    extra_meta: Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]] = {}
-    for (canon, skip_cfg_test, crate_id), (code, checks_list) in grouped.items():
-        req_id = f"exast:{len(extra_reqs)}"
-        extra_meta[req_id] = (canon, tuple(checks_list), skip_cfg_test, crate_id)
-        req: Dict[str, object] = {
-            "id": req_id, "source": code, "checks": checks_list,
-            "options": {"require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": skip_cfg_test},
-        }
-        if crate_id is not None:
-            req["crate_id"] = crate_id
-        extra_reqs.append(req)
-    return extra_reqs, extra_meta
-
-
 def prewarm_snapshot_snippets(
     snap: RepoSnapshot,
     snippets: Sequence[str],
@@ -485,6 +425,7 @@ def prewarm_snapshot_snippets(
     include_security_checks: bool = True,
     include_rs_files: bool = True,
     structural_only_snippets: Sequence[str] = (),
+    lex_only_snippets: Sequence[str] = (),
     rs_crate_ids: Optional[Sequence[str]] = None,
     extra_ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]] = (),
     prewarm_drill_literals_skip_compile: Optional[bool] = None,
@@ -530,8 +471,23 @@ def prewarm_snapshot_snippets(
             seen[canon] = (req_id, snip, want_exec, group_sec)
             snip_requests.append({
                 "id": req_id, "source": snip, "checks": snip_checks,
-                "options": {"require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False},
+                "options": {
+                    "require_inline_mod": True, "check_sealed_unit_markers": True, "skip_cfg_test": False,
+                    **projection_options_for_snippet(include_symbol_index=True),
+                },
             })
+    for lex_snip in lex_only_snippets:
+        if not lex_snip:
+            continue
+        canon = _canonical_cache_key(lex_snip)
+        if not canon or canon in seen or canon in lex_cache:
+            continue
+        req_id = f"snip:{len(snip_requests)}"
+        seen[canon] = (req_id, lex_snip, frozenset(), False)
+        snip_requests.append({
+            "id": req_id, "source": lex_snip, "checks": ["lex"],
+            "options": projection_options_for_snippet(include_symbol_index=False),
+        })
     combined = rs_requests + snip_requests + extra_reqs
     if not combined:
         if need_rs:

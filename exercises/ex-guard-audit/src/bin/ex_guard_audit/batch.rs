@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ex_guard_audit::batch_render::BatchItemProjection;
 use ex_guard_audit::{
     AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, RustLexExport, SymbolIndex,
     extract_symbol_index, inspect_exercise_ast, lex_rust2024_for_export,
@@ -19,6 +20,7 @@ pub(super) struct DrillPrewarmItem {
     pub(super) lex: RustLexExport,
     pub(super) exercise_inspect: Option<ExerciseInspection>,
     pub(super) symbol_index: Option<SymbolIndex>,
+    pub(super) projection: BatchItemProjection,
 }
 
 fn has_drill_rust_hint(s: &str) -> bool {
@@ -87,9 +89,16 @@ fn inspect_and_adjust_exercise(
 pub(super) fn collect_drill_prewarm_items(
     parent_id: &str,
     insp: &ExerciseInspection,
+    parent_projection: BatchItemProjection,
     seen_canons: &mut HashSet<String>,
     out: &mut Vec<DrillPrewarmItem>,
 ) {
+    let drill_proj = BatchItemProjection {
+        omit_lex_masked_code: parent_projection.omit_lex_masked_code,
+        omit_lex_ident_tokens: true,
+        omit_symbol_index: parent_projection.omit_symbol_index,
+        compact_symbol_index: parent_projection.compact_symbol_index,
+    };
     for (cand_idx, cand) in insp.string_candidates.iter().enumerate() {
         if !has_drill_rust_hint(&cand.value) {
             continue;
@@ -103,11 +112,19 @@ pub(super) fn collect_drill_prewarm_items(
         let (exercise_inspect, symbol_index) = match parse_lenient_for_ast(raw_src, None) {
             Ok((eff_src, line_offset, parsed)) => (
                 Some(inspect_and_adjust_exercise(&eff_src, &parsed, line_offset)),
-                Some(extract_symbol_index(&parsed, line_offset)),
+                if drill_proj.omit_symbol_index {
+                    None
+                } else {
+                    Some(extract_symbol_index(&parsed, line_offset))
+                },
             ),
             Err(_) => (
                 Some(ExerciseInspection::default()),
-                Some(SymbolIndex::default()),
+                if drill_proj.omit_symbol_index {
+                    None
+                } else {
+                    Some(SymbolIndex::default())
+                },
             ),
         };
         out.push(DrillPrewarmItem {
@@ -115,6 +132,7 @@ pub(super) fn collect_drill_prewarm_items(
             lex,
             exercise_inspect,
             symbol_index,
+            projection: drill_proj,
         });
     }
 }
@@ -190,7 +208,9 @@ pub(super) fn run_parsed_batch_checks<'a>(
                 ));
             }
             AuditKind::SymbolIndex => {
-                *symbol_index_out = Some(extract_symbol_index(parsed, line_offset));
+                if !item.projection.omit_symbol_index {
+                    *symbol_index_out = Some(extract_symbol_index(parsed, line_offset));
+                }
             }
             AuditKind::ContextOnly => {}
         }

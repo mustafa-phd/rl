@@ -5,7 +5,21 @@ from __future__ import annotations
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
 from verifier.core import skip_balanced_delims
-from verifier.rust_audit import audit_ast_checks_via_audit, symbol_index_via_audit
+from verifier.rust_audit import (
+    AstPrewarmContract,
+    audit_ast_checks_via_audit,
+    register_ast_prewarm_contract,
+    symbol_index_via_audit,
+)
+
+register_ast_prewarm_contract(
+    AstPrewarmContract(
+        name="auth_boundary:policy_authority_impls",
+        checks=("auth_boundary",),
+        skip_cfg_test=True,
+        source_any_substrings=("PolicyAuthority",),
+    )
+)
 
 __all__ = [
     "collect_preauth_heap_aliases",

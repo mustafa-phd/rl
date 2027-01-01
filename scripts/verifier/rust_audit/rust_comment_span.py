@@ -493,3 +493,70 @@ def resolve_ex_guard_audit_bin(
     if snap is not None and snap_cache_key is not None:
         _SNAPSHOT_AUDIT_BIN_CACHE.setdefault(snap, {})[snap_cache_key] = resolved_bin
     return resolved_bin
+
+
+def _reconstruct_masked_code(
+    code: str,
+    comment_spans: Sequence[RustCommentSpan],
+    literal_spans: Sequence[Tuple[int, int]],
+) -> str:
+    if not comment_spans and not literal_spans:
+        return code
+    chars = list(code)
+    n = len(chars)
+    for cs in comment_spans:
+        for i in range(max(0, cs.start), min(cs.end, n)):
+            if chars[i] != "\n":
+                chars[i] = " "
+    for s, e in literal_spans:
+        for i in range(max(0, s), min(e, n)):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResult:
+    raw_comments = raw_lex.get("comment_spans", [])
+    comment_spans: List[RustCommentSpan] = []
+    if isinstance(raw_comments, list):
+        for entry in raw_comments:
+            if isinstance(entry, list) and len(entry) >= 8:
+                s, e = int(entry[0]), int(entry[1])
+                comment_spans.append(
+                    RustCommentSpan(
+                        start=s,
+                        end=e,
+                        line_no=int(entry[2]),
+                        col_start=int(entry[3]),
+                        end_line_no=int(entry[4]),
+                        col_end=int(entry[5]),
+                        text=code[s:e],
+                        is_block=bool(entry[6]),
+                        in_attr=bool(entry[7]),
+                    )
+                )
+    raw_lits = raw_lex.get("literal_spans", [])
+    literal_spans = tuple(
+        (int(pair[0]), int(pair[1]))
+        for pair in raw_lits
+        if isinstance(pair, list) and len(pair) >= 2
+    )
+    raw_attrs = raw_lex.get("attr_spans", [])
+    attr_spans = tuple(
+        (int(pair[0]), int(pair[1]))
+        for pair in raw_attrs
+        if isinstance(pair, list) and len(pair) >= 2
+    )
+    raw_masked = raw_lex.get("masked_code")
+    masked_code = (
+        str(raw_masked)
+        if isinstance(raw_masked, str)
+        else _reconstruct_masked_code(code, comment_spans, literal_spans)
+    )
+    return RustLexResult(
+        source=code,
+        masked_code=masked_code,
+        comment_spans=tuple(comment_spans),
+        literal_spans=literal_spans,
+        attr_spans=attr_spans,
+    )
