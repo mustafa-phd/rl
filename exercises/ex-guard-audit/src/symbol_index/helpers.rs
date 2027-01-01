@@ -4,13 +4,13 @@ mod body_checks;
 
 pub(super) use body_checks::{block_has_todo_or_unimplemented, fn_is_infallible_result_main};
 
-use quote::ToTokens;
 use syn::{
     Attribute, Expr, FnArg, GenericArgument, GenericParam, Generics, Meta, PathArguments,
     ReturnType, Signature, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
 use ex_ast_core::ast::attrs_is_test_only;
+use ex_ast_core::shared::format_tokens_display;
 
 pub(super) fn adjust_line(line: usize, offset: usize) -> usize {
     line.saturating_sub(offset).max(1)
@@ -20,7 +20,7 @@ pub(super) fn format_visibility(vis: &Visibility) -> String {
     match vis {
         Visibility::Public(_) => "pub".to_owned(),
         Visibility::Restricted(r) => {
-            let path = normalize_tokens(&r.path.to_token_stream().to_string());
+            let path = normalize_tokens(&format_tokens_display(&r.path));
             if r.in_token.is_some() {
                 format!("pub(in {path})")
             } else {
@@ -81,14 +81,14 @@ pub(super) fn normalize_tokens(raw: &str) -> String {
 }
 
 pub(super) fn format_type(ty: &Type) -> String {
-    normalize_tokens(&ty.to_token_stream().to_string())
+    normalize_tokens(&format_tokens_display(ty))
 }
 
 pub(super) fn extract_param_types(sig: &Signature) -> Vec<String> {
     sig.inputs
         .iter()
         .map(|arg| match arg {
-            FnArg::Receiver(r) => normalize_tokens(&r.to_token_stream().to_string()),
+            FnArg::Receiver(r) => normalize_tokens(&format_tokens_display(r)),
             FnArg::Typed(pt) => format_type(&pt.ty),
         })
         .collect()
@@ -102,7 +102,7 @@ pub(super) fn extract_return_type(sig: &Signature) -> Option<String> {
 }
 
 pub(super) fn format_expr(expr: &Expr) -> String {
-    normalize_tokens(&expr.to_token_stream().to_string())
+    normalize_tokens(&format_tokens_display(expr))
 }
 
 pub(super) fn extract_type_name(ty: &Type) -> String {
@@ -183,7 +183,7 @@ pub(super) fn attrs_extract_list_idents(attrs: &[Attribute], attr_name: &str) ->
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
-            let p = normalize_tokens(&meta.path.to_token_stream().to_string());
+            let p = normalize_tokens(&format_tokens_display(&meta.path));
             if !p.is_empty() {
                 out.push(p);
             }

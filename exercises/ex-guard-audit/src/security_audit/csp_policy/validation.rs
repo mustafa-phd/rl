@@ -142,9 +142,7 @@ pub(super) fn collect_validated_vars(sig: &syn::Signature, block: &Block) -> Has
         let syn::FnArg::Typed(pt) = arg else {
             continue;
         };
-        let ty_str = quote::ToTokens::to_token_stream(&pt.ty).to_string();
-        if !ty_str.contains("str")
-            && !ty_str.contains("String")
+        if !ex_ast_core::shared::type_mentions_any_ident(&pt.ty, &["str", "String"])
             && let Some(name) = pat_ident_name(&pt.pat)
         {
             validated.insert(name);

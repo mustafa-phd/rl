@@ -5,9 +5,8 @@
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, attrs_is_test_only, walk_expanded_items};
 use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, line_of};
-use quote::ToTokens;
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, Fields, FnArg, ImplItem, Item, Lit, Member, Pat, TraitItem, UseTree};
+use syn::{BinOp, Expr, Fields, FnArg, ImplItem, Item, Lit, Member, Pat, TraitItem};
 
 use super::security_drift_global::{is_hashset_string, scan_global_drift};
 use crate::AuditContext;
@@ -322,16 +321,6 @@ pub(super) fn is_some_call(expr: &Expr) -> bool {
     )
 }
 
-pub(super) fn use_tree_mentions(tree: &UseTree, target: &str) -> bool {
-    match tree {
-        UseTree::Path(p) => ident_eq_raw(&p.ident, target) || use_tree_mentions(&p.tree, target),
-        UseTree::Name(n) => ident_eq_raw(&n.ident, target),
-        UseTree::Rename(r) => ident_eq_raw(&r.ident, target),
-        UseTree::Group(g) => g.items.iter().any(|it| use_tree_mentions(it, target)),
-        UseTree::Glob(_) => false,
-    }
-}
-
 fn is_webhook_mac_fn_name(name: &str) -> bool {
     if name.ends_with("mac_for_webhook") || name.ends_with("tag_for_webhook") {
         return true;
@@ -344,10 +333,32 @@ fn is_webhook_mac_fn_name(name: &str) -> bool {
 }
 
 fn expr_mentions_nonce(expr: &Expr) -> bool {
-    expr.to_token_stream()
-        .to_string()
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == "nonce")
+    let mut found = false;
+    let _ = ex_ast_core::ast::walker::walk_expr_prunable(expr, false, |ev, _| {
+        match ev {
+            AstEvent::Path(path)
+                if path
+                    .segments
+                    .iter()
+                    .any(|s| ident_eq_raw(&s.ident, "nonce")) =>
+            {
+                found = true;
+                return WalkAction::Break;
+            }
+            AstEvent::Expr(Expr::Field(ef)) if matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, "nonce")) =>
+            {
+                found = true;
+                return WalkAction::Break;
+            }
+            AstEvent::Expr(Expr::MethodCall(mc)) if ident_eq_raw(&mc.method, "nonce") => {
+                found = true;
+                return WalkAction::Break;
+            }
+            _ => {}
+        }
+        WalkAction::Continue
+    });
+    found
 }
 
 fn check_verify_webhook_fn(

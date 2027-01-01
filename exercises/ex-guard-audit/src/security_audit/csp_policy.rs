@@ -15,7 +15,7 @@ use syn::{
     StmtMacro, Token, TraitItem,
 };
 
-use super::{SecurityAuditFinding, contains_ascii_case_insensitive};
+use super::{FindingSink, SecurityAuditFinding, contains_ascii_case_insensitive};
 
 mod validation;
 
@@ -99,13 +99,7 @@ impl CspBlockVisitor<'_> {
     }
 
     fn push_finding(&mut self, kind: &'static str, line: usize, detail: String) {
-        self.findings.push(SecurityAuditFinding {
-            audit: "csp_policy",
-            kind,
-            line,
-            item_name: self.fn_name.to_owned(),
-            detail,
-        });
+        FindingSink::new("csp_policy", self.findings).push(kind, line, self.fn_name, detail);
     }
 
     fn audit_csp_literal_text(&mut self, val: &str, line: usize, context_verb: &str) {

@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 mod hygiene_support;
 
 use ex_guard_audit::self_audit::{
-    audit_no_duplicate_ast_walkers, audit_no_parallel_cfg_shadowing_evaluators,
+    audit_guard_audit_dedup, audit_no_duplicate_ast_walkers,
+    audit_no_parallel_cfg_shadowing_evaluators, collect_shared_pub_fns,
 };
 use ex_guard_audit::{
     AuditContext, AuditRule, FnAuditRule, ParsedSource, audit_ast_core_pure_kernel,
@@ -99,10 +100,10 @@ fn assert_self_audit_anti_regression(src_dir: &Path, ast_core_dir: &Path) {
             .all(|f| f.kind == "forbidden_ast_core_audit_module")
     );
 
-    assert_self_audit_duplication_gates(ast_core_dir);
+    assert_self_audit_duplication_gates(src_dir, ast_core_dir);
 }
 
-fn assert_self_audit_duplication_gates(ast_core_dir: &Path) {
+fn assert_self_audit_duplication_gates(src_dir: &Path, ast_core_dir: &Path) {
     let mut ast_core_files = Vec::new();
     collect_rs_files(ast_core_dir, &mut ast_core_files);
     ast_core_files.sort();
@@ -203,6 +204,84 @@ fn assert_self_audit_duplication_gates(ast_core_dir: &Path) {
     assert_eq!(
         synth_cfg_findings[0].kind,
         "parallel_cfg_shadowing_evaluator"
+    );
+
+    assert_guard_audit_dedup_gates(src_dir, &owned_parsed);
+}
+
+fn assert_guard_audit_dedup_gates(src_dir: &Path, owned_parsed: &[(String, ParsedSource)]) {
+    // Live scan: dynamic ex_ast_core::shared deduplication + FindingSink + zero to_token_stream().to_string()
+    // + single-pass walk_file* guard across ex-guard-audit/src.
+    let shared_refs: Vec<(&str, &ParsedSource)> = owned_parsed
+        .iter()
+        .filter(|(rel, _)| rel == "shared.rs" || rel.starts_with("shared/"))
+        .map(|(rel, parsed)| (rel.as_str(), parsed))
+        .collect();
+    let shared_pub_fns = collect_shared_pub_fns(&shared_refs);
+    assert!(
+        shared_pub_fns.contains("path_last_ident")
+            && shared_pub_fns.contains("type_mentions_ident")
+            && shared_pub_fns.contains("unwrap_expr"),
+        "expected ex_ast_core::shared pub fns to be dynamically indexed: {shared_pub_fns:?}"
+    );
+
+    let mut guard_files = Vec::new();
+    collect_rs_files(src_dir, &mut guard_files);
+    guard_files.sort();
+    let mut guard_owned: Vec<(String, ParsedSource)> = Vec::with_capacity(guard_files.len());
+    for path in &guard_files {
+        let rel = path
+            .strip_prefix(src_dir)
+            .expect("strip src_dir prefix")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let raw = fs::read_to_string(path).expect("read guard-audit src file");
+        let parsed = ParsedSource::parse_preserving_tests(&raw)
+            .unwrap_or_else(|e| panic!("parse {} failed: {e}", path.display()));
+        guard_owned.push((rel, parsed));
+    }
+    let guard_refs: Vec<(&str, &ParsedSource)> = guard_owned
+        .iter()
+        .map(|(rel, parsed)| (rel.as_str(), parsed))
+        .collect();
+    let dedup_findings = audit_guard_audit_dedup(&guard_refs, &shared_pub_fns);
+    assert!(
+        dedup_findings.is_empty(),
+        "ex-guard-audit/src must have zero duplicate AST helpers, local finding builders, `.to_token_stream().to_string()`, or unapproved `walk_file*`: {dedup_findings:?}"
+    );
+
+    // Negative synthetic tests for all 4 self-audit deduplication invariants.
+    let bad_dedup = ParsedSource::parse_preserving_tests(
+        r#"
+        fn path_last(p: &syn::Path) -> Option<&syn::Ident> { p.segments.last().map(|s| &s.ident) }
+        fn push_custom(out: &mut Vec<SecurityAuditFinding>) {
+            out.push(SecurityAuditFinding { audit: "x", kind: "y", line: 1, item_name: String::new(), detail: String::new() });
+        }
+        fn stringify_bad(ty: &syn::Type) -> String { ty.to_token_stream().to_string() }
+        fn walk_bad(file: &syn::File) { let _ = walk_file_prunable(file, false, |_, _| WalkAction::Continue); }
+        "#,
+    )
+    .expect("parse synthetic bad dedup");
+    let synth_dedup = audit_guard_audit_dedup(
+        &[("security_audit/guard_hygiene_extra.rs", &bad_dedup)],
+        &shared_pub_fns,
+    );
+    let kinds: Vec<&str> = synth_dedup.iter().map(|f| f.kind).collect();
+    assert!(
+        kinds.contains(&"duplicate_shared_ast_helper"),
+        "expected duplicate_shared_ast_helper: {synth_dedup:?}"
+    );
+    assert!(
+        kinds.contains(&"duplicate_finding_builder"),
+        "expected duplicate_finding_builder: {synth_dedup:?}"
+    );
+    assert!(
+        kinds.contains(&"forbidden_to_token_stream_to_string"),
+        "expected forbidden_to_token_stream_to_string: {synth_dedup:?}"
+    );
+    assert!(
+        kinds.contains(&"unapproved_security_audit_file_walk"),
+        "expected unapproved_security_audit_file_walk: {synth_dedup:?}"
     );
 }
 

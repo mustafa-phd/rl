@@ -262,13 +262,12 @@ struct CtorAllocScanner<'a> {
 
 impl CtorAllocScanner<'_> {
     fn push_alloc_finding(&mut self, line: usize, detail: String) {
-        self.findings.push(SecurityAuditFinding {
-            audit: "ctor_safety",
-            kind: "ctor_unbounded_alloc",
+        crate::security_audit::FindingSink::new("ctor_safety", self.findings).push(
+            "ctor_unbounded_alloc",
             line,
-            item_name: self.item_name.to_owned(),
+            self.item_name,
             detail,
-        });
+        );
     }
 
     fn scan_block(&mut self, block: &Block) {

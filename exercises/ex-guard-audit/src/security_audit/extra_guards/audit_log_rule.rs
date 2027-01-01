@@ -84,7 +84,7 @@ fn expr_is_audit_log_or_var(expr: &Expr, tracked: &[HashSet<String>]) -> bool {
     }
 }
 
-fn block_is_noop(block: &Block) -> bool {
+fn arm_block_is_noop(block: &Block) -> bool {
     block
         .stmts
         .iter()
@@ -94,7 +94,7 @@ fn block_is_noop(block: &Block) -> bool {
 fn expr_is_noop_arm_body(expr: &Expr) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::Tuple(t) => t.elems.is_empty(),
-        Expr::Block(b) => block_is_noop(&b.block),
+        Expr::Block(b) => arm_block_is_noop(&b.block),
         _ => false,
     }
 }
@@ -182,7 +182,7 @@ fn expr_discards_audit_log_stmt(
                 if pat_is_ok_or_some(&el.pat) && else_is_missing_or_noop(&ei.else_branch) {
                     return Some("if let Ok(_) = ... {}");
                 }
-                if pat_covers_err_or_wildcard(&el.pat) && block_is_noop(&ei.then_branch) {
+                if pat_covers_err_or_wildcard(&el.pat) && arm_block_is_noop(&ei.then_branch) {
                     return Some("if let Err(_) = ... {}");
                 }
             }
@@ -192,7 +192,7 @@ fn expr_discards_audit_log_stmt(
                 if mc.method == "is_ok" && else_is_missing_or_noop(&ei.else_branch) {
                     return Some("if ...is_ok() {}");
                 }
-                if mc.method == "is_err" && block_is_noop(&ei.then_branch) {
+                if mc.method == "is_err" && arm_block_is_noop(&ei.then_branch) {
                     return Some("if ...is_err() {}");
                 }
             }

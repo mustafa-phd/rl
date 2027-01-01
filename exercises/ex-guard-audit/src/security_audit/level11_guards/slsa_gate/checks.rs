@@ -11,8 +11,8 @@ use ex_ast_core::shared::{
 use syn::{Expr, ImplItem, Item, Lit, Stmt};
 
 use super::super::super::{expr_last_ident, line_of, pat_ident};
-use super::{push, type_is_u8_slice_ref};
-use crate::security_audit::{SecurityAuditFinding, contains_ascii_case_insensitive};
+use super::type_is_u8_slice_ref;
+use crate::security_audit::{FindingSink, contains_ascii_case_insensitive};
 
 pub(super) fn effective_block_use_table<'a>(
     base: &'a UseAliasTable,
@@ -31,7 +31,7 @@ pub(super) fn effective_block_use_table<'a>(
 pub(super) fn collect_generic_signing_key_findings(
     parsed: &ParsedSource,
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
@@ -74,12 +74,11 @@ pub(super) fn collect_generic_signing_key_findings(
                 WalkAction::Continue
             });
             if hardcoded && !refs_self {
-                let msg = "generic-signing-key-alg lint: generic `SigningKey::algorithm(&self)` hardcodes a `SignatureAlgorithm` variant instead of deriving or validating it from the wrapped signer's `scheme()`".to_owned();
-                push(
-                    findings,
+                let msg = "generic-signing-key-alg lint: generic `SigningKey::algorithm(&self)` hardcodes a `SignatureAlgorithm` variant instead of deriving or validating it from the wrapped signer's `scheme()`";
+                sink.push(
                     "generic_signing_key_hardcoded_alg",
                     line_of(m.sig.ident.span()),
-                    "algorithm".to_owned(),
+                    "algorithm",
                     msg,
                 );
             }
@@ -91,7 +90,7 @@ pub(super) fn check_fn_pae_and_dsse(
     sig: &syn::Signature,
     block: &syn::Block,
     use_table: &UseAliasTable,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let (mut has_payload, mut pae_param) = (false, None::<String>);
     for arg in &sig.inputs {
@@ -140,7 +139,7 @@ pub(super) fn check_fn_pae_and_dsse(
             "slsa-unlinked-pae lint: `{fn_name}` accepts separate `payload` and `{pae}` slices and verifies `{pae}` directly; build DSSE PAE internally from `payload`"
         );
         let line = line_of(sig.ident.span());
-        push(findings, "slsa_unlinked_pae", line, fn_name, msg);
+        sink.push("slsa_unlinked_pae", line, fn_name, msg);
     }
     let is_enc = with_stripped_ident(&sig.ident, |n| {
         matches!(
@@ -189,7 +188,7 @@ pub(super) fn check_fn_pae_and_dsse(
                 "dsse-encoder-framing lint: `{fn_name}` must encode lengths with `u64::to_be_bytes()` (not `to_le_bytes()`) inside `\"DSSEv1 \"` PAE framing"
             );
             let line = line_of(sig.ident.span());
-            push(findings, "dsse_encoder_framing", line, fn_name, msg);
+            sink.push("dsse_encoder_framing", line, fn_name, msg);
         }
     }
 }
@@ -198,7 +197,7 @@ pub(super) fn check_fn_jwt_clock(
     sig: &syn::Signature,
     block: &syn::Block,
     use_table: &UseAliasTable,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let has_clock = sig.inputs.iter().any(|arg| {
         matches!(arg, syn::FnArg::Typed(pt) if pat_ident(&pt.pat).is_some_and(|r| {
@@ -238,6 +237,6 @@ pub(super) fn check_fn_jwt_clock(
             "jwt-split-clock lint: `{fn_name}` accepts `now_unix` while leaving wall-clock `validate_exp`/`validate_nbf` enabled in `jsonwebtoken::Validation`; set both to `false` and enforce claims against `now_unix`"
         );
         let line = line_of(sig.ident.span());
-        push(findings, "jwt_split_clock", line, fn_name, msg);
+        sink.push("jwt_split_clock", line, fn_name, msg);
     }
 }

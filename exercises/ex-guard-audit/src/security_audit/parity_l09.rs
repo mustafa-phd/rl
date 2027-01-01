@@ -4,36 +4,14 @@ use std::collections::BTreeSet;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, last_type_ident, with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, last_type_ident, path_last_ident, type_mentions_ident,
+    with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::{Expr, FnArg, GenericArgument, Pat, PathArguments, ReturnType, Type};
 
-use super::{SecurityAuditFinding, path_last};
+use super::FindingSink;
 
-const AUDIT: &str = "parity_and_bounds";
-
-fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    out.push(SecurityAuditFinding {
-        audit: AUDIT,
-        kind,
-        line: line.max(1),
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
-pub(super) fn check_l09_vm_indexing(
-    fn_name: &str,
-    block: &syn::Block,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
+pub(super) fn check_l09_vm_indexing(fn_name: &str, block: &syn::Block, sink: &mut FindingSink<'_>) {
     if !matches!(fn_name, "run_arith" | "host_emit" | "run_sandbox") {
         return;
     }
@@ -54,8 +32,7 @@ pub(super) fn check_l09_vm_indexing(
     });
     if !bad_bufs.is_empty() {
         let list = bad_bufs.into_iter().collect::<Vec<_>>().join(",");
-        push(
-            out,
+        sink.push(
             "l09_vm_unchecked_index",
             block.brace_token.span.open().start().line,
             fn_name,
@@ -64,7 +41,7 @@ pub(super) fn check_l09_vm_indexing(
     }
 }
 
-pub(super) fn check_l09_impl_methods(imp: &syn::ItemImpl, out: &mut Vec<SecurityAuditFinding>) {
+pub(super) fn check_l09_impl_methods(imp: &syn::ItemImpl, sink: &mut FindingSink<'_>) {
     let Some(self_id) = last_type_ident(&imp.self_ty) else {
         return;
     };
@@ -107,8 +84,7 @@ pub(super) fn check_l09_impl_methods(imp: &syn::ItemImpl, out: &mut Vec<Security
                 WalkAction::Continue
             });
             if !has_zeroize {
-                push(
-                    out,
+                sink.push(
                     "l09_aead_open_in_place_no_zeroize",
                     line,
                     "open_in_place",
@@ -124,7 +100,7 @@ pub(super) fn check_l09_impl_methods(imp: &syn::ItemImpl, out: &mut Vec<Security
                 match ev {
                     AstEvent::Expr(Expr::Call(call)) => {
                         if let Expr::Path(ep) = call.func.as_ref()
-                            && let Some(last) = path_last(&ep.path)
+                            && let Some(last) = path_last_ident(&ep.path)
                         {
                             if ident_eq_raw(last, "envelope_aad_len") {
                                 aad_pos.get_or_insert(seq);
@@ -145,15 +121,13 @@ pub(super) fn check_l09_impl_methods(imp: &syn::ItemImpl, out: &mut Vec<Security
                 WalkAction::Continue
             });
             match (aad_pos, unwrap_pos) {
-                (None, _) => push(
-                    out,
+                (None, _) => sink.push(
                     "l09_sealed_envelope_aad_missing",
                     line,
                     "open_record",
                     "missing envelope_aad_len",
                 ),
-                (Some(a), Some(u)) if a > u => push(
-                    out,
+                (Some(a), Some(u)) if a > u => sink.push(
                     "l09_sealed_envelope_aad_after_unwrap",
                     line,
                     "open_record",
@@ -169,7 +143,7 @@ fn type_is_path_ident(ty: &Type, target: &str) -> bool {
     let Type::Path(tp) = ty else {
         return false;
     };
-    tp.qself.is_none() && path_last(&tp.path).is_some_and(|id| ident_eq_raw(id, target))
+    tp.qself.is_none() && path_last_ident(&tp.path).is_some_and(|id| ident_eq_raw(id, target))
 }
 
 fn first_generic_type_arg(ty: &Type) -> Option<&Type> {
@@ -189,11 +163,7 @@ fn first_generic_type_arg(ty: &Type) -> Option<&Type> {
     })
 }
 
-pub(super) fn check_fn_sig_parity(
-    sig: &syn::Signature,
-    is_pub: bool,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
+pub(super) fn check_fn_sig_parity(sig: &syn::Signature, is_pub: bool, sink: &mut FindingSink<'_>) {
     let name = ident_to_owned_stripped(&sig.ident);
     let line = sig.ident.span().start().line;
     match name.as_str() {
@@ -202,8 +172,7 @@ pub(super) fn check_fn_sig_parity(
                 && type_is_path_ident(ret, "Result")
                 && first_generic_type_arg(ret).is_some_and(|t| type_is_path_ident(t, "u64"))
             {
-                push(
-                    out,
+                sink.push(
                     "begin_multipart_raw_u64",
                     line,
                     name,
@@ -225,8 +194,7 @@ pub(super) fn check_fn_sig_parity(
                 }
             }
             if has_u16 || !has_nonzero {
-                push(
-                    out,
+                sink.push(
                     "upload_part_bad_sig",
                     line,
                     name,
@@ -248,8 +216,7 @@ pub(super) fn check_fn_sig_parity(
                 }
             }
             if !has_owned_lease || u64_count >= 2 {
-                push(
-                    out,
+                sink.push(
                     "queue_ack_nack_bad_sig",
                     line,
                     name,
@@ -266,8 +233,7 @@ pub(super) fn check_fn_sig_parity(
                 false
             };
             if !ok {
-                push(
-                    out,
+                sink.push(
                     "claim_lease_bad_sig",
                     line,
                     name,
@@ -280,8 +246,7 @@ pub(super) fn check_fn_sig_parity(
             let mut has_u64 = false;
             for arg in &sig.inputs {
                 if let FnArg::Typed(pt) = arg {
-                    let s = pt.ty.to_token_stream().to_string();
-                    if s.contains("FencedLease") {
+                    if type_mentions_ident(&pt.ty, "FencedLease") {
                         has_lease = true;
                     }
                     if type_is_path_ident(&pt.ty, "u64") {
@@ -290,8 +255,7 @@ pub(super) fn check_fn_sig_parity(
                 }
             }
             if !has_lease || has_u64 {
-                push(
-                    out,
+                sink.push(
                     "ack_lease_bad_sig",
                     line,
                     name,
@@ -305,7 +269,7 @@ pub(super) fn check_fn_sig_parity(
 
 pub(super) fn check_token_primitives_passthrough(
     item_fn: &syn::ItemFn,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     if item_fn.block.stmts.len() != 1 {
         return;
@@ -343,8 +307,7 @@ pub(super) fn check_token_primitives_passthrough(
     if param_names == arg_names {
         let fn_name = ident_to_owned_stripped(&item_fn.sig.ident);
         let target = ident_to_owned_stripped(&ep.path.segments[1].ident);
-        push(
-            out,
+        sink.push(
             "token_primitives_passthrough",
             item_fn.sig.ident.span().start().line,
             fn_name,

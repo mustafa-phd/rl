@@ -7,21 +7,21 @@ use std::borrow::Cow;
 
 use ex_ast_core::ExpandedFileIndex;
 use ex_guard_audit::{
-    AuditContext, AuditRule, FnAuditRule, ParsedSource, SecurityAuditFinding, VerifierAuditKind,
-    audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_boundary,
+    AstPassRule, AuditContext, AuditRule, AuthBoundaryRule, FnAuditRule, GuardHygieneExtraRule,
+    ParityAndBoundsRule, ParsedSource, PlaintextAndSsrfRule, SecurityAuditFinding,
+    VerifierAuditKind, audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by,
     audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
     audit_constant_time_helpers, audit_contains_key_before_insert, audit_csp_policy,
     audit_ctor_safety, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
     audit_extern_c_requires_catch_unwind, audit_fail_closed_clock, audit_filtered_verifiers,
     audit_foreign_mod_ffi, audit_from_request_parts_raw_headers, audit_generic_zeroize_on_drop,
-    audit_guard_hygiene_extra, audit_hardcoded_past_and_router, audit_invariant_zeroize_guard,
-    audit_jwt_claims, audit_level_hygiene, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_hardcoded_past_and_router, audit_invariant_zeroize_guard, audit_jwt_claims,
+    audit_level_hygiene, audit_level11_empty_signer, audit_level11_slsa_gate,
     audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
-    audit_monotonic_replay, audit_newtype_privacy, audit_non_clone_secret, audit_parity_and_bounds,
-    audit_plaintext_and_ssrf, audit_primitive_facade, audit_primitive_policy_enums,
-    audit_primitives_boilerplate, audit_prod_panics, audit_provenance_structs,
-    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_safety_rule,
-    audit_security_drift, audit_session_auth_drift, audit_stack_buf_zeroize,
+    audit_monotonic_replay, audit_newtype_privacy, audit_non_clone_secret, audit_primitive_facade,
+    audit_primitive_policy_enums, audit_primitives_boilerplate, audit_prod_panics,
+    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
+    audit_safety_rule, audit_security_drift, audit_session_auth_drift, audit_stack_buf_zeroize,
     audit_token_issuer_secret, audit_transport_typestate, audit_ttl_and_cookie_extra,
     audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_extra,
     audit_typestate_rule, audit_unbounded_capacity,
@@ -58,6 +58,7 @@ type CustomFindingsFn = for<'a> fn(&AuditRunContext<'_, 'a>, &mut Vec<JsonFindin
 #[derive(Clone, Copy)]
 pub(super) enum AuditKind {
     Rule(&'static dyn AuditRule),
+    AstPass(&'static dyn AstPassRule),
     CustomFindings(CustomFindingsFn),
     ExerciseInspect,
     SymbolIndex,
@@ -88,6 +89,22 @@ macro_rules! rule_audit {
             require_inline_mod_sensitive: false,
             check_sealed_unit_markers_sensitive: false,
             kind: AuditKind::Rule(&RULE),
+        }
+    }};
+}
+
+macro_rules! ast_pass_audit {
+    ($name:expr, $rule:expr) => {{
+        static RULE: &'static dyn AstPassRule = &$rule;
+        AuditDescriptor {
+            name: $name,
+            crate_context: CrateContextKind::None,
+            emits_parse_error: true,
+            skip_cfg_test_sensitive: true,
+            default_skip_cfg_test: false,
+            require_inline_mod_sensitive: false,
+            check_sealed_unit_markers_sensitive: false,
+            kind: AuditKind::AstPass(RULE),
         }
     }};
 }
@@ -194,7 +211,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     rule_audit!("anti_golfing", audit_anti_golfing),
     rule_audit!("api_guard_calls", audit_api_guard_calls),
     rule_audit!("app_state_and_order_by", audit_app_state_and_order_by),
-    rule_audit!("auth_boundary", audit_auth_boundary),
+    ast_pass_audit!("auth_boundary", AuthBoundaryRule),
     rule_audit!("auth_extractor", audit_auth_extractor_encapsulation),
     rule_audit!("blocking_in_async", audit_blocking_in_async),
     rule_audit!("canonical_ed25519_key", audit_canonical_ed25519_key),
@@ -225,7 +242,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     rule_audit!("ffi_audit", audit_foreign_mod_ffi),
     rule_audit!("from_request_parts", audit_from_request_parts_raw_headers),
     rule_audit_prod_default!("generic_zeroize_on_drop", audit_generic_zeroize_on_drop),
-    rule_audit!("guard_hygiene_extra", audit_guard_hygiene_extra),
+    ast_pass_audit!("guard_hygiene_extra", GuardHygieneExtraRule),
     rule_audit!("hardcoded_past_and_router", audit_hardcoded_past_and_router),
     rule_audit_with_options!(
         "invariant_zeroize_guard",
@@ -245,8 +262,8 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     rule_audit!("monotonic_replay", audit_monotonic_replay),
     rule_audit!("newtype_privacy", audit_newtype_privacy),
     rule_audit!("non_clone_secret", audit_non_clone_secret),
-    rule_audit!("parity_and_bounds", audit_parity_and_bounds),
-    rule_audit!("plaintext_and_ssrf", audit_plaintext_and_ssrf),
+    ast_pass_audit!("parity_and_bounds", ParityAndBoundsRule),
+    ast_pass_audit!("plaintext_and_ssrf", PlaintextAndSsrfRule),
     rule_audit!("primitive_facade", audit_primitive_facade),
     rule_audit!("primitive_policy_enums", audit_primitive_policy_enums),
     rule_audit!("primitives_boilerplate", audit_primitives_boilerplate),
@@ -326,7 +343,7 @@ pub(super) fn render_registry_json() -> String {
             out.push(',');
         }
         let kind_str = match desc.kind {
-            AuditKind::Rule(_) => "security",
+            AuditKind::Rule(_) | AuditKind::AstPass(_) => "security",
             AuditKind::CustomFindings(_) => "custom_findings",
             AuditKind::ExerciseInspect => "exercise_inspect",
             AuditKind::SymbolIndex => "symbol_index",

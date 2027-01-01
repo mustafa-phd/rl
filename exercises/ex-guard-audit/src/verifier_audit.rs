@@ -19,7 +19,6 @@ use helpers::*;
 
 use std::collections::{HashMap, HashSet};
 
-use quote::ToTokens;
 use syn::{
     Expr, Fields, GenericArgument, Item, ItemTrait, Member, Pat, Path, PathArguments, Type,
     Visibility,
@@ -282,9 +281,7 @@ fn bound_is_private_sealed(view: &FilteredAstView<'_>, bound: &syn::TypeParamBou
                 })
             })
         } else {
-            let compact: String = bound
-                .to_token_stream()
-                .to_string()
+            let compact: String = ex_ast_core::shared::format_tokens_display(bound)
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();

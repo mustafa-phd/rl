@@ -2,11 +2,10 @@
 
 use std::collections::HashMap;
 
-use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
-use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, is_single_ident_expr,
+    item_attrs, line_of,
 };
 use syn::spanned::Spanned;
 use syn::{
@@ -14,23 +13,7 @@ use syn::{
     Stmt, Type,
 };
 
-use super::SecurityAuditFinding;
-
-pub(super) fn push_finding(
-    findings: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    findings.push(SecurityAuditFinding {
-        audit: "level_hygiene",
-        kind,
-        line,
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
+use super::FindingSink;
 
 fn collect_usize_const_refs_in_block<'a>(
     block: &'a syn::Block,
@@ -149,10 +132,6 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
     }
 }
 
-pub(super) fn has_derive(attrs: &[syn::Attribute], target: &str) -> bool {
-    attrs_have_derive_with_polarity(attrs, target, CfgPolarity::MustHold)
-}
-
 fn is_instant_now_call(expr: &Expr) -> bool {
     match expr {
         Expr::Paren(p) => is_instant_now_call(&p.expr),
@@ -174,15 +153,6 @@ fn is_instant_now_call(expr: &Expr) -> bool {
     }
 }
 
-fn is_ident_expr(expr: &Expr, name: &str) -> bool {
-    match expr {
-        Expr::Paren(p) => is_ident_expr(&p.expr, name),
-        Expr::Group(g) => is_ident_expr(&g.expr, name),
-        Expr::Path(ep) => ep.path.is_ident(name),
-        _ => false,
-    }
-}
-
 pub(super) fn is_allow_unsafe_code_attr(attr: &syn::Attribute) -> bool {
     if !attr.path().is_ident("allow") {
         return false;
@@ -200,22 +170,22 @@ pub(super) fn is_allow_unsafe_code_attr(attr: &syn::Attribute) -> bool {
 pub(super) fn check_sig_u8_8(
     sig: &syn::Signature,
     usize_consts: &HashMap<String, usize>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     for arg in &sig.inputs {
         if let FnArg::Typed(pt) = arg {
-            check_type_u8_8(&pt.ty, usize_consts, findings);
+            check_type_u8_8(&pt.ty, usize_consts, sink);
         }
     }
     if let ReturnType::Type(_, ty) = &sig.output {
-        check_type_u8_8(ty, usize_consts, findings);
+        check_type_u8_8(ty, usize_consts, sink);
     }
 }
 
 pub(super) fn check_type_u8_8(
     ty: &Type,
     usize_consts: &HashMap<String, usize>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     match ty {
         Type::Array(arr) => {
@@ -223,36 +193,30 @@ pub(super) fn check_type_u8_8(
                 && elem.path.is_ident("u8")
                 && eval_usize_expr(&arr.len, usize_consts) == Some(8)
             {
-                push_finding(
-                    findings,
-                    "u8_array_len_8",
-                    line_of(arr.span()),
-                    "[u8; 8]".to_owned(),
-                    String::new(),
-                );
+                sink.push("u8_array_len_8", line_of(arr.span()), "[u8; 8]", "");
             }
-            check_type_u8_8(&arr.elem, usize_consts, findings);
+            check_type_u8_8(&arr.elem, usize_consts, sink);
         }
         Type::Path(tp) => {
             for seg in &tp.path.segments {
                 if let PathArguments::AngleBracketed(ab) = &seg.arguments {
                     for arg in &ab.args {
                         if let GenericArgument::Type(inner) = arg {
-                            check_type_u8_8(inner, usize_consts, findings);
+                            check_type_u8_8(inner, usize_consts, sink);
                         }
                     }
                 }
             }
         }
-        Type::Reference(r) => check_type_u8_8(&r.elem, usize_consts, findings),
-        Type::Slice(s) => check_type_u8_8(&s.elem, usize_consts, findings),
+        Type::Reference(r) => check_type_u8_8(&r.elem, usize_consts, sink),
+        Type::Slice(s) => check_type_u8_8(&s.elem, usize_consts, sink),
         Type::Tuple(t) => {
             for e in &t.elems {
-                check_type_u8_8(e, usize_consts, findings);
+                check_type_u8_8(e, usize_consts, sink);
             }
         }
-        Type::Paren(p) => check_type_u8_8(&p.elem, usize_consts, findings),
-        Type::Group(g) => check_type_u8_8(&g.elem, usize_consts, findings),
+        Type::Paren(p) => check_type_u8_8(&p.elem, usize_consts, sink),
+        Type::Group(g) => check_type_u8_8(&g.elem, usize_consts, sink),
         _ => {}
     }
 }
@@ -261,14 +225,18 @@ pub(super) fn check_enqueue_wait_deadline(
     block: &syn::Block,
     fn_line: usize,
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let mut has_deadline_check = false;
     let _ = walk_block_prod_prunable(block, skip_cfg_test, |ev, _| {
         if let AstEvent::Expr(Expr::Binary(b)) = ev {
             let ok = match b.op {
-                BinOp::Ge(_) => is_instant_now_call(&b.left) && is_ident_expr(&b.right, "target"),
-                BinOp::Le(_) => is_ident_expr(&b.left, "target") && is_instant_now_call(&b.right),
+                BinOp::Ge(_) => {
+                    is_instant_now_call(&b.left) && is_single_ident_expr(&b.right, "target")
+                }
+                BinOp::Le(_) => {
+                    is_single_ident_expr(&b.left, "target") && is_instant_now_call(&b.right)
+                }
                 _ => false,
             };
             if ok {
@@ -279,12 +247,11 @@ pub(super) fn check_enqueue_wait_deadline(
         WalkAction::Continue
     });
     if !has_deadline_check {
-        push_finding(
-            findings,
+        sink.push(
             "level12_enqueue_wait_missing_deadline",
             fn_line,
-            "enqueue_wait_with_timeout".to_owned(),
-            String::new(),
+            "enqueue_wait_with_timeout",
+            "",
         );
     }
 }

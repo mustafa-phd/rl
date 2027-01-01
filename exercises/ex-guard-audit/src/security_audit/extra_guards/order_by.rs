@@ -146,13 +146,12 @@ fn push_order_by_concat_finding(
     op_name: &str,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    findings.push(SecurityAuditFinding {
+    crate::security_audit::FindingSink::new("app_state_and_order_by", findings).push(
+        "order_by_string_concat",
         line,
-        kind: "order_by_string_concat",
-        item_name: op_name.to_owned(),
-        detail: format!("dynamic `ORDER BY` SQL concatenation via `{op_name}`"),
-        audit: "app_state_and_order_by",
-    });
+        op_name,
+        format!("dynamic `ORDER BY` SQL concatenation via `{op_name}`"),
+    );
 }
 
 struct OrderByConcatCtx<'a> {

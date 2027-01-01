@@ -208,3 +208,132 @@ impl AuditRule for fn(&AuditContext<'_>) -> Vec<SecurityAuditFinding> {
         self(ctx)
     }
 }
+
+/// نوع التجوال المشترك الذي تشارك فيه قاعدة [`AstPassRule`].
+#[cfg(feature = "cli")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AstPassKind {
+    /// تجوال موحّد على `syn::File` عبر `walk_file_prunable`.
+    FileEvents,
+    /// تجوال موحّد على العناصر الموسّعة عبر `walk_expanded_items`.
+    ExpandedItems,
+}
+
+/// حالة قابلة للتعديل لقاعدة تدقيق أحادية التمرير أثناء التجوال المشترك.
+#[cfg(feature = "cli")]
+pub trait AstPassSession<'ast> {
+    /// يُستدعى مرة واحدة قبل بدء التجوال المشترك.
+    fn on_start(&mut self, _ctx: &AuditContext<'ast>, _out: &mut Vec<SecurityAuditFinding>) {}
+
+    /// يُستدعى لكل حدث `AstEvent` أثناء تجوال [`AstPassKind::FileEvents`].
+    fn on_event(
+        &mut self,
+        _ev: &ex_ast_core::ast::walker::AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        _out: &mut Vec<SecurityAuditFinding>,
+    ) {
+    }
+
+    /// يُستدعى لكل عنصر `syn::Item` أثناء تجوال [`AstPassKind::ExpandedItems`].
+    fn on_expanded_item(
+        &mut self,
+        _item: &syn::Item,
+        _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        _ctx: &AuditContext<'ast>,
+        _out: &mut Vec<SecurityAuditFinding>,
+    ) {
+    }
+
+    /// يُستدعى مرة واحدة بعد انتهاء التجوال المشترك لإصدار النتائج التلخيصية.
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, _out: &mut Vec<SecurityAuditFinding>) {}
+}
+
+/// واجهة قواعد التدقيق أحادية التمرير القابلة للمضاعفة (Multiplexing) داخل `run_parsed_batch_checks`.
+#[cfg(feature = "cli")]
+pub trait AstPassRule: Sync {
+    /// نوع التجوال المشترك الذي تشارك فيه هذه القاعدة.
+    fn pass_kind(&self) -> AstPassKind;
+
+    /// ينشئ جلسة تدقيق جديدة لتشغيل القاعدة ضمن تمريرة مشتركة أو مستقلة.
+    fn new_session<'ast>(&self, ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast>;
+}
+
+#[cfg(feature = "cli")]
+fn is_test_only_file_event(ev: &ex_ast_core::ast::walker::AstEvent<'_>) -> bool {
+    use ex_ast_core::ast::attrs_is_test_only;
+    use ex_ast_core::ast::walker::AstEvent;
+    use syn::Item;
+
+    match ev {
+        AstEvent::Item(Item::Mod(m)) => attrs_is_test_only(&m.attrs),
+        AstEvent::Item(Item::Fn(f)) => attrs_is_test_only(&f.attrs),
+        AstEvent::Item(Item::Struct(s)) => attrs_is_test_only(&s.attrs),
+        AstEvent::Item(Item::Enum(e)) => attrs_is_test_only(&e.attrs),
+        AstEvent::Item(Item::Impl(i)) => attrs_is_test_only(&i.attrs),
+        AstEvent::Item(Item::Trait(t)) => attrs_is_test_only(&t.attrs),
+        AstEvent::Item(Item::Const(c)) => attrs_is_test_only(&c.attrs),
+        AstEvent::Item(Item::Static(s)) => attrs_is_test_only(&s.attrs),
+        AstEvent::Item(Item::Type(t)) => attrs_is_test_only(&t.attrs),
+        AstEvent::Item(Item::Use(u)) => attrs_is_test_only(&u.attrs),
+        AstEvent::ImplItemFn(m) => attrs_is_test_only(&m.attrs),
+        _ => false,
+    }
+}
+
+/// ينفّذ مجموعة من قواعد [`AstPassRule`] في تمريرة AST مشتركة واحدة لكل نوع تجوال.
+#[cfg(feature = "cli")]
+#[must_use]
+pub fn run_ast_pass_rules<'ast>(
+    ctx: &AuditContext<'ast>,
+    rules: &[&'static dyn AstPassRule],
+) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    if rules.is_empty() {
+        return findings;
+    }
+
+    let mut file_sessions: Vec<Box<dyn AstPassSession<'ast> + 'ast>> = Vec::new();
+    let mut expanded_sessions: Vec<Box<dyn AstPassSession<'ast> + 'ast>> = Vec::new();
+    for &rule in rules {
+        match rule.pass_kind() {
+            AstPassKind::FileEvents => file_sessions.push(rule.new_session(ctx)),
+            AstPassKind::ExpandedItems => expanded_sessions.push(rule.new_session(ctx)),
+        }
+    }
+
+    let skip_cfg_test = ctx.skip_cfg_test();
+    if !file_sessions.is_empty() {
+        for session in &mut file_sessions {
+            session.on_start(ctx, &mut findings);
+        }
+        let _ = ex_ast_core::ast::walker::walk_file_prunable(ctx.parsed.file(), false, |ev, _| {
+            if skip_cfg_test && is_test_only_file_event(&ev) {
+                return ex_ast_core::ast::walker::WalkAction::SkipChildren;
+            }
+            for session in &mut file_sessions {
+                session.on_event(&ev, ctx, &mut findings);
+            }
+            ex_ast_core::ast::walker::WalkAction::Continue
+        });
+        for session in &mut file_sessions {
+            session.on_finish(ctx, &mut findings);
+        }
+    }
+
+    if !expanded_sessions.is_empty() {
+        for session in &mut expanded_sessions {
+            session.on_start(ctx, &mut findings);
+        }
+        let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+        ex_ast_core::ast::walk_expanded_items(ctx.parsed, opts, &mut |item, item_ctx| {
+            for session in &mut expanded_sessions {
+                session.on_expanded_item(item, item_ctx, ctx, &mut findings);
+            }
+        });
+        for session in &mut expanded_sessions {
+            session.on_finish(ctx, &mut findings);
+        }
+    }
+
+    findings
+}

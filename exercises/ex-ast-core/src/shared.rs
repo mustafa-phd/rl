@@ -2,11 +2,21 @@
 //! لمنع التكرار الحرفي بين وحدات التدقيق البنيوي.
 
 mod ident;
+mod predicates;
 mod type_resolver;
 pub use ident::{
     StackIdentBuf, ident_eq_raw, ident_in_raw, ident_in_string_set, ident_in_stripped_string_set,
     ident_to_owned, ident_to_owned_stripped, push_ident, push_stripped_ident, with_raw_ident,
     with_stripped_ident,
+};
+#[cfg(feature = "quote-display")]
+pub use predicates::format_tokens_display;
+pub use predicates::{
+    expr_has_method_chain, has_derive_attr, is_method_chain_on_ident, is_self_field_expr,
+    is_single_ident_expr, macro_has_zero_arg_method, pat_mentions_any_ident, path_last_ident,
+    path_last_ident_eq, sig_mentions_any_ident, type_has_borrowed_lifetime,
+    type_has_ident_matching, type_mentions_any_ident, type_mentions_ident,
+    use_tree_mentions_any_ident, use_tree_mentions_ident,
 };
 pub use type_resolver::{
     LocalTypeResolver, ModArena, ModId, ModTable, attrs_have_derive_zeroize_on_drop,

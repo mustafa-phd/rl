@@ -8,16 +8,18 @@ use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
-use ex_ast_core::ast::{ItemWalkOptions, attrs_is_test_only, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkContext, attrs_is_test_only};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of, with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of, type_mentions_ident,
+    with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::{Expr, Fields, FnArg, ImplItem, Item, Pat, Stmt, Type, Visibility};
 
-use crate::AuditContext;
-use crate::security_audit::SecurityAuditFinding;
 use crate::security_audit::level_hygiene_helpers::eval_const_bool;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
+use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
+
+const AUDIT: &str = "auth_boundary";
 
 const EXTRA_AUTH_BOOL_FNS: &[&str] = &[
     "login",
@@ -97,13 +99,6 @@ fn sig_has_raw_bool_param(sig: &syn::Signature) -> bool {
         .any(|arg| matches!(arg, FnArg::Typed(pt) if is_raw_bool_type(&pt.ty)))
 }
 
-fn type_mentions_ident(ty: &Type, target: &str) -> bool {
-    ty.to_token_stream()
-        .to_string()
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == target)
-}
-
 fn block_mentions_role_viewer(block: &syn::Block) -> bool {
     let mut found = false;
     let _ = walk_block_prod_prunable(block, false, |ev, _| {
@@ -123,19 +118,14 @@ fn block_mentions_role_viewer(block: &syn::Block) -> bool {
     found
 }
 
-fn check_can_edit_post_fn(
-    sig: &syn::Signature,
-    block: &syn::Block,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
+fn check_can_edit_post_fn(sig: &syn::Signature, block: &syn::Block, sink: &mut FindingSink<'_>) {
     let has_can_edit = sig
         .inputs
         .iter()
         .any(|arg| matches!(arg, FnArg::Typed(pt) if type_mentions_ident(&pt.ty, "CanEditPost")));
     if has_can_edit && block_mentions_role_viewer(block) {
         with_stripped_ident(&sig.ident, |fn_name| {
-            push_ab(
-                findings,
+            sink.push(
                 "can_edit_post_role_viewer",
                 line_of(sig.ident.span()),
                 fn_name,
@@ -279,7 +269,7 @@ fn check_evaluate_abac_fn(
     sig: &syn::Signature,
     block: &syn::Block,
     owner: Option<&str>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     if !ident_eq_raw(&sig.ident, "evaluate_abac") {
         return;
@@ -295,8 +285,7 @@ fn check_evaluate_abac_fn(
             )
         });
     if !has_authority {
-        push_ab(
-            findings,
+        sink.push(
             "evaluate_abac_missing_authority",
             line,
             "evaluate_abac",
@@ -312,8 +301,7 @@ fn check_evaluate_abac_fn(
     let delegates = matches!(owner, Some("PolicyAuthority" | "PolicyEvaluator"))
         && scanner.has_non_recursive_delegation;
     if !delegates && !(scanner.has_ct_eq && scanner.has_untrusted_authority) {
-        push_ab(
-            findings,
+        sink.push(
             "evaluate_abac_missing_ct_verify",
             line,
             "evaluate_abac",
@@ -322,31 +310,14 @@ fn check_evaluate_abac_fn(
     }
 }
 
-fn push_ab(
-    findings: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    findings.push(SecurityAuditFinding {
-        audit: "auth_boundary",
-        kind,
-        line,
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
-fn check_extra_bool_fn(sig: &syn::Signature, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_extra_bool_fn(sig: &syn::Signature, sink: &mut FindingSink<'_>) {
     if !sig_has_raw_bool_param(sig) {
         return;
     }
     let line = line_of(sig.ident.span());
     with_stripped_ident(&sig.ident, |fn_name| {
         if EXTRA_AUTH_BOOL_FNS.contains(&fn_name) || fn_name.starts_with("verify_password_") {
-            push_ab(
-                findings,
+            sink.push(
                 "extra_auth_raw_bool_param",
                 line,
                 fn_name,
@@ -356,8 +327,7 @@ fn check_extra_bool_fn(sig: &syn::Signature, findings: &mut Vec<SecurityAuditFin
             );
         }
         if fn_name == "split_jwt_parts" {
-            push_ab(
-                findings,
+            sink.push(
                 "token_split_raw_bool",
                 line,
                 fn_name,
@@ -368,8 +338,7 @@ fn check_extra_bool_fn(sig: &syn::Signature, findings: &mut Vec<SecurityAuditFin
             fn_name,
             "validate_with_credentials" | "parse_with_credentials"
         ) {
-            push_ab(
-                findings,
+            sink.push(
                 "cors_cred_raw_bool",
                 line,
                 fn_name,
@@ -379,8 +348,7 @@ fn check_extra_bool_fn(sig: &syn::Signature, findings: &mut Vec<SecurityAuditFin
             );
         }
         if fn_name == "sanitize_graphql_error" {
-            push_ab(
-                findings,
+            sink.push(
                 "graphql_sanitize_raw_bool",
                 line,
                 fn_name,
@@ -390,7 +358,7 @@ fn check_extra_bool_fn(sig: &syn::Signature, findings: &mut Vec<SecurityAuditFin
     });
 }
 
-fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_struct_item(st: &syn::ItemStruct, sink: &mut FindingSink<'_>) {
     let line = line_of(st.ident.span());
     with_stripped_ident(&st.ident, |name| {
         if matches!(name, "CreateContentRequest" | "RenameSlugRequest") {
@@ -401,8 +369,7 @@ fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFindi
                             with_stripped_ident(fi, |fname| {
                                 if matches!(fname, "slug" | "new_slug") && is_raw_string_type(&f.ty)
                                 {
-                                    push_ab(
-                                        findings,
+                                    sink.push(
                                         "raw_string_slug_dto",
                                         line_of(fi.span()),
                                         format!("{name}.{fname}"),
@@ -417,8 +384,7 @@ fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFindi
                 }
                 Fields::Unnamed(uf) => {
                     if uf.unnamed.iter().any(|f| is_raw_string_type(&f.ty)) {
-                        push_ab(
-                            findings,
+                        sink.push(
                             "raw_string_slug_dto",
                             line,
                             format!("{name}.0"),
@@ -437,8 +403,7 @@ fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFindi
                 .filter(|t| attrs_have_derive_with_polarity(&st.attrs, t, CfgPolarity::MayHold))
                 .collect();
             if !bad.is_empty() {
-                push_ab(
-                    findings,
+                sink.push(
                     "policy_authority_copy_clone_derive",
                     line,
                     name,
@@ -468,14 +433,14 @@ fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFindi
         ];
         if struct_has_raw_bool_field(&st.fields) {
             if let Some(&(_, kind, msg)) = POLICY_BOOL_MSGS.iter().find(|&&(p, _, _)| p == name) {
-                push_ab(findings, kind, line, name, msg);
+                sink.push(kind, line, name, msg);
             }
             if st
                 .fields
                 .iter()
                 .any(|f| !matches!(f.vis, Visibility::Inherited))
             {
-                push_ab(findings, "struct_has_raw_bool_and_pub", line, name, "");
+                sink.push("struct_has_raw_bool_and_pub", line, name, "");
             }
         }
     });
@@ -500,75 +465,98 @@ fn impl_block_calls_expect(items: &[ImplItem]) -> bool {
     })
 }
 
+#[derive(Default)]
+struct AuthBoundarySession {
+    seen_pa_impls: HashSet<&'static str>,
+}
+
+impl<'ast> AstPassSession<'ast> for AuthBoundarySession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ItemWalkContext<'_>,
+        ctx: &AuditContext<'ast>,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let skip_cfg_test = ctx.skip_cfg_test();
+        let mut sink = FindingSink::new(AUDIT, out);
+        match item {
+            Item::Struct(st) if !(skip_cfg_test && attrs_is_test_only(&st.attrs)) => {
+                check_struct_item(st, &mut sink);
+            }
+            Item::Fn(func) if !(skip_cfg_test && attrs_is_test_only(&func.attrs)) => {
+                check_can_edit_post_fn(&func.sig, &func.block, &mut sink);
+                check_evaluate_abac_fn(&func.sig, &func.block, None, &mut sink);
+                check_extra_bool_fn(&func.sig, &mut sink);
+            }
+            Item::Impl(imp) if !(skip_cfg_test && attrs_is_test_only(&imp.attrs)) => {
+                let owner = last_type_ident(&imp.self_ty).map(ident_to_owned_stripped);
+                if owner.as_deref() == Some("PolicyAuthority")
+                    && let Some((_, trait_path, _)) = &imp.trait_
+                    && let Some(last) = trait_path.segments.last()
+                {
+                    let tname = if ident_eq_raw(&last.ident, "Copy") {
+                        Some("Copy")
+                    } else if ident_eq_raw(&last.ident, "Clone") {
+                        Some("Clone")
+                    } else {
+                        None
+                    };
+                    if let Some(tr) = tname
+                        && self.seen_pa_impls.insert(tr)
+                    {
+                        sink.push(
+                            "policy_authority_copy_clone_impl",
+                            imp.impl_token.span.start().line,
+                            tr,
+                            format!(
+                                "security-drift lint: `struct PolicyAuthority` must not implement `{tr}`; authority capabilities must be non-copyable and non-cloneable"
+                            ),
+                        );
+                    }
+                }
+                if owner.as_deref() == Some("HttpsIssuer")
+                    && imp.trait_.is_none()
+                    && impl_block_calls_expect(&imp.items)
+                {
+                    sink.push(
+                        "https_issuer_expect",
+                        imp.impl_token.span.start().line,
+                        "HttpsIssuer",
+                        "security-drift lint: `impl HttpsIssuer` must not call `.expect(` inside accessors; slice pre-validated cached offsets instead",
+                    );
+                }
+                for member in &imp.items {
+                    if let ImplItem::Fn(m) = member
+                        && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
+                    {
+                        check_can_edit_post_fn(&m.sig, &m.block, &mut sink);
+                        check_evaluate_abac_fn(&m.sig, &m.block, owner.as_deref(), &mut sink);
+                        check_extra_bool_fn(&m.sig, &mut sink);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// قاعدة [`AstPassRule`] أحادية التمرير لحدود المصادقة وقدرات `PolicyAuthority` وDTOs.
+pub struct AuthBoundaryRule;
+
+impl AstPassRule for AuthBoundaryRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(AuthBoundarySession::default())
+    }
+}
+
 /// Audits projection/slug boundaries, `PolicyAuthority` capabilities, extra raw-bool auth params,
 /// and primitive security policy enum/issuer guardrails via `syn` 2 AST.
 #[must_use]
 pub fn audit_auth_boundary(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let mut findings = Vec::new();
-    let mut seen_pa_impls: HashSet<&'static str> = HashSet::new();
-
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
-        Item::Struct(st) if !(skip_cfg_test && attrs_is_test_only(&st.attrs)) => {
-            check_struct_item(st, &mut findings);
-        }
-        Item::Fn(func) if !(skip_cfg_test && attrs_is_test_only(&func.attrs)) => {
-            check_can_edit_post_fn(&func.sig, &func.block, &mut findings);
-            check_evaluate_abac_fn(&func.sig, &func.block, None, &mut findings);
-            check_extra_bool_fn(&func.sig, &mut findings);
-        }
-        Item::Impl(imp) if !(skip_cfg_test && attrs_is_test_only(&imp.attrs)) => {
-            let owner = last_type_ident(&imp.self_ty).map(ident_to_owned_stripped);
-            if owner.as_deref() == Some("PolicyAuthority")
-                && let Some((_, trait_path, _)) = &imp.trait_
-                && let Some(last) = trait_path.segments.last()
-            {
-                let tname = if ident_eq_raw(&last.ident, "Copy") {
-                    Some("Copy")
-                } else if ident_eq_raw(&last.ident, "Clone") {
-                    Some("Clone")
-                } else {
-                    None
-                };
-                if let Some(tr) = tname
-                    && seen_pa_impls.insert(tr)
-                {
-                    push_ab(
-                        &mut findings,
-                        "policy_authority_copy_clone_impl",
-                        imp.impl_token.span.start().line.max(1),
-                        tr,
-                        format!(
-                            "security-drift lint: `struct PolicyAuthority` must not implement `{tr}`; authority capabilities must be non-copyable and non-cloneable"
-                        ),
-                    );
-                }
-            }
-            if owner.as_deref() == Some("HttpsIssuer")
-                && imp.trait_.is_none()
-                && impl_block_calls_expect(&imp.items)
-            {
-                push_ab(
-                    &mut findings,
-                    "https_issuer_expect",
-                    imp.impl_token.span.start().line.max(1),
-                    "HttpsIssuer",
-                    "security-drift lint: `impl HttpsIssuer` must not call `.expect(` inside accessors; slice pre-validated cached offsets instead",
-                );
-            }
-            for member in &imp.items {
-                if let ImplItem::Fn(m) = member
-                    && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
-                {
-                    check_can_edit_post_fn(&m.sig, &m.block, &mut findings);
-                    check_evaluate_abac_fn(&m.sig, &m.block, owner.as_deref(), &mut findings);
-                    check_extra_bool_fn(&m.sig, &mut findings);
-                }
-            }
-        }
-        _ => {}
-    });
-
-    findings
+    crate::run_ast_pass_rules(ctx, &[&AuthBoundaryRule])
 }

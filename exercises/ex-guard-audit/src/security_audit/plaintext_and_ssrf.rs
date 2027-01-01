@@ -1,10 +1,15 @@
 //! AST rules for plaintext secret / forgeable fingerprint guards, SSRF / HTTP/2 downgrade
 //! guardrails, pre-auth error zero-alloc checks, legacy `addr_of!`, and ReBAC visited-before-depth.
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_ident};
+use std::collections::HashMap;
+
+use ex_ast_core::ast::walker::AstEvent;
+use ex_ast_core::shared::{
+    expr_has_method_chain, format_tokens_display, ident_eq_raw, ident_to_owned_stripped,
+    macro_has_zero_arg_method, pat_mentions_any_ident, path_last_ident, path_last_ident_eq,
+    type_has_borrowed_lifetime, use_tree_mentions_any_ident, with_stripped_ident,
+};
 use proc_macro2::TokenTree;
-use quote::ToTokens;
 use syn::{
     Expr, Fields, GenericArgument, GenericParam, Item, PathArguments, ReturnType, Stmt, Type,
     Visibility,
@@ -12,28 +17,14 @@ use syn::{
 
 use super::plaintext_expr::{emit_ssrf_findings, inspect_plaintext_expr};
 use super::preauth_and_ssrf::{
-    check_h2_downgrade_fn, check_preauth_error_items, check_rebac_check_access,
-    collect_heap_aliases, is_test_only_event,
+    PreauthCandidate, check_h2_downgrade_fn, check_preauth_candidates, check_rebac_check_access,
+    collect_use_tree_aliases, is_preauth_error_name, preauth_candidate_from_enum,
+    preauth_candidate_from_struct, record_type_alias, resolve_heap_aliases,
 };
-use super::{SecurityAuditFinding, path_last};
+use super::{FindingSink, SecurityAuditFinding};
+use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 
 const AUDIT: &str = "plaintext_and_ssrf";
-
-pub(super) fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    out.push(SecurityAuditFinding {
-        audit: AUDIT,
-        kind,
-        line: line.max(1),
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
 
 pub(super) fn is_plaintext_len_prefixed_key(s: &str) -> bool {
     let mut w = [""; 6];
@@ -112,8 +103,8 @@ fn has_6_colon_placeholders(val: &str) -> bool {
     false
 }
 
-pub(super) fn check_format_macro(mac: &syn::Macro, out: &mut Vec<SecurityAuditFinding>) {
-    let Some(last) = path_last(&mac.path) else {
+pub(super) fn check_format_macro(mac: &syn::Macro, sink: &mut FindingSink<'_>) {
+    let Some(last) = path_last_ident(&mac.path) else {
         return;
     };
     if !ident_eq_raw(last, "format") {
@@ -122,11 +113,7 @@ pub(super) fn check_format_macro(mac: &syn::Macro, out: &mut Vec<SecurityAuditFi
     let line = last.span().start().line;
     let mut first_lit: Option<String> = None;
     let mut has_secret_arg = false;
-    let mut has_len_call = false;
-    let tokens_str = mac.tokens.to_string();
-    if tokens_str.contains(". len ()") || tokens_str.contains(".len()") {
-        has_len_call = true;
-    }
+    let has_len_call = macro_has_zero_arg_method(mac, "len");
     let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
         while !input.is_empty() {
             let tt: TokenTree = input.parse()?;
@@ -150,8 +137,7 @@ pub(super) fn check_format_macro(mac: &syn::Macro, out: &mut Vec<SecurityAuditFi
     });
     if let Some(fmt) = first_lit {
         if has_6_colon_placeholders(&fmt) && has_secret_arg {
-            push(
-                out,
+            sink.push(
                 "plaintext_len_prefixed_key",
                 line,
                 "format!",
@@ -159,8 +145,7 @@ pub(super) fn check_format_macro(mac: &syn::Macro, out: &mut Vec<SecurityAuditFi
             );
         }
         if is_forgeable_sig_fmt(&fmt) && has_len_call {
-            push(
-                out,
+            sink.push(
                 "forgeable_len_only_fingerprint",
                 line,
                 "format!",
@@ -222,7 +207,7 @@ fn expr_is_secret_len_to_bytes(expr: &Expr) -> bool {
 fn check_forgeable_one_liner_fn(
     sig: &syn::Signature,
     block: &syn::Block,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let name = ident_to_owned_stripped(&sig.ident);
     let stripped = name.strip_prefix("compute_").unwrap_or(&name);
@@ -239,15 +224,14 @@ fn check_forgeable_one_liner_fn(
     let Stmt::Expr(expr, None) = &block.stmts[0] else {
         return;
     };
-    let s = expr.to_token_stream().to_string();
-    let is_fmt_len = matches!(expr, Expr::Macro(em) if path_last(&em.mac.path).is_some_and(|id| ident_eq_raw(id, "format")))
-        && (s.contains(". len ()") || s.contains(".len()"));
-    let is_bytes_len = s.contains(". len () . to_le_bytes ()")
-        || s.contains(". len () . to_be_bytes ()")
-        || s.contains(". len () . to_ne_bytes ()");
+    let is_fmt_len = matches!(
+        expr,
+        Expr::Macro(em) if path_last_ident_eq(&em.mac.path, "format") && macro_has_zero_arg_method(&em.mac, "len")
+    );
+    let is_bytes_len =
+        expr_has_method_chain(expr, "len", &["to_le_bytes", "to_be_bytes", "to_ne_bytes"]);
     if is_fmt_len || is_bytes_len {
-        push(
-            out,
+        sink.push(
             "forgeable_len_only_fingerprint",
             sig.ident.span().start().line,
             name,
@@ -256,7 +240,7 @@ fn check_forgeable_one_liner_fn(
     }
 }
 
-fn check_format_set_cookie_sig(sig: &syn::Signature, out: &mut Vec<SecurityAuditFinding>) {
+fn check_format_set_cookie_sig(sig: &syn::Signature, sink: &mut FindingSink<'_>) {
     if !ident_eq_raw(&sig.ident, "format_set_cookie") {
         return;
     }
@@ -280,10 +264,9 @@ fn check_format_set_cookie_sig(sig: &syn::Signature, out: &mut Vec<SecurityAudit
     if !valid {
         let shown = match &sig.output {
             ReturnType::Default => "()".to_owned(),
-            ReturnType::Type(_, ty) => ty.to_token_stream().to_string(),
+            ReturnType::Type(_, ty) => format_tokens_display(ty),
         };
-        push(
-            out,
+        sink.push(
             "format_set_cookie_bad_ret",
             line,
             "format_set_cookie",
@@ -292,24 +275,54 @@ fn check_format_set_cookie_sig(sig: &syn::Signature, out: &mut Vec<SecurityAudit
     }
 }
 
-fn check_ex05_verify_sig(sig: &syn::Signature, is_pub: bool, out: &mut Vec<SecurityAuditFinding>) {
+fn is_ex05_verify_return_type(ty: &Type) -> bool {
+    let Type::Path(tp) = ty else {
+        return false;
+    };
+    if tp.qself.is_some() || tp.path.segments.len() != 1 {
+        return false;
+    }
+    let res_seg = &tp.path.segments[0];
+    if !ident_eq_raw(&res_seg.ident, "Result") {
+        return false;
+    }
+    let PathArguments::AngleBracketed(ab) = &res_seg.arguments else {
+        return false;
+    };
+    if ab.args.len() != 2 {
+        return false;
+    }
+    let GenericArgument::Type(Type::Path(ok_tp)) = &ab.args[0] else {
+        return false;
+    };
+    let GenericArgument::Type(Type::Path(err_tp)) = &ab.args[1] else {
+        return false;
+    };
+    if ok_tp.qself.is_some()
+        || ok_tp.path.segments.len() != 1
+        || !ident_eq_raw(&ok_tp.path.segments[0].ident, "VerifiedApiKey")
+    {
+        return false;
+    }
+    let PathArguments::AngleBracketed(ok_ab) = &ok_tp.path.segments[0].arguments else {
+        return false;
+    };
+    if !matches!(ok_ab.args.first(), Some(GenericArgument::Lifetime(_))) {
+        return false;
+    }
+    err_tp.qself.is_none()
+        && err_tp.path.segments.len() == 1
+        && ident_eq_raw(&err_tp.path.segments[0].ident, "ApiKeyError")
+        && err_tp.path.segments[0].arguments.is_empty()
+}
+
+fn check_ex05_verify_sig(sig: &syn::Signature, is_pub: bool, sink: &mut FindingSink<'_>) {
     if !is_pub || !ident_eq_raw(&sig.ident, "verify") {
         return;
     }
-    let ok = if let ReturnType::Type(_, ty) = &sig.output {
-        let compact: String = ty
-            .to_token_stream()
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        compact.starts_with("Result<VerifiedApiKey<'") && compact.ends_with(">,ApiKeyError>")
-    } else {
-        false
-    };
+    let ok = matches!(&sig.output, ReturnType::Type(_, ty) if is_ex05_verify_return_type(ty));
     if ok {
-        push(
-            out,
+        sink.push(
             "ex05_verify_sig_ok",
             sig.ident.span().start().line,
             "verify",
@@ -333,119 +346,119 @@ pub(super) struct SsrfState {
     pub(super) has_port_pin_parity: bool,
 }
 
-/// Audits plaintext secrets, forgeable fingerprints, SSRF/H2 downgrade, preauth error allocs,
-/// legacy `addr_of!`, and ReBAC `check_access` visited-before-depth.
-#[must_use]
-pub fn audit_plaintext_and_ssrf(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let file = ctx.parsed.file();
-    let mut ssrf = SsrfState::default();
+#[derive(Default)]
+struct PlaintextAndSsrfSession {
+    ssrf: SsrfState,
+    direct_aliases: HashMap<String, String>,
+    preauth_candidates: Vec<PreauthCandidate>,
+}
 
-    let aliases = collect_heap_aliases(file, skip_cfg_test);
-    check_preauth_error_items(file, skip_cfg_test, &aliases, &mut findings);
-
-    walk_file_prunable(file, false, |ev, _| {
-        if skip_cfg_test && is_test_only_event(&ev) {
-            return WalkAction::SkipChildren;
-        }
-        match ev {
-            AstEvent::Item(Item::Struct(st))
+impl<'ast> AstPassSession<'ast> for PlaintextAndSsrfSession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let mut sink = FindingSink::new(AUDIT, out);
+        match *ev {
+            AstEvent::Item(Item::Type(it)) => {
+                record_type_alias(it, &mut self.direct_aliases);
+            }
+            AstEvent::Item(Item::Enum(en)) => {
+                if is_preauth_error_name(&en.ident) {
+                    self.preauth_candidates
+                        .push(preauth_candidate_from_enum(en));
+                }
+            }
+            AstEvent::Item(Item::Struct(st)) => {
+                if is_preauth_error_name(&st.ident) {
+                    self.preauth_candidates
+                        .push(preauth_candidate_from_struct(st));
+                }
                 if ident_eq_raw(&st.ident, "VerifiedApiKey")
-                    && matches!(st.vis, Visibility::Public(_)) =>
-            {
-                let has_lt = st
-                    .generics
-                    .params
-                    .iter()
-                    .any(|p| matches!(p, GenericParam::Lifetime(_)));
-                let mut has_borrowed_lt = false;
-                let mut has_owned_string = false;
-                if let Fields::Named(named) = &st.fields {
-                    for f in &named.named {
-                        let ts = f.ty.to_token_stream().to_string();
-                        if ts.contains("& '") || ts.contains("&'") {
-                            has_borrowed_lt = true;
-                        }
-                        if matches!(&f.ty, Type::Path(tp) if path_last(&tp.path).is_some_and(|id| ident_eq_raw(id, "String")))
-                        {
-                            has_owned_string = true;
+                    && matches!(st.vis, Visibility::Public(_))
+                {
+                    let has_lt = st
+                        .generics
+                        .params
+                        .iter()
+                        .any(|p| matches!(p, GenericParam::Lifetime(_)));
+                    let mut has_borrowed_lt = false;
+                    let mut has_owned_string = false;
+                    if let Fields::Named(named) = &st.fields {
+                        for f in &named.named {
+                            if type_has_borrowed_lifetime(&f.ty) {
+                                has_borrowed_lt = true;
+                            }
+                            if matches!(&f.ty, Type::Path(tp) if path_last_ident_eq(&tp.path, "String"))
+                            {
+                                has_owned_string = true;
+                            }
                         }
                     }
-                }
-                if has_lt && has_borrowed_lt && !has_owned_string {
-                    push(
-                        &mut findings,
-                        "ex05_verified_api_key_ok",
-                        st.ident.span().start().line,
-                        "VerifiedApiKey",
-                        "valid",
-                    );
+                    if has_lt && has_borrowed_lt && !has_owned_string {
+                        sink.push(
+                            "ex05_verified_api_key_ok",
+                            st.ident.span().start().line,
+                            "VerifiedApiKey",
+                            "valid",
+                        );
+                    }
                 }
             }
             AstEvent::Item(Item::Fn(f)) => {
                 let name = ident_to_owned_stripped(&f.sig.ident);
                 let line = f.sig.ident.span().start().line;
                 match name.as_str() {
-                    "fetch_webhook_safely" => ssrf.has_fetch_webhook = true,
-                    "validate_pinned_webhook_target" => ssrf.has_validate_pinned = true,
-                    "validate_webhook_target" => ssrf.has_validate_webhook = true,
-                    "verify_pinned_url" => ssrf.has_verify_pinned_url = true,
+                    "fetch_webhook_safely" => self.ssrf.has_fetch_webhook = true,
+                    "validate_pinned_webhook_target" => self.ssrf.has_validate_pinned = true,
+                    "validate_webhook_target" => self.ssrf.has_validate_webhook = true,
+                    "verify_pinned_url" => self.ssrf.has_verify_pinned_url = true,
                     _ => {}
                 }
-                check_format_set_cookie_sig(&f.sig, &mut findings);
-                check_forgeable_one_liner_fn(&f.sig, &f.block, &mut findings);
-                check_ex05_verify_sig(
-                    &f.sig,
-                    matches!(f.vis, Visibility::Public(_)),
-                    &mut findings,
-                );
-                check_h2_downgrade_fn(&name, line, &f.block, &mut findings);
-                check_rebac_check_access(&name, line, &f.block, &mut findings);
+                check_format_set_cookie_sig(&f.sig, &mut sink);
+                check_forgeable_one_liner_fn(&f.sig, &f.block, &mut sink);
+                check_ex05_verify_sig(&f.sig, matches!(f.vis, Visibility::Public(_)), &mut sink);
+                check_h2_downgrade_fn(&name, line, &f.block, &mut sink);
+                check_rebac_check_access(&name, line, &f.block, &mut sink);
             }
             AstEvent::ImplItemFn(m) => {
                 let name = ident_to_owned_stripped(&m.sig.ident);
                 let line = m.sig.ident.span().start().line;
-                check_format_set_cookie_sig(&m.sig, &mut findings);
-                check_forgeable_one_liner_fn(&m.sig, &m.block, &mut findings);
-                check_ex05_verify_sig(
-                    &m.sig,
-                    matches!(m.vis, Visibility::Public(_)),
-                    &mut findings,
-                );
-                check_h2_downgrade_fn(&name, line, &m.block, &mut findings);
-                check_rebac_check_access(&name, line, &m.block, &mut findings);
+                check_format_set_cookie_sig(&m.sig, &mut sink);
+                check_forgeable_one_liner_fn(&m.sig, &m.block, &mut sink);
+                check_ex05_verify_sig(&m.sig, matches!(m.vis, Visibility::Public(_)), &mut sink);
+                check_h2_downgrade_fn(&name, line, &m.block, &mut sink);
+                check_rebac_check_access(&name, line, &m.block, &mut sink);
             }
             AstEvent::Item(Item::Use(iu)) => {
-                let s = iu.tree.to_token_stream().to_string();
-                if s.contains("reqwest") || s.contains("ClientBuilder") || s.contains("SocketAddr")
-                {
-                    ssrf.has_http_client_ctx = true;
+                collect_use_tree_aliases(&iu.tree, &mut self.direct_aliases);
+                if use_tree_mentions_any_ident(
+                    &iu.tree,
+                    &["reqwest", "ClientBuilder", "SocketAddr"],
+                ) {
+                    self.ssrf.has_http_client_ctx = true;
                 }
             }
             AstEvent::Stmt(Stmt::Local(loc)) => {
-                let pat_s = loc.pat.to_token_stream().to_string();
-                let is_sig_var = [
-                    "sig",
-                    "signature",
-                    "mac",
-                    "tag",
-                    "hmac",
-                    "digest",
-                    "fingerprint",
-                ]
-                .iter()
-                .any(|k| {
-                    pat_s
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .any(|tok| tok == *k)
-                });
+                let is_sig_var = pat_mentions_any_ident(
+                    &loc.pat,
+                    &[
+                        "sig",
+                        "signature",
+                        "mac",
+                        "tag",
+                        "hmac",
+                        "digest",
+                        "fingerprint",
+                    ],
+                );
                 if is_sig_var
                     && let Some(init) = &loc.init
                     && expr_is_secret_len_to_bytes(&init.expr)
                 {
-                    push(
-                        &mut findings,
+                    sink.push(
                         "forgeable_len_only_fingerprint",
                         loc.let_token.span.start().line,
                         "",
@@ -454,13 +467,12 @@ pub fn audit_plaintext_and_ssrf(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                 }
             }
             AstEvent::Stmt(Stmt::Macro(sm)) => {
-                check_format_macro(&sm.mac, &mut findings);
-                if let Some(last) = path_last(&sm.mac.path)
+                check_format_macro(&sm.mac, &mut sink);
+                if let Some(last) = path_last_ident(&sm.mac.path)
                     && with_stripped_ident(last, |m| matches!(m, "addr_of" | "addr_of_mut"))
                 {
                     let name = ident_to_owned_stripped(last);
-                    push(
-                        &mut findings,
+                    sink.push(
                         "rust2024_legacy_addr_of",
                         last.span().start().line,
                         format!("{name}!"),
@@ -469,13 +481,36 @@ pub fn audit_plaintext_and_ssrf(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                 }
             }
             AstEvent::Expr(expr) => {
-                inspect_plaintext_expr(expr, &mut findings, &mut ssrf);
+                inspect_plaintext_expr(expr, &mut sink, &mut self.ssrf);
             }
             _ => {}
         }
-        WalkAction::Continue
-    });
+    }
 
-    emit_ssrf_findings(&ssrf, &mut findings);
-    findings
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        let mut sink = FindingSink::new(AUDIT, out);
+        let aliases = resolve_heap_aliases(&self.direct_aliases);
+        check_preauth_candidates(&self.preauth_candidates, &aliases, &mut sink);
+        emit_ssrf_findings(&self.ssrf, &mut sink);
+    }
+}
+
+/// قاعدة [`AstPassRule`] أحادية التمرير لتدقيق الأسرار النصية والبصمات القابلة للتزوير وSSRF وH2 وReBAC.
+pub struct PlaintextAndSsrfRule;
+
+impl AstPassRule for PlaintextAndSsrfRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(PlaintextAndSsrfSession::default())
+    }
+}
+
+/// Audits plaintext secrets, forgeable fingerprints, SSRF/H2 downgrade, preauth error allocs,
+/// legacy `addr_of!`, and ReBAC `check_access` visited-before-depth.
+#[must_use]
+pub fn audit_plaintext_and_ssrf(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&PlaintextAndSsrfRule])
 }

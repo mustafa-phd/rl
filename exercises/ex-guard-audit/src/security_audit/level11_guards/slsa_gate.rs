@@ -14,7 +14,7 @@ use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ImplItem, Item, Lit, TraitItem, Type};
 
 use super::super::{expr_last_ident, line_of, pat_ident, walk_all_fn_bodies, walk_items_cfg};
-use crate::security_audit::{SecurityAuditFinding, contains_ascii_case_insensitive};
+use crate::security_audit::{FindingSink, SecurityAuditFinding, contains_ascii_case_insensitive};
 
 const SLSA_GATE_FN_NAMES: &[&str] = &[
     "attest",
@@ -186,7 +186,7 @@ fn caller_supplied_slsa_key_param(sig: &syn::Signature) -> Option<(String, usize
 fn collect_public_slsa_key_findings(
     items: &[Item],
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let mut report = |sig: &syn::Signature| {
         if let Some((param, line)) = caller_supplied_slsa_key_param(sig) {
@@ -194,7 +194,7 @@ fn collect_public_slsa_key_findings(
             let detail = format!(
                 "slsa-caller-key lint: public SLSA/attestation verification entrypoint `pub fn {fn_name}` accepts caller-supplied signing key parameter `{param}: &[u8]`; bind the verification key inside a private verifier struct or pinned trust root instead"
             );
-            push(findings, "slsa_caller_key", line, fn_name, detail);
+            sink.push("slsa_caller_key", line, fn_name, detail);
         }
     };
     walk_items_cfg(items, skip_cfg_test, &mut |item| match item {
@@ -294,44 +294,29 @@ use predicates::{
     expr_is_slsa_identity, expr_is_str_lit_or_var, is_slsa_gate_fn, macro_is_slsa_matches_gate,
 };
 
-fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: String,
-    detail: String,
-) {
-    out.push(SecurityAuditFinding {
-        audit: "level11_slsa_gate",
-        kind,
-        line,
-        item_name,
-        detail,
-    });
-}
-
 /// يدقّق بوابات SLSA/provenance عبر فحص عقد `syn::Expr` غير المقنّعة.
 #[must_use]
 pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
-    collect_generic_signing_key_findings(parsed, skip_cfg_test, &mut findings);
+    let mut sink = FindingSink::new("level11_slsa_gate", &mut findings);
+    collect_generic_signing_key_findings(parsed, skip_cfg_test, &mut sink);
     let opts = ItemWalkOptions::default()
         .with_skip_cfg_test(skip_cfg_test)
         .with_fn_blocks(false);
     walk_expanded_items(parsed, opts, &mut |item, walk_ctx| match item {
         Item::Fn(func) => {
-            check_fn_pae_and_dsse(&func.sig, &func.block, walk_ctx.use_table, &mut findings);
-            check_fn_jwt_clock(&func.sig, &func.block, walk_ctx.use_table, &mut findings);
+            check_fn_pae_and_dsse(&func.sig, &func.block, walk_ctx.use_table, &mut sink);
+            check_fn_jwt_clock(&func.sig, &func.block, walk_ctx.use_table, &mut sink);
         }
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !(skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
                 {
-                    check_fn_pae_and_dsse(&m.sig, &m.block, walk_ctx.use_table, &mut findings);
-                    check_fn_jwt_clock(&m.sig, &m.block, walk_ctx.use_table, &mut findings);
+                    check_fn_pae_and_dsse(&m.sig, &m.block, walk_ctx.use_table, &mut sink);
+                    check_fn_jwt_clock(&m.sig, &m.block, walk_ctx.use_table, &mut sink);
                 }
             }
         }
@@ -341,8 +326,8 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                     && !(skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs))
                     && let Some(blk) = &m.default
                 {
-                    check_fn_pae_and_dsse(&m.sig, blk, walk_ctx.use_table, &mut findings);
-                    check_fn_jwt_clock(&m.sig, blk, walk_ctx.use_table, &mut findings);
+                    check_fn_pae_and_dsse(&m.sig, blk, walk_ctx.use_table, &mut sink);
+                    check_fn_jwt_clock(&m.sig, blk, walk_ctx.use_table, &mut sink);
                 }
             }
         }
@@ -352,14 +337,14 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
         return findings;
     }
     let slsa_ctx = has_slsa_context(parsed, skip_cfg_test);
-    collect_public_slsa_key_findings(&parsed.file().items, skip_cfg_test, &mut findings);
+    collect_public_slsa_key_findings(&parsed.file().items, skip_cfg_test, &mut sink);
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
         if let Some((param_name, line)) = explicit_sig_bypass_bool_param(sig, parsed) {
             let fn_name = ident_to_owned_stripped(&sig.ident);
             let detail = format!(
                 "slsa-caller-gate lint: function `{fn_name}` accepts caller-supplied boolean signature/verification bypass parameter `{param_name}: bool` without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature instead"
             );
-            push(&mut findings, "slsa_caller_gate", line, fn_name, detail);
+            sink.push("slsa_caller_gate", line, fn_name, detail);
             return;
         }
         if block_has_slsa_crypto_verifier(block, parsed) {
@@ -429,7 +414,7 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             let detail = format!(
                 "slsa-caller-gate lint: SLSA/provenance gate `{fn_name}` promotes or verifies an artifact using only a caller-supplied boolean or plain string equality without cryptographic verification; verify an `HMAC-SHA256` or `Ed25519` signature bound to the artifact digest and issuer"
             );
-            push(&mut findings, "slsa_caller_gate", line, fn_name, detail);
+            sink.push("slsa_caller_gate", line, fn_name, detail);
         }
     });
     findings

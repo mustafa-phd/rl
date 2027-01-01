@@ -201,15 +201,14 @@ struct EbpfItemWalker<'idx, 'a> {
 impl EbpfItemWalker<'_, '_> {
     fn record(&mut self, line: usize, op_str: &str) {
         if self.seen_lines.insert(line) {
-            self.findings.push(SecurityAuditFinding {
-                audit: "ebpf_unchecked_data_add",
-                kind: "ebpf_unchecked_data_add",
+            super::FindingSink::new("ebpf_unchecked_data_add", self.findings).push(
+                "ebpf_unchecked_data_add",
                 line,
-                item_name: self.item.to_owned(),
-                detail: format!(
+                self.item,
+                format!(
                     "ebpf-bounds lint: unchecked `{op_str}` arithmetic on `ctx.data()` can overflow; use `checked_add(...)` before comparing against `ctx.data_end()`"
                 ),
-            });
+            );
         }
     }
 }

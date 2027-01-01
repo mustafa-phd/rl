@@ -45,7 +45,7 @@ pub(super) fn collect_use_item(
         visibility: format_visibility(&u.vis),
         start_line: adjust_line(span.start().line, line_offset),
         end_line: adjust_line(span.end().line, line_offset),
-        tree: normalize_tokens(&u.tree.to_token_stream().to_string()),
+        tree: normalize_tokens(&ex_ast_core::shared::format_tokens_display(&u.tree)),
         imported_names: imported,
         in_cfg_test: in_cfg_test || attrs_is_cfg_test_or_kani(&u.attrs),
         in_fn_body,

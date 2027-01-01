@@ -26,7 +26,6 @@ use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, ParsedSource, walk_macro_tokens};
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Stmt, TraitItem, Type};
 

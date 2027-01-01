@@ -5,45 +5,18 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, attrs_is_test_only, walk_expanded_items};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of, with_stripped_ident,
+    format_tokens_display, has_derive_attr, ident_eq_raw, ident_to_owned_stripped, last_type_ident,
+    line_of, type_mentions_ident, with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::{
     Fields, GenericParam, Item, ItemMod, ItemStruct, ItemTrait, Type, TypeParamBound, Visibility,
     WherePredicate,
 };
 
-fn meta_has_derive(meta: &syn::Meta, target: &str) -> bool {
-    let syn::Meta::List(ml) = meta else {
-        return false;
-    };
-    if ml.path.is_ident("derive") {
-        return ml
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|ps| {
-                ps.iter().any(|p| {
-                    p.segments
-                        .last()
-                        .is_some_and(|s| ident_eq_raw(&s.ident, target))
-                })
-            });
-    }
-    ml.path.is_ident("cfg_attr")
-        && ml
-            .parse_args_with(
-                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-            )
-            .is_ok_and(|ms| ms.iter().skip(1).any(|m| meta_has_derive(m, target)))
-}
-
-fn attrs_has_derive(attrs: &[syn::Attribute], target: &str) -> bool {
-    attrs.iter().any(|a| meta_has_derive(&a.meta, target))
-}
-
 use crate::AuditContext;
-use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
+
+const AUDIT: &str = "typestate_extra";
 
 const LEVEL20_AFFINE_TOKENS: &[&str] = &[
     "ZeroTrustAccessToken",
@@ -93,15 +66,15 @@ fn fields_have_pub(fields: &Fields) -> bool {
 }
 
 fn fields_mention_phantom_data(fields: &Fields) -> bool {
-    let check_ty = |ty: &Type| {
-        ty.to_token_stream()
-            .to_string()
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|tok| tok == "PhantomData")
-    };
     match fields {
-        Fields::Named(nf) => nf.named.iter().any(|f| check_ty(&f.ty)),
-        Fields::Unnamed(uf) => uf.unnamed.iter().any(|f| check_ty(&f.ty)),
+        Fields::Named(nf) => nf
+            .named
+            .iter()
+            .any(|f| type_mentions_ident(&f.ty, "PhantomData")),
+        Fields::Unnamed(uf) => uf
+            .unnamed
+            .iter()
+            .any(|f| type_mentions_ident(&f.ty, "PhantomData")),
         Fields::Unit => false,
     }
 }
@@ -208,35 +181,18 @@ fn is_public_unit_unset(st: &ItemStruct) -> bool {
     }
 }
 
-fn push_ts(
-    findings: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    findings.push(SecurityAuditFinding {
-        audit: "typestate_extra",
-        kind,
-        line,
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
 fn check_wave10c_struct(
     st: &ItemStruct,
     has_mod_boundary: bool,
     has_sealed_mod: bool,
     has_public_unit_unset: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let line = line_of(st.ident.span());
     with_stripped_ident(&st.ident, |name| {
         if name == "Builder" && has_type_params(&st.generics) {
             if !has_mod_boundary {
-                push_ts(
-                    findings,
+                sink.push(
                     "wave10c_builder_no_mod",
                     line,
                     name,
@@ -244,8 +200,7 @@ fn check_wave10c_struct(
                 );
             }
             if !has_sealed_mod {
-                push_ts(
-                    findings,
+                sink.push(
                     "wave10c_builder_no_sealed_mod",
                     line,
                     name,
@@ -254,8 +209,7 @@ fn check_wave10c_struct(
             } else {
                 let unbounded = unbounded_type_params(&st.generics);
                 if !unbounded.is_empty() {
-                    push_ts(
-                        findings,
+                    sink.push(
                         "wave10c_builder_unbounded",
                         line,
                         name,
@@ -267,8 +221,7 @@ fn check_wave10c_struct(
                 }
             }
             if has_public_unit_unset {
-                push_ts(
-                    findings,
+                sink.push(
                     "wave10c_public_unit_unset",
                     line,
                     "Unset",
@@ -281,8 +234,7 @@ fn check_wave10c_struct(
             && has_type_params(&st.generics)
             && let Some(pb) = find_private_bound_path(&st.generics)
         {
-            push_ts(
-                findings,
+            sink.push(
                 "wave10c_private_bounds",
                 line,
                 name,
@@ -292,13 +244,12 @@ fn check_wave10c_struct(
             );
         }
 
-        if attrs_has_derive(&st.attrs, "Default")
+        if has_derive_attr(&st.attrs, "Default")
             && has_type_params(&st.generics)
             && (fields_mention_phantom_data(&st.fields)
                 || (has_sealed_mod && has_any_bounded_type_param(&st.generics)))
         {
-            push_ts(
-                findings,
+            sink.push(
                 "wave10c_derive_default",
                 line,
                 name,
@@ -313,7 +264,7 @@ fn check_wave10c_struct(
                 .generics
                 .params
                 .iter()
-                .map(|p| p.to_token_stream().to_string())
+                .map(format_tokens_display)
                 .collect::<Vec<_>>()
                 .join(", ");
             let bounded = unbounded_type_params(&st.generics).is_empty();
@@ -325,11 +276,10 @@ fn check_wave10c_struct(
                         let inner_str = uf
                             .unnamed
                             .iter()
-                            .map(|f| f.to_token_stream().to_string())
+                            .map(format_tokens_display)
                             .collect::<Vec<_>>()
                             .join(", ");
-                        push_ts(
-                            findings,
+                        sink.push(
                             "sealed_order_tuple",
                             line,
                             name,
@@ -341,8 +291,7 @@ fn check_wave10c_struct(
                 }
                 Fields::Named(_) => {
                     if has_pub || !has_phantom || !bounded || !has_sealed_mod {
-                        push_ts(
-                            findings,
+                        sink.push(
                             "sealed_order_brace",
                             line,
                             name,
@@ -358,13 +307,12 @@ fn check_wave10c_struct(
     });
 }
 
-fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_affine_struct(st: &ItemStruct, sink: &mut FindingSink<'_>) {
     let line = line_of(st.ident.span());
     with_stripped_ident(&st.ident, |name| {
         if name == "LeasedJob" {
-            if attrs_has_derive(&st.attrs, "Clone") {
-                push_ts(
-                    findings,
+            if has_derive_attr(&st.attrs, "Clone") {
+                sink.push(
                     "leased_job_clone_derive",
                     line,
                     name,
@@ -372,8 +320,7 @@ fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>
                 );
             }
             if fields_have_pub(&st.fields) {
-                push_ts(
-                    findings,
+                sink.push(
                     "leased_job_pub_fields",
                     line,
                     name,
@@ -384,9 +331,8 @@ fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>
 
         if LEVEL20_AFFINE_TOKENS.contains(&name) {
             for forbidden in ["Copy", "Clone"] {
-                if attrs_has_derive(&st.attrs, forbidden) {
-                    push_ts(
-                        findings,
+                if has_derive_attr(&st.attrs, forbidden) {
+                    sink.push(
                         "level20_affine_copy_clone_derive",
                         line,
                         name,
@@ -399,8 +345,7 @@ fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>
         }
 
         if LEVEL20_PRIVATE_FIELD_TYPES.contains(&name) && fields_have_pub(&st.fields) {
-            push_ts(
-                findings,
+            sink.push(
                 "level20_private_fields",
                 line,
                 name,
@@ -412,11 +357,7 @@ fn check_affine_struct(st: &ItemStruct, findings: &mut Vec<SecurityAuditFinding>
     });
 }
 
-fn check_attested_tuple_in_mod(
-    m: &ItemMod,
-    skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
+fn check_attested_tuple_in_mod(m: &ItemMod, skip_cfg_test: bool, sink: &mut FindingSink<'_>) {
     with_stripped_ident(&m.ident, |mod_name| {
         if matches!(mod_name, "sealed" | "private") {
             return;
@@ -442,8 +383,7 @@ fn check_attested_tuple_in_mod(
             }
             with_stripped_ident(&st.ident, |name| {
                 if is_attested_name(name) {
-                    push_ts(
-                        findings,
+                    sink.push(
                         "sealed_attested_tuple_pub",
                         line_of(st.ident.span()),
                         name,
@@ -457,7 +397,7 @@ fn check_attested_tuple_in_mod(
     });
 }
 
-fn check_can_rw_trait(tr: &ItemTrait, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_can_rw_trait(tr: &ItemTrait, sink: &mut FindingSink<'_>) {
     if !matches!(tr.vis, Visibility::Public(_)) {
         return;
     }
@@ -469,8 +409,7 @@ fn check_can_rw_trait(tr: &ItemTrait, findings: &mut Vec<SecurityAuditFinding>) 
             matches!(b, TypeParamBound::Trait(tb) if tb.path.segments.last().is_some_and(|s| ident_eq_raw(&s.ident, "Sealed")))
         });
         if !has_sealed {
-            push_ts(
-                findings,
+            sink.push(
                 "sealed_can_rw_trait",
                 line_of(tr.ident.span()),
                 name,
@@ -511,30 +450,31 @@ pub fn audit_typestate_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding
     });
 
     let mut findings = Vec::new();
+    let mut sink = FindingSink::new(AUDIT, &mut findings);
     let mut seen_leased_clone_impl = false;
     let mut seen_l20_impls: HashSet<(&'static str, &'static str)> = HashSet::new();
 
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Struct(st) => {
             if !(skip_cfg_test && attrs_is_test_only(&st.attrs)) {
-                check_affine_struct(st, &mut findings);
+                check_affine_struct(st, &mut sink);
                 check_wave10c_struct(
                     st,
                     has_mod_boundary,
                     has_sealed_mod,
                     has_public_unit_unset,
-                    &mut findings,
+                    &mut sink,
                 );
             }
         }
         Item::Mod(m) => {
             if !(skip_cfg_test && attrs_is_test_only(&m.attrs)) {
-                check_attested_tuple_in_mod(m, skip_cfg_test, &mut findings);
+                check_attested_tuple_in_mod(m, skip_cfg_test, &mut sink);
             }
         }
         Item::Trait(tr) => {
             if !(skip_cfg_test && attrs_is_test_only(&tr.attrs)) {
-                check_can_rw_trait(tr, &mut findings);
+                check_can_rw_trait(tr, &mut sink);
             }
         }
         Item::Impl(imp) => {
@@ -557,8 +497,7 @@ pub fn audit_typestate_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding
                     && !seen_leased_clone_impl
                 {
                     seen_leased_clone_impl = true;
-                    push_ts(
-                        &mut findings,
+                    sink.push(
                         "leased_job_clone_impl",
                         line,
                         owner,
@@ -571,8 +510,7 @@ pub fn audit_typestate_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding
                         .find(|t| ident_eq_raw(&trait_last.ident, t))
                     && seen_l20_impls.insert((l20_tok, tr))
                 {
-                    push_ts(
-                        &mut findings,
+                    sink.push(
                         "level20_affine_copy_clone_impl",
                         line,
                         l20_tok,

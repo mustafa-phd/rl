@@ -5,13 +5,14 @@ use ex_ast_core::ast::walker::{
 };
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
-    with_stripped_ident,
+    type_has_ident_matching, type_mentions_ident, with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{Expr, Type, TypeParamBound, UseTree, Visibility, WherePredicate};
 
-use super::SecurityAuditFinding;
+use super::{FindingSink, SecurityAuditFinding};
+
+const AUDIT: &str = "primitive_facade";
 
 const FORBIDDEN_TOKEN_FACADE_FNS: &[&str] = &[
     "sign_jws_hs256",
@@ -32,22 +33,6 @@ const PRIMITIVE_ERASURE_KEYWORDS: &[&str] = &[
     "idempotencyerror",
     "sessionregistryerror",
 ];
-
-fn push_pf(
-    findings: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    findings.push(SecurityAuditFinding {
-        audit: "primitive_facade",
-        kind,
-        line,
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
 
 fn collect_use_leaf_names(tree: &UseTree, out: &mut Vec<String>) {
     match tree {
@@ -108,7 +93,7 @@ fn is_path_ending(expr: &Expr, a: &str, b: &str) -> bool {
         && ident_eq_raw(&segs[segs.len() - 1].ident, b)
 }
 
-fn check_cms_error_erasure(call: &syn::ExprCall, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_cms_error_erasure(call: &syn::ExprCall, sink: &mut FindingSink<'_>) {
     if !is_path_ending(&call.func, "CmsError", "Internal") {
         return;
     }
@@ -135,12 +120,11 @@ fn check_cms_error_erasure(call: &syn::ExprCall, findings: &mut Vec<SecurityAudi
         .iter()
         .any(|kw| tokens_lower.contains(kw))
     {
-        push_pf(
-            findings,
+        sink.push(
             "cms_error_erasure",
             line_of(call.span()),
-            "CmsError::Internal".to_owned(),
-            String::new(),
+            "CmsError::Internal",
+            "",
         );
     }
 }
@@ -177,7 +161,7 @@ fn audit_eddsa_verify_fn(
     block: &syn::Block,
     fn_line: usize,
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let mut seq = 0usize;
     let mut sig_ord: Option<usize> = None;
@@ -209,29 +193,16 @@ fn audit_eddsa_verify_fn(
         (Some(_), Some(_)) => "header_before_sig",
         _ => "missing_calls",
     };
-    push_pf(
-        findings,
-        "eddsa_verify_fn_state",
-        fn_line,
-        "verify_jwt_eddsa".to_owned(),
-        state.to_owned(),
-    );
+    sink.push("eddsa_verify_fn_state", fn_line, "verify_jwt_eddsa", state);
 }
 
-fn audit_enum_primitive_facade(en: &syn::ItemEnum, findings: &mut Vec<SecurityAuditFinding>) {
+fn audit_enum_primitive_facade(en: &syn::ItemEnum, sink: &mut FindingSink<'_>) {
     with_stripped_ident(&en.ident, |name| {
         if name == "AllowedMime" || name == "AllowedImageMime" {
-            push_pf(
-                findings,
-                "mirrored_mime_enum",
-                line_of(en.ident.span()),
-                name,
-                "",
-            );
+            sink.push("mirrored_mime_enum", line_of(en.ident.span()), name, "");
         }
         if name == "TokenError" && matches!(en.vis, Visibility::Public(_)) {
-            push_pf(
-                findings,
+            sink.push(
                 "forbidden_token_error_wrapper",
                 line_of(en.ident.span()),
                 name,
@@ -248,13 +219,7 @@ fn audit_enum_primitive_facade(en: &syn::ItemEnum, findings: &mut Vec<SecurityAu
                 {
                     with_stripped_ident(&last.ident, |ty_name| {
                         if CMS_TYPED_FROM_ERRORS.contains(&ty_name) {
-                            push_pf(
-                                findings,
-                                "cms_typed_from_variant",
-                                line_of(f.span()),
-                                ty_name,
-                                name,
-                            );
+                            sink.push("cms_typed_from_variant", line_of(f.span()), ty_name, name);
                         }
                     });
                 }
@@ -269,17 +234,17 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
     let file = ctx.parsed.file();
     let skip_cfg_test = ctx.skip_cfg_test();
     let mut findings = Vec::new();
+    let mut sink = FindingSink::new(AUDIT, &mut findings);
 
     let _ = walk_file_prunable(file, false, |ev, _| {
         match ev {
             AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
                 return WalkAction::SkipChildren;
             }
-            AstEvent::ItemEnum(en) => audit_enum_primitive_facade(en, &mut findings),
+            AstEvent::ItemEnum(en) => audit_enum_primitive_facade(en, &mut sink),
             AstEvent::ItemStruct(st) => {
                 for f in &st.fields {
-                    let ty_str = f.ty.to_token_stream().to_string();
-                    if !ty_str.contains("BoundedTtlStore") {
+                    if !type_mentions_ident(&f.ty, "BoundedTtlStore") {
                         continue;
                     }
                     let fname = f
@@ -287,12 +252,10 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
                         .as_ref()
                         .map(ident_to_owned_stripped)
                         .unwrap_or_default();
-                    let mentions_session = ty_str
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .any(|tok| tok.contains("Session"));
+                    let mentions_session =
+                        type_has_ident_matching(&f.ty, &mut |tok| tok.contains("Session"));
                     if fname == "sessions" || mentions_session {
-                        push_pf(
-                            &mut findings,
+                        sink.push(
                             "bespoke_session_ttl",
                             line_of(st.ident.span()),
                             ident_to_owned_stripped(&st.ident),
@@ -303,12 +266,11 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             }
             AstEvent::ItemUse(u) if matches!(u.vis, Visibility::Public(_)) => {
                 if use_tree_reexports_cms_error(&u.tree) {
-                    push_pf(
-                        &mut findings,
+                    sink.push(
                         "cms_error_core_reexport",
                         line_of(u.use_token.span),
-                        "CmsError".to_owned(),
-                        String::new(),
+                        "CmsError",
+                        "",
                     );
                 }
                 if let UseTree::Path(p) = &u.tree
@@ -317,12 +279,11 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
                     let mut syms = Vec::new();
                     collect_use_leaf_names(&p.tree, &mut syms);
                     for sym in syms {
-                        push_pf(
-                            &mut findings,
+                        sink.push(
                             "pub_use_token_primitives_sym",
                             line_of(u.use_token.span),
                             sym,
-                            String::new(),
+                            "",
                         );
                     }
                 }
@@ -330,8 +291,7 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             AstEvent::ItemFn(f) if matches!(f.vis, Visibility::Public(_)) => {
                 with_stripped_ident(&f.sig.ident, |name| {
                     if FORBIDDEN_TOKEN_FACADE_FNS.contains(&name) {
-                        push_pf(
-                            &mut findings,
+                        sink.push(
                             "forbidden_token_facade_fn",
                             line_of(f.sig.ident.span()),
                             name,
@@ -343,7 +303,7 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
                             &f.block,
                             line_of(f.sig.ident.span()),
                             skip_cfg_test,
-                            &mut findings,
+                            &mut sink,
                         );
                     }
                 });
@@ -351,15 +311,14 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             AstEvent::ItemTrait(tr)
                 if matches!(tr.vis, Visibility::Public(_)) && trait_has_sealed_supertrait(tr) =>
             {
-                push_pf(
-                    &mut findings,
+                sink.push(
                     "sealed_pub_trait",
                     line_of(tr.ident.span()),
                     ident_to_owned_stripped(&tr.ident),
-                    String::new(),
+                    "",
                 );
             }
-            AstEvent::Expr(Expr::Call(c)) => check_cms_error_erasure(c, &mut findings),
+            AstEvent::Expr(Expr::Call(c)) => check_cms_error_erasure(c, &mut sink),
             _ => {}
         }
         WalkAction::Continue

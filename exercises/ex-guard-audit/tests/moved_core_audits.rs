@@ -490,3 +490,97 @@ fn self_audit_rejects_synthetic_with_cfg_wrapper_and_ast_core_audit_mod() {
     assert_eq!(kfindings[0].kind, "forbidden_ast_core_audit_module");
     assert_eq!(kfindings[0].item_name, "safety");
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn multiplexed_ast_pass_rules_match_standalone_audits_for_both_cfg_policies() {
+    use ex_guard_audit::{
+        AstPassRule, AuditContext, AuthBoundaryRule, GuardHygieneExtraRule, MonotonicCounterRule,
+        ParityAndBoundsRule, PlaintextAndSsrfRule, SecurityAuditFinding, audit_auth_boundary,
+        audit_guard_hygiene_extra, audit_monotonic_counter_arithmetic, audit_parity_and_bounds,
+        audit_plaintext_and_ssrf, run_ast_pass_rules,
+    };
+
+    let sample = r#"
+use reqwest::ClientBuilder;
+
+pub enum AuthError {
+    Bad(String),
+}
+
+pub fn check_admin(is_admin: bool) -> bool {
+    if is_admin {
+        return true;
+    }
+    false
+}
+
+pub fn bad_secret_fmt(secret: &str) -> String {
+    format!("sig={}", secret.len())
+}
+
+pub fn bad_counter(counter: &mut u64) {
+    *counter = counter.saturating_add(1);
+}
+
+pub fn bad_unsafe_and_debug() {
+    unsafe { let _ = 1; }
+    let _ = format!("{:?}", "secret");
+}
+
+pub fn verify(x: &[u8]) -> bool {
+    let _ = std::ptr::addr_of!(x);
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    pub fn test_only_counter(c: &mut u64) {
+        *c = c.wrapping_add(1);
+    }
+    pub fn test_only_unsafe() {
+        unsafe { let _ = 2; }
+    }
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(sample).expect("parse sample");
+    let rules: &[&'static dyn AstPassRule] = &[
+        &AuthBoundaryRule,
+        &GuardHygieneExtraRule,
+        &MonotonicCounterRule,
+        &ParityAndBoundsRule,
+        &PlaintextAndSsrfRule,
+    ];
+
+    let sort_key = |f: &SecurityAuditFinding| {
+        (
+            f.audit,
+            f.kind,
+            f.line,
+            f.item_name.clone(),
+            f.detail.clone(),
+        )
+    };
+
+    for policy in [CfgTestPolicy::IncludeTests, CfgTestPolicy::SkipTests] {
+        let ctx = AuditContext::with_cfg(&parsed, policy);
+        let mut multiplexed = run_ast_pass_rules(&ctx, rules);
+        let mut standalone = Vec::new();
+        standalone.extend(audit_auth_boundary(&ctx));
+        standalone.extend(audit_guard_hygiene_extra(&ctx));
+        standalone.extend(audit_monotonic_counter_arithmetic(&ctx));
+        standalone.extend(audit_parity_and_bounds(&ctx));
+        standalone.extend(audit_plaintext_and_ssrf(&ctx));
+
+        multiplexed.sort_by_key(sort_key);
+        standalone.sort_by_key(sort_key);
+        assert_eq!(
+            multiplexed, standalone,
+            "multiplexed AstPassRule output diverged from standalone audits for {policy:?}"
+        );
+        assert!(
+            !multiplexed.is_empty(),
+            "expected non-empty findings for parity test under {policy:?}"
+        );
+    }
+}

@@ -13,7 +13,7 @@ use syn::{Expr, Item};
 use super::policy_ttl::{audit_ttl_consumer_hygiene, scan_empty_zeroize_on_drop_without_drop};
 use super::{WalkNode, line_of, type_root_ident_str, walk_expanded_nodes_with_ctx};
 use crate::security_audit::SecurityAuditFinding;
-use crate::security_audit::helpers::type_mentions_any_ident;
+use crate::security_audit::helpers::type_mentions_any_ident_with_aliases;
 
 const PANIC_MACROS: &[&str] = &[
     "panic",
@@ -65,20 +65,22 @@ fn check_ttl_struct_field(
     resolver: &ex_ast_core::shared::LocalTypeResolver<'_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let has_blinder = type_mentions_any_ident(&f.ty, &["KeyBlinder"], walk_ctx.aliases)
-        || resolver.type_resolves_to_ident_with_aliases(
-            &f.ty,
-            "KeyBlinder",
-            walk_ctx.mod_path,
-            walk_ctx.aliases,
-        );
-    let has_store = type_mentions_any_ident(&f.ty, &["KeyedTtlStore"], walk_ctx.aliases)
-        || resolver.type_resolves_to_ident_with_aliases(
-            &f.ty,
-            "KeyedTtlStore",
-            walk_ctx.mod_path,
-            walk_ctx.aliases,
-        );
+    let has_blinder =
+        type_mentions_any_ident_with_aliases(&f.ty, &["KeyBlinder"], walk_ctx.aliases)
+            || resolver.type_resolves_to_ident_with_aliases(
+                &f.ty,
+                "KeyBlinder",
+                walk_ctx.mod_path,
+                walk_ctx.aliases,
+            );
+    let has_store =
+        type_mentions_any_ident_with_aliases(&f.ty, &["KeyedTtlStore"], walk_ctx.aliases)
+            || resolver.type_resolves_to_ident_with_aliases(
+                &f.ty,
+                "KeyedTtlStore",
+                walk_ctx.mod_path,
+                walk_ctx.aliases,
+            );
     let needs_missing = has_blinder && !has_zeroize_on_drop;
     let needs_pub = matches!(f.vis, syn::Visibility::Public(_)) && (has_blinder || has_store);
     if !needs_missing && !needs_pub {
@@ -146,7 +148,7 @@ pub fn audit_ttl_store_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             Item::Struct(st)
                 if !is_consumer
                     && st.fields.iter().any(|f| {
-                        type_mentions_any_ident(
+                        type_mentions_any_ident_with_aliases(
                             &f.ty,
                             &["KeyedTtlStore", "KeyBlinder"],
                             walk_ctx.aliases,
