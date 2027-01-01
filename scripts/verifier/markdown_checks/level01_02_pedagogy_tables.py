@@ -30,6 +30,9 @@ from .bincode_ban_markdown import (
 
 
 _PEDAGOGICAL_L1_1_PREMATURE_STACK_RE = re.compile(r"(?:\bStack\b|المكد[ّ]?س)")
+_PEDAGOGICAL_L1_1_PREMATURE_HEADER_INTERNALS_RE = re.compile(
+    r"(?:`?ptr`?\s*[,،]\s*`?len`?\s*[,،]\s*`?cap`?|24\s*بايت(?:ًا|ا)?)"
+)
 
 
 _PEDAGOGICAL_L1_2_LOOP_RE = re.compile(r"\bloop\b")
@@ -83,6 +86,9 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "arrays": re.compile(r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I),
             "tuples": re.compile(r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I),
             "memory_model": re.compile(r"^##\s+.*(?:\bStack\b|المكد[ّ]?س)", re.I),
+            "memory_appendix": re.compile(
+                r"^##\s+قسم متقدم يمكن تخطيه:.*(?:تفاصيل الذاكرة|size_of|Turbofish)", re.I
+            ),
             "turbofish": re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I),
             "cargo_run": HOW_TO_RUN_H2_RE,
         },
@@ -180,6 +186,13 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 "memory_model",
                 _PEDAGOGICAL_L1_1_PREMATURE_STACK_RE,
                 "prose mentions `{match}` before Section 7 introduces Stack vs Heap",
+                check_code=False,
+                check_prose=True,
+            ),
+            _PedagogyGatedRule(
+                "memory_appendix",
+                _PEDAGOGICAL_L1_1_PREMATURE_HEADER_INTERNALS_RE,
+                "prose exposes premature 24-byte `(ptr, len, cap)` header internals (`{match}`) before the optional memory-layout appendix",
                 check_code=False,
                 check_prose=True,
             ),

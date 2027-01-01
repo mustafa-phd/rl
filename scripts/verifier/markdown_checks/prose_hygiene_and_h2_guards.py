@@ -31,6 +31,12 @@ _PRIMITIVE_PARSE_RE = re.compile(
     r"(bool|char|f16|f32|f64|f128|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)"
     r"::parse\b"
 )
+_LEGACY_WORKSHEET_LABELS = (
+    "**المشكلة في جملة:**",
+    "**تشبيه حسي واضح:**",
+    "**كود قصير:**",
+)
+_RIGID_STEP_HEADING_RE = re.compile(r"^\s*###\s+(?:[أ-ي]\)\s*)?الخطوة\s+\d+\b")
 
 
 def _resolve_rel_posix(
@@ -187,8 +193,35 @@ def verify_no_primitive_parse_in_prose(
             )
 
 
+def verify_no_legacy_worksheet_scaffolding(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Reject mechanical Levels 1-5 worksheet labels and rigid `### ... الخطوة N` headings."""
+    rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
+        for label in _LEGACY_WORKSHEET_LABELS:
+            if label in line:
+                errors.append(
+                    f"{rel}:{line_no}: legacy-worksheet-scaffolding lint: mechanical label "
+                    f"`{label}` is disallowed; rewrite into cohesive CS50-style Arabic prose"
+                )
+        if _RIGID_STEP_HEADING_RE.match(line):
+            errors.append(
+                f"{rel}:{line_no}: rigid-step-heading lint: rigid numbered step heading "
+                f"`{line.strip()}` is disallowed; use a descriptive concept-based heading"
+            )
+
+
 __all__ = [
     "verify_h2_numbering_continuity",
+    "verify_no_legacy_worksheet_scaffolding",
     "verify_no_primitive_parse_in_prose",
     "verify_no_zwnj_in_glossary_json",
     "verify_no_zwnj_in_markdown",
