@@ -353,9 +353,6 @@ needles = ["struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);"]
 wrapper = "run_fn_return"
 return_expr = "pair"
 return_ty = "(String, u8)"
-replacements = [
-  ["println!(\"pair={:?}\", (unsafe { first.assume_init() }, second));", "let pair = (unsafe { first.assume_init() }, second);\nprintln!(\"pair={pair:?}\");"],
-]
 
 [[snippet]]
 module = "l74_cleanup_flag_unwind"

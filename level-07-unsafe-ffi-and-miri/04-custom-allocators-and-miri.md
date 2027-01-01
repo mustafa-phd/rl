@@ -108,7 +108,8 @@ let guard = StageGuard(&mut first);
 let second = 7u8; // عند panic هنا يُسقط StageGuard قيمة `first` تلقائيًا
 mem::forget(guard);
 // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
-println!("pair={:?}", (unsafe { first.assume_init() }, second));
+let pair = (unsafe { first.assume_init() }, second);
+println!("pair={pair:?}");
 // pair=("ok", 7)
 ```
 
