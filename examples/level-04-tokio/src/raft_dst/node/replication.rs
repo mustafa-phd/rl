@@ -16,7 +16,7 @@ impl RaftNode {
     ) {
         let read_round = match &mut self.role_state {
             RoleState::Leader(leader) => {
-                leader.heartbeat_deadline = clock.now() + HEARTBEAT_INTERVAL;
+                leader.heartbeat_deadline = clock.try_deadline_after(HEARTBEAT_INTERVAL).ok();
                 leader.read_round
             }
             _ => return,
@@ -35,7 +35,7 @@ impl RaftNode {
                     self.id,
                     peer,
                     Rpc::InstallSnapshot {
-                        term: self.current_term,
+                        term: self.current_term.current(),
                         leader_id: self.id,
                         last_included_index: self.snapshot_index,
                         last_included_term: self.snapshot_term,
@@ -70,7 +70,7 @@ impl RaftNode {
                 self.id,
                 peer,
                 Rpc::AppendEntries {
-                    term: self.current_term,
+                    term: self.current_term.current(),
                     leader_id: self.id,
                     prev_log_index,
                     prev_log_term,
@@ -114,7 +114,7 @@ impl RaftNode {
         let mut new_commit = None;
         for idx in (start..=self.last_log_index()).rev() {
             // قاعدة Raft §5.4.2: لا يلتزم القائد مباشرةً إلا بمداخل من دورته الحالية
-            if self.term_at(idx) != Some(self.current_term) {
+            if self.term_at(idx) != Some(self.current_term.current()) {
                 continue;
             }
             let replicated = 1 + self
@@ -143,12 +143,18 @@ impl RaftNode {
         let now = clock.now();
         match &self.role_state {
             RoleState::Follower | RoleState::PreCandidate { .. } | RoleState::Candidate { .. } => {
-                if now >= self.election_deadline {
+                if self
+                    .election_deadline
+                    .is_some_and(|deadline| now >= deadline.as_ticks())
+                {
                     self.start_pre_vote(clock, rng, net, trace);
                 }
             }
             RoleState::Leader(leader) => {
-                if now >= leader.heartbeat_deadline {
+                if leader
+                    .heartbeat_deadline
+                    .is_some_and(|deadline| now >= deadline.as_ticks())
+                {
                     self.broadcast_append_entries(clock, net);
                 }
             }
@@ -247,7 +253,7 @@ impl RaftNode {
             self.id,
             to,
             Rpc::AppendEntriesReply {
-                term: self.current_term,
+                term: self.current_term.current(),
                 success,
                 match_index,
                 read_round,
@@ -260,7 +266,7 @@ impl RaftNode {
             self.id,
             to,
             Rpc::InstallSnapshotReply {
-                term: self.current_term,
+                term: self.current_term.current(),
                 match_index,
             },
         );
@@ -271,10 +277,10 @@ impl RaftNode {
         term: u64,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) -> bool {
-        if term > self.current_term {
+        if term > self.current_term.current() {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
         }
-        if term < self.current_term {
+        if term < self.current_term.current() {
             return false;
         }
         self.role_state = RoleState::Follower;
@@ -374,11 +380,12 @@ impl RaftNode {
         read_round: u64,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
-        if term > self.current_term {
+        let current_term = self.current_term.current();
+        if term > current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
             return;
         }
-        if term != self.current_term || from.get() >= self.cluster_size {
+        if term != current_term || from.get() >= self.cluster_size {
             return;
         }
         if success {
@@ -388,7 +395,7 @@ impl RaftNode {
             let quorum = self.quorum();
             let committed_in_term = self.has_committed_in_current_term();
             let commit_index = self.commit_index;
-            let current_term = self.current_term;
+            let current_term = self.current_term.current();
             if let RoleState::Leader(ref mut leader) = self.role_state
                 && read_round > 0
                 && read_round == leader.read_round
@@ -459,9 +466,10 @@ impl RaftNode {
         match_index: usize,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
-        if term > self.current_term {
+        let current_term = self.current_term.current();
+        if term > current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
-        } else if term == self.current_term && from.get() < self.cluster_size {
+        } else if term == current_term && from.get() < self.cluster_size {
             self.record_follower_match(from, match_index, ctx);
         }
     }

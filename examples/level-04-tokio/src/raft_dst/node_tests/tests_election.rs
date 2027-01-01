@@ -7,7 +7,7 @@ fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
 
     // العقدة 0 تصبح قائدًا في الدورة 1 وتلتزم بمدخل No-Op وتؤكد جولة القراءة 1
     let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
-    node.current_term = 1;
+    node.current_term = CheckedMonotonicCounter::new(1);
     node.become_leader(&clock, &mut net, &mut trace);
     let round_t1 = node
         .begin_read_fence(&clock, &mut net)
@@ -34,7 +34,7 @@ fn bug_b_reelected_leader_rejects_stale_read_round_across_terms() {
     node.step_down(2, &clock, &mut rng, &mut trace);
     assert!(!node.is_read_fence_confirmed(1));
 
-    node.current_term = 3;
+    node.current_term = CheckedMonotonicCounter::new(3);
     node.become_leader(&clock, &mut net, &mut trace);
     // حتى بعد التزام No-Op للدورة 3، يجب أن تبقى جولة الدورة 1 مرفوضة حتى يؤكد نصاب الدورة 3 جولة جديدة
     node.handle_rpc(
@@ -87,7 +87,7 @@ fn stale_failed_append_entries_reply_does_not_regress_next_index_below_match_ind
     let (clock, mut rng, mut net, mut trace) = test_sim_env(404);
 
     let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
-    node.current_term = 1;
+    node.current_term = CheckedMonotonicCounter::new(1);
     node.become_leader(&clock, &mut net, &mut trace);
     assert_eq!(
         node.append_client_command("cmd-1".to_string(), &clock, &mut net, &mut trace),
@@ -188,7 +188,7 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
 
     // التحقق أولًا من أن معالج PreVoteRequest يُعيد صدى next_term داخل PreVoteResponse
     let mut peer = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
-    peer.current_term = 1;
+    peer.current_term = CheckedMonotonicCounter::new(1);
     peer.handle_rpc(
         nid(0),
         Rpc::PreVoteRequest(PreVoteRequest {
@@ -215,10 +215,10 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
 
     // العقدة 0 تقدّمت إلى الدورة 2 وتبدأ تصويتًا مسبقًا للدورة التالية (next_term = 3)
     let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
-    node.current_term = 2;
+    node.current_term = CheckedMonotonicCounter::new(2);
     node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
     assert_eq!(node.role(), Role::PreCandidate);
-    assert_eq!(node.current_term, 2);
+    assert_eq!(node.current_term(), 2);
     assert!(matches!(
         node.role_state,
         RoleState::PreCandidate { pre_votes_received }
@@ -244,7 +244,8 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
         "stale PreVoteResponse with earlier next_term must not start an election"
     );
     assert_eq!(
-        node.current_term, 2,
+        node.current_term(),
+        2,
         "stale PreVoteResponse must not increment current_term"
     );
     assert!(
@@ -270,7 +271,7 @@ fn stale_prevote_response_from_earlier_next_term_is_ignored() {
         &mut trace,
     );
     assert_eq!(node.role(), Role::Candidate);
-    assert_eq!(node.current_term, 3);
+    assert_eq!(node.current_term(), 3);
 
     assert_single_node_start_pre_vote_elects_leader_and_commits_noop_immediately();
 }
@@ -295,7 +296,7 @@ fn broadcast_shares_arc_suffix_slices_and_snapshots_across_peers() {
     let (clock, mut rng, mut net, mut trace) = test_sim_env(505);
 
     let mut leader = RaftNode::try_new(nid(0), 4, &clock, &mut rng).expect("valid node");
-    leader.current_term = 1;
+    leader.current_term = CheckedMonotonicCounter::new(1);
     leader.become_leader(&clock, &mut net, &mut trace);
     let _ = drain_ready(&mut net, 1);
 
@@ -515,7 +516,7 @@ fn assert_single_node_read_fence_still_requires_commit_in_current_term() {
 fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
     let (clock, mut rng, mut net, mut trace) = test_sim_env(9092);
     let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
-    node.current_term = 2;
+    node.current_term = CheckedMonotonicCounter::new(2);
     node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
     assert_eq!(node.role(), Role::PreCandidate);
 
@@ -530,7 +531,7 @@ fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
         }
     }
     assert_eq!(node.role(), Role::PreCandidate);
-    assert_eq!(node.current_term, 2);
+    assert_eq!(node.current_term(), 2);
     assert!(matches!(
         node.role_state,
         RoleState::PreCandidate { pre_votes_received }
@@ -544,7 +545,7 @@ fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
     };
     node.handle_rpc(nid(1), valid_pre, &clock, &mut rng, &mut net, &mut trace);
     assert_eq!(node.role(), Role::Candidate);
-    assert_eq!(node.current_term, 3);
+    assert_eq!(node.current_term(), 3);
 
     for foreign in [nid(3), nid(9)] {
         for (term, vote_granted) in [(100, false), (3, true)] {
@@ -553,7 +554,7 @@ fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
         }
     }
     assert_eq!(node.role(), Role::Candidate);
-    assert_eq!(node.current_term, 3);
+    assert_eq!(node.current_term(), 3);
     assert!(matches!(
         node.role_state,
         RoleState::Candidate { votes_received }
@@ -566,5 +567,5 @@ fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
     };
     node.handle_rpc(nid(2), valid_vote, &clock, &mut rng, &mut net, &mut trace);
     assert_eq!(node.role(), Role::Leader);
-    assert_eq!(node.current_term, 3);
+    assert_eq!(node.current_term(), 3);
 }

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
+use ttl_store::{BoundedTtlStore, CheckedMonotonicCounter, OverflowPolicy, TtlEntry};
 use zeroize::ZeroizeOnDrop;
 
 const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
@@ -24,6 +24,8 @@ pub enum ReservationError {
     StatePoisoned,
     #[error("OS CSPRNG unavailable while initializing reservation guard")]
     RngUnavailable,
+    #[error("reservation sequence counter exhausted (u64::MAX)")]
+    SequenceExhausted,
 }
 
 /// نتيجة حجز رصيد متكافئ (`Idempotent`).
@@ -38,7 +40,7 @@ pub enum ReservationOutcome {
 #[derive(Debug)]
 struct GuardState {
     remaining: u64,
-    next_seq: u64,
+    next_seq: CheckedMonotonicCounter,
     seen_keys: BoundedTtlStore<BlindedKey<ReservationKeyDomain>, u64>,
 }
 
@@ -83,7 +85,7 @@ impl IdempotentReservationGuard {
             blinder,
             state: Mutex::new(GuardState {
                 remaining: initial_balance,
-                next_seq: 1,
+                next_seq: CheckedMonotonicCounter::new(1),
                 seen_keys,
             }),
         })
@@ -117,8 +119,10 @@ impl IdempotentReservationGuard {
                 if amount > state.remaining {
                     return Err(ReservationError::LimitOverrun);
                 }
-                let seq = state.next_seq;
-                state.next_seq = state.next_seq.saturating_add(1);
+                let seq = state
+                    .next_seq
+                    .try_next()
+                    .map_err(|_| ReservationError::SequenceExhausted)?;
                 state.remaining -= amount;
                 let _ = vac.insert(amount, seq);
                 Ok(ReservationOutcome::Reserved {
@@ -207,5 +211,36 @@ mod tests {
         let rendered = format!("{guard:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("res-secret-key-1"));
+    }
+
+    #[test]
+    fn reservation_guard_sequence_fails_closed_at_u64_max_without_mutating_remaining() {
+        let guard = IdempotentReservationGuard::try_with_max_keys(100, 4).unwrap();
+        {
+            let mut state = guard.state.lock().unwrap();
+            state.next_seq = CheckedMonotonicCounter::new(u64::MAX - 1);
+        }
+
+        // At u64::MAX - 1, reserve succeeds and advances next_seq to u64::MAX.
+        assert_eq!(
+            guard.reserve("k-near-max", 30),
+            Ok(ReservationOutcome::Reserved { remaining: 70 })
+        );
+        assert_eq!(guard.remaining(), Ok(70));
+        assert_eq!(guard.tracked_keys_len(), Ok(1));
+
+        // Replaying an existing key still works without allocating a new sequence number.
+        assert_eq!(
+            guard.reserve("k-near-max", 30),
+            Ok(ReservationOutcome::Replayed { remaining: 70 })
+        );
+
+        // At u64::MAX, a new reservation fails closed with SequenceExhausted and leaves remaining unchanged.
+        assert_eq!(
+            guard.reserve("k-overflow", 20),
+            Err(ReservationError::SequenceExhausted)
+        );
+        assert_eq!(guard.remaining(), Ok(70));
+        assert_eq!(guard.tracked_keys_len(), Ok(1));
     }
 }

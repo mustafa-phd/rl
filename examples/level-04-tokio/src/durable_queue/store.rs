@@ -166,7 +166,7 @@ impl DurableJobStore {
                         return Ok(EnqueueOutcome::Duplicate(existing_id));
                     }
                     let id = inner.peek_next_job_id()?;
-                    let wal_seq = inner.wal_seq.saturating_add(1);
+                    let wal_seq = inner.peek_next_wal_seq()?;
                     let entry = WalEntry::Enqueue {
                         id,
                         idempotency_key: idempotency_key.into(),
@@ -268,8 +268,8 @@ impl DurableJobStore {
                         return Ok(None);
                     }
                     let now_ms = try_now_epoch_ms()?;
+                    let wal_seq = inner.peek_next_wal_seq()?;
                     let (outcome, entry, live_instant) = plan_entry(job, now_ms)?;
-                    let wal_seq = inner.wal_seq.saturating_add(1);
                     (
                         outcome,
                         SequencedWalEntry { wal_seq, entry },

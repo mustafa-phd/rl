@@ -1,7 +1,8 @@
 use ex_guard_audit::{
-    AuditContext, ParsedSource, audit_app_state_and_order_by, audit_auth_boundary,
+    AuditContext, CfgTestPolicy, ParsedSource, audit_app_state_and_order_by, audit_auth_boundary,
     audit_fail_closed_clock, audit_hardcoded_past_and_router, audit_level_hygiene,
-    audit_mac_verifier_ct, audit_newtype_privacy, audit_non_clone_secret, inspect_exercise_ast,
+    audit_mac_verifier_ct, audit_monotonic_counter_arithmetic, audit_newtype_privacy,
+    audit_non_clone_secret, inspect_exercise_ast,
 };
 
 #[test]
@@ -290,4 +291,87 @@ pub fn raw_now() -> Duration {
             "{label}: expected unix_epoch_fail_open_zero in audit_hardcoded_past_and_router, got {past_findings:?}"
         );
     }
+}
+
+#[test]
+fn monotonic_counter_guard_rejects_saturating_and_wrapping_add_and_skips_cfg_test() {
+    let violations = [
+        (
+            "wal_seq",
+            "pub fn f(s: &mut S) { s.wal_seq = s.wal_seq.saturating_add(1); }",
+        ),
+        (
+            "next_lease_token",
+            "pub fn f(s: &mut S) { s.next_lease_token = s.next_lease_token.wrapping_add(1); }",
+        ),
+        (
+            "ack_seq",
+            "pub fn f(s: &mut S) { s.ack_seq = s.ack_seq.saturating_add(1); }",
+        ),
+        (
+            "next_seq",
+            "pub fn f(s: &mut S) { s.next_seq = s.next_seq.wrapping_add(1); }",
+        ),
+        (
+            "current_term",
+            "pub fn f(s: &mut S) { s.current_term = s.current_term.saturating_add(1); }",
+        ),
+        (
+            "wal_seq",
+            "pub fn f(s: &mut S) { s.wal_seq = u64::wrapping_add(s.wal_seq, 1); }",
+        ),
+        (
+            "next_seq",
+            "pub fn f(r#next_seq: u64) -> u64 { r#next_seq.r#saturating_add(1) }",
+        ),
+    ];
+
+    for (expected_field, src) in violations {
+        let parsed = ParsedSource::parse(src).expect("parse counter violation");
+        let ctx = AuditContext::new(&parsed).with_cfg_policy(CfgTestPolicy::SkipTests);
+        let direct = audit_monotonic_counter_arithmetic(&ctx);
+        assert!(
+            direct
+                .iter()
+                .any(|f| f.kind == "forbidden_monotonic_counter_add"
+                    && f.item_name == expected_field),
+            "expected direct finding for {expected_field}, got {direct:?}"
+        );
+        let via_clock = audit_fail_closed_clock(&ctx);
+        assert!(
+            via_clock
+                .iter()
+                .any(|f| f.kind == "forbidden_monotonic_counter_add"
+                    && f.item_name == expected_field),
+            "expected fail_closed_clock finding for {expected_field}, got {via_clock:?}"
+        );
+    }
+
+    let clean_and_cfg_test = r#"
+pub fn safe_advance(s: &mut S) -> Result<u64, ()> {
+    let _ = s.retry_count.saturating_add(1);
+    s.wal_seq.try_next().map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    pub fn test_only(s: &mut S) {
+        s.wal_seq = s.wal_seq.saturating_add(1);
+        s.current_term = s.current_term.wrapping_add(1);
+    }
+}
+"#;
+    let parsed_clean =
+        ParsedSource::parse_preserving_tests(clean_and_cfg_test).expect("parse clean source");
+    let prod_ctx = AuditContext::new(&parsed_clean).with_cfg_policy(CfgTestPolicy::SkipTests);
+    assert!(
+        audit_monotonic_counter_arithmetic(&prod_ctx).is_empty(),
+        "clean code and #[cfg(test)] must produce no findings in prod mode"
+    );
+    let all_ctx = AuditContext::new(&parsed_clean).with_cfg_policy(CfgTestPolicy::IncludeTests);
+    assert_eq!(
+        audit_monotonic_counter_arithmetic(&all_ctx).len(),
+        2,
+        "IncludeAll mode must see the two #[cfg(test)] counter violations"
+    );
 }

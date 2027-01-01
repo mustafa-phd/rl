@@ -36,14 +36,13 @@ pub struct InlineBucketName {
 impl InlineBucketName {
     pub fn from_str_truncated(name: &str) -> Self {
         let mut buf = [0u8; 64];
-        let copy_len = name.floor_char_boundary(name.len().min(buf.len()));
-        buf[..copy_len].copy_from_slice(&name.as_bytes()[..copy_len]);
+        let len = name.floor_char_boundary(name.len().min(buf.len()));
+        buf[..len].copy_from_slice(&name.as_bytes()[..len]);
         Self {
             buf,
-            len: copy_len as u8,
+            len: len as u8,
         }
     }
-
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
     }
@@ -54,7 +53,6 @@ impl fmt::Debug for InlineBucketName {
         f.write_str(self.as_str())
     }
 }
-
 impl fmt::Display for InlineBucketName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -160,8 +158,8 @@ pub struct EdgeQueue {
     max_payload_bytes: usize,
     max_idempotency_key_bytes: usize,
     next_id: CheckedMonotonicCounter,
-    next_lease_token: u64,
-    ack_seq: u64,
+    next_lease_token: CheckedMonotonicCounter,
+    ack_seq: CheckedMonotonicCounter,
     clock: MonotonicWatermark,
     messages: HashMap<u64, StoredQueueEntry>,
     ready_heap: BinaryHeap<Reverse<(u64, u64)>>,
@@ -196,8 +194,8 @@ impl EdgeQueue {
             max_payload_bytes: DEFAULT_QUEUE_MAX_PAYLOAD_BYTES,
             max_idempotency_key_bytes: DEFAULT_QUEUE_MAX_KEY_BYTES,
             next_id: CheckedMonotonicCounter::new(1),
-            next_lease_token: 0,
-            ack_seq: 0,
+            next_lease_token: CheckedMonotonicCounter::new(1),
+            ack_seq: CheckedMonotonicCounter::new(1),
             clock: MonotonicWatermark::new(),
             messages: HashMap::new(),
             ready_heap: BinaryHeap::new(),
@@ -211,16 +209,13 @@ impl EdgeQueue {
         self.max_payload_bytes = max_bytes.max(1);
         self
     }
-
     pub fn with_max_idempotency_key_bytes(mut self, max_bytes: usize) -> Self {
         self.max_idempotency_key_bytes = max_bytes.max(1);
         self
     }
-
     pub fn len(&self) -> usize {
         self.messages.len()
     }
-
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
     }
@@ -289,44 +284,42 @@ impl EdgeQueue {
         Ok(Some(id))
     }
 
-    fn is_active_lease_entry(entry: &StoredQueueEntry, lease: &QueueLease) -> bool {
-        entry.message.attempts > 0
-            && lease.lease_token != 0
-            && entry.lease_token == lease.lease_token
+    fn is_active_lease_entry(e: &StoredQueueEntry, l: &QueueLease) -> bool {
+        e.message.attempts > 0 && l.lease_token != 0 && e.lease_token == l.lease_token
     }
-
     /// يعيد مرجعًا للرسالة النشطة المرتبطة بمقبض الإيجار دون نقله.
     pub fn leased_message(&self, lease: &QueueLease) -> Option<&QueueMessage> {
-        self.messages
-            .get(&lease.msg_id)
-            .filter(|entry| {
-                Self::is_active_lease_entry(entry, lease)
-                    && self
-                        .clock
-                        .current()
-                        .is_none_or(|wm| wm < entry.message.visible_at)
-            })
-            .map(|entry| &entry.message)
+        let entry = self.messages.get(&lease.msg_id)?;
+        let active = Self::is_active_lease_entry(entry, lease)
+            && self
+                .clock
+                .current()
+                .is_none_or(|wm| wm < entry.message.visible_at);
+        active.then_some(&entry.message)
+    }
+    fn ensure_active_lease(
+        &mut self,
+        l: &QueueLease,
+        now: u64,
+    ) -> Result<(), CloudPrimitivesError> {
+        let eff = self.clock.effective_now(now);
+        let ok = self
+            .messages
+            .get(&l.msg_id)
+            .is_some_and(|e| Self::is_active_lease_entry(e, l) && eff < e.message.visible_at);
+        ok.then_some(())
+            .ok_or(CloudPrimitivesError::InvalidLease { msg_id: l.msg_id })
     }
 
-    fn validate(&mut self, lease: &QueueLease, now: u64) -> Result<u64, CloudPrimitivesError> {
-        let eff = self.clock.current().map_or(now, |wm| wm.max(now));
-        let ok = self.messages.get(&lease.msg_id).is_some_and(|entry| {
-            Self::is_active_lease_entry(entry, lease) && eff < entry.message.visible_at
-        });
-        ok.then(|| self.clock.observe(now))
-            .ok_or(CloudPrimitivesError::InvalidLease {
-                msg_id: lease.msg_id,
-            })
-    }
-
-    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])،
-    /// أو يرفض بفشل مغلق ([`CloudPrimitivesError::ClockOverflow`]) إذا فاضت مهلة الظهور فوق `u64::MAX`
-    /// دون تسميم الساعة أو سحب أي رسالة من الطابور.
+    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])، أو يرفض بفشل مغلق
+    /// ([`CloudPrimitivesError::ClockOverflow`]) عند فيضان المهلة أو استنفاد رموز الإيجار دون تعديل الحالة.
     pub fn try_lease_next(&mut self, now: u64) -> Result<Option<QueueLease>, CloudPrimitivesError> {
         let effective_now = self.clock.effective_now(now);
         let deadline = FutureDeadline::after(effective_now, self.visibility_timeout)
             .ok_or(CloudPrimitivesError::ClockOverflow)?;
+        self.next_lease_token
+            .try_peek_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         let now = self.clock.observe(now);
         let mut lease = None;
         while let Some(&Reverse((vis, id))) = self.ready_heap.peek() {
@@ -347,15 +340,18 @@ impl EdgeQueue {
                 }
                 continue;
             }
-            self.next_lease_token = self.next_lease_token.wrapping_add(1).max(1);
+            let lease_token = self
+                .next_lease_token
+                .try_next()
+                .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
             entry.message.attempts += 1;
-            entry.lease_token = self.next_lease_token;
+            entry.lease_token = lease_token;
             entry.message.visible_at = deadline.as_unix();
             self.ready_heap
                 .push(Reverse((entry.message.visible_at, id)));
             lease = Some(QueueLease {
                 msg_id: id,
-                lease_token: self.next_lease_token,
+                lease_token,
             });
             break;
         }
@@ -369,33 +365,37 @@ impl EdgeQueue {
         Ok(lease)
     }
 
-    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])،
-    /// أو ينقلها إلى `DLQ` عند استنفاد `max_attempts`.
+    /// يستأجر أول رسالة مرئية ويعيد مقبض إيجار أحادي الاستخدام ([`QueueLease`])، أو ينقلها إلى `DLQ`.
     pub fn lease_next(&mut self, now: u64) -> Option<QueueLease> {
         self.try_lease_next(now).ok().flatten()
     }
 
     /// يُقرّ معالجة رسالة باستهلاك مقبض الإيجار بالملكية فقط إذا كان نشطًا ولم تنتهِ مهلة الظهور.
     pub fn ack(&mut self, lease: QueueLease, now: u64) -> Result<(), CloudPrimitivesError> {
-        self.validate(&lease, now)?;
+        self.ensure_active_lease(&lease, now)?;
+        let seq = self
+            .ack_seq
+            .try_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
+        self.clock.observe(now);
         if let Some(entry) = self.messages.remove(&lease.msg_id) {
             self.idempotency_index
                 .remove(&entry.message.idempotency_key);
-            self.ack_seq = self.ack_seq.saturating_add(1);
             let _ = self
                 .acked_keys
-                .insert(entry.message.idempotency_key, (), self.ack_seq, 0);
+                .insert(entry.message.idempotency_key, (), seq, 0);
         }
         Ok(())
     }
 
     /// يرفض رسالة مستأجرة باستهلاك مقبض الإيجار بالملكية بعد التحقق من نشاط الإيجار وعدم انتهاء مهلة الظهور.
     pub fn nack(&mut self, lease: QueueLease, now: u64) -> Result<bool, CloudPrimitivesError> {
-        let now = self.validate(&lease, now)?;
+        self.ensure_active_lease(&lease, now)?;
+        let now = self.clock.observe(now);
         if self
             .messages
             .get(&lease.msg_id)
-            .is_some_and(|entry| entry.message.attempts >= self.max_attempts)
+            .is_some_and(|e| e.message.attempts >= self.max_attempts)
         {
             if let Some(poison) = self.messages.remove(&lease.msg_id) {
                 self.push_dlq(poison.message);
@@ -413,11 +413,9 @@ impl EdgeQueue {
     pub fn dlq(&self) -> &VecDeque<QueueMessage> {
         &self.dlq
     }
-
     pub fn acked_keys_len(&self) -> usize {
         self.acked_keys.len()
     }
-
     pub fn idempotency_index_len(&self) -> usize {
         self.idempotency_index.len()
     }
@@ -462,11 +460,11 @@ impl WorkflowLimits {
 
 impl Default for WorkflowLimits {
     fn default() -> Self {
-        Self {
-            max_steps: DEFAULT_WORKFLOW_MAX_STEPS,
-            max_compensated_history: DEFAULT_WORKFLOW_MAX_COMPENSATED,
-            max_payload_bytes: DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES,
-        }
+        Self::new(
+            DEFAULT_WORKFLOW_MAX_STEPS,
+            DEFAULT_WORKFLOW_MAX_COMPENSATED,
+            DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES,
+        )
     }
 }
 
@@ -500,17 +498,16 @@ impl WorkflowEngine {
 
     pub fn with_limits(limits: WorkflowLimits) -> Self {
         Self {
-            limits: WorkflowLimits {
-                max_steps: limits.max_steps.max(1),
-                max_compensated_history: limits.max_compensated_history.max(1),
-                max_payload_bytes: limits.max_payload_bytes.max(1),
-            },
+            limits: WorkflowLimits::new(
+                limits.max_steps,
+                limits.max_compensated_history,
+                limits.max_payload_bytes,
+            ),
             completed: BTreeMap::new(),
             order: Vec::new(),
             compensated: Vec::new(),
         }
     }
-
     pub const fn limits(&self) -> WorkflowLimits {
         self.limits
     }
@@ -582,11 +579,9 @@ impl WorkflowEngine {
     }
 }
 
-/// يحسب بصمة `SHA-256` سداسية عشرية داخل مخزن مكدس `[u8; 64]` بصفر تخصيص على الكومة.
-pub(crate) use token_primitives::sha256_hex_bytes;
-
-/// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
 pub use token_primitives::sha256_hex;
+/// يحسب بصمة `SHA-256` سداسية عشرية لسلامة محتوى كائن `S3`.
+pub(crate) use token_primitives::sha256_hex_bytes;
 
 mod multipart;
 pub use multipart::{MultipartUploadGuard, S3BucketStore, S3ObjectVersion};

@@ -13,8 +13,8 @@ use super::{
 
 impl RaftNode {
     pub(super) fn reset_election_deadline(&mut self, clock: &impl TickClock, rng: &mut impl Rng) {
-        self.election_deadline =
-            clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+        let timeout = rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+        self.election_deadline = clock.try_deadline_after(timeout).ok();
     }
 
     pub(super) fn step_down(
@@ -24,8 +24,8 @@ impl RaftNode {
         rng: &mut impl Rng,
         trace: &mut Vec<TraceEvent>,
     ) {
-        let old_term = self.current_term;
-        self.current_term = new_term;
+        let old_term = self.current_term.current();
+        self.current_term.advance_past(new_term);
         self.role_state = RoleState::Follower;
         self.voted_for = None;
         self.reset_election_deadline(clock, rng);
@@ -33,7 +33,7 @@ impl RaftNode {
             tick: clock.now(),
             node: self.id,
             old_term,
-            new_term,
+            new_term: self.current_term.current(),
         });
     }
 
@@ -46,13 +46,16 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
+        let Ok(next_term) = self.current_term.try_peek_next() else {
+            self.election_deadline = None;
+            return;
+        };
         let mut pre_votes_received = NodeSet::new();
         pre_votes_received.insert(self.id.get());
         let reached_quorum = pre_votes_received.len() >= self.quorum();
         self.role_state = RoleState::PreCandidate { pre_votes_received };
         self.reset_election_deadline(clock, rng);
 
-        let next_term = self.current_term + 1;
         trace.push(TraceEvent::PreVoteStarted {
             tick: clock.now(),
             node: self.id,
@@ -82,7 +85,10 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
-        self.current_term += 1;
+        let Ok(new_term) = self.current_term.try_increment() else {
+            self.election_deadline = None;
+            return;
+        };
         self.voted_for = Some(self.id);
         let mut votes_received = NodeSet::new();
         votes_received.insert(self.id.get());
@@ -93,7 +99,7 @@ impl RaftNode {
         trace.push(TraceEvent::ElectionStarted {
             tick: clock.now(),
             node: self.id,
-            term: self.current_term,
+            term: new_term,
         });
 
         if reached_quorum {
@@ -102,7 +108,7 @@ impl RaftNode {
         }
 
         let req = RequestVote {
-            term: self.current_term,
+            term: new_term,
             candidate_id: self.id,
             last_log_index: self.last_log_index(),
             last_log_term: self.last_log_term(),
@@ -119,19 +125,20 @@ impl RaftNode {
         trace: &mut Vec<TraceEvent>,
     ) {
         let next = self.last_log_index() + 1;
+        let current_term = self.current_term.current();
         // قاعدة Raft §8: إلحاق مدخل No-Op داخلي بدورة القائد الحالية قبل بث AppendEntries
         // لتثبيت commit_index والمداخل السابقة دون انتظار كتابة عميل جديدة
-        self.log.push_back(LogEntry::noop(self.current_term));
+        self.log.push_back(LogEntry::noop(current_term));
         self.role_state = RoleState::Leader(LeaderState::new(
             self.cluster_size,
             next,
-            clock.now() + HEARTBEAT_INTERVAL,
+            clock.try_deadline_after(HEARTBEAT_INTERVAL).ok(),
         ));
 
         trace.push(TraceEvent::LeaderElected {
             tick: clock.now(),
             node: self.id,
-            term: self.current_term,
+            term: current_term,
         });
 
         self.advance_leader_commit(clock, trace);
@@ -149,7 +156,7 @@ impl RaftNode {
             return None;
         }
         self.log
-            .push_back(LogEntry::command(self.current_term, command));
+            .push_back(LogEntry::command(self.current_term.current(), command));
         let idx = self.last_log_index();
         self.advance_leader_commit(clock, trace);
         self.broadcast_append_entries(clock, net);
@@ -166,12 +173,13 @@ impl RaftNode {
         let quorum = self.quorum();
         let committed_in_term = self.has_committed_in_current_term();
         let commit_index = self.commit_index;
-        let current_term = self.current_term;
+        let current_term = self.current_term.current();
         let round = {
             let RoleState::Leader(ref mut leader) = self.role_state else {
                 return None;
             };
-            leader.read_round += 1;
+            let next_round = leader.read_round.checked_add(1)?;
+            leader.read_round = next_round;
             leader.read_index = commit_index;
             leader.read_acks = NodeSet::new();
             leader.read_acks.insert(self.id.get());
@@ -192,7 +200,7 @@ impl RaftNode {
         };
         round > 0
             && self.has_committed_in_current_term()
-            && leader.read_confirmed_term == self.current_term
+            && leader.read_confirmed_term == self.current_term.current()
             && leader.read_confirmed_round >= round
             && self.last_applied >= leader.read_index
     }
@@ -204,18 +212,19 @@ impl RaftNode {
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
         // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
+        let current_term = self.current_term.current();
         let leader_active = matches!(self.role_state, RoleState::Leader(_))
             || self
                 .last_leader_contact
                 .is_some_and(|t| ctx.clock.now().saturating_sub(t) < ELECTION_TIMEOUT_MIN);
         let up_to_date = (req.last_log_term, req.last_log_index)
             >= (self.last_log_term(), self.last_log_index());
-        let grant = !leader_active && req.next_term > self.current_term && up_to_date;
+        let grant = !leader_active && req.next_term > current_term && up_to_date;
         ctx.net.send(
             self.id,
             from,
             Rpc::PreVoteResponse {
-                term: self.current_term,
+                term: current_term,
                 next_term: req.next_term,
                 vote_granted: grant,
             },
@@ -233,11 +242,18 @@ impl RaftNode {
         if from.get() >= self.cluster_size {
             return;
         }
-        if term > self.current_term {
+        let current_term = self.current_term.current();
+        if term > current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
             return;
         }
-        if vote_granted && term <= self.current_term && next_term == self.current_term + 1 {
+        if vote_granted
+            && term <= current_term
+            && self
+                .current_term
+                .try_peek_next()
+                .is_ok_and(|expected| next_term == expected)
+        {
             let quorum = self.quorum();
             let reached_quorum = match &mut self.role_state {
                 RoleState::PreCandidate { pre_votes_received } => {
@@ -258,13 +274,14 @@ impl RaftNode {
         req: RequestVote,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
-        if req.term > self.current_term {
+        if req.term > self.current_term.current() {
             self.step_down(req.term, ctx.clock, ctx.rng, ctx.trace);
         }
+        let current_term = self.current_term.current();
         let up_to_date = (req.last_log_term, req.last_log_index)
             >= (self.last_log_term(), self.last_log_index());
         let can_vote = self.voted_for.is_none() || self.voted_for == Some(req.candidate_id);
-        let grant = req.term == self.current_term && can_vote && up_to_date;
+        let grant = req.term == current_term && can_vote && up_to_date;
         if grant {
             self.voted_for = Some(req.candidate_id);
             self.reset_election_deadline(ctx.clock, ctx.rng);
@@ -273,7 +290,7 @@ impl RaftNode {
             self.id,
             from,
             Rpc::RequestVoteReply {
-                term: self.current_term,
+                term: current_term,
                 vote_granted: grant,
             },
         );
@@ -289,11 +306,12 @@ impl RaftNode {
         if from.get() >= self.cluster_size {
             return;
         }
-        if term > self.current_term {
+        let current_term = self.current_term.current();
+        if term > current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
             return;
         }
-        if term == self.current_term && vote_granted {
+        if term == current_term && vote_granted {
             let quorum = self.quorum();
             let reached_quorum = match &mut self.role_state {
                 RoleState::Candidate { votes_received } => {

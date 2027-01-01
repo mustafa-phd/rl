@@ -531,3 +531,58 @@ async fn assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps
         .expect("WAL replay with u64::MAX locked_until_ms must return StoreError::Persistence");
     assert!(matches!(open_claim_err, StoreError::Persistence(_)));
 }
+
+#[tokio::test]
+async fn wal_seq_exhaustion_fails_closed_at_u64_max_without_writing_unreplayable_frames() {
+    let dir = TempDirGuard::new("wal_seq_exhaustion");
+    let db = dir.join("queue.snapshot");
+    let wal = wal_path_for(&db);
+    let store = DurableJobStore::open_with_policy(&db, CompactionPolicy::default())
+        .await
+        .expect("open disk store");
+    let t0 = Instant::now();
+    let seed_wal_seq = |v: u64| {
+        store
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wal_seq = ttl_store::CheckedMonotonicCounter::new(v);
+    };
+
+    // Seed wal_seq to u64::MAX - 3: two enqueues write MAX-2, MAX-1 and one claim writes MAX.
+    seed_wal_seq(u64::MAX - 3);
+    let EnqueueOutcome::Enqueued(job_id) = store
+        .enqueue("wal-max-ok-1", "payload-1", ATTEMPTS_2, t0)
+        .await
+        .expect("first enqueue")
+    else {
+        panic!("expected Enqueued");
+    };
+    let _ = store
+        .enqueue("wal-max-ok-2", "payload-2", ATTEMPTS_2, t0)
+        .await
+        .expect("second enqueue");
+    let leased = claim_some(&store, "worker-1", Duration::from_secs(5), t0).await;
+    assert_eq!(leased.id(), job_id);
+    let wal_len = || {
+        let p = wal.clone();
+        async move {
+            tokio::task::spawn_blocking(move || std::fs::metadata(&p).unwrap().len())
+                .await
+                .unwrap()
+        }
+    };
+    let len_at_max = wal_len().await;
+    let enq = store.enqueue("wal-max-ovf", "bad", ATTEMPTS_2, t0).await;
+    assert_eq!(enq, Err(StoreError::WalSequenceExhausted));
+    let clm = store.claim_next("w1", Duration::from_secs(5), t0).await;
+    assert_eq!(clm, Err(StoreError::WalSequenceExhausted));
+    let ack = store.ack_completed(leased).await;
+    assert_eq!(ack, Err(StoreError::WalSequenceExhausted));
+    assert_eq!(wal_len().await, len_at_max);
+    let reopened = DurableJobStore::open_with_policy(&db, CompactionPolicy::default())
+        .await
+        .expect("reopen at u64::MAX");
+    let status = &reopened.get_job(job_id).expect("replayed").status;
+    assert!(matches!(status, JobStatus::Leased { .. }));
+}

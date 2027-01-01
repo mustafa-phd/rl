@@ -279,9 +279,9 @@ fn replay_wal_file(
                 frame_end,
             } => {
                 let sequenced = decode_wal_body(&frame_buf[body_range])?;
-                if sequenced.wal_seq > inner.wal_seq {
+                if sequenced.wal_seq > inner.wal_seq.current() {
                     inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
-                    inner.wal_seq = sequenced.wal_seq;
+                    inner.wal_seq.advance_past(sequenced.wal_seq);
                     replayed_entries += 1;
                 }
                 offset = frame_end;

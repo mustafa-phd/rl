@@ -52,6 +52,13 @@ impl<C: Clock + ?Sized> Clock for &C {
 pub trait TickClock {
     /// يعيد رقم النبضة الحالي (`ticks`) دون إمكانية الفشل.
     fn now(&self) -> u64;
+
+    /// يحسب موعدًا مستقبليًا مُتحقَّقًا منه (`now + offset_ticks`) عبر [`FutureDeadline::after`]
+    /// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند تجاوز `u64::MAX` أو عند `offset_ticks == 0`.
+    #[inline]
+    fn try_deadline_after(&self, offset_ticks: u64) -> Result<FutureDeadline, ClockError> {
+        FutureDeadline::after(self.now(), offset_ticks).ok_or(ClockError::ClockOverflow)
+    }
 }
 
 impl<C: TickClock + ?Sized> TickClock for &C {
@@ -520,5 +527,67 @@ impl CheckedMonotonicCounter {
         let current = self.next;
         self.next = current.checked_add(1).ok_or(ClockError::ClockOverflow)?;
         Ok(current)
+    }
+
+    /// يعاين القيمة التالية (`current + 1`) دون تعديل العدّاد، أو يفشل بـ [`ClockError::ClockOverflow`]
+    /// عند بلوغ `u64::MAX`.
+    #[inline]
+    pub const fn try_peek_next(&self) -> Result<u64, ClockError> {
+        match self.next.checked_add(1) {
+            Some(next) => Ok(next),
+            None => Err(ClockError::ClockOverflow),
+        }
+    }
+
+    /// يتقدّم بمقدار `1` ويعيد القيمة الجديدة (`current + 1`) عبر `checked_add(1)`، أو يفشل
+    /// بـ [`ClockError::ClockOverflow`] دون تعديل العدّاد عند بلوغ `u64::MAX`.
+    #[inline]
+    pub fn try_increment(&mut self) -> Result<u64, ClockError> {
+        let next = self.try_peek_next()?;
+        self.next = next;
+        Ok(next)
+    }
+
+    /// يزامن العدّاد رتيبًا بحيث لا تقل قيمته عن `watermark` دون التراجع أبدًا.
+    #[inline]
+    pub fn advance_past(&mut self, watermark: u64) -> u64 {
+        if watermark > self.next {
+            self.next = watermark;
+        }
+        self.next
+    }
+
+    /// يعاين نطاقًا شموليًا لـ `count` قيم متتالية تلي القيمة الحالية دون تعديل العدّاد،
+    /// أو يفشل بـ [`ClockError::ClockOverflow`] إذا تجاوزت آخر قيمة `u64::MAX`.
+    #[inline]
+    pub const fn try_peek_batch(
+        &self,
+        count: u64,
+    ) -> Result<std::ops::RangeInclusive<u64>, ClockError> {
+        if count == 0 {
+            #[allow(clippy::reversed_empty_ranges)]
+            return Ok(1..=0);
+        }
+        let Some(first) = self.next.checked_add(1) else {
+            return Err(ClockError::ClockOverflow);
+        };
+        let Some(last) = self.next.checked_add(count) else {
+            return Err(ClockError::ClockOverflow);
+        };
+        Ok(first..=last)
+    }
+
+    /// يحجز دُفعة من `count` قيم متتالية تلي القيمة الحالية ويقدّم العدّاد إلى نهايتها،
+    /// أو يفشل بـ [`ClockError::ClockOverflow`] دون تعديل العدّاد عند الفيضان.
+    #[inline]
+    pub fn try_reserve_batch(
+        &mut self,
+        count: u64,
+    ) -> Result<std::ops::RangeInclusive<u64>, ClockError> {
+        let range = self.try_peek_batch(count)?;
+        if count > 0 {
+            self.next = *range.end();
+        }
+        Ok(range)
     }
 }

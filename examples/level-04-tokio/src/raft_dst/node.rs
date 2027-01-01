@@ -3,6 +3,7 @@
 use crate::dst_primitives::NodeSet;
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock};
+use ttl_store::{CheckedMonotonicCounter, FutureDeadline};
 
 use super::cluster::TraceEvent;
 use super::sim_kernel::{NodeId, Rng, SimConfigError, TickClock};
@@ -25,7 +26,7 @@ pub struct RaftNode {
     id: NodeId,
     peers: Vec<NodeId>,
     cluster_size: usize,
-    current_term: u64,
+    current_term: CheckedMonotonicCounter,
     voted_for: Option<NodeId>,
     role_state: RoleState,
     snapshot_index: usize,
@@ -39,7 +40,7 @@ pub struct RaftNode {
     /// السجلات وتُقتطَع ولا يُحتفَظ إلا بلقطة الحالة (State Machine Snapshot).
     applied: Vec<LogEntry>,
     last_leader_contact: Option<u64>,
-    election_deadline: u64,
+    election_deadline: Option<FutureDeadline>,
 }
 
 impl RaftNode {
@@ -67,13 +68,17 @@ impl RaftNode {
             .map(NodeId::new)
             .filter(|&p| p != id)
             .collect();
-        let election_deadline =
-            clock.now() + rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+        let timeout = rng.gen_range(ELECTION_TIMEOUT_MIN, ELECTION_TIMEOUT_MAX + 1);
+        let election_deadline = Some(
+            clock
+                .try_deadline_after(timeout)
+                .map_err(|_| SimConfigError::ClockOverflow)?,
+        );
         Ok(Self {
             id,
             peers,
             cluster_size,
-            current_term: 0,
+            current_term: CheckedMonotonicCounter::new(0),
             voted_for: None,
             role_state: RoleState::Follower,
             snapshot_index: 0,
@@ -93,7 +98,7 @@ impl RaftNode {
     }
 
     pub const fn current_term(&self) -> u64 {
-        self.current_term
+        self.current_term.current()
     }
 
     pub const fn voted_for(&self) -> Option<NodeId> {
@@ -133,7 +138,10 @@ impl RaftNode {
     }
 
     pub const fn election_deadline(&self) -> u64 {
-        self.election_deadline
+        match self.election_deadline {
+            Some(deadline) => deadline.as_ticks(),
+            None => u64::MAX,
+        }
     }
 
     /// يُرجع الدور الحالي للعقدة للقراءة فقط (يمنع تزوير الدور خارج آلة الحالات).
@@ -148,7 +156,7 @@ impl RaftNode {
 
     pub fn heartbeat_deadline(&self) -> Option<u64> {
         match &self.role_state {
-            RoleState::Leader(leader) => Some(leader.heartbeat_deadline),
+            RoleState::Leader(leader) => leader.heartbeat_deadline.map(FutureDeadline::as_ticks),
             _ => None,
         }
     }
@@ -166,11 +174,11 @@ impl RaftNode {
 
     #[cfg(test)]
     pub(super) fn force_leader_for_test(&mut self, term: u64) {
-        self.current_term = term;
+        self.current_term = CheckedMonotonicCounter::new(term);
         self.role_state = RoleState::Leader(LeaderState::new(
             self.cluster_size,
             self.last_log_index() + 1,
-            u64::MAX,
+            None,
         ));
     }
 
@@ -266,7 +274,8 @@ impl RaftNode {
 
     /// يتحقق مما إذا كانت العقدة قد التزمت بمدخل واحد على الأقل في دورتها الحالية (قاعدة Raft §8).
     pub fn has_committed_in_current_term(&self) -> bool {
-        self.commit_index > 0 && self.term_at(self.commit_index) == Some(self.current_term)
+        self.commit_index > 0
+            && self.term_at(self.commit_index) == Some(self.current_term.current())
     }
 
     pub fn read_index(&self) -> usize {

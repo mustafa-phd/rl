@@ -343,6 +343,46 @@ class Wave50FailClosedClockGuardTests(unittest.TestCase):
                 f"expected missing checked_add error, got: {errors}",
             )
 
+    def test_flags_saturating_and_wrapping_add_on_monotonic_counters_in_examples(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_rs = root / "examples" / "demo-crate" / "src" / "counters.rs"
+            bad_rs.parent.mkdir(parents=True)
+            bad_rs.write_text(
+                "pub fn bad(s: &mut S) {\n"
+                "    s.wal_seq = s.wal_seq.saturating_add(1);\n"
+                "    s.next_lease_token = s.next_lease_token.wrapping_add(1);\n"
+                "    s.ack_seq = s.ack_seq.saturating_add(1);\n"
+                "    s.next_seq = s.next_seq.wrapping_add(1);\n"
+                "    s.current_term = u64::saturating_add(s.current_term, 1);\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn ignored(s: &mut S) { s.wal_seq = s.wal_seq.wrapping_add(1); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, errors)
+            self.assertEqual(len(errors), 5, f"expected 5 counter violations, got: {errors}")
+            for name in ("wal_seq", "next_lease_token", "ack_seq", "next_seq", "current_term"):
+                self.assertTrue(any(name in e for e in errors), f"missing {name} in {errors}")
+
+            bad_rs.write_text(
+                "pub fn ok(s: &mut S) -> Result<u64, ()> {\n"
+                "    let _ = s.retry_count.saturating_add(1);\n"
+                "    s.wal_seq.try_next().map_err(|_| ())\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn ignored(s: &mut S) { s.next_seq = s.next_seq.wrapping_add(1); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
     def test_wired_into_repo_phase_and_scoped_level_phase(self) -> None:
         from verifier.cli import repo_phase, scoped_level_phase
 

@@ -379,6 +379,9 @@ pub enum StoreError {
     /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
     #[error("lease token space exhausted (u64::MAX)")]
     LeaseTokenExhausted,
+    /// استنفاد حيّز أرقام تسلسل سجل الكتابة المسبقة (`wal_seq` بلغ `u64::MAX`).
+    #[error("WAL sequence space exhausted (u64::MAX)")]
+    WalSequenceExhausted,
     /// تعذّر قراءة ساعة النظام الجدارية بأمان (مثل تراجعها إلى ما قبل حقبة Unix أو تجاوز نطاق `u64` بالملي-ثانية).
     #[error("system wall clock unavailable or out of representable epoch range")]
     ClockUnavailable,

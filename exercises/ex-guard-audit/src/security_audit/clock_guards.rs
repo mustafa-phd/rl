@@ -576,5 +576,11 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
         }
         WalkAction::Continue
     });
+    super::counter_guards::collect_monotonic_counter_findings(
+        ctx.parsed.file(),
+        skip_cfg_test,
+        "fail_closed_clock",
+        &mut findings,
+    );
     findings
 }
