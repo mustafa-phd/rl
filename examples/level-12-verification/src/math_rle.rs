@@ -6,11 +6,11 @@
 /// assert_eq!(level_12_verification::safe_midpoint(u32::MAX - 2, u32::MAX), u32::MAX - 1);
 /// assert_eq!(level_12_verification::safe_midpoint(10, 20), 15);
 /// ```
-pub fn safe_midpoint(a: u32, b: u32) -> u32 {
-    if a <= b {
-        a + (b - a) / 2
+pub fn safe_midpoint(left: u32, right: u32) -> u32 {
+    if left <= right {
+        left + (right - left) / 2
     } else {
-        b + (a - b) / 2
+        right + (left - right) / 2
     }
 }
 
@@ -49,8 +49,8 @@ pub fn saturating_discount(price: u32, discount: u32) -> u32 {
 }
 
 /// ترميز `u32` إلى 4 بايتات بترتيب Big-Endian.
-pub fn encode_u32(v: u32) -> [u8; 4] {
-    v.to_be_bytes()
+pub fn encode_u32(value: u32) -> [u8; 4] {
+    value.to_be_bytes()
 }
 
 /// فك ترميز 4 بايتات Big-Endian إلى `u32`.
@@ -59,9 +59,9 @@ pub fn decode_u32(bytes: [u8; 4]) -> u32 {
 }
 
 /// تطبيع المسافات (دالة Idempotent: تطبيقها مرتين يعطي نفس نتيجة تطبيقها مرة واحدة).
-pub fn normalize_spaces(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for (idx, word) in s.split_whitespace().enumerate() {
+pub fn normalize_spaces(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for (idx, word) in input.split_whitespace().enumerate() {
         if idx > 0 {
             out.push(' ');
         }
@@ -105,10 +105,10 @@ impl core::error::Error for RleDecodeError {}
 /// ```
 pub fn rle_encode(input: &[u8]) -> Vec<(u8, u8)> {
     let mut out = Vec::new();
-    for &b in input {
+    for &byte in input {
         match out.last_mut() {
-            Some((val, cnt)) if *val == b && *cnt < u8::MAX => *cnt += 1,
-            _ => out.push((b, 1)),
+            Some((val, cnt)) if *val == byte && *cnt < u8::MAX => *cnt += 1,
+            _ => out.push((byte, 1)),
         }
     }
     out

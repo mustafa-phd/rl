@@ -7,12 +7,12 @@
 //! - تبدأ كل ترويسة `vtable` على معمارية 64-بت بثلاثة حقول `u64` ثابتة الترتيب في `.data.rel.ro`:
 //!   `drop_in_place` (`+0x00`)، و`size` (`+0x08`)، و`align` (`+0x10` — يجب أن تكون قوة للعدد 2).
 
-/// تدوير بتّي يساري لعدد `u32` عبر [`u32::rotate_left`] (يلتفّ مقدار الإزاحة `n` تلقائيًا بتردّد 32).
+/// تدوير بتّي يساري لعدد `u32` عبر [`u32::rotate_left`] (يلتفّ مقدار الإزاحة `shift_bits` تلقائيًا بتردّد 32).
 ///
 /// يترجمه LLVM إلى تعليمة عتادية واحدة (`rol` على `x86_64` أو `ror` على `AArch64`) بلا تفرّع.
 #[inline]
-pub const fn rotl32(x: u32, n: u32) -> u32 {
-    x.rotate_left(n)
+pub const fn rotl32(value: u32, shift_bits: u32) -> u32 {
+    value.rotate_left(shift_bits)
 }
 
 /// مخطّط تشويه رموز Rust (`Symbol Mangling Scheme`) في ثنائيات `ELF`.
@@ -28,8 +28,8 @@ pub enum ManglingScheme {
 
 /// يتحقق من أن البايت وسم مسار جذري صالح في مخطّط تشويه `v0` (RFC 2603).
 #[inline]
-const fn is_v0_path_tag(b: u8) -> bool {
-    matches!(b, b'N' | b'C' | b'M' | b'X' | b'Y' | b'I')
+const fn is_v0_path_tag(tag_byte: u8) -> bool {
+    matches!(tag_byte, b'N' | b'C' | b'M' | b'X' | b'Y' | b'I')
 }
 
 /// استدلال سريع لبنية تشويه `v0` وفق RFC 2603 (`_R` متبوعةً بوسم مسار جذري صالح ووسم/نطاق لاحق صالح).

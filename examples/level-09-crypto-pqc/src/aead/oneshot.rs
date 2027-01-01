@@ -28,18 +28,18 @@ use super::session::{AeadOpener, AeadSealer, derive_directional_channels};
 /// ```compile_fail,E0369
 /// use level_09_crypto_pqc::aead::SecretStackBuf;
 ///
-/// let a = SecretStackBuf::<48>::new();
-/// let b = SecretStackBuf::<48>::new();
+/// let first_buf = SecretStackBuf::<48>::new();
+/// let second_buf = SecretStackBuf::<48>::new();
 /// // ❌ خطأ ترجمة E0369: SecretStackBuf لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
-/// let _ = a == b;
+/// let _ = first_buf == second_buf;
 /// ```
 ///
 /// ```compile_fail,E0599
 /// use level_09_crypto_pqc::aead::SecretStackBuf;
 ///
-/// let a = SecretStackBuf::<48>::new();
+/// let first_buf = SecretStackBuf::<48>::new();
 /// // ❌ خطأ ترجمة E0599: SecretStackBuf لا يطبّق Clone لمنع نسخ الأسرار على المكدس
-/// let _ = a.clone();
+/// let _ = first_buf.clone();
 /// ```
 pub struct SecretStackBuf<const N: usize> {
     inner: FixedBuf<N>,

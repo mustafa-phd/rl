@@ -494,12 +494,24 @@ def verify_level_quality_guardrails(
                 )
 
         body_l = block.body.lstrip()
-        is_external = any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES)
+        first_ln = body_l.splitlines()[0] if body_l else ""
+        is_non_ext_skip = any(
+            body_l.startswith(p) for p in SKIP_COMMENT_PREFIXES if p != "// [خارجي:"
+        )
+        is_ext_exempt = body_l.startswith("// [خارجي:") and (
+            "build.rs" in first_ln.lower()
+            or "println!(\"cargo:" in block.body
+            or (
+                not re.search(r"\bfn\s+(?:main|demo)\s*\(", masked_body)
+                and bool(re.search(r"\b(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]+\)", masked_body))
+            )
+        )
         if (
             compile_mode == "bin"
             and expectation == "positive"
             and not (lowered_tokens & _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS)
-            and not is_external
+            and not is_non_ext_skip
+            and not is_ext_exempt
             and block.line_no not in predict_lines
             and _PRINTLN_MACRO_RE.search(masked_body)
             and not _has_println_output_comment(block.body)

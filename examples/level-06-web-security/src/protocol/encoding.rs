@@ -25,12 +25,12 @@ where
 {
     let bytes = input.as_bytes();
     let mut first_pct = None;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'%' {
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if byte == b'%' {
             first_pct = Some(idx);
             break;
         }
-        if is_forbidden(b) {
+        if is_forbidden(byte) {
             return None;
         }
     }
@@ -43,21 +43,21 @@ where
     }
     out[..first_pct].copy_from_slice(&bytes[..first_pct]);
     let mut written = first_pct;
-    let mut i = first_pct;
+    let mut byte_idx = first_pct;
 
-    while i < bytes.len() {
-        let dec = if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+    while byte_idx < bytes.len() {
+        let dec = if bytes[byte_idx] == b'%' {
+            if byte_idx + 2 >= bytes.len() {
                 return None;
             }
-            let hi = hex_digit_value(bytes[i + 1])?;
-            let lo = hex_digit_value(bytes[i + 2])?;
-            i += 3;
+            let hi = hex_digit_value(bytes[byte_idx + 1])?;
+            let lo = hex_digit_value(bytes[byte_idx + 2])?;
+            byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let b = bytes[i];
-            i += 1;
-            b
+            let byte = bytes[byte_idx];
+            byte_idx += 1;
+            byte
         };
         if is_forbidden(dec) || written >= out.len() {
             return None;
@@ -82,12 +82,12 @@ where
 {
     let bytes = input.as_bytes();
     let mut first_pct = None;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'%' {
+    for (idx, &byte) in bytes.iter().enumerate() {
+        if byte == b'%' {
             first_pct = Some(idx);
             break;
         }
-        if is_forbidden(b) {
+        if is_forbidden(byte) {
             return None;
         }
     }
@@ -98,28 +98,28 @@ where
     let start = out.len();
     out.reserve(bytes.len());
     out.extend_from_slice(&bytes[..first_pct]);
-    let mut i = first_pct;
+    let mut byte_idx = first_pct;
 
-    while i < bytes.len() {
-        let dec = if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+    while byte_idx < bytes.len() {
+        let dec = if bytes[byte_idx] == b'%' {
+            if byte_idx + 2 >= bytes.len() {
                 out.truncate(start);
                 return None;
             }
-            let Some(hi) = hex_digit_value(bytes[i + 1]) else {
+            let Some(hi) = hex_digit_value(bytes[byte_idx + 1]) else {
                 out.truncate(start);
                 return None;
             };
-            let Some(lo) = hex_digit_value(bytes[i + 2]) else {
+            let Some(lo) = hex_digit_value(bytes[byte_idx + 2]) else {
                 out.truncate(start);
                 return None;
             };
-            i += 3;
+            byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let b = bytes[i];
-            i += 1;
-            b
+            let byte = bytes[byte_idx];
+            byte_idx += 1;
+            byte
         };
         if is_forbidden(dec) {
             out.truncate(start);
@@ -146,25 +146,25 @@ where
     let mut utf8_buf = [0u8; 4];
     let mut utf8_len = 0usize;
     let mut utf8_expected = 0usize;
-    let mut i = 0usize;
+    let mut byte_idx = 0usize;
 
-    while i < bytes.len() {
-        let dec = if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
+    while byte_idx < bytes.len() {
+        let dec = if bytes[byte_idx] == b'%' {
+            if byte_idx + 2 >= bytes.len() {
                 return false;
             }
-            let Some(hi) = hex_digit_value(bytes[i + 1]) else {
+            let Some(hi) = hex_digit_value(bytes[byte_idx + 1]) else {
                 return false;
             };
-            let Some(lo) = hex_digit_value(bytes[i + 2]) else {
+            let Some(lo) = hex_digit_value(bytes[byte_idx + 2]) else {
                 return false;
             };
-            i += 3;
+            byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let b = bytes[i];
-            i += 1;
-            b
+            let byte = bytes[byte_idx];
+            byte_idx += 1;
+            byte
         };
 
         if is_forbidden(dec) {

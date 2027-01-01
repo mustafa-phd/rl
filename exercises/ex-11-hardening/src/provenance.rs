@@ -128,10 +128,15 @@ pub fn sign_slsa_attestation(
     builder_id: &str,
     expected_sha256: &[u8; 32],
 ) -> [u8; 32] {
-    let f = [
+    let framed_fields = [
         artifact_name.as_bytes(),
         builder_id.as_bytes(),
         expected_sha256.as_slice(),
     ];
-    *secret_primitives::hmac_framing::compute_hs256_mac_framed(key, SLSA_HMAC_DOMAIN, &f).as_bytes()
+    *secret_primitives::hmac_framing::compute_hs256_mac_framed(
+        key,
+        SLSA_HMAC_DOMAIN,
+        &framed_fields,
+    )
+    .as_bytes()
 }

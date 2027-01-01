@@ -104,7 +104,7 @@ pub(super) fn assert_jws_roundtrip(
 }
 
 fn populate_fuzzed_jws_header_fields(
-    u: &mut Unstructured<'_>,
+    unstructured: &mut Unstructured<'_>,
     selectors: [u8; 6],
     scratch: &mut TokenFuzzScratch,
 ) -> FuzzedJwsHeaderPresence {
@@ -112,7 +112,7 @@ fn populate_fuzzed_jws_header_fields(
     match alg_sel % 4 {
         0 | 1 => set_str(&mut scratch.hdr_alg, "HS256"),
         2 => set_str(&mut scratch.hdr_alg, "none"),
-        _ => take_bounded_str_into(u, 16, &mut scratch.hdr_alg),
+        _ => take_bounded_str_into(unstructured, 16, &mut scratch.hdr_alg),
     }
     let has_kid = match kid_sel % 5 {
         0 => false,
@@ -125,7 +125,7 @@ fn populate_fuzzed_jws_header_fields(
             true
         }
         _ => {
-            take_bounded_str_into(u, 32, &mut scratch.hdr_kid);
+            take_bounded_str_into(unstructured, 32, &mut scratch.hdr_kid);
             true
         }
     };
@@ -140,7 +140,7 @@ fn populate_fuzzed_jws_header_fields(
             true
         }
         _ => {
-            take_bounded_str_into(u, 24, &mut scratch.hdr_typ);
+            take_bounded_str_into(unstructured, 24, &mut scratch.hdr_typ);
             true
         }
     };
@@ -166,7 +166,7 @@ fn populate_fuzzed_jws_header_fields(
             true
         }
         _ => {
-            take_bounded_str_into(u, 64, &mut scratch.hdr_jku);
+            take_bounded_str_into(unstructured, 64, &mut scratch.hdr_jku);
             true
         }
     };
@@ -188,12 +188,12 @@ fn populate_fuzzed_jws_header_fields(
             true
         }
         _ => {
-            take_bounded_str_into(u, 64, &mut scratch.hdr_x5u);
+            take_bounded_str_into(unstructured, 64, &mut scratch.hdr_x5u);
             true
         }
     };
     let has_crit = if crit_sel % 4 == 3 {
-        take_bounded_str_into(u, 16, &mut scratch.hdr_crit);
+        take_bounded_str_into(unstructured, 16, &mut scratch.hdr_crit);
         true
     } else {
         false
@@ -214,7 +214,7 @@ type FuzzedJwsHeaderAndPolicy<'a> = (
 );
 
 fn build_fuzzed_jws_header_and_policy<'a>(
-    u: &mut Unstructured<'_>,
+    unstructured: &mut Unstructured<'_>,
     policy: &tokens::JwtValidationPolicy<'a>,
     scratch: &mut TokenFuzzScratch,
 ) -> Option<Result<FuzzedJwsHeaderAndPolicy<'a>, tokens::JwtError>> {
@@ -226,22 +226,22 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         x5u_sel,
         crit_sel,
         expected_typ_sel,
-    ] = u.arbitrary::<[u8; 7]>().ok()?;
-    let pin_kid = u.arbitrary::<bool>().ok()?;
-    let allow_jku_hosts = u.arbitrary::<bool>().ok()?;
-    let now_unix = u.arbitrary::<u64>().ok()?;
-    let leeway_in_bounds = u.arbitrary::<bool>().ok()?;
-    let raw_leeway = u.arbitrary::<u64>().ok()?;
-    let use_separate_leeways = u.arbitrary::<bool>().ok()?;
-    let iat_leeway_in_bounds = u.arbitrary::<bool>().ok()?;
-    let raw_iat_leeway = u.arbitrary::<u64>().ok()?;
-    let use_custom_max_age = u.arbitrary::<bool>().ok()?;
-    let max_age_in_bounds = u.arbitrary::<bool>().ok()?;
-    let raw_max_age = u.arbitrary::<u64>().ok()?;
-    let use_structured_claims = u.arbitrary::<bool>().ok()?;
+    ] = unstructured.arbitrary::<[u8; 7]>().ok()?;
+    let pin_kid = unstructured.arbitrary::<bool>().ok()?;
+    let allow_jku_hosts = unstructured.arbitrary::<bool>().ok()?;
+    let now_unix = unstructured.arbitrary::<u64>().ok()?;
+    let leeway_in_bounds = unstructured.arbitrary::<bool>().ok()?;
+    let raw_leeway = unstructured.arbitrary::<u64>().ok()?;
+    let use_separate_leeways = unstructured.arbitrary::<bool>().ok()?;
+    let iat_leeway_in_bounds = unstructured.arbitrary::<bool>().ok()?;
+    let raw_iat_leeway = unstructured.arbitrary::<u64>().ok()?;
+    let use_custom_max_age = unstructured.arbitrary::<bool>().ok()?;
+    let max_age_in_bounds = unstructured.arbitrary::<bool>().ok()?;
+    let raw_max_age = unstructured.arbitrary::<u64>().ok()?;
+    let use_structured_claims = unstructured.arbitrary::<bool>().ok()?;
 
     let presence = populate_fuzzed_jws_header_fields(
-        u,
+        unstructured,
         [alg_sel, kid_sel, typ_sel, jku_sel, x5u_sel, crit_sel],
         scratch,
     );
@@ -275,12 +275,12 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         leeway_secs,
         max_token_age_secs,
     ) {
-        Ok(p) => p,
+        Ok(pol) => pol,
         Err(err) => return Some(Err(err)),
     };
     if pin_kid {
         fuzzed_policy = match fuzzed_policy.try_with_pinned_kid(PINNED_KID) {
-            Ok(p) => p,
+            Ok(pol) => pol,
             Err(err) => return Some(Err(err)),
         };
     }
@@ -290,7 +290,7 @@ fn build_fuzzed_jws_header_and_policy<'a>(
     if use_separate_leeways {
         fuzzed_policy = match fuzzed_policy.try_with_separate_leeways(leeway_secs, iat_leeway_secs)
         {
-            Ok(p) => p,
+            Ok(pol) => pol,
             Err(err) => return Some(Err(err)),
         };
     }
@@ -306,13 +306,18 @@ pub(super) fn fuzz_structured_jws(
     // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
     // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
     // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs الإلزامي و try_with_separate_leeways).
-    let mut u = Unstructured::new(data);
+    let mut unstructured = Unstructured::new(data);
     let (presence, fuzzed_policy, use_structured_claims) =
-        match build_fuzzed_jws_header_and_policy(&mut u, policy, scratch)? {
+        match build_fuzzed_jws_header_and_policy(&mut unstructured, policy, scratch)? {
             Ok(built) => built,
             Err(err) => return Some(Err(err)),
         };
-    populate_fuzzed_jws_claims(&mut u, &fuzzed_policy, use_structured_claims, scratch);
+    populate_fuzzed_jws_claims(
+        &mut unstructured,
+        &fuzzed_policy,
+        use_structured_claims,
+        scratch,
+    );
     sign_fuzzed_jws_into_scratch(jws_key, presence, scratch)?;
 
     let outcome = tokens::verify_jwt_hs256(&scratch.signed_token, jws_key, &fuzzed_policy);
@@ -342,17 +347,17 @@ pub(super) fn fuzz_structured_paseto(
     scratch: &mut TokenFuzzScratch,
 ) {
     // 2) مسار PASETO v4.local الواعي بالبنية عبر Unstructured: يختم ويفتح ثم يتحقق من رفض العبث.
-    let mut u = Unstructured::new(data);
-    let Ok(nonce) = u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(nonce) = unstructured.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
         return;
     };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+    let Ok(plaintext) = take_bounded_bytes(&mut unstructured, 256) else {
         return;
     };
-    let Ok(footer) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(footer) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
-    let Ok(implicit_assertion) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(implicit_assertion) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
     let Ok(sealed) = tokens::seal_paseto_v4_local(
@@ -388,7 +393,7 @@ pub(super) fn fuzz_structured_paseto(
         .strip_prefix(tokens::PASETO_V4_LOCAL_HEADER)
         .expect("sealed PASETO v4.local token must start with v4.local.");
     let (body_b64, footer_b64) = match payload_and_footer.split_once('.') {
-        Some((b, f)) => (b, Some(f)),
+        Some((body_part, footer_part)) => (body_part, Some(footer_part)),
         None => (payload_and_footer, None),
     };
     let expected_body_len =
@@ -401,8 +406,8 @@ pub(super) fn fuzz_structured_paseto(
         .expect("sealed PASETO v4.local body must decode as base64url");
     assert_eq!(decoded_body.len(), expected_body_len);
 
-    let mut_sel = u.arbitrary::<u8>().unwrap_or(0) % 4;
-    let mut_idx = usize::from(u.arbitrary::<u8>().unwrap_or(0));
+    let mut_sel = unstructured.arbitrary::<u8>().unwrap_or(0) % 4;
+    let mut_idx = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0));
     if mut_sel < 3 {
         let (pos, mask) = match mut_sel {
             0 => (mut_idx % tokens::PASETO_V4_LOCAL_NONCE_LEN, 0x01),
@@ -468,7 +473,7 @@ pub(super) fn fuzz_pae_and_revocation(data: &[u8]) {
         let pieces = &pieces[..actual_count];
         let encoded =
             tokens::pae_encode(pieces).expect("bounded PAE pieces cannot overflow encoded length");
-        let expected_len: usize = 8 + pieces.iter().map(|p| 8 + p.len()).sum::<usize>();
+        let expected_len: usize = 8 + pieces.iter().map(|piece| 8 + piece.len()).sum::<usize>();
         assert_eq!(encoded.len(), expected_len);
         assert_eq!(&encoded[..8], &(pieces.len() as u64).to_le_bytes());
     }

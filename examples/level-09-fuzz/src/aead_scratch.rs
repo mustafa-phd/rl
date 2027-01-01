@@ -66,10 +66,10 @@ pub struct FuzzKms {
 
 impl FuzzKms {
     pub fn new(master_secret: [u8; 32], fail_wrap: bool, fail_unwrap: bool) -> Self {
-        let mut h = Sha256::new();
-        h.update(b"fuzz-kms-iv-v2");
-        h.update(master_secret);
-        let digest = h.finalize();
+        let mut hasher = Sha256::new();
+        hasher.update(b"fuzz-kms-iv-v2");
+        hasher.update(master_secret);
+        let digest = hasher.finalize();
         let mut iv_seed = [0u8; 12];
         iv_seed.copy_from_slice(&digest[..12]);
         Self {
@@ -102,7 +102,9 @@ impl aead::KekProvider for FuzzKms {
         }
         let seq = self
             .wrap_counter
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |c| c.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(1)
+            })
             .map_err(|_| aead::KmsError::BackendUnavailable)?;
         let nonce_bytes = aead::derive_nonce(&self.iv_seed, seq);
         let aad = Self::wrap_aad(kek);

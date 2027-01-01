@@ -45,14 +45,14 @@ fn run_limited_epoch(
     for expected_seq in 0..cfg.limit.get() {
         scratch.epoch_ct.clear();
         scratch.epoch_ct.extend_from_slice(cfg.plaintext);
-        let (s, step) = sealer
+        let (seq, step) = sealer
             .seal_in_place(cfg.aad, &mut scratch.epoch_ct)
             .expect("AeadSealer::seal_in_place below NonZeroU64 limit must succeed");
-        assert_eq!(s, expected_seq);
+        assert_eq!(seq, expected_seq);
         scratch.epoch_open.clear();
         scratch.epoch_open.extend_from_slice(&scratch.epoch_ct);
         opener
-            .open_in_place(s, cfg.aad, &mut scratch.epoch_open)
+            .open_in_place(seq, cfg.aad, &mut scratch.epoch_open)
             .expect("sealed frame below NonZeroU64 limit must open");
         assert_eq!(scratch.epoch_open.as_slice(), cfg.plaintext);
         assert_eq!(opener.highest_seq(), Some(expected_seq));
@@ -61,13 +61,13 @@ fn run_limited_epoch(
             scratch.epoch_open.extend_from_slice(&scratch.epoch_ct);
             assert_eq!(
                 opener
-                    .open_in_place(s, cfg.aad, &mut scratch.epoch_open)
+                    .open_in_place(seq, cfg.aad, &mut scratch.epoch_open)
                     .unwrap_err(),
                 aead::AeadError::ReplayDetected
             );
         }
         if first_seq.is_none() {
-            first_seq = Some(s);
+            first_seq = Some(seq);
             match cfg.save_slot {
                 EpochSaveSlot::None => {}
                 EpochSaveSlot::PreRekey => {
@@ -251,20 +251,20 @@ fn fuzz_aead_rekey_and_replay_window(
 /// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSealer::seal` -> طفرة -> `AeadOpener::open`
 /// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح ومنع إعادة التشغيل.
 pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(key_bytes) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+    let Ok(static_iv) = unstructured.arbitrary::<[u8; 12]>() else {
         return;
     };
-    let Ok(mutation) = u.arbitrary::<AeadMutation>() else {
+    let Ok(mutation) = unstructured.arbitrary::<AeadMutation>() else {
         return;
     };
-    let Ok(aad) = take_bounded_bytes(&mut u, 256) else {
+    let Ok(aad) = take_bounded_bytes(&mut unstructured, 256) else {
         return;
     };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+    let Ok(plaintext) = take_bounded_bytes(&mut unstructured, 512) else {
         return;
     };
 
@@ -472,12 +472,12 @@ fn fuzz_allocating_rekey_limit(
     let mut locked = None;
     let mut epoch1_ct = Vec::new();
     for expected_seq in 0..limit.get() {
-        let (frame_ct, s, st) = lim_sealer
+        let (frame_ct, seq, st) = lim_sealer
             .seal(aad, plaintext)
             .expect("limited seal must succeed");
-        assert_eq!(s, expected_seq);
+        assert_eq!(seq, expected_seq);
         assert_eq!(
-            lim_opener.open(s, aad, &frame_ct).unwrap().as_slice(),
+            lim_opener.open(seq, aad, &frame_ct).unwrap().as_slice(),
             plaintext
         );
         if expected_seq == 0 {
@@ -555,20 +555,20 @@ fn fuzz_allocating_max_plaintext_edge(
 /// ورفض الإعادة والعبث والنص القصير، والانتقال الأفيني إلى `RekeyNeeded` وإعادة التوليد،
 /// وحافة [`aead::DEFAULT_MAX_PLAINTEXT_LEN`] (`64 KiB`).
 pub fn fuzz_aead_allocating_session_parity(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(key_bytes) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+    let Ok(static_iv) = unstructured.arbitrary::<[u8; 12]>() else {
         return;
     };
-    let Ok(mode) = u.arbitrary::<u8>() else {
+    let Ok(mode) = unstructured.arbitrary::<u8>() else {
         return;
     };
-    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(aad) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+    let Ok(plaintext) = take_bounded_bytes(&mut unstructured, 256) else {
         return;
     };
 

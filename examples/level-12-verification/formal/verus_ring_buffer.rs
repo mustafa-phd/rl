@@ -113,37 +113,37 @@ impl BoundedRingBuffer {
 
     /// لمّة برهان (`proof fn`): عند وجود عنصر في الفهرس `0 <= i < len < cap` فإن
     /// خانته الدائرية لا تتطابق أبدًا مع خانة الذيل `slot_index(len)`.
-    proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
+    proof fn lemma_tail_distinct_from_live_slots(&self, idx: int)
         requires
             self.well_formed(),
             self.len < self.cap,
-            0 <= i < self.len as int,
+            0 <= idx < self.len as int,
         ensures
-            self.slot_index(i) != self.slot_index(self.len as int),
+            self.slot_index(idx) != self.slot_index(self.len as int),
     {
-        let h = self.head as int;
-        let c = self.cap as int;
-        let l = self.len as int;
-        assert(0 <= i < l < c);
-        // الفرق بين (h + l) و (h + i) هو (l - i) ويحقق 0 < l - i < c،
-        // لذا يستحيل تطابق باقيهما عند القسمة على c.
-        assert(0 < l - i < c);
-        if h + i < c && h + l < c {
-            assert((h + i) % c == h + i) by (nonlinear_arith)
-                requires 0 <= h + i < c;
-            assert((h + l) % c == h + l) by (nonlinear_arith)
-                requires 0 <= h + l < c;
-        } else if h + i < c && h + l >= c {
-            assert((h + i) % c == h + i) by (nonlinear_arith)
-                requires 0 <= h + i < c;
-            assert((h + l) % c == h + l - c) by (nonlinear_arith)
-                requires c <= h + l < 2 * c;
-            assert(h + l - c < h + i);
+        let head = self.head as int;
+        let cap = self.cap as int;
+        let len = self.len as int;
+        assert(0 <= idx < len < cap);
+        // الفرق بين (head + len) و (head + idx) هو (len - idx) ويحقق 0 < len - idx < cap،
+        // لذا يستحيل تطابق باقيهما عند القسمة على cap.
+        assert(0 < len - idx < cap);
+        if head + idx < cap && head + len < cap {
+            assert((head + idx) % cap == head + idx) by (nonlinear_arith)
+                requires 0 <= head + idx < cap;
+            assert((head + len) % cap == head + len) by (nonlinear_arith)
+                requires 0 <= head + len < cap;
+        } else if head + idx < cap && head + len >= cap {
+            assert((head + idx) % cap == head + idx) by (nonlinear_arith)
+                requires 0 <= head + idx < cap;
+            assert((head + len) % cap == head + len - cap) by (nonlinear_arith)
+                requires cap <= head + len < 2 * cap;
+            assert(head + len - cap < head + idx);
         } else {
-            assert((h + i) % c == h + i - c) by (nonlinear_arith)
-                requires c <= h + i < 2 * c;
-            assert((h + l) % c == h + l - c) by (nonlinear_arith)
-                requires c <= h + l < 2 * c;
+            assert((head + idx) % cap == head + idx - cap) by (nonlinear_arith)
+                requires cap <= head + idx < 2 * cap;
+            assert((head + len) % cap == head + len - cap) by (nonlinear_arith)
+                requires cap <= head + len < 2 * cap;
         }
     }
 
@@ -160,15 +160,15 @@ impl BoundedRingBuffer {
             res.1@.id() == res.0.id_spec(),
     {
         let mut buf: Vec<u64> = Vec::new();
-        let mut i: usize = 0;
-        while i < cap
+        let mut idx: usize = 0;
+        while idx < cap
             invariant
-                i <= cap,
-                buf@.len() == i as int,
-            decreases cap - i,
+                idx <= cap,
+                buf@.len() == idx as int,
+            decreases cap - idx,
         {
             buf.push(0u64);
-            i += 1;
+            idx += 1;
         }
         let tracked (auth, permit_token) = GhostVarAuth::new(());
         let rb = BoundedRingBuffer {
@@ -240,15 +240,16 @@ impl BoundedRingBuffer {
         };
 
         proof {
-            let h = self.head as int;
-            let c = self.cap as int;
-            let l = self.len as int;
-            let t = tail as int;
-            assert((h + l) % c == t) by (nonlinear_arith)
+            let head = self.head as int;
+            let cap = self.cap as int;
+            let len = self.len as int;
+            let tail_int = tail as int;
+            assert((head + len) % cap == tail_int) by (nonlinear_arith)
                 requires
-                    0 <= h < c,
-                    0 <= l < c,
-                    (l < c - h && t == h + l) || (l >= c - h && t == l - (c - h));
+                    0 <= head < cap,
+                    0 <= len < cap,
+                    (len < cap - head && tail_int == head + len)
+                        || (len >= cap - head && tail_int == len - (cap - head));
             assert(tail as int == self.slot_index(self.len as int));
             self.lemma_slot_in_bounds(self.len as int);
         }
@@ -287,9 +288,9 @@ impl BoundedRingBuffer {
             final(self).id_spec() == old(self).id_spec(),
             final(self).next_seq_spec() == old(self).next_seq_spec(),
             match res {
-                Some(v) => {
+                Some(popped) => {
                     &&& old(self).view().len() > 0
-                    &&& v == old(self).view()[0]
+                    &&& popped == old(self).view()[0]
                     &&& final(self).view() == old(self).view().skip(1)
                 }
                 None => {
@@ -315,23 +316,24 @@ impl BoundedRingBuffer {
         self.model = Ghost(self.model@.skip(1));
 
         proof {
-            let old_h = old_self.head as int;
-            let new_h = self.head as int;
-            let c = old_self.cap as int;
-            assert((old_h + 0) % c == old_h) by (nonlinear_arith)
-                requires 0 <= old_h < c;
+            let old_head = old_self.head as int;
+            let new_head = self.head as int;
+            let cap = old_self.cap as int;
+            assert((old_head + 0) % cap == old_head) by (nonlinear_arith)
+                requires 0 <= old_head < cap;
             assert(old_self.slot_index(0) == old_self.head as int);
             assert(value == old_self.model@[0]);
-            assert forall|i: int| 0 <= i < self.len as int implies
-                #[trigger] self.model@[i] == self.buf@[self.slot_index(i)] by
+            assert forall|idx: int| 0 <= idx < self.len as int implies
+                #[trigger] self.model@[idx] == self.buf@[self.slot_index(idx)] by
             {
-                assert(self.model@[i] == old_self.model@[i + 1]);
-                assert((new_h + i) % c == (old_h + (i + 1)) % c) by (nonlinear_arith)
+                assert(self.model@[idx] == old_self.model@[idx + 1]);
+                assert((new_head + idx) % cap == (old_head + (idx + 1)) % cap) by (nonlinear_arith)
                     requires
-                        0 <= old_h < c,
-                        0 <= i < c,
-                        (old_h + 1 == c && new_h == 0) || (old_h + 1 < c && new_h == old_h + 1);
-                assert(self.slot_index(i) == old_self.slot_index(i + 1));
+                        0 <= old_head < cap,
+                        0 <= idx < cap,
+                        (old_head + 1 == cap && new_head == 0)
+                            || (old_head + 1 < cap && new_head == old_head + 1);
+                assert(self.slot_index(idx) == old_self.slot_index(idx + 1));
             };
         }
 

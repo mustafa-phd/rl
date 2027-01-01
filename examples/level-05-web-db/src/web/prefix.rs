@@ -27,10 +27,10 @@ pub enum PrefixError {
     ParentDirSegment,
 }
 
-fn is_valid_prefix_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
+fn is_valid_prefix_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
         || matches!(
-            b,
+            byte,
             b'/' | b'-'
                 | b'.'
                 | b'_'
@@ -69,7 +69,7 @@ impl PrefixLayer {
         let raw = prefix.as_ref();
         if raw
             .bytes()
-            .any(|b| b.is_ascii_control() || !is_valid_prefix_byte(b))
+            .any(|byte| byte.is_ascii_control() || !is_valid_prefix_byte(byte))
         {
             return Err(PrefixError::InvalidByte);
         }
@@ -86,9 +86,9 @@ impl PrefixLayer {
             let mut stack_buf = [0u8; 256];
             stack_buf[0] = b'/';
             stack_buf[1..1 + trimmed.len()].copy_from_slice(trimmed.as_bytes());
-            let s = std::str::from_utf8(&stack_buf[..1 + trimmed.len()])
+            let prefixed = std::str::from_utf8(&stack_buf[..1 + trimmed.len()])
                 .map_err(|_| PrefixError::InvalidByte)?;
-            Arc::from(s)
+            Arc::from(prefixed)
         } else {
             let mut owned = String::with_capacity(1 + trimmed.len());
             owned.push('/');
@@ -174,14 +174,14 @@ pub(super) fn rewrite_uri_with_prefix(uri: &Uri, prefix: &str) -> Result<Uri, ()
     let needs_sep = !orig_path.starts_with('/');
 
     let query_len = match orig_query {
-        Some(q) => q.len().checked_add(1).ok_or(())?,
+        Some(query) => query.len().checked_add(1).ok_or(())?,
         None => 0,
     };
     let total_len = prefix
         .len()
         .checked_add(usize::from(needs_sep))
-        .and_then(|n| n.checked_add(orig_path.len()))
-        .and_then(|n| n.checked_add(query_len))
+        .and_then(|len| len.checked_add(orig_path.len()))
+        .and_then(|len| len.checked_add(query_len))
         .ok_or(())?;
 
     if total_len > MAX_REWRITTEN_URI_LEN {
@@ -195,9 +195,9 @@ pub(super) fn rewrite_uri_with_prefix(uri: &Uri, prefix: &str) -> Result<Uri, ()
         raw.push(b'/');
     }
     raw.extend_from_slice(orig_path.as_bytes());
-    if let Some(q) = orig_query {
+    if let Some(query) = orig_query {
         raw.push(b'?');
-        raw.extend_from_slice(q.as_bytes());
+        raw.extend_from_slice(query.as_bytes());
     }
 
     let parsed_pq =

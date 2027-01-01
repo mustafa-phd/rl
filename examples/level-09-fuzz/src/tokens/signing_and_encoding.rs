@@ -22,7 +22,7 @@ fn assert_sign_jwt_hs256_variants(
         pinned_kid: Option<&'a str>,
         base_now: u64,
     ) -> tokens::JwtValidationPolicy<'a> {
-        let p = tokens::JwtValidationPolicy::try_strict(
+        let built_policy = tokens::JwtValidationPolicy::try_strict(
             policy.expected_iss(),
             policy.expected_aud(),
             expected_typ,
@@ -32,10 +32,10 @@ fn assert_sign_jwt_hs256_variants(
         )
         .expect("validated policy inputs must succeed");
         match pinned_kid {
-            Some(k) => p
-                .try_with_pinned_kid(k)
+            Some(kid) => built_policy
+                .try_with_pinned_kid(kid)
                 .expect("validated kid must succeed"),
-            None => p,
+            None => built_policy,
         }
     }
 
@@ -49,7 +49,7 @@ fn assert_sign_jwt_hs256_variants(
     }
 
     let opt_typ_valid =
-        opt_typ.is_none_or(|t| token_primitives::jwt::normalize_jwt_typ(t).is_some());
+        opt_typ.is_none_or(|typ| token_primitives::jwt::normalize_jwt_typ(typ).is_some());
     let sign_with_typ_res = tokens::sign_jwt_hs256(sign_key, Some(kid_str), opt_typ, claims);
     if token_primitives::validate_safe_kid(kid_str).is_err() {
         assert_eq!(sign_with_typ_res.unwrap_err(), tokens::JwtError::UnsafeKid);
@@ -66,34 +66,34 @@ fn assert_sign_jwt_hs256_variants(
 }
 
 fn populate_signing_claims(
-    u: &mut Unstructured<'_>,
+    unstructured: &mut Unstructured<'_>,
     policy: &tokens::JwtValidationPolicy<'_>,
     scratch: &mut TokenFuzzScratch,
     base_now: u64,
 ) -> Option<bool> {
-    let has_nbf = u.arbitrary::<bool>().ok()?;
-    let has_jti = u.arbitrary::<bool>().ok()?;
-    let iat_offset = u.arbitrary::<u8>().ok()?;
-    let raw_lifetime = u.arbitrary::<u16>().ok()?;
-    let c = if has_jti {
-        let c = &mut scratch.signing_claims_with_jti;
-        take_bounded_str_into(u, 32, &mut c.sub);
-        let jti_buf = c.jti.get_or_insert_with(String::new);
-        take_bounded_str_into(u, 24, jti_buf);
-        c
+    let has_nbf = unstructured.arbitrary::<bool>().ok()?;
+    let has_jti = unstructured.arbitrary::<bool>().ok()?;
+    let iat_offset = unstructured.arbitrary::<u8>().ok()?;
+    let raw_lifetime = unstructured.arbitrary::<u16>().ok()?;
+    let target_claims = if has_jti {
+        let target_claims = &mut scratch.signing_claims_with_jti;
+        take_bounded_str_into(unstructured, 32, &mut target_claims.sub);
+        let jti_buf = target_claims.jti.get_or_insert_with(String::new);
+        take_bounded_str_into(unstructured, 24, jti_buf);
+        target_claims
     } else {
-        let c = &mut scratch.signing_claims_no_jti;
-        take_bounded_str_into(u, 32, &mut c.sub);
-        c.jti = None;
-        c
+        let target_claims = &mut scratch.signing_claims_no_jti;
+        take_bounded_str_into(unstructured, 32, &mut target_claims.sub);
+        target_claims.jti = None;
+        target_claims
     };
-    set_str(&mut c.iss, policy.expected_iss());
-    if let tokens::JwtAudience::Single(aud) = &mut c.aud {
+    set_str(&mut target_claims.iss, policy.expected_iss());
+    if let tokens::JwtAudience::Single(aud) = &mut target_claims.aud {
         set_str(aud, policy.expected_aud());
     }
-    c.iat = Some(base_now.saturating_sub(u64::from(iat_offset % 60)));
-    c.exp = base_now.saturating_add(u64::from(raw_lifetime % 3_500) + 1);
-    c.nbf = has_nbf.then_some(base_now.saturating_sub(u64::from(iat_offset % 30)));
+    target_claims.iat = Some(base_now.saturating_sub(u64::from(iat_offset % 60)));
+    target_claims.exp = base_now.saturating_add(u64::from(raw_lifetime % 3_500) + 1);
+    target_claims.nbf = has_nbf.then_some(base_now.saturating_sub(u64::from(iat_offset % 30)));
     Some(has_jti)
 }
 
@@ -105,28 +105,29 @@ pub(super) fn fuzz_jws_signing_roundtrip(
 ) {
     // 5) تمرين واجهات التوقيع sign_jwt_hs256 و sign_jws_compact
     // مع دورة تحقق كاملة عبر verify_jwt_hs256 وفحص رفض kid و typ غير الصالحين.
-    let mut u = Unstructured::new(data);
-    if u.len() < 40 {
+    let mut unstructured = Unstructured::new(data);
+    if unstructured.len() < 40 {
         return;
     }
     coverage.jws_signing_roundtrip_ran = true;
-    let Ok(sign_key_bytes) = u.arbitrary::<[u8; 32]>() else {
+    let Ok(sign_key_bytes) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(kid_sel) = u.arbitrary::<u8>() else {
+    let Ok(kid_sel) = unstructured.arbitrary::<u8>() else {
         return;
     };
-    let Ok(typ_sel) = u.arbitrary::<u8>() else {
+    let Ok(typ_sel) = unstructured.arbitrary::<u8>() else {
         return;
     };
 
     let sign_key = tokens::Hs256Key::new(sign_key_bytes);
     let base_now = 1_750_000_100u64;
-    let Some(has_jti) = populate_signing_claims(&mut u, policy, scratch, base_now) else {
+    let Some(has_jti) = populate_signing_claims(&mut unstructured, policy, scratch, base_now)
+    else {
         return;
     };
-    take_bounded_str_into(&mut u, 32, &mut scratch.signing_fuzzed_kid);
-    take_bounded_str_into(&mut u, 24, &mut scratch.signing_fuzzed_typ);
+    take_bounded_str_into(&mut unstructured, 32, &mut scratch.signing_fuzzed_kid);
+    take_bounded_str_into(&mut unstructured, 24, &mut scratch.signing_fuzzed_typ);
 
     let claims = if has_jti {
         &scratch.signing_claims_with_jti
@@ -152,7 +153,7 @@ pub(super) fn fuzz_jws_signing_roundtrip(
     };
 
     let make_policy = |expected_typ, pinned_kid| {
-        let p = tokens::JwtValidationPolicy::try_strict(
+        let built_policy = tokens::JwtValidationPolicy::try_strict(
             policy.expected_iss(),
             policy.expected_aud(),
             expected_typ,
@@ -162,10 +163,10 @@ pub(super) fn fuzz_jws_signing_roundtrip(
         )
         .expect("validated policy inputs must succeed");
         match pinned_kid {
-            Some(k) => p
-                .try_with_pinned_kid(k)
+            Some(kid) => built_policy
+                .try_with_pinned_kid(kid)
                 .expect("validated kid must succeed"),
-            None => p,
+            None => built_policy,
         }
     };
 
@@ -173,9 +174,9 @@ pub(super) fn fuzz_jws_signing_roundtrip(
     assert_sign_jwt_hs256_variants(&sign_key, kid_str, opt_typ, claims, policy, base_now);
 
     // 5b) tokens::sign_jwt_hs256 + tokens::sign_jws_compact
-    let opt_kid_valid = opt_kid.is_none_or(|k| token_primitives::validate_safe_kid(k).is_ok());
+    let opt_kid_valid = opt_kid.is_none_or(|kid| token_primitives::validate_safe_kid(kid).is_ok());
     let opt_typ_valid =
-        opt_typ.is_none_or(|t| token_primitives::jwt::normalize_jwt_typ(t).is_some());
+        opt_typ.is_none_or(|typ| token_primitives::jwt::normalize_jwt_typ(typ).is_some());
     let sign_jwt_res = tokens::sign_jwt_hs256(&sign_key, opt_kid, opt_typ, claims);
     if !opt_kid_valid {
         assert_eq!(sign_jwt_res.unwrap_err(), tokens::JwtError::UnsafeKid);
@@ -196,14 +197,14 @@ pub(super) fn fuzz_jws_signing_roundtrip(
         );
 
         let mut safe_header = tokens::SafeJwtHeader::hs256();
-        if let Some(k) = opt_kid {
+        if let Some(kid) = opt_kid {
             safe_header = safe_header
-                .with_kid(k)
+                .with_kid(kid)
                 .expect("validated kid must be accepted by SafeJwtHeader::with_kid");
         }
-        if let Some(t) = opt_typ {
+        if let Some(typ) = opt_typ {
             safe_header = safe_header
-                .with_typ(t)
+                .with_typ(typ)
                 .expect("validated typ must be accepted by SafeJwtHeader::with_typ");
         }
         let compact =
@@ -224,7 +225,7 @@ pub(super) fn fuzz_jws_signing_roundtrip(
     // 5c) تمرين sign_jwt_hs256_with_unvalidated_header على ترويسات مزوَّرة (خوارزمية غير مسموحة،
     // حقول jku/x5u/crit المحظورة، kid غير آمن، أو typ غير صالح) والتحقق من عدم حدوث panic ورفض التحقق الصارم.
     fuzz_forged_jwt_header(
-        &mut u,
+        &mut unstructured,
         &sign_key,
         claims,
         policy,
@@ -235,7 +236,7 @@ pub(super) fn fuzz_jws_signing_roundtrip(
 }
 
 fn fuzz_forged_jwt_header(
-    u: &mut Unstructured<'_>,
+    unstructured: &mut Unstructured<'_>,
     sign_key: &tokens::Hs256Key,
     claims: &tokens::JwtClaims,
     policy: &tokens::JwtValidationPolicy<'_>,
@@ -243,8 +244,8 @@ fn fuzz_forged_jwt_header(
     extra: &mut String,
     headers: &mut super::scratch::ForgedHeaderScratch,
 ) {
-    let variant = u.arbitrary::<u8>().unwrap_or(0) % 6;
-    take_bounded_str_into(u, 32, extra);
+    let variant = unstructured.arbitrary::<u8>().unwrap_or(0) % 6;
+    take_bounded_str_into(unstructured, 32, extra);
     let forged_header: &tokens::JwtHeader = match variant {
         0 => {
             let hdr = &mut headers.alg_hdr;
@@ -354,13 +355,13 @@ pub(super) fn fuzz_encoding_and_safe_header(
 ) {
     let text = scratch.text.as_str();
     // 1) hex_digit_value على البايتات الخام (مقيد بـ 64 بايت وبصفر تخصيصات)
-    for &b in data.iter().take(64) {
-        match token_primitives::hex_digit_value(b) {
-            Some(v) => {
-                assert!(v < 16);
-                assert!(b.is_ascii_hexdigit());
+    for &byte in data.iter().take(64) {
+        match token_primitives::hex_digit_value(byte) {
+            Some(nibble) => {
+                assert!(nibble < 16);
+                assert!(byte.is_ascii_hexdigit());
             }
-            None => assert!(!b.is_ascii_hexdigit()),
+            None => assert!(!byte.is_ascii_hexdigit()),
         }
     }
 
@@ -379,8 +380,8 @@ pub(super) fn fuzz_encoding_and_safe_header(
     }
 
     // 3) hex_encode_into و hex_decode_fixed على بايتات مقيدة عبر Unstructured
-    let mut u = Unstructured::new(data);
-    if let Ok(raw_bytes) = take_bounded_bytes(&mut u, 64) {
+    let mut unstructured = Unstructured::new(data);
+    if let Ok(raw_bytes) = take_bounded_bytes(&mut unstructured, 64) {
         let mut hex_dst = [0u8; 128];
         let encoded = token_primitives::hex_encode_into(raw_bytes, &mut hex_dst)
             .expect("128-byte stack buffer must fit up to 64 encoded bytes");
@@ -546,11 +547,11 @@ fn fuzz_safe_header_borrowed_validation(
     if let Ok(alg) = validation {
         assert!(matches!(alg, "HS256" | "EdDSA"));
         assert!(no_forbidden_fields);
-        if let Some(k) = opt_kid {
-            assert!(token_primitives::validate_safe_kid(k).is_ok());
+        if let Some(kid) = opt_kid {
+            assert!(token_primitives::validate_safe_kid(kid).is_ok());
         }
-        if let Some(t) = opt_typ {
-            assert!(token_primitives::jwt::normalize_jwt_typ(t).is_some());
+        if let Some(typ) = opt_typ {
+            assert!(token_primitives::jwt::normalize_jwt_typ(typ).is_some());
         }
     }
 }

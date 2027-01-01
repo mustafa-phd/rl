@@ -230,23 +230,23 @@ pub fn fuzz_raw_untrusted_envelope_with_outcome(
 /// هدف اختبار عشوائي واعي بالبنية للتشفير المغلَّف ([`aead::seal_record`] و[`aead::open_record`])
 /// يتحقق من دورة الختم والفتح (Wrap-Before-Encrypt) ومن رفض كل طفرات العبث بالمظروف أو `KMS`.
 pub fn fuzz_envelope_encryption(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(master_secret) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(master_secret) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(slot_id) = u.arbitrary::<u32>() else {
+    let Ok(slot_id) = unstructured.arbitrary::<u32>() else {
         return;
     };
-    let Ok(key_version) = u.arbitrary::<u32>() else {
+    let Ok(key_version) = unstructured.arbitrary::<u32>() else {
         return;
     };
-    let Ok(mutation) = u.arbitrary::<EnvelopeMutation>() else {
+    let Ok(mutation) = unstructured.arbitrary::<EnvelopeMutation>() else {
         return;
     };
-    let Ok(record_id) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(record_id) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 512) else {
+    let Ok(plaintext) = take_bounded_bytes(&mut unstructured, 512) else {
         return;
     };
 

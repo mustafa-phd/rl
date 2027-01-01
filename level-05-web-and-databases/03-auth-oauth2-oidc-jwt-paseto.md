@@ -200,6 +200,7 @@ fn demo() {
     let active_ok = verify_claims(&key, &signature, subject, now_unix + 300, now_unix);
     let expired_ok = verify_claims(&key, &signature, subject, now_unix - 1, now_unix);
     println!("{active_ok} | {expired_ok}");
+    // true | false
 }
 ```
 

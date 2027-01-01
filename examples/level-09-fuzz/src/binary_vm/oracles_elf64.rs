@@ -109,23 +109,23 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
         _ => return None,
     };
     let u16_at = |off: usize| {
-        let b = [raw[off], raw[off + 1]];
+        let bytes = [raw[off], raw[off + 1]];
         if is_le {
-            u16::from_le_bytes(b)
+            u16::from_le_bytes(bytes)
         } else {
-            u16::from_be_bytes(b)
+            u16::from_be_bytes(bytes)
         }
     };
     let u32_at = |off: usize| {
-        let b = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
+        let bytes = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
         if is_le {
-            u32::from_le_bytes(b)
+            u32::from_le_bytes(bytes)
         } else {
-            u32::from_be_bytes(b)
+            u32::from_be_bytes(bytes)
         }
     };
     let u64_at = |off: usize| {
-        let b = [
+        let bytes = [
             raw[off],
             raw[off + 1],
             raw[off + 2],
@@ -136,9 +136,9 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
             raw[off + 7],
         ];
         if is_le {
-            u64::from_le_bytes(b)
+            u64::from_le_bytes(bytes)
         } else {
-            u64::from_be_bytes(b)
+            u64::from_be_bytes(bytes)
         }
     };
 

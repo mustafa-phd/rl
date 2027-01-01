@@ -96,22 +96,22 @@ pub fn encode_vm_program(insns: &[VmInsn], resolve_jumps: bool, clamp_slots: boo
 /// ويختبرها عبر [`binary_vm::VerifiedProgram::verify`] ثم `execute` دون `panic!`،
 /// مع وضعَي حدود صريحين لطول [`binary_vm::MAX_CODE_LEN`] (`4096`) و`MAX_CODE_LEN + 1` (`4097`).
 pub fn fuzz_vm_structured(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(mode) = u.arbitrary::<u8>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(mode) = unstructured.arbitrary::<u8>() else {
         return;
     };
-    let Ok(resolve_jumps) = u.arbitrary::<bool>() else {
+    let Ok(resolve_jumps) = unstructured.arbitrary::<bool>() else {
         return;
     };
-    let Ok(clamp_slots) = u.arbitrary::<bool>() else {
+    let Ok(clamp_slots) = unstructured.arbitrary::<bool>() else {
         return;
     };
-    let Ok(count) = u.int_in_range(0..=48usize) else {
+    let Ok(count) = unstructured.int_in_range(0..=48usize) else {
         return;
     };
     let mut insns = Vec::with_capacity(count);
     for _ in 0..count {
-        let Ok(insn) = VmInsn::arbitrary(&mut u) else {
+        let Ok(insn) = VmInsn::arbitrary(&mut unstructured) else {
             break;
         };
         insns.push(insn);

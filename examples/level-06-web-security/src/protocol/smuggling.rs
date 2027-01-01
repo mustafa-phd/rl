@@ -24,16 +24,16 @@ pub enum Http1Framing {
     Chunked,
 }
 
-pub(super) fn is_valid_http_token_byte(b: u8) -> bool {
+pub(super) fn is_valid_http_token_byte(byte: u8) -> bool {
     matches!(
-        b,
+        byte,
         b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_'
             | b'`' | b'|' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z'
     )
 }
 
-const fn is_disallowed_request_target_byte(b: u8) -> bool {
-    b <= 0x20 || b >= 0x7f || b == b'#'
+const fn is_disallowed_request_target_byte(byte: u8) -> bool {
+    byte <= 0x20 || byte >= 0x7f || byte == b'#'
 }
 
 /// يستخرج السطر التالي المنتهي بـ `\r\n` من `raw_head` في مسحة بايتية واحدة، مع رفض فوري
@@ -41,18 +41,18 @@ const fn is_disallowed_request_target_byte(b: u8) -> bool {
 fn next_crlf_line<'a>(raw_head: &'a str, pos: &mut usize) -> Result<&'a str, SmugglingError> {
     let bytes = raw_head.as_bytes();
     let start = *pos;
-    let mut i = start;
-    while i < bytes.len() {
-        match bytes[i] {
+    let mut byte_idx = start;
+    while byte_idx < bytes.len() {
+        match bytes[byte_idx] {
             b'\0' | b'\n' => return Err(SmugglingError::HttpSmugglingRejected),
             b'\r' => {
-                if bytes.get(i + 1) != Some(&b'\n') {
+                if bytes.get(byte_idx + 1) != Some(&b'\n') {
                     return Err(SmugglingError::HttpSmugglingRejected);
                 }
-                *pos = i + 2;
-                return Ok(&raw_head[start..i]);
+                *pos = byte_idx + 2;
+                return Ok(&raw_head[start..byte_idx]);
             }
-            _ => i += 1,
+            _ => byte_idx += 1,
         }
     }
     Err(SmugglingError::HttpSmugglingRejected)
@@ -109,7 +109,10 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
         if name.is_empty() || !name.bytes().all(is_valid_http_token_byte) {
             return Err(SmugglingError::HttpSmugglingRejected);
         }
-        if raw_val.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
+        if raw_val
+            .bytes()
+            .any(|byte| byte < 0x20 && byte != b'\t' || byte == 0x7f)
+        {
             return Err(SmugglingError::HttpSmugglingRejected);
         }
         let val = raw_val.trim_matches([' ', '\t']);
@@ -123,7 +126,7 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
             // رفض أي Content-Length مكرر (سواء متطابق أو متعارض) لإغلاق تباين الوكلاء
             if content_length.is_some()
                 || val.is_empty()
-                || !val.bytes().all(|b| b.is_ascii_digit())
+                || !val.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
@@ -279,8 +282,8 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
         let mut saw_crlf = false;
 
         while idx < rem.len() && digits <= MAX_HEX_DIGITS {
-            let b = rem[idx];
-            if b == b'\r' {
+            let byte = rem[idx];
+            if byte == b'\r' {
                 if digits == 0 || rem.get(idx + 1) != Some(&b'\n') {
                     self.done = true;
                     return Some(Err(SmugglingError::MalformedChunkedBody));
@@ -293,13 +296,13 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
                 self.done = true;
                 return Some(Err(SmugglingError::MalformedChunkedBody));
             }
-            let Some(digit) = hex_digit_value(b) else {
+            let Some(digit) = hex_digit_value(byte) else {
                 self.done = true;
                 return Some(Err(SmugglingError::MalformedChunkedBody));
             };
             let Some(next_size) = chunk_size
                 .checked_mul(16)
-                .and_then(|v| v.checked_add(usize::from(digit)))
+                .and_then(|acc| acc.checked_add(usize::from(digit)))
             else {
                 self.done = true;
                 return Some(Err(SmugglingError::MalformedChunkedBody));
@@ -402,9 +405,9 @@ fn validate_h2_header_value(val: &str) -> Result<(), SmugglingError> {
     // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
     if val.starts_with([' ', '\t'])
         || val.ends_with([' ', '\t'])
-        || val.bytes().any(|b| {
-            b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
-        })
+        || val
+            .bytes()
+            .any(|byte| matches!(byte, 0x00..=0x08 | 0x0a..=0x1f | 0x7f))
     {
         return Err(SmugglingError::HttpSmugglingRejected);
     }
@@ -466,7 +469,9 @@ fn process_h2_regular_header<'a>(
     state: &mut H2DowngradeState<'a>,
 ) -> Result<(), SmugglingError> {
     state.regular_header_seen = true;
-    if name.bytes().any(|b| b.is_ascii_uppercase()) || !name.bytes().all(is_valid_http_token_byte) {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase())
+        || !name.bytes().all(is_valid_http_token_byte)
+    {
         return Err(SmugglingError::HttpSmugglingRejected);
     }
 
@@ -488,7 +493,7 @@ fn process_h2_regular_header<'a>(
         "content-length" => {
             if state.declared_cl.is_some()
                 || val.is_empty()
-                || !val.bytes().all(|b| b.is_ascii_digit())
+                || !val.bytes().all(|byte| byte.is_ascii_digit())
             {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }

@@ -101,9 +101,9 @@ pub struct Slug(String);
 impl Slug {
     /// Validates and constructs a [`Slug`].
     pub fn try_new(raw: impl Into<String>) -> Result<Self, CmsError> {
-        let s = raw.into();
-        validate_slug_str(&s)?;
-        Ok(Self(s))
+        let slug_text = raw.into();
+        validate_slug_str(&slug_text)?;
+        Ok(Self(slug_text))
     }
 
     /// Borrows the validated slug string.
@@ -160,7 +160,7 @@ pub fn validate_slug_str(slug: &str) -> Result<(), CmsError> {
         || slug.contains("--")
         || !slug
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     {
         return Err(CmsError::BadRequest(Cow::Borrowed(
             "slug must contain only lowercase ASCII letters, digits, and single hyphens",

@@ -30,12 +30,14 @@ impl BorrowedJwtClaims<'_> {
         serde_json::to_writer(&mut *out, self.iss)?;
         out.extend_from_slice(br#","aud":"#);
         match self.aud {
-            BorrowedJwtAudience::Single(s) => serde_json::to_writer(&mut *out, s)?,
-            BorrowedJwtAudience::Pair([a, b]) => {
+            BorrowedJwtAudience::Single(single_aud) => {
+                serde_json::to_writer(&mut *out, single_aud)?
+            }
+            BorrowedJwtAudience::Pair([first_aud, second_aud]) => {
                 out.push(b'[');
-                serde_json::to_writer(&mut *out, a)?;
+                serde_json::to_writer(&mut *out, first_aud)?;
                 out.push(b',');
-                serde_json::to_writer(&mut *out, b)?;
+                serde_json::to_writer(&mut *out, second_aud)?;
                 out.push(b']');
             }
             BorrowedJwtAudience::Empty => out.extend_from_slice(b"[]"),
@@ -130,10 +132,10 @@ fn zeroize_jwt_claims(claims: &mut level_09_crypto_pqc::tokens::JwtClaims) {
     claims.sub.zeroize();
     claims.iss.zeroize();
     match &mut claims.aud {
-        level_09_crypto_pqc::tokens::JwtAudience::Single(s) => s.zeroize(),
-        level_09_crypto_pqc::tokens::JwtAudience::Multiple(v) => {
-            for s in v.iter_mut() {
-                s.zeroize();
+        level_09_crypto_pqc::tokens::JwtAudience::Single(single_aud) => single_aud.zeroize(),
+        level_09_crypto_pqc::tokens::JwtAudience::Multiple(aud_list) => {
+            for aud in aud_list.iter_mut() {
+                aud.zeroize();
             }
         }
     }
@@ -158,8 +160,8 @@ fn zeroize_jwt_header(hdr: &mut level_09_crypto_pqc::tokens::JwtHeader) {
         x5u.zeroize();
     }
     if let Some(crit) = &mut hdr.crit {
-        for s in crit.iter_mut() {
-            s.zeroize();
+        for item in crit.iter_mut() {
+            item.zeroize();
         }
     }
 }
@@ -401,14 +403,18 @@ pub(crate) fn utf8_lossy_into(data: &[u8], out: &mut String) {
     }
 }
 
-pub(crate) fn take_bounded_str_into(u: &mut Unstructured<'_>, max_len: usize, out: &mut String) {
-    let bytes = take_bounded_bytes(u, max_len).unwrap_or(&[]);
+pub(crate) fn take_bounded_str_into(
+    unstructured: &mut Unstructured<'_>,
+    max_len: usize,
+    out: &mut String,
+) {
+    let bytes = take_bounded_bytes(unstructured, max_len).unwrap_or(&[]);
     utf8_lossy_into(bytes, out);
 }
 
-pub(crate) fn set_str(out: &mut String, s: &str) {
+pub(crate) fn set_str(out: &mut String, value: &str) {
     out.clear();
-    out.push_str(s);
+    out.push_str(value);
 }
 
 pub(crate) fn encode_base64url_into_buf<'a>(input: &[u8], buf: &'a mut Vec<u8>) -> &'a str {
@@ -432,11 +438,11 @@ pub(crate) fn write_jws_header_json(
     out.extend_from_slice(br#"{"alg":"#);
     serde_json::to_writer(&mut *out, alg)?;
     for (field, val) in [("kid", kid), ("typ", typ), ("jku", jku), ("x5u", x5u)] {
-        if let Some(v) = val {
+        if let Some(value) = val {
             out.extend_from_slice(b",\"");
             out.extend_from_slice(field.as_bytes());
             out.extend_from_slice(b"\":");
-            serde_json::to_writer(&mut *out, v)?;
+            serde_json::to_writer(&mut *out, value)?;
         }
     }
     if let Some(item) = crit {
@@ -449,23 +455,23 @@ pub(crate) fn write_jws_header_json(
 }
 
 pub(crate) fn populate_fuzzed_jws_claims(
-    u: &mut Unstructured<'_>,
+    unstructured: &mut Unstructured<'_>,
     fuzzed_policy: &level_09_crypto_pqc::tokens::JwtValidationPolicy<'_>,
     use_structured_claims: bool,
     scratch: &mut TokenFuzzScratch,
 ) {
     scratch.claims_bytes.clear();
     if use_structured_claims {
-        let iss: &str = if u.arbitrary::<bool>().unwrap_or(true) {
+        let iss: &str = if unstructured.arbitrary::<bool>().unwrap_or(true) {
             fuzzed_policy.expected_iss()
         } else {
-            take_bounded_str_into(u, 32, &mut scratch.claims_iss);
+            take_bounded_str_into(unstructured, 32, &mut scratch.claims_iss);
             scratch.claims_iss.as_str()
         };
-        let aud = match u.arbitrary::<u8>().unwrap_or(0) % 4 {
+        let aud = match unstructured.arbitrary::<u8>().unwrap_or(0) % 4 {
             0 => BorrowedJwtAudience::Single(fuzzed_policy.expected_aud()),
             1 => {
-                take_bounded_str_into(u, 16, &mut scratch.claims_aud_a);
+                take_bounded_str_into(unstructured, 16, &mut scratch.claims_aud_a);
                 BorrowedJwtAudience::Pair([
                     scratch.claims_aud_a.as_str(),
                     fuzzed_policy.expected_aud(),
@@ -473,22 +479,22 @@ pub(crate) fn populate_fuzzed_jws_claims(
             }
             2 => BorrowedJwtAudience::Empty,
             _ => {
-                take_bounded_str_into(u, 32, &mut scratch.claims_aud_a);
+                take_bounded_str_into(unstructured, 32, &mut scratch.claims_aud_a);
                 BorrowedJwtAudience::Single(scratch.claims_aud_a.as_str())
             }
         };
-        take_bounded_str_into(u, 32, &mut scratch.claims_sub);
-        let iat = u
+        take_bounded_str_into(unstructured, 32, &mut scratch.claims_sub);
+        let iat = unstructured
             .arbitrary::<bool>()
             .unwrap_or(true)
-            .then(|| u.arbitrary::<u64>().unwrap_or(0));
-        let exp = u.arbitrary::<u64>().unwrap_or(0);
-        let nbf = u
+            .then(|| unstructured.arbitrary::<u64>().unwrap_or(0));
+        let exp = unstructured.arbitrary::<u64>().unwrap_or(0);
+        let nbf = unstructured
             .arbitrary::<bool>()
             .unwrap_or(false)
-            .then(|| u.arbitrary::<u64>().unwrap_or(0));
-        let jti = if u.arbitrary::<bool>().unwrap_or(false) {
-            take_bounded_str_into(u, 32, &mut scratch.claims_jti);
+            .then(|| unstructured.arbitrary::<u64>().unwrap_or(0));
+        let jti = if unstructured.arbitrary::<bool>().unwrap_or(false) {
+            take_bounded_str_into(unstructured, 32, &mut scratch.claims_jti);
             Some(scratch.claims_jti.as_str())
         } else {
             None
@@ -506,7 +512,7 @@ pub(crate) fn populate_fuzzed_jws_claims(
     } else {
         scratch
             .claims_bytes
-            .extend_from_slice(take_bounded_bytes(u, 512).unwrap_or(&[]));
+            .extend_from_slice(take_bounded_bytes(unstructured, 512).unwrap_or(&[]));
     }
 }
 

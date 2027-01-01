@@ -67,14 +67,14 @@ fn allowed_hosts() -> &'static [tokens::ValidatedAuthority<'static, tokens::Http
             "[2001:db8::1]",
             "[2001:db8::1]:8443",
         ]
-        .map(|h| tokens::ValidatedAuthority::<tokens::HttpsUrl>::parse_authority(h).unwrap())
+        .map(|host| tokens::ValidatedAuthority::<tokens::HttpsUrl>::parse_authority(host).unwrap())
     })
 }
 
 fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
     let top = candidate[31] & 0x7F;
     let canonical_y =
-        top < 0x7F || candidate[1..31].iter().any(|&b| b != 0xFF) || candidate[0] < 0xED;
+        top < 0x7F || candidate[1..31].iter().any(|&byte| byte != 0xFF) || candidate[0] < 0xED;
     match tokens::CanonicalEd25519Key::try_from_bytes(candidate) {
         Ok(key) => {
             assert!(canonical_y);
@@ -98,36 +98,36 @@ fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
 }
 
 fn fuzz_canonical_ed25519_key(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    if let Ok(raw_key) = u.arbitrary::<[u8; 32]>() {
+    let mut unstructured = Unstructured::new(data);
+    if let Ok(raw_key) = unstructured.arbitrary::<[u8; 32]>() {
         assert_canonical_ed25519_invariant(&raw_key);
     }
 
     // طفرات حدودية حتمية: y >= p غير قياسية ونقاط رتبة صغيرة/ضعيفة
-    let mut k = [0xFFu8; 32];
+    let mut key_bytes = [0xFFu8; 32];
     let expected_err = match data.first().copied().unwrap_or(0) % 5 {
         0 => {
-            k[0] = 0xED;
-            k[31] = 0x7F;
+            key_bytes[0] = 0xED;
+            key_bytes[31] = 0x7F;
             tokens::Ed25519KeyError::NonCanonicalEncoding
         }
         1 => {
-            k[0] = 0xED;
+            key_bytes[0] = 0xED;
             tokens::Ed25519KeyError::NonCanonicalEncoding
         }
         2 => tokens::Ed25519KeyError::NonCanonicalEncoding,
         3 => {
-            k = [0u8; 32];
-            k[0] = 1;
+            key_bytes = [0u8; 32];
+            key_bytes[0] = 1;
             tokens::Ed25519KeyError::WeakKey
         }
         _ => {
-            k = [0u8; 32];
+            key_bytes = [0u8; 32];
             tokens::Ed25519KeyError::WeakKey
         }
     };
     assert_eq!(
-        tokens::CanonicalEd25519Key::try_from_bytes(&k),
+        tokens::CanonicalEd25519Key::try_from_bytes(&key_bytes),
         Err(expected_err)
     );
 }
@@ -192,12 +192,12 @@ fn fuzz_raw_token_surface(
 
     // بدائيات token_primitives::jwt المشتركة (الروابط، المنافذ، typ، kid، مفاتيح Ed25519، وترويسات JWT)
     let allowed_hosts = allowed_hosts();
-    let assert_https_clean = |s: &str| {
+    let assert_https_clean = |url: &str| {
         assert!(
-            s.get(..8)
+            url.get(..8)
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
         );
-        assert!(!s.chars().any(|c| c.is_control() || c.is_whitespace()));
+        assert!(!url.chars().any(|ch| ch.is_control() || ch.is_whitespace()));
     };
     if tokens::is_allowed_https_url(text, allowed_hosts) {
         assert_https_clean(text);
@@ -244,7 +244,11 @@ fn fuzz_raw_token_surface(
             if tokens::validate_jwt_header(&hdr, allowlist_policy).is_ok() {
                 assert!(!hdr.alg.trim().eq_ignore_ascii_case("none"));
                 assert!(!hdr.alg.is_empty());
-                assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
+                assert!(
+                    !hdr.alg
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control())
+                );
                 assert!(hdr.crit.is_none());
             }
             if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {

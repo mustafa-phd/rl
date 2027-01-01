@@ -9,8 +9,8 @@ const STATIC_DECEPTION_EXTENSIONS: &[&str] = &[
 ];
 
 #[inline]
-fn is_forbidden_cache_path_byte(b: u8) -> bool {
-    b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'#' | b'?' | b';')
+fn is_forbidden_cache_path_byte(byte: u8) -> bool {
+    byte <= 0x20 || byte == 0x7f || matches!(byte, b'\\' | b'#' | b'?' | b';')
 }
 
 #[inline]
@@ -19,8 +19,8 @@ fn is_dot_segment(seg: &[u8]) -> bool {
 }
 
 #[inline]
-fn ends_with_ascii_ignore_case(s: &str, suffix: &str) -> bool {
-    let sb = s.as_bytes();
+fn ends_with_ascii_ignore_case(text: &str, suffix: &str) -> bool {
+    let sb = text.as_bytes();
     let suf = suffix.as_bytes();
     sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
 }
@@ -64,17 +64,17 @@ pub(super) fn canonicalize_cache_path(
     let mut seg_start = 1usize;
     let mut first_pct_seg_start: Option<usize> = None;
 
-    for (i, &b) in bytes.iter().enumerate().skip(1) {
-        if is_forbidden_cache_path_byte(b) {
+    for (idx, &byte) in bytes.iter().enumerate().skip(1) {
+        if is_forbidden_cache_path_byte(byte) {
             return Err(CacheError::CachePolicyViolation);
         }
-        if b == b'/' {
-            if prev_slash || is_dot_segment(&bytes[seg_start..i]) {
+        if byte == b'/' {
+            if prev_slash || is_dot_segment(&bytes[seg_start..idx]) {
                 return Err(CacheError::CachePolicyViolation);
             }
             prev_slash = true;
-            seg_start = i + 1;
-        } else if b == b'%' {
+            seg_start = idx + 1;
+        } else if byte == b'%' {
             first_pct_seg_start = Some(seg_start);
             break;
         } else {
@@ -93,15 +93,15 @@ pub(super) fn canonicalize_cache_path(
     decoded.extend_from_slice(&bytes[..first_seg_start]);
     let mut canonical: Option<Vec<u8>> = None;
 
-    let mut i = first_seg_start;
+    let mut byte_idx = first_seg_start;
     let mut decoded_seg_start = decoded.len();
     let mut decoded_sub_start = decoded.len();
     let mut seg_has_encoded_slash = false;
     let mut prev_was_slash = first_seg_start > 0 && bytes[first_seg_start - 1] == b'/';
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'/' {
+    while byte_idx < bytes.len() {
+        let byte = bytes[byte_idx];
+        if byte == b'/' {
             if prev_was_slash
                 || is_dot_segment(&decoded[decoded_sub_start..])
                 || is_dot_segment(&decoded[decoded_seg_start..])
@@ -123,13 +123,15 @@ pub(super) fn canonicalize_cache_path(
             decoded_sub_start = decoded.len();
             seg_has_encoded_slash = false;
             prev_was_slash = true;
-            i += 1;
-        } else if b == b'%' {
-            if i + 2 >= bytes.len() {
+            byte_idx += 1;
+        } else if byte == b'%' {
+            if byte_idx + 2 >= bytes.len() {
                 return Err(CacheError::CachePolicyViolation);
             }
-            let hi = hex_digit_value(bytes[i + 1]).ok_or(CacheError::CachePolicyViolation)?;
-            let lo = hex_digit_value(bytes[i + 2]).ok_or(CacheError::CachePolicyViolation)?;
+            let hi =
+                hex_digit_value(bytes[byte_idx + 1]).ok_or(CacheError::CachePolicyViolation)?;
+            let lo =
+                hex_digit_value(bytes[byte_idx + 2]).ok_or(CacheError::CachePolicyViolation)?;
             let dec = (hi << 4) | lo;
             // رفض الترميز النسبي متعدد الطبقات أو أي بايت محظور بعد الفك
             if dec == b'%' || is_forbidden_cache_path_byte(dec) {
@@ -147,14 +149,14 @@ pub(super) fn canonicalize_cache_path(
                 decoded.push(dec);
                 prev_was_slash = false;
             }
-            i += 3;
+            byte_idx += 3;
         } else {
-            if is_forbidden_cache_path_byte(b) {
+            if is_forbidden_cache_path_byte(byte) {
                 return Err(CacheError::CachePolicyViolation);
             }
-            decoded.push(b);
+            decoded.push(byte);
             prev_was_slash = false;
-            i += 1;
+            byte_idx += 1;
         }
     }
 
@@ -187,7 +189,7 @@ pub(super) fn reject_cache_deception(
     decoded_path: &str,
     sensitive_prefixes: &[&str],
 ) -> Result<(), CacheError> {
-    let trimmed_path = decoded_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
+    let trimmed_path = decoded_path.trim_end_matches(|ch: char| ch == '/' || ch.is_whitespace());
 
     for prefix in sensitive_prefixes {
         if prefix.is_empty() {

@@ -272,8 +272,8 @@ fn mutation_is_little_endian(mutation: &Elf64PhdrMutation) -> bool {
 /// بترتيبَي `Little-Endian` و`Big-Endian` عبر [`Elf64PhdrMutation`] ويمررها إلى
 /// [`fuzz_parse_binary`] للتحقق من تطابق المحلّل والأوراكل التفاضلي دون أي `panic!`.
 pub fn fuzz_elf64_phdrs_structured(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(mutation) = Elf64PhdrMutation::arbitrary(&mut u) else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(mutation) = Elf64PhdrMutation::arbitrary(&mut unstructured) else {
         return;
     };
 
@@ -410,17 +410,17 @@ pub fn fuzz_parse_elf64_program_headers_parity(data: &[u8]) {
 /// حسابي بعرض `u128` من رفض فيضان الضرب/الجمع (`OffsetOverflow`) وتجاوز الحدود (`OutOfBounds`)
 /// ومطابقة الشريحة المقتطعة عند الصلاحية.
 pub fn fuzz_slice_checked_region(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(offset) = u.arbitrary::<u64>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(offset) = unstructured.arbitrary::<u64>() else {
         return;
     };
-    let Ok(count) = u.arbitrary::<u64>() else {
+    let Ok(count) = unstructured.arbitrary::<u64>() else {
         return;
     };
-    let Ok(entry_size) = u.arbitrary::<u64>() else {
+    let Ok(entry_size) = unstructured.arbitrary::<u64>() else {
         return;
     };
-    let rest = u.bytes(u.len()).unwrap_or(&[]);
+    let rest = unstructured.bytes(unstructured.len()).unwrap_or(&[]);
     let actual = binary_vm::slice_checked_region(rest, offset, count, entry_size);
 
     let byte_len = u128::from(count) * u128::from(entry_size);

@@ -110,10 +110,10 @@ pub const HANDSHAKE_MAC_DOMAIN: &[u8] = b"handshake-v1";
 /// ```compile_fail,E0369
 /// use level_12_verification::handshake::HandshakeVerifier;
 ///
-/// let a = HandshakeVerifier::new([0x11u8; 32]);
-/// let b = HandshakeVerifier::new([0x11u8; 32]);
+/// let first_verifier = HandshakeVerifier::new([0x11u8; 32]);
+/// let second_verifier = HandshakeVerifier::new([0x11u8; 32]);
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لمنع المقارنة غير ثابتة الزمن للمفتاح السري
-/// let _ = a == b;
+/// let _ = first_verifier == second_verifier;
 /// ```
 #[derive(ZeroizeOnDrop)]
 pub struct HandshakeVerifier {

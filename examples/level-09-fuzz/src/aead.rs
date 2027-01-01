@@ -76,12 +76,13 @@ pub fn fuzz_aead_open(data: &[u8]) {
             &mut scratch.opened_buf,
         );
 
-        let mut u = Unstructured::new(data);
-        if let (Ok(key_bytes), Ok(nonce_bytes)) =
-            (u.arbitrary::<[u8; 32]>(), u.arbitrary::<[u8; 12]>())
-            && let Ok(aad_len) = u.int_in_range(0..=u.len())
-            && let Ok(aad) = u.bytes(aad_len)
-            && let Ok(ciphertext) = u.bytes(u.len())
+        let mut unstructured = Unstructured::new(data);
+        if let (Ok(key_bytes), Ok(nonce_bytes)) = (
+            unstructured.arbitrary::<[u8; 32]>(),
+            unstructured.arbitrary::<[u8; 12]>(),
+        ) && let Ok(aad_len) = unstructured.int_in_range(0..=unstructured.len())
+            && let Ok(aad) = unstructured.bytes(aad_len)
+            && let Ok(ciphertext) = unstructured.bytes(unstructured.len())
         {
             let key = aead::SecretKey::new(key_bytes);
             let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
@@ -112,25 +113,25 @@ pub fn fuzz_aead_open(data: &[u8]) {
 /// وسقف إعادة توليد المفتاح ([`aead::AeadError::RekeyRequired`]) ورفض فيضان العداد
 /// ([`aead::AeadError::NonceOverflow`]).
 pub fn fuzz_nonce_sequence(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(static_iv) = unstructured.arbitrary::<[u8; 12]>() else {
         return;
     };
-    let Ok(mode) = u.arbitrary::<u8>() else {
+    let Ok(mode) = unstructured.arbitrary::<u8>() else {
         return;
     };
-    let steps = usize::from(u.arbitrary::<u8>().unwrap_or(8) % 48);
+    let steps = usize::from(unstructured.arbitrary::<u8>().unwrap_or(8) % 48);
 
     let (mut seq_gen, mut expected_next_seq) = match mode % 3 {
         0 => {
-            let limit = u64::from(u.arbitrary::<u8>().unwrap_or(4) % 32);
+            let limit = u64::from(unstructured.arbitrary::<u8>().unwrap_or(4) % 32);
             (
                 aead::NonceSequence::with_limit(aead::SecretKeyBytes::new(static_iv), limit),
                 Some(0),
             )
         }
         1 => {
-            let back = u64::from(u.arbitrary::<u8>().unwrap_or(2) % 16);
+            let back = u64::from(unstructured.arbitrary::<u8>().unwrap_or(2) % 16);
             let start = u64::MAX.saturating_sub(back);
             (
                 aead::NonceSequence::starting_at(aead::SecretKeyBytes::new(static_iv), start),
@@ -138,7 +139,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             )
         }
         _ => {
-            let start = u.arbitrary::<u64>().unwrap_or(0);
+            let start = unstructured.arbitrary::<u64>().unwrap_or(0);
             (
                 aead::NonceSequence::starting_at(aead::SecretKeyBytes::new(static_iv), start),
                 Some(start),
@@ -162,7 +163,7 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             if let Some(prev) = prev_seq {
                 assert!(seq > prev);
             }
-            let nonce_bytes = nonce.consume_with(|b| *b);
+            let nonce_bytes = nonce.consume_with(|bytes| *bytes);
             assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
             assert!(
                 !seen_nonces[..seen_len].contains(&nonce_bytes),
@@ -327,20 +328,20 @@ fn fuzz_stack_buf_capacity_edges(
 /// (`SecretStackBuf` و`Vec<u8>`) وحواف سعة `SecretStackBuf` عند `seal_aes_256_gcm_in_place`
 /// و`AeadSealer::seal_in_place` للتأكد من الإغلاق التام على الفشل دون تسرب نص مشفّر غير مصادَق.
 pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(master_key) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(master_key) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+    let Ok(static_iv) = unstructured.arbitrary::<[u8; 12]>() else {
         return;
     };
-    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(aad) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
-    let Ok(msg_a) = take_bounded_bytes(&mut u, 64) else {
+    let Ok(msg_a) = take_bounded_bytes(&mut unstructured, 64) else {
         return;
     };
-    let Ok(msg_b) = take_bounded_bytes(&mut u, 64) else {
+    let Ok(msg_b) = take_bounded_bytes(&mut unstructured, 64) else {
         return;
     };
 

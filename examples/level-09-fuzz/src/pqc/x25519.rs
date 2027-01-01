@@ -63,10 +63,11 @@ pub(super) fn assert_x25519_32_parity(
 /// مولّد طفرات واعي بالبنية لـ `X25519` يغطّي جميع نقاط الرتبة المنخفضة السبعة في RFC 7748
 /// مع بتّ 255 صفري ومضبوط (14 تمثيلًا)، وطفرات قلب بت واحد حولها، وشرائح بأطوال خاطئة،
 /// مع التحقق التفاضلي بين `try_from_array` و`try_from_bytes`.
-pub(super) fn fuzz_x25519_boundary_mutator(u: &mut Unstructured<'_>) {
-    let selector = u.arbitrary::<u8>().unwrap_or(0) % 4;
-    let point_idx = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % X25519_LOW_ORDER_POINTS.len();
-    let bit_pos = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 256;
+pub(super) fn fuzz_x25519_boundary_mutator(unstructured: &mut Unstructured<'_>) {
+    let selector = unstructured.arbitrary::<u8>().unwrap_or(0) % 4;
+    let point_idx =
+        usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % X25519_LOW_ORDER_POINTS.len();
+    let bit_pos = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % 256;
 
     match selector {
         0 => {
@@ -90,7 +91,7 @@ pub(super) fn fuzz_x25519_boundary_mutator(u: &mut Unstructured<'_>) {
         2 => {
             // قلب بت واحد قرب نقطة منخفضة الرتبة (بت 255 صفري ومضبوط) والتحقق من التطابق
             let mut pt = X25519_LOW_ORDER_POINTS[point_idx];
-            if u.arbitrary::<bool>().unwrap_or(false) {
+            if unstructured.arbitrary::<bool>().unwrap_or(false) {
                 pt[31] |= 0x80;
             }
             pt[bit_pos / 8] ^= 1u8 << (bit_pos % 8);
@@ -110,7 +111,7 @@ pub(super) fn fuzz_x25519_boundary_mutator(u: &mut Unstructured<'_>) {
                     pqc::PqcError::InvalidX25519PublicKey
                 );
             }
-            if let Ok(raw_slice) = take_bounded_bytes(u, 64) {
+            if let Ok(raw_slice) = take_bounded_bytes(unstructured, 64) {
                 if let Ok(arr) = <&[u8; 32]>::try_from(raw_slice) {
                     let _ = assert_x25519_32_parity(arr);
                 } else {

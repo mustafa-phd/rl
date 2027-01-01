@@ -168,21 +168,21 @@ fn fuzz_token_primitives_jwt_and_temporal(
             assert_verified_jwt_claims(&claims, policy);
         }
     }
-    let mut u = Unstructured::new(data);
+    let mut unstructured = Unstructured::new(data);
     if let (Ok(now), Ok(exp), Ok(exp_nbf_leeway), Ok(iat_leeway)) = (
-        u.arbitrary::<u64>(),
-        u.arbitrary::<u64>(),
-        u.int_in_range(0..=35u64),
-        u.int_in_range(0..=35u64),
+        unstructured.arbitrary::<u64>(),
+        unstructured.arbitrary::<u64>(),
+        unstructured.int_in_range(0..=35u64),
+        unstructured.int_in_range(0..=35u64),
     ) {
         let leeway_ok = token_primitives::validate_jwt_leeway(exp_nbf_leeway).is_ok();
         assert_eq!(
             leeway_ok,
             exp_nbf_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS
         );
-        let iat = u.arbitrary::<Option<u64>>().ok().flatten();
-        let nbf = u.arbitrary::<Option<u64>>().ok().flatten();
-        let max_age = u
+        let iat = unstructured.arbitrary::<Option<u64>>().ok().flatten();
+        let nbf = unstructured.arbitrary::<Option<u64>>().ok().flatten();
+        let max_age = unstructured
             .int_in_range(0..=token_primitives::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 5)
             .unwrap_or(token_primitives::DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
         let temporal_claims = token_primitives::JwtTemporalClaims { iat, nbf, exp };
@@ -240,8 +240,8 @@ fn fuzz_eddsa_jwt_roundtrips(
     policy: &tokens::JwtValidationPolicy<'_>,
     scratch: &mut TokenFuzzScratch,
 ) {
-    let mut u = Unstructured::new(data);
-    let Ok(sk_bytes) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(sk_bytes) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&sk_bytes);
@@ -258,9 +258,9 @@ fn fuzz_eddsa_jwt_roundtrips(
         return;
     };
 
-    take_bounded_str_into(&mut u, 32, &mut scratch.eddsa_claims.sub);
-    take_bounded_str_into(&mut u, 24, &mut scratch.eddsa_fuzzed_kid);
-    let flip_idx = u.arbitrary::<u8>().unwrap_or(0) as usize;
+    take_bounded_str_into(&mut unstructured, 32, &mut scratch.eddsa_claims.sub);
+    take_bounded_str_into(&mut unstructured, 24, &mut scratch.eddsa_fuzzed_kid);
+    let flip_idx = unstructured.arbitrary::<u8>().unwrap_or(0) as usize;
 
     set_str(&mut scratch.eddsa_claims.iss, policy.expected_iss());
     if let tokens::JwtAudience::Single(aud) = &mut scratch.eddsa_claims.aud {
@@ -327,7 +327,7 @@ fn fuzz_eddsa_jwt_roundtrips(
     scratch
         .tampered_eddsa
         .extend_from_slice(tok.as_str().as_bytes());
-    let sig_start = tok.as_str().rfind('.').map_or(0, |i| i + 1);
+    let sig_start = tok.as_str().rfind('.').map_or(0, |dot_idx| dot_idx + 1);
     if sig_start < scratch.tampered_eddsa.len() {
         let pos = sig_start + (flip_idx % (scratch.tampered_eddsa.len() - sig_start));
         scratch.tampered_eddsa[pos] = if scratch.tampered_eddsa[pos] == b'A' {
@@ -498,7 +498,7 @@ fn fuzz_token_primitives_roundtrips(
     assert!(
         hex_str
             .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     );
 
     let pae_bytes = token_primitives::pae_encode(pieces).expect("bounded PAE fits in usize");

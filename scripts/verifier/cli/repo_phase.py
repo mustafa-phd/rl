@@ -68,6 +68,7 @@ from verifier.markdown_checks import (
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
 )
+from verifier.markdown_checks.parity_rules import verify_rust_file_binding_clarity
 from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
@@ -304,6 +305,7 @@ def _check_single_policy_extra_file(
             verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
             if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
                 verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, local_errors)
+        verify_rust_file_binding_clarity(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
         verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
         verify_json_redaction_validity(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
     return local_errors

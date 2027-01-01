@@ -30,10 +30,10 @@ mod sealed_aead_key {
 /// ```compile_fail,E0369
 /// use level_09_crypto_pqc::aead::SecretKey;
 ///
-/// let a = SecretKey::new([0x11u8; 32]);
-/// let b = SecretKey::new([0x11u8; 32]);
+/// let first_key = SecretKey::new([0x11u8; 32]);
+/// let second_key = SecretKey::new([0x11u8; 32]);
 /// // ❌ خطأ ترجمة E0369: SecretKey لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
-/// let _ = a == b;
+/// let _ = first_key == second_key;
 /// ```
 pub type SecretKey = DomainSecretKey<32, sealed_aead_key::AeadSecretKeyDomain>;
 
