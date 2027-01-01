@@ -367,8 +367,12 @@ println!("pop={pop_route} internet={internet_route}");
 // pop=bypass internet=tunnel
 ```
 
-**لماذا يجب استثناء عنوان نقطة `Anycast PoP` قبل تفعيل النفق الكامل؟**
+**لماذا يجب استثناء عنوان نقطة `Anycast PoP` وتقييد قواعد `CIDR` قبل التخصيص؟**
 دون شرط `destination_ip == pop_ip`، ستُعاد حزم النفق المشفّرة المتجهة إلى `pop_ip` إلى داخل النفق نفسه في حلقة توجيه لا نهائية؛ بينما يتيح استثناء الشبكة المحلية (`192.168.0.0/16`) الوصول إلى الأجهزة المجاورة مع توجيه بقية الوجهات العامة عبر النفق.
+
+وعند تحميل قوائم الاستثناء والتضمين من جدول توجيه غير موثوق، يبرز خطر حجب الخدمة باستنزاف الذاكرة قبل وصول أول حزمة.
+
+لذلك تتحقق [`WarpEncapsulationPolicy`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) داخل الباني القابل للفشل `try_new` من عدم تجاوز البادئات سقف `MAX_SPLIT_CIDRS` **قبل** تخصيص سلال `HashSet` الـ 33، وتعيد `TlsTunnelError::TooManySplitCidrs` مغلقًا عند التجاوز مع إبقاء `decide` بزمن ثابت `O(1)`.
 
 ### خطأ قريب
 
@@ -465,7 +469,7 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/tls_pqc_tunnels.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs)، والذي يعرّف الأنواع والثوابت التالية:
 
 - **مصافحة النقل وحراس الخفض:** إصدار البروتوكول `TlsVersion` وثابتا كشف خفض الإصدار `TLS13_DOWNGRADE_TLS12_SENTINEL` و`TLS13_DOWNGRADE_TLS11_SENTINEL`.
-- **توجيه الأنفاق وميزانية التغليف:** تعريف النظير `WireGuardPeer`، وميزانية التغليف `TunnelMtuBudget`، وسياسة التغليف `WarpEncapsulationPolicy` مع `TunnelEncapsulation` و`TunnelRouteDecision`.
+- **توجيه الأنفاق وميزانية التغليف:** تعريف النظير `WireGuardPeer`، وميزانية التغليف `TunnelMtuBudget`، وسياسة التغليف `WarpEncapsulationPolicy` المقيّدة بـ `MAX_SPLIT_CIDRS` عبر `try_new` مع `TunnelEncapsulation` و`TunnelRouteDecision` (وتستضيف الوحدة الفرعية [`tls_pqc_tunnels/dnssec.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels/dnssec.rs) سلسلة ثقة DNSSEC المُصدَّرة في `routing_dns_edge`).
 
 ---
 
@@ -474,6 +478,6 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 - **تفعيل `Hybrid PQC` بأمان:** فعّل `X25519MLKEM768` على الحافة مع مراقبة انقطاع `ClientHello` المقسّم أمام الجدران النارية القديمة، واستخدم دالة اشتقاق مفصولة النطاق لدمج السرّين.
 - **صلابة `TLS 1.3`:** عطّل `TLS 1.0`/`1.1` كليًا، وافرض التحقق من حارس الخفض (`RFC 8446` §4.1.3) ومطابقة اسم المضيف مع حقول `SAN` وسلسلة الثقة، مع تفعيل `ALPN`.
 - **تحصين `WireGuard` و`IPsec`:** قيّد `AllowedIPs` لكل نظير بأضيق بادئة ممكنة وفق **مبدأ أقل امتياز (`Least Privilege`)**، واضبط `MTU` (`1420` لـ `IPv6` أو `1440` لـ `IPv4` فقط، وأقل فوق `PPPoE` ذي `1492`)، وفعّل `NAT-T (UDP 4500)` مع `ESP` و`MSS Clamping`.
-- **تجنّب حلقات `WARP`:** أضف مسار استثناء صريحًا لعناوين نقاط `Anycast PoP` قبل تفعيل المسار الافتراضي `0.0.0.0/0` عبر النفق.
+- **تجنّب حلقات `WARP` واستنزاف الذاكرة:** أضف مسار استثناء صريحًا لعناوين نقاط `Anycast PoP` قبل تفعيل المسار الافتراضي `0.0.0.0/0` عبر النفق، وافرض سقفًا صريحًا (`MAX_SPLIT_CIDRS`) على قوائم `CIDR` قبل تخصيص سلال البحث.
 
 **المصادر:** [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 6066 (TLS SNI)](https://datatracker.ietf.org/doc/html/rfc6066)، [NIST FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)، [RFC 4303 (IPsec ESP)](https://datatracker.ietf.org/doc/html/rfc4303)، [RFC 7296 (IKEv2)](https://datatracker.ietf.org/doc/html/rfc7296)، [RFC 9298 (MASQUE UDP)](https://datatracker.ietf.org/doc/html/rfc9298)، [RFC 9484 (MASQUE connect-ip)](https://datatracker.ietf.org/doc/html/rfc9484) | **السابق:** [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](04-http-proxies-and-load-balancing.md) | **التالي:** [20.6 الجدار الناري، جدار تطبيقات الويب، والثقة الصفرية (`Firewall`، `WAF`، `Zero-Trust`، `Access`، و`Gateway`)](06-zero-trust-firewall-waf-and-gateway.md) | **الدليل:** [دليل المستوى](./README.md)

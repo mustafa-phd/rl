@@ -34,6 +34,8 @@ pub enum TlsTunnelError {
     MtuTooSmall { outer_mtu: u16, overhead: u16 },
     #[error("WireGuard stateless cookie verification failed")]
     InvalidWireGuardCookie,
+    #[error("WARP split-tunnel CIDR count ({actual}) exceeds maximum ({max})")]
+    TooManySplitCidrs { actual: usize, max: usize },
 }
 
 /// إصدار `TLS` المتفاوض عليه أثناء المصافحة.
@@ -252,18 +254,29 @@ pub enum TunnelRouteDecision {
     EncapsulateInTunnel,
 }
 
+/// الحد الأقصى لعدد بادئات `IPv4 CIDR` المسموح بها في سياسة التوجيه (`WARP`) لمنع استنزاف الذاكرة.
+pub const MAX_SPLIT_CIDRS: usize = 16_384;
+
 /// فهرس بادئات `IPv4 CIDR` حسب طول البادئة (`0..=32`) بقناع `u64` للفحص بزمن `O(1)` وصفر تخصيص.
 #[derive(Debug, Clone)]
 struct Ipv4CidrSet {
     active_prefix_mask: u64,
     by_prefix_len: [HashSet<u32>; 33],
+    max_cidrs: usize,
 }
 
 impl Ipv4CidrSet {
-    fn from_cidrs(cidrs: Vec<Ipv4Cidr>) -> Self {
+    fn try_from_cidrs(cidrs: Vec<Ipv4Cidr>, max_cidrs: usize) -> Result<Self, TlsTunnelError> {
+        if cidrs.len() > max_cidrs {
+            return Err(TlsTunnelError::TooManySplitCidrs {
+                actual: cidrs.len(),
+                max: max_cidrs,
+            });
+        }
         let mut set = Self {
             active_prefix_mask: 0,
             by_prefix_len: std::array::from_fn(|_| HashSet::new()),
+            max_cidrs,
         };
         for cidr in cidrs {
             let plen = cidr.prefix_len();
@@ -272,7 +285,7 @@ impl Ipv4CidrSet {
                 set.by_prefix_len[usize::from(plen)].insert(u32::from(cidr.network()));
             }
         }
-        set
+        Ok(set)
     }
 
     fn contains(&self, ip: Ipv4Addr) -> bool {
@@ -289,7 +302,7 @@ impl Ipv4CidrSet {
     }
 }
 
-/// سياسة توجيه نفق `WARP/MASQUE` تمنع حلقة النفق وتدعم النفق الكامل أو المقسّم بزمن `O(1)`.
+/// سياسة توجيه نفق `WARP/MASQUE` محدودة السعة تمنع حلقة النفق وتدعم النفق الكامل أو المقسّم بزمن `O(1)`.
 #[derive(Debug, Clone)]
 pub struct WarpEncapsulationPolicy {
     edge_pop_ip: Ipv4Addr,
@@ -299,18 +312,34 @@ pub struct WarpEncapsulationPolicy {
 }
 
 impl WarpEncapsulationPolicy {
-    pub fn new(
+    /// ينشئ سياسة توجيه `WARP` مع التحقق من سقف [`MAX_SPLIT_CIDRS`] قبل تخصيص سلال `HashSet`.
+    pub fn try_new(
         edge_pop_ip: Ipv4Addr,
         full_tunnel: bool,
         split_exclusions: Vec<Ipv4Cidr>,
         split_inclusions: Vec<Ipv4Cidr>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, TlsTunnelError> {
+        let total_cidrs = split_exclusions
+            .len()
+            .saturating_add(split_inclusions.len());
+        if total_cidrs > MAX_SPLIT_CIDRS {
+            return Err(TlsTunnelError::TooManySplitCidrs {
+                actual: total_cidrs,
+                max: MAX_SPLIT_CIDRS,
+            });
+        }
+        let split_exclusions = Ipv4CidrSet::try_from_cidrs(split_exclusions, MAX_SPLIT_CIDRS)?;
+        let split_inclusions = Ipv4CidrSet::try_from_cidrs(split_inclusions, MAX_SPLIT_CIDRS)?;
+        Ok(Self {
             edge_pop_ip,
             full_tunnel,
-            split_exclusions: Ipv4CidrSet::from_cidrs(split_exclusions),
-            split_inclusions: Ipv4CidrSet::from_cidrs(split_inclusions),
-        }
+            split_exclusions,
+            split_inclusions,
+        })
+    }
+
+    pub const fn max_split_cidrs(&self) -> usize {
+        self.split_exclusions.max_cidrs
     }
 
     /// يقرّر هل تُغلَّف الحزمة داخل النفق أم تخرج مباشرةً؛ عنوان نقطة الحافة (`edge_pop_ip`) يُستثنى دائمًا لمنع حلقة التوجيه.
@@ -331,270 +360,4 @@ impl WarpEncapsulationPolicy {
     }
 }
 
-pub(crate) mod dnssec {
-    //! سلسلة ثقة `DNSSEC` بتوقيع غير متماثل `Ed25519` وتأطير مسبوق بالطول وحالات نوعية مختومة (`Sealed Typestates`).
-
-    use crate::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
-    use crate::routing_dns_edge::RoutingEdgeError;
-    use secret_primitives::constant_time_eq;
-    use sha2::{Digest, Sha256};
-    use std::marker::PhantomData;
-
-    const DNSSEC_DS_DOMAIN: &[u8] = b"level20-dnssec-ds-v1";
-    const DNSSEC_RRSIG_DOMAIN: &[u8] = b"level20-dnssec-rrsig-v1";
-    const MAX_DNS_NAME_LEN: usize = 255;
-    const MAX_DNSSEC_RDATA_LEN: usize = 65_535;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-
-    /// سمة حالة مختومة (`Sealed Trait`) لسجل `DNSSEC` تمنع التطبيق الخارجي أو تجاوز التحقق.
-    ///
-    /// ```compile_fail,E0277
-    /// use level_20_network_edge::routing_dns_edge::DnssecState;
-    ///
-    /// struct ForgedState;
-    /// // ❌ لا يُترجم: السمة DnssecState مختومة عبر وحدة خاصة ولا يمكن تطبيقها خارج الحزمة
-    /// impl DnssecState for ForgedState {}
-    /// ```
-    pub trait DnssecState: sealed::Sealed {}
-
-    /// حالة سجل `DNSSEC` قبل التحقق التشفيري من `DS` و`RRSIG`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct UnverifiedDnssec(());
-
-    /// حالة سجل `DNSSEC` بعد التحقق التشفيري الكامل من سلسلة الثقة.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct VerifiedDnssec(());
-
-    impl sealed::Sealed for UnverifiedDnssec {}
-    impl sealed::Sealed for VerifiedDnssec {}
-    impl DnssecState for UnverifiedDnssec {}
-    impl DnssecState for VerifiedDnssec {}
-
-    /// مفتاح توقيع منطقة `DNSSEC` (`Ed25519`) يصفّر بذرته تلقائيًا ويحجبها في `Debug`.
-    #[derive(Debug)]
-    pub struct DnssecSigningKey {
-        inner: Ed25519SigningKey,
-    }
-
-    impl DnssecSigningKey {
-        pub fn from_seed(seed: [u8; 32]) -> Self {
-            Self {
-                inner: Ed25519SigningKey::from_bytes(seed),
-            }
-        }
-
-        pub const fn verifying_key_bytes(&self) -> [u8; 32] {
-            self.inner.verifying_key_bytes()
-        }
-
-        pub fn verifying_key(&self) -> Ed25519VerifyingKey {
-            self.inner.verifying_key()
-        }
-
-        /// يوقّع مجموعة سجلات `RRset` بتوقيع `Ed25519` فوق خلاصة `SHA-256` المتدفّقة بصفر تخصيص.
-        pub fn sign_rrset(
-            &self,
-            zone_name: &str,
-            rrtype: u16,
-            inception: u64,
-            expiration: u64,
-            canonical_rdata: &[u8],
-        ) -> [u8; 64] {
-            let digest = compute_rrsig_transcript_digest(
-                zone_name,
-                rrtype,
-                inception,
-                expiration,
-                canonical_rdata,
-            );
-            self.inner.sign(&digest)
-        }
-    }
-
-    fn compute_rrsig_transcript_digest(
-        zone_name: &str,
-        rrtype: u16,
-        inception: u64,
-        expiration: u64,
-        canonical_rdata: &[u8],
-    ) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update((DNSSEC_RRSIG_DOMAIN.len() as u64).to_be_bytes());
-        hasher.update(DNSSEC_RRSIG_DOMAIN);
-        hasher.update((zone_name.len() as u64).to_be_bytes());
-        stream_ascii_lowercase(|b| hasher.update(b), zone_name);
-        hasher.update(rrtype.to_be_bytes());
-        hasher.update(inception.to_be_bytes());
-        hasher.update(expiration.to_be_bytes());
-        hasher.update((canonical_rdata.len() as u64).to_be_bytes());
-        hasher.update(canonical_rdata);
-        hasher.finalize().into()
-    }
-
-    fn stream_ascii_lowercase(mut feed: impl FnMut(&[u8]), input: &str) {
-        let mut chunk = [0u8; 64];
-        for slice in input.as_bytes().chunks(chunk.len()) {
-            for (dst, &src) in chunk.iter_mut().zip(slice.iter()) {
-                *dst = src.to_ascii_lowercase();
-            }
-            feed(&chunk[..slice.len()]);
-        }
-    }
-
-    /// يحسب خلاصة سجل `DS` (`SHA-256`) المرتبطة بمفتاح `Ed25519` العام مع فاصل نطاق وتأطير مسبوق بالطول.
-    pub fn compute_ds_digest(zone_name: &str, dnskey_bytes: &[u8]) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update((DNSSEC_DS_DOMAIN.len() as u64).to_be_bytes());
-        hasher.update(DNSSEC_DS_DOMAIN);
-        hasher.update((zone_name.len() as u64).to_be_bytes());
-        stream_ascii_lowercase(|b| hasher.update(b), zone_name);
-        hasher.update((dnskey_bytes.len() as u64).to_be_bytes());
-        hasher.update(dnskey_bytes);
-        hasher.finalize().into()
-    }
-
-    /// يتحقق من سلسلة ثقة `DNSSEC`: خلاصة `DS` المرتبطة بالمفتاح العام، نافذة الزمن الصالحة،
-    /// وتوقيع `Ed25519` فوق السجل المؤطّر بالطول وبصفر تخصيص.
-    #[allow(clippy::too_many_arguments)]
-    pub fn verify_dnssec_chain(
-        zone_name: &str,
-        parent_ds_digest: &[u8; 32],
-        child_verifying_key: &[u8; 32],
-        rrtype: u16,
-        inception: u64,
-        expiration: u64,
-        now_secs: u64,
-        canonical_rdata: &[u8],
-        rrsig_ed25519: &[u8; 64],
-    ) -> Result<(), RoutingEdgeError> {
-        if zone_name.len() > MAX_DNS_NAME_LEN {
-            return Err(RoutingEdgeError::DnsNameTooLong);
-        }
-        if canonical_rdata.len() > MAX_DNSSEC_RDATA_LEN {
-            return Err(RoutingEdgeError::DnssecRdataTooLong);
-        }
-        let actual_ds = compute_ds_digest(zone_name, child_verifying_key);
-        if !constant_time_eq(&actual_ds, parent_ds_digest) {
-            return Err(RoutingEdgeError::DnssecDsMismatch);
-        }
-        if inception > expiration || now_secs < inception || now_secs > expiration {
-            return Err(RoutingEdgeError::DnssecSignatureExpired);
-        }
-        let Some(vk) = Ed25519VerifyingKey::from_bytes(*child_verifying_key) else {
-            return Err(RoutingEdgeError::DnssecSignatureInvalid);
-        };
-        let digest = compute_rrsig_transcript_digest(
-            zone_name,
-            rrtype,
-            inception,
-            expiration,
-            canonical_rdata,
-        );
-        if vk.verify(&digest, rrsig_ed25519) {
-            Ok(())
-        } else {
-            Err(RoutingEdgeError::DnssecSignatureInvalid)
-        }
-    }
-
-    /// مجموعة سجلات `DNSSEC RRset` محمية بحالة نوعية مختومة (`UnverifiedDnssec` -> `VerifiedDnssec`).
-    ///
-    /// ```compile_fail,E0599
-    /// use level_20_network_edge::routing_dns_edge::{DnssecRrset, DnssecSigningKey};
-    ///
-    /// let sk = DnssecSigningKey::from_seed([0x11u8; 32]);
-    /// let sig = sk.sign_rrset("example.com", 1, 100, 200, &[93, 184, 216, 34]);
-    /// let unverified = DnssecRrset::new_unverified(
-    ///     "example.com",
-    ///     sk.verifying_key_bytes(),
-    ///     1,
-    ///     100,
-    ///     200,
-    ///     vec![93, 184, 216, 34],
-    ///     sig,
-    /// );
-    /// // ❌ لا يُترجم: لا يمكن قراءة بيانات rdata قبل استدعاء verify()
-    /// let _ = unverified.rdata();
-    /// ```
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DnssecRrset<S: DnssecState> {
-        zone_name: String,
-        child_verifying_key: [u8; 32],
-        rrtype: u16,
-        inception: u64,
-        expiration: u64,
-        canonical_rdata: Vec<u8>,
-        rrsig_ed25519: [u8; 64],
-        _state: PhantomData<fn() -> S>,
-    }
-
-    impl DnssecRrset<UnverifiedDnssec> {
-        #[allow(clippy::too_many_arguments)]
-        pub fn new_unverified(
-            zone_name: impl Into<String>,
-            child_verifying_key: [u8; 32],
-            rrtype: u16,
-            inception: u64,
-            expiration: u64,
-            canonical_rdata: Vec<u8>,
-            rrsig_ed25519: [u8; 64],
-        ) -> Self {
-            Self {
-                zone_name: zone_name.into(),
-                child_verifying_key,
-                rrtype,
-                inception,
-                expiration,
-                canonical_rdata,
-                rrsig_ed25519,
-                _state: PhantomData,
-            }
-        }
-
-        /// يتحقق تشفيريًا من سلسلة `DS` و`Ed25519` ويرقّي النوع إلى [`DnssecRrset<VerifiedDnssec>`].
-        pub fn verify(
-            self,
-            parent_ds_digest: &[u8; 32],
-            now_secs: u64,
-        ) -> Result<DnssecRrset<VerifiedDnssec>, RoutingEdgeError> {
-            verify_dnssec_chain(
-                &self.zone_name,
-                parent_ds_digest,
-                &self.child_verifying_key,
-                self.rrtype,
-                self.inception,
-                self.expiration,
-                now_secs,
-                &self.canonical_rdata,
-                &self.rrsig_ed25519,
-            )?;
-            Ok(DnssecRrset {
-                zone_name: self.zone_name,
-                child_verifying_key: self.child_verifying_key,
-                rrtype: self.rrtype,
-                inception: self.inception,
-                expiration: self.expiration,
-                canonical_rdata: self.canonical_rdata,
-                rrsig_ed25519: self.rrsig_ed25519,
-                _state: PhantomData,
-            })
-        }
-    }
-
-    impl DnssecRrset<VerifiedDnssec> {
-        pub fn zone_name(&self) -> &str {
-            &self.zone_name
-        }
-
-        pub const fn rrtype(&self) -> u16 {
-            self.rrtype
-        }
-
-        pub fn rdata(&self) -> &[u8] {
-            &self.canonical_rdata
-        }
-    }
-}
+pub(crate) mod dnssec;

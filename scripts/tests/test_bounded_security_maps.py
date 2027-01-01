@@ -232,6 +232,67 @@ class TestBoundedSecurityMapsGuard(unittest.TestCase):
                 f"expected UnboundedLedger struct-field error, got: {errors}",
             )
 
+    def test_unbounded_bft_detector_and_warp_policy_regressions_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_compliant_tree(root)
+            _write(
+                root,
+                "examples/level-04-tokio/src/bft_dst/types.rs",
+                (
+                    "use std::collections::{BTreeMap, BTreeSet};\n"
+                    "pub struct EquivocationDetector {\n"
+                    "    seen_votes: BTreeMap<u64, u64>,\n"
+                    "    evidences: Vec<u64>,\n"
+                    "    flagged_byzantine: BTreeSet<u64>,\n"
+                    "}\n"
+                    "impl EquivocationDetector {\n"
+                    "    pub fn observe(&mut self, k: u64, v: u64) {\n"
+                    "        self.seen_votes.insert(k, v);\n"
+                    "        self.evidences.push(v);\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            )
+            errors: list[str] = []
+            verify_bounded_security_maps_guard(root, errors, scoped_crates={"level-04-tokio"})
+            self.assertTrue(
+                any("EquivocationDetector" in e and "unbounded collection" in e for e in errors),
+                f"expected AST struct finding for EquivocationDetector, got: {errors}",
+            )
+            self.assertTrue(
+                any("prune_before_view" in e for e in errors),
+                f"expected prune_before_view finding, got: {errors}",
+            )
+
+            _write(
+                root,
+                "examples/level-20-network-edge/src/tls_pqc_tunnels.rs",
+                (
+                    "use std::collections::HashSet;\n"
+                    "pub struct UnboundedBuckets {\n"
+                    "    by_prefix_len: [HashSet<u32>; 33],\n"
+                    "}\n"
+                    "impl UnboundedBuckets {\n"
+                    "    pub fn insert(&mut self, p: usize, v: u32) {\n"
+                    "        self.by_prefix_len[p].insert(v);\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            )
+            errors = []
+            verify_bounded_security_maps_guard(
+                root, errors, scoped_crates={"level-20-network-edge"}
+            )
+            self.assertTrue(
+                any("UnboundedBuckets" in e and "by_prefix_len" in e for e in errors),
+                f"expected array HashSet AST finding, got: {errors}",
+            )
+            self.assertTrue(
+                any("MAX_SPLIT_CIDRS" in e for e in errors),
+                f"expected MAX_SPLIT_CIDRS finding, got: {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
