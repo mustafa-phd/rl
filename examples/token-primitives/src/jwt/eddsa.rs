@@ -7,13 +7,16 @@ use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey};
 use serde::Serialize;
 use stack_buf_primitives::{INLINE_LABEL_CAP, StackScratch};
 
-use super::policy::validate_expected_typ;
+use super::policy::{
+    MAX_VALIDATED_TYP_LEN, validate_expected_typ, validate_jwt_header_for_policy,
+    validate_pinned_kid,
+};
 use super::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtClaims,
-    JwtClaimsRef, JwtError, JwtHeaderPolicy, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES,
-    SafeJwtHeader, SignatureRequirement, SplitJwtParts, decode_and_validate_jwt_claims,
+    JwtClaimsRef, JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
+    SignatureRequirement, SplitJwtParts, decode_and_validate_jwt_claims,
     decode_and_validate_jwt_claims_with_hook, decode_jwt_header_into, sign_jws_compact,
-    split_jwt_parts, validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
+    split_jwt_parts, validate_jwt_leeway, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_fixed, base64url_decoded_len_exact, base64url_encoded_len};
 use crate::{CanonicalEd25519Key, PrimitiveError, SecretString};
@@ -30,9 +33,6 @@ pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTE
     + DEFAULT_MAX_JWT_CLAIMS_BYTES
     + 1
     + DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES;
-
-/// السقف الأقصى بالبايتات لقيمة `typ` المخزَّنة على المكدس داخل [`ValidatedJwtHeader`].
-const MAX_VALIDATED_TYP_LEN: usize = 64;
 
 /// السقف الأقصى لاسم نطاق RFC 1035 المخزَّن على المكدس داخل [`KeyUrlProvenance`].
 const MAX_DNS_NAME_LEN: usize = 253;
@@ -165,22 +165,7 @@ impl<'a> ValidatedJwtHeader<'a> {
             .map_err(|_| JwtError::InvalidBase64Url)?;
         let header = decode_jwt_header_into(header_b64, header_buf)?;
 
-        let header_policy = JwtHeaderPolicy::for_validation_policy(allowed_algorithms, policy);
-        validate_jwt_header_ref(&header, &header_policy)?;
-
-        if let Some(pinned_kid) = policy.pinned_kid() {
-            let actual_kid = header
-                .kid()
-                .filter(|k| !k.is_empty())
-                .ok_or(JwtError::MissingKeyId)?;
-            if actual_kid != pinned_kid {
-                return Err(JwtError::UnpinnedKeyId {
-                    expected: InlineLabel::from_str_trunc(pinned_kid),
-                    actual: InlineLabel::from_str_trunc(actual_kid),
-                });
-            }
-            validate_safe_kid(actual_kid)?;
-        }
+        validate_jwt_header_for_policy(&header, allowed_algorithms, policy)?;
 
         if header.alg().len() > INLINE_LABEL_CAP {
             return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
@@ -486,19 +471,7 @@ fn validate_eddsa_phase2_header_and_sig(
         }
     }
     validate_expected_typ(validated_header.typ(), policy.expected_typ())?;
-    if let Some(pinned_kid) = policy.pinned_kid() {
-        let actual_kid = validated_header
-            .kid()
-            .filter(|k| !k.is_empty())
-            .ok_or(JwtError::MissingKeyId)?;
-        if actual_kid != pinned_kid {
-            return Err(JwtError::UnpinnedKeyId {
-                expected: InlineLabel::from_str_trunc(pinned_kid),
-                actual: InlineLabel::from_str_trunc(actual_kid),
-            });
-        }
-        validate_safe_kid(actual_kid)?;
-    }
+    validate_pinned_kid(validated_header.kid(), policy.pinned_kid())?;
 
     verify_eddsa_signature_only(parts, verifying_key)
 }

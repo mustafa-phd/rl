@@ -386,5 +386,46 @@ fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_b
     }
 }
 
+#[test]
+fn validate_jwt_header_enforces_typ_bounds_even_when_expected_typ_is_none() {
+    let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
+
+    // Omitted typ and 64-byte typ are accepted when expected_typ is None
+    for ok_json in [
+        r#"{"alg":"HS256"}"#.to_string(),
+        format!(r#"{{"alg":"HS256","typ":"{}"}}"#, "a".repeat(64)),
+    ] {
+        let b64 = base64url_encode(ok_json.as_bytes());
+        let hdr = decode_jwt_header(&b64).unwrap();
+        assert_eq!(validate_jwt_header(&hdr, &policy), Ok(()));
+
+        let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+        let hdr_ref = decode_jwt_header_into(&b64, &mut buf).unwrap();
+        assert_eq!(
+            token_primitives::validate_jwt_header_ref(&hdr_ref, &policy),
+            Ok(())
+        );
+    }
+
+    // Empty typ and 65-byte typ are rejected with InvalidTokenType even when expected_typ is None
+    for bad_typ in [String::new(), "a".repeat(65)] {
+        let hdr_json = format!(r#"{{"alg":"HS256","typ":"{bad_typ}"}}"#);
+        let b64 = base64url_encode(hdr_json.as_bytes());
+        let hdr = decode_jwt_header(&b64).unwrap();
+        let expected_err = Err(JwtError::InvalidTokenType {
+            expected: "valid RFC 7515/9068 typ".into(),
+            actual: Some(bad_typ.as_str().into()),
+        });
+        assert_eq!(validate_jwt_header(&hdr, &policy), expected_err);
+
+        let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+        let hdr_ref = decode_jwt_header_into(&b64, &mut buf).unwrap();
+        assert_eq!(
+            token_primitives::validate_jwt_header_ref(&hdr_ref, &policy),
+            expected_err
+        );
+    }
+}
+
 #[path = "jwt_header/urls_and_safe.rs"]
 mod urls_and_safe;
