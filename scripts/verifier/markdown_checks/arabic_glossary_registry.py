@@ -52,6 +52,8 @@ class ContextAwareCalqueRule:
     guidance: str
     allow_context: re.Pattern[str] | None = None
     scope: CalqueRuleScope = SCOPE_MARKDOWN_PROSE
+    match_raw_inline_code: bool = False
+    exclude_path_prefixes: Tuple[str, ...] = ()
 
 
 # Explicit linguistic advisory markers where quoting a banned term is acceptable.
@@ -254,6 +256,79 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
         scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
     ),
+    ContextAwareCalqueRule(
+        name="sanitizer-medical-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?(?:معقم|مطهر)(?:ة|ات|ين|ون)?(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "awkward medical sanitizer calque `معقّم`/`مُطهّر`; use natural Arabic "
+            "`فاحصات الذاكرة والخيوط` / `فاحص العناوين` (`Sanitizers`) instead"
+        ),
+        allow_context=re.compile(
+            rf"(?:{ARABIC_TERM_QUOTE_ALLOW_RE.pattern}|HTML|ammonia|Markdown|XSS|"
+            r"رسالة\s+العميل|رسالة\s+عامة\s+معقمة|القيمة\s+المعقمة|بيانات\s+معقمة|المدخلات|تهريب|السطر\s+الملوث)"
+        ),
+        scope=SCOPE_MARKDOWN_PROSE,
+    ),
+    ContextAwareCalqueRule(
+        name="closure-shutdown-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?[إا]غلاق(?:ات|ين)(?=$|[^\u0621-\u064A])"
+            r"|(?:(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?[إا]غلاقا?(?=$|[^\u0621-\u064A])"
+            r".*(?:\bClosure\b|\bFn(?:Mut|Once)?\b|\bHRTB\b|يلتقط|تلتقط|التقاط|بيئته|بيئتها|مجهول|دالة\s+مجهولة))"
+            r"|(?:(?:\bClosure\b|\bFn(?:Mut|Once)?\b|\bHRTB\b|يلتقط|تلتقط|التقاط)"
+            r".*(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?[إا]غلاقا?(?=$|[^\u0621-\u064A]))"
+        ),
+        guidance=(
+            "ambiguous closure-as-shutdown calque `إغلاق`/`إغلاقات` for Rust closures; "
+            "use `الدالة المغلقة` / `الدوال المغلقة` (`Closure`) instead"
+        ),
+        allow_context=re.compile(
+            rf"(?:{ARABIC_TERM_QUOTE_ALLOW_RE.pattern}|"
+            r"[إا]غلاق\s+(?:آمن|امن|منظم|هادئ|نظيف|تدريجي|نهائي|المقبس|الملف|الاتصال|القناة|الواصف|الجلسة|السمات|الحقول|الحالات|بنود)|"
+            r"ال[إا]غلاق\s+(?:الآمن|الامن|المنظم|الهادئ|النظيف|التدريجي)|"
+            r"Graceful\s+Shutdown|Shutdown|تفشل\s+مغلقة|Fail-Closed|OwnedFd|StreamPermit|FrameDecoder|mod\s+sealed)"
+        ),
+        scope=SCOPE_MARKDOWN_PROSE,
+        match_raw_inline_code=True,
+    ),
+    ContextAwareCalqueRule(
+        name="pepper-seasoning-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?تتبيل(?:ة|ات)?(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "literal cryptographic pepper calque `تتبيلة`; use `مفتاح سري على الخادم` (`Pepper`) instead"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_PROSE,
+    ),
+    ContextAwareCalqueRule(
+        name="vlan-peeling-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?تقشير(?:ه|ها)?(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "literal VLAN stripping calque `تقشير`; use `تجريد وسوم VLAN/QinQ` (`VLAN Tag Stripping`) instead"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_PROSE,
+    ),
+    ContextAwareCalqueRule(
+        name="tatweel-backtick-hybrid",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل)ـ+\s*`[^`]*[A-Za-z][^`]*`"
+        ),
+        guidance=(
+            "awkward tatweel hybrid `الـ` + backticked English identifier; "
+            "rewrite into a natural Arabic noun phrase (e.g. `ذاكرة المكدس (`Stack`)`)"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_PROSE,
+        match_raw_inline_code=True,
+        exclude_path_prefixes=("capstones/", "exercises/"),
+    ),
 )
 
 
@@ -268,77 +343,19 @@ _DEFAULT_GLOSSARY_MANIFEST_PATH = snapshot_resolve(pathlib.Path(__file__)).paren
 PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
     {
         # Ubiquitous web, transport, and data-format protocols taught as baseline vocabulary
-        "HTTP",
-        "HTTPS",
-        "DNS",
-        "IP",
-        "URL",
-        "API",
-        "REST",
-        "HTML",
-        "XML",
-        "JSON",
-        "SQL",
-        "YAML",
-        "TOML",
-        "JPEG",
-        "PDF",
-        "VPN",
+        "HTTP", "HTTPS", "DNS", "IP", "URL", "API", "REST", "HTML",
+        "XML", "JSON", "SQL", "YAML", "TOML", "JPEG", "PDF", "VPN",
         # Universal standards, bodies, conferences, reference books, and hardware/OS brands
-        "RFC",
-        "UTF-8",
-        "BSD",
-        "GNU",
-        "IEEE",
-        "NIST",
-        "MIT",
-        "CMU",
-        "TLPI",
-        "WHATWG",
-        "EUROCRYPT",
-        "EPYC",
-        "SP",
+        "RFC", "UTF-8", "BSD", "GNU", "IEEE", "NIST", "MIT", "CMU",
+        "TLPI", "WHATWG", "EUROCRYPT", "EPYC", "SP",
         # Baseline computing, hardware, tooling, HTTP verbs, log levels, and shorthand tokens
-        "CPU",
-        "RAM",
-        "OS",
-        "CLI",
-        "CI",
-        "AMD",
-        "ARM",
-        "AWS",
-        "OK",
-        "AND",
-        "OR",
-        "ID",
-        "DB",
-        "JS",
-        "KB",
-        "PR",
-        "QR",
-        "UI",
-        "LF",
-        "CL",
-        "KC",
-        "GF",
-        "POST",
-        "CONNECT",
-        "INFO",
-        "ERROR",
+        "CPU", "RAM", "OS", "CLI", "CI", "AMD", "ARM", "AWS",
+        "OK", "AND", "OR", "ID", "DB", "JS", "KB", "PR", "QR",
+        "UI", "LF", "CL", "KC", "GF", "POST", "CONNECT", "INFO", "ERROR",
         # Binary file-format chunk markers
-        "EOI",
-        "SOS",
-        "IHDR",
+        "EOI", "SOS", "IHDR",
         # Existing slash-joined acronyms in single-file course prose (e.g. CI/CD, SPA/SSR, ROP/JOP/COP)
-        "CD",
-        "DSSE",
-        "EDR",
-        "IDS",
-        "IO",
-        "JOP",
-        "LL",
-        "SPA",
-        "SSR",
+        "CD", "DSSE", "EDR", "IDS", "IO", "JOP", "LL", "SPA", "SSR",
     }
 )
 
@@ -346,45 +363,21 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
 # without a glossary.json entry, grouped with a short rationale per category.
 PROSE_MIXED_CASE_EXEMPTIONS: frozenset[str] = frozenset(
     {
-        # Course pedagogical section label
-        "Near-Miss",
-        # Standard IEC binary size units
-        "KiB",
-        "MiB",
-        "GiB",
+        # Course pedagogical section label & standard IEC binary size units
+        "Near-Miss", "KiB", "MiB", "GiB",
         # Proper-noun platforms, databases, tools, certifications, and identity standards
-        "PostgreSQL",
-        "OpenID",
-        "GitHub",
-        "RustSec",
-        "RustCrypto",
-        "PortSwigger",
-        "libFuzzer",
-        "CompTIA",
+        "PostgreSQL", "OpenID", "GitHub", "RustSec", "RustCrypto",
+        "PortSwigger", "libFuzzer", "CompTIA",
         # English acronym-expansion fragments whose acronyms are tracked in glossary.json
-        "Cross-Site",
-        "Server-Side",
-        "First-Out",
-        "Last-In",
-        "No-Execute",
-        "Pre-Authentication",
-        "Row-Level",
-        "Type-Length-Value",
-        "Work-Stealing",
+        "Cross-Site", "Server-Side", "First-Out", "Last-In", "No-Execute",
+        "Pre-Authentication", "Row-Level", "Type-Length-Value", "Work-Stealing",
     }
 )
 
 # Generic single-word Arabic stems banned from `glossary.json` `tracked_terms[*].gloss_stems`
 # because they match ordinary surrounding Arabic prose and false-pass bare English terms.
 BANNED_GENERIC_GLOSS_STEMS: frozenset[str] = frozenset(
-    {
-        "ذاكر",
-        "بايت",
-        "واجه",
-        "نظام",
-        "مسار",
-        "ملف",
-    }
+    {"ذاكر", "بايت", "واجه", "نظام", "مسار", "ملف"}
 )
 
 # Strictly bounded allowlist of standalone capitalized single-word English tokens permitted
@@ -392,88 +385,21 @@ BANNED_GENERIC_GLOSS_STEMS: frozenset[str] = frozenset(
 PROSE_SINGLE_WORD_EXEMPTIONS: frozenset[str] = frozenset(
     {
         # Programming languages, operating systems, hardware/browser vendors, and file formats
-        "Rust",
-        "Linux",
-        "Unix",
-        "Windows",
-        "Python",
-        "Intel",
-        "Chromium",
-        "Unicode",
-        "Markdown",
-        "Ethernet",
+        "Rust", "Linux", "Unix", "Windows", "Python", "Intel",
+        "Chromium", "Unicode", "Markdown", "Ethernet",
         # Core Rust ecosystem tools, runtimes, web/db crates, and formal verification provers
-        "Cargo",
-        "Clippy",
-        "Tokio",
-        "Axum",
-        "Turso",
-        "Kani",
-        "Verus",
-        "Creusot",
-        "Prusti",
-        "Ghidra",
-        "Landlock",
-        "Rustlings",
-        "Seccomp",
-        "Protobuf",
-        "Docker",
-        "Kubernetes",
-        "Prometheus",
-        "Ubuntu",
-        "Google",
-        "Vimeo",
-        "Excel",
-        "Harvard",
-        "Bluetooth",
-        "Shor",
-        "Grover",
-        "Merkle",
+        "Cargo", "Clippy", "Tokio", "Axum", "Turso", "Kani", "Verus",
+        "Creusot", "Prusti", "Ghidra", "Landlock", "Rustlings", "Seccomp",
+        "Protobuf", "Docker", "Kubernetes", "Prometheus", "Ubuntu",
+        "Google", "Vimeo", "Excel", "Harvard", "Bluetooth", "Shor", "Grover", "Merkle",
         # Course navigation, edition, and locked-README structural labels
-        "Edition",
-        "Principal",
-        "Workspace",
-        "Profiles",
-        "Async",
-        "Heap",
-        "Stack",
-        "Cache",
-        "Debug",
-        "Noise",
-        "Safety",
-        "Validity",
-        "Borrows",
-        "Provenance",
-        "Turbofish",
-        "Typestate",
-        "Syscall",
-        "Syscalls",
-        "Mock",
-        "Mocking",
-        "Fixtures",
-        "Oracle",
-        "Roundtrip",
-        "Idempotence",
-        "Profiling",
-        "Sanitizers",
-        "Webhooks",
-        "Stateless",
-        "Graphemes",
-        "Blocking",
-        "Generics",
-        "Affine",
-        "Bidi",
-        "Corpus",
-        "Deadlocks",
-        "Elision",
-        "Endianness",
-        "Executors",
-        "Ghost",
-        "Guide",
-        "Migrations",
-        "Shrinking",
-        "Spinlock",
-        "Statements",
+        "Edition", "Principal", "Workspace", "Profiles", "Async", "Heap", "Stack",
+        "Cache", "Debug", "Noise", "Safety", "Validity", "Borrows", "Provenance",
+        "Turbofish", "Typestate", "Syscall", "Syscalls", "Mock", "Mocking", "Fixtures",
+        "Oracle", "Roundtrip", "Idempotence", "Profiling", "Sanitizers", "Webhooks",
+        "Stateless", "Graphemes", "Blocking", "Generics", "Affine", "Bidi", "Corpus",
+        "Deadlocks", "Elision", "Endianness", "Executors", "Ghost", "Guide",
+        "Migrations", "Shrinking", "Spinlock", "Statements",
     }
 )
 

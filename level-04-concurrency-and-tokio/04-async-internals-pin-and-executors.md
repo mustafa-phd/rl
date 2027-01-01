@@ -177,7 +177,7 @@ println!("queued={}", rx.try_iter().count());
 
 ### أ) آلة حالات متعددة المراحل (`Handshake`)
 
-تحوّل `rustc` كل `async fn` إلى `enum` يخزّن فقط المتغيرات الحية عبر كل `.await`؛ وحجم الـ `Future` يساوي حجم أكبر متغيّر في الـ `enum`.
+تحوّل `rustc` كل `async fn` إلى تعداد `enum` يخزّن فقط المتغيرات الحية عبر كل `.await`؛ وحجم المستقبل (`Future`) يساوي حجم أكبر متغيّر في التعداد (`enum`).
 
 أولًا، نعرّف حالتي الانتظار والإغلاق ودالة الانتقال `step` التي تعيد `None` في الاستطلاع الأول ثم `Some(token)` وتنتقل إلى `Closed` في الاستطلاع الثاني:
 
@@ -412,7 +412,7 @@ assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهم�
 
 ## خطأ شائع
 
-> **الخطأ:** إرجاع `Poll::Pending` من `Future::poll` دون تسجيل `cx.waker()` لدى الـ `Reactor`، أو استدعاء `waker.wake()` بينما قفل `MutexGuard` ما زال ممسوكًا.
+> **الخطأ:** إرجاع `Poll::Pending` من `Future::poll` دون تسجيل `cx.waker()` لدى `Reactor`، أو استدعاء `waker.wake()` بينما قفل `MutexGuard` ما زال ممسوكًا.
 > **التصحيح:** سجّل دائمًا أحدث `cx.waker()` (محروسًا بـ `will_wake`) قبل إرجاع `Poll::Pending` لتجنّب التعليق الأبدي، وحرّر القفل صراحةً عبر `drop(guard)` قبل `waker.wake()` لمنع الجمود الذاتي.
 
 ## توقّع النتيجة

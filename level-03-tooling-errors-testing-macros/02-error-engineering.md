@@ -199,7 +199,7 @@ pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
 
 **تشبيه حسي واضح:** النوع **`anyhow::Result<T>`** يشبه **مظروف حوادث موحّد** يستقبل أي خطأ قياسي ويسمح لكل دالة بإلصاق ورقة سياق (`.with_context(|| ...)`) فوقه.
 
-**كود قصير:** نستخدم `anyhow::Context` مع إغلاق كسول `.with_context(|| ...)`:
+**كود قصير:** نستخدم `anyhow::Context` مع دالة مغلقة كسولة `.with_context(|| ...)`:
 
 ```rust
 // [خارجي: يتطلب حزمة anyhow]
@@ -217,7 +217,7 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 }
 ```
 
-استخدام الإغلاق الكسول `.with_context(|| format!(...))` بدل `.context(format!(...))` يمنع تخصيص `String` في المسار الناجح ولا يبني السياق إلا عند حدوث الخطأ فعلًا، ثم يغلّف `?` خطأ `ParseIntError` داخل `anyhow::Error`.
+استخدام الدالة المغلقة الكسولة `.with_context(|| format!(...))` بدل `.context(format!(...))` يمنع تخصيص `String` في المسار الناجح ولا يبني السياق إلا عند حدوث الخطأ فعلًا، ثم يغلّف `?` خطأ `ParseIntError` داخل `anyhow::Error`.
 
 راجع التطبيق العملي (`ConfigError` و`ServiceConfig` و`parse_port`) في [`examples/level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و[`examples/level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
@@ -294,7 +294,7 @@ println!("{:?}", divide_and_double(10, 0));
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`Err("قسمة على صفر")`**؛ لأن `?` أوقف تنفيذ `divide_and_double` فورًا عند السطر الأول وأرجع الـ `Err` دون الوصول إلى `quotient * 2`.
+سيطبع **`Err("قسمة على صفر")`**؛ لأن `?` أوقف تنفيذ `divide_and_double` فورًا عند السطر الأول وأرجع قيمة الخطأ `Err` دون الوصول إلى `quotient * 2`.
 
 </details>
 

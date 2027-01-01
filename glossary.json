@@ -44,7 +44,7 @@
         },
         {
           "display": "**`HRTB` (`for<'a>`)**",
-          "definition_ar": "قيود سمات عليا تضمن صلاحية الدالة أو الإغلاق لأي مدة صلاحية `'a` عند الاستدعاء.",
+          "definition_ar": "قيود سمات عليا تضمن صلاحية الدالة أو الدالة المغلقة لأي مدة صلاحية `'a` عند الاستدعاء.",
           "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)"
         },
         {
@@ -364,7 +364,7 @@
           "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
         },
         {
-          "display": "**AddressSanitizer** (مُعقّم الذاكرة)",
+          "display": "**AddressSanitizer** (فاحص العناوين والذاكرة)",
           "definition_ar": "أداة فحص وقت تشغيل تكشف تجاوز المخازن المؤقتة والاستخدام بعد التحرير عبر خريطة ظل (`Shadow Memory`).",
           "level_link": "[المستوى 7](level-07-unsafe-ffi-and-miri/README.md)"
         },
@@ -893,7 +893,7 @@
         },
         {
           "display": "**Bounded Model Checking (Kani)**",
-          "definition_ar": "فحص رياضي شامل لكل المسارات الممكنة ضمن حدود معيّنة لإثبات غياب الذعر والفيضان والـ `UB`.",
+          "definition_ar": "فحص رياضي شامل لكل المسارات الممكنة ضمن حدود معيّنة لإثبات غياب الذعر والفيضان والسلوك غير المعرّف (`UB`).",
           "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
         },
         {
@@ -1083,7 +1083,7 @@
         },
         {
           "display": "**`CMT-4`** (الالتزام الرباعي في `AEAD`)",
-          "definition_ar": "خاصية التزام تشفيري تضمن أن وسم المصادقة يربط المفتاح والـ `Nonce` والبيانات المرتبطة والنص الصريح معًا لمنع هجمات تعدد المفاتيح.",
+          "definition_ar": "خاصية التزام تشفيري تضمن أن وسم المصادقة يربط المفتاح والرقم غير المتكرر (`Nonce`) والبيانات المرتبطة والنص الصريح معًا لمنع هجمات تعدد المفاتيح.",
           "level_link": "[المستوى 9](level-09-networking-crypto-and-pqc/README.md)"
         },
         {
@@ -2379,7 +2379,7 @@
       "term": "HRTB",
       "section": "foundations",
       "pattern": "HRTB",
-      "definition_ar": "قيود سمات عليا تضمن صلاحية الدالة أو الإغلاق لأي مدة صلاحية `'a` عند الاستدعاء.",
+      "definition_ar": "قيود سمات عليا تضمن صلاحية الدالة أو الدالة المغلقة لأي مدة صلاحية `'a` عند الاستدعاء.",
       "level_link": "[المستوى 2](level-02-domain-and-abstractions/README.md)",
       "canonical_gloss": "قيود السمات العليا لمدد الصلاحية (`HRTB`)",
       "gloss_stems": [
@@ -3670,10 +3670,10 @@
     },
     {
       "term": "AddressSanitizer",
-      "canonical_gloss": "مُعقّم الذاكرة (`AddressSanitizer`)",
+      "canonical_gloss": "فاحص العناوين والذاكرة (`AddressSanitizer`)",
       "gloss_stems": [
-        "معقم",
-        "مُعقّم الذاكرة",
+        "فاحص العناوين",
+        "فاحص الذاكرة",
         "تجاوز",
         "تحرير",
         "ظل",

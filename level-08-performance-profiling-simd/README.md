@@ -92,6 +92,6 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar \
 
 ## التنقّل
 
-- **المستوى السابق:** [المستوى 7: البرمجة منخفضة المستوى، `unsafe`، واجهة الدوال الأجنبية (`FFI`)، ومفسّر `Miri` والمعقّمات](../level-07-unsafe-ffi-and-miri/README.md)
+- **المستوى السابق:** [المستوى 7: البرمجة منخفضة المستوى، `unsafe`، واجهة الدوال الأجنبية (`FFI`)، ومفسّر `Miri` وفاحصات الذاكرة والخيوط](../level-07-unsafe-ffi-and-miri/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
 - **المستوى التالي:** [المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي](../level-09-networking-crypto-and-pqc/README.md)

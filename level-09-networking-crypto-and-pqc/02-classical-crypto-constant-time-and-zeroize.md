@@ -3,7 +3,7 @@
 التشفير الآمن في Rust لا يقتصر على اختيار خوارزمية قوية، بل يجمع ثلاث ركائز متكاملة: **التشفير المصادَق مع بيانات مرتبطة (`AEAD` — Authenticated Encryption with Associated Data)** الذي يحمي السرية والسلامة معًا، و**العمليات ثابتة الزمن (`Constant-Time`)** التي تمنع كشف الأسرار بقياس زمن التنفيذ، و**تصفير الذاكرة الحتمي (`Zeroize`)** الذي يمسح المفاتيح فور انتهاء استخدامها دون أن يحذفه المحسّن.
 
 > **حدود الملكية والترابط المنهجي:**
-> - **نطاق `9.2`:** التشفير ثابت الزمن (`subtle`)، التصفير (`zeroize`)، `AEAD`، الـ `Nonce` (**رقم يُستخدم مرة واحدة**)، اشتقاق المفاتيح (`HKDF`)، والتشفير المغلَّف.
+> - **نطاق `9.2`:** التشفير ثابت الزمن (`subtle`)، التصفير (`zeroize`)، `AEAD`، الرقم غير المتكرر (`Nonce` — **رقم يُستخدم مرة واحدة**)، اشتقاق المفاتيح (`HKDF`)، والتشفير المغلَّف.
 > - **دفاعات الذاكرة و `Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 > - **وحدة الأمن العتادية (`HSM`) ووحدة المنصة الموثوقة (`TPM 2.0`) و `PKCS#11`:** راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
@@ -220,15 +220,15 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` ([`oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs))، و `SecretKey`/`SecretBuffer` ([`primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs))، و `AeadSealer`/`AeadOpener` ([`session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
-## 5. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
+## 5. رياضيات الرقم غير المتكرر (`Nonce`) وحدّ عيد الميلاد (`Birthday Bounds`)
 
 **المشكلة:** إعادة استخدام قيمة `Nonce` واحدة مرتين تحت المفتاح نفسه في `AES-256-GCM` أو `ChaCha20-Poly1305` تُلغي تيار التشفير (`keystream`) فتكشف $P_1 \oplus P_2$ وتكسر مفتاح المصادقة بالكامل.
 
-**التشبيه:** الـ `Nonce` يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا مع **متجه التهيئة (`IV` — Initialization Vector)** (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة.
+**التشبيه:** الرقم غير المتكرر (`Nonce`) يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا مع **متجه التهيئة (`IV` — Initialization Vector)** (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة.
 
 ويتوقف التشبيه عند استعادة لقطة جهاز افتراضي (`VM Snapshot`) قد تعيد العدّاد للخلف، وهنا نلجأ لـ `AES-GCM-SIV` (**متجه التهيئة الاصطناعي — Synthetic Initialization Vector**). ويحمي كلٌّ من `AES-256-GCM` و`ChaCha20-Poly1305` سلامة النص عبر دالة مصادقة متعددة الحدود (`GHASH` في وضع `GCM`، و `Poly1305` مع `ChaCha20`)؛ وتكرار `Nonce` واحد يكشف مفتاح المصادقة لهذه الدالة فيتيح تزوير رسائل لاحقة.
 
-| الخوارزمية | حجم الـ `Nonce` | سقف العشوائية (`Birthday Bound`) | أثر تكرار `Nonce` واحد | الاستراتيجية الصحيحة |
+| الخوارزمية | حجم `Nonce` | سقف العشوائية (`Birthday Bound`) | أثر تكرار `Nonce` واحد | الاستراتيجية الصحيحة |
 | --- | --- | --- | --- | --- |
 | **AES-256-GCM** | **96-bit** (12B) | $\approx 2^{32}$ رسالة (`SP 800-38D`) | كشف $P_1 \oplus P_2$ + كسر مفتاح `GHASH` | **عدّاد حتمي رتيب** (`IV ^ seq_u64`) وتدوير قبل $2^{23}$ حزمة |
 | **خوارزمية `ChaCha20-Poly1305`** | **96-bit** (12B) | $\approx 2^{32}$ رسالة | كشف $P_1 \oplus P_2$ + كسر مفتاح `Poly1305` | **عدّاد حتمي رتيب** بلا التفاف؛ مثالي بلا `AES-NI` |
@@ -271,7 +271,7 @@ let c2 = xor_bytes(p2, &keystream);
 assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2 كشف P1 ^ P2!");
 ```
 
-**لماذا يفشل؟** عند حساب `c1 ^ c2` يُلغى `keystream ^ keystream = 0` ويبقى `p1 ^ p2` مكشوفًا للمهاجم؛ لذلك تفرض واجهات Rust الآمنة استهلاك الـ `Nonce` بالنقل (`move`) مع عدّاد رتيب لا يلتفّ.
+**لماذا يفشل؟** عند حساب `c1 ^ c2` يُلغى `keystream ^ keystream = 0` ويبقى `p1 ^ p2` مكشوفًا للمهاجم؛ لذلك تفرض واجهات Rust الآمنة استهلاك قيمة `Nonce` بالنقل (`move`) مع عدّاد رتيب لا يلتفّ.
 
 ## 6. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
 
@@ -372,7 +372,7 @@ pub fn demo_kek_handle() -> Result<(u32, u32), KekHandleError> {
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `==` العادي لمقارنة رمز `HMAC` أو رمز جلسة، أو توليد مفاتيح بـ `rand::rngs::SmallRng`، أو إهمال فرادة الـ `Nonce` في `AES-GCM`.
+> **الخطأ:** استخدام `==` العادي لمقارنة رمز `HMAC` أو رمز جلسة، أو توليد مفاتيح بـ `rand::rngs::SmallRng`، أو إهمال فرادة `Nonce` في `AES-GCM`.
 > **التصحيح:** استخدم `subtle::ConstantTimeEq` للمقارنة، و `OsRng` لتوليد المفاتيح (علمًا أن `ThreadRng` **مولّد عشوائي آمن تشفيريًا `CSPRNG`** بخوارزمية `ChaCha12`)؛ ولا تكرّر `Nonce` أبدًا تحت المفتاح نفسه.
 
 ## توقّع النتيجة
@@ -443,7 +443,7 @@ assert_eq!(formatted, "SecretKeyWords { word_count: 2, .. }");
 
 ## ملحق التحصين الإنتاجي: القنوات الجانبية، آلة `Nonce` أحادية الاستخدام، و `CMT-4` (اختياري ويمكن تخطيه في القراءة الأولى)
 
-> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يغطي الداخليات المتقدمة للقنوات الجانبية، وآلة حالة الـ `Nonce` أحادية الاستخدام (`Affine Typestate`) مع نافذة منع الإعادة، والتشفير المغلَّف الكامل مع التزام المفتاح الرباعي **`CMT-4`** (*Key-Committing AEAD*).
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يغطي الداخليات المتقدمة للقنوات الجانبية، وآلة حالة `Nonce` أحادية الاستخدام (`Affine Typestate`) مع نافذة منع الإعادة، والتشفير المغلَّف الكامل مع التزام المفتاح الرباعي **`CMT-4`** (*Key-Committing AEAD*).
 
 ### 1. هجمات الذاكرة المخبّأة وتحسينات `LLVM` (`Flush+Reload`، `Branch Synthesis`، و `DSE`)
 
@@ -455,7 +455,7 @@ assert_eq!(formatted, "SecretKeyWords { word_count: 2, .. }");
 
 ### 2. آلة الحالة أحادية الاستخدام (`Affine Typestate`)، `NonceSequence`، و `AeadOpener`
 
-لمنع تكرار الـ `Nonce` وقت الترجمة، يغلّف `NonceSequence` العدّاد المحصَّن `AesGcmNonceCounter` (المُنشأ من `SecretKeyBytes<12>`) ويُصدر `(AesGcmOutboundNonce, u64)` كقيمة أحادية الاستخدام تُستهلك بالنقل (`move`) عبر `consume_with` (مطابقًا تمامًا لـ [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs)):
+لمنع تكرار `Nonce` وقت الترجمة، يغلّف `NonceSequence` العدّاد المحصَّن `AesGcmNonceCounter` (المُنشأ من `SecretKeyBytes<12>`) ويُصدر `(AesGcmOutboundNonce, u64)` كقيمة أحادية الاستخدام تُستهلك بالنقل (`move`) عبر `consume_with` (مطابقًا تمامًا لـ [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs)):
 
 ```rust
 // [خارجي: يتطلب secret-primitives و zeroize و level-09-crypto-pqc]
@@ -565,7 +565,7 @@ impl ZeroizeOnDrop for AeadOpener {}
 
 **ما دور `impl ZeroizeOnDrop for AeadOpener {}` هنا؟** السمة `ZeroizeOnDrop` هي سمة علامية فارغة (`marker trait`) لا تولّد أي شيفرة `Drop` تلقائيًا؛ وإنما يحدث التصفير الفعلي لأن `Aes256Gcm` (بميزة `zeroize`) و`SecretKeyBytes<12>` ينفّذ كلٌّ منهما `Drop` الخاص به عند الإسقاط، ويعلن `impl ZeroizeOnDrop` هذا العقد لنظام الأنواع فقط.
 
-ثم تنفّذ `open_in_place` فحص نافذة منع الإعادة والطول أولًا، وتشتق الـ `Nonce` عبر `derive_inbound_nonce` قبل فكّ التشفير وتحديث `replay_window`:
+ثم تنفّذ `open_in_place` فحص نافذة منع الإعادة والطول أولًا، وتشتق قيمة `Nonce` عبر `derive_inbound_nonce` قبل فكّ التشفير وتحديث `replay_window`:
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و level-09-crypto-pqc]
@@ -597,9 +597,9 @@ pub fn open_in_place(
 
 خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*).
 
-وفق **Bellare & Hoang (EUROCRYPT 2022)**، يعني الالتزام الأحادي (**`CMT-1`**) الالتزام بالمفتاح $K$ وحده (بحيث يتعذّر فكّ النص المشفّر نفسه تحت مفتاحين مختلفين $K_1 \neq K_2$)، بينما يعني الالتزام الرباعي (**`CMT-4`**) الالتزام بالمدخلات الأربعة مجتمعةً: المفتاح $K$ والـ `Nonce` $N$ والبيانات المرتبطة $A$ والنص الواضح $M$.
+وفق **Bellare & Hoang (EUROCRYPT 2022)**، يعني الالتزام الأحادي (**`CMT-1`**) الالتزام بالمفتاح $K$ وحده (بحيث يتعذّر فكّ النص المشفّر نفسه تحت مفتاحين مختلفين $K_1 \neq K_2$)، بينما يعني الالتزام الرباعي (**`CMT-4`**) الالتزام بالمدخلات الأربعة مجتمعةً: المفتاح $K$ والرقم غير المتكرر (`Nonce`) $N$ والبيانات المرتبطة $A$ والنص الواضح $M$.
 
-وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) يُشتق وسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)` ويُربط داخل الـ `AAD` المهيكل (`slot_id`، `key_version`، `record_id`، `wrapped_dek`) مع وسم مصادقة النص المشفّر لتحقيق هذا الالتزام.
+وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) يُشتق وسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)` ويُربط داخل البيانات المرتبطة المهيكلة (`AAD`: `slot_id`، `key_version`، `record_id`، `wrapped_dek`) مع وسم مصادقة النص المشفّر لتحقيق هذا الالتزام.
 
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
@@ -627,7 +627,7 @@ pub trait KekProvider: Send + Sync {
 
 **لماذا نوسم `KmsError` بـ `#[non_exhaustive]` ونقيّد `KekProvider: Send + Sync`؟** يصفّر `SecretKey` بايتاته حتميًا عبر `ZeroizeOnDrop` بلا `Debug`، ويُبقي `KekHandle` حقليه خاصين دون سرّ خام، بينما يتيح `#[non_exhaustive]` توسعة `KmsError` ويسمح `Send + Sync` بمشاركة المزوّد عبر `Arc<dyn KekProvider>` داخل `FixedBuf<1024>`.
 
-يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان مسبوقان بالطول (**`Length-Prefixed`**): طول `record_id` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `record_id`، ثم طول `wrapped_dek` بترميز `Big-Endian` من `8` بايتات متبوعًا ببايتات `wrapped_dek`، بإجمالي عبء ثابت قدره **75 بايتًا**.
+تتكوّن البيانات المرتبطة المهيكلة (`AAD` بنمط `Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان مسبوقان بالطول (**`Length-Prefixed`**): طول `record_id` (`8` بايتات `Big-Endian`) متبوعًا ببايتاته، ثم طول `wrapped_dek` (`8` بايتات `Big-Endian`) متبوعًا ببايتاته، بإجمالي عبء ثابت قدره **75 بايتًا**.
 
 قبل أي نداء `KMS`، تتحقّق بوابة الفحص المحلي في `open_record` من جميع السقوف (`RecordIdTooLarge`، الفتحة والإصدار، `wrapped_dek`، حدود `ciphertext`، وفيضان `AAD`)، ثم تفوّض في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) فك تغليف `dek` والتحقّق من التزام `CMT-4` بزمن ثابت (`ct_eq`) **قبل** `Aes256Gcm::decrypt`:
 

@@ -29,7 +29,7 @@ fn main() {
 }
 ```
 
-تكتب `slot.write(42)` القيمة على المكدّس دون إسقاط محتوى غير مهيّأ، بينما يمنع فحص `NonNull::new(raw)` مع `handle_alloc_error(layout)` تفكيك مؤشّر صفري عند فشل التخصيص، ويضمن تمرير الـ `layout` نفسه إلى `dealloc` سلامة الكومة. الآن نبني كل قاعدة بتدرّج.
+تكتب `slot.write(42)` القيمة على المكدّس دون إسقاط محتوى غير مهيّأ، بينما يمنع فحص `NonNull::new(raw)` مع `handle_alloc_error(layout)` تفكيك مؤشّر صفري عند فشل التخصيص، ويضمن تمرير تخطيط الذاكرة `layout` نفسه إلى `dealloc` سلامة الكومة. الآن نبني كل قاعدة بتدرّج.
 
 ---
 
@@ -160,7 +160,7 @@ impl<T> Drop for LeakySlot<T> {
 
 - **حماية الأنواع صفرية الحجم (`ZST`):** تمرير حجم `0` إلى `alloc` أو `dealloc` يُحدث **UB فوريًا**؛ أعد دائمًا `NonNull::dangling()` عند `size_of::<T>() == 0` وتجاوز `dealloc`.
 - **تطابق `Layout` تمامًا:** يجب أن يطابق `Layout` الممرَّر إلى `dealloc` نفس الحجم والمحاذاة التي استُخدمت في `alloc`، وإلا أفسدت الكومة فورًا.
-- **حدود Miri:** لا ينفّذ دوال C (`extern "C"`) ولا `asm!` ويفحص مسارًا واحدًا للتزامن؛ لحدود C استخدم معقّمات البنية الخلفية للمترجم **LLVM** ([7.5](05-sanitizers-tracing-and-core-dumps.md)) ولتداخلات الخيوط استخدم **`loom`** (مع الانتباه إلى أن `loom` دقيق مع `Relaxed`/`Acquire`/`Release`/`AcqRel` لكنه لا يُنمذج الترتيب الكلّي لـ `SeqCst` بدقة كاملة في جميع التداخلات).
+- **حدود Miri:** لا ينفّذ دوال C (`extern "C"`) ولا `asm!` ويفحص مسارًا واحدًا للتزامن؛ لحدود C استخدم فاحصات الذاكرة والخيوط في البنية الخلفية للمترجم **LLVM** ([7.5](05-sanitizers-tracing-and-core-dumps.md)) ولتداخلات الخيوط استخدم **`loom`** (مع الانتباه إلى أن `loom` دقيق مع `Relaxed`/`Acquire`/`Release`/`AcqRel` لكنه لا يُنمذج الترتيب الكلّي لـ `SeqCst` بدقة كاملة في جميع التداخلات).
 
 ## خطأ شائع
 
@@ -282,7 +282,7 @@ unsafe { dealloc(ptr.as_ptr().cast::<u8>(), layout) };
 assert_eq!(alloc_aligned64::<()>(), NonNull::dangling());
 ```
 
-اعتراض `size_of::<T>() == 0` وإرجاع `NonNull::dangling()` يمنعان تمرير حجم صفري إلى `alloc` (UB فوري)، ولغير الأنواع صفرية الحجم يرفع `Layout::from_size_align` المحاذاة إلى 64 بايت قبل التحرير بالـ `layout` نفسه.
+اعتراض `size_of::<T>() == 0` وإرجاع `NonNull::dangling()` يمنعان تمرير حجم صفري إلى `alloc` (UB فوري)، ولغير الأنواع صفرية الحجم يرفع `Layout::from_size_align` المحاذاة إلى 64 بايت قبل التحرير بتخطيط الذاكرة `layout` نفسه.
 
 ونبني الآن حارس التحرير **`DeallocGuard`** ودالة الإسقاط الآمن **`drop_slot<T>`** لضمان استدعاء `dealloc` حتى عند اندلاع ذعر داخل `Drop` (وللمقارنة مع التنفيذ المرجعي الكامل الداعم للأنواع صفرية الحجم ZST راجع الحزمة المرافقة عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
 
@@ -413,4 +413,4 @@ assert!(panicked.is_err() && drops.get() == 1);
 - لا تستدعِ `alloc` بحجم `0` (استخدم `NonNull::dangling()` لـ `ZST`) وطابِق `Layout` تمامًا بين `alloc` و`dealloc`.
 - أضف `PhantomData<T>` لإبلاغ `dropck` بملكية `T`، واجعل **`cargo +nightly miri test`** بوابة تكامل مستمر (**CI**) إجبارية لكل كود `unsafe`.
 
-**المصادر:** [The Rustonomicon (Unchecked Uninit)](https://doc.rust-lang.org/nomicon/)، [Miri Docs](https://github.com/rust-lang/miri)، [The Rust Reference (GlobalAlloc)](https://doc.rust-lang.org/reference/) | **السابق:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md) | **التالي:** [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة](05-sanitizers-tracing-and-core-dumps.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rustonomicon (Unchecked Uninit)](https://doc.rust-lang.org/nomicon/)، [Miri Docs](https://github.com/rust-lang/miri)، [The Rust Reference (GlobalAlloc)](https://doc.rust-lang.org/reference/) | **السابق:** [7.3 التكامل مع C و ABI](03-c-ffi-and-abi.md) | **التالي:** [7.5 فاحصات الذاكرة والخيوط (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة](05-sanitizers-tracing-and-core-dumps.md) | **الدليل:** [دليل المستوى](./README.md)

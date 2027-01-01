@@ -189,7 +189,7 @@ class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
             md_text = (
                 "# Clean\n\n"
                 "افتراضيًا يختار `select!` ترتيب استطلاع الفروع عشوائيًا.\n"
-                "يتعاون `Executor` و `Reactor` عبر `Waker` دون حجب الـ `Reactor`.\n"
+                "يتعاون `Executor` و `Reactor` عبر `Waker` دون حجب محرك `Reactor`.\n"
             )
             md.write_text(md_text, encoding="utf-8")
             errors: list[str] = []
