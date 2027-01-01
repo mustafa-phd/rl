@@ -40,6 +40,61 @@ _USE_ROOT_MOD_RE = re.compile(
     r"\buse\s+(?:crate::|self::|super::)?([A-Za-z_][A-Za-z0-9_]*)::"
 )
 _STD_CRATE_ROOTS = frozenset({"std", "core", "alloc", "proc_macro", "test"})
+_EXT_CRATE_MOD_PATH_RE = re.compile(r"\b([a-z][a-z0-9_-]*)/src/([a-z_][a-z0-9_]*)\.rs\b")
+
+
+def _extract_external_crate_mod(body: str) -> Optional[Tuple[str, str]]:
+    """Extract `(crate_name, mod_name)` from a leading `// [خارجي: ... <crate>/src/<mod>.rs ...]` comment."""
+    first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+    if not first.startswith("//"):
+        return None
+    m = _EXT_CRATE_MOD_PATH_RE.search(first)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def _build_external_crate_modules(
+    blocks: Sequence[CodeBlock],
+) -> Dict[Tuple[pathlib.Path, str], Dict[str, str]]:
+    """Group sibling `<crate>/src/<mod>.rs` external blocks per Markdown file."""
+    grouped: Dict[Tuple[pathlib.Path, str], Dict[str, str]] = {}
+    for blk in blocks:
+        info = _extract_external_crate_mod(blk.body)
+        if info is not None:
+            crate_name, mod_name = info
+            grouped.setdefault((blk.file_path, crate_name), {}).setdefault(mod_name, blk.body)
+    return grouped
+
+
+def _stage_external_block_source(
+    block_tmp: pathlib.Path,
+    body: str,
+    masked: str,
+    sibling_mods: Optional[Tuple[str, Dict[str, str]]],
+) -> Tuple[pathlib.Path, str]:
+    """Write `snippet.rs` (and sibling crate modules) into `block_tmp`; return `(src_path, extra_code)`."""
+    block_tmp.mkdir(parents=True, exist_ok=True)
+    src_path = block_tmp / "snippet.rs"
+    if not sibling_mods:
+        src_path.write_text(body, encoding="utf-8")
+        return src_path, ""
+    mod_name, siblings = sibling_mods
+    extra_parts: List[str] = []
+    for sib_name, sib_body in siblings.items():
+        if sib_name != mod_name and sib_name not in ("main", "lib"):
+            (block_tmp / f"{sib_name}.rs").write_text(sib_body, encoding="utf-8")
+            extra_parts.append(sib_body)
+    if mod_name not in ("main", "lib"):
+        ref_sibs = [
+            s for s in sorted(siblings)
+            if s != mod_name and s not in ("main", "lib") and f"crate::{s}" in masked
+        ]
+        if ref_sibs:
+            (block_tmp / f"{mod_name}.rs").write_text(body, encoding="utf-8")
+            lines = [f"#[allow(dead_code)] mod {s};" for s in ref_sibs] + [f"pub mod {mod_name};"]
+            src_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return src_path, "\n".join(extra_parts)
+    src_path.write_text(body, encoding="utf-8")
+    return src_path, "\n".join(extra_parts)
 
 
 def verify_no_cross_block_local_mod_imports(
@@ -88,6 +143,51 @@ def verify_no_cross_block_local_mod_imports(
                         f"{declared_in_file[root_mod]}); keep each fenced snippet self-contained "
                         "or import from a verified workspace crate"
                     )
+
+
+def _dispatch_external_block_compiles(
+    blocks: Sequence[CodeBlock],
+    eligible: Sequence[Tuple[CodeBlock, str]],
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    dep_flags: Sequence[str],
+    primary_extern_map: Dict[str, pathlib.Path],
+    base_env: Dict[str, str],
+    verbose: bool,
+    harness_ctx: Optional[Tuple[Sequence[str], Dict[str, str]]],
+    stats: Stats,
+    errors: List[str],
+) -> None:
+    """Compile all eligible external Rust blocks in parallel, staging sibling crate modules."""
+    crate_modules = _build_external_crate_modules(blocks)
+    workers = min(rustc_worker_count(), len(eligible))
+
+    def _run_task(task: Tuple[int, Tuple[CodeBlock, str]]) -> Tuple[int, Optional[str], Optional[str]]:
+        idx, (blk, ctype) = task
+        mod_info = _extract_external_crate_mod(blk.body)
+        staged = None
+        if mod_info is not None:
+            sibs = crate_modules.get((blk.file_path, mod_info[0]))
+            if sibs and len(sibs) > 1:
+                masked_blk = lex_rust2024_via_audit(blk.body).masked_code
+                staged = _stage_external_block_source(
+                    tmp_dir / f"ext_snippet_{idx}", blk.body, masked_blk, (mod_info[1], sibs)
+                )
+        return _compile_one_external_block(
+            idx, blk, ctype,
+            repo_root, tmp_dir, dep_flags, primary_extern_map, base_env, verbose,
+            harness_ctx=harness_ctx, staged=staged,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for ok_inc, err_msg, verbose_note in executor.map(_run_task, enumerate(eligible)):
+            stats.external_ok += ok_inc
+            if ok_inc > 0 and stats.skipped > 0:
+                stats.skipped = max(0, stats.skipped - ok_inc)
+            if err_msg is not None:
+                errors.append(err_msg)
+            if verbose_note is not None:
+                print(verbose_note)
 
 
 def verify_external_rust_blocks(
@@ -218,23 +318,10 @@ def verify_external_rust_blocks(
         base_env.setdefault("SQLX_OFFLINE", "true")
         base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))
 
-    workers = min(rustc_worker_count(), len(eligible))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        for ok_inc, err_msg, verbose_note in executor.map(
-            lambda task: _compile_one_external_block(
-                task[0], task[1][0], task[1][1],
-                repo_root, tmp_dir, dep_flags, primary_extern_map, base_env, verbose,
-                harness_ctx=harness_ctx,
-            ),
-            enumerate(eligible),
-        ):
-            stats.external_ok += ok_inc
-            if ok_inc > 0 and stats.skipped > 0:
-                stats.skipped = max(0, stats.skipped - ok_inc)
-            if err_msg is not None:
-                errors.append(err_msg)
-            if verbose_note is not None:
-                print(verbose_note)
+    _dispatch_external_block_compiles(
+        blocks, eligible, repo_root, tmp_dir, dep_flags, primary_extern_map,
+        base_env, verbose, harness_ctx, stats, errors,
+    )
 
 
 def verify_root_manifest_paths(
@@ -379,41 +466,12 @@ def verify_all_features_flag_usage(
             _check_all_features_command(span, rel, line_no, crate_features_map, errors)
 
 
-NON_SHELL_FENCE_LANGS = frozenset(
-    {
-        "rust",
-        "rs",
-        "toml",
-        "json",
-        "yaml",
-        "yml",
-        "c",
-        "cpp",
-        "c++",
-        "h",
-        "python",
-        "py",
-        "sql",
-        "html",
-        "xml",
-        "http",
-        "dockerfile",
-        "docker",
-        "asm",
-        "x86asm",
-        "nasm",
-        "diff",
-        "markdown",
-        "md",
-        "proto",
-        "protobuf",
-        "graphql",
-        "text",
-        "txt",
-        "ini",
-        "cfg",
-    }
-)
+NON_SHELL_FENCE_LANGS = frozenset({
+    "rust", "rs", "toml", "json", "yaml", "yml", "c", "cpp", "c++", "h",
+    "python", "py", "sql", "html", "xml", "http", "dockerfile", "docker",
+    "asm", "x86asm", "nasm", "diff", "markdown", "md", "proto", "protobuf",
+    "graphql", "text", "txt", "ini", "cfg",
+})
 
 
 ENV_ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
