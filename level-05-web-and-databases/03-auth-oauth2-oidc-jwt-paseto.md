@@ -327,8 +327,6 @@ impl RevocationGuard {
 
 هذا يقودنا لسؤال منطقي: **أليس هناك صيغة رموز حديثة تُغلق باب ثغرات `alg` من الأساس بدل أن تطلب من كل مطوّر أن يتذكر تثبيتها؟**
 
----
-
 ## 4. `PASETO v4`: لماذا يلغي فخاخ `JWT`؟
 
 **المشكلة:** الاعتماد على انضباط كل مطوّر لتثبيت حقل `alg` ورفض الترويسات الخطرة في `JWT` يبقي باب أخطاء التهيئة مفتوحًا في الخدمات الداخلية.
@@ -344,8 +342,6 @@ impl RevocationGuard {
 **قاعدة الاختيار السريعة:** اختر **`JWT`** للتكامل الخارجي مع **مزوّدي الهوية (`IdP` — Identity Provider)** عبر `OIDC` مع تثبيت الخوارزمية، واختر **`PASETO v4`** للرموز الداخلية (`First-Party`) بين خدماتك. للمقارنة السلكية الكاملة بين `JWT` و `PASETO v4` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 
 عرفنا الآن كيف تُبنى الرموز وتُوقَّع؛ لكن **كيف يحصل تطبيق خارجي على رمز وصول لموارد مستخدم دون أن يطلب منه كلمة مرور حسابه أصلًا؟** هنا يأتي دور `OAuth 2.0`.
-
----
 
 ## 5. تفويض `OAuth 2.0` مع `PKCE (S256)`
 
@@ -411,8 +407,6 @@ println!("match={} | wrong={}", ct_match(challenge, challenge), ct_match(challen
 
 أعطانا `OAuth 2.0 + PKCE` طريقة آمنة لتفويض الصلاحيات؛ لكن ماذا لو أردنا أيضًا **تسجيل دخول المستخدم** ومعرفة «من هو هذا الشخص بالضبط»؟
 
----
-
 ## 6. `OpenID Connect (OIDC)`: الفرق بين `ID Token` و `Access Token`
 
 **المشكلة:** يكتفي `OAuth 2.0` بتفويض الصلاحيات ولا يحدّد معيارًا موحّدًا لإثبات هوية المستخدم، مما يدفع التطبيقات لاستخدام `Access Token` كبديل عن تسجيل الدخول وفتح ثغرات خلط الأدوار.
@@ -427,15 +421,21 @@ println!("match={} | wrong={}", ct_match(challenge, challenge), ct_match(challen
 
 ### تغليف سياسة التحقق (`OidcValidationPolicy::strict`)
 
-إهمال أي شرط من شروط رد النداء (`state` ضد `Login CSRF`، و`nonce` ضد إعادة التشغيل، و`iss`/`aud` ضد خلط المزوّد والجمهور، و`now_unix` للتوقيت الحتمي) أو كشف الحقول كـ `pub` يسمح ببناء سياسة ناقصة أو بهامش ساعة مفرط دون إنذار.
-
-لهذا تغلّف سياسة `OIDC` حقولها كـ **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات** بعد ملء كل خانة إلزامية وختم تاريخ الفحص وحدّ الصلاحية؛ ويتوقف التشبيه عند التحقق التشفيري لأن السياسة تضبط الثوابت المتوقّعة فقط بينما يتحقق التوقيع من أصالة الرمز:
+لا يكفي التحقق من وجود `state` و`nonce` و`iss` و`aud` و`now_unix`؛ بل يجب إخفاء الحقول داخل `mod oidc_policy` ومنع بناء سياسة ناقصة أو فضفاضة دون سقف أعلى لعمر الرمز (`86_400`) أو مقارنة `state` و`nonce` بـ `==` التي تسرّب إشارةً زمنية. تعمل السياسة كـ **تأشيرة رسمية لا تُختَم إلا من شباك الجوازات**؛ ويتوقف التشبيه عند التوقيع التشفيري:
 
 ```rust
 mod oidc_policy {
+    use std::hint::black_box;
+    pub const MAX_ALLOWED_JWT_TOKEN_AGE_SECS: u64 = 86_400;
     #[derive(Debug, PartialEq, Eq)]
     pub enum OidcError {
-        EmptyState, EmptyNonce, EmptyIssuer, EmptyAudience, ExcessiveLeeway, ZeroMaxTtl,
+        EmptyState, EmptyNonce, EmptyIssuer, EmptyAudience,
+        ExcessiveLeeway, ZeroMaxTtl, ExcessiveMaxTtl,
+    }
+    fn ct_eq_bytes(lhs: &[u8], rhs: &[u8]) -> bool {
+        let diff = lhs.iter().zip(rhs.iter())
+            .fold(0u8, |acc, (&left, &right)| acc | black_box(left ^ right));
+        lhs.len() == rhs.len() && black_box(diff) == 0
     }
     pub struct OidcValidationPolicy<'a> {
         expected_state: &'a str, expected_nonce: &'a str, expected_iss: &'a str,
@@ -454,6 +454,9 @@ mod oidc_policy {
             }
             match (max_ttl_secs, leeway_secs) {
                 (0, _) => return Err(OidcError::ZeroMaxTtl),
+                (ttl, _) if ttl > MAX_ALLOWED_JWT_TOKEN_AGE_SECS => {
+                    return Err(OidcError::ExcessiveMaxTtl);
+                }
                 (_, 31..) => return Err(OidcError::ExcessiveLeeway),
                 _ => {}
             }
@@ -463,7 +466,8 @@ mod oidc_policy {
         pub fn verify_callback(
             &self, state: &str, nonce: &str, iss: &str, aud: &str, exp: u64,
         ) -> bool {
-            state == self.expected_state && nonce == self.expected_nonce
+            ct_eq_bytes(state.as_bytes(), self.expected_state.as_bytes())
+                && ct_eq_bytes(nonce.as_bytes(), self.expected_nonce.as_bytes())
                 && iss == self.expected_iss && aud == self.expected_aud
                 && exp.saturating_add(self.leeway_secs) >= self.now_unix
                 && exp <= self.now_unix.saturating_add(self.max_ttl_secs)
@@ -473,14 +477,13 @@ mod oidc_policy {
 use oidc_policy::{OidcError, OidcValidationPolicy};
 let policy = OidcValidationPolicy::strict("st1", "nc1", "idp", "app", 100, 15, 300).unwrap();
 assert!(policy.verify_callback("st1", "nc1", "idp", "app", 160));
-assert!(!policy.verify_callback("bad", "nc1", "idp", "app", 160));
-let bad = OidcValidationPolicy::strict("st1", " ", "idp", "app", 100, 15, 300);
-assert_eq!(bad.err(), Some(OidcError::EmptyNonce));
+assert!(!policy.verify_callback("bad", "nc1", "idp", "app", 160)
+    && !policy.verify_callback("st1", "bad", "idp", "app", 160));
+let over = OidcValidationPolicy::strict("st1", "nc1", "idp", "app", 100, 15, 86_401);
+assert_eq!(over.err(), Some(OidcError::ExcessiveMaxTtl));
 ```
 
-إخفاء الحقول داخل `mod oidc_policy` يمنع بناءها مباشرة (خطأ حقل خاص)، ويفرض `strict` المعاملات السبعة معًا مع خطأ مهيكل `OidcError` (`EmptyNonce`، `ExcessiveLeeway`، `ZeroMaxTtl`)؛ راجع [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs). لكن ماذا لو لم يكن هناك متصفح أصلًا؟ لنجمع الصورة في مصفوفة اختيار واضحة.
-
----
+إخفاء الحقول داخل `mod oidc_policy` يمنع تزوير السياسة، ويفرض `strict` سقف العمر الأقصى (`MAX_ALLOWED_JWT_TOKEN_AGE_SECS`) بفشل مغلق، بينما تُوضّح `ct_eq_bytes` مبدأ عدم التوقف المبكر (وفي الإنتاج استعمل `subtle::ConstantTimeEq` أو `token_primitives::constant_time_eq` كما في [`examples/level-05-web-db/src/auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs)). لنجمع الصورة في مصفوفة اختيار واضحة.
 
 ## 7. مفاتيح API ومصفوفة اختيار أسلوب المصادقة
 
@@ -498,8 +501,6 @@ assert_eq!(bad.err(), Some(OidcError::EmptyNonce));
 | تكامل أعمال وشركاء (`B2B` — *Business-to-Business* / `CLI`) | مفاتيح API ببصمة `MAC-First` وتدوير بلا توقف | بساطة للعميل مع حصر النطاقات وسهولة الإلغاء |
 
 لتفصيل معمارية مفاتيح API والتدوير بلا توقف ومصفوفة الأساليب السبعة، انتقل إلى [الدرس 5.3ب](03b-api-keys-and-modern-access-methods.md). وتجد التطبيق العملي الكامل في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) وتمارين المختبر في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
-
----
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -569,8 +570,6 @@ assert_eq!(check_scope(&["orders:read", "orders:write"], "orders:write"), Ok(())
 فصل فحص فراغ `granted` (`Err(401)`) عن غياب الصلاحية `required` (`Err(403)`) يحفظ التمييز القياسي بين غياب المصادقة وقصور التفويض.
 
 </details>
-
----
 
 ## ملحق: التحصين المتقدّم للإنتاج
 

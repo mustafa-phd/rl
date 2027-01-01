@@ -6,7 +6,13 @@ import pathlib
 from typing import List, Optional
 
 from verifier.core import CodeBlock, extract_fenced_blocks, has_leading_vulnerable_marker
-from verifier.rust_audit import audit_ast_checks_via_audit, get_rust_symbol_index
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
+    extract_fn_body_spans,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
+    strip_line_comments,
+)
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
     is_course_track_dir,
@@ -102,6 +108,174 @@ def _has_server_wide_service_builder(text: str) -> bool:
     return False
 
 
+_L06_05B_REL = "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md"
+_CT_CALL_NAMES = ("constant_time_eq", "ct_eq_bytes", "ct_eq", "ct_match")
+
+
+def _scan_rust_tokens(code: str) -> List[str]:
+    """Tokenize comment/literal-masked Rust code into identifiers and operators without regex."""
+    tokens: List[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (code[j].isalnum() or code[j] == "_"):
+                j += 1
+            tokens.append(code[i:j])
+            i = j
+            continue
+        two = code[i : i + 2]
+        if two in ("==", "!=", "=>", "::", "<=", ">=", "&&", "||"):
+            tokens.append(two)
+            i += 2
+            continue
+        tokens.append(ch)
+        i += 1
+    return tokens
+
+
+def _ct_call_arg_slices(masked_body: str) -> List[str]:
+    """Return argument slices passed to constant-time equality helpers in masked Rust code."""
+    args_list: List[str] = []
+    n = len(masked_body)
+    for helper in _CT_CALL_NAMES:
+        start = 0
+        hlen = len(helper)
+        while True:
+            idx = masked_body.find(helper, start)
+            if idx == -1:
+                break
+            before_ok = idx == 0 or not (masked_body[idx - 1].isalnum() or masked_body[idx - 1] == "_")
+            after = idx + hlen
+            after_ok = after >= n or not (masked_body[after].isalnum() or masked_body[after] == "_")
+            if before_ok and after_ok:
+                j = after
+                while j < n and masked_body[j].isspace():
+                    j += 1
+                if j < n and masked_body[j] == "(":
+                    depth = 1
+                    k = j + 1
+                    while k < n and depth > 0:
+                        if masked_body[k] == "(":
+                            depth += 1
+                        elif masked_body[k] == ")":
+                            depth -= 1
+                        k += 1
+                    args_list.append(masked_body[j + 1 : max(j + 1, k - 1)])
+            start = idx + 1
+    return args_list
+
+
+def _verify_l53_oidc_policy_block(block: CodeBlock, rel_posix: str, errors: List[str]) -> None:
+    """Verify Lesson 5.3 `OidcValidationPolicy::strict` and `verify_callback` security invariants."""
+    loc = f"{rel_posix}:{block.line_no}"
+    lex = lex_rust2024_via_audit(block.body)
+    fn_spans = {name: (s, e) for name, s, e in extract_fn_body_spans(block.body)}
+
+    strict_span = fn_spans.get("strict")
+    if strict_span is None:
+        errors.append(
+            f"{loc}: level05-parity lint: `OidcValidationPolicy` snippet must define `fn strict`"
+        )
+    else:
+        strict_masked = lex.masked_code[strict_span[0] : strict_span[1]]
+        if not (
+            _has_ident_word(strict_masked, "MAX_ALLOWED_JWT_TOKEN_AGE_SECS")
+            and _has_ident_word(strict_masked, "ExcessiveMaxTtl")
+        ):
+            errors.append(
+                f"{loc}: level05-parity lint: `OidcValidationPolicy::strict` must cap `max_ttl_secs` "
+                "at `MAX_ALLOWED_JWT_TOKEN_AGE_SECS` and return `OidcError::ExcessiveMaxTtl`"
+            )
+
+    cb_span = fn_spans.get("verify_callback")
+    if cb_span is None:
+        errors.append(
+            f"{loc}: level05-parity lint: `OidcValidationPolicy` snippet must define `fn verify_callback`"
+        )
+        return
+
+    cb_masked = lex.masked_code[cb_span[0] : cb_span[1]]
+    cb_tokens = _scan_rust_tokens(cb_masked)
+    ct_args = _ct_call_arg_slices(cb_masked)
+    for var_name, expected_name in (("state", "expected_state"), ("nonce", "expected_nonce")):
+        has_plain_eq = False
+        for idx, tok in enumerate(cb_tokens):
+            if tok not in ("==", "!="):
+                continue
+            prev_tok = cb_tokens[idx - 1] if idx > 0 else ""
+            next_tok = cb_tokens[idx + 1] if idx + 1 < len(cb_tokens) else ""
+            if prev_tok in (var_name, expected_name) or next_tok in (var_name, expected_name):
+                has_plain_eq = True
+                break
+        if has_plain_eq:
+            errors.append(
+                f"{loc}: level05-parity lint: `OidcValidationPolicy::verify_callback` must not "
+                f"compare `{var_name}` with plain `==`/`!=`; use constant-time equality"
+            )
+        if not any(_has_ident_word(arg_slice, var_name) for arg_slice in ct_args):
+            errors.append(
+                f"{loc}: level05-parity lint: `OidcValidationPolicy::verify_callback` must compare "
+                f"`{var_name}` via a constant-time equality helper (`constant_time_eq`)"
+            )
+
+
+def _verify_l65b_cache_deception_block(block: CodeBlock, rel_posix: str, errors: List[str]) -> None:
+    """Verify Lesson 6.5b `check_cache_deception` matches hardened `protocol/cache/path.rs` invariants."""
+    if "check_cache_deception" not in block.body:
+        return
+    sym_idx = get_rust_symbol_index(block.body)
+    if not any(fn.name == "check_cache_deception" for fn in sym_idx.functions):
+        return
+
+    loc = f"{rel_posix}:{block.line_no}"
+    fn_spans = {name: (s, e) for name, s, e in extract_fn_body_spans(block.body)}
+    span = fn_spans.get("check_cache_deception")
+    if span is None:
+        return
+    body_clean = strip_line_comments(block.body[span[0] : span[1]])
+
+    skips_empty_or_dot = False
+    rejects_empty = False
+    rejects_single_dot = False
+    rejects_double_dot = False
+    for raw_line in body_clean.splitlines():
+        if "=>" not in raw_line:
+            continue
+        lhs, rhs = raw_line.split("=>", 1)
+        lhs_s = lhs.strip()
+        rhs_s = rhs.strip()
+        if ('""' in lhs_s or '"."' in lhs_s) and rhs_s.startswith("continue"):
+            skips_empty_or_dot = True
+        if "Err(" in rhs_s:
+            if '""' in lhs_s:
+                rejects_empty = True
+            if '"."' in lhs_s:
+                rejects_single_dot = True
+            if '".."' in lhs_s:
+                rejects_double_dot = True
+
+    if skips_empty_or_dot or not (rejects_empty and rejects_single_dot and rejects_double_dot):
+        errors.append(
+            f"{loc}: level06-parity lint: `check_cache_deception` must reject empty (`\"\"`), "
+            'single-dot (`"."`), and double-dot (`".."`) segments fail-closed instead of skipping them'
+        )
+
+    prefix_idx = body_clean.find("protected_prefixes")
+    prefix_section = body_clean[prefix_idx:] if prefix_idx != -1 else body_clean
+    missing_delims = [d for d in ("b'/'", "b'.'", "b';'") if d not in prefix_section]
+    if missing_delims:
+        errors.append(
+            f"{loc}: level06-parity lint: `check_cache_deception` must check all protected-prefix "
+            f"delimiter boundaries (`b'/' | b'.' | b';'`); missing {', '.join(missing_delims)}"
+        )
+
+
 def verify_no_hardcoded_past_clock_timestamps(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -123,6 +297,9 @@ def verify_no_hardcoded_past_clock_timestamps(
         return
     if not block.body.strip():
         return
+
+    if rel_posix == _L06_05B_REL:
+        _verify_l65b_cache_deception_block(block, rel_posix, errors)
 
     findings = audit_ast_checks_via_audit(
         block.body, ["hardcoded_past_and_router"], skip_cfg_test=False
@@ -321,6 +498,28 @@ def verify_level05_pedagogical_security_parity(
             errors.append(
                 f"{rel}: level05-parity lint: must teach bound full-claim typestate verification (`mod sealed`, `TokenEnvelope`, `fn verify`)"
             )
+        p53_rust_blocks = [
+            b
+            for b in extract_fenced_blocks(p53, text)
+            if b.info_tokens
+            and b.info_tokens[0] == "rust"
+            and "compile_fail" not in b.info_tokens
+            and not has_leading_vulnerable_marker(b.body)
+        ]
+        oidc_blocks = [
+            b
+            for b in p53_rust_blocks
+            if "OidcValidationPolicy" in b.body
+            and any(s.name == "OidcValidationPolicy" for s in get_rust_symbol_index(b.body).structs)
+        ]
+        if not oidc_blocks:
+            errors.append(
+                f"{rel}: level05-parity lint: must teach `OidcValidationPolicy::strict` with "
+                "`MAX_ALLOWED_JWT_TOKEN_AGE_SECS` and constant-time `verify_callback`"
+            )
+        else:
+            for oidc_block in oidc_blocks:
+                _verify_l53_oidc_policy_block(oidc_block, str(rel), errors)
 
     p53b = l5_dir / "03b-api-keys-and-modern-access-methods.md"
     if snapshot_is_file(p53b):

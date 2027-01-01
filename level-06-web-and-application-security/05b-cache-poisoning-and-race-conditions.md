@@ -117,23 +117,23 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 
 بإغلاق طلبات `Fat GET` والترويسات غير المفهرَسة عند بوابة الدخول، نمنع المهاجم من التأثير في جسم الاستجابة المخبأة خارج مفتاح التخزين المؤقت.
 
-## 2. مثال عملي: فك الترميز المفرد (`percent_decode_once`) ومنع تجاوز حماية المسارات (`Web Cache Deception`)
+## 2. مثال عملي: فك الترميز المفرد (`percent_decode_once`) ومنع خداع الذاكرة المخبأة (`Web Cache Deception`)
 
-**لماذا يُخدَع الفحص السطحي لخداع الذاكرة المخبأة؟**
+في هجوم **خداع الذاكرة المخبأة (`Web Cache Deception`)** يستغل المهاجم اختلاف تفسير الفواصل والمقاطع بين شبكة التوصيل (`CDN`) وخادم التطبيق.
 
-في هجوم **`Web Cache Deception`** يطلب المهاجم مسارًا مثل `/account/x%2ecss` أو `/account/%2e%2e/admin.css` أو `/account;x.css` أو `/account/x.css%20`. إذا فحصتَ امتداد `.css` أو البادئة `/account` على النص الخام قبل فكّ الترميز وتطبيع `.` و`..`، فستتسلل الحمولة لأن شبكة التوصيل (`CDN`) ترى امتدادًا ثابتًا بينما يتجاهل الخادم ما بعد `;` أو يقصّ المسافة الطرفية.
+فإذا اكتفى الفحص بالبادئة `/account/` أو تخطّى المقاطع الفارغة ونقطة المسار (`.` و`//`) بصمت، تمرّ حمولات مثل `/account.css` و`/account%2ecss` و`/account;x.css` و`/account//x.css`: تراها شبكة التوصيل ملفًا ثابتًا قابلاً للتخزين المؤقت، بينما يعيد الخادم صفحة حساب الضحية الخاصة.
 
-وهناك فخّ ثانٍ في Rust: استدعاء `u8::from_str_radix(pair, 16)` مباشرةً يقبل `%+a` ويحوّله إلى `\n`! لذلك نتحقق من `is_ascii_hexdigit()` للخانتين أولًا.
+وهناك فخّ ثانٍ خاص بـ Rust: استدعاء `u8::from_str_radix(pair, 16)` وحده يقبل إشارة `+` مثل `%+a` ويحوّلها إلى `\n`! لذلك نتحقق أولًا من `is_ascii_hexdigit()` للخانتين معًا، ونحظر محارف التحكم (`<= 0x20` و`0x7f`) والفواصل الخطرة (`\` و`?` و`#` و`;`) قبل فكّ الترميز المفرد وبعده، مع رفض أي ترميز مزدوج مثل `%252e`.
 
-ثم نرفض على المسار الخام والمفكّك محارف التحكم (`<= 0x20` و`0x7f`) والمسافات والفواصل الخطرة (`\` و`?` و`#` و`;`) مطابقةً لـ [`protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs)، ونعيد `(decoded, changed)` لكشف `%252e`.
-
-في الحارس الموحّد التالي نفحص البايتات المحظورة خامًا ثم نفكّ الترميز النِّسبي مرةً واحدةً عبر `percent_decode_once` (رافضين `%+a` وأي ترميز مزدوج مثل `%252e%252e`)، وبعدها نطبّع مقاطع `.` و`..` **قبل** فحص البادئات المحمية وامتدادات الملفات الثابتة:
+ومطابقةً للتنفيذ المحصّن في [`protocol/cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs)، يطبّق الحارس التالي قاعدتَي فشل مغلق حاسمتين بعد فكّ الترميز:
+- **رفض المقاطع الفارغة والنقطية فورًا:** أي مقطع فارغ (`//`) أو `.` أو `..` يُرفض بخطأ صريح بدل تخطّيه بصمت، حتى لا يختلف تطبيع الخادم عن تطبيع شبكة التوصيل.
+- **مطابقة حدود الفواصل الثلاثة (`/` و`.` و`;`):** عند فحص البادئة المحمية `/account` نرفض أي مسار يحمل امتدادًا ثابتًا إذا تلت البادئة إحدى الفواصل `b'/' | b'.' | b';'`، مما يوقف `/account.css` و`/account%2ecss` و`/account;x.css` دون التأثير في المسار الشرعي `/accountant/logo.css`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum CachePathError {
     TruncatedEncoding, InvalidHex, InvalidUtf8, ForbiddenByte,
-    InvalidPathPrefix, DotTraversal, DoubleEncoding, CacheDeception,
+    InvalidPathPrefix, EmptySegment, DotSegment, DoubleEncoding, CacheDeception,
 }
 fn check_cache_deception(
     raw_path: &str, protected_prefixes: &[&str],
@@ -153,7 +153,8 @@ fn check_cache_deception(
             let hi = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
             let lo = *bytes.next().ok_or(CachePathError::TruncatedEncoding)?;
             let pair = [hi, lo];
-            let hex = std::str::from_utf8(&pair).ok()
+            let hex = std::str::from_utf8(&pair)
+                .ok()
                 .filter(|digits| digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
                 .ok_or(CachePathError::InvalidHex)?;
             output.push(u8::from_str_radix(hex, 16).map_err(|_| CachePathError::InvalidHex)?);
@@ -174,29 +175,39 @@ fn check_cache_deception(
     if decoded.bytes().any(is_forbidden_byte) {
         return Err(CachePathError::ForbiddenByte);
     }
-    let mut segments = Vec::new();
-    for segment in decoded.split('/') {
-        match segment {
-            "" | "." => continue,
-            ".." => return Err(CachePathError::DotTraversal),
-            clean => segments.push(clean),
+    if decoded != "/" {
+        for segment in decoded[1..].split('/') {
+            match segment {
+                "" => return Err(CachePathError::EmptySegment),
+                "." | ".." => return Err(CachePathError::DotSegment),
+                _ => {}
+            }
         }
     }
-    let canonical = format!("/{}", segments.join("/"));
-    let lower = canonical.to_ascii_lowercase();
+    let lower = decoded.to_ascii_lowercase();
     let looks_static = [".css", ".js", ".png", ".ico", ".svg", ".woff2"]
-        .iter().any(|ext| lower.ends_with(ext));
+        .iter()
+        .any(|ext| lower.ends_with(ext));
     let under_protected = protected_prefixes.iter().any(|prefix| {
         let norm = prefix.trim_end_matches('/').to_ascii_lowercase();
-        lower == norm || lower.starts_with(&format!("{norm}/"))
+        if norm.is_empty() {
+            return lower.starts_with('/');
+        }
+        lower == norm
+            || (lower.len() > norm.len()
+                && lower.as_bytes()[..norm.len()] == *norm.as_bytes()
+                && matches!(lower.as_bytes()[norm.len()], b'/' | b'.' | b';'))
     });
     if under_protected && looks_static {
         return Err(CachePathError::CacheDeception);
     }
-    Ok(canonical)
+    Ok(decoded)
 }
 let protected = ["/account", "/admin"];
-for bad in ["/account/x%2ecss", "/account;x.css", "/account/%252e%252e/x.css", "/account/%+a"] {
+for bad in [
+    "/account.css", "/account%2ecss", "/account;x.css", "/account//x.css",
+    "/account/./x.css", "/account/%2e%2e/admin.css", "/account/%252e%252e/x.css", "/account/%+a",
+] {
     assert!(check_cache_deception(bad, &protected).is_err());
 }
 assert_eq!(
@@ -205,10 +216,7 @@ assert_eq!(
 );
 ```
 
-حظر البايتات الخطرة (`<= 0x20` و`0x7f` و`\` و`?` و`#` و`;`) قبل فكّ الترميز وبعده، متبوعًا بتطبيع المقاطع **قبل** فحص البادئة والامتداد، يقطع جميع حيل خداع ذاكرة التخزين المؤقت:
-
-- تُرفَض حمولات الفواصل والمسافات والترميز الملتفّ (`/account;x.css`، `/account/x.css%20`، `/account/x.css;v=1`، `/account/x%2ecss`، `/%2e%2e/`).
-- لا يتأثر المسار الشرعي `/accountant/logo.css` بفضل مطابقة حدود المقطع (`/account/` لا `/accountant`).
+بهذا الإغلاق الكامل لطبقة المسار تُرفض حمولات التلاعب بالفواصل والمقاطع (`/account.css`، `/account%2ecss`، `/account;x.css`، `/account//x.css`، `/account/./x.css`، `/account/%2e%2e/admin.css`)، بينما يمرّ المسار الشرعي `/accountant/logo.css` بسلام لأن الحرف الذي يلي `/account` هو `a` وليس فاصل مسار. لكن المسار وحده لا يكفي؛ فماذا عن معاملات الاستعلام بعد علامة `?`؟
 
 ## 3. تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج
 
