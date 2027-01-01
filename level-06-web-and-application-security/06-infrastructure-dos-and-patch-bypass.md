@@ -162,34 +162,74 @@ assert!(!is_dangling_cname("docs.github.io", &["docs.github.io."]));
 
 **المشكلة:** تفعيل أسماء `8.3` القصيرة في خادم الويب `IIS` يكشف أول 6 أحرف من أسماء الملفات والمجلدات المخفية (مثل `BACKUP~1.ZIP`) عبر استجابات خطأ متباينة تُمكّن المهاجم من تخمين أسماء النسخ الاحتياطية تدريجيًا.
 
-**آلية الدفاع:** نُغلق هذا المتجه بتعطيل أسماء `8.3` على الخادم ورفض علامة المدّة `~` وترميزها النسبي `%7e` وترميزها المزدوج `%257e` وعلامة المدّة كاملة العرض `'\u{FF5E}'` (`～`) على الوكيل العكسي قبل تمرير المسار.
+**لماذا لا يكفي الفحص الحرفي للسلاسل الفرعية؟** إذا اكتفى الوكيل العكسي بالبحث عن نصوص ثابتة مثل `~` و`%7e` و`%257e` و`\u{FF5E}`، فسيُخترَق بسهولة عبر تنويعات الترميز: تشفير الأرقام الست عشرية نفسها (`/secret%25%37%651/`)، أو تكديس ثلاث طبقات ترميز (`/secret%25257e1/`)، أو استبدال علامة `%` أو أرقامها بمحارف `Fullwidth Unicode` (`/secret\u{FF05}7e1/` و`/secret%\u{FF17}\u{FF45}1/`).
 
-يعرض المثال التالي فاحص مسار يرفض جميع أشكال محاولات التعداد بما فيها الترميز المزدوج والمحارف كاملة العرض:
+**آلية الدفاع (التطبيع قبل المطابقة — `Canonicalize Before Match`):** نُغلق هذا المتجه بتعطيل أسماء `8.3` على الخادم وتوحيد المسار على الوكيل العكسي قبل فحص `~`، على خطوتين متكاملتين — وهو المبدأ نفسه الذي سنوسّعه لاحقًا في القسم السادس (`decode_ascii_path`):
+
+1. **طيّ محارف `Fullwidth ASCII` (`\u{FF01}`..=`\u{FF5E}`):** تحويل أي محرف كامل العرض (مثل `％` و`７` و`ｅ` و`～`) إلى نظيره القياسي في `ASCII` قبل أي تحليل.
+2. **فكّ الترميز النِّسبي التكراري المحدود (`MAX_DECODE_ROUNDS`):** فكّ `%XX` جولةً تلو الأخرى حتى سقف صارم مع إعادة الطيّ وفحص `~` بعد كل جولة، والفشل المغلق (`Fail-Closed`) فورًا إذا صادف الفاحص تسلسلًا مبتورًا أو غير ست عشري (مثل `%7` أو `%ZZ`) أو تكديسًا يتجاوز السقف المسموح.
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum PathProbeError {
     IisTildeProbe,
+    MalformedPercentEncoding,
+    ExcessiveEncodingDepth,
 }
+const MAX_DECODE_ROUNDS: usize = 3;
 
+fn fold_fullwidth_ascii(input: &str) -> String {
+    input.chars().map(|ch| match ch {
+        '\u{FF01}'..='\u{FF5E}' => char::from((ch as u32 - 0xFEE0) as u8),
+        other => other,
+    }).collect()
+}
+fn decode_percent_once(input: &str) -> Result<String, PathProbeError> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut bytes = input.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let to_hex = |opt: Option<u8>| opt.and_then(|digit| (digit as char).to_digit(16));
+        match (to_hex(bytes.next()), to_hex(bytes.next())) {
+            (Some(hi), Some(lo)) => out.push(((hi << 4) | lo) as u8),
+            _ => return Err(PathProbeError::MalformedPercentEncoding),
+        }
+    }
+    String::from_utf8(out).map_err(|_| PathProbeError::MalformedPercentEncoding)
+}
 fn reject_iis_tilde(path: &str) -> Result<&str, PathProbeError> {
-    if path.contains(['~', '\u{FF5E}']) {
+    let mut current = fold_fullwidth_ascii(path);
+    if current.contains('~') {
         return Err(PathProbeError::IisTildeProbe);
     }
-    let lower = path.to_ascii_lowercase();
-    if lower.contains("%7e") || lower.contains("%257e") {
-        return Err(PathProbeError::IisTildeProbe);
+    for _ in 0..MAX_DECODE_ROUNDS {
+        if !current.contains('%') {
+            return Ok(path);
+        }
+        current = fold_fullwidth_ascii(&decode_percent_once(&current)?);
+        if current.contains('~') {
+            return Err(PathProbeError::IisTildeProbe);
+        }
+    }
+    if current.contains('%') {
+        return Err(PathProbeError::ExcessiveEncodingDepth);
     }
     Ok(path)
 }
-
 assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
-assert!(reject_iis_tilde("/secret%7e1/").is_err());
-assert!(reject_iis_tilde("/secret%257e1/").is_err());
-assert!(reject_iis_tilde("/BACKUP\u{FF5E}1.ZIP").is_err());
+assert_eq!(reject_iis_tilde("/secret%25%37%651/"), Err(PathProbeError::IisTildeProbe));
+assert_eq!(reject_iis_tilde("/secret%25257e1/"), Err(PathProbeError::IisTildeProbe));
+assert_eq!(reject_iis_tilde("/secret\u{FF05}7e1/"), Err(PathProbeError::IisTildeProbe));
+assert_eq!(reject_iis_tilde("/secret%\u{FF17}\u{FF45}1/"), Err(PathProbeError::IisTildeProbe));
+assert_eq!(reject_iis_tilde("/secret%7"), Err(PathProbeError::MalformedPercentEncoding));
+assert_eq!(reject_iis_tilde("/secret%2525257e1/"), Err(PathProbeError::ExcessiveEncodingDepth));
+assert_eq!(reject_iis_tilde("/public/report.pdf"), Ok("/public/report.pdf"));
 ```
 
-بهذا تُغلق محاولات تعداد أسماء `IIS` القصيرة حتى عند الالتفاف بالترميز المزدوج `%257e` أو محرف `Unicode` كامل العرض `\u{FF5E}` قبل أن يصل الطلب إلى طبقة التطبيق.
+بإخضاع المسار لطيّ `Fullwidth` وفكّ الترميز التكراري المحدود قبل مطابقة `~`، تُسدّ جميع طرق التمويه — من تشفير الأرقام الست عشرية وتكديس الطبقات إلى محارف `Unicode` كاملة العرض والترميزات المشوّهة — قبل أن يبلغ الطلب طبقة التطبيق.
 
 ---
 
