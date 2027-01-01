@@ -302,6 +302,10 @@ println!("clamped={:?}", clamp_bytes(&[1, 99, 3], 10));
 
 يبدأ `out` بحالة `Cow::Borrowed(buf)` دون أي تخصيص مسبق في الكومة، وعند مصادفة العنصر `99 > 10` تستدعي `out.to_mut()` النسخ مرةً واحدةً فقط ثم تعدّل القيمة إلى `10`.
 
+ومع اكتمال أدوات المستوى الثاني (`Option` و`Cow<'a, str>` ومدد الصلاحية الصريحة)، يمكنك ترقية ماسح حجب الأسرار من مخزن `&mut String` في المستوى الأول إلى تصميم صفريّ النسخ يعيد `Cow::Borrowed(line)` للسطور النظيفة ولا يخصّص `Cow::Owned` إلا عند رصد سرّ فعلي.
+
+يطبّق مختبر [`exercises/ex-02-typestate/src/redaction.rs`](../exercises/ex-02-typestate/src/redaction.rs) هذا التدرّج عبر المراحل الأربع (`redact_kv_stage1` إلى `redact_auth_schemes_stage4`)، ثم يجمعها في `redact_secret_cow` و`parse_and_redact_record` لإبقاء `level` و`service` مستعارَين من السطر الأصلي.
+
 ---
 
 ## مقارنة المؤشرات الذكية في الخيط الواحد
