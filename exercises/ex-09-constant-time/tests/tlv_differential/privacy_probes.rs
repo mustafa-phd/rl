@@ -259,16 +259,7 @@ fn crate_privacy_probe_suite() -> DrillSuite {
         )
 }
 
-pub(crate) fn assert_crate_compile_fail_probes() {
-    let suite = crate_privacy_probe_suite();
-    let live_errs = suite.run_crate_probes("ex_09_constant_time", None);
-    assert!(
-        live_errs.is_empty(),
-        "فشلت مسابر الخصوصية الخارجية لحزمة ex_09_constant_time:\n{}",
-        live_errs.join("\n")
-    );
-
-    let valid_stub = r#"
+const EX09_PRIVATE_STUB: &str = r#"
 pub struct SecretBuf<const N: usize>([u8; N]);
 pub mod milestone {
     use crate::SecretBuf;
@@ -332,115 +323,139 @@ pub mod framing {
     }
 }
 "#;
-    assert!(
-        suite
-            .run_crate_probes("ex_09_constant_time", Some(valid_stub))
-            .is_empty(),
-        "self-check: private ex_09 stub must pass E0451 probes"
-    );
 
-    let exposed_cases = [
+fn apply_stub_replacements(replacements: &[(&str, &str)]) -> String {
+    replacements
+        .iter()
+        .fold(EX09_PRIVATE_STUB.to_owned(), |acc, (from, to)| {
+            acc.replace(from, to)
+        })
+}
+
+fn exposed_field_probe_cases() -> Vec<(&'static str, String)> {
+    const SPECS: &[(&str, &[(&str, &str)])] = &[
         (
             "VerifiedGatewayRequest",
-            valid_stub
-                .replace("flags: u8,\n        kid:", "pub flags: u8,\n        kid:")
-                .replace("kid: &'a str,", "pub kid: &'a str,")
-                .replace("issuer: &'a str,", "pub issuer: &'a str,")
-                .replace(
+            &[
+                ("flags: u8,\n        kid:", "pub flags: u8,\n        kid:"),
+                ("kid: &'a str,", "pub kid: &'a str,"),
+                ("issuer: &'a str,", "pub issuer: &'a str,"),
+                (
                     "command_payload: &'a [u8],",
                     "pub command_payload: &'a [u8],",
-                )
-                .replace(
+                ),
+                (
                     "hybrid_transcript_len: usize,",
                     "pub hybrid_transcript_len: usize,",
                 ),
+            ],
         ),
         (
             "GatewayPolicy",
-            valid_stub
-                .replace("pinned_kid: &'a str,", "pub pinned_kid: &'a str,")
-                .replace(
+            &[
+                ("pinned_kid: &'a str,", "pub pinned_kid: &'a str,"),
+                (
                     "jwt_policy: JwtPolicy<'a>,",
                     "pub jwt_policy: JwtPolicy<'a>,",
-                )
-                .replace(
+                ),
+                (
                     "expected_pkce_digest: &'a [u8; 32],",
                     "pub expected_pkce_digest: &'a [u8; 32],",
                 ),
+            ],
         ),
         (
             "HybridSessionContext",
-            valid_stub
-                .replace("suite_label: &'a [u8],", "pub suite_label: &'a [u8],")
-                .replace(
+            &[
+                ("suite_label: &'a [u8],", "pub suite_label: &'a [u8],"),
+                (
                     "classical_ss: &'a SecretBuf<32>,",
                     "pub classical_ss: &'a SecretBuf<32>,",
-                )
-                .replace(
+                ),
+                (
                     "pqc_ss: &'a SecretBuf<32>,",
                     "pub pqc_ss: &'a SecretBuf<32>,",
-                )
-                .replace("pqc_ciphertext: &'a [u8],", "pub pqc_ciphertext: &'a [u8],")
-                .replace(
+                ),
+                ("pqc_ciphertext: &'a [u8],", "pub pqc_ciphertext: &'a [u8],"),
+                (
                     "session_key: &'a SecretBuf<32>,",
                     "pub session_key: &'a SecretBuf<32>,",
                 ),
+            ],
         ),
-        (
-            "SecretBuf",
-            valid_stub.replace("([u8; N])", "(pub [u8; N])"),
-        ),
+        ("SecretBuf", &[("([u8; N])", "(pub [u8; N])")]),
         (
             "PasetoV4Frame.purpose",
-            valid_stub.replace("purpose: PasetoV4Purpose,", "pub purpose: PasetoV4Purpose,"),
+            &[("purpose: PasetoV4Purpose,", "pub purpose: PasetoV4Purpose,")],
         ),
         (
             "PasetoV4Frame.payload",
-            valid_stub.replace("payload: &'a str,", "pub payload: &'a str,"),
+            &[("payload: &'a str,", "pub payload: &'a str,")],
         ),
         (
             "PasetoV4Frame.footer",
-            valid_stub.replace("footer: Option<&'a str>,", "pub footer: Option<&'a str>,"),
+            &[("footer: Option<&'a str>,", "pub footer: Option<&'a str>,")],
         ),
         (
             "JwtPolicy",
-            valid_stub
-                .replace("expected_iss: &'a str,", "pub expected_iss: &'a str,")
-                .replace("expected_aud: &'a str,", "pub expected_aud: &'a str,")
-                .replace("now_unix: u64,", "pub now_unix: u64,")
-                .replace("leeway_secs: u64,", "pub leeway_secs: u64,")
-                .replace("max_token_age_secs: u64,", "pub max_token_age_secs: u64,"),
+            &[
+                ("expected_iss: &'a str,", "pub expected_iss: &'a str,"),
+                ("expected_aud: &'a str,", "pub expected_aud: &'a str,"),
+                ("now_unix: u64,", "pub now_unix: u64,"),
+                ("leeway_secs: u64,", "pub leeway_secs: u64,"),
+                ("max_token_age_secs: u64,", "pub max_token_age_secs: u64,"),
+            ],
         ),
         (
             "HybridPolicy",
-            valid_stub
-                .replace("suite_id: u16,", "pub suite_id: u16,")
-                .replace("x25519_ok: bool,", "pub x25519_ok: bool,")
-                .replace("mlkem_ok: bool,", "pub mlkem_ok: bool,")
-                .replace("require_pqc: bool,", "pub require_pqc: bool,"),
+            &[
+                ("suite_id: u16,", "pub suite_id: u16,"),
+                ("x25519_ok: bool,", "pub x25519_ok: bool,"),
+                ("mlkem_ok: bool,", "pub mlkem_ok: bool,"),
+                ("require_pqc: bool,", "pub require_pqc: bool,"),
+            ],
         ),
-        (
-            "CheckedProgram",
-            valid_stub.replace("(&'a [Op])", "(pub &'a [Op])"),
-        ),
+        ("CheckedProgram", &[("(&'a [Op])", "(pub &'a [Op])")]),
         (
             "FrameHeader",
-            valid_stub
-                .replace("version: u8,", "pub version: u8,")
-                .replace(
+            &[
+                ("version: u8,", "pub version: u8,"),
+                (
                     "flags: u8,\n        payload_len:",
                     "pub flags: u8,\n        payload_len:",
-                )
-                .replace("payload_len: u16,", "pub payload_len: u16,"),
+                ),
+                ("payload_len: u16,", "pub payload_len: u16,"),
+            ],
         ),
         (
             "BoundedFrame",
-            valid_stub
-                .replace("header: FrameHeader,", "pub header: FrameHeader,")
-                .replace("payload: &'a [u8],", "pub payload: &'a [u8],"),
+            &[
+                ("header: FrameHeader,", "pub header: FrameHeader,"),
+                ("payload: &'a [u8],", "pub payload: &'a [u8],"),
+            ],
         ),
     ];
-    for (name, exposed_stub) in exposed_cases {
+    SPECS
+        .iter()
+        .map(|(name, repls)| (*name, apply_stub_replacements(repls)))
+        .collect()
+}
+
+pub(crate) fn assert_crate_compile_fail_probes() {
+    let suite = crate_privacy_probe_suite();
+    let live_errs = suite.run_crate_probes("ex_09_constant_time", None);
+    assert!(
+        live_errs.is_empty(),
+        "فشلت مسابر الخصوصية الخارجية لحزمة ex_09_constant_time:\n{}",
+        live_errs.join("\n")
+    );
+    assert!(
+        suite
+            .run_crate_probes("ex_09_constant_time", Some(EX09_PRIVATE_STUB))
+            .is_empty(),
+        "self-check: private ex_09 stub must pass E0451 probes"
+    );
+    for (name, exposed_stub) in exposed_field_probe_cases() {
         assert!(
             !suite
                 .run_crate_probes("ex_09_constant_time", Some(&exposed_stub))

@@ -354,7 +354,7 @@ pub(super) fn audit_unbounded_struct_fields(
             }
         }
     }
-    let flagged: Vec<(usize, Vec<(String, &'static str)>)> = entries
+    let flagged: Vec<(usize, String)> = entries
         .iter()
         .enumerate()
         .filter_map(|(idx, (name, info))| {
@@ -365,13 +365,17 @@ pub(super) fn audit_unbounded_struct_fields(
             let has_any = methods.is_some_and(|m| m.has_any_inherent);
             let has_mut = methods.is_some_and(|m| m.has_mut_inherent);
             let is_unbounded_cell_inner = cell_bounded.get(name.as_str()) == Some(&false);
-            let mut bad_fields: Vec<(String, &'static str)> = Vec::new();
+            let mut bad_fields: Vec<(&str, &'static str)> = Vec::new();
             let pub_assoc_stateful =
                 info.is_pub && (has_mut || (has_any && info.has_interior_mut_assoc));
             if !info.unbounded_assoc_fields.is_empty()
                 && (pub_assoc_stateful || is_unbounded_cell_inner)
             {
-                bad_fields.extend(info.unbounded_assoc_fields.iter().cloned());
+                bad_fields.extend(
+                    info.unbounded_assoc_fields
+                        .iter()
+                        .map(|(f, c)| (f.as_str(), *c)),
+                );
             }
             let has_vec_mut = methods.is_some_and(|m| m.has_vec_mut_method);
             let has_vec_interior = methods.is_some_and(|m| m.has_vec_interior_mut_method);
@@ -383,23 +387,26 @@ pub(super) fn audit_unbounded_struct_fields(
                     info.is_pub && (has_vec_mut || directly_mutated)
                 };
                 if vec_stateful || (is_unbounded_cell_inner && (has_vec_mut || has_vec_interior)) {
-                    bad_fields.push((fname.clone(), "Vec"));
+                    bad_fields.push((fname.as_str(), "Vec"));
                 }
             }
-            (!bad_fields.is_empty()).then_some((idx, bad_fields))
+            if bad_fields.is_empty() {
+                return None;
+            }
+            let desc: Vec<String> = bad_fields
+                .iter()
+                .map(|(f, c)| format!("`{f}: {c}`"))
+                .collect();
+            let detail = format!(
+                "bounded-security-maps lint: stateful struct `{name}` has unbounded collection field(s) {} without a capacity bound field or bounded wrapper",
+                desc.join(", ")
+            );
+            Some((idx, detail))
         })
         .collect();
     drop(cell_bounded);
-    for (idx, bad_fields) in flagged {
+    for (idx, detail) in flagged {
         let (name, info) = &mut entries[idx];
-        let desc: Vec<String> = bad_fields
-            .iter()
-            .map(|(f, c)| format!("`{f}: {c}`"))
-            .collect();
-        let detail = format!(
-            "bounded-security-maps lint: stateful struct `{name}` has unbounded collection field(s) {} without a capacity bound field or bounded wrapper",
-            desc.join(", ")
-        );
         findings.push(SecurityAuditFinding {
             audit: "unbounded_capacity",
             kind: "unbounded_struct_collection",

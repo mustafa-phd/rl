@@ -86,12 +86,18 @@ fn has_static_hardcoded_nonce(s: &str) -> bool {
 struct CspBlockVisitor<'a> {
     fn_name: &'a str,
     validated_vars: HashSet<String>,
-    csp_builder_vars: HashSet<String>,
-    csp_nonce_builder_vars: HashSet<String>,
+    csp_builder_vars: HashMap<String, bool>,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
 impl CspBlockVisitor<'_> {
+    fn mark_csp_builder(&mut self, var: String, is_nonce: bool) {
+        self.csp_builder_vars
+            .entry(var)
+            .and_modify(|existing| *existing |= is_nonce)
+            .or_insert(is_nonce);
+    }
+
     fn push_finding(&mut self, kind: &'static str, line: usize, detail: String) {
         self.findings.push(SecurityAuditFinding {
             audit: "csp_policy",
@@ -210,10 +216,10 @@ impl CspBlockVisitor<'_> {
                             && let Some(writer_expr) = args.first()
                             && let Some(writer_id) = expr_root_ident(writer_expr)
                         {
-                            if contains_ascii_case_insensitive(&fmt_val, "nonce-") {
-                                self.csp_nonce_builder_vars.insert(writer_id.clone());
-                            }
-                            self.csp_builder_vars.insert(writer_id);
+                            self.mark_csp_builder(
+                                writer_id,
+                                contains_ascii_case_insensitive(&fmt_val, "nonce-"),
+                            );
                         }
                         let rest: Vec<&Expr> = args.iter().skip(2).collect();
                         self.audit_format_call(fmt_lit, &rest);
@@ -270,10 +276,7 @@ impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
             && let Some(var_name) = pat_ident_name(&node.pat)
             && expr_is_csp_str_lit(&init.expr)
         {
-            if expr_has_nonce_str_lit(&init.expr) {
-                self.csp_nonce_builder_vars.insert(var_name.clone());
-            }
-            self.csp_builder_vars.insert(var_name);
+            self.mark_csp_builder(var_name, expr_has_nonce_str_lit(&init.expr));
         }
         visit::visit_local(self, node);
     }
@@ -298,29 +301,25 @@ impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
             };
             if let Some(arg) = arg_opt {
                 let recv_id = expr_root_ident(&node.receiver);
-                let mut recv_is_csp = expr_is_csp_str_lit(&node.receiver)
-                    || recv_id
-                        .as_deref()
-                        .is_some_and(|id| self.csp_builder_vars.contains(id));
-                let recv_is_nonce = expr_has_nonce_str_lit(&node.receiver)
-                    || recv_id
-                        .as_deref()
-                        .is_some_and(|id| self.csp_nonce_builder_vars.contains(id));
+                let recv_state = recv_id
+                    .as_deref()
+                    .and_then(|id| self.csp_builder_vars.get(id).copied());
+                let mut recv_is_csp = expr_is_csp_str_lit(&node.receiver) || recv_state.is_some();
+                let recv_is_nonce =
+                    expr_has_nonce_str_lit(&node.receiver) || recv_state == Some(true);
 
                 if let Some(lit_val) = expr_str_lit_value(arg) {
+                    let lit_has_nonce = contains_ascii_case_insensitive(&lit_val, "nonce-");
                     if is_csp_text(&lit_val) {
                         recv_is_csp = true;
                         if let Some(id) = recv_id {
-                            if contains_ascii_case_insensitive(&lit_val, "nonce-") {
-                                self.csp_nonce_builder_vars.insert(id.clone());
-                            }
-                            self.csp_builder_vars.insert(id);
+                            self.mark_csp_builder(id, lit_has_nonce);
                         }
                     } else if recv_is_csp
-                        && contains_ascii_case_insensitive(&lit_val, "nonce-")
+                        && lit_has_nonce
                         && let Some(id) = recv_id
                     {
-                        self.csp_nonce_builder_vars.insert(id);
+                        self.mark_csp_builder(id, true);
                     }
                     if recv_is_csp {
                         let line = arg.span().start().line.max(1);
@@ -356,7 +355,7 @@ impl<'ast> Visit<'ast> for CspBlockVisitor<'_> {
         if matches!(node.op, BinOp::Add(_)) {
             let lhs_csp = expr_is_csp_str_lit(&node.left)
                 || expr_root_ident(&node.left)
-                    .is_some_and(|id| self.csp_builder_vars.contains(&id));
+                    .is_some_and(|id| self.csp_builder_vars.contains_key(&id));
             if lhs_csp && !expr_is_validated(&node.right, &self.validated_vars) {
                 let line = node.left.span().start().line.max(1);
                 self.push_finding(
@@ -394,8 +393,7 @@ fn audit_csp_in_block(
     let mut visitor = CspBlockVisitor {
         fn_name,
         validated_vars,
-        csp_builder_vars: HashSet::new(),
-        csp_nonce_builder_vars: HashSet::new(),
+        csp_builder_vars: HashMap::new(),
         findings,
     };
     visit::visit_block(&mut visitor, block);
@@ -405,8 +403,7 @@ fn audit_csp_in_expr(item_name: &str, expr: &Expr, findings: &mut Vec<SecurityAu
     let mut visitor = CspBlockVisitor {
         fn_name: item_name,
         validated_vars: HashSet::new(),
-        csp_builder_vars: HashSet::new(),
-        csp_nonce_builder_vars: HashSet::new(),
+        csp_builder_vars: HashMap::new(),
         findings,
     };
     visit::visit_expr(&mut visitor, expr);

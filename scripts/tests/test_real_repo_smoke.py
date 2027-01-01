@@ -918,6 +918,24 @@ class TestRealRepoSmoke(unittest.TestCase):
         level09_errors = [e for e in cov_errors if "level-09" in e]
         self.assertEqual(level09_errors, [])
 
+    def test_real_repo_passes_clone_gate_and_routes_mod_under_threshold(self) -> None:
+        from verifier.rust_audit.clone_window_audit import (
+            CLONE_WINDOW_LINES,
+            find_cross_crate_clone_windows,
+            verify_cross_crate_clone_windows,
+        )
+
+        errors: list[str] = []
+        verify_cross_crate_clone_windows(REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+        counts = find_cross_crate_clone_windows(REPO_ROOT, window_size=CLONE_WINDOW_LINES)
+        routes_pair = (
+            "capstones/mini-cms-reference/src/routes/mod.rs",
+            "capstones/mini-cms/src/routes/mod.rs",
+        )
+        self.assertLess(counts.get(routes_pair, 0), 10)
+
 
 if __name__ == "__main__":
     unittest.main()

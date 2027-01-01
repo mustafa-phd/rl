@@ -505,9 +505,9 @@ class VerifierEnumAndDropScrubbingTests(unittest.TestCase):
     def test_stale_secret_exemption_fails_when_audited_file_has_zero_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            routes_dir = root / "capstones" / "mini-cms" / "src" / "routes"
+            routes_dir = root / "capstones" / "mini-cms-core" / "src"
             routes_dir.mkdir(parents=True)
-            (routes_dir / "mod.rs").write_text(
+            (routes_dir / "routes.rs").write_text(
                 "pub struct LoginResponse { pub ok: bool }\n",
                 encoding="utf-8",
             )

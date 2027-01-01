@@ -5,6 +5,7 @@ mod helpers;
 use helpers::*;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Visibility};
@@ -21,7 +22,7 @@ pub struct DrillStringCandidate {
     pub line: usize,
     pub kind: &'static str,
     pub value: String,
-    pub binding: Option<String>,
+    pub binding: Option<Arc<str>>,
 }
 
 /// نتيجة فحص بنية التمارين لملف أو مقطع Rust 2024 واحد.
@@ -67,7 +68,7 @@ struct ExerciseCollector<'a> {
     top_symbols: BTreeSet<String>,
     ct_eq_defs: Vec<(String, usize)>,
     string_candidates: Vec<DrillStringCandidate>,
-    current_binding: Option<String>,
+    current_binding: Option<Arc<str>>,
 }
 
 impl<'a> ExerciseCollector<'a> {
@@ -113,7 +114,7 @@ impl<'a> ExerciseCollector<'a> {
         }
     }
 
-    fn with_binding(&mut self, next: Option<String>, f: impl FnOnce(&mut Self)) {
+    fn with_binding(&mut self, next: Option<Arc<str>>, f: impl FnOnce(&mut Self)) {
         let prev = std::mem::replace(&mut self.current_binding, next);
         f(self);
         self.current_binding = prev;
@@ -213,11 +214,11 @@ impl<'a> ExerciseCollector<'a> {
                 }
             }
             Item::Const(c) => {
-                let bname = ident_to_owned(&c.ident);
+                let bname: Arc<str> = Arc::from(ident_to_owned(&c.ident));
                 self.with_binding(Some(bname), |this| this.walk_expr(&c.expr, ()));
             }
             Item::Static(s) => {
-                let bname = ident_to_owned(&s.ident);
+                let bname: Arc<str> = Arc::from(ident_to_owned(&s.ident));
                 self.with_binding(Some(bname), |this| this.walk_expr(&s.expr, ()));
             }
             _ => {}
@@ -306,7 +307,7 @@ impl<'ast> AstTraversalKernel<'ast> for ExerciseCollector<'_> {
                         line,
                         kind,
                         value: ls.value(),
-                        binding: self.current_binding.clone(),
+                        binding: self.current_binding.as_ref().map(Arc::clone),
                     });
                 }
             }
@@ -318,7 +319,7 @@ impl<'ast> AstTraversalKernel<'ast> for ExerciseCollector<'_> {
         collect_macro_strings(
             mac,
             self.raw_src,
-            self.current_binding.as_deref(),
+            self.current_binding.as_ref(),
             &mut self.string_candidates,
         );
     }
