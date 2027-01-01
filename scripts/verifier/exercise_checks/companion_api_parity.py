@@ -55,9 +55,6 @@ STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST: frozenset[Tuple[str, str, str]] = frozen
         ("level-07", "", "ffi_inspect_cstr"),
         ("level-07", "", "with_ffi_bytes"),
         ("level-08", "", "update_positions_soa"),
-        ("level-20", "", "decode_proto_varint"),
-        ("level-20", "", "mqtt_topic_matches"),
-        ("level-20", "", "validate_http1_framing"),
     }
 )
 

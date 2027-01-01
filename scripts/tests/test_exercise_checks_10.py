@@ -292,11 +292,18 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
 
             prebuild_calls: list[list[str]] = []
             per_call_snapshots: list[dict[str, str]] = []
+            per_call_filters: list[object] = []
+            observed_target_dirs: list[pathlib.Path] = []
 
             def fake_run_fail(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                observed_target_dirs.append(pathlib.Path(cmd[cmd.index("--target-dir") + 1]))
                 if "--no-run" in cmd:
                     prebuild_calls.append(list(cmd))
                     return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+                env_arg = kwargs.get("env")
+                per_call_filters.append(
+                    env_arg.get("EX_GUARD_DRILL_FILTER") if isinstance(env_arg, dict) else None
+                )
                 manifest = pathlib.Path(cmd[cmd.index("--manifest-path") + 1])
                 drills_dir = manifest.parent / "ex-05-sample" / "drills"
                 snap = {
@@ -317,6 +324,9 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             self.assertEqual(errors_ok, [])
             self.assertEqual(len(prebuild_calls), 1)
             self.assertEqual(len(per_call_snapshots), 2)
+            self.assertEqual(per_call_filters, ["01_bin.rs", "02_nostd.rs"])
+            expected_cache = root / "exercises" / "target" / "drill-stub-cache"
+            self.assertTrue(all(td == expected_cache for td in observed_target_dirs), observed_target_dirs)
             # First run stubs ONLY 01_bin.rs; 02_nostd.rs remains original
             self.assertEqual(per_call_snapshots[0]["01_bin.rs"], "fn main() {}\n")
             self.assertEqual(per_call_snapshots[0]["02_nostd.rs"], orig_nostd)

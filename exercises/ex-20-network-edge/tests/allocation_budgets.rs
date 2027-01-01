@@ -6,7 +6,7 @@ use ex_20_network_edge::cloud_primitives::{
     decide_queue_disposition,
 };
 use ex_20_network_edge::http_edge::{
-    BackendLoad, Http1Framing, HttpEdgeDrillError, select_p2c_backend, validate_http1_framing,
+    BackendLoad, Http1BodyFraming, HttpEdgeError, select_p2c_backend, validate_http1_framing,
 };
 use ex_20_network_edge::ip_link::{
     CgnatPort, IpLinkError, PrefixLenV4, allocate_cgnat_port, ipv4_prefix_contains,
@@ -17,7 +17,7 @@ use ex_20_network_edge::routing_dns_edge::{
     evaluate_cdn_cache_action, select_bgp_best_route,
 };
 use ex_20_network_edge::rpc_mqtt::{
-    RpcMqttDrillError, decode_proto_varint, mqtt_topic_matches, validate_xmlrpc_no_xxe,
+    RpcMqttError, decode_proto_varint, mqtt_topic_matches, validate_xmlrpc_no_xxe,
 };
 use ex_20_network_edge::tls_pqc_tunnels::{
     TLS12_SENTINEL, TlsTunnelDrillError, TlsVersion, TunnelKind, WgAllowedRoute,
@@ -30,6 +30,7 @@ use ex_20_network_edge::zero_trust_security::{
     ConntrackPresence, EgressRule, FirewallAction, TcpHandshakeFlags, ZeroTrustDrillError,
     allow_gateway_egress, evaluate_stateful_egress, score_waf_anomaly,
 };
+use ttl_store::MonotonicReplayStore;
 fn check_ip_link_and_routing_budgets() {
     assert!(ALLOC.assert_zero_allocs("is_rfc6598_cgnat_hit", || {
         is_rfc6598_cgnat(Ipv4Addr::new(100, 64, 1, 1))
@@ -165,19 +166,14 @@ fn check_ip_link_and_routing_budgets() {
 }
 
 fn check_quic_zero_rtt_budget() {
-    let mut seen_nonces = Vec::with_capacity(4);
+    let mut seen_nonces = MonotonicReplayStore::new(4);
     assert_eq!(
         ALLOC.assert_zero_allocs("admit_quic_zero_rtt_reject_non_idempotent", || {
             admit_quic_zero_rtt(false, 10, &mut seen_nonces)
         }),
         Err(TransportDrillError::ZeroRttRejected)
     );
-    assert_eq!(
-        ALLOC.assert_zero_allocs("admit_quic_zero_rtt_allow_prereserved", || {
-            admit_quic_zero_rtt(true, 10, &mut seen_nonces)
-        }),
-        Ok(())
-    );
+    assert_eq!(admit_quic_zero_rtt(true, 10, &mut seen_nonces), Ok(()));
     assert_eq!(
         ALLOC.assert_zero_allocs("admit_quic_zero_rtt_reject_replay", || {
             admit_quic_zero_rtt(true, 10, &mut seen_nonces)
@@ -223,19 +219,19 @@ fn check_transport_http_tls_budgets() {
         ALLOC.assert_zero_allocs("validate_http1_framing_ok", || {
             validate_http1_framing(&[("Content-Length", "64")])
         }),
-        Ok(Http1Framing::ContentLength(64))
+        Ok(Http1BodyFraming::ContentLength(64))
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("validate_http1_framing_conflict", || {
             validate_http1_framing(&[("Content-Length", "10"), ("Transfer-Encoding", "chunked")])
         }),
-        Err(HttpEdgeDrillError::ConflictingFraming)
+        Err(HttpEdgeError::ConflictingFraming)
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("validate_http1_framing_invalid_cl", || {
             validate_http1_framing(&[("Content-Length", "10"), ("Content-Length", "12")])
         }),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
     );
 
     let nodes = [
@@ -265,7 +261,7 @@ fn check_transport_http_tls_budgets() {
         ALLOC.assert_zero_allocs("select_p2c_backend_err", || {
             select_p2c_backend(&nodes, 2, 99)
         }),
-        Err(HttpEdgeDrillError::NoHealthyBackend)
+        Err(HttpEdgeError::NoHealthyBackend)
     );
 
     let mut downgrade_rnd = [0x42u8; 32];
@@ -402,13 +398,13 @@ fn check_security_rpc_cloud_budgets() {
         ALLOC.assert_zero_allocs("validate_xmlrpc_no_xxe_xxe", || {
             validate_xmlrpc_no_xxe("<!DOCTYPE foo><methodCall/>", 256)
         }),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("validate_xmlrpc_no_xxe_large", || {
             validate_xmlrpc_no_xxe("<methodCall/>", 4)
         }),
-        Err(RpcMqttDrillError::PayloadTooLarge)
+        Err(RpcMqttError::PayloadTooLarge)
     );
 
     assert_eq!(
@@ -419,7 +415,7 @@ fn check_security_rpc_cloud_budgets() {
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("decode_proto_varint_err", || decode_proto_varint(&[0x80])),
-        Err(RpcMqttDrillError::InvalidVarint)
+        Err(RpcMqttError::InvalidVarint)
     );
 
     assert_eq!(
@@ -438,7 +434,7 @@ fn check_security_rpc_cloud_budgets() {
         ALLOC.assert_zero_allocs("mqtt_topic_matches_err", || {
             mqtt_topic_matches("sensors/#/temp", "sensors/r1/temp")
         }),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
 }
 

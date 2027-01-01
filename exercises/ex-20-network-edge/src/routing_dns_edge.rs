@@ -10,6 +10,8 @@ pub enum EdgeProtocolError {
     TruncatedName,
     /// تجاوز طول التسمية 63 بايتًا أو طول الاسم الكامل 255 بايتًا.
     NameTooLong,
+    /// تحتوي تسمية `DNS` على نقطة مضمّنة `.` أو بايت صفري أو محرف تحكم.
+    InvalidLabel,
 }
 
 impl core::fmt::Display for EdgeProtocolError {
@@ -18,6 +20,7 @@ impl core::fmt::Display for EdgeProtocolError {
             Self::CompressionLoop => f.write_str("DNS compression pointer loop detected"),
             Self::TruncatedName => f.write_str("truncated DNS wire-format name"),
             Self::NameTooLong => f.write_str("DNS label or name exceeds RFC 1035 limit"),
+            Self::InvalidLabel => f.write_str("DNS label contains embedded dot or control byte"),
         }
     }
 }
@@ -71,10 +74,12 @@ pub fn select_bgp_best_route(_local_asn: Asn, _candidates: &[BgpCandidate]) -> O
 /// التمرين 7 (درس 20.2): فك اسم نطاق `DNS` بصيغة `RFC 1035` بدءًا من `start_offset` داخل `packet`
 /// مع دعم مؤشرات الضغط (`0xC0`) وسقف قفزات صريح `max_jumps`.
 ///
-/// - عند تجاوز `max_jumps` أو القفز إلى موقع خارج الحزمة أو دورة متكررة أعد `Err(EdgeProtocolError::CompressionLoop)`
-///   أو `Err(EdgeProtocolError::TruncatedName)`.
+/// - عند تجاوز `max_jumps` أو القفز للأمام (`target >= offset`) أو دورة متكررة أعد `Err(EdgeProtocolError::CompressionLoop)`،
+///   وعند القفز خارج الحزمة أو البتر أعد `Err(EdgeProtocolError::TruncatedName)`.
 /// - اجمع التسميات مفصولة بنقطة `.` (وللجذر الفارغ أعد `""`).
-/// - ارفض أي تسمية بطول يتجاوز `63` أو اسم إجمالي يتجاوز `253` محرفًا بـ `Err(EdgeProtocolError::NameTooLong)`.
+/// - ارفض بتّات المؤشر المحجوزة (`0x40`/`0x80`) أو أي تسمية بطول يتجاوز `63` أو اسم يتجاوز `253` محرفًا
+///   بـ `Err(EdgeProtocolError::NameTooLong)`، وارفض النقاط المضمّنة أو البايتات الصفرية داخل التسمية
+///   بـ `Err(EdgeProtocolError::InvalidLabel)`.
 pub fn decode_dns_name_bounded(
     _packet: &[u8],
     _start_offset: usize,

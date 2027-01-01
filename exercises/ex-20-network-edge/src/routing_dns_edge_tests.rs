@@ -240,6 +240,42 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         decode_dns_name_bounded(&valid_pkt, valid_pkt.len() + 10, 4),
         Err(EdgeProtocolError::TruncatedName)
     );
+    assert_dns_name_decoder_forward_ptrs_reserved_bits_and_bad_labels();
+}
+
+fn assert_dns_name_decoder_forward_ptrs_reserved_bits_and_bad_labels() {
+    // Forward compression pointer (offset 0 -> offset 2) must be rejected per RFC 1035 §4.1.4
+    let forward_ptr_pkt = [0xC0, 0x02, 3, b'o', b'r', b'g', 0];
+    assert_eq!(
+        decode_dns_name_bounded(&forward_ptr_pkt, 0, 4),
+        Err(EdgeProtocolError::CompressionLoop)
+    );
+
+    // 0x40 (01xxxxxx) reserved pointer bits must be rejected (both short 2-byte and full-length forms)
+    let reserved_0x40_short = [0x40, 0x00];
+    assert_eq!(
+        decode_dns_name_bounded(&reserved_0x40_short, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+    let mut reserved_0x41_pkt = vec![0x41u8];
+    reserved_0x41_pkt.extend_from_slice(&[b'a'; 65]);
+    reserved_0x41_pkt.push(0);
+    assert_eq!(
+        decode_dns_name_bounded(&reserved_0x41_pkt, 0, 4),
+        Err(EdgeProtocolError::NameTooLong)
+    );
+
+    // Embedded dot or NUL byte inside a DNS label must be rejected
+    let embedded_dot = [5, b'a', b'.', b'b', b'c', b'd', 0];
+    assert_eq!(
+        decode_dns_name_bounded(&embedded_dot, 0, 4),
+        Err(EdgeProtocolError::InvalidLabel)
+    );
+    let embedded_nul = [3, b'a', 0x00, b'b', 0];
+    assert_eq!(
+        decode_dns_name_bounded(&embedded_nul, 0, 4),
+        Err(EdgeProtocolError::InvalidLabel)
+    );
 }
 
 #[test]

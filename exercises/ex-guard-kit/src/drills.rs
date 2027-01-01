@@ -270,19 +270,30 @@ impl DrillSuite {
     }
 
     /// ينفّذ جميع التدريبات ويعيد قائمة الأخطاء بدل الذعر (مفيد للاختبارات الذاتية).
+    ///
+    /// عند ضبط المتغيّر البيئي الداخلي `EX_GUARD_DRILL_FILTER=<file.rs>` (تستخدمه بوابة
+    /// `verify_drill_stub_rejection` فقط لتسريع اختبار رفض الهياكل الفارغة)، يُنفَّذ ذلك
+    /// التدريب وحده مع فشل مغلق إذا لم يُطابق أي ملف مسجّل. يبقى المتغيّر غير مضبوط في
+    /// تشغيل `cargo test` الاعتيادي حتى تُفحص المجموعة كاملة دائمًا.
     pub fn run_collecting_errors(&self) -> Vec<String> {
-        self.run_specs_in_dir(&self.drills_dir, None)
+        let env_filter = std::env::var("EX_GUARD_DRILL_FILTER")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        self.run_specs_in_dir(&self.drills_dir, env_filter.as_deref())
     }
 
     fn run_specs_in_dir(&self, drills_dir: &Path, only_file: Option<&str>) -> Vec<String> {
         let temp = TempDirGuard::new(&format!("{}_drills", self.crate_label));
         let out_dir = temp.path();
         let mut failures = Vec::new();
+        let mut matched_any = false;
         for spec in &self.specs {
             let f = spec.file_name;
             if only_file.is_some_and(|target| target != f) {
                 continue;
             }
+            matched_any = true;
             let src_path = drills_dir.join(f);
             let Ok(raw) = fs::read_to_string(&src_path) else {
                 failures.push(format!("[{f}] تعذّرت قراءة ملف التدريب للتحقق من ثوابته."));
@@ -366,6 +377,14 @@ impl DrillSuite {
                     }
                 }
             }
+        }
+        if let Some(target) = only_file
+            && !matched_any
+        {
+            failures.push(format!(
+                "[{target}] انتهاك مرشّح التدريب (`EX_GUARD_DRILL_FILTER`): لم يُطابق أي تدريب مسجّل الملف `{target}` في `{}`.",
+                self.crate_label
+            ));
         }
         failures
     }

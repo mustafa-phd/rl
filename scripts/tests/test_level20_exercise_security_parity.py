@@ -155,6 +155,50 @@ class TestLevel20ExerciseSecurityParity(unittest.TestCase):
             verify_level20_exercise_security_parity(root, errs)
             self.assertTrue(any("negotiated_tls13: bool" in e for e in errs), errs)
 
+    def test_fails_closed_when_required_functions_or_structs_are_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = self._write_clean_ex20(root)
+            (src / "zero_trust_security.rs").write_text(
+                "pub enum FirewallAction { Allow, Deny }\n"
+                "pub enum ConntrackPresence { Tracked, Untracked }\n"
+                "pub enum TcpHandshakeFlags { BareSyn }\n",
+                encoding="utf-8",
+            )
+            (src / "tls_pqc_tunnels.rs").write_text(
+                "use secret_primitives::constant_time_eq;\n"
+                "pub enum TlsVersion { Tls13 }\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait TlsHandshakeState: sealed::Sealed {}\n"
+                "pub fn helper() { let _ = constant_time_eq; }\n",
+                encoding="utf-8",
+            )
+            (src / "cloud_primitives.rs").write_text(
+                "use secret_primitives::hmac_framing::DomainHmacVerifier;\n"
+                "pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait S3PresignedState: sealed::Sealed {}\n"
+                "pub struct S3PresignSigner { verifier: DomainHmacVerifier, content_sha256: &'static str }\n",
+                encoding="utf-8",
+            )
+            (src / "milestone.rs").write_text("pub struct OtherRequest;\n", encoding="utf-8")
+
+            errs: list[str] = []
+            verify_level20_exercise_security_parity(root, errs)
+            for expected in (
+                "missing required struct `EgressRule`",
+                "missing required function `evaluate_stateful_egress`",
+                "missing required witness struct `TlsHandshakeWitness`",
+                "missing required function `check_tls13_downgrade_sentinel`",
+                "missing required witness struct `S3PresignedWitness`",
+                "missing required function `check_s3_presigned_scope`",
+                "missing required struct `EdgeIngressRequest`",
+            ):
+                self.assertTrue(
+                    any(expected in e for e in errs),
+                    f"expected {expected!r} in {errs}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

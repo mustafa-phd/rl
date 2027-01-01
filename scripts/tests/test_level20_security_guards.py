@@ -15,6 +15,11 @@ from verifier.core import CodeBlock  # noqa: E402
 from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_exercise_security_parity,
 )
+from verifier.security_checks.from_request_parts import (  # noqa: E402
+    _CANONICAL_NO_PANIC_CRATE_SRC_DIRS,
+    _UTF8_NO_PANIC_CRATES,
+    verify_stack_buf_and_zeroization_guardrails,
+)
 from verifier.security_checks.monotonic_replay_guard import (  # noqa: E402
     _REQUIRED_MONOTONIC_CONSUMERS,
     _REQUIRED_MONOTONIC_STRUCTS,
@@ -363,6 +368,66 @@ class Level20SecurityGuardsTests(unittest.TestCase):
             verify_typestate_compliance(block, _VIRTUAL_ROOT, errors)
             for tok in expected:
                 self.assertTrue(any(tok in e for e in errors), f"missing {tok!r} in {errors}")
+
+    def test_multipart_and_quic_path_migration_reject_copy_and_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_l20_files(
+                root,
+                multipart=_VALID_MULTIPART.replace(
+                    "#[derive(Debug)]", "#[derive(Debug, Clone)]"
+                ),
+            )
+            quic_dir = root / "examples" / "level-20-network-edge" / "src" / "transport"
+            quic_dir.mkdir(parents=True, exist_ok=True)
+            (quic_dir / "quic.rs").write_text(
+                "#[derive(Debug, Copy, Clone)]\npub struct QuicPathMigration<S> { _s: core::marker::PhantomData<S> }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_exercise_security_parity(root, errors, scoped_crates={"level-20-network-edge"})
+            self.assertTrue(any("MultipartUploadGuard" in e and "Copy" in e for e in errors), errors)
+            self.assertTrue(any("QuicPathMigration" in e and "Copy" in e for e in errors), errors)
+
+        for rel, code, ty in (
+            (
+                "examples/level-20-network-edge/src/cloud_primitives/multipart.rs",
+                "#[derive(Debug, Clone)]\npub struct MultipartUploadGuard<'a> { upload_id: &'a u64 }\n",
+                "MultipartUploadGuard",
+            ),
+            (
+                "examples/level-20-network-edge/src/transport/quic.rs",
+                "#[derive(Copy, Clone)]\npub struct QuicPathMigration<S> { _s: core::marker::PhantomData<S> }\n",
+                "QuicPathMigration",
+            ),
+        ):
+            ts_errors: list[str] = []
+            verify_rust_file_typestate_compliance(_VIRTUAL_ROOT / rel, code, _VIRTUAL_ROOT, ts_errors, rel_posix=rel)
+            self.assertTrue(any(ty in e and "Clone" in e for e in ts_errors), ts_errors)
+
+    def test_ex20_registered_in_monotonic_and_utf8_no_panic_guards(self) -> None:
+        self.assertIn(
+            ("exercises/ex-20-network-edge/src/transport.rs", "MonotonicReplayStore"),
+            _REQUIRED_MONOTONIC_CONSUMERS,
+        )
+        self.assertIn("ex-20-network-edge", _UTF8_NO_PANIC_CRATES)
+        self.assertIn("exercises/ex-20-network-edge/src", _CANONICAL_NO_PANIC_CRATE_SRC_DIRS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex20_src = root / "exercises" / "ex-20-network-edge" / "src"
+            ex20_src.mkdir(parents=True)
+            (ex20_src / "lib.rs").write_text("#![forbid(unsafe_code)]\npub mod http_edge;\n", encoding="utf-8")
+            (ex20_src / "http_edge.rs").write_text(
+                "pub fn bad(b: &[u8]) -> &str { std::str::from_utf8(b).unwrap() }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertTrue(
+                any("nostd-utf8-panic lint" in e and "exercises/ex-20-network-edge/src/" in e for e in errors),
+                errors,
+            )
 
 
 if __name__ == "__main__":

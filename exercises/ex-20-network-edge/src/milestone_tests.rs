@@ -131,7 +131,7 @@ fn edge_ingress_combines_all_level_20_lessons() {
     assert_eq!(decision.selected_route_idx, 1);
     assert_eq!(decision.effective_mtu, 1400);
     assert_eq!(decision.tunnel_inner_mtu, 1340); // 1400 - 60 (WireGuard)
-    assert_eq!(decision.http_framing, Http1Framing::ContentLength(64));
+    assert_eq!(decision.http_framing, Http1BodyFraming::ContentLength(64));
     assert_eq!(decision.selected_backend_id, 20);
     assert_eq!(decision.waf_score, 0);
     assert_eq!(decision.cache_action, CacheAction::ServeFresh);
@@ -368,9 +368,7 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
     http_smuggle.http_headers = &bad_headers;
     assert_eq!(
         evaluate_edge_ingress(&http_smuggle),
-        Err(EdgeGatewayError::Http(
-            HttpEdgeDrillError::ConflictingFraming
-        ))
+        Err(EdgeGatewayError::Http(HttpEdgeError::ConflictingFraming))
     );
 
     let unhealthy = [BackendLoad {
@@ -382,7 +380,7 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
     no_backend.backends = &unhealthy;
     assert_eq!(
         evaluate_edge_ingress(&no_backend),
-        Err(EdgeGatewayError::Http(HttpEdgeDrillError::NoHealthyBackend))
+        Err(EdgeGatewayError::Http(HttpEdgeError::NoHealthyBackend))
     );
 
     // 20.6 Egress gateway denied (blocked suffix & non-443 port), WAF byte cap, malformed encoding, threshold block
@@ -431,14 +429,14 @@ fn edge_ingress_fails_closed_at_tls_http_zerotrust_rpc_and_cloud_stages() {
     rpc_too_large.xmlrpc_max_bytes = 8;
     assert_eq!(
         evaluate_edge_ingress(&rpc_too_large),
-        Err(EdgeGatewayError::Rpc(RpcMqttDrillError::PayloadTooLarge))
+        Err(EdgeGatewayError::Rpc(RpcMqttError::PayloadTooLarge))
     );
 
     let mut rpc_xxe = base;
     rpc_xxe.xmlrpc_body = "<!DOCTYPE foo><methodCall/>";
     assert_eq!(
         evaluate_edge_ingress(&rpc_xxe),
-        Err(EdgeGatewayError::Rpc(RpcMqttDrillError::XxeForbidden))
+        Err(EdgeGatewayError::Rpc(RpcMqttError::XxeForbidden))
     );
 
     // 20.8 S3 presigned URL forged signature, expired, & scope mismatch

@@ -416,6 +416,7 @@ def _seed_all_canonical_encoder_files(root: pathlib.Path, content: str = "pub fn
         _write_rs(root / rel_posix, content)
     _write_rs(root / "examples/secret-primitives/src/lib.rs", content)
     _write_rs(root / "examples/level-20-network-edge/src/lib.rs", content)
+    _write_rs(root / "exercises/ex-20-network-edge/src/lib.rs", content)
 
 class TestWave10ALevel09ZeroAllocPreauthErrors(unittest.TestCase):
     """Verify Level 9 crates are guarded by `_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES`."""

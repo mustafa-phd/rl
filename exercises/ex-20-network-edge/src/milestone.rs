@@ -7,14 +7,14 @@ use crate::cloud_primitives::{
     CloudDrillError, S3PresignSigner, S3PresignedRequest, check_s3_presigned_scope,
 };
 use crate::http_edge::{
-    BackendLoad, Http1Framing, HttpEdgeDrillError, select_p2c_backend, validate_http1_framing,
+    BackendLoad, Http1BodyFraming, HttpEdgeError, select_p2c_backend, validate_http1_framing,
 };
 use crate::ip_link::{IpLinkError, parse_icmp_frag_needed_mtu};
 use crate::routing_dns_edge::{
     Asn, BgpCandidate, CacheAction, EdgeProtocolError, decode_dns_name_bounded,
     evaluate_cdn_cache_action, select_bgp_best_route,
 };
-use crate::rpc_mqtt::{RpcMqttDrillError, validate_xmlrpc_no_xxe};
+use crate::rpc_mqtt::{RpcMqttError, validate_xmlrpc_no_xxe};
 use crate::tls_pqc_tunnels::{
     TlsTunnelDrillError, TlsVersion, TunnelKind, check_tls13_downgrade_sentinel,
     compute_tunnel_inner_mtu,
@@ -35,7 +35,7 @@ pub enum EdgeGatewayError {
     /// خطأ في حارس تضخيم `UDP` أو سقف `MTU` للنقل (درس 20.3).
     Transport(TransportDrillError),
     /// خطأ في تأطير `HTTP/1.1` أو اختيار الخادم الخلفي `P2C` (درس 20.4).
-    Http(HttpEdgeDrillError),
+    Http(HttpEdgeError),
     /// خطأ في حارس خفض `TLS 1.3` أو حساب `MTU` الداخلي للنفق (درس 20.5).
     TlsTunnel(TlsTunnelDrillError),
     /// خطأ في ترميز أو حجم مدخل `WAF` (درس 20.6).
@@ -45,7 +45,7 @@ pub enum EdgeGatewayError {
     /// رُفض النطاق أو المنفذ بواسطة بوابة الخروج الآمنة (درس 20.6).
     EgressDenied,
     /// خطأ في فحص حمولة `XML-RPC` ضد `XXE` (درس 20.7).
-    Rpc(RpcMqttDrillError),
+    Rpc(RpcMqttError),
     /// خطأ في صلاحية أو نطاق رابط `S3` مسبق التوقيع (درس 20.8).
     Cloud(CloudDrillError),
 }
@@ -118,7 +118,7 @@ pub struct EdgeIngressDecision {
     pub selected_route_idx: usize,
     pub effective_mtu: u16,
     pub tunnel_inner_mtu: u16,
-    pub http_framing: Http1Framing,
+    pub http_framing: Http1BodyFraming,
     pub selected_backend_id: u32,
     pub waf_score: u16,
     pub cache_action: CacheAction,

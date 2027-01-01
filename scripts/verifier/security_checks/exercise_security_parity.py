@@ -154,6 +154,8 @@ def _verify_wave42_raii_and_affine_leases(
             mp_code = lex_rust2024_via_audit(snapshot_read_text(mp_file)).masked_code
             if not _has_non_test_drop_impl(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must implement `Drop` for RAII multipart cleanup")
+            if has_copy_or_clone(mp_code, mp_idx, "MultipartUploadGuard"):
+                errors.append(f"{mp_rel}: security-parity lint: affine `MultipartUploadGuard` must not derive or implement `Copy`/`Clone`")
             if has_public_fields(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must keep all fields private to protect RAII upload state")
             if re.search(r"\bfn\s+begin_multipart\b[^{]*->\s*Result\s*<\s*u64\b", mp_code, re.S):
@@ -164,6 +166,13 @@ def _verify_wave42_raii_and_affine_leases(
                 owner = (fn.owner or "").split("<", 1)[0].rsplit("::", 1)[-1].strip()
                 if not fn.in_trait_impl and owner == "S3BucketStore" and fn.name in ("upload_part", "complete_multipart"):
                     errors.append(f"{mp_rel}:{fn.start_line}: security-parity lint: manual `S3BucketStore::{fn.name}` is forbidden; use `MultipartUploadGuard`")
+
+        quic_file = l20_src / "transport" / "quic.rs"
+        if snapshot_is_file(quic_file):
+            q_rel, q_idx = rel_of(quic_file), get_rust_symbol_index(quic_file)
+            q_code = lex_rust2024_via_audit(snapshot_read_text(quic_file)).masked_code
+            if has_copy_or_clone(q_code, q_idx, "QuicPathMigration"):
+                errors.append(f"{q_rel}: security-parity lint: affine `QuicPathMigration` must not derive or implement `Copy`/`Clone`")
 
         cp_file = l20_src / "cloud_primitives.rs"
         if snapshot_is_file(cp_file):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -243,7 +244,8 @@ def verify_drill_stub_rejection_for_crates(
                     tmp_examples,
                     ignore=shutil.ignore_patterns("target"),
                 )
-        shared_target_dir = tmp_root / "target"
+        shared_target_dir = repo_root / "exercises" / "target" / "drill-stub-cache"
+        shared_target_dir.mkdir(parents=True, exist_ok=True)
         tmp_manifest = tmp_exercises / "Cargo.toml"
         has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
 
@@ -348,8 +350,11 @@ def _run_crate_drill_stub_rejection(
         stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
         try:
             df.write_text(stub, encoding="utf-8")
+            drill_env = {**os.environ, "EX_GUARD_DRILL_FILTER": df.name}
             try:
-                comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                comp = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=300, env=drill_env
+                )
             except subprocess.TimeoutExpired:
                 errors.append(
                     f"exercises/{crate_dir_name}/drills/{df.name}: drill-stub-rejection lint: "

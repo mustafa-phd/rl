@@ -108,12 +108,17 @@ fn build_drill_suite() -> DrillSuite {
         )
         .forbid_linear_traits_compile_fail(
             "02_bgp_rpki_typestate.rs",
-            &["bgp::RoaPermit", "bgp::BgpRoute<bgp::RoaVerified>"],
+            &[
+                "bgp::RoaPermit",
+                "bgp::BgpRoute<bgp::Unverified>",
+                "bgp::BgpRoute<bgp::RoaVerified>",
+            ],
         )
         .forbid_linear_traits_compile_fail(
             "03_quic_zero_rtt_typestate.rs",
             &[
                 "quic::AntiReplayToken",
+                "quic::ZeroRttRequest<quic::Unchecked>",
                 "quic::ZeroRttRequest<quic::ReplayChecked>",
             ],
         )
@@ -121,6 +126,7 @@ fn build_drill_suite() -> DrillSuite {
             "04_wireguard_cryptokey_typestate.rs",
             &[
                 "wireguard::HandshakeProof",
+                "wireguard::WgSession<wireguard::Unauthenticated>",
                 "wireguard::WgSession<wireguard::Authenticated>",
             ],
         )
@@ -128,6 +134,7 @@ fn build_drill_suite() -> DrillSuite {
             "05_zero_trust_access_typestate.rs",
             &[
                 "access::AccessProof",
+                "access::AccessRequest<access::Unverified>",
                 "access::AccessRequest<access::Verified>",
             ],
         )
@@ -135,6 +142,7 @@ fn build_drill_suite() -> DrillSuite {
             "06_s3_presigned_typestate.rs",
             &[
                 "s3_sigv4::SigV4Grant",
+                "s3_sigv4::S3ObjectReq<s3_sigv4::Unsigned>",
                 "s3_sigv4::S3ObjectReq<s3_sigv4::Authorized>",
             ],
         )

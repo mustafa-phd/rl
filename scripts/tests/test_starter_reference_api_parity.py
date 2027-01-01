@@ -129,8 +129,8 @@ class StarterReferenceApiParityTests(unittest.TestCase):
         self.assertIn("starter-witness-visibility-parity", errs[0])
         self.assertIn("PolicyAuthority", errs[0])
 
-    def test_live_repo_levels_04_06_11_have_zero_drift_and_no_allowlist(self) -> None:
-        for prefix in ("level-04", "level-06", "level-11"):
+    def test_live_repo_levels_04_06_11_20_have_zero_drift_and_no_allowlist(self) -> None:
+        for prefix in ("level-04", "level-06", "level-11", "level-20"):
             self.assertFalse(
                 any(p == prefix for p, _, _ in STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST),
                 f"{prefix} must not have signature allowlist entries",
@@ -155,6 +155,11 @@ class StarterReferenceApiParityTests(unittest.TestCase):
                 "level-11-reverse-engineering-and-hardening",
                 "exercises/ex-11-hardening/src",
                 ["examples/level-11-security/src"],
+            ),
+            (
+                "level-20-network-edge-and-protocols",
+                "exercises/ex-20-network-edge/src",
+                ["examples/level-20-network-edge/src"],
             ),
         ]
         for level_rel, ex_src, ref_srcs in pairs:

@@ -3,8 +3,8 @@
 /// أخطاء تمارين `XML-RPC` و`gRPC`/`Protobuf` و`MQTT`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RpcMqttDrillError {
-    /// تم اكتشاف `<!DOCTYPE` أو `<!ENTITY` (تهديد `XXE` أو `Billion Laughs`).
+pub enum RpcMqttError {
+    /// تم اكتشاف `<!DOCTYPE` أو `<!ENTITY` أو تعليق أو تعليمة معالجة أو مرجع كيان أو بايت صفري.
     XxeForbidden,
     /// تجاوزت حمولة `XML` الحدّ الأقصى المسموح.
     PayloadTooLarge,
@@ -14,7 +14,7 @@ pub enum RpcMqttDrillError {
     InvalidMqttTopic,
 }
 
-impl core::fmt::Display for RpcMqttDrillError {
+impl core::fmt::Display for RpcMqttError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::XxeForbidden => f.write_str("XML DTD or entity declaration is forbidden"),
@@ -25,24 +25,27 @@ impl core::fmt::Display for RpcMqttDrillError {
     }
 }
 
-impl core::error::Error for RpcMqttDrillError {}
+impl core::error::Error for RpcMqttError {}
 
 /// التمرين 21 (درس 20.7): افحص حمولة `XML-RPC` قبل التحليل:
 /// - افحص الحجم أولًا: إذا كان `xml.len() > max_bytes`
-///   أعد `Err(RpcMqttDrillError::PayloadTooLarge)` حتى لو احتوت الحمولة على `<!DOCTYPE`.
-/// - إذا احتوت على `<!DOCTYPE` أو `<!ENTITY` (بأي حالة أحرف، مثل `<!DoCtYpE`)
-///   أعد `Err(RpcMqttDrillError::XxeForbidden)`.
+///   أعد `Err(RpcMqttError::PayloadTooLarge)` حتى لو احتوت الحمولة على `<!DOCTYPE`.
+/// - إذا احتوت على `<!DOCTYPE` أو `<!ENTITY` (بأي حالة أحرف، مثل `<!DoCtYpE`) أو تعليقات `<!--`
+///   أو تعليمات معالجة `<?` أو مراجع كيانات مخصّصة `&...;` أو بايت صفري `\0`
+///   أعد `Err(RpcMqttError::XxeForbidden)`.
 /// - وإلا أعد `Ok(())`.
-pub fn validate_xmlrpc_no_xxe(_xml: &str, _max_bytes: usize) -> Result<(), RpcMqttDrillError> {
-    todo!("ارفض <!DOCTYPE و<!ENTITY والرسائل الضخمة لحماية XML-RPC من XXE")
+pub fn validate_xmlrpc_no_xxe(_xml: &str, _max_bytes: usize) -> Result<(), RpcMqttError> {
+    todo!(
+        "ارفض <!DOCTYPE و<!ENTITY والتعليقات وتعليمات المعالجة والكيانات والبايت الصفري والرسائل الضخمة"
+    )
 }
 
 /// التمرين 22 (درس 20.7): فكّ ترميز `Protobuf Base-128 VarInt` بصفر تخصيص:
 /// - يقرأ حتى 10 بايتات كحد أقصى؛ البت الأعلى `0x80` يعني استمرار البايتات،
 ///   والـ 7 بتات الدنيا هي البيانات.
 /// - يتوقف عند أول بايت بلا بت الاستمرار ويعيد `Ok((value, bytes_consumed))`
-///   (متجاهلًا البايتات اللاحقة) أو `Err(RpcMqttDrillError::InvalidVarint)`.
-pub fn decode_proto_varint(_bytes: &[u8]) -> Result<(u64, usize), RpcMqttDrillError> {
+///   (متجاهلًا البايتات اللاحقة) أو `Err(RpcMqttError::InvalidVarint)`.
+pub fn decode_proto_varint(_bytes: &[u8]) -> Result<(u64, usize), RpcMqttError> {
     todo!("فكّ ترميز Protobuf Base-128 VarInt بصفر تخصيص")
 }
 
@@ -53,7 +56,7 @@ pub fn decode_proto_varint(_bytes: &[u8]) -> Result<(u64, usize), RpcMqttDrillEr
 /// - يطابق `#` مستوى الأب نفسه أيضًا (مثل `sensors/#` مع `sensors`)،
 ///   ويطابق `#` المنفرد أي موضوع لا يبدأ بـ `$`.
 /// - لا تسمح لمرشّح يبدأ بـ `+` أو `#` بمطابقة موضوع يبدأ بـ `$` (مثل `$SYS/...`).
-pub fn mqtt_topic_matches(_filter: &str, _topic: &str) -> Result<bool, RpcMqttDrillError> {
+pub fn mqtt_topic_matches(_filter: &str, _topic: &str) -> Result<bool, RpcMqttError> {
     todo!("نفّذ مطابقة موضوعات MQTT مع حماية $SYS وفق MQTT 5.0")
 }
 

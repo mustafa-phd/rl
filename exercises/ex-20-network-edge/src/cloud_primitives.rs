@@ -19,6 +19,8 @@ pub enum CloudDrillError {
     ExpirationTooLong,
     /// الرابط لم يبدأ وقته بعد (`now < issued_at`) أو انتهت صلاحيته (`expires_at <= now`).
     PresignedExpired,
+    /// يحتوي أحد حقول الطلب الموقّع (`method`/`bucket`/`key`/`content_sha256`) على `CR`/`LF`/`NUL`.
+    InvalidInput,
 }
 
 impl core::fmt::Display for CloudDrillError {
@@ -33,6 +35,9 @@ impl core::fmt::Display for CloudDrillError {
             ),
             Self::PresignedExpired => {
                 f.write_str("S3 presigned URL is not yet valid or has expired")
+            }
+            Self::InvalidInput => {
+                f.write_str("S3 presigned SigV4 input contains forbidden CR/LF/NUL byte")
             }
         }
     }
@@ -283,18 +288,19 @@ pub fn build_saga_compensation_plan(_completed_compensations: &[&str]) -> Vec<St
 }
 
 /// التمرين 26 (درس 20.8): تحقّق من رابط `S3` مسبق التوقيع بصفر تخصيص وبالترتيب الآمن المغلق على الفشل:
-/// 1. تحقّق أولًا من توقيع `SigV4 HMAC` بزمن ثابت عبر [`S3PresignSigner::verify_mac`]؛
+/// 1. ارفض أي حقل في `req` أو الأهداف يحتوي `\r` أو `\n` أو `\0` بـ `Err(CloudDrillError::InvalidInput)`.
+/// 2. تحقّق من توقيع `SigV4 HMAC` بزمن ثابت عبر [`S3PresignSigner::verify_mac`]؛
 ///    عند الفشل أعد `Err(CloudDrillError::InvalidSignature)` (قبل فحص النطاق أو انتهاء الصلاحية
 ///    لمنع تسريب أوراكل التوقيت للطلبات المزوّرة).
-/// 2. تحقّق من تطابق `req.method == target_method` و`req.bucket == target_bucket`
+/// 3. تحقّق من تطابق `req.method == target_method` و`req.bucket == target_bucket`
 ///    و`req.key == target_key` و`req.content_sha256 == target_content_sha256`؛
 ///    عند الاختلاف أعد `Err(CloudDrillError::ScopeMismatch)`.
-/// 3. افرض سقف الصلاحية القياسي لـ 7 أيام (`MAX_SIGV4_EXPIRES_SECS = 604_800` ثانية):
-///    إذا كان `req.expires_at <= req.issued_at || req.expires_at - req.issued_at > MAX_SIGV4_EXPIRES_SECS`
+/// 4. افرض سقف الصلاحية القياسي لـ 7 أيام (`MAX_SIGV4_EXPIRES_SECS = 604_800` ثانية) بحساب خالٍ من الفيضان:
+///    إذا كان `req.expires_at <= req.issued_at || req.expires_at.saturating_sub(req.issued_at) > MAX_SIGV4_EXPIRES_SECS`
 ///    أعد `Err(CloudDrillError::ExpirationTooLong)`.
-/// 4. تحقّق من نافذة الزمن الحالية: إذا كان `now < req.issued_at || req.expires_at <= now`
+/// 5. تحقّق من نافذة الزمن الحالية: إذا كان `now < req.issued_at || req.expires_at <= now`
 ///    أعد `Err(CloudDrillError::PresignedExpired)`.
-/// 5. أعد شاهدًا مختومًا أُحادي الاستهلاك `Ok(S3PresignedWitness<'a, VerifiedS3Scope>)`.
+/// 6. أعد شاهدًا مختومًا أُحادي الاستهلاك `Ok(S3PresignedWitness<'a, VerifiedS3Scope>)`.
 #[allow(clippy::too_many_arguments)]
 pub fn check_s3_presigned_scope<'a>(
     _signer: &S3PresignSigner,
