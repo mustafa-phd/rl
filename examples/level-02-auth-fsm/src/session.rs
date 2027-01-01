@@ -186,8 +186,7 @@ impl Session<Authenticated> {
             });
         }
         let task = Task::new(id, self.user_id, raw_title, priority, raw_tags)?;
-        index.insert(task)?;
-        audit.record(AuditEvent::TaskCreated { task_id: id })?;
+        index.insert_with_audit(task, audit)?;
         Ok(())
     }
 
@@ -206,11 +205,7 @@ impl Session<Authenticated> {
                 actual: self.claims,
             });
         }
-        index.update_status(id, status)?;
-        audit.record(AuditEvent::TaskStatusUpdated {
-            task_id: id,
-            status,
-        })?;
+        index.update_status_with_audit(id, status, audit)?;
         Ok(())
     }
 
