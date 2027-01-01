@@ -268,6 +268,15 @@ impl Drop for SecretBuf {
 }
 "#;
     assert!(drop_contract.verify(valid_drop).is_ok());
+    assert!(
+        drop_contract
+            .verify(&valid_drop.replace(
+                "zeroize_bytes(&mut self.0);",
+                "zeroize_bytes(&mut self.0[..]);"
+            ))
+            .is_ok(),
+        "full range [..] slice in Drop::drop must remain valid"
+    );
     drop_contract.assert_self_checks(&[
         (
             "local closure shadowing zeroize_bytes in Drop::drop",
@@ -279,6 +288,47 @@ impl Drop for SecretBuf {
         (
             "duplicate fn zeroize_bytes in nested mod",
             &format!("mod fake {{ pub fn zeroize_bytes(_: &mut [u8]) {{}} }}\n{valid_drop}"),
+        ),
+        (
+            "empty subslice &mut self.0[..0] in Drop::drop",
+            &valid_drop.replace(
+                "zeroize_bytes(&mut self.0);",
+                "zeroize_bytes(&mut self.0[..0]);",
+            ),
+        ),
+        (
+            "partial subslice &mut self.0[..1] in Drop::drop",
+            &valid_drop.replace(
+                "zeroize_bytes(&mut self.0);",
+                "zeroize_bytes(&mut self.0[..1]);",
+            ),
+        ),
+        (
+            "partial subslice &mut self.0[1..] in Drop::drop",
+            &valid_drop.replace(
+                "zeroize_bytes(&mut self.0);",
+                "zeroize_bytes(&mut self.0[1..]);",
+            ),
+        ),
+        (
+            "indirect helper calling std::thread::panicking() from Drop::drop",
+            &format!(
+                "fn should_skip() -> bool {{ std::thread::panicking() }}\n{}",
+                valid_drop.replace(
+                    "zeroize_bytes(&mut self.0);",
+                    "if !should_skip() { zeroize_bytes(&mut self.0); }",
+                )
+            ),
+        ),
+        (
+            "indirect helper calling .fill(0) from Drop::drop",
+            &format!(
+                "fn fake_scrub(b: &mut [u8]) {{ b.fill(0); }}\n{}",
+                valid_drop.replace(
+                    "zeroize_bytes(&mut self.0);",
+                    "fake_scrub(&mut self.0); zeroize_bytes(&mut self.0);",
+                )
+            ),
         ),
     ]);
 }

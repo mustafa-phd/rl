@@ -163,5 +163,4 @@ impl<const N: usize> Drop for SecretBuf<N> {
 }
 
 #[cfg(test)]
-#[path = "lib_tests.rs"]
-mod tests;
+mod lib_tests;

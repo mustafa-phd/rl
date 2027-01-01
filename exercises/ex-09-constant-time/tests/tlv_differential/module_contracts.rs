@@ -8,6 +8,9 @@ const ROOT_FORBIDDEN_PANIC_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
     "unimplemented",
 ];
 
@@ -17,6 +20,9 @@ const HELPER_FORBIDDEN_PANIC_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
     "unimplemented",
     "todo",
 ];
@@ -35,7 +41,12 @@ fn check_single_body_panic_free_and_checked(
     };
     if body.contains_any_macro_call(forbidden_macros) {
         return Err(format!(
-            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء ماكروز الانهيار (`panic!`/`unreachable!`/`assert*!`/`unimplemented!`) داخل `{owner}`."
+            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء ماكروز الانهيار (`panic!`/`unreachable!`/`assert*!`/`debug_assert*!`/`unimplemented!`) داخل `{owner}`."
+        ));
+    }
+    if body.contains_call("split_at") || body.contains_call("copy_from_slice") {
+        return Err(format!(
+            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `split_at` أو `copy_from_slice` القابلتين للانهيار داخل `{owner}`؛ استخدم `split_at_checked(...)` أو `.get(...)` مع فحص الطول."
         ));
     }
     if body.has_index_expr() {
@@ -50,7 +61,7 @@ fn check_single_body_panic_free_and_checked(
     }
     if body.has_unchecked_arith_op() {
         return Err(format!(
-            "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب غير المفحوص (`+`/`-`/`*`/`/`/`%`) داخل `{owner}`؛ استخدم `checked_*` أو `saturating_*`."
+            "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب أو الإزاحة غير المفحوصة (`+`/`-`/`*`/`/`/`%`/`<<`/`>>`) داخل `{owner}`؛ استخدم `checked_*` أو `saturating_*`."
         ));
     }
     Ok(())
@@ -277,6 +288,15 @@ pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFram
         ("assert! in parse_frame_stream", &with_stream("assert!(_m < 10); todo!()")),
         ("assert_eq! in parse_frame_stream", &with_stream("assert_eq!(_m, 1); todo!()")),
         ("assert_ne! in parse_frame_stream", &with_stream("assert_ne!(_m, 0); todo!()")),
+        ("debug_assert! in parse_frame_stream", &with_stream("debug_assert!(_m < 10); todo!()")),
+        ("debug_assert_eq! in parse_frame_stream", &with_stream("debug_assert_eq!(_m, 1); todo!()")),
+        ("debug_assert_ne! in parse_frame_stream", &with_stream("debug_assert_ne!(_m, 0); todo!()")),
+        ("split_at in parse_frame_stream", &with_stream("let _ = _i.split_at(1); todo!()")),
+        ("copy_from_slice in parse_frame_stream", &with_stream("let mut b = [0u8; 4]; b.copy_from_slice(_i); todo!()")),
+        ("unchecked << in parse_frame_stream", &with_stream("let _ = _m << 1; todo!()")),
+        ("unchecked >> in parse_frame_stream", &with_stream("let _ = _m >> 1; todo!()")),
+        ("unchecked <<= in parse_frame_stream", &with_stream("let mut x = _m; x <<= 1; todo!()")),
+        ("unchecked >>= in parse_frame_stream", &with_stream("let mut x = _m; x >>= 1; todo!()")),
         ("unimplemented! in parse_frame_stream", &with_stream("unimplemented!();")),
         ("slice indexing in parse_frame_stream", &with_stream("let _ = _i[0]; todo!()")),
         ("unchecked % in parse_frame_stream", &with_stream("let _ = _m % 2; todo!()")),

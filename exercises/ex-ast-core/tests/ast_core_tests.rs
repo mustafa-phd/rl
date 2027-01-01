@@ -530,9 +530,42 @@ fn test_bound_closure_reachability_and_alias_provenance() {
     }
 }
 
+fn test_shift_arith_and_zeroize_drop_subslice() {
+    let src = "fn a(x: u64) -> u64 { x << 1 } fn b(x: u64) -> u64 { x >> 1 } \
+        fn c(mut x: u64) -> u64 { x <<= 1; x } fn d(mut x: u64) -> u64 { x >>= 1; x } \
+        fn ok(x: u64) -> Option<u64> { x.checked_shl(1)?.checked_shr(1) }";
+    let parsed = ParsedSource::parse(src).expect("parse shift checks");
+    for name in ["a", "b", "c", "d"] {
+        assert!(parsed.fn_body(name).unwrap().has_unchecked_arith_op());
+    }
+    assert!(!parsed.fn_body("ok").unwrap().has_unchecked_arith_op());
+
+    #[cfg(feature = "taint")]
+    for (body, expected) in [
+        ("zeroize_bytes(&mut self.0);", true),
+        ("zeroize_bytes(&mut self.0[..]);", true),
+        ("zeroize_bytes(&mut self.0[..0]);", false),
+        ("zeroize_bytes(&mut self.0[..1]);", false),
+        ("zeroize_bytes(&mut self.0[1..]);", false),
+        ("let s = &mut self.0[0..0]; zeroize_bytes(s);", false),
+    ] {
+        let s =
+            format!("struct S([u8; 32]); impl Drop for S {{ fn drop(&mut self) {{ {body} }} }}");
+        let p = ParsedSource::parse(&s).expect("parse drop subslice case");
+        assert_eq!(
+            p.drop_impl_body("S")
+                .unwrap()
+                .has_zeroize_drop_on_self("zeroize_bytes"),
+            expected,
+            "unexpected result for {body}"
+        );
+    }
+}
+
 fn main() {
     test_core_parse_and_enum_inject();
     test_macro_arith_cast_and_callable_index();
+    test_shift_arith_and_zeroize_drop_subslice();
     #[cfg(feature = "taint")]
     {
         test_diverging_preconds();
