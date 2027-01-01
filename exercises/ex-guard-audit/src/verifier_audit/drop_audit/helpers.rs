@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Block, ImplItem, Item, Signature, Stmt, TraitItem, UseTree};
+use syn::{Block, ImplItem, Item, ItemImpl, ItemTrait, Signature, Stmt, TraitItem, UseTree};
 
 use super::{BlockZeroizeItem, DropEnv};
 use ex_ast_core::ast::ident_matches_with_aliases;
 use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, item_attrs, last_type_ident, with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, item_attrs, last_type_ident, unwrap_type_parens_groups,
+    with_stripped_ident,
 };
 
 pub(super) struct DropHelperIndex<'a> {
@@ -49,13 +50,137 @@ fn attrs_derive_zeroize(attrs: &[syn::Attribute], aliases: &HashMap<String, Vec<
     false
 }
 
+fn push_local_field_zeroize_impl<'a>(
+    map: &mut HashMap<String, Vec<&'a Block>>,
+    name: &str,
+    block: &'a Block,
+) {
+    if let Some(vec) = map.get_mut(name) {
+        vec.push(block);
+    } else {
+        map.insert(name.to_owned(), vec![block]);
+    }
+}
+
+fn record_trait_drop_helpers<'a>(tr: &'a ItemTrait, idx: &mut DropHelperIndex<'a>) {
+    if ident_eq_raw(&tr.ident, "Zeroize") {
+        idx.local_zeroize_trait_methods.insert("zeroize".to_owned());
+    }
+    for ti in &tr.items {
+        if let TraitItem::Fn(m) = ti {
+            with_stripped_ident(&m.sig.ident, |mname| {
+                if is_zeroize_helper_name(mname) {
+                    if !idx.local_zeroize_trait_methods.contains(mname) {
+                        idx.local_zeroize_trait_methods.insert(mname.to_owned());
+                    }
+                    if let Some(def) = &m.default {
+                        push_local_field_zeroize_impl(
+                            &mut idx.local_field_zeroize_impls,
+                            mname,
+                            def,
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn is_concrete_named_self_ty(imp: &ItemImpl) -> bool {
+    matches!(
+        unwrap_type_parens_groups(&imp.self_ty),
+        syn::Type::Path(tp) if tp.qself.is_none()
+            && tp.path.segments.last().is_some_and(|s| {
+                with_stripped_ident(&s.ident, |n| {
+                    !matches!(
+                        n,
+                        "u8" | "i8"
+                            | "u16"
+                            | "u32"
+                            | "u64"
+                            | "usize"
+                            | "Vec"
+                            | "String"
+                            | "Box"
+                            | "Option"
+                    ) && !imp
+                        .generics
+                        .type_params()
+                        .any(|gp| ident_eq_raw(&gp.ident, n))
+                })
+            })
+    )
+}
+
+fn record_impl_drop_helpers<'a>(
+    imp: &'a ItemImpl,
+    aliases: &HashMap<String, Vec<String>>,
+    idx: &mut DropHelperIndex<'a>,
+) {
+    if let Some((None, trait_path, _)) = &imp.trait_
+        && trait_path
+            .segments
+            .last()
+            .is_some_and(|s| ident_matches_with_aliases(&s.ident, "Default", aliases))
+    {
+        idx.has_local_default_impl = true;
+    }
+    let is_canonical_zeroize_trait = matches!(
+        &imp.trait_,
+        Some((None, tp, _))
+            if tp.segments.last().is_some_and(|s| {
+                ident_matches_with_aliases(&s.ident, "Zeroize", aliases)
+            })
+    );
+    if !(is_canonical_zeroize_trait && is_concrete_named_self_ty(imp)) {
+        for ii in &imp.items {
+            if let ImplItem::Fn(m) = ii {
+                with_stripped_ident(&m.sig.ident, |mname| {
+                    if is_zeroize_helper_name(mname) {
+                        push_local_field_zeroize_impl(
+                            &mut idx.local_field_zeroize_impls,
+                            mname,
+                            &m.block,
+                        );
+                    }
+                });
+            }
+        }
+    }
+    let Some(ty_ident) = last_type_ident(&imp.self_ty) else {
+        return;
+    };
+    if is_canonical_zeroize_trait {
+        if let Some(m) = imp.items.iter().find_map(|ii| match ii {
+            ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
+            _ => None,
+        }) {
+            idx.trait_zeroize_impls
+                .insert(ident_to_owned_stripped(ty_ident), &m.block);
+        }
+    } else if imp.trait_.is_none() {
+        with_stripped_ident(ty_ident, |ty_name| {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    with_stripped_ident(&m.sig.ident, |mname| {
+                        if is_zeroize_helper_name(mname) {
+                            idx.inherent_zeroize_methods
+                                .insert((ty_name.to_owned(), mname.to_owned()), &m.block);
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
 fn collect_drop_helpers_slice<'a>(
     items: &'a [Item],
     aliases: &HashMap<String, Vec<String>>,
     idx: &mut DropHelperIndex<'a>,
 ) {
     for item in items {
-        let attrs = ex_ast_core::shared::item_attrs(item);
+        let attrs = item_attrs(item);
         if ex_ast_core::ast::attrs_is_test_only(attrs)
             || ex_ast_core::ast::attrs_is_false_in_prod(attrs)
         {
@@ -83,115 +208,8 @@ fn collect_drop_helpers_slice<'a>(
                     }
                 });
             }
-            Item::Trait(tr) => {
-                if ident_eq_raw(&tr.ident, "Zeroize") {
-                    idx.local_zeroize_trait_methods.insert("zeroize".to_owned());
-                }
-                for ti in &tr.items {
-                    if let syn::TraitItem::Fn(m) = ti {
-                        ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
-                            if is_zeroize_helper_name(mname) {
-                                if !idx.local_zeroize_trait_methods.contains(mname) {
-                                    idx.local_zeroize_trait_methods.insert(mname.to_owned());
-                                }
-                                if let Some(def) = &m.default {
-                                    if let Some(vec) = idx.local_field_zeroize_impls.get_mut(mname)
-                                    {
-                                        vec.push(def);
-                                    } else {
-                                        idx.local_field_zeroize_impls
-                                            .insert(mname.to_owned(), vec![def]);
-                                    }
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-            Item::Impl(imp) => {
-                if let Some((None, trait_path, _)) = &imp.trait_
-                    && trait_path
-                        .segments
-                        .last()
-                        .is_some_and(|s| ident_matches_with_aliases(&s.ident, "Default", aliases))
-                {
-                    idx.has_local_default_impl = true;
-                }
-                let is_canonical_zeroize_trait = matches!(
-                    &imp.trait_,
-                    Some((None, tp, _))
-                        if tp.segments.last().is_some_and(|s| {
-                            ident_matches_with_aliases(&s.ident, "Zeroize", aliases)
-                        })
-                );
-                let self_is_concrete_named = matches!(
-                    ex_ast_core::shared::unwrap_type_parens_groups(&imp.self_ty),
-                    syn::Type::Path(tp) if tp.qself.is_none()
-                        && tp.path.segments.last().is_some_and(|s| {
-                            with_stripped_ident(&s.ident, |n| {
-                                !matches!(
-                                    n,
-                                    "u8" | "i8"
-                                        | "u16"
-                                        | "u32"
-                                        | "u64"
-                                        | "usize"
-                                        | "Vec"
-                                        | "String"
-                                        | "Box"
-                                        | "Option"
-                                ) && !imp
-                                    .generics
-                                    .type_params()
-                                    .any(|gp| ident_eq_raw(&gp.ident, n))
-                            })
-                        })
-                );
-                if !(is_canonical_zeroize_trait && self_is_concrete_named) {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            with_stripped_ident(&m.sig.ident, |mname| {
-                                if is_zeroize_helper_name(mname) {
-                                    if let Some(vec) = idx.local_field_zeroize_impls.get_mut(mname)
-                                    {
-                                        vec.push(&m.block);
-                                    } else {
-                                        idx.local_field_zeroize_impls
-                                            .insert(mname.to_owned(), vec![&m.block]);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                }
-                let Some(ty_ident) = last_type_ident(&imp.self_ty) else {
-                    continue;
-                };
-                if is_canonical_zeroize_trait {
-                    if let Some(m) = imp.items.iter().find_map(|ii| match ii {
-                        ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
-                        _ => None,
-                    }) {
-                        idx.trait_zeroize_impls
-                            .insert(ident_to_owned_stripped(ty_ident), &m.block);
-                    }
-                } else if imp.trait_.is_none() {
-                    ex_ast_core::shared::with_stripped_ident(ty_ident, |ty_name| {
-                        for ii in &imp.items {
-                            if let ImplItem::Fn(m) = ii {
-                                ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
-                                    if is_zeroize_helper_name(mname) {
-                                        idx.inherent_zeroize_methods.insert(
-                                            (ty_name.to_owned(), mname.to_owned()),
-                                            &m.block,
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                    });
-                }
-            }
+            Item::Trait(tr) => record_trait_drop_helpers(tr, idx),
+            Item::Impl(imp) => record_impl_drop_helpers(imp, aliases, idx),
             _ => {}
         }
     }
@@ -287,13 +305,13 @@ fn record_block_zeroize_item<'a>(item: &'a Item, env: &mut DropEnv<'a>, top_leve
             });
         }
         Item::Trait(tr) => {
-            if ex_ast_core::shared::ident_eq_raw(&tr.ident, "Zeroize") {
+            if ident_eq_raw(&tr.ident, "Zeroize") {
                 env.local_items
                     .bind("zeroize".to_owned(), BlockZeroizeItem::TraitMethod);
             }
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti {
-                    ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                    with_stripped_ident(&m.sig.ident, |mname| {
                         if is_zeroize_helper_name(mname) {
                             let kind = match &m.default {
                                 Some(def) => BlockZeroizeItem::TraitFieldImpl(def),
@@ -308,7 +326,7 @@ fn record_block_zeroize_item<'a>(item: &'a Item, env: &mut DropEnv<'a>, top_leve
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    ex_ast_core::shared::with_stripped_ident(&m.sig.ident, |mname| {
+                    with_stripped_ident(&m.sig.ident, |mname| {
                         if is_zeroize_helper_name(mname) {
                             let kind = if imp.trait_.is_some() {
                                 BlockZeroizeItem::TraitFieldImpl(&m.block)

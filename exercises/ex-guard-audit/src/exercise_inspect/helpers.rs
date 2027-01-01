@@ -2,64 +2,6 @@
 
 use super::*;
 
-pub(super) fn collect_expr_strings(
-    expr: &Expr,
-    raw_src: &str,
-    binding: Option<&str>,
-    out: &mut Vec<DrillStringCandidate>,
-) {
-    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::Stmt(Stmt::Local(l)) => {
-            let bn = pat_binding_name(&l.pat);
-            if let Some(init) = &l.init {
-                collect_expr_strings(&init.expr, raw_src, bn.as_deref().or(binding), out);
-                if let Some((_, div)) = &init.diverge {
-                    collect_expr_strings(div, raw_src, binding, out);
-                }
-            }
-            WalkAction::SkipChildren
-        }
-        AstEvent::Expr(Expr::ForLoop(fl)) => {
-            let bn = pat_binding_name(&fl.pat);
-            collect_expr_strings(&fl.expr, raw_src, bn.as_deref().or(binding), out);
-            collect_block_strings(&fl.body, raw_src, None, out);
-            WalkAction::SkipChildren
-        }
-        AstEvent::Expr(Expr::While(w)) => {
-            collect_expr_strings(&w.cond, raw_src, binding, out);
-            collect_block_strings(&w.body, raw_src, None, out);
-            WalkAction::SkipChildren
-        }
-        AstEvent::Expr(Expr::Loop(l)) => {
-            collect_block_strings(&l.body, raw_src, None, out);
-            WalkAction::SkipChildren
-        }
-        AstEvent::Macro(m) => {
-            collect_macro_strings(m, raw_src, binding, out);
-            WalkAction::SkipChildren
-        }
-        AstEvent::ExprLit(el) => {
-            if let Lit::Str(ls) = &el.lit {
-                let line = ls.span().start().line;
-                let kind = if lit_str_is_raw(ls, raw_src) {
-                    "raw"
-                } else {
-                    "str"
-                };
-                out.push(DrillStringCandidate {
-                    line,
-                    kind,
-                    value: ls.value(),
-                    binding: binding.map(ToOwned::to_owned),
-                });
-            }
-            WalkAction::SkipChildren
-        }
-        _ => WalkAction::Continue,
-    });
-}
-
 pub(super) fn collect_macro_strings(
     mac: &Macro,
     raw_src: &str,
@@ -158,7 +100,7 @@ pub(super) fn lit_str_is_raw(ls: &syn::LitStr, _raw_src: &str) -> bool {
 
 pub(super) fn pat_binding_name(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
+        Pat::Ident(pi) => Some(ident_to_owned(&pi.ident)),
         Pat::Type(pt) => pat_binding_name(&pt.pat),
         Pat::Reference(pr) => pat_binding_name(&pr.pat),
         Pat::Paren(pp) => pat_binding_name(&pp.pat),
@@ -180,78 +122,36 @@ pub(super) fn block_is_unsolved_stub(block: &Block, raw_src: &str, line_starts: 
     start < end && end <= raw_src.len() && slice_has_broken_stub_comment(&raw_src[start..end])
 }
 
-pub(super) fn block_has_stub_macro(block: &Block) -> bool {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(l) => {
-                if let Some(init) = &l.init {
-                    if expr_has_stub_macro(&init.expr) {
-                        return true;
-                    }
-                    if let Some((_, d)) = &init.diverge
-                        && expr_has_stub_macro(d)
-                    {
-                        return true;
-                    }
-                }
-            }
-            Stmt::Expr(e, _) => {
-                if expr_has_stub_macro(e) {
-                    return true;
-                }
-            }
-            Stmt::Macro(m) => {
-                if macro_is_stub(&m.mac) {
-                    return true;
-                }
-            }
-            Stmt::Item(_) => {}
-        }
-    }
-    false
+struct StubMacroFinder {
+    found: bool,
 }
 
-pub(super) fn expr_has_stub_macro(expr: &Expr) -> bool {
-    match expr {
-        Expr::Macro(m) => macro_is_stub(&m.mac),
-        Expr::Block(b) => block_has_stub_macro(&b.block),
-        Expr::Unsafe(u) => block_has_stub_macro(&u.block),
-        Expr::Async(a) => block_has_stub_macro(&a.block),
-        Expr::If(i) => {
-            expr_has_stub_macro(&i.cond)
-                || block_has_stub_macro(&i.then_branch)
-                || i.else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_stub_macro(e))
-        }
-        Expr::Match(m) => {
-            expr_has_stub_macro(&m.expr) || m.arms.iter().any(|a| expr_has_stub_macro(&a.body))
-        }
-        Expr::Loop(l) => block_has_stub_macro(&l.body),
-        Expr::While(w) => expr_has_stub_macro(&w.cond) || block_has_stub_macro(&w.body),
-        Expr::ForLoop(f) => expr_has_stub_macro(&f.expr) || block_has_stub_macro(&f.body),
-        Expr::Closure(cl) => expr_has_stub_macro(&cl.body),
-        Expr::Call(c) => expr_has_stub_macro(&c.func) || c.args.iter().any(expr_has_stub_macro),
-        Expr::MethodCall(mc) => {
-            expr_has_stub_macro(&mc.receiver) || mc.args.iter().any(expr_has_stub_macro)
-        }
-        Expr::Return(r) => r.expr.as_deref().is_some_and(expr_has_stub_macro),
-        Expr::Paren(p) => expr_has_stub_macro(&p.expr),
-        Expr::Group(g) => expr_has_stub_macro(&g.expr),
-        Expr::Try(t) => expr_has_stub_macro(&t.expr),
-        Expr::Await(a) => expr_has_stub_macro(&a.base),
-        Expr::Reference(r) => expr_has_stub_macro(&r.expr),
-        Expr::Unary(u) => expr_has_stub_macro(&u.expr),
-        Expr::Binary(b) => expr_has_stub_macro(&b.left) || expr_has_stub_macro(&b.right),
-        _ => false,
+impl<'ast> AstTraversalKernel<'ast> for StubMacroFinder {
+    type Ctx = ();
+
+    #[inline]
+    fn should_stop(&self) -> bool {
+        self.found
     }
+
+    fn visit_macro(&mut self, mac: &'ast Macro, _ctx: ()) {
+        if macro_is_stub(mac) {
+            self.found = true;
+        }
+    }
+}
+
+pub(super) fn block_has_stub_macro(block: &Block) -> bool {
+    let mut finder = StubMacroFinder { found: false };
+    finder.walk_block(block, ());
+    finder.found
 }
 
 pub(super) fn macro_is_stub(mac: &Macro) -> bool {
     let Some(last) = mac.path.segments.last() else {
         return false;
     };
-    ex_ast_core::shared::with_raw_ident(&last.ident, |name| {
+    with_raw_ident(&last.ident, |name| {
         if name == "todo" || name == "unimplemented" {
             return true;
         }

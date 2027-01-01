@@ -12,6 +12,7 @@
 #[cfg(feature = "cfg-normalize")]
 mod normalizer;
 mod parser;
+mod policy;
 mod shadowing;
 mod validator;
 
