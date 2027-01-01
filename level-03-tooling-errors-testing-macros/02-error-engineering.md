@@ -127,6 +127,7 @@ println!("{:?} | {:?}", parse_bind_port("8080"), parse_bind_port("80"));
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
+// ❌ خطأ مدة صلاحية: `Error::source` تتطلب `&(dyn Error + 'static)` وليس مرجعًا مؤقتًا `'a`
 use std::{error::Error, fmt};
 #[derive(Debug)]
 struct Wrapper<'a>(&'a dyn Error);

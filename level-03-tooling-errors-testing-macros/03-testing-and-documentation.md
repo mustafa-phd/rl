@@ -64,6 +64,7 @@ fn token_expires_at_boundary() {
 رغم أن `mod tests` تُكتب داخل نفس الملف، فهي وحدة فرعية منفصلة لها نطاق أسماء خاص بها؛ لذا فنسيان `use super::*;` يمنعها من رؤية دوال الوحدة الأب:
 
 ```rust
+// ❌ خطأ ترجمة E0425: نسيان `use super::*;` داخل وحدة الاختبارات `mod tests`
 fn double(val: i32) -> i32 {
     val * 2
 }
@@ -92,7 +93,7 @@ mod tests {
 
 **كود قصير:** نكتب أولًا مثال توثيق قياسي داخل تعليقات `///` لدالة `percent`:
 
-````rust
+```rust
 /// يحسب النسبة المئوية الصحيحة بدقة دون فيضان.
 /// ```
 /// use my_crate::percent;
@@ -107,13 +108,13 @@ pub fn percent(part: u64, total: u64) -> Option<u64> {
 assert_eq!(percent(25, 100), Some(25));
 assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
 assert_eq!(percent(1, 0), None);
-````
+```
 
 يستخرج `cargo test --doc` الكتلة داخل تعليقات `///` ويشغّلها كاختبار فعلي يضمن بقاء التوثيق متزامنًا مع الكود، ويؤكّد ثبات الحساب عبر التوسيع إلى `u128` ومنع القسمة على صفر بـ `checked_div`.
 
 ننتقل الآن إلى مثال `compile_fail` لإثبات منع البناء الحرفي لنوع بحقل خاص (`SessionToken`):
 
-````rust
+```rust
 /// # إثبات منع البناء المباشر
 /// ```compile_fail
 /// use my_crate::SessionToken;
@@ -129,7 +130,7 @@ impl SessionToken {
     }
 }
 assert_eq!(SessionToken::new("sec-token-1").unwrap().as_str(), "sec-token-1");
-````
+```
 
 إبقاء الحقل الداخلي لـ `SessionToken` خاصًا يغلق باب البناء المباشر فيفشل مثال `compile_fail` كما هو مقصود وينجح اختبار التوثيق، فلا يُبنى الرمز إلا عبر بوابة `SessionToken::new(...)` التي ترفض أي قيمة أقصر من 8 أحرف بـ `None`.
 

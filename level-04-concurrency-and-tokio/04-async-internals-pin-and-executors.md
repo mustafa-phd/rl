@@ -113,9 +113,9 @@ println!("pinned={:?}", frame.as_ref().bytes());
 تشترط `Future::poll` توقيع `self: Pin<&mut Self>`؛ لذا يرفض المترجم استدعاءها على قيمة عادية:
 
 ```rust
+// ❌ محاولة تمرير Future غير مثبّت إلى poll مباشرةً (E0599)
 use std::future::Future;
 
-// ❌ محاولة تمرير Future غير مثبّت إلى poll مباشرةً
 fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
     let _ = fut.poll(cx); // خطأ ترجمة E0599: poll تتطلب Pin<&mut Self>
 }
@@ -128,6 +128,7 @@ fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
 بوجود `PhantomPinned` يرفض `Pin::get_mut()` منح `&mut` فيمنع `std::mem::swap` وقت الترجمة:
 
 ```rust
+// ❌ خطأ ترجمة E0277: SelfRef لا يطبّق Unpin فلا يسمح بـ get_mut() أو mem::swap
 use std::marker::PhantomPinned;
 
 struct SelfRef {

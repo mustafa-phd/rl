@@ -211,6 +211,13 @@ macro_rules! kv_spec {
         entries
     }};
 }
+
+pub fn demo_kv_spec() -> Vec<(&'static str, String)> {
+    kv_spec! {
+        flag strict_tls;
+        set max_conns = 128u16;
+    }
+}
 ```
 
 توحّد ذراع `flag` تمثيلها بتحويل البند إلى `set $key = true;` وإعادة تمريره عبر `$crate::kv_spec!(@munch ...)` إلى ذراع `set`، فتبقى شيفرة الإدراج في `entries` في موضع واحد وتتوقف العودية فور بلوغ حالة الأساس الفارغة `(@munch $out:ident;) => {}`.

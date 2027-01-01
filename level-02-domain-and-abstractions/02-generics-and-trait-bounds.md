@@ -134,6 +134,7 @@ println!("sum={:?}", sum_vec.vals);
 لأن الثابت `N` جزء من هوية النوع نفسه، يُعدّ `VecN<2>` و `VecN<3>` نوعَين مختلفين تمامًا ويرفض المترجم جمعهما:
 
 ```rust
+// ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
 struct VecN<const N: usize> {
     vals: [f64; N],
 }
@@ -142,7 +143,6 @@ impl<const N: usize> VecN<N> {
         self
     }
 }
-// ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
 let vec2 = VecN::<2> { vals: [1.0, 2.0] };
 let vec3 = VecN::<3> { vals: [3.0, 4.0, 5.0] };
 let _ = vec2.add(vec3); // خطأ ترجمة E0308: expected `VecN<2>`, found `VecN<3>`

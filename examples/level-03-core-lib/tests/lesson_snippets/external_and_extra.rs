@@ -138,3 +138,67 @@ fn l3_doc(
         body,
     }
 }
+
+#[test]
+fn l3_full_coverage_errors_panics_testing_macros_cli_semver() {
+    assert_eq!(
+        l32_config_error_display::run(),
+        (String::from("فارغ"), String::from("خارج النطاق: 80"))
+    );
+    assert_eq!(
+        l32b_resume_unwind_audit::run(),
+        (true, 1, vec!["panic-recorded"])
+    );
+    assert!(l32b_custom_panic_hook_restore::run());
+
+    l33_doctest_percent::run();
+    assert_eq!(l33_doctest_percent::percent(25, 100), Some(25));
+    assert_eq!(l33_doctest_percent::percent(u64::MAX, u64::MAX), Some(100));
+    assert_eq!(l33_doctest_percent::percent(1, 0), None);
+
+    l33_doctest_session_token::run();
+    assert!(l33_doctest_session_token::SessionToken::new("short").is_none());
+    assert_eq!(
+        l33_doctest_session_token::SessionToken::new("sec-token-1")
+            .unwrap()
+            .as_str(),
+        "sec-token-1"
+    );
+
+    assert_eq!(l33_must_nonzero_should_panic::must_nonzero(5), 5);
+    assert!(std::panic::catch_unwind(|| l33_must_nonzero_should_panic::must_nonzero(0)).is_err());
+
+    assert_eq!(l34_tagged_crate_path::tag_value(42), "v=42");
+    assert_eq!(crate::tagged!(7), "v=7");
+    assert_eq!(
+        l34_kv_spec_muncher::demo_kv_spec(),
+        vec![
+            ("strict_tls", String::from("true")),
+            ("max_conns", String::from("128")),
+        ]
+    );
+
+    l35_emit_report_and_true_cmd::run();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    assert_eq!(
+        l35_emit_report_and_true_cmd::emit_report(&mut out, &mut err),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(String::from_utf8(out).unwrap(), "{\"matched\":2}\n");
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "WARN: skipped 1 malformed line\n"
+    );
+
+    l35_temp_file_feed_cat::run();
+    assert_eq!(
+        l35_temp_file_feed_cat::feed_cat_via_file(b"hello-pipe").unwrap(),
+        b"hello-pipe"
+    );
+
+    use l36_non_exhaustive_status_describe::{Status, describe};
+    assert_eq!(describe(Status::Ok), "ok");
+    assert_eq!(describe(Status::RateLimited), "retry");
+    assert_eq!(describe(Status::Maintenance), "other");
+}

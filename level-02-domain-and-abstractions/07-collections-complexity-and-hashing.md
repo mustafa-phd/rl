@@ -100,10 +100,10 @@ println!("auth_port={:?}", ports.get("auth"));
 تقبل `HashMap::get<Q: ?Sized>(&self, k: &Q)` أي نوع مستعار `Q` بشرط `K: Borrow<Q>` و `Q: Hash + Eq`، وتشترط `Borrow<Q>` تطابق نتائج `Hash` و `Eq` و `Ord` بين الأصل والنسخة المستعارة وإلا اختفت المفاتيح داخل الخريطة. ودون تطبيق `Borrow<str>`، يرفض المترجم البحث بـ `&str` على المفتاح المخصص بـ **`E0277`**:
 
 ```rust
+// ❌ محاولة البحث بـ &str على مفتاح مخصص دون Borrow<str>
 #[derive(Hash, PartialEq, Eq)]
 struct RawKey(String); // لا يطبّق Borrow<str>
 
-// ❌ محاولة البحث بـ &str على مفتاح مخصص دون Borrow<str>
 let mut map: std::collections::HashMap<RawKey, u16> = std::collections::HashMap::new();
 map.insert(RawKey("auth".into()), 443);
 println!("{:?}", map.get::<str>("auth")); // خطأ ترجمة E0277: `RawKey: Borrow<str>` is not satisfied

@@ -63,9 +63,9 @@ thread::scope(|scope| {
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
+// ❌ تمرير Ordering::Release لعملية load غير صالح منطقيًا
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ❌ تمرير Ordering::Release لعملية load غير صالح منطقيًا
 let flag = AtomicBool::new(true);
 // خطأ ترجمة (deny(invalid_atomic_ordering)): لا تقبل load سوى Relaxed أو Acquire أو SeqCst
 let _ = flag.load(Ordering::Release);
@@ -109,9 +109,9 @@ assert_eq!(try_reserve(&budget, 30), None);
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
+// ❌ ترتيب الفشل قراءة فقط فلا يقبل Release أو AcqRel
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// ❌ ترتيب الفشل قراءة فقط فلا يقبل Release أو AcqRel
 let counter = AtomicUsize::new(0);
 let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
 ```

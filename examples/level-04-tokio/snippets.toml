@@ -337,3 +337,97 @@ needles = ["fn honest_overlap("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!(honest_overlap(6, 3, 3, 1), None);"
+
+[[snippet]]
+module = "l41_panic_hook_telemetry"
+lesson = "01-threads-channels-and-sync.md"
+needles = ["let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));", "panic::set_hook("]
+wrapper = "run_fn_return"
+return_expr = "telemetry.lock().unwrap().clone()"
+return_ty = "Vec<String>"
+
+[[snippet]]
+module = "l43_seqlock_read_fence"
+lesson = "03-lock-free-patterns.md"
+needles = ["let seq = AtomicU64::new(0);", "fence(Acquire);"]
+wrapper = "run_fn_return"
+return_expr = "got"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l44_handshake_future_state_machine"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["enum HandshakeState {", "struct HandshakeFuture {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut future = std::pin::pin!(HandshakeFuture::new("
+
+[[snippet]]
+module = "l44_timer_future_drop_cancel"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["struct TimerFuture {", "impl Drop for TimerFuture"]
+wrapper = "run_fn_return"
+return_expr = "shared.0.lock().unwrap().cancelled"
+return_ty = "bool"
+
+[[snippet]]
+module = "l44_poll_timer_waker_update"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let shared = Mutex::new(TimerState {"
+
+[[snippet]]
+module = "l44_lazy_async_work"
+lesson = "04-async-internals-pin-and-executors.md"
+needles = ["async fn work()", "println!(\"انتهى التشغيل\");"]
+wrapper = "run_fn_return"
+return_expr = "super::external_and_extra::take_l4_lines()"
+return_ty = "Vec<String>"
+replacements = [
+  ["println!(\"بدأ التنفيذ\");", "super::external_and_extra::record_l4_line(String::from(\"بدأ التنفيذ\"));"],
+  ["println!(\"انتهى التشغيل\");", "super::external_and_extra::record_l4_line(String::from(\"انتهى التشغيل\"));"],
+]
+
+[[snippet]]
+module = "l45_scoped_mutex_guard_send_future"
+lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
+needles = ["fn assert_send<F: std::future::Future + Send>(fut: F)", "println!(\"Send future verified\");"]
+wrapper = "run_fn_return"
+return_expr = "(out, *counter.lock().unwrap())"
+return_ty = "(String, u32)"
+replacements = [
+  ["println!(\"Send future verified\");", "let out = String::from(\"Send future verified\");"],
+]
+
+[[snippet]]
+module = "l45b_lease_types_demo"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["mod lease_types {", "pub fn issue_demo("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let leased = lease_types::LeasedJob::issue_demo("
+
+[[snippet]]
+module = "l45b_lease_fencing_slot"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["mod lease_fencing {", "pub struct QueueLeaseSlot {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut slot = lease_fencing::QueueLeaseSlot::new(101);"
+
+[[snippet]]
+module = "l45b_checkpoint_compact_step"
+lesson = "05b-durable-queues-and-graceful-workers.md"
+needles = ["enum CheckpointErr {", "fn compact_step("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut mem = 10u64;"
+
+[[snippet]]
+module = "l46_on_append_req_raft"
+lesson = "06-distributed-consensus-and-dst.md"
+needles = ["pub enum Role {", "pub fn on_append_req("]
+wrapper = "module"
+

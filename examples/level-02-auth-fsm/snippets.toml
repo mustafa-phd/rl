@@ -574,3 +574,186 @@ needles = ["struct ServiceName(String);", "impl std::borrow::Borrow<str> for Ser
 wrapper = "run_fn_return"
 return_expr = "ports.get(\"auth\").copied()"
 return_ty = "Option<u16>"
+
+[[snippet]]
+module = "l21_endpoint_describe"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["fn describe(&self) -> String", "Endpoint::new(\"127.0.0.1\", 443)"]
+wrapper = "run_fn_return"
+return_expr = "ep.describe()"
+return_ty = "String"
+
+[[snippet]]
+module = "l21_endpoint_into_host"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["fn into_host(self) -> String"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ep = Endpoint {"
+
+[[snippet]]
+module = "l21_tuple_endpoint_auth_event"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["struct Endpoint(&'static str, u16);", "AuthEvent::Revoked(9)"]
+wrapper = "run_fn_return"
+return_expr = "(ep.0, ep.1, label)"
+return_ty = "(&'static str, u16, String)"
+
+[[snippet]]
+module = "l21_packet_ref_mut_match"
+lesson = "01-structs-enums-and-adts.md"
+needles = ["Packet { id: code @ 400..=499, ref payload }", "ref mut payload"]
+wrapper = "run_fn_return"
+return_expr = "pkt.payload"
+return_ty = "String"
+
+[[snippet]]
+module = "l22_log_if_present"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["fn log_if_present<T, U>(first: &T, second: Option<U>)"]
+wrapper = "run_fn_return"
+return_expr = "super::extra::take_l2_lines()"
+return_ty = "Vec<String>"
+replacements = [
+  ["println!(\"first={first} | second={second:?}\");", "super::extra::record_l2_line(format!(\"first={first} | second={second:?}\"));"],
+]
+
+[[snippet]]
+module = "l22_config_error_from"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["enum ConfigError {", "fn parse_bind_addr(raw: &str) -> Result<(&str, u16), ConfigError>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"{:?}\", parse_bind_addr"
+
+[[snippet]]
+module = "l22_tag_default_method"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait Tag {", "impl Tag for Plain {}"]
+wrapper = "run_fn_return"
+return_expr = "(Plain.label(), Custom.label())"
+return_ty = "(&'static str, &'static str)"
+
+[[snippet]]
+module = "l22_scorable_blanket_report"
+lesson = "02-generics-and-trait-bounds.md"
+needles = ["trait Scorable {", "impl<T: Scorable> Report for T"]
+wrapper = "run_fn_return"
+return_expr = "(exam.raw(), exam.passed(), exam.summary())"
+return_ty = "(u32, bool, String)"
+
+[[snippet]]
+module = "l23_dyn_hasher_slice"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["struct ZeroHash;", "struct LenHash;"]
+wrapper = "run_fn_return"
+return_expr = "(list[0].digest(b\"aa\"), list[1].digest(b\"aa\"))"
+return_ty = "(u64, u64)"
+
+[[snippet]]
+module = "l23_supertrait_upcast"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["trait DetailedMetric: std::fmt::Debug", "let base: &dyn std::fmt::Debug = detailed;"]
+wrapper = "run_fn_return"
+return_expr = "(format!(\"{base:?}\"), detailed.value())"
+return_ty = "(String, u64)"
+
+[[snippet]]
+module = "l23_dyn_hasher_fat_pointer_size"
+lesson = "03-associated-types-and-trait-objects.md"
+needles = ["struct XorHash;", "std::mem::size_of::<&dyn Hasher>()"]
+wrapper = "run_fn_return"
+return_expr = "(std::mem::size_of::<&XorHash>(), std::mem::size_of::<&dyn Hasher>())"
+return_ty = "(usize, usize)"
+
+[[snippet]]
+module = "l24_box_dyn_rule_vec"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["trait Rule {", "Vec<Box<dyn Rule>>"]
+wrapper = "run_fn_return"
+return_expr = "(rules[0].name(), rules[1].name())"
+return_ty = "(&'static str, &'static str)"
+
+[[snippet]]
+module = "l24_guard_drop_order"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["struct Guard(&'static str);", "drop(first);"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let first = Guard(\"first\");"
+replacements = [
+  ["println!(\"drop {}\", self.0);", "super::extra::record_l2_line(format!(\"drop {}\", self.0));"],
+]
+
+[[snippet]]
+module = "l24_tree_weak_parent_node"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["struct Node {", "fn make_node(name: &'static str"]
+wrapper = "run_fn_return"
+return_expr = "child.parent.borrow().upgrade().unwrap().name"
+return_ty = "&'static str"
+
+[[snippet]]
+module = "l24_rc_strong_count_scope"
+lesson = "04-smart-pointers-and-interior-mutability.md"
+needles = ["let shared = std::rc::Rc::new(10);", "std::rc::Rc::strong_count(&shared)"]
+wrapper = "run_fn_return"
+return_expr = "super::extra::take_l2_lines()"
+return_ty = "Vec<String>"
+replacements = [
+  ["println!(\"1) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"1) {}\", std::rc::Rc::strong_count(&shared)));"],
+  ["println!(\"2) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"2) {}\", std::rc::Rc::strong_count(&shared)));"],
+  ["println!(\"3) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"3) {}\", std::rc::Rc::strong_count(&shared)));"],
+]
+
+[[snippet]]
+module = "l25_vecn_array_from_fn"
+lesson = "05-iterators-and-closures.md"
+needles = ["std::array::from_fn(|i| self.vals[i] + rhs.vals[i])"]
+wrapper = "run_fn_return"
+return_expr = "sum_vec.vals"
+return_ty = "[f64; 2]"
+
+[[snippet]]
+module = "l25_disjoint_closure_capture"
+lesson = "05-iterators-and-closures.md"
+needles = ["let read_port = || cfg.port;", "let mut inc_copy = move ||"]
+wrapper = "run_fn_return"
+return_expr = "out"
+return_ty = "String"
+replacements = [
+  ["println!(\"inc={} | orig_count={count} | host={} port={}\", inc_copy(), cfg.host, read_port());", "let out = format!(\"inc={} | orig_count={count} | host={} port={}\", inc_copy(), cfg.host, read_port());"],
+]
+
+[[snippet]]
+module = "l25_hrtb_transform_local"
+lesson = "05-iterators-and-closures.md"
+needles = ["fn transform_local<F>(transform: F) -> String"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"cleaned={}\""
+
+[[snippet]]
+module = "l26b_cfg_host_result_builder"
+lesson = "06b-typestate-hardening-and-type-level-programming.md"
+needles = ["pub fn host(hostname: &str) -> Result<Builder<Set<String>>, Builder<Set<()>>>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"host={}\""
+
+[[snippet]]
+module = "l27_bounded_registry_entry_api"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["enum StoreError {", "struct BoundedRegistry {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut registry = BoundedRegistry::with_capacity(2);"
+
+[[snippet]]
+module = "l27_id_hasher_build_default"
+lesson = "07-collections-complexity-and-hashing.md"
+needles = ["struct IdHasher(u64);", "BuildHasherDefault<IdHasher>"]
+wrapper = "run_fn_return"
+return_expr = "workers.get(&101).copied()"
+return_ty = "Option<&'static str>"
+
