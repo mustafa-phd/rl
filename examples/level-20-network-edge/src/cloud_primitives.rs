@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
-use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPolicy};
+use ttl_store::{
+    BoundedTtlStore, CheckedMonotonicCounter, FutureDeadline, MonotonicWatermark, OverflowPolicy,
+};
 
 const DEFAULT_DLQ_CAPACITY: usize = 256;
 const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
@@ -157,7 +159,7 @@ pub struct EdgeQueue {
     dlq_capacity: usize,
     max_payload_bytes: usize,
     max_idempotency_key_bytes: usize,
-    next_id: u64,
+    next_id: CheckedMonotonicCounter,
     next_lease_token: u64,
     ack_seq: u64,
     clock: MonotonicWatermark,
@@ -193,7 +195,7 @@ impl EdgeQueue {
             dlq_capacity: dlq_capacity.max(1),
             max_payload_bytes: DEFAULT_QUEUE_MAX_PAYLOAD_BYTES,
             max_idempotency_key_bytes: DEFAULT_QUEUE_MAX_KEY_BYTES,
-            next_id: 1,
+            next_id: CheckedMonotonicCounter::new(1),
             next_lease_token: 0,
             ack_seq: 0,
             clock: MonotonicWatermark::new(),
@@ -264,8 +266,10 @@ impl EdgeQueue {
                 capacity: self.capacity,
             });
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self
+            .next_id
+            .try_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         let shared_key: Arc<str> = Arc::from(idempotency_key);
         self.idempotency_index.insert(Arc::clone(&shared_key));
         self.messages.insert(

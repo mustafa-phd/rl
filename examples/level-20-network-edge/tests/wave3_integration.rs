@@ -353,7 +353,7 @@ fn mqtt_wildcards_sys_guard_qos_and_acl_behave_per_spec() {
 
     let mut qos = MqttQosTracker::new();
     assert_eq!(
-        qos.publish(1, MqttQos::AtMostOnce0),
+        qos.publish(0, MqttQos::AtMostOnce0),
         Ok(MqttQosStage::Delivered)
     );
     assert_eq!(

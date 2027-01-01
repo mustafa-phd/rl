@@ -267,7 +267,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     );
     assert_eq!(store.watermark(), Some(1_000));
 
-    // 3) بعد صحة البصمة: فحص النطاق (بصفر تخصيص) والانتهاء وحماية تراجع الساعة والإلغاء
+    // 3) بعد صحة البصمة: فحص النطاق (بصفر تخصيص) والانتهاء دون تلويث العلامة المائية عند الرفض
     assert_eq!(
         store.verify(key.expose_once(), "admin:delete", 1_000),
         Err(ApiKeyError::MissingScope)
@@ -276,14 +276,16 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         store.verify(key.expose_once(), "invoices:read", 2_000),
         Err(ApiKeyError::Expired)
     );
-    assert_eq!(store.watermark(), Some(2_000));
-    // تراجع الساعة إلى 1_500 لا يُحيي المفتاح المنتهي عند 2_000.
     assert_eq!(
-        store.verify(key.expose_once(), "invoices:read", 1_500),
+        store.verify(key.expose_once(), "invoices:read", u64::MAX),
         Err(ApiKeyError::Expired)
     );
+    // جميع محاولات التحقق المرفوضة تحافظ على العلامة المائية دون تغيير.
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.prune_expired(u64::MAX), 0);
+    assert_eq!(store.watermark(), Some(1_000));
 
-    // 4) التحقق من سقف السعة وتقليم المنتهي مع احترام العلامة المائية الرتيبة
+    // 4) التحقق من سقف السعة وتقليم المنتهي مع احترام العلامة المائية الرتيبة وحارس الأفق
     let perm_key = store
         .issue(
             "sk_live",
@@ -294,6 +296,15 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             None,
         )
         .unwrap();
+    assert_eq!(
+        store.verify(perm_key.expose_once(), "admin:delete", u64::MAX),
+        Err(ApiKeyError::MissingScope)
+    );
+    assert_eq!(
+        store.verify(perm_key.expose_once(), "invoices:read", u64::MAX),
+        Err(ApiKeyError::ClockOverflow)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
     assert_eq!(
         store
             .issue(
@@ -307,14 +318,21 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
             .unwrap_err(),
         ApiKeyError::CapacityExceeded
     );
-    // حتى عند تمرير طابع قديم (1_500)، العلامة المائية الرتيبة (2_000) تقلّم المفتاح المنتهي.
-    assert_eq!(store.prune_expired(1_500), 1);
-    assert_eq!(store.len(), 1);
+    // التحقق الناجح للمفتاح الدائم عند 2_000 يقدّم العلامة المائية شرعيًا إلى 2_000.
     assert!(
         store
             .verify(perm_key.expose_once(), "invoices:read", 2_000)
             .is_ok()
     );
+    assert_eq!(store.watermark(), Some(2_000));
+    // تراجع الساعة إلى 1_500 لا يُحيي المفتاح المنتهي عند 2_000.
+    assert_eq!(
+        store.verify(key.expose_once(), "invoices:read", 1_500),
+        Err(ApiKeyError::Expired)
+    );
+    // حتى عند تمرير طابع قديم (1_500)، العلامة المائية الرتيبة (2_000) تقلّم المفتاح المنتهي.
+    assert_eq!(store.prune_expired(1_500), 1);
+    assert_eq!(store.len(), 1);
 
     store.revoke("k-perm").unwrap();
     let forged_perm = format!("sk_live_k-perm_{SECRET_BAD}");
@@ -323,9 +341,10 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
         Err(ApiKeyError::InvalidKey)
     );
     assert_eq!(
-        store.verify(perm_key.expose_once(), "invoices:read", 1_000),
+        store.verify(perm_key.expose_once(), "invoices:read", u64::MAX),
         Err(ApiKeyError::Revoked)
     );
+    assert_eq!(store.watermark(), Some(2_000));
 }
 
 #[test]

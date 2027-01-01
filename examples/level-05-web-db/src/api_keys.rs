@@ -18,8 +18,10 @@ use token_primitives::{
     base64url_decoded_len_validated, base64url_encode_into, compute_hs256_mac_pae,
     constant_time_dummy_digest_eq,
 };
-use ttl_store::keyed::KeyedTtlStore;
-use ttl_store::{AtomicMonotonicWatermark, OverflowPolicy, PendingAtomicWatermarkGuard, TtlEntry};
+use ttl_store::{
+    AtomicMonotonicWatermark, OverflowPolicy, PendingAtomicWatermarkGuard as WatermarkGuard,
+    TtlEntry, keyed::KeyedTtlStore,
+};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::key_domains::ApiKeyDomain;
@@ -339,8 +341,9 @@ impl ApiKeyStore {
 
     /// يقلّم جميع المفاتيح المنتهية صلاحيتها عند اللحظة `now_unix` بزمن `O(k log n)` ويعيد عدد السجلات المُزالة.
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        let effective_now = self.clock_watermark.observe(now_unix);
-        self.records.prune_expired(effective_now)
+        self.clock_watermark
+            .try_observe_with_horizon(now_unix, 1)
+            .map_or(0, |effective_now| self.records.prune_expired(effective_now))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -354,10 +357,11 @@ impl ApiKeyStore {
         expires_at_unix: Option<u64>,
         now_unix: Option<u64>,
     ) -> Result<IssuedApiKey, ApiKeyError> {
-        let staged = now_unix.map(|t| self.clock_watermark.stage(t));
-        let eff_now = staged
-            .as_ref()
-            .map(PendingAtomicWatermarkGuard::effective_now);
+        let staged = now_unix
+            .map(|t| self.clock_watermark.try_stage_with_horizon(t, 1))
+            .transpose()
+            .map_err(|_| ApiKeyError::ClockOverflow)?;
+        let eff_now = staged.as_ref().map(WatermarkGuard::effective_now);
         if let Some(now) = eff_now
             && expires_at_unix.is_some_and(|exp| exp <= now)
         {
@@ -399,7 +403,7 @@ impl ApiKeyStore {
             Some(now) => self.records.entry_live(key_id_str, now),
             None => self.records.entry(key_id_str),
         };
-        let _ = match entry {
+        match entry {
             TtlEntry::Occupied(_) => return Err(ApiKeyError::DuplicateKeyId),
             TtlEntry::Vacant(v) => match expires_at_unix {
                 Some(exp) => v.insert(record, exp),
@@ -408,10 +412,10 @@ impl ApiKeyStore {
             .map_err(|_| ApiKeyError::CapacityExceeded)?,
         };
         if let Some(guard) = staged {
-            let _ = guard.commit();
+            guard.commit();
         }
         let mut raw_key =
-            String::with_capacity(env_str.len() + 1 + key_id_str.len() + 1 + secret_b64.len());
+            String::with_capacity(env_str.len() + key_id_str.len() + secret_b64.len() + 2);
         raw_key.push_str(env_str);
         raw_key.push('_');
         raw_key.push_str(key_id_str);
@@ -488,12 +492,13 @@ impl ApiKeyStore {
         if !bool::from(candidate.ct_eq(&record.digest)) || record.env_prefix != parsed.env_prefix {
             return Err(ApiKeyError::InvalidKey);
         }
-        let effective_now = self.clock_watermark.observe(now_unix);
+        let staged = self.clock_watermark.stage(now_unix);
+        let eff = staged.effective_now();
         match record.status {
             ApiKeyStatus::Revoked => return Err(ApiKeyError::Revoked),
-            ApiKeyStatus::Active { expires_at_unix }
-                if expires_at_unix.is_some_and(|exp| effective_now >= exp) =>
-            {
+            ApiKeyStatus::Active {
+                expires_at_unix: Some(exp),
+            } if eff >= exp => {
                 return Err(ApiKeyError::Expired);
             }
             ApiKeyStatus::Active { .. } => {}
@@ -501,6 +506,9 @@ impl ApiKeyStore {
         if !record.scopes.contains(required_scope) {
             return Err(ApiKeyError::MissingScope);
         }
+        staged
+            .try_commit_with_horizon(1)
+            .map_err(|_| ApiKeyError::ClockOverflow)?;
         Ok(VerifiedApiKey {
             key_id: &record.key_id,
             owner_id: &record.owner_id,
@@ -543,10 +551,7 @@ impl ApiKeyStore {
                 }
                 ApiKeyStatus::Active { .. } => {}
             }
-            if self
-                .records
-                .contains_live(parsed_new_id.as_str(), candidate)
-            {
+            if self.records.contains_live(new_key_id, candidate) {
                 return Err(ApiKeyError::DuplicateKeyId);
             }
             (
