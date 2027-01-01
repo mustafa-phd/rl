@@ -146,6 +146,12 @@ _CONTEXT_CALQUE_RULE_STEMS: dict[str, tuple[str, ...]] = {
     "thread-wire-calque": ("سلك", "أسلاك", "اسلاك"),
     "wrapper-calque": ("غلاف", "مغلف"),
     "compiler-calque": ("مصرف",),
+    "mutex-calque": ("قفل",),
+    "sanitizer-medical-calque": ("معقم", "مطهر"),
+    "closure-shutdown-calque": ("إغلاق", "اغلاق"),
+    "pepper-seasoning-calque": ("تتبيل",),
+    "vlan-peeling-calque": ("تقشير",),
+    "tatweel-backtick-hybrid": ("ـ",),
 }
 _CONTEXT_CALQUE_ALL_STEMS: tuple[str, ...] = tuple(
     stem for stems in _CONTEXT_CALQUE_RULE_STEMS.values() for stem in stems
@@ -254,9 +260,13 @@ def _check_arabic_terminology_text(
     prose_only = normalize_arabic_diacritics(
         HTTP_URL_STRIP_RE.sub(" ", _strip_non_arabic_inline_code(text))
     )
+    raw_no_urls = HTTP_URL_STRIP_RE.sub(" ", norm_text)
     for rule in CONTEXT_AWARE_CALQUE_RULES:
+        if rule.exclude_path_prefixes and rel_posix.startswith(rule.exclude_path_prefixes):
+            continue
+        target = raw_no_urls if rule.match_raw_inline_code else prose_only
         stems = _CONTEXT_CALQUE_RULE_STEMS.get(rule.name)
-        if stems is not None and not any(s in prose_only for s in stems):
+        if stems is not None and not any(s in target for s in stems):
             continue
         if fenced_kind in ("text", "bash_comment"):
             if rule.scope != SCOPE_MARKDOWN_AND_FENCED_BLOCKS:
@@ -267,7 +277,7 @@ def _check_arabic_terminology_text(
                 SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
             ):
                 continue
-        if rule.pattern.search(prose_only):
+        if rule.pattern.search(target):
             if rule.allow_context is not None and rule.allow_context.search(norm_text):
                 continue
             errors.append(

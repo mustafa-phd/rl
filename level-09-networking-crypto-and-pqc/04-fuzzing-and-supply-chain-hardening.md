@@ -144,7 +144,7 @@ println!("differential oracle matched 5 boundary samples");
 ويتوقف التشبيه بعد انتهاء البناء، حيث تتولى **قائمة مكونات البرمجيات (`SBOM` — Software Bill of Materials)** وإثباتات **مستويات أمان سلسلة التوريد (`SLSA` — Supply-chain Levels for Software Artifacts)** و `Sigstore` في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) مرحلة ما بعد البناء.
 
 - **حدود الملكية:** يغطّي هذا الدرس (`9.4`) الاختبار العشوائي ونظافة سلسلة التوريد **أثناء التطوير والبناء**.
-- **ترابط الاختبار والتطهير:** يكمّل [3.3](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) و [3.6](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) و [7.5 مُطهّرات الذاكرة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
+- **ترابط الاختبار وفحص الذاكرة:** يكمّل [3.3](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) و [3.6](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) و [7.5 فاحصات الذاكرة والخيوط](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
 - **ترابط التحقّق وما بعد البناء:** يمهّد لـ [12.1 `proptest`](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) و [11.5 `SBOM`/`SLSA`](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 | الأداة / الضابط | ماذا تحمي منه بدقة؟ | آلية العمل ومتى تُشغَّل؟ |
@@ -197,7 +197,7 @@ fn bypass() {
 ## خطأ شائع
 
 > **الخطأ:** تشغيل `cargo-fuzz` لثوانٍ ثم حذف `corpus/` و `fuzz/artifacts/crash-*` دون تحويلها لاختبارات تراجع، أو افتراض أن `cargo check` على مشروع غير موثوق لا يُنفّذ شيفرة.
-> **التصحيح:** قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى `#[test]` دائم، ولا تبنِ مشاريع غير موثوقة خارج حاوية معزولة لأن `cargo check` ينفّذ `build.rs` و `proc-macro`.
+> **التصحيح:** قلّص مجموعة العينات (`Corpus`) بـ `cmin` وحوّل كل عطل بعد `tmin` إلى `#[test]` دائم، ولا تبنِ مشاريع غير موثوقة خارج حاوية معزولة لأن `cargo check` ينفّذ `build.rs` و `proc-macro`.
 
 ## توقّع النتيجة
 
@@ -251,9 +251,9 @@ println!("hardened frame parser + fuzz regressions ok");
 
 ---
 
-## ملحق التحصين الإنتاجي: أوامر `Fuzzing`، سياسات `CI`، مُطهّرات الذاكرة، والبناء القابل لإعادة الإنتاج (اختياري ويمكن تخطيه في القراءة الأولى)
+## ملحق التحصين الإنتاجي: أوامر `Fuzzing`، سياسات `CI`، فاحصات الذاكرة والخيوط، والبناء القابل لإعادة الإنتاج (اختياري ويمكن تخطيه في القراءة الأولى)
 
-> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يضمّ ملفات `deny.toml` و `cargo-vet` وأوامر `cargo-fuzz`/`cargo-afl` الكاملة واختراق جدار **رمز المصادقة (`MAC` — Message Authentication Code)** ومُطهّرات الذاكرة والبناء القابل لإعادة الإنتاج.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يضمّ ملفات `deny.toml` و `cargo-vet` وأوامر `cargo-fuzz`/`cargo-afl` الكاملة واختراق جدار **رمز المصادقة (`MAC` — Message Authentication Code)** وفاحصات الذاكرة والخيوط والبناء القابل لإعادة الإنتاج.
 
 ### 1. سياسات `deny.toml` و `cargo-vet` ومقارنة `cargo-fuzz` بـ `cargo-afl`
 
@@ -306,13 +306,13 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 | المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
 | --- | --- | --- |
 | **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** (ويحتاج `nightly` فقط عند إضافة `-Z sanitizer`) |
-| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و**مُطهّر العناوين (`ASan` — AddressSanitizer)** في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى (`-M`/`-S`) وتقليص `cmin`/`tmin` |
+| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و**فاحص العناوين (`ASan` — AddressSanitizer)** في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى (`-M`/`-S`) وتقليص `cmin`/`tmin` |
 
-### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
+### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) وفاحصات الذاكرة والخيوط (`Sanitizers`)
 
-- **اختراق جدار الـ `MAC` (*Message Authentication Code*):** في توقيع الويب `JWS HS256` والرموز الأمنية `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
-- **مُطهّرات الذاكرة والتزامن (`Sanitizers`) في `rustc`:** يوفّر `rustc` (على `nightly`) كلًا من **`ASan`** (مفعَّل افتراضيًا في `cargo-fuzz`) لأخطاء الذاكرة في `unsafe` وواجهة الدوال الأجنبية `FFI`، و **`MSan`** لقراءة الذاكرة غير المهيَّأة، و **`LSan`** لتسريبات الذاكرة، و **`TSan`** أو **`loom`** لسباقات البيانات المتزامنة (مع ملاحظة أن نموذج الذاكرة في `loom` دقيق لـ `Relaxed`/`Acquire`/`Release`/`AcqRel` لكنه لا يُنمذج دلالات الترتيب الكلّي لـ `SeqCst` بشكل كامل في جميع التداخلات).
-- **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم مُفسّر Rust الرسمي **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر **مُطهّر السلوك غير المعرّف (`UBSan` — *UndefinedBehaviorSanitizer*)** على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
+- **اختراق جدار رمز المصادقة (`MAC` — *Message Authentication Code*):** في توقيع الويب `JWS HS256` والرموز الأمنية `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
+- **فاحصات الذاكرة والخيوط (`Sanitizers`) في `rustc`:** يوفّر `rustc` (على `nightly`) كلًا من **`ASan`** (مفعَّل افتراضيًا في `cargo-fuzz`) لأخطاء الذاكرة في `unsafe` وواجهة الدوال الأجنبية `FFI`، و **`MSan`** لقراءة الذاكرة غير المهيَّأة، و **`LSan`** لتسريبات الذاكرة، و **`TSan`** أو **`loom`** لسباقات البيانات المتزامنة (مع ملاحظة أن نموذج الذاكرة في `loom` دقيق لـ `Relaxed`/`Acquire`/`Release`/`AcqRel` لكنه لا يُنمذج دلالات الترتيب الكلّي لـ `SeqCst` بشكل كامل في جميع التداخلات).
+- **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم مُفسّر Rust الرسمي **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر **فاحص السلوك غير المعرّف (`UBSan` — *UndefinedBehaviorSanitizer*)** على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
 ### 3. العروض المستعارة، إعادة استخدام مخازن المسودة، وميزانيات التخصيص الصادقة
@@ -346,7 +346,7 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 
 ---
 
-- اجمع بين أهداف **`&[u8]`** و **`#[derive(Arbitrary)]`** و **الاختبار التفاضلي** مع `-dict=` و `ASan` و `overflow-checks = true`، ثم قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى اختبار تراجع دائم.
+- اجمع بين أهداف **`&[u8]`** و **`#[derive(Arbitrary)]`** و **الاختبار التفاضلي** مع `-dict=` و `ASan` و `overflow-checks = true`، ثم قلّص مجموعة العينات (`Corpus`) بـ `cmin` وحوّل كل عطل بعد `tmin` إلى اختبار تراجع دائم.
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
 - أنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و `$PWD` و `$CARGO_HOME` مع تثبيت `rustc` والهدف و `--locked`)، وانتقل إلى [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) لتوثيق ما بعد البناء (`SBOM`/`SLSA`/`Sigstore`).
 

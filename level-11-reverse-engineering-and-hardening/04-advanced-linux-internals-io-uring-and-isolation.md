@@ -101,7 +101,7 @@ fn read_with_uring() -> std::io::Result<()> {
 }
 ```
 
-**ماذا يحدث لو أُلغي الـ `Future` قبل انتهاء القراءة؟** ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)`، وحتى عند الإلغاء تُبقيه بيئة التشغيل حيًا في جدول العمليات المعلّقة حتى تعيد النواة `CQE`، وعند الإتمام يعود `(res, buf)` لقراءة `&buf[..count]` بأمان.
+**ماذا يحدث لو أُلغيت العملية المؤجّلة (`Future`) قبل انتهاء القراءة؟** ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)`، وحتى عند الإلغاء تُبقيه بيئة التشغيل حيًا في جدول العمليات المعلّقة حتى تعيد النواة `CQE`، وعند الإتمام يعود `(res, buf)` لقراءة `&buf[..count]` بأمان.
 
 ---
 
@@ -478,7 +478,7 @@ assert_eq!(collect_bounded_syscalls(&["READ"]), Err(SyscallListError::InvalidSys
 
 ---
 
-- اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع `Use-After-Free` عند إلغاء الـ `Future`، واحظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة.
+- اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع `Use-After-Free` عند إلغاء العملية المؤجّلة (`Future`)، واحظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة.
 - اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/`Landlock`**.
 - احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` وحصّن سياسات العزل بـ `BoundedSyscallSet` و`#[serde(deny_unknown_fields)]` وفحص `validate_baseline` أحادي المرور بلا `.expect()`.
 

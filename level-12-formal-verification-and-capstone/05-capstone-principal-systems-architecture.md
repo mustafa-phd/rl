@@ -634,7 +634,7 @@ fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
 ```
 
 يضمن قيد `F: Send + 'static` إمكانية نقل المعالج إلى مهمة `tokio::spawn` مستقلة بلا مراجع قصيرة العمر، بينما يضمن `Fut: Send` سلامة تنقّل المستقبل الناتج بين خيوط المجدول عبر نقاط `.await`.
-- **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير الـ `Mutex` لمنع ضياع الإشعار:
+- **التثبيت (`Pin`) ومنع `Lost Wakeup`:** يسجّل `Notified` عنوانه في قائمة داخلية؛ لذا يثبّته `tokio::pin!(notified)` على المكدس ويفعّله `notified.as_mut().enable()` **قبل** تحرير قفل `Mutex` لمنع ضياع الإشعار:
 
 ```rust
 // [خارجي: نمط منع Lost Wakeup في examples/level-12-verification/src/service.rs (يتطلب tokio)]

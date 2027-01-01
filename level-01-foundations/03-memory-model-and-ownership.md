@@ -192,7 +192,7 @@ println!("total={total}, remaining={}, last={last}", services.len());
 3. **تصفير الأسرار (`Zeroizing Secrets`):** تحرير `String` أو `Vec<u8>` يعيد الذاكرة للمخصّص **دون مسح بايتاتها**؛ استخدم حزمة `zeroize` للأسرار (نفصّلها في [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)).
 4. **استدعاء `drop` غير المجدي:** استدعاء `drop(x)` على نوع `Copy` أو مرجع لا يحرّر الأصل، ويلتقطه `rustc` بتحذيرَي `dropping_copy_types` و`dropping_references`.
 
-### ب) لماذا الـ `Stack` أسرع من الـ `Heap` عتاديًا؟
+### ب) لماذا المكدّس (`Stack`) أسرع من الكومة (`Heap`) عتاديًا؟
 
 يوضّح الجدول التالي الفارق الهائل في زمن الوصول عبر طبقات الذاكرة العتادية، وهو السبب الجذري لسرعة بيانات المكدّس المتلاصقة مقارنةً بالكومة:
 

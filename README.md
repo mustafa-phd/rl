@@ -36,7 +36,7 @@
 | **4. التزامن، الذرّيات، Tokio، والإجماع** | 7 | 36–46 ساعة | 3.5–4 أسابيع |
 | **5. واجهات الويب، الاستدعاء البعيد `gRPC`، وقواعد البيانات** | 8 | 34–46 ساعة | 3.5–4 أسابيع |
 | **6. أمن الويب والتطبيقات ومصفوفة OWASP** | 12 | 48–60 ساعة | 4–5 أسابيع |
-| **7. `unsafe`، FFI، Miri، والمعقّمات** | 6 | 28–36 ساعة | 3 أسابيع |
+| **7. `unsafe`، FFI، Miri، وفاحصات الذاكرة والخيوط** | 6 | 28–36 ساعة | 3 أسابيع |
 | **8. الأداء، التحليل (`Profiling`)، والمعالجة المتجهية `SIMD`** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
 | **9. الشبكات الثنائية، والتشفير المقاوم للكم `PQC`** | 6 | 26–34 ساعة | 2.5–3 أسابيع |
 | **10. أنظمة التشغيل، `no_std`، وبرامج النواة `eBPF`** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
@@ -172,12 +172,12 @@
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرسين 6.1ب–6.1ج) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
-### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
+### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، وفاحصات الذاكرة والخيوط ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
 1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (تحسين المؤشر الصفري `NPO` والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety
 2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance وواجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`)، `&raw mut`، و `UnsafeCell<T>`
 3. [7.3 التكامل مع C و ABI](level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — الواجهة الثنائية للتطبيق (`unsafe extern "C"` و`#[repr(C)]`)، `CStr`/`CString`، المقابض المعتمة (`OpaqueHandle`)، فك ترميز التعداد بـ `TryFrom`، ردود النداء (`Option<extern "C" fn>`)، و`catch_unwind`
 4. [7.4 المخصصات المخصصة والتحقق بـ Miri](level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف السلوك غير المعرّف (`UB`) بـ `cargo miri`
-5. [7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة (`Core Dumps`)](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — معقّمات خلفية المترجم `LLVM` عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
+5. [7.5 فاحصات الذاكرة والخيوط (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة (`Core Dumps`)](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — فاحصات الذاكرة والخيوط في خلفية المترجم `LLVM` عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
 6. [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — `unsafe extern "C"` (`safe fn`/`unsafe fn`)، سمات `#[unsafe(no_mangle|export_name|link_section)]`، `unsafe_op_in_unsafe_fn`، `static_mut_refs` و `&raw`، `std::env::set_var`/`remove_var`، وارتداد النوع `!`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 7](level-07-unsafe-ffi-and-miri/README.md) · المشروع المرجعي: [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) · مختبر البداية: [`exercises/ex-07-unsafe-ffi/`](exercises/ex-07-unsafe-ffi/)

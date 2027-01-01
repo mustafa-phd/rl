@@ -394,12 +394,12 @@ pub unsafe extern "C" fn rust_add_checked(lhs: c_int, rhs: c_int, out: *mut c_in
 
 ---
 
-## ملحق: `#[repr(transparent)]`، إغلاقات `for<'a>`، `bindgen`/`cbindgen`، والأفخاخ الخمسة
+## ملحق: `#[repr(transparent)]`، الدوال المغلقة `for<'a>`، `bindgen`/`cbindgen`، والأفخاخ الخمسة
 
 ### 1. أنماط السلامة الستة وركائز نظام الأنواع على حدود FFI
 
 1. **فك التعدادات (`#[repr(i32)]`) و`bool` بـ `TryFrom` و`raw != 0`:** قبول `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث UB فوريًا إذا مرّر C قيمة غير صالحة.
-2. **إغلاقات الرتبة العليا `for<'a>` (HRTB):** تعني صيغة **`for<'a> FnOnce(&'a [u8]) -> R`** «إغلاق يعمل لأي عمر `'a` تختاره الدالة بنفسها» بدل أن يختاره المستدعي؛ فإرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (فيُرقّى إلى `'static` ويحدث UAF)، أما تمريره إلى إغلاق `for<'a>` فيمنع تهريب الشريحة للخارج وقت الترجمة (`E0521`).
+2. **الدوال المغلقة ذات قيود الرتبة العليا `for<'a>` (HRTB):** تعني صيغة **`for<'a> FnOnce(&'a [u8]) -> R`** «دالة مغلقة تعمل لأي عمر `'a` تختاره الدالة بنفسها» بدل أن يختاره المستدعي؛ فإرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (فيُرقّى إلى `'static` ويحدث UAF)، أما تمريره إلى دالة مغلقة بـ `for<'a>` فيمنع تهريب الشريحة للخارج وقت الترجمة (`E0521`).
 3. **قاعدة `(NULL, 0)` وفحص الطول:** افحص `count == 0` قبل `is_null()` و`ptr.is_aligned()` و`checked_mul(size_of::<T>()).is_some_and(|b| b <= isize::MAX as usize)` (لا تقارن بـ `<= Some(...)` لأن `None < Some(_)`!).
 
 نبدأ بتحويل تعداد C وقيمة `bool` الخام بأمان عبر `TryFrom<c_int>` و`raw != 0`:
@@ -426,7 +426,7 @@ impl TryFrom<std::ffi::c_int> for CodecMode {
 
 استقبال `c_int` وتحويله عبر `TryFrom` يغلق باب `UB` عند وصول قيمة غير معروفة من C؛ وللسبب نفسه نُحوّل `bool` الخام من C عبر `raw != 0` بدل افتراض أن البايت يقتصر على `0` أو `1`.
 
-وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:
+وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع دالة مغلقة من نوع `for<'a>` لحصر عمر الشريحة:
 
 ```rust,lib
 use std::{mem::size_of, slice};
@@ -464,7 +464,7 @@ pub unsafe fn with_c_u16_samples<R>(
 }
 ```
 
-اعتراض `count == 0` أولًا يمنع تمرير `NULL` إلى `slice::from_raw_parts`، وتفصل متغيّرات `SliceBoundaryError` بوضوح بين المؤشّر الصفري (`NullPointer`) وسوء المحاذاة (`UnalignedPointer`) وفيضان الحجم (`LengthOverflow`)، بينما يحصر الإغلاق `for<'a>` عمر الشريحة داخل `callback` فيرفض المترجم تهريبها إلى الخارج.
+اعتراض `count == 0` أولًا يمنع تمرير `NULL` إلى `slice::from_raw_parts`، وتفصل متغيّرات `SliceBoundaryError` بوضوح بين المؤشّر الصفري (`NullPointer`) وسوء المحاذاة (`UnalignedPointer`) وفيضان الحجم (`LengthOverflow`)، بينما تحصر الدالة المغلقة `for<'a>` عمر الشريحة داخل `callback` فيرفض المترجم تهريبها إلى الخارج.
 
 4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
@@ -580,7 +580,7 @@ cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 ---
 
 - واجهة FFI السليمة تجمع: `#[repr(C)]` + `unsafe extern "C"` مع `# Safety` + `CStr`/`CString` + فحص `null` و`pointer::is_aligned()` (`FFI_ERR_UNALIGNED`) و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + احتواء الذعر بـ `catch_unwind` و`extern "C-unwind"` لردود النداء.
-- أغلق مدد الصلاحية غير المقيّدة بإغلاق الرتبة العليا **`for<'a> FnOnce(&'a [u8]) -> R`**، وغلّف المقابض المعتمة بـ **`#[repr(transparent)]`** حول `NonNull` مع `Drop` وNPO.
+- قيّد مدد الصلاحية غير المحصورة عبر دالة مغلقة بقيود الرتبة العليا **`for<'a> FnOnce(&'a [u8]) -> R`**، وغلّف المقابض المعتمة بـ **`#[repr(transparent)]`** حول `NonNull` مع `Drop` وNPO.
 - حرّر كل ذاكرة في الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، وولّد التواقيع آليًا بـ `bindgen`/`cbindgen`.
 
 **المصادر:** [The Rustonomicon (FFI)](https://doc.rust-lang.org/nomicon/)، [The Rust Reference (ABI)](https://doc.rust-lang.org/reference/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [7.2 الترادف ونموذج Stacked/Tree Borrows](02-aliasing-and-stacked-borrows.md) | **التالي:** [7.4 المخصصات المخصصة والتحقق بـ Miri](04-custom-allocators-and-miri.md) | **الدليل:** [دليل المستوى](./README.md)

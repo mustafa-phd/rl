@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` وإعادة التوجيه المفتوحة ← اجتياز المسار في العميل (`CSPT`) وتلوّث المعاملات (`HPP`/`SSPP`) ← تحصين `Webhooks` بسمة `MacVerifier` المعمَّمة وتوقيع داخلي مسبوق بالطول ومنع الإعادة ← ماسح `GraphQL` الواعي بالرموز وحدّ العمق (رفض عمق 31) ← تفويض الحقول بـ `ActorContext` والتكلفة الضربية ← ملحق التحصين المتقدّم.
 
-> **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** ودفاعات الـ `Webhooks` والتوجيه؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader`.
+> **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** ودفاعات إشعارات `Webhooks` والتوجيه؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader`.
 
 - **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري وتفويض الحقول على [`document/`](../examples/graphql-guard-primitives/src/document/) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) و[`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs).
 - **مدقّق إشعارات الويب وإعادة التوجيه والمختبر:** راجع `WebhookVerifier` في [`webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) و[`redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs)، وطبّق `validate_safe_redirect` (`RedirectError`) و`check_graphql_budget` في [`ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
@@ -243,10 +243,10 @@ assert_eq!(
 
 ## 3. مثال عملي: تحصين إشعارات الويب (`Webhooks`): حساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) داخليًا ومنع الإعادة
 
-**لماذا تُخترَق معظم بوابات الـ `Webhooks`؟**
+**لماذا تُخترَق معظم بوابات إشعارات `Webhooks`؟**
 1. **تمرير التوقيع المتوقَّع كمعامل من المستدعي:** خطأ كارثي يفرغ التحقق من مضمونه. يجب أن **يحتفظ المدقّق بالسرّ داخليًا** ويحسب التوقيع المتوقَّع بنفسه ثم يقارنه بزمن ثابت مع التوقيع الوارد.
 2. **تصادم الحدود بلا تأطير بالطول:** لصق `nonce` و`body` بلا أطوال يجعل `"ab" + "c"` يطابق `"a" + "bc"`. التأطير بـ 8 بايت لطول كل حقل (`u64::to_be_bytes()`) يمنع أي تصادم حدود.
-3. **إعادة تشغيل (`Replay Attack`) إشعار دفع قديم:** نتحقق من نافذة الطابع الزمني (`abs_diff`) ثم نسجّل الـ `nonce` مع إخلاء الرموز المنتهية.
+3. **إعادة تشغيل (`Replay Attack`) إشعار دفع قديم:** نتحقق من نافذة الطابع الزمني (`abs_diff`) ثم نسجّل الرقم غير المتكرر (`nonce`) مع إخلاء الرموز المنتهية.
 
 نفصل البوابة إلى مرحلتين متدرّجتين: **المرحلة 1 — التأطير بالطول وحساب `HMAC-SHA256` داخليًا** داخل `HmacSha256Verifier` دون تمرير أي توقيع متوقَّع من المستدعي:
 
@@ -292,9 +292,9 @@ impl MacVerifier for HmacSha256Verifier {
 يمنع التأطير بـ `u64::to_be_bytes()` تصادم حدود `nonce` و`body`، ويحفظ `HmacSha256Verifier` السرّ داخليًا ويقارن التوقيع بزمن ثابت عبر `ct_eq`.
 
 لكن التوقيع الصحيح وحده لا يمنع مهاجمًا من إعادة إرسال إشعار دفع قديم صحيح التوقيع مرّةً ثانية.
-لذلك نبني فوق `MacVerifier` حارسًا يفحص نافذة الطابع الزمني ويتحقق من التوقيع **قبل** لمس جدول الـ `nonce` حتى لا يستنزف مهاجم الذاكرة بتواقيع مزوّرة.
+لذلك نبني فوق `MacVerifier` حارسًا يفحص نافذة الطابع الزمني ويتحقق من التوقيع **قبل** لمس جدول قيم `nonce` حتى لا يستنزف مهاجم الذاكرة بتواقيع مزوّرة.
 
-**المرحلة 2 — حارس منع الإعادة (`WebhookGuard<V: MacVerifier>`):** يتحقق من التوقيع أولًا ثم يخلي الرموز المنتهية (`*exp >= now_unix`) ويحفظ الـ `nonce` عبر `saturating_add`:
+**المرحلة 2 — حارس منع الإعادة (`WebhookGuard<V: MacVerifier>`):** يتحقق من التوقيع أولًا ثم يخلي الرموز المنتهية (`*exp >= now_unix`) ويحفظ قيمة `nonce` عبر `saturating_add`:
 
 ```rust,lib
 use std::collections::HashMap;
@@ -560,7 +560,7 @@ assert_eq!(
 
 ## خطأ شائع
 
-> **الخطأ:** تمرير `expected_sig` من المستدعي إلى مدقّق الـ `Webhook`، أو عدّ `{` الخام في `GraphQL` دون تخطي السلاسل وتعليقات `#`، أو تمرير `is_admin: bool` خام إلى محلّل الحقل.
+> **الخطأ:** تمرير `expected_sig` من المستدعي إلى مدقّق إشعارات `Webhook`، أو عدّ `{` الخام في `GraphQL` دون تخطي السلاسل وتعليقات `#`، أو تمرير `is_admin: bool` خام إلى محلّل الحقل.
 > **التصحيح:** احسب `HMAC-SHA256` داخليًا من السرّ المخزَّن، استخدم ماسح `GraphQL` واعيًا بالسلاسل والتعليقات يرفض عمق 31، ومرّر `&ActorContext` المختوم.
 
 ## توقّع النتيجة
@@ -692,13 +692,13 @@ assert_eq!(safe_relative_redirect("/%25252525252f", decode_percent_once), None);
 
 ### 2. بوابة `WebhookVerifier` الإنتاجية بـ `HMAC-SHA256` داخلي ومنع الإعادة الرتيب
 
-يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق الـ `nonce` المُعمّى داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
+يحفظ [`WebhookVerifier`](../examples/level-06-web-security/src/protocol/webhook.rs) السرّ داخليًا (`MinLenSecret<32>`)، ويحسب `HMAC-SHA256` على `(timestamp, nonce, raw_body)` المؤطّر بالطول ويقارن عبر `subtle::ConstantTimeEq`، ثم يوثّق قيمة `nonce` المُعمّاة داخل [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs).
 
-**لماذا لا يكفي مخزن مدة البقاء (`TTL`) الخام لمنع إعادة تشغيل الـ `Webhooks`؟** لأنه إذا تقدّمت ساعة الخادم وقُلّمت الـ `nonces` المنتهية، ثم حدث **تراجع في ساعة النظام (`NTP Clock Rollback`)** إلى داخل نافذة الحداثة السابقة، فسيقبل المخزن الخام إعادة الطلب نفسه وكأنه جديد!
+**لماذا لا يكفي مخزن مدة البقاء (`TTL`) الخام لمنع إعادة تشغيل إشعارات `Webhooks`؟** لأنه إذا تقدّمت ساعة الخادم وقُلّمت قيم `nonces` المنتهية، ثم حدث **تراجع في ساعة النظام (`NTP Clock Rollback`)** إلى داخل نافذة الحداثة السابقة، فسيقبل المخزن الخام إعادة الطلب نفسه وكأنه جديد!
 
 ولمنع ذلك مع تفادي **إفساد العلامة المائية**، لا تُقدِّم `WebhookVerifier::verify` العلامة المائية الرتيبة (`MonotonicWatermark`) قبل التأكّد من صلاحية الطلب كاملًا. فبعد التحقق من التوقيع، تحسب الوقت الفعّال المرحلي `effective_now` (أعلى قيمة بين العلامة المائية الحالية والوقت الوارد) وتفحص حداثة الطابع الزمني مقابل `effective_now` أولًا.
 
-وعند القبول الفعلي فقط يُسجَّل الـ `nonce` وتُثبَّت العلامة المائية؛ أما إذا فشل الطلب لكونه مُعادًا (`ReplayedNonce`) أو قديمًا (`StaleTimestamp`) أو عند امتلاء السعة (`NonceCapacityExceeded`) فتبقى العلامة المائية دون أي تعديل:
+وعند القبول الفعلي فقط تُسجَّل قيمة `nonce` وتُثبَّت العلامة المائية؛ أما إذا فشل الطلب لكونه مُعادًا (`ReplayedNonce`) أو قديمًا (`StaleTimestamp`) أو عند امتلاء السعة (`NonceCapacityExceeded`) فتبقى العلامة المائية دون أي تعديل:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]

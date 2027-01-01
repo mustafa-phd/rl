@@ -34,7 +34,7 @@ fn main() {
 **حدود الملكية والترابط المنهجي:**
 
 - **نطاق هذا الدرس (`12.1`):** يبني فوق اختبارات الوحدة والتكامل و `rustdoc` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) ليتخصص في **الاختبار الخصائصي (`proptest`)**.
-- **الاختبار العشوائي بالتغطية (`Fuzzing`):** مرجع `cargo-fuzz`/`AFL++` ودمجه مع المعقّمات في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
+- **الاختبار العشوائي بالتغطية (`Fuzzing`):** مرجع `cargo-fuzz`/`AFL++` ودمجه مع فاحصات الذاكرة والخيوط في [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 
 ```text
   طيف الضمان الرياضي في المستوى 12 (Verification Spectrum):
