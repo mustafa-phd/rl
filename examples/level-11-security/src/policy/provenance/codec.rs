@@ -103,7 +103,7 @@ fn read_len_prefixed_str_bounded<'a>(
     max_len: usize,
 ) -> Result<&'a str, PolicyViolation<'static>> {
     let len = read_u64_le(input)
-        .and_then(|n| usize::try_from(n).ok())
+        .and_then(|raw_len| usize::try_from(raw_len).ok())
         .ok_or(PolicyViolation::InvalidSignature)?;
     if len > max_len {
         return Err(PolicyViolation::ProvenanceFieldTooLarge {
@@ -115,17 +115,17 @@ fn read_len_prefixed_str_bounded<'a>(
     let (head, tail) = input
         .split_at_checked(len)
         .ok_or(PolicyViolation::InvalidSignature)?;
-    let s = std::str::from_utf8(head).map_err(|_| PolicyViolation::InvalidSignature)?;
+    let text = std::str::from_utf8(head).map_err(|_| PolicyViolation::InvalidSignature)?;
     *input = tail;
-    Ok(s)
+    Ok(text)
 }
 
 fn read_len_prefixed_str<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
     let len = usize::try_from(read_u64_le(input)?).ok()?;
     let (head, tail) = input.split_at_checked(len)?;
-    let s = std::str::from_utf8(head).ok()?;
+    let text = std::str::from_utf8(head).ok()?;
     *input = tail;
-    Some(s)
+    Some(text)
 }
 
 /// عرض مستعار صفري التخصيص لحمولة [`SlsaProvenance`] القانونية بعد التحقق التشفيري من التوقيع.

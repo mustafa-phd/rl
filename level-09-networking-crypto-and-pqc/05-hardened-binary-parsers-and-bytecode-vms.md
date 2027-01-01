@@ -187,7 +187,8 @@ assert_eq!(
     Err(HostEmitError::MissingCapability),
 );
 assert_eq!(host_emit(CAP_EMIT, &mut output, &mut output_len, 42), Ok(()));
-println!("emitted={} len={output_len}", output[0]); // emitted=42 len=1
+println!("emitted={} len={output_len}", output[0]);
+// emitted=42 len=1
 ```
 
 **لماذا نفحص `CAP_EMIT` قبل لمس المخزن؟** يتحقّق `host_emit` من الصلاحية أولًا ويعيد `HostEmitError::MissingCapability` عند غيابها، ثم يكتب داخل `[i64; 2]` عبر `get_mut(*output_len)` بلا تخصيص كومة وبلا `panic!` عند الامتلاء (`HostEmitError::OutputBufferFull`).

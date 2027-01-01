@@ -10,12 +10,12 @@ use super::types::{XmlTape, xml_tape_sink};
 /// تصنيف كتلة 64 بايت عبر المسار المحمول (إعادة استخدام `eq_mask_u64` من `scanner.rs`).
 #[inline]
 pub(super) fn classify_xml_64_portable(block: &[u8; 64]) -> XmlBlockMasks {
-    let mut m = XmlBlockMasks::default();
+    let mut masks = XmlBlockMasks::default();
     let (words, _) = block.as_chunks::<8>();
 
-    for (i, chunk) in words.iter().enumerate() {
+    for (word_idx, chunk) in words.iter().enumerate() {
         let word = u64::from_le_bytes(*chunk);
-        let shift = i * 8;
+        let shift = word_idx * 8;
 
         let lt = eq_mask_u64(word, b'<');
         let gt = eq_mask_u64(word, b'>');
@@ -29,18 +29,18 @@ pub(super) fn classify_xml_64_portable(block: &[u8; 64]) -> XmlBlockMasks {
         let squote = eq_mask_u64(word, b'\'');
         let dash = eq_mask_u64(word, b'-');
 
-        m.lt |= u64::from(lt) << shift;
-        m.gt |= u64::from(gt) << shift;
-        m.rbracket |= u64::from(rbracket) << shift;
-        m.dquote |= u64::from(dquote) << shift;
-        m.squote |= u64::from(squote) << shift;
-        m.dash |= u64::from(dash) << shift;
-        m.structural |= u64::from(
+        masks.lt |= u64::from(lt) << shift;
+        masks.gt |= u64::from(gt) << shift;
+        masks.rbracket |= u64::from(rbracket) << shift;
+        masks.dquote |= u64::from(dquote) << shift;
+        masks.squote |= u64::from(squote) << shift;
+        masks.dash |= u64::from(dash) << shift;
+        masks.structural |= u64::from(
             lt | gt | slash | bang | question | lbracket | rbracket | eq | dquote | squote | dash,
         ) << shift;
     }
 
-    m
+    masks
 }
 
 #[inline]
@@ -114,20 +114,26 @@ where
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn classify_64(chunk: &[u8; 64], t: &Avx2Tables) -> XmlBlockMasks {
+    fn classify_64(chunk: &[u8; 64], tables: &Avx2Tables) -> XmlBlockMasks {
         let (v0, v1) = crate::simd_ops::load_u8x64(chunk);
-        let structural =
-            crate::simd_ops::nibble_lut_mask_64(v0, v1, t.lo_tbl, t.hi_tbl, t.mask_0f, t.zero);
+        let structural = crate::simd_ops::nibble_lut_mask_64(
+            v0,
+            v1,
+            tables.lo_tbl,
+            tables.hi_tbl,
+            tables.mask_0f,
+            tables.zero,
+        );
         if structural == 0 {
             return XmlBlockMasks::default();
         }
         XmlBlockMasks {
-            lt: crate::simd_ops::eq_mask_64(v0, v1, t.v_lt),
-            gt: crate::simd_ops::eq_mask_64(v0, v1, t.v_gt),
-            rbracket: crate::simd_ops::eq_mask_64(v0, v1, t.v_rbracket),
-            dquote: crate::simd_ops::eq_mask_64(v0, v1, t.v_dquote),
-            squote: crate::simd_ops::eq_mask_64(v0, v1, t.v_squote),
-            dash: crate::simd_ops::eq_mask_64(v0, v1, t.v_dash),
+            lt: crate::simd_ops::eq_mask_64(v0, v1, tables.v_lt),
+            gt: crate::simd_ops::eq_mask_64(v0, v1, tables.v_gt),
+            rbracket: crate::simd_ops::eq_mask_64(v0, v1, tables.v_rbracket),
+            dquote: crate::simd_ops::eq_mask_64(v0, v1, tables.v_dquote),
+            squote: crate::simd_ops::eq_mask_64(v0, v1, tables.v_squote),
+            dash: crate::simd_ops::eq_mask_64(v0, v1, tables.v_dash),
             structural,
         }
     }
@@ -229,20 +235,27 @@ where
 
     #[target_feature(enable = "neon")]
     #[inline]
-    fn classify_64(chunk: &[u8; 64], t: &NeonTables) -> XmlBlockMasks {
+    fn classify_64(chunk: &[u8; 64], tables: &NeonTables) -> XmlBlockMasks {
         let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(chunk);
-        let structural =
-            crate::simd_ops::nibble_lut_mask_64(v0, v1, v2, v3, t.lo_tbl, t.hi_tbl, t.mask_0f);
+        let structural = crate::simd_ops::nibble_lut_mask_64(
+            v0,
+            v1,
+            v2,
+            v3,
+            tables.lo_tbl,
+            tables.hi_tbl,
+            tables.mask_0f,
+        );
         if structural == 0 {
             return XmlBlockMasks::default();
         }
         XmlBlockMasks {
-            lt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_lt),
-            gt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_gt),
-            rbracket: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_rbracket),
-            dquote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_dquote),
-            squote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_squote),
-            dash: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_dash),
+            lt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_lt),
+            gt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_gt),
+            rbracket: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_rbracket),
+            dquote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_dquote),
+            squote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_squote),
+            dash: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, tables.v_dash),
             structural,
         }
     }

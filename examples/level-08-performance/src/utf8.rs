@@ -106,8 +106,8 @@ impl Utf8State {
         let (words, tail) = block.as_chunks::<8>();
         let is_ascii = words
             .iter()
-            .all(|w| (u64::from_ne_bytes(*w) & 0x8080_8080_8080_8080) == 0)
-            && tail.iter().all(|&b| b < 0x80);
+            .all(|word| (u64::from_ne_bytes(*word) & 0x8080_8080_8080_8080) == 0)
+            && tail.iter().all(|&byte| byte < 0x80);
         if is_ascii {
             if self.is_incomplete() {
                 self.error |= TOO_SHORT;
@@ -126,8 +126,8 @@ impl Utf8State {
             }
             return;
         }
-        for &b in block {
-            self.check_byte(b);
+        for &byte in block {
+            self.check_byte(byte);
         }
     }
 
@@ -149,10 +149,10 @@ impl Utf8State {
         if let Some(last) = last_chunk
             && last.len() >= 3
         {
-            let n = last.len();
-            tail_state.prev3 = last[n - 3];
-            tail_state.prev2 = last[n - 2];
-            tail_state.prev1 = last[n - 1];
+            let len = last.len();
+            tail_state.prev3 = last[len - 3];
+            tail_state.prev2 = last[len - 2];
+            tail_state.prev1 = last[len - 1];
         }
         if !remainder.is_empty() {
             tail_state.check_block_portable(remainder);

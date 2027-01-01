@@ -102,19 +102,19 @@ pub const fn is_utf8_continuation(byte: u8) -> bool {
 /// جدول تصنيف ثابت (`256 B`) يحوّل كل بايت إلى فئته (`TokenClass`) في قراءة واحدة بلا تفرّع.
 const BYTE_CLASS_LUT: [TokenClass; 256] = {
     let mut lut = [TokenClass::Punctuation; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let b = i as u8;
-        lut[i] = if b >= 0x80 || b.is_ascii_alphabetic() || b == b'_' {
+    let mut idx = 0usize;
+    while idx < 256 {
+        let byte = idx as u8;
+        lut[idx] = if byte >= 0x80 || byte.is_ascii_alphabetic() || byte == b'_' {
             TokenClass::Word
-        } else if b.is_ascii_digit() {
+        } else if byte.is_ascii_digit() {
             TokenClass::Digit
-        } else if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+        } else if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
             TokenClass::Whitespace
         } else {
             TokenClass::Punctuation
         };
-        i += 1;
+        idx += 1;
     }
     lut
 };
@@ -135,9 +135,9 @@ fn tokenize_naive_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut
     let mut start = 0usize;
     let mut prev_class = classify_byte(input[0]);
 
-    for (pos, &b) in input.iter().enumerate().skip(1) {
-        let class = classify_byte(b);
-        if class != prev_class && !is_utf8_continuation(b) {
+    for (pos, &byte) in input.iter().enumerate().skip(1) {
+        let class = classify_byte(byte);
+        if class != prev_class && !is_utf8_continuation(byte) {
             out.push_span(classify_byte(input[start]), start, pos - start);
             start = pos;
         }
@@ -197,27 +197,27 @@ impl<'a, S: crate::SpanSink<PreTokenKind>> GigaState<'a, S> {
 
     /// المرحلة 1.5 (حساب `boundary_mask` مع الترحيل عبر الكتل) والمرحلة 2 (تغذية المصرف `SpanSink`).
     #[inline(always)]
-    fn process_masks(&mut self, m: ClassMasks64, valid_mask: u64, base: usize, input: &[u8]) {
+    fn process_masks(&mut self, masks: ClassMasks64, valid_mask: u64, base: usize, input: &[u8]) {
         // إزاحة كل قناع يسارًا بمقدار بت واحد مع إدخال البت 63 المرحَّل من الكتلة السابقة
-        let prev_word = (m.word << 1) | self.prev_word_bit;
-        let prev_digit = (m.digit << 1) | self.prev_digit_bit;
-        let prev_ws = (m.ws << 1) | self.prev_ws_bit;
-        let prev_punct = (m.punct << 1) | self.prev_punct_bit;
+        let prev_word = (masks.word << 1) | self.prev_word_bit;
+        let prev_digit = (masks.digit << 1) | self.prev_digit_bit;
+        let prev_ws = (masks.ws << 1) | self.prev_ws_bit;
+        let prev_punct = (masks.punct << 1) | self.prev_punct_bit;
 
         // ترحيل البت 63 للكتلة التالية بلا تفرّع
-        self.prev_word_bit = m.word >> 63;
-        self.prev_digit_bit = m.digit >> 63;
-        self.prev_ws_bit = m.ws >> 63;
-        self.prev_punct_bit = m.punct >> 63;
+        self.prev_word_bit = masks.word >> 63;
+        self.prev_digit_bit = masks.digit >> 63;
+        self.prev_ws_bit = masks.ws >> 63;
+        self.prev_punct_bit = masks.punct >> 63;
 
-        // أي انتقال بين فئتين مختلفتين يضيء البت المقابل؛ ونستبعد بايتات استمرار UTF-8 (`!m.cont`)
+        // أي انتقال بين فئتين مختلفتين يضيء البت المقابل؛ ونستبعد بايتات استمرار UTF-8 (`!masks.cont`)
         // لضمان عدم تقسيم أي نقطة UTF-8 متعددة البايتات أبدًا.
-        let class_change = (m.word ^ prev_word)
-            | (m.digit ^ prev_digit)
-            | (m.ws ^ prev_ws)
-            | (m.punct ^ prev_punct);
+        let class_change = (masks.word ^ prev_word)
+            | (masks.digit ^ prev_digit)
+            | (masks.ws ^ prev_ws)
+            | (masks.punct ^ prev_punct);
 
-        let mut boundary = (class_change & !m.cont) & valid_mask;
+        let mut boundary = (class_change & !masks.cont) & valid_mask;
         // البايت 0 في المدخل غير الفارغ يبدأ دائمًا أول رمز (حتى لو بدأ ببايت استمرار غير صالح).
         if base == 0 && valid_mask != 0 {
             boundary |= 1;

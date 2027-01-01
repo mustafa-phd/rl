@@ -340,9 +340,9 @@ mod arch_x86_64 {
     #[target_feature(enable = "pclmulqdq")]
     #[inline]
     fn prefix_xor_u64_pclmul(mask: u64) -> u64 {
-        let v = _mm_set_epi64x(0, mask as i64);
+        let vec = _mm_set_epi64x(0, mask as i64);
         let all_ones = _mm_set1_epi8(-1);
-        let res = _mm_clmulepi64_si128(v, all_ones, 0x00);
+        let res = _mm_clmulepi64_si128(vec, all_ones, 0x00);
         _mm_cvtsi128_si64(res) as u64
     }
 
@@ -470,9 +470,9 @@ mod arch_x86_64 {
     /// تخزين `__m256i` في مرجع مصفوفة حصرية `&mut [i32; 8]` (32 بايت) دون اشتراط محاذاة 32B.
     #[target_feature(enable = "avx2")]
     #[inline]
-    pub(crate) fn store_i32x8(dst: &mut [i32; 8], v: __m256i) {
+    pub(crate) fn store_i32x8(dst: &mut [i32; 8], vec: __m256i) {
         // SAFETY: `dst` مرجع حصري صالح للكتابة بحجم 32 بايت بالضبط، و `_mm256_storeu_si256` لا يشترط محاذاة 32B.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), vec) };
     }
 
     /// مقارنة 64 بايت (`v0`, `v1`) ببايت هدف مبثوث `target` وإرجاع قناع 64 بت.

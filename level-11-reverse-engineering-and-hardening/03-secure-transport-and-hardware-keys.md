@@ -90,6 +90,7 @@ fn main() -> Result<(), vault::VaultError> {
     let (vault, handle) = vault::HmacVault::provision(1, "tls", [0x11u8; 32])?;
     let sig = vault.sign(&handle, b"hello")?;
     println!("sig_len={}", sig.as_bytes().len());
+    // sig_len=32
     Ok(())
 }
 ```

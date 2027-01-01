@@ -86,14 +86,14 @@ impl ParticlesSoa {
 /// إنشاء مجموعة جُسَيمات حتمية للاختبار والقياس.
 pub fn sample_particles_aos(count: usize) -> Vec<ParticleAos> {
     (0..count)
-        .map(|i| {
-            let f = (i % 64) as f32;
+        .map(|idx| {
+            let coord_base = (idx % 64) as f32;
             ParticleAos {
-                x: f * 0.5,
-                y: f * 0.25,
-                vx: 1.0 + (i % 7) as f32 * 0.125,
-                vy: -0.5 + (i % 5) as f32 * 0.25,
-                mass: 1.0 + (i % 11) as f32,
+                x: coord_base * 0.5,
+                y: coord_base * 0.25,
+                vx: 1.0 + (idx % 7) as f32 * 0.125,
+                vy: -0.5 + (idx % 5) as f32 * 0.25,
+                mass: 1.0 + (idx % 11) as f32,
             }
         })
         .collect()
@@ -101,9 +101,9 @@ pub fn sample_particles_aos(count: usize) -> Vec<ParticleAos> {
 
 /// تحديث مواضع الجُسَيمات بنمط AoS (يحمّل الحقل غير المستخدَم `mass` داخل نفس سطور ذاكرة التخزين المؤقت).
 pub fn update_positions_aos(particles: &mut [ParticleAos], dt: f32) {
-    for p in particles {
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
+    for particle in particles {
+        particle.x += particle.vx * dt;
+        particle.y += particle.vy * dt;
     }
 }
 
@@ -158,13 +158,13 @@ impl CachePaddedCounters {
 
 /// زيادة عدّادَي `UnpaddedCounters` بشكل حتمي عبر خيطين متوازيين باستخدام `std::thread::scope` و `Ordering::Relaxed`.
 pub fn increment_unpadded_counters(counters: &UnpaddedCounters, iters: u64) -> (u64, u64) {
-    thread::scope(|s| {
-        s.spawn(|| {
+    thread::scope(|scope| {
+        scope.spawn(|| {
             for _ in 0..iters {
                 counters.a.fetch_add(1, Ordering::Relaxed);
             }
         });
-        s.spawn(|| {
+        scope.spawn(|| {
             for _ in 0..iters {
                 counters.b.fetch_add(1, Ordering::Relaxed);
             }
@@ -179,13 +179,13 @@ pub fn increment_unpadded_counters(counters: &UnpaddedCounters, iters: u64) -> (
 
 /// زيادة عدّادَي `CachePaddedCounters` بشكل حتمي عبر خيطين متوازيين باستخدام `std::thread::scope` و `Ordering::Relaxed`.
 pub fn increment_cache_padded_counters(counters: &CachePaddedCounters, iters: u64) -> (u64, u64) {
-    thread::scope(|s| {
-        s.spawn(|| {
+    thread::scope(|scope| {
+        scope.spawn(|| {
             for _ in 0..iters {
                 counters.a.value.fetch_add(1, Ordering::Relaxed);
             }
         });
-        s.spawn(|| {
+        scope.spawn(|| {
             for _ in 0..iters {
                 counters.b.value.fetch_add(1, Ordering::Relaxed);
             }
@@ -202,8 +202,8 @@ pub fn increment_cache_padded_counters(counters: &CachePaddedCounters, iters: u6
 pub fn format_batch_alloc(ids: &[u32]) -> usize {
     let mut total_bytes = 0;
     for &id in ids {
-        let s = format!("id={id}");
-        total_bytes += s.len();
+        let formatted = format!("id={id}");
+        total_bytes += formatted.len();
     }
     total_bytes
 }
@@ -223,11 +223,11 @@ pub fn format_batch_reuse(ids: &[u32]) -> usize {
 /// كتابة قائمة أرقام بصيغة CSV داخل مخزن معاد استخدامه دون تحرير سعته المحجوزة.
 pub fn append_csv(buf: &mut String, items: &[u32]) {
     buf.clear();
-    for (i, &n) in items.iter().enumerate() {
-        if i > 0 {
+    for (idx, &item) in items.iter().enumerate() {
+        if idx > 0 {
             buf.push(',');
         }
-        let _ = write!(buf, "{n}");
+        let _ = write!(buf, "{item}");
     }
 }
 
@@ -261,45 +261,49 @@ pub fn normalize_path(path: &str) -> Cow<'_, str> {
 }
 
 /// الضرب النقطي القياسي (Scalar) كخط أساس للمقارنة.
-pub fn dot_product_scalar(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
+pub fn dot_product_scalar(lhs: &[f32], rhs: &[f32]) -> f32 {
+    let len = lhs.len().min(rhs.len());
     let mut sum = 0.0f32;
-    for (&x, &y) in a[..n].iter().zip(&b[..n]) {
-        sum += x * y;
+    for (&left, &right) in lhs[..len].iter().zip(&rhs[..len]) {
+        sum += left * right;
     }
     sum
 }
 
 /// الضرب النقطي الصديق للتحويل التلقائي (**Auto-Vectorization**) باستخدام `as_chunks::<8>()` و 8 مجمّعات.
-pub fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let a = &a[..n];
-    let b = &b[..n];
+pub fn dot_product_auto_simd(lhs: &[f32], rhs: &[f32]) -> f32 {
+    let len = lhs.len().min(rhs.len());
+    let lhs = &lhs[..len];
+    let rhs = &rhs[..len];
 
     let mut acc = [0.0f32; 8];
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    let (a_chunks, a_rem) = lhs.as_chunks::<8>();
+    let (b_chunks, b_rem) = rhs.as_chunks::<8>();
 
     for (ac, bc) in a_chunks.iter().zip(b_chunks) {
-        for i in 0..8 {
-            acc[i] += ac[i] * bc[i];
+        for lane in 0..8 {
+            acc[lane] += ac[lane] * bc[lane];
         }
     }
 
-    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
+    let tail: f32 = a_rem
+        .iter()
+        .zip(b_rem)
+        .map(|(left, right)| left * right)
+        .sum();
 
     acc.into_iter().sum::<f32>() + tail
 }
 
 /// الضرب النقطي باستخدام SIMD محمول على Rust المستقر عبر `wide::f32x8`.
-pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
-    let n = a.len().min(b.len());
-    let a = &a[..n];
-    let b = &b[..n];
+pub fn dot_product_wide(lhs: &[f32], rhs: &[f32]) -> f32 {
+    let len = lhs.len().min(rhs.len());
+    let lhs = &lhs[..len];
+    let rhs = &rhs[..len];
 
     let mut acc = f32x8::ZERO;
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    let (a_chunks, a_rem) = lhs.as_chunks::<8>();
+    let (b_chunks, b_rem) = rhs.as_chunks::<8>();
 
     for (&ac, &bc) in a_chunks.iter().zip(b_chunks) {
         let va = f32x8::new(ac);
@@ -307,18 +311,22 @@ pub fn dot_product_wide(a: &[f32], b: &[f32]) -> f32 {
         acc += va * vb;
     }
 
-    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
+    let tail: f32 = a_rem
+        .iter()
+        .zip(b_rem)
+        .map(|(left, right)| left * right)
+        .sum();
 
     acc.reduce_add() + tail
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn add_i32x8_avx2(_token: simd_ops::Avx2Token, a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+fn add_i32x8_avx2(_token: simd_ops::Avx2Token, lhs: [i32; 8], rhs: [i32; 8]) -> [i32; 8] {
     use std::arch::x86_64::_mm256_add_epi32;
 
-    let va = simd_ops::load_i32x8(&a);
-    let vb = simd_ops::load_i32x8(&b);
+    let va = simd_ops::load_i32x8(&lhs);
+    let vb = simd_ops::load_i32x8(&rhs);
     let sum = _mm256_add_epi32(va, vb);
     let mut out = [0i32; 8];
     simd_ops::store_i32x8(&mut out, sum);
@@ -327,11 +335,11 @@ fn add_i32x8_avx2(_token: simd_ops::Avx2Token, a: [i32; 8], b: [i32; 8]) -> [i32
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+fn add_i32x8_neon(_token: simd_ops::NeonToken, lhs: [i32; 8], rhs: [i32; 8]) -> [i32; 8] {
     use std::arch::aarch64::vaddq_s32;
 
-    let (va0, va1) = simd_ops::load_i32x8(&a);
-    let (vb0, vb1) = simd_ops::load_i32x8(&b);
+    let (va0, va1) = simd_ops::load_i32x8(&lhs);
+    let (vb0, vb1) = simd_ops::load_i32x8(&rhs);
     let s0 = vaddq_s32(va0, vb0);
     let s1 = vaddq_s32(va1, vb1);
     let mut out = [0i32; 8];
@@ -351,30 +359,30 @@ fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32
 /// use level_08_performance::simd_ops;
 /// let _ = simd_ops::Avx2Token::summon();
 /// ```
-pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
+pub fn add_i32x8(lhs: [i32; 8], rhs: [i32; 8]) -> [i32; 8] {
     simd_ops::dispatch_simd!(
         avx2: simd_ops::kernels::add_i32x8_avx2,
         neon: simd_ops::kernels::add_i32x8_neon,
-        fallback: core::array::from_fn(|i| a[i].wrapping_add(b[i])),
-        args: (a, b)
+        fallback: core::array::from_fn(|lane| lhs[lane].wrapping_add(rhs[lane])),
+        args: (lhs, rhs)
     )
 }
 
 /// جمع شريحتَي `i32` قياسيًا (`wrapping_add`) كخط أساس ومسار احتياطي لجميع المعماريات.
-pub fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    let n = a.len().min(b.len()).min(out.len());
-    for ((&x, &y), dst) in a[..n].iter().zip(&b[..n]).zip(&mut out[..n]) {
-        *dst = x.wrapping_add(y);
+pub fn add_slices_i32_scalar(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
+    let len = lhs.len().min(rhs.len()).min(out.len());
+    for ((&left, &right), dst) in lhs[..len].iter().zip(&rhs[..len]).zip(&mut out[..len]) {
+        *dst = left.wrapping_add(right);
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn add_slices_i32_avx2(_token: simd_ops::Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+fn add_slices_i32_avx2(_token: simd_ops::Avx2Token, lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
     use std::arch::x86_64::_mm256_add_epi32;
 
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
+    let (a_chunks, a_rem) = lhs.as_chunks::<8>();
+    let (b_chunks, b_rem) = rhs.as_chunks::<8>();
     let (out_chunks, out_rem) = out.as_chunks_mut::<8>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
@@ -384,18 +392,18 @@ fn add_slices_i32_avx2(_token: simd_ops::Avx2Token, a: &[i32], b: &[i32], out: &
         simd_ops::store_i32x8(oc, sum);
     }
 
-    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
-        *dst = x.wrapping_add(y);
+    for ((&left, &right), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = left.wrapping_add(right);
     }
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-fn add_slices_i32_neon(_token: simd_ops::NeonToken, a: &[i32], b: &[i32], out: &mut [i32]) {
+fn add_slices_i32_neon(_token: simd_ops::NeonToken, lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
     use std::arch::aarch64::vaddq_s32;
 
-    let (a_chunks, a_rem) = a.as_chunks::<4>();
-    let (b_chunks, b_rem) = b.as_chunks::<4>();
+    let (a_chunks, a_rem) = lhs.as_chunks::<4>();
+    let (b_chunks, b_rem) = rhs.as_chunks::<4>();
     let (out_chunks, out_rem) = out.as_chunks_mut::<4>();
 
     for ((ac, bc), oc) in a_chunks.iter().zip(b_chunks).zip(out_chunks) {
@@ -405,8 +413,8 @@ fn add_slices_i32_neon(_token: simd_ops::NeonToken, a: &[i32], b: &[i32], out: &
         simd_ops::store_i32x4(oc, sum);
     }
 
-    for ((&x, &y), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
-        *dst = x.wrapping_add(y);
+    for ((&left, &right), dst) in a_rem.iter().zip(b_rem).zip(out_rem) {
+        *dst = left.wrapping_add(right);
     }
 }
 
@@ -414,18 +422,18 @@ fn add_slices_i32_neon(_token: simd_ops::NeonToken, a: &[i32], b: &[i32], out: &
 /// يستخدم `AVX2` على `x86_64`، و `NEON` على `aarch64`، ومسارًا قياسيًا احتياطيًا لبقية المعماريات.
 ///
 /// يطابق الجمع القياسي (`wrapping_add`) على الشرائح الفارغة، المحاذاة وغير المحاذاة،
-/// والأطوال غير المتساوية (`min(a.len(), b.len(), out.len())`)، وحالات الفيضان.
-pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
-    let n = a.len().min(b.len()).min(out.len());
-    let a = &a[..n];
-    let b = &b[..n];
-    let out = &mut out[..n];
+/// والأطوال غير المتساوية (`min(lhs.len(), rhs.len(), out.len())`)، وحالات الفيضان.
+pub fn add_slices_i32_simd(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
+    let len = lhs.len().min(rhs.len()).min(out.len());
+    let lhs = &lhs[..len];
+    let rhs = &rhs[..len];
+    let out = &mut out[..len];
 
     simd_ops::dispatch_simd!(
         avx2: simd_ops::kernels::add_slices_i32_avx2,
         neon: simd_ops::kernels::add_slices_i32_neon,
-        fallback: add_slices_i32_scalar(a, b, out),
-        args: (a, b, out)
+        fallback: add_slices_i32_scalar(lhs, rhs, out),
+        args: (lhs, rhs, out)
     );
 }
 
