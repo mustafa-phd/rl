@@ -41,6 +41,12 @@ MIN_MULTI_RESPONSIBILITY_ASSERTS = 4
 MIN_MONOLITHIC_BLOCK_LINES = 100
 MIN_MONOLITHIC_TOP_LEVEL_ITEMS = 4
 
+# Calibrated H2 multi-concept density thresholds (main-body sections outside appendices).
+MIN_BUNDLED_H2_LINES = 170
+MIN_BUNDLED_H2_SUBTOPICS = 3
+MIN_BUNDLED_H2_LINES_HIGH_SUBTOPICS = 160
+MIN_BUNDLED_H2_HIGH_SUBTOPICS = 4
+
 
 @dataclass(frozen=True)
 class _DeferredOpeningConstruct:
@@ -234,4 +240,71 @@ def verify_structural_multi_responsibility_guard(
                 "undivided fence; stage into concept-ordered units (model/invariants -> core "
                 "logic -> concise verification) and move full combined listings to `<details>` "
                 "or `## ملحق:`"
+            )
+
+
+def _is_near_miss_subheading(title: str) -> bool:
+    return "خطأ قريب" in title or "near-miss" in title.lower()
+
+
+def verify_h2_multi_concept_density_guard(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Flag oversized main-body H2 sections that bundle multiple H3 subtopics.
+
+    Appendices (`## ملحق:`) and Near-Miss H3 subheadings are exempt so optional
+    hardening material and inline misconception checks do not cause false positives.
+    """
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
+    if not is_course_lesson_path(rel):
+        return
+    rel_str = rel.as_posix()
+
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    prose_lines = parsed.non_fenced_lines
+    appendix_line = _find_appendix_line(prose_lines)
+    total_lines = len(parsed.lines)
+
+    h2_sections: List[Tuple[int, str]] = []
+    h3_headings: List[Tuple[int, str]] = []
+    for ln, raw in prose_lines:
+        if appendix_line is not None and ln >= appendix_line:
+            continue
+        stripped = raw.strip()
+        if stripped.startswith("## "):
+            h2_sections.append((ln, stripped[3:].strip()))
+        elif stripped.startswith("### "):
+            h3_headings.append((ln, stripped[4:].strip()))
+
+    for idx, (start_ln, title) in enumerate(h2_sections):
+        if idx + 1 < len(h2_sections):
+            end_ln = h2_sections[idx + 1][0] - 1
+        elif appendix_line is not None:
+            end_ln = appendix_line - 1
+        else:
+            end_ln = total_lines
+        span_lines = end_ln - start_ln + 1
+        subtopic_h3s = [
+            h3_title
+            for h3_ln, h3_title in h3_headings
+            if start_ln < h3_ln <= end_ln and not _is_near_miss_subheading(h3_title)
+        ]
+        subtopic_count = len(subtopic_h3s)
+        is_bundled = (
+            span_lines >= MIN_BUNDLED_H2_LINES and subtopic_count >= MIN_BUNDLED_H2_SUBTOPICS
+        ) or (
+            span_lines >= MIN_BUNDLED_H2_LINES_HIGH_SUBTOPICS
+            and subtopic_count >= MIN_BUNDLED_H2_HIGH_SUBTOPICS
+        )
+        if is_bundled:
+            errors.append(
+                f"{rel_str}:{start_ln}: h2-density lint: main-body H2 section `{title}` "
+                f"spans {span_lines} lines and bundles {subtopic_count} H3 subtopics; split into "
+                "single-concept H2 sections and move optional hardening to `## ملحق:`"
             )

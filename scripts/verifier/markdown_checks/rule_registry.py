@@ -38,7 +38,8 @@ from .blockquote_length import (
 from .commonmark_spacing import verify_commonmark_spacing
 from .concept_first_opening import verify_concept_first_opening, verify_level10_prose_function_parity
 from .concept_ordering_and_structural_guards import (
-    verify_opening_concept_ordering_guard, verify_structural_multi_responsibility_guard,
+    verify_h2_multi_concept_density_guard, verify_opening_concept_ordering_guard,
+    verify_structural_multi_responsibility_guard,
 )
 from .core_snippet_line import (
     verify_appendix_snippet_guardrails, verify_core_snippet_line_cap, verify_main_body_table_lead_ins,
@@ -153,9 +154,7 @@ class MarkdownRule:
     runner: RuleFn
 
 
-def _std(
-    fn: Callable[..., None],
-) -> RuleFn:
+def _std(fn: Callable[..., None]) -> RuleFn:
     """Adapt standard `(md_file, text, repo_root, errors, *, rel_posix=...)` checks."""
 
     def _run(ctx: MarkdownRuleContext) -> None:
@@ -164,9 +163,7 @@ def _std(
     return _run
 
 
-def _std_doc(
-    fn: Callable[..., None],
-) -> RuleFn:
+def _std_doc(fn: Callable[..., None]) -> RuleFn:
     """Adapt `(md_file, text, repo_root, errors, *, rel_posix=..., doc=...)` checks."""
 
     def _run(ctx: MarkdownRuleContext) -> None:
@@ -385,6 +382,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("opening_fn_main_guard", "lesson", _std(verify_opening_fn_main_guard)),
     MarkdownRule("opening_concept_ordering_guard", "lesson", _std_doc(verify_opening_concept_ordering_guard)),
     MarkdownRule("structural_multi_responsibility", "lesson", _std_doc(verify_structural_multi_responsibility_guard)),
+    MarkdownRule("h2_multi_concept_density", "lesson", _std_doc(verify_h2_multi_concept_density_guard)),
     MarkdownRule("rust_block_cohesion", "lesson", _std(verify_rust_block_cohesion)),
     MarkdownRule("global_binding_clarity", "lesson", _std_doc(verify_global_binding_clarity)),
     MarkdownRule(

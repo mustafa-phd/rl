@@ -36,9 +36,11 @@ from .arabic_prose_coverage import (
     verify_prose_mixed_case_term_coverage,
     verify_prose_single_word_term_coverage,
 )
+from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE
 
 _GLOSS_PROXIMITY_RADIUS = 150
 _LESSON_GLOSS_PROXIMITY_RADIUS = 60
+_MIN_H1_RAW_ACRONYMS = 2
 _CODE_LIKE_SPAN_RE = re.compile(
     r"[/:;()_=<>\\]|(?:^|\s)(?:cargo|rustup|rustc|git|curl)\s"
 )
@@ -292,6 +294,53 @@ def _is_first_use_glossed(
     return any(normalize_arabic_diacritics(stem) in normalized_window for stem in gloss_stems)
 
 
+def _collect_h1_unglossed_specs(
+    prose_lines: Sequence[Tuple[int, str]],
+    terms: Sequence[GlossaryTermSpec],
+    combined_re: re.Pattern[str],
+    group_to_idx: Dict[str, int],
+    candidate_indices: Sequence[Tuple[int, ...]],
+) -> Tuple[Optional[int], List[int]]:
+    """Return `(h1_line_no, unglossed_spec_indices)` for tracked acronyms in a lesson's H1."""
+    first_h2_line = next(
+        (ln for ln, raw in prose_lines if raw.lstrip().startswith("## ")),
+        None,
+    )
+    h1_entry = next(
+        ((ln, raw) for ln, raw in prose_lines if raw.lstrip().startswith("# ")),
+        None,
+    )
+    if h1_entry is None:
+        return None, []
+    h1_line_no, h1_raw = h1_entry
+    opening_text = " ".join(
+        _mask_non_term_prose(raw)
+        for ln, raw in prose_lines
+        if first_h2_line is None or ln < first_h2_line
+    )
+    norm_opening = " ".join(normalize_arabic_diacritics(opening_text).split())
+    searchable_h1 = _mask_non_term_prose(h1_raw)
+    seen: Set[int] = set()
+    unglossed: List[int] = []
+    for match in combined_re.finditer(searchable_h1):
+        group_name = match.lastgroup
+        if group_name is None:
+            continue
+        primary_idx = group_to_idx[group_name]
+        for spec_idx in candidate_indices[primary_idx]:
+            if spec_idx in seen:
+                continue
+            spec = terms[spec_idx]
+            if spec_idx != primary_idx and not spec.pattern.search(searchable_h1):
+                continue
+            if spec.exclude_context is not None and spec.exclude_context.search(h1_raw):
+                continue
+            seen.add(spec_idx)
+            if not any(normalize_arabic_diacritics(stem) in norm_opening for stem in spec.gloss_stems):
+                unglossed.append(spec_idx)
+    return h1_line_no, unglossed
+
+
 def verify_first_use_term_glossing(
     file_path: pathlib.Path,
     text: str,
@@ -304,18 +353,21 @@ def verify_first_use_term_glossing(
     """Enforce an inline Arabic gloss on first prose appearance of each tracked technical acronym.
 
     Scans non-fenced prose in root `README.md`, `level-*/README.md`, and `level-*/*.md` lessons,
-    skipping fenced code blocks, code-like inline spans, URLs, file paths, the H1 title,
-    `exclude_context` matches, and the closing `**المصادر:**` bibliography line.
+    enforcing H1 opening-gloss hygiene and rejecting tracked acronyms used in the main body
+    before their first Arabic gloss in an appendix.
     """
     rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
     if not _is_glossing_target(rel):
         return
 
     rel_posix = rel.as_posix()
-    proximity_radius = (
-        _LESSON_GLOSS_PROXIMITY_RADIUS if is_course_lesson_path(rel) else _GLOSS_PROXIMITY_RADIUS
-    )
+    is_lesson = is_course_lesson_path(rel)
+    proximity_radius = _LESSON_GLOSS_PROXIMITY_RADIUS if is_lesson else _GLOSS_PROXIMITY_RADIUS
     prose_lines = list(doc.non_fenced_lines) if doc is not None else list(strip_fenced_blocks_for_links(text))
+    appendix_line = next(
+        (ln for ln, raw in prose_lines if _OPTIONAL_APPENDIX_HEADING_RE.match(raw)),
+        None,
+    )
     searchable_lines: List[Tuple[int, int, str, str]] = []
     for idx, (line_no, raw_line) in enumerate(prose_lines):
         stripped = raw_line.lstrip()
@@ -325,37 +377,95 @@ def verify_first_use_term_glossing(
 
     terms, combined_re, group_to_idx, candidate_indices = _get_glossary_bundle_for_repo(repo_root)
     resolved_specs: Set[int] = set()
-    pending_errors: List[Tuple[int, str]] = []
+    body_glossed_specs: Set[int] = set()
+    appendix_glossed_lines: Dict[int, int] = {}
+    unglossed_first_uses: List[Tuple[int, int, bool]] = []
+
     for idx, line_no, raw_line, searchable in searchable_lines:
+        in_appendix = appendix_line is not None and line_no >= appendix_line
         for match in combined_re.finditer(searchable):
             group_name = match.lastgroup
             if group_name is None:
                 continue
             primary_idx = group_to_idx[group_name]
             for spec_idx in candidate_indices[primary_idx]:
-                if spec_idx in resolved_specs:
-                    continue
                 spec = terms[spec_idx]
                 if spec_idx != primary_idx and not spec.pattern.search(searchable):
                     continue
                 if spec.exclude_context is not None and spec.exclude_context.search(raw_line):
                     continue
-                resolved_specs.add(spec_idx)
-                if not _is_first_use_glossed(
+                glossed = _is_first_use_glossed(
                     idx,
                     prose_lines,
                     spec.gloss_stems,
                     term_pattern=spec.pattern,
                     searchable_line=searchable,
                     proximity_radius=proximity_radius,
-                ):
+                )
+                if glossed:
+                    if in_appendix:
+                        appendix_glossed_lines.setdefault(spec_idx, line_no)
+                    else:
+                        body_glossed_specs.add(spec_idx)
+                if spec_idx in resolved_specs:
+                    continue
+                resolved_specs.add(spec_idx)
+                if not glossed:
+                    unglossed_first_uses.append((spec_idx, line_no, not in_appendix))
+
+    pending_errors: List[Tuple[int, str]] = []
+    for spec_idx, line_no, in_main_body in unglossed_first_uses:
+        spec = terms[spec_idx]
+        if in_main_body and spec_idx in appendix_glossed_lines:
+            app_ln = appendix_glossed_lines[spec_idx]
+            pending_errors.append(
+                (
+                    spec_idx,
+                    f"{rel_posix}:{line_no}: first-use-glossing lint: technical acronym "
+                    f"`{spec.term}` appears in the main body before its first Arabic gloss in the "
+                    f"appendix at line {app_ln}; introduce it naturally before first use "
+                    f"(e.g. {spec.canonical_gloss})",
+                )
+            )
+        else:
+            pending_errors.append(
+                (
+                    spec_idx,
+                    f"{rel_posix}:{line_no}: first-use-glossing lint: technical acronym "
+                    f"`{spec.term}` appears for the first time without an inline Arabic gloss; "
+                    f"introduce it naturally (e.g. {spec.canonical_gloss})",
+                )
+            )
+
+    if is_lesson:
+        h1_line_no, unglossed_h1 = _collect_h1_unglossed_specs(
+            prose_lines, terms, combined_re, group_to_idx, candidate_indices
+        )
+        if h1_line_no is not None and unglossed_h1:
+            if len(unglossed_h1) >= _MIN_H1_RAW_ACRONYMS:
+                term_list = ", ".join(f"`{terms[s].term}`" for s in unglossed_h1)
+                pending_errors.append(
+                    (
+                        -1,
+                        f"{rel_posix}:{h1_line_no}: first-use-glossing lint: H1 title bundles "
+                        f"{len(unglossed_h1)} raw undefined acronyms ({term_list}) without inline "
+                        "Arabic glosses in the H1 or opening overview; rewrite the title or gloss "
+                        "them in the opening overview before the first H2",
+                    )
+                )
+            else:
+                spec_idx = unglossed_h1[0]
+                if spec_idx not in body_glossed_specs and spec_idx in appendix_glossed_lines:
+                    spec = terms[spec_idx]
+                    app_ln = appendix_glossed_lines[spec_idx]
                     pending_errors.append(
                         (
-                            spec_idx,
-                            f"{rel_posix}:{line_no}: first-use-glossing lint: technical acronym "
-                            f"`{spec.term}` appears for the first time without an inline Arabic gloss; "
-                            f"introduce it naturally (e.g. {spec.canonical_gloss})",
+                            -1,
+                            f"{rel_posix}:{h1_line_no}: first-use-glossing lint: H1 acronym "
+                            f"`{spec.term}` has no Arabic gloss in the opening or main body "
+                            f"(deferred to appendix at line {app_ln}); gloss it before the appendix",
                         )
                     )
+
     for _, msg in sorted(pending_errors, key=lambda item: item[0]):
         errors.append(msg)
