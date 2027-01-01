@@ -57,7 +57,7 @@ pub(super) fn scan_xml_simd_portable_sink<S: crate::SpanSink<XmlTokenKind>>(
     state.finish(input.len())
 }
 
-// جدول Nibble مشترك (16 بايت) لتصنيف الرموز الـ 11 (< > / ! ? [ ] = " ' -) دون أي إيجابيات كاذبة:
+// جدول Nibble مشترك (16 بايت) لتصنيف الرموز الإحدى عشر (`11` رمزًا) (< > / ! ? [ ] = " ' -) دون أي إيجابيات كاذبة:
 // bit 0 (0x01): '!'(0x21), '"'(0x22), '\''(0x27), '-'(0x2D), '/'(0x2F) -> hi = 2, lo in {1, 2, 7, D, F}
 // bit 1 (0x02): '<'(0x3C), '='(0x3D), '>'(0x3E), '?'(0x3F)             -> hi = 3, lo in {C, D, E, F}
 // bit 2 (0x04): '['(0x5B), ']'(0x5D)                                   -> hi = 5, lo in {B, D}
@@ -69,7 +69,7 @@ const XML_LO_LANE: [u8; 16] = [
 const XML_HI_LANE: [u8; 16] = [0, 0, 0x01, 0x02, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// الحلقة المشتركة للمرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع تخصص ثابت لدالة `prefix_xor`:
-/// جدول Nibble (`_mm256_shuffle_epi8`) لتصنيف المحارف الهيكلية الـ 11 معًا (`< > / ! ? [ ] = " ' -`)
+/// جدول Nibble (`_mm256_shuffle_epi8`) لتصنيف المحارف الهيكلية الإحدى عشر (`11` محرفًا) معًا (`< > / ! ? [ ] = " ' -`)
 /// + `_mm256_cmpeq_epi8`/`_mm256_movemask_epi8` لإنتاج الأقنعة الفردية للمحدّدات المزاحة.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
@@ -190,7 +190,7 @@ pub(crate) fn scan_xml_simd_avx2_pclmul(
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع تخصص ثابت لدالة `prefix_xor`:
-/// جدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) لتصنيف المحارف الهيكلية الـ 11 معًا
+/// جدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) لتصنيف المحارف الهيكلية الإحدى عشر (`11` محرفًا) معًا
 /// (`< > / ! ? [ ] = " ' -`) + `vceqq_u8` و `simd_ops::neon_movemask_64` لإنتاج الأقنعة الفردية.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]

@@ -58,7 +58,7 @@ pub(super) fn encode_dsse_pae<S: ByteSink>(
 
 /// يرمّز `DSSE PAE` على المكدّس أولًا داخل [`FixedBuf<STACK_PAE_CAPACITY>`] دون أي تخصيص كومة،
 /// وعند تجاوز السعة المكدّسة يتراجع إلى [`BoundedVecSink`] مقفول بسقف [`MAX_PAE_BYTES`]،
-/// ويمرّر شريحة الـ PAE الناتجة إلى الإغلاق `f` (مُشترك بين التوقيع والتحقق).
+/// ويمرّر شريحة `PAE` الناتجة إلى الإغلاق `f` (مُشترك بين التوقيع والتحقق).
 pub(super) fn with_dsse_pae_bounded<R>(
     payload_type: &str,
     payload: &[u8],

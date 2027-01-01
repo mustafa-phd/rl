@@ -672,7 +672,7 @@ pub fn hkdf_extract_and_expand(
 ### 3. أوضاع `FIPS 204` (`Hedged`/`HashML-DSA`)، نقاط `X25519`، وميزانية `TCP`/`QUIC`
 
 - **أوضاع `ML-DSA` (`FIPS 204`):** يخلط الوضع الافتراضي **المُحصَّن (`Hedged`)** 32 بايت عشوائية (`rnd`) لصدّ حقن الأعطال (`Fault Injection`)، ويوفر **`HashML-DSA`** تجزئة مسبقة بـ **معرّف كائن (`OID` — Object Identifier)** صريح للرسائل الضخمة و `HSM`.
-- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Extract` و `HKDF-Expand`.
+- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة السبع (**`7` إجمالًا**) بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Extract` و `HKDF-Expand`.
 - **ميزانية حزم الشبكة (الحد الأقصى لمقطع `TCP MSS` و `QUIC` Anti-Amplification):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` مقطع `TCP` واحد (`1 MSS ≈ 1,460 B`) وتضطر مصافحة `QUIC` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل؛ اربط دائمًا `SuiteId` داخل `KDF` لصدّ التخفيض (`Downgrade`).
 
 ### 4. نظافة ميزة `zeroize` عبر التبعيات الثماني ووحدة `pqc.rs`

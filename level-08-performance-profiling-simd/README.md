@@ -21,7 +21,7 @@
 
 ### كيف تدرس هذا المستوى
 
-1. ادرس الدروس الـ 5 بالتسلسل مع تتبّع المخططات المعمارية (`False Sharing`/`SoA`، شجرة `Top-Down TMA`، مسار `Cow`/`BumpArena`، رفع فحص `SIMD`، وخط أنابيب `SWAR`/`Flat Tape`).
+1. ادرس الدروس الخمسة (5 دروس) بالتسلسل مع تتبّع المخططات المعمارية (`False Sharing`/`SoA`، شجرة `Top-Down TMA`، مسار `Cow`/`BumpArena`، رفع فحص `SIMD`، وخط أنابيب `SWAR`/`Flat Tape`).
 2. طبّق التمارين الأساسية في [`../exercises/ex-08-perf-swar/`](../exercises/ex-08-perf-swar/) (الوحدات `layout` و `zero_copy` و `simd` و `swar_parsers`)، ثم أصلح **5 تدريبات تشخيص** في `drills/`، ثم أكمل مشروع المرحلة غير المحلول في `src/milestone.rs`.
 3. تحقّق من حلّك عبر `cargo test` و `cargo clippy --all-targets -- -D warnings` قبل مراجعة الحزمة المرجعية في `examples/level-08-performance/` وتشغيل قياسات `criterion`.
 
@@ -83,8 +83,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 31 في `ex-08-perf-swar` (التمارين الأساسية، `drills_compile_and_pass`، `allocation_budgets`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار وبصفر تحذيرات `clippy`.
-- [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-08-perf-swar/drills/` (`E0589` للمحاذاة، `E0133` لحدود `#[target_feature]`، `E0308` لذيل الشرائح، `E0507` لالتقاط `FnMut` مع `black_box`، و `E0793` لقراءة `#[repr(C, packed)]`).
+- [ ] تجتاز جميع الاختبارات (31 اختبارًا) في `ex-08-perf-swar` (التمارين الأساسية، `drills_compile_and_pass`، `allocation_budgets`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار وبصفر تحذيرات `clippy`.
+- [ ] تصلح جميع ملفات تشخيص الأخطاء الخمسة (5 ملفات) في `exercises/ex-08-perf-swar/drills/` (`E0589` للمحاذاة، `E0133` لحدود `#[target_feature]`، `E0308` لذيل الشرائح، `E0507` لالتقاط `FnMut` مع `black_box`، و `E0793` لقراءة `#[repr(C, packed)]`).
 - [ ] تقرأ مخرجات `criterion` و `cargo asm --manifest-path examples/Cargo.toml` وتميّز التحسين الإحصائي الحقيقي عن ضوضاء القياس.
 - [ ] تفهم كيف يحسب `SWAR` و `AVX2`/`NEON` أقنعة البايتات البنيوية وأقنعة التهريب وتحقق `UTF-8` بـ 3-LUT بلا تفرّعات شرطية.
 

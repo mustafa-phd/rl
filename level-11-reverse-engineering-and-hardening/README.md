@@ -20,7 +20,7 @@
 
 - **لمن هذا الكورس؟** لمهندسي الأمن النظمي، باحثي الثغرات الدفاعيين، ومهندسي البنية التحتية على Linux الذين يريدون تحصين الثنائيات والنقل والعزل وسلسلة التوريد.
 - **المتطلبات المسبقة:** إلمام جيد بـ Rust وأساسيات Linux والتشفير التطبيقي (مراجعة اختيارية: [المستوى 9: التشفير](../level-09-networking-crypto-and-pqc/README.md) و [المستوى 10: syscalls والعزل](../level-10-os-nostd-and-ebpf/README.md)).
-- **مسار الدراسة العملي:** ادرس الدروس الـ 5 بالترتيب (من البرنامج الافتتاحي وحتى **ملحق: التحصين المتقدّم للإنتاج** في ختام كل درس)، ثم طبّق تمارين [`exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (التمارين الأساسية + ملفات [`drills/`](../exercises/ex-11-hardening/drills/) الـ 5 + مشروع المرحلة [`src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs)) قبل مراجعة الحزمة المرجعية `examples/level-11-security/`.
+- **مسار الدراسة العملي:** ادرس الدروس الخمسة (5 دروس) بالترتيب (من البرنامج الافتتاحي وحتى **ملحق: التحصين المتقدّم للإنتاج** في ختام كل درس)، ثم طبّق تمارين [`exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (التمارين الأساسية + ملفات [`drills/`](../exercises/ex-11-hardening/drills/) الخمسة + مشروع المرحلة [`src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs)) قبل مراجعة الحزمة المرجعية `examples/level-11-security/`.
 
 ---
 
@@ -61,7 +61,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-security
 - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها اختبار التكامل `drills_compile_and_pass` في [`exercises/ex-11-hardening/tests/drills.rs`](../exercises/ex-11-hardening/tests/drills.rs) عبر `rustc --edition 2024 -D warnings`).
 - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
 - **10 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` والتصفير أثناء `panic unwind`، وتدقّق `Artifact::verify` و`lookup_policy_flag` و`dispatch_with_secret`.
-- **اختبار ميزانية التخصيص** في [`exercises/ex-11-hardening/tests/allocation_budgets.rs`](../exercises/ex-11-hardening/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الحرجة (لتكتمل اختبارات التكامل الـ 12 مع `drills_compile_and_pass`).
+- **اختبار ميزانية التخصيص** في [`exercises/ex-11-hardening/tests/allocation_budgets.rs`](../exercises/ex-11-hardening/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الحرجة (لتكتمل اختبارات التكامل الاثنا عشر (12 اختبارًا) مع `drills_compile_and_pass`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
@@ -72,7 +72,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
 - **المخرج العملي (Standalone Milestone):** نفّذ بوابة النشر والعزل غير المحلولة في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate` بآلة حالة مختومة `Pending -> Attested -> Admitted` + `SLSA` + `VtableHeader` + `traceparent` + `IsolationPolicy` + `CgroupV2` + `spectre_safe_get` + `SecretBuf`).
-- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 12، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين الاثني عشر (12 تمرينًا)، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-11-hardening/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-11-security/`](../examples/level-11-security/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -82,8 +82,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 51 في `ex-11-hardening` (31 اختبار بداية: 19 وحدة تشمل التمارين الأساسية الـ 12 واختبارات `hsm_transport.rs` الـ 3 واختبارات `milestone.rs` الأربعة و12 تكامل تشمل `drills_compile_and_pass` و`tests/hardening_structural.rs` و`tests/allocation_budgets.rs`، مع 20 اختبار توثيق `compile_fail`).
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
+- [ ] تجتاز جميع الاختبارات (51 اختبارًا) في `ex-11-hardening` (31 اختبار بداية: 19 وحدة تشمل التمارين الأساسية الاثني عشر (12) واختبارات `hsm_transport.rs` الثلاثة واختبارات `milestone.rs` الأربعة و12 تكامل تشمل `drills_compile_and_pass` و`tests/hardening_structural.rs` و`tests/allocation_budgets.rs`، مع 20 اختبار توثيق `compile_fail`).
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الخمسة (5 ملفات) في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
 - [ ] تحلّل بصمات رموز Rust وتخطيط `vtable` وتفسّر أثر `CFI` و `PIE` على استغلال الثغرات.
 - [ ] تشرح كيف يمنع `array_index_mask_nospec` تسريب الذاكرة عبر التنفيذ التخميني (`Spectre v1`).
 - [ ] تطبّق تحليل وتوليد ترويسة `W3C traceparent` بدقة لربط التتبع الموزَّع عبر الخدمات.

@@ -32,7 +32,7 @@ type Blake2bMac448 = Blake2bMac<U56>;
 /// ترويسة الرمز المحلي وفق مواصفة `PASETO v4.local`.
 pub const PASETO_V4_LOCAL_HEADER: &str = "v4.local.";
 
-/// طول الـ `nonce` العشوائي في `PASETO v4.local` (32 بايت = 256-bit).
+/// طول قيمة `nonce` العشوائية في `PASETO v4.local` (32 بايت = 256-bit).
 pub const PASETO_V4_LOCAL_NONCE_LEN: usize = 32;
 
 /// السقف الأقصى الافتراضي لطول رمز `PASETO v4.local` كاملًا قبل التقسيم (`v4.local.<body>` أو `v4.local.<body>.<footer>`).
@@ -261,11 +261,11 @@ pub fn seal_paseto_v4_local_into<'a>(
 /// يشفّر حمولة في رمز محلي متوافق سلكيًا مع مواصفة `PASETO v4.local`:
 /// اشتقاق `BLAKE2b` المفتاحي (`Ek`, `n2`, `Ak`) + تشفير `XChaCha20` + وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
 ///
-/// يصادق هذا البناء على الترويسة (`v4.local.`)، والـ `nonce` (32 بايت)، والنص المشفّر،
+/// يصادق هذا البناء على الترويسة (`v4.local.`)، وقيمة `nonce` (32 بايت)، والنص المشفّر،
 /// والتذييل الاختياري (`footer`)، والادعاء الضمني (`implicit_assertion`) معًا دون السماح بأي عبث.
 ///
 /// **قاعدة أمنية:** تستهلك هذه الدالة [`PasetoLocalOutboundNonce`] بالملكية (`move`) لمنع إعادة
-/// استخدام نفس الـ `nonce` مرتين تحت نفس المفتاح وقت الترجمة؛ وتتيح `from_bytes` تحت ميزة
+/// استخدام قيمة `nonce` نفسها مرتين تحت نفس المفتاح وقت الترجمة؛ وتتيح `from_bytes` تحت ميزة
 /// `test-vectors` اختبارات حتمية لمتجهات المواصفة دون كشفها في بناء الإنتاج الافتراضي.
 ///
 /// ```compile_fail,E0382
@@ -274,7 +274,7 @@ pub fn seal_paseto_v4_local_into<'a>(
 /// let key = PasetoLocalKey::new([0x77u8; 32]);
 /// let nonce = PasetoLocalOutboundNonce::generate().unwrap();
 /// let _t1 = seal_paseto_v4_local(&key, nonce, b"msg-1", b"", b"").unwrap();
-/// // ❌ خطأ ترجمة E0382: تم استهلاك الـ nonce بالنقل ولا يمكن إعادة استخدامه
+/// // ❌ خطأ ترجمة E0382: تم استهلاك قيمة `nonce` بالنقل ولا يمكن إعادة استخدامه
 /// let _t2 = seal_paseto_v4_local(&key, nonce, b"msg-2", b"", b"").unwrap();
 /// ```
 pub fn seal_paseto_v4_local(

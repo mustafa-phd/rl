@@ -222,7 +222,7 @@ impl<T> Sender<T> {
             }
         });
         self.inner.state.store(STATE_READY, Ordering::Release);
-        // SAFETY: لم يُستخرج `self.inner` ولم يُسقط من قبل. ننقل ملكية الـ `Arc` عبر
+        // SAFETY: لم يُستخرج `self.inner` ولم يُسقط من قبل. ننقل ملكية المؤشر المشترك (`Arc`) عبر
         // `ManuallyDrop::take` ثم نُبطل `Sender::drop` فورًا عبر `std::mem::forget(self)` قبل
         // `drop(inner)`. هذا يضمن أمان التفريغ (unwind safety): حتى لو ذعر `T::drop` داخل
         // `OneShotInner::drop` عند سقوط آخر مرجع `Arc`، لن يُنفَّذ `Sender::drop` أبدًا ولن يحدث

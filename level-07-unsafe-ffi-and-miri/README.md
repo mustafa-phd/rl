@@ -23,7 +23,7 @@
 
 ### كيف تدرس هذا المستوى
 
-1. ادرس الدروس الـ 6 بالتسلسل مع تتبّع المخططات الذاكرية (`Stacked`/`Tree Borrows`، `Pin<Rc<Self>>`، `MaybeUninit`، وحدود `extern "C"`).
+1. ادرس الدروس الستة (6 دروس) بالتسلسل مع تتبّع المخططات الذاكرية (`Stacked`/`Tree Borrows`، `Pin<Rc<Self>>`، `MaybeUninit`، وحدود `extern "C"`).
 2. طبّق التمارين الأساسية في [`../exercises/ex-07-unsafe-ffi/`](../exercises/ex-07-unsafe-ffi/) ثم أصلح **5 تدريبات تشخيص** في `drills/` وأكمل مشروع المرحلة غير المحلول في `src/milestone.rs`.
 3. تحقّق من حلّك عبر `cargo test` ثم `cargo clippy --all-targets -- -D warnings` ثم `cargo +nightly miri test` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance` قبل مراجعة الحزمة المرجعية.
 
@@ -99,8 +99,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 36 واختبارات التوثيق (`--doc`) في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، `allocation_budgets`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
-- [ ] تصلح جميع ملفات تشخيص الأخطاء الـ 5 في `exercises/ex-07-unsafe-ffi/drills/` وتشرح سبب كل خطأ (`unsafe_op_in_unsafe_fn`، `unsafe extern`/`#[unsafe(no_mangle)]`، `Pin`/`!Unpin`، التغاير في `PhantomData`، و `OpaqueHandle` المغلق `E0451`).
+- [ ] تجتاز جميع الاختبارات (36 اختبارًا) واختبارات التوثيق (`--doc`) في `ex-07-unsafe-ffi` (التمارين الأساسية، `drills_compile_and_pass`، `allocation_budgets`، و `milestone::tests::*`) بلا تعديل على تأكيدات الاختبار، وتجتاز `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
+- [ ] تصلح جميع ملفات تشخيص الأخطاء الخمسة (5 ملفات) في `exercises/ex-07-unsafe-ffi/drills/` وتشرح سبب كل خطأ (`unsafe_op_in_unsafe_fn`، `unsafe extern`/`#[unsafe(no_mangle)]`، `Pin`/`!Unpin`، التغاير في `PhantomData`، و `OpaqueHandle` المغلق `E0451`).
 - [ ] تبرّر كل كتلة `unsafe` بتعليق `// SAFETY:` يربط الشروط المسبقة بالثوابت المفروضة في النوع.
 - [ ] تمنع عبور أي `panic!` لحدود `extern "C"` وتفحص كل مؤشر وطول قادم من C قبل بناء أي شريحة.
 - [ ] تستخدم `&raw const`/`&raw mut` و `unsafe_op_in_unsafe_fn` وفق قواعد `Rust 2024`.

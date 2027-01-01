@@ -20,7 +20,7 @@
 
 - **لمن هذا الكورس؟** لمهندسي الأنظمة المدمجة ونواة Linux ومهندسي أمن الشبكة والبنية التحتية الذين يريدون كتابة شيفرة `#![no_std]` ومشغّلات عتاد ومرشّحات عزل و `eBPF`.
 - **المتطلبات المسبقة:** إتقان أساسيات Rust، الشرائح، ومفاهيم `unsafe` و `volatile` (مراجعة اختيارية: [المستوى 7: `unsafe` وواجهة الدوال الأجنبية `FFI` ومفسّر `Miri`](../level-07-unsafe-ffi-and-miri/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 5 بالترتيب، ثم طبّق تمارين `ex-10-nostd-mmio`، وتحقق من بناء `#![no_std]` الصافي ومن `Miri` على `level-10-nostd`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس الخمسة (5 دروس) بالترتيب، ثم طبّق تمارين `ex-10-nostd-mmio`، وتحقق من بناء `#![no_std]` الصافي ومن `Miri` على `level-10-nostd`.
 
 ---
 
@@ -80,7 +80,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
 - **المخرج العملي (Standalone Milestone):** نفّذ بوابة استيعاب الحزم وتفويض المسارات غير المحلولة في [`exercises/ex-10-nostd-mmio/src/milestone.rs`](../exercises/ex-10-nostd-mmio/src/milestone.rs) (`TelemetryGate` بآلة حالة مختومة `Unrestricted -> Confined` + `FixedStr` + `seccomp` + `LandlockRelPath` + `XDP` تحت `#![no_std]` و`#[forbid(unsafe_code)]`).
-- **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 17، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-10-nostd-mmio/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-10-nostd/`](../examples/level-10-nostd/).
+- **التمارين والتشخيص والمقارنة:** أكمل التمارين السبعة عشر (17 تمرينًا)، وأصلح **5 ملفات تشخيص أخطاء المترجم** في `exercises/ex-10-nostd-mmio/drills/` — ثم قارن حلّك بالمرجع [`../examples/level-10-nostd/`](../examples/level-10-nostd/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -91,8 +91,8 @@ cargo check --locked --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع الاختبارات الـ 23 (التمارين الـ 17 + اختبارات `milestone.rs` الـ 4 + `drills_compile_and_pass` + اختبار `allocation_budgets`) مع اختبارات التوثيق الـ 18 (`compile_fail`) في `ex-10-nostd-mmio`.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-10-nostd-mmio/drills/` (`#![no_std]`، سمات Rust 2024، `unsafe_op_in_unsafe_fn`، Typestate، و`E0515`).
+- [ ] ينجح بناء `#![no_std]` الصافي (`cargo check`) وتجتاز جميع الاختبارات (23 اختبارًا: التمارين 17 + اختبارات `milestone.rs` الأربعة + `drills_compile_and_pass` + اختبار `allocation_budgets`) مع اختبارات التوثيق الثمانية عشر (18 اختبار `compile_fail`) في `ex-10-nostd-mmio`.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الخمسة (5 ملفات) في `exercises/ex-10-nostd-mmio/drills/` (`#![no_std]`، سمات Rust 2024، `unsafe_op_in_unsafe_fn`، Typestate، و`E0515`).
 - [ ] تجتاز الحزمة المرجعية `level-10-nostd` فحص `Miri` بنمطي `Stacked Borrows` و `Tree Borrows + Strict Provenance`.
 - [ ] تفسّر لماذا لا تكفي القراءة العادية مع `MMIO` ولماذا لا يغني `volatile` وحده عن الذرّيات بين النوى.
 - [ ] تكتب فحوصات حدود صريحة لحزم `XDP` وسياسات `seccomp-bpf`/`Landlock` ترفض الافتراضي غير المصرَّح به (`Default-Deny`).

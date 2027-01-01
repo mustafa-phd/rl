@@ -435,7 +435,7 @@ mod arch_x86_64 {
         unsafe { _mm_loadu_si128(src.as_ptr().cast()) }
     }
 
-    /// تحميل جدول Nibble من 16 بايت (`&[u8; 16]`) وبثّه إلى كلا مسارَي الـ 128-بت في `__m256i`
+    /// تحميل جدول Nibble من 16 بايت (`&[u8; 16]`) وبثّه إلى كلا مسارَي `128-بت` في `__m256i`
     /// عبر `_mm256_broadcastsi128_si256` بدل تكرار 32 معاملًا يدويًا في `_mm256_setr_epi8`.
     #[target_feature(enable = "avx2")]
     #[inline]

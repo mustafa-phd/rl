@@ -42,7 +42,7 @@ fn main() {
 
 **حدود الملكية والترابط المنهجي:**
 - **نطاق هذا الدرس (`10.4`):** برمجة **`eBPF`** داخل نواة Linux بلغة Rust (`aya`، `XDP`/`TC`، `Tracepoints`/`Kprobes`، `BPF_LSM`، وقيود المدقّق).
-- **عزل الحاويات و`io_uring`:** مرجع الـ 8 `Namespaces` و`pivot_root` و`Cgroups v2` و`Capabilities` و`io_uring` في [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+- **عزل الحاويات و`io_uring`:** مرجع مساحات الأسماء الثماني (`8 Namespaces`) و`pivot_root` و`Cgroups v2` و`Capabilities` و`io_uring` في [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
 يفرض **مدقّق `eBPF`** أربع قواعد صارمة ساكنًا قبل تحميل البرنامج:
 1. **إثبات التوقّف الحتمي (`Bounded Loops`):** كل حلقة يجب أن تمتلك سقفًا ثابتًا يثبته المدقّق ساكنًا.
@@ -510,7 +510,7 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<Ipv4Meta>, PacketParseErro
 }
 ```
 
-استخراج `u16::from_be_bytes([ip_hdr[6], ip_hdr[7]]) & 0x1FFF` يعزل البتّات الـ 13 الدنيا لإزاحة الشظية عن أعلام `IPv4`.
+استخراج `u16::from_be_bytes([ip_hdr[6], ip_hdr[7]]) & 0x1FFF` يعزل البتّات الثلاث عشرة الدنيا (`13` بتًا) لإزاحة الشظية عن أعلام `IPv4`.
 وتعيد الدالة `Ok(None)` لغير `IPv4` بدل إسقاط `ARP`/`IPv6`، مما يحمي حركة الشبكة الحيوية من الانقطاع.
 
 **ثانيًا `parse_udp_port` و`parse_l4_port`:** بعد استخراج `Ipv4Meta`، تفحص وحدة طبقة النقل حدود ترويسة `TCP` (`data_offset` في `20..=rem`) أو `UDP` وفق `RFC 768` عبر `l4_ptr_at` المضمّنة وتعيد `Ok(None)` للبروتوكولات غير المفحوصة مثل `ICMP`:

@@ -91,8 +91,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 37 في `ex-12-invariants` (17 اختبار بداية: التمارين الأساسية + `drills_compile_and_pass` + `milestone::tests::*` + `tests/allocation_budgets.rs`، مع 20 اختبار توثيق منها 17 `compile_fail` و3 قابلة للتشغيل) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-12-invariants/drills/` وتفهم سبب كل خطأ (`E0603`/`E0599`/`E0308`/`E0382`).
+- [ ] تجتاز جميع الاختبارات (37 اختبارًا) في `ex-12-invariants` (17 اختبار بداية: التمارين الأساسية + `drills_compile_and_pass` + `milestone::tests::*` + `tests/allocation_budgets.rs`، مع 20 اختبار توثيق منها 17 `compile_fail` و3 قابلة للتشغيل) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الأربعة (4 ملفات) في `exercises/ex-12-invariants/drills/` وتفهم سبب كل خطأ (`E0603`/`E0599`/`E0308`/`E0382`).
 - [ ] تميّز بدقة بين ضمانات `proptest` (عشوائي)، `Kani` (محدود)، و `Verus`/`Creusot` (استنتاجي غير محدود).
 - [ ] تفصل النواة المنطقية النقية عن طبقة I/O وتفرض الثوابت عبر `Sealed Typestate` و `DrainQueue` بصفر تحذيرات `clippy -D warnings`.
 

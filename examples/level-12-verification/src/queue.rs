@@ -113,7 +113,7 @@ impl<T, const N: usize> RingQueue<T, N> {
         out
     }
 
-    /// فحص صريح لثوابت الطابور الرياضية — مناسب للاختبارات والـ Fuzzing و **Kani**.
+    /// فحص صريح لثوابت الطابور الرياضية — مناسب للاختبارات والاختبار العشوائي (`Fuzzing`) و **Kani**.
     pub const fn check_invariants(&self) -> bool {
         if N == 0 {
             return self.len == 0 && self.head == 0 && self.tail == 0;

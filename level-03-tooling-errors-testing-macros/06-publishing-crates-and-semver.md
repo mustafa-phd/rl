@@ -71,7 +71,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/org/net-frame-codec"
 readme = "README.md"
 [package.metadata.docs.rs]
-all-features = true # يبني التوثيق على docs.rs بجميع الـ Features
+all-features = true # يبني التوثيق على docs.rs بجميع الميزات (Features)
 # قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
 ```
 

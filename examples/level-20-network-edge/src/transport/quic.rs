@@ -297,7 +297,7 @@ impl QuicConnection {
         }
     }
 
-    /// يتحقق من رمز `Retry` بزمن ثابت ويرفض إعادة استخدامه خلال نافذة الـ 120 ثانية.
+    /// يتحقق من رمز `Retry` بزمن ثابت ويرفض إعادة استخدامه خلال نافذة `120` ثانية.
     pub fn validate_retry_token(
         &mut self,
         peer_addr: SocketAddr,

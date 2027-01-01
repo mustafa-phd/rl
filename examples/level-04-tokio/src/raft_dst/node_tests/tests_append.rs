@@ -273,7 +273,7 @@ fn bug_a_new_leader_rejects_read_fence_before_current_term_noop_commits() {
     );
     assert!(leader.applied_commands().is_empty());
 
-    // بمجرد نسخ مدخل No-Op للدورة 2 على نصاب يُلتزَم بـ "set x=1" والـ No-Op وتُؤكَّد القراءة
+    // بمجرد نسخ مدخل No-Op للدورة 2 على نصاب يُلتزَم بـ "set x=1" ومدخل `No-Op` وتُؤكَّد القراءة
     clock.advance(1);
     leader.handle_rpc(
         nid(2),

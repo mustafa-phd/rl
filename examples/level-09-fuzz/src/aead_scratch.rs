@@ -55,7 +55,7 @@ const FUZZ_KMS_WRAPPED_LEN: usize = 12 + 32 + aead::AES_GCM_TAG_LEN;
 /// يستخدم تغليف `AES-256-GCM` موضعيًا على المكدس عبر [`aead::SecretStackBuf`] و[`aead::seal_aes_256_gcm_in_place`]
 /// و[`aead::open_aes_256_gcm_in_place`] بصفر تخصيص على الكومة (`AllocDelta::ZERO`)، مع `Nonce` فريد لكل تغليف
 /// (`AtomicU64` ممزوج بـ `iv_seed` مشتق حتميًا من `master_secret` للحفاظ على قابلية إعادة إنتاج أعطال `libFuzzer`)
-/// وربط `(slot_id, key_version)` داخل الـ `AAD`.
+/// وربط `(slot_id, key_version)` داخل البيانات المرتبطة (`AAD`).
 pub struct FuzzKms {
     pub(crate) master_secret: [u8; 32],
     iv_seed: [u8; 12],

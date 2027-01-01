@@ -1,5 +1,5 @@
 //! حزمة الماكروز الإجرائية (`proc-macro = true`) للمستوى 3 (درس 3.4):
-//! - `#[derive(TypeName)]`: ماكرو اشتقاق يحافظ على الـ Generics عبر `split_for_impl()` ويرفض `union` بـ `syn::Error::new_spanned`.
+//! - `#[derive(TypeName)]`: ماكرو اشتقاق يحافظ على معاملات التعميم (`Generics`) عبر `split_for_impl()` ويرفض `union` بـ `syn::Error::new_spanned`.
 //! - `#[audit_call("tag")]`: ماكرو سمة (`#[proc_macro_attribute]`) يتحقق من الوسم بـ `syn::Error::new_spanned` ويولّد دالة ثابتة مرافقة `<fn>_audit_tag() -> &'static str` ويحقن `::std::eprintln!` قبل جسم الدالة.
 //! - `route_table! { ... }`: ماكرو دالّي (`#[proc_macro]`) بمحلّل `syn::parse::Parse` مخصّص يولّد موجّه `match` صفري التكلفة.
 //!
@@ -84,7 +84,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 /// ملاحظات:
 /// - مخصّص للدوال الحرّة (وليس لتوابع `impl`) لأنه يولّد دالة مرافقة في نفس النطاق.
 /// - يرفض `const fn` لأن التسجيل عبر `::std::eprintln!` يعمل وقت التشغيل فقط.
-/// - مع `async fn` يُطبع سطر التدقيق عند أول استدعاء لـ `poll` على الـ `Future` المُعاد.
+/// - مع `async fn` يُطبع سطر التدقيق عند أول استدعاء لـ `poll` على العملية المؤجّلة (`Future`) المُعادة.
 #[proc_macro_attribute]
 pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let tag = parse_macro_input!(attr as LitStr);

@@ -281,7 +281,7 @@ fn paseto_v4_local_rejects_tampered_payload_footer_and_implicit_assertion() {
     let rest = token.as_str().strip_prefix(PASETO_V4_LOCAL_HEADER).unwrap();
     let (body_b64, footer_b64) = rest.split_once('.').unwrap();
 
-    // 1) العبث ببايت واحد في النص المشفّر (بعد الـ 32 بايت الخاصة بالـ nonce)
+    // 1) العبث ببايت واحد في النص المشفّر (بعد بايتات `nonce` البالغة `32` بايتًا)
     let mut body_bytes = base64url_decode(body_b64).unwrap();
     body_bytes[32] ^= 0x01;
     let tampered_payload = format!(

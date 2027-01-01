@@ -393,7 +393,7 @@ fn verified_program_typestate_bitset_words_and_inline_vm_output() {
             "offset {target} is a valid instruction boundary"
         );
 
-        // جعل الهدف يقع في منتصف تعليمة OP_PUSH_U8 (بايت المعامل عند target، والـ opcode عند target-1)
+        // جعل الهدف يقع في منتصف تعليمة OP_PUSH_U8 (بايت المعامل عند target، ورمز العملية (`opcode`) عند target-1)
         if target >= 3 {
             let mut mid_code = vec![OP_HALT; 256];
             mid_code[0] = OP_JMP;

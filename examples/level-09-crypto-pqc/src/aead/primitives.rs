@@ -75,7 +75,7 @@ pub enum AeadError {
 }
 
 /// يبني `Nonce` حتميًا بطول 96-bit على طريقة TLS 1.3 (`static_iv XOR seq_u64`
-/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم الـ `Nonce` حتى `2^64` رسالة.
+/// بترتيب Big-Endian على البايتات الثمانية الأخيرة) لمنع تصادم قيم `Nonce` حتى `2^64` رسالة.
 pub fn derive_nonce(static_iv: &[u8; 12], seq: u64) -> [u8; 12] {
     let mut nonce = *static_iv;
     for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
@@ -93,14 +93,14 @@ pub fn derive_inbound_nonce(static_iv: &[u8; 12], seq: u64) -> InboundNonce<AesG
 /// (`max_messages`، الافتراضي [`DEFAULT_MAX_MESSAGES`] = `2^23` وفق RFC 9001 §6.6)
 /// ويرفض الالتفاف عند استنفاد `u64::MAX`.
 ///
-/// لا يطبّق `Clone` عمدًا؛ لأن نسخ `(static_iv, next_seq)` يسمح بإصدار نفس الـ `Nonce`
+/// لا يطبّق `Clone` عمدًا؛ لأن نسخ `(static_iv, next_seq)` يسمح بإصدار قيمة `Nonce` نفسها
 /// مرتين تحت نفس المفتاح، وهو ما يكسر سرية ومصادقة `AES-256-GCM`.
 ///
 /// ```compile_fail,E0599
 /// use level_09_crypto_pqc::aead::{NonceSequence, SecretKeyBytes};
 ///
 /// let nonces = NonceSequence::new(SecretKeyBytes::new([0x07u8; 12]));
-/// // ❌ خطأ ترجمة E0599: `NonceSequence` لا يطبّق `Clone` لمنع تكرار الـ Nonce
+/// // ❌ خطأ ترجمة E0599: `NonceSequence` لا يطبّق `Clone` لمنع تكرار قيمة `Nonce`
 /// let _dup = nonces.clone();
 /// ```
 #[derive(ZeroizeOnDrop)]

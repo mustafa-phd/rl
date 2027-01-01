@@ -83,7 +83,7 @@ fn keyed_tx_verifier_resists_key_recovery_forgery_and_cross_domain_replay() {
         "known-plaintext pair must not leak key material"
     );
 
-    // 3) رفض تبديل أي بايت في الوسم ذي الـ 32 بايت
+    // 3) رفض تبديل أي بايت في الوسم البالغ طوله `32` بايتًا
     for idx in 0..32 {
         let mut flipped = *legit_tag.as_bytes();
         flipped[idx] ^= 0x80;

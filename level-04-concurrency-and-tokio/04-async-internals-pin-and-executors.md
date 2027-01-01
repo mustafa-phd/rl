@@ -377,7 +377,7 @@ struct TimerState {
 fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>) -> Poll<&'static str> {
     let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
     if state.completed {
-        return Poll::Ready("استيقظت المهمة من الـ Reactor!");
+        return Poll::Ready("استيقظت المهمة من Reactor!");
     }
     if !state.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
         state.waker = Some(cx.waker().clone());
@@ -387,7 +387,7 @@ fn poll_timer(lock: &Mutex<TimerState>, cx: &mut Context<'_>) -> Poll<&'static s
 
 let shared = Mutex::new(TimerState { completed: true, waker: None });
 let mut cx = Context::from_waker(Waker::noop());
-assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
+assert_eq!(poll_timer(&shared, &mut cx), Poll::Ready("استيقظت المهمة من Reactor!"));
 ```
 
 فحص `state.completed` تحت القفل يضمن عدم ضياع اكتمال سابق، وفحص `will_wake(cx.waker())` يحفظ كفاءة المسار الساخن بتجنّب استنساخ `Waker` ما دام المستقبل يُستطلع من المنفّذ نفسه، بينما يُحدّثه فورًا إذا انتقلت المهمة إلى منفّذ آخر قبل إرجاع `Poll::Pending`.

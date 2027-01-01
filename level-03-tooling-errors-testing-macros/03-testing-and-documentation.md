@@ -234,7 +234,7 @@ assert!(is_unprivileged_port(1024) && !mutant_port(1024));
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نفضّل الـ Fake Trait البسيط على أطر Mocking الثقيلة؟** لأن عزل عمليات الإدخال والإخراج (`I/O`) خلف `trait` صغير يجعل الاختبار سريعًا وحتميًا؛ ويمكن للاختبارات إرجاع `Result<(), E>` لاستخدام `?` مباشرةً، مع خيارات مثل `#[ignore]` و `--nocapture` و `--test-threads=1`.
+- **لماذا نفضّل السمة الوهمية البسيطة (`Fake Trait`) على أطر المحاكاة (`Mocking`) الثقيلة؟** لأن عزل عمليات الإدخال والإخراج (`I/O`) خلف `trait` صغير يجعل الاختبار سريعًا وحتميًا؛ ويمكن للاختبارات إرجاع `Result<(), E>` لاستخدام `?` مباشرةً، مع خيارات مثل `#[ignore]` و `--nocapture` و `--test-threads=1`.
 - **قياس المهل الزمنية (`Instant` لا `SystemTime`):** استخدم دائمًا **`std::time::Instant`** (ساعة رتيبة لا تقفز للخلف عند مزامنة الوقت الشبكي عبر `NTP`).
 - **توحيد سمة `Clock` عبر مساحة العمل (`ttl-store`):** تعتمد [`level-03-core-lib`](../examples/level-03-core-lib/src/lib.rs) على حزمة الساعة المشتركة في [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) (تضم `Clock` و`ClockError` و`SystemClock` و`FixedClock` و`FailingClock`)، بحيث تُعيد `is_expired` الفشل المغلق (`true`) عند تعذّر قراءة الساعة بدل التوقّف الطارئ أو السقوط الصامت إلى الصفر.
 - **اختبار ميزانية التخصيص على الكومة (`rl-alloc-counter`):** تعتمد حزم المستوى 3 (`level-03-cli` و`level-03-core-lib` و`level-03-derive`) في `[dev-dependencies]` على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`measure_allocs` و`assert_max_allocs`) لقياس التخصيصات على الخيط المستدعي فقط دون تداخل مع خيوط `cargo test` المتوازية.
@@ -303,6 +303,6 @@ fn get_or_zero_handles_hit_and_miss() {
 
 - اختبارات الوحدة (`#[cfg(test)]`) تفحص التفاصيل الخاصة، واختبارات التكامل (`tests/`) والتوثيق (`///`) تفحص الواجهة العامة.
 - استخدم `compile_fail` لإثبات رفض سوء الاستخدام وقت الترجمة، و `no_run` لأمثلة الشبكة/الملفات، والبادئة `# ` لإخفاء أسطر التجهيز في `rustdoc`.
-- اعزل I/O والوقت خلف سمات (`Traits`) صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
+- اعزل I/O والوقت خلف سمات (`Traits`) صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف تجهيزات الاختبار (`Fixtures`).
 
 **المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 12)](https://rust-for-rustaceans.com/)، [Miri](https://github.com/rust-lang/miri)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html) | **السابق:** [3.2ب احتواء الذعر وأدوات التشخيص](02b-panic-containment-and-diagnostics.md) | **التالي:** [3.4 الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](04-declarative-macros.md) | **الدليل:** [دليل المستوى](./README.md)

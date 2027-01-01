@@ -425,7 +425,7 @@ impl FieldAuthzPolicy {
     }
 }
 
-/// حارس تفويض مباشر على مستوى نطاق الحقل داخل الـ Resolver يقرأ النطاقات المختومة من [`ActorContext`].
+/// حارس تفويض مباشر على مستوى نطاق الحقل داخل دالة الحل (`Resolver`) يقرأ النطاقات المختومة من [`ActorContext`].
 pub fn require_field_scope(
     field: &str,
     required_scope: &str,

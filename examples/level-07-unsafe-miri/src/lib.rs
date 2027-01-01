@@ -2,7 +2,7 @@
 //!
 //! يغطّي هذا الصندوق الأنماط الأساسية في دروس المستوى 7 مع التحقق الصارم من خلوّها من السلوك
 //! غير المعرّف (UB) وتسريب الذاكرة تحت `cargo +nightly miri test`:
-//! - تهيئة المصفوفات عبر [`MaybeUninit`](std::mem::MaybeUninit) مع حماية السقوط عند الـ `panic`.
+//! - تهيئة المصفوفات عبر [`MaybeUninit`](std::mem::MaybeUninit) مع حماية السقوط عند التوقّف الطارئ (`panic`).
 //! - التخصيص اليدوي بـ `Layout` و `ptr::write` و `ptr::drop_in_place` عبر [`RawBox`].
 //! - قواعد الترادف (`Stacked/Tree Borrows`) والتعديل الداخلي بـ [`UnsafeCell`](std::cell::UnsafeCell)
 //!   عبر [`MiniCell`] وتقسيم الشرائح بالمؤشرات الخام عبر [`split_at_mut_raw`]، ووسم المؤشرات بـ

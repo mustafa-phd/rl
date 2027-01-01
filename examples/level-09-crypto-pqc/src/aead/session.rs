@@ -42,7 +42,7 @@ const LABEL_R2I_IV: &[u8] = b"rl-aead-r2i-iv-v1";
 
 /// يشتق زوج قنوات اتجاهية مستقلة `(AeadSealer<Active>, AeadOpener)` من مفتاح رئيسي [`SecretKey`]
 /// ودور الطرف [`PeerRole`] عبر `HKDF-SHA256` بوسوم نطاق مستقلة لكل اتجاه (`i2r` و`r2i`)،
-/// مما يمنع تصادم الـ `Nonce` بين الطرفين وانعكاس النص المشفّر (`Reflection`).
+/// مما يمنع تصادم قيم `Nonce` بين الطرفين وانعكاس النص المشفّر (`Reflection`).
 pub fn derive_directional_channels(
     master_key: SecretKey,
     role: PeerRole,

@@ -26,7 +26,7 @@ pub struct ProtocolMsg {
 }
 
 /// مواصفة إطار ثنائي مضمونة الحدود تُطبّق السمة `Arbitrary<'a>` **يدويًا** عبر `Unstructured<'a>`
-/// بحيث تستعير الحمولة صفري النسخ (`&'a [u8]`) من شريحة الـ Fuzzer مباشرة وتفرض سقف `MAX_PAYLOAD`.
+/// بحيث تستعير الحمولة صفري النسخ (`&'a [u8]`) من شريحة الاختبار العشوائي (`Fuzzer`) مباشرة وتفرض سقف `MAX_PAYLOAD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundedFrameSpec<'a> {
     pub flags: u8,

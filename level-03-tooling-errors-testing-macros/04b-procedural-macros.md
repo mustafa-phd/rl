@@ -58,7 +58,7 @@ fn reject_union(ast: &DeriveInput) -> syn::Result<()> {
 
 ### توليد `impl` للهياكل العامة عبر `split_for_impl()`
 
-توليد `impl #name { ... }` مباشرةً ينجح للهيكل البسيط لكنه يفشل مع أي هيكل عام مثل `struct Boxed<'a, T: Clone>(&'a T) where T: Eq` لأن معاملات الـ Generics وقيود `where` ستضيع.
+توليد `impl #name { ... }` مباشرةً ينجح للهيكل البسيط لكنه يفشل مع أي هيكل عام مثل `struct Boxed<'a, T: Clone>(&'a T) where T: Eq` لأن معاملات التعميم (`Generics`) وقيود `where` ستضيع.
 
 تعمل `ast.generics.split_for_impl()` كـ **فرّاز تلقائي للأجزاء الثلاثة** التي يحتاجها أي `impl`: ما يُكتب بعد `impl` (`impl_generics`)، وما يُكتب بعد اسم النوع (`ty_generics`)، وجملة القيود (`where_clause`)؛ ويتوقف التشبيه إذا احتجت إضافة قيد جديد غير موجود أصلًا على الهيكل، فحينها تعدّل `generics` قبل الاستدعاء. نطبّق ذلك على توليد `impl` كما يلي:
 
@@ -93,12 +93,12 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 استدعاء `ast.generics.split_for_impl()` يحفظ معاملات النوع ومدد الصلاحية وجمل `where` تلقائيًا في مواضعها الصحيحة داخل `quote!`، بينما يضمن تحويل خطأ `Data::Union` عبر `.to_compile_error().into()` وتجريد `r#` توليد كود نظيف يعمل للهياكل البسيطة والعامة معًا (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)).
 
-### خطأ قريب: إسقاط معاملات الـ Generics عند التوليد
+### خطأ قريب: إسقاط معاملات التعميم (`Generics`) عند التوليد
 
 إذا ولّد ماكرو الاشتقاق كتلة `impl Cache` متجاهلًا معامل النوع `<T>` (أي دون استخدام `split_for_impl()`)، يرفض المترجم الكود المولَّد فورًا بالخطأ `E0107`:
 
 ```rust
-// ❌ خطأ قريب: توليد `impl Cache` بدون معامل النوع `<T>` يُسقط الـ Generics
+// ❌ خطأ قريب: توليد `impl Cache` بدون معامل النوع `<T>` يُسقط معاملات التعميم (Generics)
 struct Cache<T>(T);
 impl Cache { // خطأ ترجمة E0107: missing generics for struct `Cache`
     fn type_name() -> &'static str {

@@ -113,7 +113,7 @@ fn open_redirect_validator_blocks_bypasses() {
         validate_safe_redirect("/search?q=rust%20security&next=%2Fhome", &allowed).unwrap(),
         "/search?q=rust%20security&next=%2Fhome"
     );
-    // `@` الشرعية داخل المسار أو الاستعلام (خارج مكوّن الـ authority) تُقبل بأمان
+    // `@` الشرعية داخل المسار أو الاستعلام (خارج مكوّن المرجع (`authority`)) تُقبل بأمان
     assert_eq!(
         validate_safe_redirect("https://app.example.com/@alice", &allowed).unwrap(),
         "https://app.example.com/@alice"

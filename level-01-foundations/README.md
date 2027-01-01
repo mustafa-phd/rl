@@ -123,8 +123,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 25 في `ex-01-ownership` (23 اختبار بداية: 11 في `src/lib.rs`، و4 في `src/lesson_drills.rs`، و4 في `src/redaction.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`، واختبار ميزانية التخصيص في `tests/allocation_budgets.rs`؛ مع 2 اختبار توثيق `compile_fail`) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
+- [ ] تجتاز جميع الاختبارات (25 اختبارًا) في `ex-01-ownership` (23 اختبار بداية: 11 في `src/lib.rs`، و4 في `src/lesson_drills.rs`، و4 في `src/redaction.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`، واختبار ميزانية التخصيص في `tests/allocation_budgets.rs`؛ مع 2 اختبار توثيق `compile_fail`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الخمسة (5 ملفات) في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع التمييز بوضوح بين ترويسة `String`/`Vec` على المكدّس ومخزنها على الكومة، وشرح سبب منع `&mut` المزدوج وسبب ثبات `&'a mut T` في `T`.
 - [ ] تكتب دوال قصّ `UTF-8` وفحص مسارات بـ `Path::components()` دون `panic!` أو `Path Traversal`.
 - [ ] يمر مشروعك بـ `cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings` بصفر تحذيرات.

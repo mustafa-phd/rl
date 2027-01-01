@@ -1,4 +1,4 @@
-//! نطاقات الـ `Nonce` المختومة (`NonceDomain`)، قيم `OutboundNonce` أحادية الاستخدام،
+//! نطاقات قيم `Nonce` المختومة (`NonceDomain`)، قيم `OutboundNonce` أحادية الاستخدام،
 //! مولّد العدّاد الرتيب (`AesGcmNonceCounter`)، وقيم `InboundNonce` الواردة.
 
 use crate::wrappers::SecretKeyBytes;
@@ -11,7 +11,7 @@ mod sealed {
     pub trait SealedNonceDomain {}
 }
 
-/// وسم نطاق مختوم لقيم الـ `Nonce` يثبّت طول البايتات (`LEN` و`Bytes`) وقت الترجمة ويمنع
+/// وسم نطاق مختوم لقيم `Nonce` يثبّت طول البايتات (`LEN` و`Bytes`) وقت الترجمة ويمنع
 /// خلط قيم `Nonce` بين البروتوكولات المختلفة، كما يمنع الحزم الخارجية من اختلاق نطاقات غير مصادَق عليها.
 ///
 /// ```compile_fail,E0277
@@ -26,7 +26,7 @@ mod sealed {
 /// }
 /// ```
 pub trait NonceDomain: sealed::SealedNonceDomain {
-    /// الطول الثابت بالبايتات لقيم الـ `Nonce` في هذا النطاق.
+    /// الطول الثابت بالبايتات لقيم `Nonce` في هذا النطاق.
     const LEN: usize;
     /// نوع مصفوفة البايتات الثابتة المرتبطة بهذا النطاق (تُحسم وقت الترجمة بلا `generic_const_exprs`).
     type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default + Zeroize;
@@ -34,7 +34,7 @@ pub trait NonceDomain: sealed::SealedNonceDomain {
     const DEBUG_NAME: &'static str;
 }
 
-/// نطاق قيم الـ `Nonce` بطول 96-bit (`12` بايت) لتشفير `AES-256-GCM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+/// نطاق قيم `Nonce` بطول 96-bit (`12` بايت) لتشفير `AES-256-GCM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 ///
 /// ```compile_fail,E0423
 /// use secret_primitives::AesGcmNonceDomain;
@@ -52,7 +52,7 @@ impl NonceDomain for AesGcmNonceDomain {
     const DEBUG_NAME: &'static str = "AesGcmNonce";
 }
 
-/// نطاق قيم الـ `Nonce` بطول 256-bit (`32` بايت) لرموز `PASETO v4.local` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+/// نطاق قيم `Nonce` بطول 256-bit (`32` بايت) لرموز `PASETO v4.local` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 ///
 /// ```compile_fail,E0423
 /// use secret_primitives::PasetoLocalNonceDomain;
@@ -70,7 +70,7 @@ impl NonceDomain for PasetoLocalNonceDomain {
     const DEBUG_NAME: &'static str = "PasetoLocalNonce";
 }
 
-/// نطاق قيم الـ `Nonce` بطول 128-bit (`16` بايت) لرموز `CSRF` الموقَّعة (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+/// نطاق قيم `Nonce` بطول 128-bit (`16` بايت) لرموز `CSRF` الموقَّعة (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
 ///
 /// ```compile_fail,E0423
 /// use secret_primitives::CsrfNonceDomain;
@@ -102,7 +102,7 @@ impl NonceDomain for CsrfNonceDomain {
 ///   أو من مولّد العدّاد الرتيب المختوم ([`AesGcmNonceCounter`])؛ أما منشئات البايتات
 ///   الحتمية (`from_bytes` و`new` و`try_from_writer`) فمحجوبة خلف `#[cfg(any(test, feature = "test-vectors"))]`.
 ///
-/// # منع إعادة استخدام الـ `Nonce` بعد النقل وقت الترجمة (`E0382`)
+/// # منع إعادة استخدام قيمة `Nonce` بعد النقل وقت الترجمة (`E0382`)
 ///
 /// ```compile_fail,E0382
 /// use secret_primitives::{AesGcmNonceDomain, OutboundNonce};
@@ -123,7 +123,7 @@ impl NonceDomain for CsrfNonceDomain {
 /// use secret_primitives::{OutboundNonce, PasetoLocalNonceDomain};
 ///
 /// let nonce = OutboundNonce::<PasetoLocalNonceDomain>::generate().unwrap();
-/// // ❌ خطأ ترجمة E0599: OutboundNonce لا يطبّق Clone لمنع تكرار الـ Nonce
+/// // ❌ خطأ ترجمة E0599: OutboundNonce لا يطبّق Clone لمنع تكرار قيمة `Nonce`
 /// let _dup = nonce.clone();
 /// ```
 ///
@@ -160,7 +160,7 @@ impl NonceDomain for CsrfNonceDomain {
 /// seal_once(inbound);
 /// ```
 ///
-/// # منع خلط نطاقات الـ `Nonce` وقت الترجمة (`E0308`)
+/// # منع خلط نطاقات قيم `Nonce` وقت الترجمة (`E0308`)
 ///
 /// ```compile_fail,E0308
 /// use secret_primitives::{AesGcmNonceDomain, CsrfNonceDomain, OutboundNonce};
@@ -241,7 +241,7 @@ impl<D: NonceDomain> OutboundNonce<D> {
         Ok(nonce)
     }
 
-    /// يستهلك الـ `OutboundNonce` بالملكية ويُعير بايتاته مرة واحدة داخل نطاق `f` فقط،
+    /// يستهلك قيمة `OutboundNonce` بالملكية ويُعير بايتاته مرة واحدة داخل نطاق `f` فقط،
     /// ثم يصفّر المخزن فور انتهاء `f` (وعند أي التفاف مكدس عبر `Drop`).
     pub fn consume_with<R>(mut self, f: impl FnOnce(&D::Bytes) -> R) -> R {
         let result = f(&self.bytes);

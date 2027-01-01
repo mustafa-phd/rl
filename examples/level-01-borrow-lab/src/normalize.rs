@@ -83,7 +83,7 @@ impl<'a> NormalizedEvent<'a> {
 /// `password`, `api_key`, `Authorization: Bearer ...`) عبر `redact_primitives::redact_secrets`.
 ///
 /// - يحافظ على `Cow::Borrowed(input)` دون أي تخصيص عند غياب الأسرار.
-/// - يحافظ على صلاحية JSON (بما فيها المصفوفات والكائنات المتداخلة والـ JSON متعدد الأسطر).
+/// - يحافظ على صلاحية JSON (بما فيها المصفوفات والكائنات المتداخلة ونصوص `JSON` متعددة الأسطر).
 /// - يدعم مخططات المصادقة المقتبسة وغير المقتبسة (`Bearer`/`Basic`/`Token`/`Digest`) ويحفظ المسافات بعد `:`.
 pub fn redact_token<'a>(input: &'a str) -> Cow<'a, str> {
     redact_primitives::redact_secrets(input)

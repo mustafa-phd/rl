@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
-    /// مزوّد KMS متساهل يسمح بتبديل الـ DEK المُعاد عند `unwrap_dek` إلى مفتاح مختلف
+    /// مزوّد KMS متساهل يسمح بتبديل مفتاح `DEK` المُعاد عند `unwrap_dek` إلى مفتاح مختلف
     /// (يحاكي محاولة فك نفس المظروف تحت مفتاح ثانٍ كما في هجمات Invisible Salamanders).
     struct SwappingKms {
         override_dek: std::sync::Mutex<Option<[u8; 32]>>,
@@ -85,7 +85,7 @@ fn envelope_hkdf_cmt4_domain_separates_encryption_key_and_commits_all_aad_fields
     assert_ne!(enc_a.as_bytes(), commit_a.as_bytes());
     assert_ne!(dek.as_bytes(), commit_a.as_bytes());
 
-    // تغيير الـ nonce أو الـ dek يغيّر كلا المشتقين (enc_key و key_commitment)
+    // تغيير `nonce` أو `dek` يغيّر كلا المشتقين (enc_key و key_commitment)
     assert!(!bool::from(enc_a.ct_eq(&enc_b)));
     assert_ne!(commit_a, commit_b);
     assert!(!bool::from(enc_a.ct_eq(&enc_other)));

@@ -28,7 +28,7 @@ pub mod level10_conformance;
 #[cfg(feature = "media-fixtures")]
 pub mod media_fixtures {
     //! بناة عينات اختبار الصور الثنائية (`PNG` و`JPEG` و`WebP`) المشتركة عبر حزم الوسائط والأمن
-    //! والـ Capstone.
+    //! ومشروع التخرّج (`Capstone`).
     //!
     //! تعمل هذه الوحدة تحت `#![no_std]` بالاعتماد على `alloc` و`checksum-primitives` فقط،
     //! لتوفير مصدر حقيقة واحد لبناء حاويات صور صالحة أو مخصّصة لاختبارات التحقق وتجريد البيانات

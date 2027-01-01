@@ -336,6 +336,6 @@ println!("sum={:?}", sum_all!(1, 2, 3, 4));
 
 - `macro_rules!` يطابق `Token Trees` بنظافة نطاقية (`Hygiene`)؛ أرسِ المسارات دائمًا بـ `$crate::` و `::std::...` لتأمين الاستدعاء من أي وحدة.
 - استخدم التكرار المباشر `$(...)*` أولًا، واحجز `TT-Muncher` لقواعد صغيرة غير متجانسة مع وضع قواعد `@munch` قبل القاعدة العامة.
-- فضّل الدوال والـ Generics دائمًا قبل الماكروز، وتجنّب التقييم المزدوج لـ `$x:expr`، ثم انتقل إلى [3.4ب](04b-procedural-macros.md) للماكروز الإجرائية.
+- فضّل الدوال والأنواع المعمّمة (`Generics`) دائمًا قبل الماكروز، وتجنّب التقييم المزدوج لـ `$x:expr`، ثم انتقل إلى [3.4ب](04b-procedural-macros.md) للماكروز الإجرائية.
 
 **المصادر:** [The Little Book of Rust Macros (`tlborm`)](https://lukaswirth.dev/tlborm/)، [The Rust Reference (Macros By Example, Hygiene)](https://doc.rust-lang.org/reference/)، [The Rust Programming Language (Ch. 20.5)](https://doc.rust-lang.org/book/)، [Effective Rust (Item 28)](https://effective-rust.com/) | **السابق:** [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](03-testing-and-documentation.md) | **التالي:** [3.4ب الماكروز الإجرائية (`Procedural Macros`)](04b-procedural-macros.md) | **الدليل:** [دليل المستوى](./README.md)
