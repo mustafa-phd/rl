@@ -510,3 +510,61 @@ fn assert_single_node_read_fence_still_requires_commit_in_current_term() {
         "single-node leader must not confirm ReadIndex before committing in current term"
     );
 }
+
+#[test]
+fn non_member_vote_replies_cannot_increment_term_or_form_quorum() {
+    let (clock, mut rng, mut net, mut trace) = test_sim_env(9092);
+    let mut node = RaftNode::try_new(nid(0), 3, &clock, &mut rng).expect("valid node");
+    node.current_term = 2;
+    node.start_pre_vote(&clock, &mut rng, &mut net, &mut trace);
+    assert_eq!(node.role(), Role::PreCandidate);
+
+    for foreign in [nid(3), nid(9)] {
+        for (term, vote_granted) in [(99, false), (2, true)] {
+            let rpc = Rpc::PreVoteResponse {
+                term,
+                next_term: 3,
+                vote_granted,
+            };
+            node.handle_rpc(foreign, rpc, &clock, &mut rng, &mut net, &mut trace);
+        }
+    }
+    assert_eq!(node.role(), Role::PreCandidate);
+    assert_eq!(node.current_term, 2);
+    assert!(matches!(
+        node.role_state,
+        RoleState::PreCandidate { pre_votes_received }
+            if pre_votes_received == NodeSet::try_from([nid(0)]).unwrap()
+    ));
+
+    let valid_pre = Rpc::PreVoteResponse {
+        term: 2,
+        next_term: 3,
+        vote_granted: true,
+    };
+    node.handle_rpc(nid(1), valid_pre, &clock, &mut rng, &mut net, &mut trace);
+    assert_eq!(node.role(), Role::Candidate);
+    assert_eq!(node.current_term, 3);
+
+    for foreign in [nid(3), nid(9)] {
+        for (term, vote_granted) in [(100, false), (3, true)] {
+            let rpc = Rpc::RequestVoteReply { term, vote_granted };
+            node.handle_rpc(foreign, rpc, &clock, &mut rng, &mut net, &mut trace);
+        }
+    }
+    assert_eq!(node.role(), Role::Candidate);
+    assert_eq!(node.current_term, 3);
+    assert!(matches!(
+        node.role_state,
+        RoleState::Candidate { votes_received }
+            if votes_received == NodeSet::try_from([nid(0)]).unwrap()
+    ));
+
+    let valid_vote = Rpc::RequestVoteReply {
+        term: 3,
+        vote_granted: true,
+    };
+    node.handle_rpc(nid(2), valid_vote, &clock, &mut rng, &mut net, &mut trace);
+    assert_eq!(node.role(), Role::Leader);
+    assert_eq!(node.current_term, 3);
+}

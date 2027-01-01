@@ -230,6 +230,9 @@ impl RaftNode {
         vote_granted: bool,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
+        if from.get() >= self.cluster_size {
+            return;
+        }
         if term > self.current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
             return;
@@ -283,6 +286,9 @@ impl RaftNode {
         vote_granted: bool,
         ctx: &mut RpcCtx<'_, C, R, N>,
     ) {
+        if from.get() >= self.cluster_size {
+            return;
+        }
         if term > self.current_term {
             self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
             return;
