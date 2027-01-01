@@ -130,7 +130,6 @@ where
 pub(crate) fn assert_extra_self_checks() {
     assert_drill04_diagnostics();
     assert_valid_drill_fragments();
-    crate_probes::assert_crate_encapsulation_and_compile_fail_probes();
 }
 
 fn assert_drill04_diagnostics() {

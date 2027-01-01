@@ -217,6 +217,14 @@ fn verify_noise_peer_pin_enforces_constant_time_structure() {
 fn hardening_contract_self_tests_pass() {
     assert_hardening_lib_contract_self_tests();
     assert_milestone_contract_self_tests();
+    let lib_raw = load_production_raw("src/lib.rs");
+    verify_pinned_fingerprint_contract()
+        .verify(&lib_raw)
+        .unwrap_or_else(|e| panic!("فشل عقد verify_pinned_fingerprint: {e}"));
+    let milestone_raw = load_production_raw("src/milestone.rs");
+    lookup_policy_flag_contract()
+        .verify(&milestone_raw)
+        .unwrap_or_else(|e| panic!("فشل عقد lookup_policy_flag: {e}"));
 }
 
 fn assert_hardening_lib_contract_self_tests() {

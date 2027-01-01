@@ -172,4 +172,5 @@ fn drills_compile_and_pass() {
     suite.assert_contract_bypasses(&drills_self_checks::mutated_bypass_cases());
     drills_self_checks::assert_extra_self_checks();
     suite.run();
+    drills_self_checks::crate_probes::assert_crate_encapsulation_and_compile_fail_probes();
 }

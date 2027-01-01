@@ -412,18 +412,18 @@ pub(crate) fn mutated_bypass_cases() -> Vec<BypassCase> {
         )
         .replace(
             "missing mod sealed in Drill 02",
-            "    mod sealed { pub trait Sealed {} }\n    pub trait KeyState: sealed::Sealed {}\n",
-            "    pub trait KeyState {}\n",
+            "    mod sealed { pub trait Sealed {} }\n    pub trait KeyState: sealed::Sealed",
+            "    pub trait KeyState",
         )
         .replace(
             "re-exported pub mod sealed in Drill 02",
-            "mod sealed { pub trait Sealed {} }",
-            "pub mod sealed { pub trait Sealed {} }",
+            "    mod sealed {",
+            "    pub mod sealed {",
         )
         .replace(
             "unsealed KeyState without sealed::Sealed supertrait in Drill 02",
-            "pub trait KeyState: sealed::Sealed {}",
-            "pub trait KeyState {}",
+            "trait KeyState: sealed::Sealed",
+            "trait KeyState",
         )
         .replace(
             "&self receiver bypass on verify_binding",
