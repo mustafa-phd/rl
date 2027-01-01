@@ -53,8 +53,8 @@ class TestWave5Seat1Level10GuardrailsAndOptionalCratesSync(unittest.TestCase):
             self.assertTrue(any("level10-hwreg-parity lint" in e and ".into_inner()" in e for e in errs), errs)
             self.assertTrue(any("level10-hwreg-parity lint" in e and "fn load(" in e for e in errs), errs)
             self.assertTrue(any("level10-hwreg-parity lint" in e and "fn store(" in e for e in errs), errs)
-            self.assertTrue(any("level10-sec7-structure lint" in e and "المشكلة في جملة واحدة" in e for e in errs), errs)
-            self.assertTrue(any("level10-sec7-structure lint" in e and "تشبيه ملموس وحدوده" in e for e in errs), errs)
+            self.assertTrue(any("level10-sec7-structure lint" in e and "problem" in e for e in errs), errs)
+            self.assertTrue(any("level10-sec7-structure lint" in e and "mental model" in e for e in errs), errs)
             self.assertTrue(any("level10-appendix-numbering lint" in e and "### 0." in e for e in errs), errs)
 
             good = (
@@ -71,8 +71,8 @@ class TestWave5Seat1Level10GuardrailsAndOptionalCratesSync(unittest.TestCase):
                 'println!("{}", ctrl.load());\n'
                 "```\n\n"
                 "## 7. مقارنة: `volatile` مقابل `Atomic`\n\n"
-                "المشكلة في جملة واحدة: كيف تختار الآلية الصحيحة؟\n\n"
-                "**تشبيه ملموس وحدوده:** تشبيه واضح. **أين ينكسر التشبيه؟** حدوده.\n\n"
+                "كثيرًا ما يخلط المبرمجون بين `volatile` و`Atomic*` وتعطيل المقاطعات عند بناء أنظمة عتادية متزامنة؛ فاختيار الآلية غير المناسبة لعتاد MMIO أو للخيوط أو لمعالج المقاطعة يفتح باب سباقات البيانات والجمود.\n\n"
+                "تخيّل ثلاث أدوات أمان متكاملة داخل مصنع صناعي: تمنع `volatile` المترجم `LLVM` من اختصار الضغط على الزر الفعلي، وتنسّق `Atomic*` العبور بين النوى، بينما يوقف القسم الحرج جرس المقاطعة مؤقتًا؛ ومع ذلك لا تغني أي أداة منها عن صيانة `DMA` و`D-Cache`.\n\n"
                 "## ملحق: التحصين المتقدّم\n\n"
                 "### 1. عنوان أول\n\n"
                 "### 2. عنوان ثانٍ\n"

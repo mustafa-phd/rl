@@ -36,6 +36,27 @@ _LEGACY_WORKSHEET_LABELS = (
     "**تشبيه حسي واضح:**",
     "**كود قصير:**",
 )
+_WORKSHEET_PROMPT_RE = re.compile(
+    r"\*\*(?:"
+    r"(?:ال)?مشكلة(?:\s+[^*\n]{1,40})?"
+    r"|(?:ال)?تشبيه(?:\s+[^*\n]{1,50})?"
+    r"|(?:أين\s+ينكسر\s+التشبيه|حد(?:ود|ّ)?\s+التشبيه)(?:\s+[^*\n]{1,40})?"
+    r"|(?:ال)?كود\s+(?:ال)?قصير(?:\s+[^*\n]{1,30})?"
+    r")\s*[:؟]\*\*"
+)
+# Temporary ratcheting allowlist for tracks scheduled for Wave 2 and Wave 3 prose rebuilds.
+# Enforced immediately with zero exemptions: level-02, level-03, level-04, level-10, level-20.
+_LEGACY_WORKSHEET_TRACK_ALLOWLIST = frozenset({
+    "level-01-foundations",
+    "level-05-web-and-databases",
+    "level-06-web-and-application-security",
+    "level-07-unsafe-ffi-and-miri",
+    "level-08-performance-profiling-simd",
+    "level-09-networking-crypto-and-pqc",
+    "level-11-reverse-engineering-and-hardening",
+    "level-12-formal-verification-and-capstone",
+    "principal-judgment",
+})
 _RIGID_STEP_HEADING_RE = re.compile(r"^\s*###\s+(?:[أ-ي]\)\s*)?الخطوة\s+\d+\b")
 
 
@@ -202,15 +223,24 @@ def verify_no_legacy_worksheet_scaffolding(
     rel_posix: Optional[str] = None,
     doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
-    """Reject mechanical Levels 1-5 worksheet labels and rigid `### ... الخطوة N` headings."""
+    """Reject mechanical bold worksheet prompt variants and rigid `### ... الخطوة N` headings."""
     rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    track = pathlib.PurePosixPath(rel).parts[0] if "/" in rel else ""
+    in_wave_allowlist = track in _LEGACY_WORKSHEET_TRACK_ALLOWLIST
     prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
     for line_no, line in prose_lines:
-        for label in _LEGACY_WORKSHEET_LABELS:
-            if label in line:
+        if in_wave_allowlist:
+            for label in _LEGACY_WORKSHEET_LABELS:
+                if label in line:
+                    errors.append(
+                        f"{rel}:{line_no}: legacy-worksheet-scaffolding lint: mechanical label "
+                        f"`{label}` is disallowed; rewrite into cohesive CS50-style Arabic prose"
+                    )
+        else:
+            for m in _WORKSHEET_PROMPT_RE.finditer(line):
                 errors.append(
-                    f"{rel}:{line_no}: legacy-worksheet-scaffolding lint: mechanical label "
-                    f"`{label}` is disallowed; rewrite into cohesive CS50-style Arabic prose"
+                    f"{rel}:{line_no}: legacy-worksheet-scaffolding lint: mechanical worksheet "
+                    f"prompt `{m.group(0)}` is disallowed; rewrite into cohesive CS50-style Arabic prose"
                 )
         if _RIGID_STEP_HEADING_RE.match(line):
             errors.append(
