@@ -293,13 +293,13 @@ pub fn match_firewall_rule(
     FirewallAction::Deny
 }
 
-fn reverse_tuple(t: FiveTuple) -> FiveTuple {
+fn reverse_tuple(tuple: FiveTuple) -> FiveTuple {
     FiveTuple {
-        src_ip: t.dst_ip,
-        src_port: t.dst_port,
-        dst_ip: t.src_ip,
-        dst_port: t.src_port,
-        proto: t.proto,
+        src_ip: tuple.dst_ip,
+        src_port: tuple.dst_port,
+        dst_ip: tuple.src_ip,
+        dst_port: tuple.src_port,
+        proto: tuple.proto,
     }
 }
 

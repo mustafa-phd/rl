@@ -255,9 +255,18 @@ impl GrpcWebCorsPolicy {
         Ok(Self {
             allow_origin: parsed_origin,
             allow_credentials,
-            allow_methods: allow_methods.iter().map(|&s| s.to_owned()).collect(),
-            allow_headers: allow_headers.iter().map(|&s| s.to_owned()).collect(),
-            expose_headers: expose_headers.iter().map(|&s| s.to_owned()).collect(),
+            allow_methods: allow_methods
+                .iter()
+                .map(|&method| method.to_owned())
+                .collect(),
+            allow_headers: allow_headers
+                .iter()
+                .map(|&header| header.to_owned())
+                .collect(),
+            expose_headers: expose_headers
+                .iter()
+                .map(|&header| header.to_owned())
+                .collect(),
         })
     }
 
@@ -311,20 +320,22 @@ fn validate_cors_methods_and_headers<S: AsRef<str>>(
 ) -> Result<(), GrpcWebError> {
     if !allow_methods
         .iter()
-        .any(|m| m.as_ref().trim().eq_ignore_ascii_case("POST"))
+        .any(|method| method.as_ref().trim().eq_ignore_ascii_case("POST"))
     {
         return Err(GrpcWebError::MissingAllowedMethod("POST"));
     }
 
     if allow_credentials == CorsCredentialsMode::AllowCredentials
-        && allow_headers.iter().any(|h| h.as_ref().trim() == "*")
+        && allow_headers
+            .iter()
+            .any(|header| header.as_ref().trim() == "*")
     {
         return Err(GrpcWebError::WildcardAllowHeaderWithCredentials);
     }
     for required in ["x-grpc-web", "content-type"] {
         if !allow_headers
             .iter()
-            .any(|h| h.as_ref().trim().eq_ignore_ascii_case(required))
+            .any(|header| header.as_ref().trim().eq_ignore_ascii_case(required))
         {
             return Err(GrpcWebError::MissingAllowedHeader(required));
         }
@@ -333,7 +344,7 @@ fn validate_cors_methods_and_headers<S: AsRef<str>>(
     for required in ["grpc-status", "grpc-message"] {
         if !expose_headers
             .iter()
-            .any(|h| h.as_ref().trim().eq_ignore_ascii_case(required))
+            .any(|header| header.as_ref().trim().eq_ignore_ascii_case(required))
         {
             return Err(GrpcWebError::MissingExposedHeader(required));
         }

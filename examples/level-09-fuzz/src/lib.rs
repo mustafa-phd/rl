@@ -56,12 +56,12 @@ pub use tokens::{
 pub use tokens_paseto_into::fuzz_paseto_v4_local_into_and_min_len_secret;
 
 pub(crate) fn take_bounded_bytes<'a>(
-    u: &mut Unstructured<'a>,
+    unstructured: &mut Unstructured<'a>,
     max_len: usize,
 ) -> arbitrary::Result<&'a [u8]> {
-    let bound = u.len().min(max_len);
-    let len = u.int_in_range(0..=bound)?;
-    u.bytes(len)
+    let bound = unstructured.len().min(max_len);
+    let len = unstructured.int_in_range(0..=bound)?;
+    unstructured.bytes(len)
 }
 
 #[cfg(test)]

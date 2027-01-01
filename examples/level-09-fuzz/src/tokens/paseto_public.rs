@@ -74,24 +74,24 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
     )
     .is_err()
     {
-        assert!(scratch.msg_out.iter().all(|&b| b == 0xA5));
-        assert!(scratch.footer_out.iter().all(|&b| b == 0x5A));
+        assert!(scratch.msg_out.iter().all(|&byte| byte == 0xA5));
+        assert!(scratch.footer_out.iter().all(|&byte| byte == 0x5A));
     }
 
-    let mut u = Unstructured::new(data);
-    let Ok(seed) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(seed) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(message) = take_bounded_bytes(&mut u, MAX_FUZZ_PUBLIC_MSG_LEN) else {
+    let Ok(message) = take_bounded_bytes(&mut unstructured, MAX_FUZZ_PUBLIC_MSG_LEN) else {
         return;
     };
-    let Ok(footer) = take_bounded_bytes(&mut u, MAX_FUZZ_PUBLIC_FOOTER_LEN) else {
+    let Ok(footer) = take_bounded_bytes(&mut unstructured, MAX_FUZZ_PUBLIC_FOOTER_LEN) else {
         return;
     };
-    let Ok(implicit) = take_bounded_bytes(&mut u, MAX_FUZZ_PUBLIC_IMPLICIT_LEN) else {
+    let Ok(implicit) = take_bounded_bytes(&mut unstructured, MAX_FUZZ_PUBLIC_IMPLICIT_LEN) else {
         return;
     };
-    let flip_idx = u.arbitrary::<u16>().unwrap_or(0) as usize;
+    let flip_idx = unstructured.arbitrary::<u16>().unwrap_or(0) as usize;
 
     let signing_key = SigningKey::from_bytes(&seed);
     let Ok(verifying_key) =
@@ -144,8 +144,8 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
             ),
             Err(PrimitiveError::PasetoVerificationFailed)
         );
-        assert!(scratch.msg_out.iter().all(|&b| b == 0xC3));
-        assert!(scratch.footer_out.iter().all(|&b| b == 0x3C));
+        assert!(scratch.msg_out.iter().all(|&byte| byte == 0xC3));
+        assert!(scratch.footer_out.iter().all(|&byte| byte == 0x3C));
     }
 
     scratch.alt_implicit.clear();

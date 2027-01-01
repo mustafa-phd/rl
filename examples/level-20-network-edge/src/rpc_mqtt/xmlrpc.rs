@@ -111,8 +111,8 @@ impl<'a> XmlLexer<'a> {
 
     fn next_non_ws_lexeme(&mut self) -> Result<Option<XmlLexeme<'a>>, RpcMqttError> {
         while let Some(tok) = self.next_lexeme()? {
-            if let XmlLexeme::Text(t) = tok
-                && t.trim().is_empty()
+            if let XmlLexeme::Text(text) = tok
+                && text.trim().is_empty()
             {
                 continue;
             }
@@ -159,15 +159,15 @@ fn is_valid_tag_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn contains_disallowed_entity(text: &str) -> bool {
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            let rest = &text[i..];
+    let mut byte_idx = 0;
+    while byte_idx < bytes.len() {
+        if bytes[byte_idx] == b'&' {
+            let rest = &text[byte_idx..];
             let allowed = rest.starts_with("&lt;")
                 || rest.starts_with("&gt;")
                 || rest.starts_with("&amp;")
@@ -177,7 +177,7 @@ fn contains_disallowed_entity(text: &str) -> bool {
                 return true;
             }
         }
-        i += 1;
+        byte_idx += 1;
     }
     false
 }

@@ -36,31 +36,31 @@ impl Elf64ImageBuilder {
         builder
     }
 
-    pub(super) fn put_u16(&mut self, off: usize, v: u16) {
-        let b = if self.is_le {
-            v.to_le_bytes()
+    pub(super) fn put_u16(&mut self, off: usize, value: u16) {
+        let bytes = if self.is_le {
+            value.to_le_bytes()
         } else {
-            v.to_be_bytes()
+            value.to_be_bytes()
         };
-        self.elf[off..off + 2].copy_from_slice(&b);
+        self.elf[off..off + 2].copy_from_slice(&bytes);
     }
 
-    pub(super) fn put_u32(&mut self, off: usize, v: u32) {
-        let b = if self.is_le {
-            v.to_le_bytes()
+    pub(super) fn put_u32(&mut self, off: usize, value: u32) {
+        let bytes = if self.is_le {
+            value.to_le_bytes()
         } else {
-            v.to_be_bytes()
+            value.to_be_bytes()
         };
-        self.elf[off..off + 4].copy_from_slice(&b);
+        self.elf[off..off + 4].copy_from_slice(&bytes);
     }
 
-    pub(super) fn put_u64(&mut self, off: usize, v: u64) {
-        let b = if self.is_le {
-            v.to_le_bytes()
+    pub(super) fn put_u64(&mut self, off: usize, value: u64) {
+        let bytes = if self.is_le {
+            value.to_le_bytes()
         } else {
-            v.to_be_bytes()
+            value.to_be_bytes()
         };
-        self.elf[off..off + 8].copy_from_slice(&b);
+        self.elf[off..off + 8].copy_from_slice(&bytes);
     }
 
     pub(super) fn write_phdr(&mut self, idx: usize, spec: PhdrSpec) {

@@ -131,18 +131,18 @@ pub fn transfer_usage_verified_caller(
 }
 
 /// جمع عناصر شريحة محدودة مع إثبات التوقف (`#[variant]`) وعدم الفيضان عبر `#[invariant]`.
-#[requires(s@.len() <= 1024)]
-#[requires(forall<i: Int> 0 <= i && i < s@.len() ==> s@[i]@ <= 1000)]
-#[ensures(result@ <= s@.len() * 1000)]
-pub fn bounded_slice_sum(s: &[u64]) -> u64 {
+#[requires(slice@.len() <= 1024)]
+#[requires(forall<idx: Int> 0 <= idx && idx < slice@.len() ==> slice@[idx]@ <= 1000)]
+#[ensures(result@ <= slice@.len() * 1000)]
+pub fn bounded_slice_sum(slice: &[u64]) -> u64 {
     let mut acc: u64 = 0;
-    let mut i: usize = 0;
-    #[invariant(i@ <= s@.len())]
-    #[invariant(acc@ <= i@ * 1000)]
-    #[variant(s@.len() - i@)]
-    while i < s.len() {
-        acc += s[i];
-        i += 1;
+    let mut idx: usize = 0;
+    #[invariant(idx@ <= slice@.len())]
+    #[invariant(acc@ <= idx@ * 1000)]
+    #[variant(slice@.len() - idx@)]
+    while idx < slice.len() {
+        acc += slice[idx];
+        idx += 1;
     }
     acc
 }

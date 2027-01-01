@@ -225,10 +225,10 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             finish_frame_decoder_and_check(&mut decoder, &mut scratch, fatal_error);
         }
 
-        let mut u = Unstructured::new(data);
-        if let Ok(bucket) = u.arbitrary::<u8>() {
-            let delta = usize::from(u.arbitrary::<u16>().unwrap_or(0));
-            let empty_limit = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 16;
+        let mut unstructured = Unstructured::new(data);
+        if let Ok(bucket) = unstructured.arbitrary::<u8>() {
+            let delta = usize::from(unstructured.arbitrary::<u16>().unwrap_or(0));
+            let empty_limit = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % 16;
             let bounded_cap = framing::MAX_FRAME_LEN
                 + (delta % (framing::MAX_DECODER_MAX_BUF - framing::MAX_FRAME_LEN + 1));
             let cap_hint = match bucket % 4 {
@@ -253,9 +253,9 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             let mut structured = decoder.with_max_consecutive_empty_frames(empty_limit);
             scratch.reset();
             let mut fatal_error = None;
-            while !u.is_empty()
-                && let Ok(chunk_len) = u.int_in_range(0..=u.len())
-                && let Ok(chunk) = u.bytes(chunk_len)
+            while !unstructured.is_empty()
+                && let Ok(chunk_len) = unstructured.int_in_range(0..=unstructured.len())
+                && let Ok(chunk) = unstructured.bytes(chunk_len)
             {
                 drive_frame_decoder_chunk(&mut structured, chunk, &mut scratch, &mut fatal_error);
             }

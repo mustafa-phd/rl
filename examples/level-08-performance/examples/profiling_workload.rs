@@ -21,7 +21,7 @@ fn main() {
     let iterations = std::env::args()
         .nth(1)
         .and_then(|arg| arg.parse::<usize>().ok())
-        .filter(|&n| n > 0)
+        .filter(|&count| count > 0)
         .unwrap_or(DEFAULT_ITERATIONS);
 
     let start = Instant::now();
@@ -29,8 +29,8 @@ fn main() {
     let aos = sample_particles_aos(32_768);
     let mut soa = ParticlesSoa::from_aos(&aos);
     let ids: Vec<u32> = (0..4_096).collect();
-    let a: Vec<f32> = (0..32_768).map(|i| ((i % 16) as f32) * 0.25).collect();
-    let b: Vec<f32> = (0..32_768).map(|i| (((i + 3) % 16) as f32) * 0.5).collect();
+    let left_vec: Vec<f32> = (0..32_768).map(|i| ((i % 16) as f32) * 0.25).collect();
+    let right_vec: Vec<f32> = (0..32_768).map(|i| (((i + 3) % 16) as f32) * 0.5).collect();
 
     let mut formatted_bytes = 0usize;
     let mut dot_acc = 0.0f32;
@@ -38,7 +38,7 @@ fn main() {
     for _ in 0..iterations {
         update_positions_soa(black_box(&mut soa), black_box(0.016));
         formatted_bytes = formatted_bytes.wrapping_add(format_batch_reuse(black_box(&ids)));
-        dot_acc += dot_product_wide(black_box(&a), black_box(&b));
+        dot_acc += dot_product_wide(black_box(&left_vec), black_box(&right_vec));
     }
 
     let elapsed = start.elapsed();

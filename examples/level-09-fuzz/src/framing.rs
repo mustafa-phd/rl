@@ -34,11 +34,11 @@ pub struct BoundedFrameSpec<'a> {
 }
 
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
-    fn arbitrary(u: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
-        let flags = u.arbitrary::<u8>()? & framing::ALLOWED_FLAGS_MASK;
-        let max_len = u.len().min(usize::from(MAX_PAYLOAD));
-        let len = u.int_in_range(0..=max_len)?;
-        let payload = u.bytes(len)?;
+    fn arbitrary(unstructured: &mut Unstructured<'a>) -> arbitrary::Result<Self> {
+        let flags = unstructured.arbitrary::<u8>()? & framing::ALLOWED_FLAGS_MASK;
+        let max_len = unstructured.len().min(usize::from(MAX_PAYLOAD));
+        let len = unstructured.int_in_range(0..=max_len)?;
+        let payload = unstructured.bytes(len)?;
         Ok(Self { flags, payload })
     }
 }
@@ -46,8 +46,8 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 /// هدف اختبار عشوائي يستخدم التنفيذ اليدوي لـ `Arbitrary<'a>` للتحقق من ثبات جولة الترميز والتحليل
 /// (`encode_frame` -> `parse_frame`) ورفض بتّات الأعلام المحجوزة دون أي تخصيصات غير محدودة أو `panic!`.
 pub fn fuzz_bounded_frame_spec(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    if let Ok(spec) = BoundedFrameSpec::arbitrary(&mut u) {
+    let mut unstructured = Unstructured::new(data);
+    if let Ok(spec) = BoundedFrameSpec::arbitrary(&mut unstructured) {
         assert_eq!(spec.flags & !framing::ALLOWED_FLAGS_MASK, 0);
         assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
         let wire = framing::encode_frame(framing::PROTOCOL_VERSION, spec.flags, spec.payload)

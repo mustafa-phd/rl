@@ -12,7 +12,8 @@ from verifier.markdown_checks.arabic_glossary_registry import (
     normalize_arabic_diacritics,
 )
 from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.parsers import is_rust_fence_info
+from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
 from verifier.snapshot import (
     ParsedMarkdownDoc,
@@ -47,7 +48,39 @@ _CLOSURE_BINDING_RE = re.compile(r"(?:^|[,(\s{])(?:&+\s*)?(?:ref\s+)?(?:mut\s+)?
 _BINARY_OP_IN_BARS_RE = re.compile(r"(?:==|!=|\|\||>>|<<|\^|\+|[A-Za-z0-9_]\s*&&)")
 _FN_SIG_PARAMS_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>{}\n]*>)?\s*\(([^){}]*)\)")
 _FN_PARAM_NAME_RE = re.compile(r"(?:^|,)\s*(?:mut\s+)?([a-z])\s*:")
+_FN_GENERIC_CLOSURE_PARAM_RE = re.compile(r"(?:^|,)\s*(?:mut\s+)?f\s*:\s*F\b")
 _SINGLE_LETTER_MACRO_RULES_RE = re.compile(r"\bmacro_rules!\s+([a-z])\b")
+
+_RUST_BINDING_CLARITY_ENFORCED_PREFIXES: Tuple[str, ...] = (
+    "examples/level-09-fuzz/src/",
+    "capstones/mini-cms-core/src/",
+)
+_RUST_BINDING_CLARITY_ENFORCED_FILES: frozenset[str] = frozenset({
+    "examples/level-05-web-db/src/grpc_web.rs",
+    "examples/level-05-web-db/src/rest_patterns.rs",
+    "examples/level-05-web-db/src/web/prefix.rs",
+    "examples/level-06-web-security/src/protocol/cache/path.rs",
+    "examples/level-06-web-security/src/protocol/encoding.rs",
+    "examples/level-06-web-security/src/protocol/smuggling.rs",
+    "examples/level-08-performance/examples/profiling_workload.rs",
+    "examples/level-09-crypto-pqc/src/aead/oneshot.rs",
+    "examples/level-09-crypto-pqc/src/aead/primitives.rs",
+    "examples/level-11-security/src/abi.rs",
+    "examples/level-12-verification/formal/creusot_bounded_counter.rs",
+    "examples/level-12-verification/formal/verus_ring_buffer.rs",
+    "examples/level-12-verification/src/handshake.rs",
+    "examples/level-12-verification/src/math_rle.rs",
+    "examples/level-12-verification/src/protocol.rs",
+    "examples/level-12-verification/src/tx.rs",
+    "examples/level-20-network-edge/src/routing_dns_edge/edge_cache.rs",
+    "examples/level-20-network-edge/src/rpc_mqtt/xmlrpc.rs",
+    "examples/level-20-network-edge/src/zero_trust_security.rs",
+    "exercises/ex-11-hardening/src/provenance.rs",
+})
+_RUST_DOCTEST_MODIFIER_TOKENS = frozenset({
+    "rust", "no_run", "ignore", "should_panic", "compile_fail",
+    "edition2015", "edition2018", "edition2021", "edition2024",
+})
 
 _L09_02B_STALE_SINGLE_LETTER_RES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bfor\s+p\s+in\s+pieces\b"), "for p in pieces"),
@@ -126,9 +159,92 @@ def _find_disallowed_single_letter_bindings(masked_rust: str) -> List[str]:
             ident = param_match.group(1)
             if fn_name == "fmt" and ident == "f" and "&mut" in params:
                 continue
+            if ident == "f" and _FN_GENERIC_CLOSURE_PARAM_RE.search(params):
+                continue
             if ident not in _ALLOWED_SINGLE_LETTER_INDICES:
                 found.add(ident)
     return sorted(found)
+
+
+def _is_rust_doctest_fence_info(info: str) -> bool:
+    stripped = info.strip()
+    if not stripped or is_rust_fence_info(stripped):
+        return True
+    tokens = [tok.strip().lower() for tok in re.split(r"[\s,]+", stripped) if tok.strip()]
+    return bool(tokens) and (
+        tokens[0] in _RUST_DOCTEST_MODIFIER_TOKENS
+        or any(tok in _RUST_DOCTEST_MODIFIER_TOKENS for tok in tokens)
+    )
+
+
+def _extract_rust_doctest_blocks(text: str) -> List[Tuple[int, str]]:
+    """Extract fenced Rust doc-test bodies (with 1-based start line) from `///` and `//!` comments."""
+    doc_lines: List[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.lstrip()
+        if stripped.startswith(("///", "//!")):
+            content = stripped[3:]
+            doc_lines.append(content[1:] if content.startswith(" ") else content)
+        else:
+            doc_lines.append("")
+    from verifier.snapshot import get_parsed_markdown_view_for_text
+    view = get_parsed_markdown_view_for_text("\n".join(doc_lines))
+    blocks: List[Tuple[int, str]] = []
+    for start_line, _fence_len, info, body, _end_line in view.raw_fenced_blocks:
+        if not _is_rust_doctest_fence_info(info):
+            continue
+        cleaned = "\n".join(
+            ln[2:] if ln.startswith("# ") else ("" if ln == "#" else ln)
+            for ln in body.splitlines()
+        )
+        if cleaned.strip():
+            blocks.append((start_line, cleaned))
+    return blocks
+
+
+def verify_rust_file_binding_clarity(
+    rs_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    enforce_all_paths: bool = False,
+) -> None:
+    """Enforce descriptive non-index Rust bindings in non-test `.rs` code and `///`/`//!` doc-tests."""
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(rs_file, repo_root))
+    rel_str = rel.as_posix()
+    if (
+        "tests" in rel.parts
+        or "drills" in rel.parts
+        or rs_file.name == "tests.rs"
+        or rs_file.name.endswith("_tests.rs")
+        or rs_file.name.startswith("tests_")
+    ):
+        return
+    if not enforce_all_paths and not (
+        rel_str.startswith(_RUST_BINDING_CLARITY_ENFORCED_PREFIXES)
+        or rel_str in _RUST_BINDING_CLARITY_ENFORCED_FILES
+    ):
+        return
+    non_test_code = strip_cfg_test_via_audit(text)
+    masked = lex_rust2024_via_audit(non_test_code).masked_code
+    bad_bindings = _find_disallowed_single_letter_bindings(masked)
+    if bad_bindings:
+        joined = ", ".join(f"`{name}`" for name in bad_bindings)
+        errors.append(
+            f"{rel_str}: rust-binding-clarity lint: replace single-letter "
+            f"non-index Rust binding(s) {joined} with descriptive identifier(s)"
+        )
+    for doc_line, doc_body in _extract_rust_doctest_blocks(non_test_code):
+        doc_masked = lex_rust2024_via_audit(doc_body).masked_code
+        doc_bad = _find_disallowed_single_letter_bindings(doc_masked)
+        if doc_bad:
+            joined = ", ".join(f"`{name}`" for name in doc_bad)
+            errors.append(
+                f"{rel_str}:{doc_line}: rust-binding-clarity lint: replace single-letter "
+                f"non-index Rust doc-test binding(s) {joined} with descriptive identifier(s)"
+            )
 
 
 def verify_global_binding_clarity(

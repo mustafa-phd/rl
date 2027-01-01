@@ -35,8 +35,8 @@ struct VarySlot<'a> {
     match_count: usize,
 }
 
-fn trim_ows(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+fn trim_ows(input: &str) -> &str {
+    input.trim_matches(|ch| matches!(ch, ' ' | '\t'))
 }
 
 fn lowercase_vary_value(vary: &str) -> bool {
@@ -47,13 +47,13 @@ fn lowercase_vary_value(vary: &str) -> bool {
         "accept-charset",
     ]
     .iter()
-    .any(|h| vary.eq_ignore_ascii_case(h))
+    .any(|header| vary.eq_ignore_ascii_case(header))
 }
 
 fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
     left.bytes()
-        .map(|b| b.to_ascii_lowercase())
-        .cmp(right.bytes().map(|b| b.to_ascii_lowercase()))
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 fn validate_cache_key_inputs(
@@ -61,14 +61,16 @@ fn validate_cache_key_inputs(
     request_headers: &BTreeMap<String, String>,
 ) -> Result<(), RoutingEdgeError> {
     for key in request_headers.keys() {
-        if let Some(&p) = POISON_HEADERS
+        if let Some(&poison_header) = POISON_HEADERS
             .iter()
-            .find(|&&p| key.eq_ignore_ascii_case(p))
+            .find(|&&poison| key.eq_ignore_ascii_case(poison))
         {
-            return Err(RoutingEdgeError::CachePoisoningHeader { header: p });
+            return Err(RoutingEdgeError::CachePoisoningHeader {
+                header: poison_header,
+            });
         }
     }
-    if vary_headers.iter().any(|&v| trim_ows(v) == "*") {
+    if vary_headers.iter().any(|&vary| trim_ows(vary) == "*") {
         return Err(RoutingEdgeError::UncacheableVaryWildcard);
     }
     Ok(())
@@ -78,7 +80,7 @@ fn write_vary_value(vary: &str, raw_val: &str, out: &mut String) {
     let val = trim_ows(raw_val);
     let _ = write!(out, "={}:", val.len());
     if lowercase_vary_value(vary) {
-        out.extend(val.chars().map(|c| c.to_ascii_lowercase()));
+        out.extend(val.chars().map(|ch| ch.to_ascii_lowercase()));
     } else {
         out.push_str(val);
     }
@@ -92,8 +94,9 @@ fn write_vary_slots<'a>(
     if slots.is_empty() {
         return;
     }
-    slots.sort_unstable_by(|a, b| {
-        cmp_ascii_case_insensitive(a.name, b.name).then_with(|| a.orig_idx.cmp(&b.orig_idx))
+    slots.sort_unstable_by(|left, right| {
+        cmp_ascii_case_insensitive(left.name, right.name)
+            .then_with(|| left.orig_idx.cmp(&right.orig_idx))
     });
     let mut unique = 0usize;
     for idx in 0..slots.len() {
@@ -103,20 +106,20 @@ fn write_vary_slots<'a>(
         }
     }
     let unique_slots = &mut slots[..unique];
-    for (k, v) in request_headers {
+    for (header_name, header_val) in request_headers {
         if let Ok(pos) =
-            unique_slots.binary_search_by(|slot| cmp_ascii_case_insensitive(slot.name, k))
+            unique_slots.binary_search_by(|slot| cmp_ascii_case_insensitive(slot.name, header_name))
         {
             unique_slots[pos].match_count += 1;
             if unique_slots[pos].first_val.is_none() {
-                unique_slots[pos].first_val = Some(v.as_str());
+                unique_slots[pos].first_val = Some(header_val.as_str());
             }
         }
     }
     unique_slots.sort_unstable_by_key(|slot| slot.orig_idx);
     for slot in unique_slots.iter() {
         let _ = write!(out, "|{}:", slot.name.len());
-        out.extend(slot.name.chars().map(|c| c.to_ascii_lowercase()));
+        out.extend(slot.name.chars().map(|ch| ch.to_ascii_lowercase()));
         match slot.match_count {
             0 => out.push_str("=-"),
             1 => {
@@ -125,11 +128,11 @@ fn write_vary_slots<'a>(
                 }
             }
             _ => {
-                for (_, v) in request_headers
+                for (_, header_val) in request_headers
                     .iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case(slot.name))
+                    .filter(|(header_name, _)| header_name.eq_ignore_ascii_case(slot.name))
                 {
-                    write_vary_value(slot.name, v, out);
+                    write_vary_value(slot.name, header_val, out);
                 }
             }
         }
@@ -217,7 +220,7 @@ impl EdgeCache {
     ) -> &'a str {
         out.clear();
         let _ = write!(out, "{}:", host.len());
-        out.extend(host.chars().map(|c| c.to_ascii_lowercase()));
+        out.extend(host.chars().map(|ch| ch.to_ascii_lowercase()));
         let _ = write!(out, "|{}:{path}", path.len());
 
         let mut stack_slots = [VarySlot {

@@ -123,10 +123,10 @@ pub const TX_MAC_DOMAIN: &[u8] = b"tx-v1";
 /// ```compile_fail,E0369
 /// use level_12_verification::KeyedTxVerifier;
 ///
-/// let a = KeyedTxVerifier::new([0x11u8; 32]);
-/// let b = KeyedTxVerifier::new([0x11u8; 32]);
+/// let first_verifier = KeyedTxVerifier::new([0x11u8; 32]);
+/// let second_verifier = KeyedTxVerifier::new([0x11u8; 32]);
 /// // ❌ خطأ ترجمة E0369: لا يُشتق `PartialEq` لتجنّب المقارنة غير ثابتة الزمن للمفتاح السري
-/// let _ = a == b;
+/// let _ = first_verifier == second_verifier;
 /// ```
 #[derive(ZeroizeOnDrop)]
 pub struct KeyedTxVerifier {

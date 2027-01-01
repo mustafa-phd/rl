@@ -95,13 +95,13 @@ impl Read for FragmentedInterruptedReader<'_> {
         }
         let max_chunk = (usize::from(code) % 7) + 1;
         let remaining = self.data.len() - self.pos;
-        let n = remaining.min(buf.len()).min(max_chunk);
-        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-        self.pos += n;
-        if n < buf.len() {
+        let count = remaining.min(buf.len()).min(max_chunk);
+        buf[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
+        self.pos += count;
+        if count < buf.len() {
             self.partial_reads += 1;
         }
-        Ok(n)
+        Ok(count)
     }
 }
 

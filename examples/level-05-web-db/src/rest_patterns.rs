@@ -315,11 +315,11 @@ impl<'a> EntityTagRef<'a> {
 
     /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) دون تخصيص كومة مع التحقق من بايتات `etagc`.
     pub fn parse(raw: &'a str) -> Option<Self> {
-        let s = raw.trim();
-        let (strength, rest) = if let Some(after) = s.strip_prefix("W/") {
+        let trimmed = raw.trim();
+        let (strength, rest) = if let Some(after) = trimmed.strip_prefix("W/") {
             (EntityTagStrength::Weak, after)
         } else {
-            (EntityTagStrength::Strong, s)
+            (EntityTagStrength::Strong, trimmed)
         };
         let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
         Self::try_new(strength, inner).ok()

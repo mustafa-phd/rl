@@ -239,11 +239,11 @@ impl<'a> FrameRef<'a> {
 ///
 /// يعتمد على المتطابقة الحسابية `2^16 ≡ 2^8 ≡ 1 (mod 255)` مع تطبيع القيمة الحدية `255 -> 0`.
 #[inline]
-const fn fold_mod255(mut x: u32) -> u32 {
-    x = (x & 0xFFFF) + (x >> 16);
-    x = (x & 0xFF) + (x >> 8);
-    x = (x & 0xFF) + (x >> 8);
-    if x >= 255 { x - 255 } else { x }
+const fn fold_mod255(mut acc: u32) -> u32 {
+    acc = (acc & 0xFFFF) + (acc >> 16);
+    acc = (acc & 0xFF) + (acc >> 8);
+    acc = (acc & 0xFF) + (acc >> 8);
+    if acc >= 255 { acc - 255 } else { acc }
 }
 
 /// حساب مجموع التحقق `Fletcher-16` على الترويسة (`[0..10]`) متبوعة بالحمولة دون أي فيضان
@@ -255,16 +255,16 @@ pub fn fletcher16(header_prefix: &[u8; 10], payload: &[u8]) -> u16 {
     let mut sum1: u32 = 0;
     let mut sum2: u32 = 0;
 
-    for &b in header_prefix {
-        sum1 += u32::from(b);
+    for &byte in header_prefix {
+        sum1 += u32::from(byte);
         sum2 += sum1;
     }
     sum1 = fold_mod255(sum1);
     sum2 = fold_mod255(sum2);
 
     for chunk in payload.chunks(BLOCK_LEN) {
-        for &b in chunk {
-            sum1 += u32::from(b);
+        for &byte in chunk {
+            sum1 += u32::from(byte);
             sum2 += sum1;
         }
         sum1 = fold_mod255(sum1);

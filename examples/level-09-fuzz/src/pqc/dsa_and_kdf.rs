@@ -18,14 +18,14 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
     let signer = SIGNER.get_or_init(pqc::MlDsa65Signer::generate);
     let vk = signer.verifying_key();
 
-    let mut u = Unstructured::new(data);
-    let Ok(deterministic) = u.arbitrary::<bool>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(deterministic) = unstructured.arbitrary::<bool>() else {
         return;
     };
-    let Ok(message) = take_bounded_bytes(&mut u, 256) else {
+    let Ok(message) = take_bounded_bytes(&mut unstructured, 256) else {
         return;
     };
-    let Ok(context) = take_bounded_bytes(&mut u, 300) else {
+    let Ok(context) = take_bounded_bytes(&mut unstructured, 300) else {
         return;
     };
 
@@ -116,8 +116,8 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
 
     let mut mutated_encoded = encoded;
     let sig_len = mutated_encoded.len();
-    let flip_idx = u.int_in_range(0..=sig_len - 1).unwrap_or(0);
-    let raw_mask = u.arbitrary::<u8>().unwrap_or(1);
+    let flip_idx = unstructured.int_in_range(0..=sig_len - 1).unwrap_or(0);
+    let raw_mask = unstructured.arbitrary::<u8>().unwrap_or(1);
     let flip_mask = if raw_mask == 0 { 1 } else { raw_mask };
     mutated_encoded[flip_idx] ^= flip_mask;
     if let Some(corrupted_sig) = pqc::Signature::<pqc::MlDsa65>::decode(&mutated_encoded) {
@@ -129,8 +129,8 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
 
     // تمرير بايتات خام غير موثوقة مباشرة إلى Signature::<MlDsa65>::decode بلا panic.
     let mut raw_sig_bytes = vec![0u8; sig_len];
-    let fill_seed = u.arbitrary::<u8>().unwrap_or(0xA5);
-    let remaining = u.take_rest();
+    let fill_seed = unstructured.arbitrary::<u8>().unwrap_or(0xA5);
+    let remaining = unstructured.take_rest();
     if remaining.is_empty() {
         raw_sig_bytes.fill(fill_seed);
     } else {
@@ -153,15 +153,15 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
 /// تتحقق من تطابق `Prk::extract` و`expand_into` و`expand_truncated_into` مع أوراكل مرجعي
 /// مستقل مبني مباشرة فوق `Hmac<Sha256>`.
 pub fn fuzz_hkdf_sha256(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(salt) = take_bounded_bytes(&mut u, 160) else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(salt) = take_bounded_bytes(&mut unstructured, 160) else {
         return;
     };
-    let ikm_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let ikm_count = unstructured.int_in_range(0..=4usize).unwrap_or(0);
     let mut ikm_chunks: [&[u8]; 4] = [&[]; 4];
     let mut ikm_actual = 0usize;
     for slot in ikm_chunks.iter_mut().take(ikm_count) {
-        let Ok(chunk) = take_bounded_bytes(&mut u, 64) else {
+        let Ok(chunk) = take_bounded_bytes(&mut unstructured, 64) else {
             break;
         };
         *slot = chunk;
@@ -169,11 +169,11 @@ pub fn fuzz_hkdf_sha256(data: &[u8]) {
     }
     let ikm_slice = &ikm_chunks[..ikm_actual];
 
-    let info_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let info_count = unstructured.int_in_range(0..=4usize).unwrap_or(0);
     let mut info_chunks: [&[u8]; 4] = [&[]; 4];
     let mut info_actual = 0usize;
     for slot in info_chunks.iter_mut().take(info_count) {
-        let Ok(chunk) = take_bounded_bytes(&mut u, 64) else {
+        let Ok(chunk) = take_bounded_bytes(&mut unstructured, 64) else {
             break;
         };
         *slot = chunk;
@@ -218,18 +218,18 @@ pub fn fuzz_hkdf_sha256(data: &[u8]) {
 /// والتأطير المسبوق بالطول) تتحقق من تطابقها التام مع أوراكل `Hmac<Sha256>` عبر أطوال مفاتيح
 /// اعتباطية (`0..=160` بايت، بما فيها المفاتيح الأكبر من كتلة `64` بايت) ومنع غموض اللصق.
 pub fn fuzz_hmac_framing(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let Ok(key) = take_bounded_bytes(&mut u, 160) else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(key) = take_bounded_bytes(&mut unstructured, 160) else {
         return;
     };
-    let Ok(fixed_prefix) = take_bounded_bytes(&mut u, 64) else {
+    let Ok(fixed_prefix) = take_bounded_bytes(&mut unstructured, 64) else {
         return;
     };
-    let part_count = u.int_in_range(0..=4usize).unwrap_or(0);
+    let part_count = unstructured.int_in_range(0..=4usize).unwrap_or(0);
     let mut parts: [&[u8]; 4] = [&[]; 4];
     let mut actual_parts = 0usize;
     for slot in parts.iter_mut().take(part_count) {
-        let Ok(part) = take_bounded_bytes(&mut u, 64) else {
+        let Ok(part) = take_bounded_bytes(&mut unstructured, 64) else {
             break;
         };
         *slot = part;
@@ -273,13 +273,14 @@ pub fn fuzz_hmac_framing(data: &[u8]) {
 
     // 4) تمرين hmac_framing::DomainHmacVerifier (تطابق compute_tag مع الأوراكل، وقبول/رفض verify_tag)
     const STATIC_DOMAINS: [&[u8]; 4] = [b"tx-v1", b"session-auth-v1", b"webhook-v2", b""];
-    let verifier_key: [u8; 32] = u.arbitrary::<[u8; 32]>().unwrap_or_else(|_| {
+    let verifier_key: [u8; 32] = unstructured.arbitrary::<[u8; 32]>().unwrap_or_else(|_| {
         let mut fallback = [0u8; 32];
         let copy_len = key.len().min(32);
         fallback[..copy_len].copy_from_slice(&key[..copy_len]);
         fallback
     });
-    let domain_idx = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % STATIC_DOMAINS.len();
+    let domain_idx =
+        usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % STATIC_DOMAINS.len();
     let domain = STATIC_DOMAINS[domain_idx];
     let other_domain = STATIC_DOMAINS[(domain_idx + 1) % STATIC_DOMAINS.len()];
 
@@ -309,8 +310,8 @@ pub fn fuzz_hmac_framing(data: &[u8]) {
     assert!(verifier.verify_tag(parts_slice, actual_dom_tag.as_slice()));
 
     // رفض وسم مُعبَث به
-    let flip_pos = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 32;
-    let flip_mask = u.arbitrary::<u8>().unwrap_or(0) | 1;
+    let flip_pos = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % 32;
+    let flip_mask = unstructured.arbitrary::<u8>().unwrap_or(0) | 1;
     let mut tampered_tag = expected_dom_tag;
     tampered_tag[flip_pos] ^= flip_mask;
     assert!(!verifier.verify_tag(parts_slice, &tampered_tag));

@@ -57,12 +57,12 @@ pub(super) fn assert_sec1_invariant(candidate: &[u8]) {
 /// مولّد طفرات واعي بالبنية حول حدود حقل ومنحنى `NIST P-256` (`p`، `p - 1`، `p + 1`، `x = 0`،
 /// نقطة اللانهاية، وإحداثيات المولّد `G` الصالحة والمعدَّلة) لضمان الوصول الحتمي لحسابات الحقل
 /// بدل انتظار تصادم عشوائي باحتمال `2^-256`.
-pub(super) fn fuzz_secp256r1_boundary_mutator(u: &mut Unstructured<'_>) {
-    let selector = u.arbitrary::<u8>().unwrap_or(0) % 8;
-    let prefix_bit = u.arbitrary::<bool>().unwrap_or(false);
+pub(super) fn fuzz_secp256r1_boundary_mutator(unstructured: &mut Unstructured<'_>) {
+    let selector = unstructured.arbitrary::<u8>().unwrap_or(0) % 8;
+    let prefix_bit = unstructured.arbitrary::<bool>().unwrap_or(false);
     let prefix = if prefix_bit { 0x03u8 } else { 0x02u8 };
-    let flip_idx = usize::from(u.arbitrary::<u8>().unwrap_or(31)) % 32;
-    let flip_mask = u.arbitrary::<u8>().unwrap_or(1) | 1;
+    let flip_idx = usize::from(unstructured.arbitrary::<u8>().unwrap_or(31)) % 32;
+    let flip_mask = unstructured.arbitrary::<u8>().unwrap_or(1) | 1;
 
     let mut compressed = [0u8; 33];
     compressed[0] = prefix;
@@ -150,7 +150,7 @@ pub(super) fn fuzz_secp256r1_boundary_mutator(u: &mut Unstructured<'_>) {
             compressed[1..].copy_from_slice(&P256_GX);
             compressed[1 + flip_idx] ^= flip_mask;
             assert_sec1_invariant(&compressed);
-            compressed[0] = u.arbitrary::<u8>().unwrap_or(0x05);
+            compressed[0] = unstructured.arbitrary::<u8>().unwrap_or(0x05);
             assert_sec1_invariant(&compressed);
         }
     }

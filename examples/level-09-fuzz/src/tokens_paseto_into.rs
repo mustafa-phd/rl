@@ -32,8 +32,8 @@ impl StackFmtBuf {
 }
 
 impl fmt::Write for StackFmtBuf {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let bytes = text.as_bytes();
         let end = self.len.checked_add(bytes.len()).ok_or(fmt::Error)?;
         if end > self.buf.len() {
             return Err(fmt::Error);
@@ -62,6 +62,10 @@ pub const PASETO_STACK_MAX_FOOTER_LEN: usize = 512;
 const PT_SENTINEL: u8 = 0xA5;
 const FOOTER_SENTINEL: u8 = 0x5A;
 const TOKEN_SENTINEL: u8 = 0xC3;
+
+fn assert_all_bytes_eq(buf: &[u8], expected: u8) {
+    assert!(buf.iter().all(|&byte| byte == expected));
+}
 
 fn expected_paseto_token_len(plaintext_len: usize, footer_len: usize) -> usize {
     let body_len = tokens::PASETO_V4_LOCAL_NONCE_LEN + plaintext_len + 32;
@@ -97,11 +101,11 @@ pub(crate) fn assert_open_into_writes_zero_bytes_on_mac_failure(
     .unwrap_err();
     assert_eq!(err, PrimitiveError::PasetoDecryptionFailed);
     assert!(
-        plaintext_out.iter().all(|&b| b == PT_SENTINEL),
+        plaintext_out.iter().all(|&byte| byte == PT_SENTINEL),
         "open_paseto_v4_local_into must not touch plaintext_out on MAC failure"
     );
     assert!(
-        footer_out.iter().all(|&b| b == FOOTER_SENTINEL),
+        footer_out.iter().all(|&byte| byte == FOOTER_SENTINEL),
         "open_paseto_v4_local_into must not touch footer_out on MAC failure"
     );
 }
@@ -171,7 +175,7 @@ fn check_seal_into_buffer_sizing<'a>(
     assert!(
         token_buf[required_tok_len..oversized_len]
             .iter()
-            .all(|&b| b == TOKEN_SENTINEL)
+            .all(|&byte| byte == TOKEN_SENTINEL)
     );
 
     // 4) إعادة الختم في الشريحة الدقيقة لإرجاع SecretStr<'a> دون إعادة تحليل يدوية عبر from_utf8
@@ -232,12 +236,8 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
                     actual: plaintext.len() - 1,
                 }
             );
-            assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
-            assert!(
-                footer_buf[..footer.len()]
-                    .iter()
-                    .all(|&b| b == FOOTER_SENTINEL)
-            );
+            assert_all_bytes_eq(&pt_buf[..plaintext.len()], PT_SENTINEL);
+            assert_all_bytes_eq(&footer_buf[..footer.len()], FOOTER_SENTINEL);
         }
         if !footer.is_empty() {
             pt_buf[..plaintext.len()].fill(PT_SENTINEL);
@@ -257,12 +257,8 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
                     actual: footer.len() - 1,
                 }
             );
-            assert!(pt_buf[..plaintext.len()].iter().all(|&b| b == PT_SENTINEL));
-            assert!(
-                footer_buf[..footer.len()]
-                    .iter()
-                    .all(|&b| b == FOOTER_SENTINEL)
-            );
+            assert_all_bytes_eq(&pt_buf[..plaintext.len()], PT_SENTINEL);
+            assert_all_bytes_eq(&footer_buf[..footer.len()], FOOTER_SENTINEL);
         }
 
         // 5) مخازن دقيقة (exact) ومخازن أكبر من المطلوب (oversized) في open_paseto_v4_local_into
@@ -295,12 +291,12 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
         assert!(
             pt_buf[ov_pt_len..plaintext.len() + 16]
                 .iter()
-                .all(|&b| b == PT_SENTINEL)
+                .all(|&byte| byte == PT_SENTINEL)
         );
         assert!(
             footer_buf[ov_footer_len..footer.len() + 16]
                 .iter()
-                .all(|&b| b == FOOTER_SENTINEL)
+                .all(|&byte| byte == FOOTER_SENTINEL)
         );
 
         // 6) فشل MAC عبر عبث بالادعاء الضمني أو بايت من الرمز لا يكتب أي بايت في المخرجات
@@ -335,17 +331,17 @@ fn check_paseto_into_buffer_sizing_and_roundtrip(
 
 /// يمرّن مسار المكدس صفري التخصيص لـ `seal_paseto_v4_local_into` و `open_paseto_v4_local_into`.
 pub(crate) fn fuzz_paseto_into_stack_path(data: &[u8], paseto_key: &PasetoLocalKey) {
-    let mut u = Unstructured::new(data);
-    let Ok(nonce) = u.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(nonce) = unstructured.arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>() else {
         return;
     };
-    let Ok(plaintext) = take_bounded_bytes(&mut u, 256) else {
+    let Ok(plaintext) = take_bounded_bytes(&mut unstructured, 256) else {
         return;
     };
-    let Ok(footer) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(footer) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
-    let Ok(implicit_assertion) = take_bounded_bytes(&mut u, 128) else {
+    let Ok(implicit_assertion) = take_bounded_bytes(&mut unstructured, 128) else {
         return;
     };
     let mut token_buf = [0u8; 768];
@@ -388,8 +384,8 @@ fn check_min_len_secret_case<const MIN: usize>(input: &[u8]) {
 }
 
 fn fuzz_min_len_secret_boundaries(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let raw = take_bounded_bytes(&mut u, 96).unwrap_or(data);
+    let mut unstructured = Unstructured::new(data);
+    let raw = take_bounded_bytes(&mut unstructured, 96).unwrap_or(data);
     check_min_len_secret_case::<0>(raw);
     check_min_len_secret_case::<1>(raw);
     check_min_len_secret_case::<16>(raw);
@@ -405,14 +401,14 @@ fn fuzz_min_len_secret_boundaries(data: &[u8]) {
 }
 
 fn fuzz_paseto_heap_spillover(data: &[u8], paseto_key: &PasetoLocalKey) {
-    let mut u = Unstructured::new(data);
-    let nonce = u
+    let mut unstructured = Unstructured::new(data);
+    let nonce = unstructured
         .arbitrary::<[u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]>()
         .unwrap_or([0x24u8; tokens::PASETO_V4_LOCAL_NONCE_LEN]);
-    let extra_pt = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 256;
-    let extra_footer = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 128;
-    let fill = u.arbitrary::<u8>().unwrap_or(0x5E);
-    let assertion = take_bounded_bytes(&mut u, 64).unwrap_or(b"spillover");
+    let extra_pt = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % 256;
+    let extra_footer = usize::from(unstructured.arbitrary::<u8>().unwrap_or(0)) % 128;
+    let fill = unstructured.arbitrary::<u8>().unwrap_or(0x5E);
+    let assertion = take_bounded_bytes(&mut unstructured, 64).unwrap_or(b"spillover");
 
     // جسم مفكوك > 2048 بايت (plaintext >= 1985 => body >= 2049) وتذييل مفكوك > 512 بايت (footer >= 513)
     let pt_len = PASETO_STACK_MAX_PLAINTEXT_LEN + 1 + extra_pt;
@@ -459,13 +455,13 @@ fn fuzz_paseto_heap_spillover(data: &[u8], paseto_key: &PasetoLocalKey) {
 }
 
 fn fuzz_secret_str_invariants(data: &[u8]) {
-    let mut u = Unstructured::new(data);
-    let raw = take_bounded_bytes(&mut u, 128).unwrap_or(data);
+    let mut unstructured = Unstructured::new(data);
+    let raw = take_bounded_bytes(&mut unstructured, 128).unwrap_or(data);
     // تحويل البايتات العشوائية إلى نص ASCII صالح دون تخصيص خارج السلسلة المحدودة
     let mut ascii_buf = [0u8; 128];
     let len = raw.len().min(ascii_buf.len());
-    for i in 0..len {
-        ascii_buf[i] = b'!' + (raw[i] % 94);
+    for idx in 0..len {
+        ascii_buf[idx] = b'!' + (raw[idx] % 94);
     }
     let text = std::str::from_utf8(&ascii_buf[..len]).expect("printable ASCII is valid UTF-8");
     let secret = SecretStr::new(text);
@@ -487,7 +483,9 @@ fn fuzz_secret_str_invariants(data: &[u8]) {
             std::str::from_utf8(&mutated_buf[..len]).expect("mutated ASCII is valid UTF-8");
         assert!(!bool::from(secret.ct_eq(&SecretStr::new(mutated_text))));
     } else {
-        assert!(!bool::from(secret.ct_eq(&SecretStr::new("x"))));
+        assert!(!bool::from(
+            secret.ct_eq(&SecretStr::new("non-empty-secret"))
+        ));
     }
 }
 

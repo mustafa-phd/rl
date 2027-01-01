@@ -38,11 +38,15 @@ pub(super) fn fuzz_claims_hooks_and_header_validate_surface(
     for claims_candidate in [Some(text), raw_b64].into_iter().flatten() {
         let mut saw = false;
         let ok: Result<tokens::JwtClaims, HookFuzzError> =
-            tokens::decode_and_validate_jwt_claims_with_hook(claims_candidate, policy, |c| {
-                saw = true;
-                assert_eq!(c.iss(), policy.expected_iss());
-                Ok(())
-            });
+            tokens::decode_and_validate_jwt_claims_with_hook(
+                claims_candidate,
+                policy,
+                |claims_ref| {
+                    saw = true;
+                    assert_eq!(claims_ref.iss(), policy.expected_iss());
+                    Ok(())
+                },
+            );
         if let Ok(claims) = ok {
             assert!(saw);
             assert_verified_jwt_claims(&claims, policy);
@@ -97,10 +101,10 @@ fn fuzz_hs256_claims_hook_roundtrip(
         tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy),
         Err(tokens::JwtError::DisallowedAlgorithm(_))
     ));
-    let hook = |c: &token_primitives::JwtClaimsRef<'_>| {
-        assert_eq!(c.sub(), claims.sub);
-        assert_eq!(c.iss(), claims.iss);
-        assert_eq!(c.jti(), claims.jti.as_deref());
+    let hook = |claims_ref: &token_primitives::JwtClaimsRef<'_>| {
+        assert_eq!(claims_ref.sub(), claims.sub);
+        assert_eq!(claims_ref.iss(), claims.iss);
+        assert_eq!(claims_ref.jti(), claims.jti.as_deref());
         if reject_jti {
             Err(HookFuzzError::Revoked)
         } else {
@@ -150,8 +154,8 @@ fn fuzz_eddsa_claims_hook_roundtrip(
     let mut safe_hdr = tokens::SafeJwtHeader::eddsa()
         .with_kid(PINNED_KID)
         .expect("pinned kid is valid");
-    if let Some(t) = expected_typ {
-        safe_hdr = safe_hdr.with_typ(t).expect("expected typ is valid");
+    if let Some(typ) = expected_typ {
+        safe_hdr = safe_hdr.with_typ(typ).expect("expected typ is valid");
     }
     let tok = tokens::sign_jwt_eddsa_with_header(sk, &safe_hdr, claims)
         .expect("valid EdDSA token must sign");
@@ -160,15 +164,21 @@ fn fuzz_eddsa_claims_hook_roundtrip(
     let proof = tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy)
         .expect("EdDSA header must validate");
     let res: Result<tokens::JwtClaims, HookFuzzError> =
-        tokens::verify_eddsa_signature_and_claims_with_hook(parts, proof, vk, policy, |c| {
-            assert_eq!(c.sub(), claims.sub);
-            assert_eq!(c.jti(), claims.jti.as_deref());
-            if reject_jti {
-                Err(HookFuzzError::Revoked)
-            } else {
-                Ok(())
-            }
-        });
+        tokens::verify_eddsa_signature_and_claims_with_hook(
+            parts,
+            proof,
+            vk,
+            policy,
+            |claims_ref| {
+                assert_eq!(claims_ref.sub(), claims.sub);
+                assert_eq!(claims_ref.jti(), claims.jti.as_deref());
+                if reject_jti {
+                    Err(HookFuzzError::Revoked)
+                } else {
+                    Ok(())
+                }
+            },
+        );
     if reject_jti {
         assert_eq!(res, Err(HookFuzzError::Revoked));
     } else {
@@ -204,17 +214,17 @@ pub fn fuzz_jwt_claims_hooks(data: &[u8]) {
 }
 
 pub(super) fn fuzz_jwt_claims_hooks_with_scratch(data: &[u8], scratch: &mut TokenFuzzScratch) {
-    let mut u = Unstructured::new(data);
-    let Ok(key_bytes) = u.arbitrary::<[u8; 32]>() else {
+    let mut unstructured = Unstructured::new(data);
+    let Ok(key_bytes) = unstructured.arbitrary::<[u8; 32]>() else {
         return;
     };
-    let Ok(reject_jti) = u.arbitrary::<bool>() else {
+    let Ok(reject_jti) = unstructured.arbitrary::<bool>() else {
         return;
     };
-    let Ok(use_multi_aud) = u.arbitrary::<bool>() else {
+    let Ok(use_multi_aud) = unstructured.arbitrary::<bool>() else {
         return;
     };
-    let Ok(typ_sel) = u.arbitrary::<u8>() else {
+    let Ok(typ_sel) = unstructured.arbitrary::<u8>() else {
         return;
     };
     let now = 1_750_000_100u64;
@@ -236,37 +246,37 @@ pub(super) fn fuzz_jwt_claims_hooks_with_scratch(data: &[u8], scratch: &mut Toke
     .expect("fixed pinned kid must be valid");
 
     let claims = if use_multi_aud {
-        let c = &mut scratch.hook_claims_multi;
-        take_bounded_str_into(&mut u, 32, &mut c.sub);
-        set_str(&mut c.iss, policy.expected_iss());
-        let jti_buf = c.jti.get_or_insert_with(String::new);
-        take_bounded_str_into(&mut u, 24, jti_buf);
-        if let tokens::JwtAudience::Multiple(auds) = &mut c.aud {
+        let target_claims = &mut scratch.hook_claims_multi;
+        take_bounded_str_into(&mut unstructured, 32, &mut target_claims.sub);
+        set_str(&mut target_claims.iss, policy.expected_iss());
+        let jti_buf = target_claims.jti.get_or_insert_with(String::new);
+        take_bounded_str_into(&mut unstructured, 24, jti_buf);
+        if let tokens::JwtAudience::Multiple(auds) = &mut target_claims.aud {
             if auds.len() < 2 {
                 auds.resize_with(2, String::new);
             }
-            take_bounded_str_into(&mut u, 16, &mut auds[0]);
+            take_bounded_str_into(&mut unstructured, 16, &mut auds[0]);
             set_str(&mut auds[1], policy.expected_aud());
         }
-        c.iat = Some(now - 10);
-        c.exp = now + 300;
-        c.nbf = Some(now - 5);
-        &*c
+        target_claims.iat = Some(now - 10);
+        target_claims.exp = now + 300;
+        target_claims.nbf = Some(now - 5);
+        &*target_claims
     } else {
-        let c = &mut scratch.hook_claims_single;
-        take_bounded_str_into(&mut u, 32, &mut c.sub);
-        set_str(&mut c.iss, policy.expected_iss());
-        let jti_buf = c.jti.get_or_insert_with(String::new);
-        take_bounded_str_into(&mut u, 24, jti_buf);
+        let target_claims = &mut scratch.hook_claims_single;
+        take_bounded_str_into(&mut unstructured, 32, &mut target_claims.sub);
+        set_str(&mut target_claims.iss, policy.expected_iss());
+        let jti_buf = target_claims.jti.get_or_insert_with(String::new);
+        take_bounded_str_into(&mut unstructured, 24, jti_buf);
         // Consume the extra_aud bytes identically to keep Unstructured stream aligned.
-        take_bounded_str_into(&mut u, 16, &mut scratch.claims_aud_a);
-        if let tokens::JwtAudience::Single(aud) = &mut c.aud {
+        take_bounded_str_into(&mut unstructured, 16, &mut scratch.claims_aud_a);
+        if let tokens::JwtAudience::Single(aud) = &mut target_claims.aud {
             set_str(aud, policy.expected_aud());
         }
-        c.iat = Some(now - 10);
-        c.exp = now + 300;
-        c.nbf = Some(now - 5);
-        &*c
+        target_claims.iat = Some(now - 10);
+        target_claims.exp = now + 300;
+        target_claims.nbf = Some(now - 5);
+        &*target_claims
     };
 
     fuzz_hs256_claims_hook_roundtrip(key_bytes, expected_typ, claims, &policy, reject_jti);

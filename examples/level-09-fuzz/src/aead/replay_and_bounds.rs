@@ -68,13 +68,13 @@ pub(super) fn fuzz_aead_replay_window(key_bytes: [u8; 32], static_iv: [u8; 12], 
         frame_buf
             .try_extend_from_slice(&(idx as u64).to_le_bytes())
             .expect("8-byte payload fits in 24-byte stack buffer");
-        let (s, step) = win_sealer
+        let (seq, step) = win_sealer
             .seal_in_place(aad, &mut frame_buf)
             .expect("sealing 70 frames must succeed");
         win_sealer = step
             .into_active()
             .expect("sealing 70 frames under default limit must remain Active");
-        assert_eq!(s, idx as u64);
+        assert_eq!(seq, idx as u64);
         dst.copy_from_slice(frame_buf.as_bytes());
     }
     let assert_open_ok =
