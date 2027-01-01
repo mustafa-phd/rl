@@ -200,7 +200,7 @@ pub fn validate_safe_redirect<'a>(
 // التمرين 3 (درس 6.5ج): ميزانية استعلامات GraphQL (العمق والأسماء المستعارة)
 // ============================================================================
 
-/// أخطاء بروتوكول GraphQL والحجز المتكافئ.
+/// أخطاء بروتوكول وميزانية GraphQL.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProtocolError {
@@ -212,22 +212,6 @@ pub enum ProtocolError {
     GraphQlMalformed,
     /// حدود ميزانية GraphQL غير صالحة (صفر أو `usize::MAX`).
     InvalidGraphQlLimits,
-    /// مفتاح التكافؤ فارغ أو المبلغ يساوي صفرًا.
-    InvalidReservation,
-    /// إعادة استخدام نفس مفتاح التكافؤ بمبلغ مختلف.
-    IdempotencyConflict,
-    /// الرصيد المتبقي لا يكفي لتنفيذ الحجز.
-    LimitOverrun,
-    /// تسمّم قفل الحالة الداخلية (`Mutex` poisoned).
-    StatePoisoned,
-    /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع التخزين المؤقت أو ترويسة `Cache-Control`/`Vary` غير صالحة).
-    CachePolicyViolation,
-    /// عنوان IP مستهدف محظور ضمن نطاق خاص أو محلي أو سحابي أو صيغة رقمية قديمة لـ SSRF.
-    SsrfBlockedIp,
-    /// رابط Webhook مشوّه أو بمخطط أو منفذ غير مسموح.
-    SsrfInvalidUrl,
-    /// عنوان IP الحرفي في الرابط لا يطابق عنوان المقبس المثبَّت (`pinned`).
-    SsrfPinnedIpMismatch,
 }
 
 impl fmt::Display for ProtocolError {
@@ -248,26 +232,6 @@ impl fmt::Display for ProtocolError {
             Self::GraphQlMalformed => f.write_str("GraphQL query is malformed"),
             Self::InvalidGraphQlLimits => {
                 f.write_str("GraphQL limits must be non-zero and strictly less than usize::MAX")
-            }
-            Self::InvalidReservation => {
-                f.write_str("reservation requires a non-empty idempotency key and amount > 0")
-            }
-            Self::IdempotencyConflict => {
-                f.write_str("idempotency key reused with a different amount")
-            }
-            Self::LimitOverrun => f.write_str("insufficient balance for reservation"),
-            Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
-            Self::CachePolicyViolation => {
-                f.write_str("cache key or Cache-Control/Vary response policy violation")
-            }
-            Self::SsrfBlockedIp => {
-                f.write_str("SSRF target IP or host is blocked (private, local, or legacy numeric)")
-            }
-            Self::SsrfInvalidUrl => {
-                f.write_str("SSRF webhook URL is malformed or uses a disallowed scheme/port")
-            }
-            Self::SsrfPinnedIpMismatch => {
-                f.write_str("SSRF numeric IP literal in URL does not match pinned socket address")
             }
         }
     }
@@ -432,7 +396,8 @@ impl IdempotentReservationGuard {
         Self::try_with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
     }
 
-    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة دون `panic!`.
+    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة دون `panic!`،
+    /// ويعيد [`ReservationError::RngUnavailable`] عند تعذّر تهيئة [`KeyBlinder::try_new`].
     pub fn try_with_max_keys(
         _initial_balance: u64,
         _max_keys: usize,

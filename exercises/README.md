@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(17 حزمة)**: 13 مختبرًا (6 بـ `[dependencies]` فارغ بما فيها `ex-01-ownership`، و6 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(17 حزمة)**: 13 مختبرًا (6 بـ `[dependencies]` فارغ بما فيها `ex-01-ownership`، و3 بتبعيات مسار محلية فقط، و3 بتبعيات محلية وخارجية منها `ex-06-web-security` مع `sha2`/`subtle`/`zeroize`، و`ex-04-atomics` مع `tokio`)، مع `ex-03-errors-and-macros/ex-03-proc-macro` و`ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -89,7 +89,11 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
 - **توزيع تبعيات المختبرات الـ 13:**
   - **`[dependencies]` فارغ (6 مختبرات):** ست حزم دون تبعيات وقت تشغيل (بما فيها `ex-01-ownership`).
-  - **تبعيات مسار محلية فقط (6 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` (`secret-primitives`)، `ex-06-web-security` (`authority-primitives` و`secret-primitives` و`token-primitives` و`ttl-store`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` و`ex-20-network-edge` (`secret-primitives` بميزة `hmac-framing`).
-  - **تبعية خارجية واحدة:** `ex-04-atomics` مع `tokio`.
+  - **تبعيات مسار محلية فقط (3 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، و`ex-12-invariants` (`secret-primitives` بميزة `hmac-framing`)، و`ex-20-network-edge` (`secret-primitives` بميزة `hmac-framing` و`ttl-store`).
+  - **تبعيات مسار محلية وخارجية (3 مختبرات):**
+    - **`ex-05-web-db`:** محلية (`graphql-guard-primitives` و`idempotency-primitives` و`secret-primitives` بميزة `hmac-framing` و`ttl-store` بميزة `keyed`) + خارجية (`zeroize`).
+    - **`ex-06-web-security`:** محلية (`authority-primitives` و`secret-primitives` بميزة `hmac-framing` و`token-primitives` و`ttl-store` بميزة `keyed`) + خارجية (`sha2` و`subtle` و`zeroize`).
+    - **`ex-11-hardening`:** محلية (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`) + خارجية (`zeroize`).
+  - **تبعية خارجية فقط (مختبر واحد):** `ex-04-atomics` مع `tokio`.
 - في `[dev-dependencies]` تعتمد المختبرات على `ex-guard-kit` (`proc-macro2`/`quote`/`syn` لتوحيد حراس AST وتشغيل تدريبات `drills/`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (لاختبارات تشخيص المترجم في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`.
 - بعد نجاح `cargo test --manifest-path exercises/Cargo.toml -p <crate>`، شغّل `cargo clippy --manifest-path exercises/Cargo.toml -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` عند توفر مُفسّر Rust الرسمي `Miri`).

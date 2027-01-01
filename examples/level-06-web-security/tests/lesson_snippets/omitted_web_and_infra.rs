@@ -140,7 +140,12 @@ fn l65b_l65c_l66_and_l67_omitted_security_snippets_behavioral_parity() {
         "/secret%7E1/",
         "/secret%257e1/",
         "/secret%257E1/",
+        "/secret%25%37%651/",
+        "/secret%25257e1/",
+        "/secret\u{FF05}7e1/",
+        "/secret%\u{FF17}\u{FF45}1/",
         "/BACKUP\u{FF5E}1.ZIP",
+        "/BACKUP%ef%bd%9e1.ZIP",
     ] {
         assert_eq!(
             l66_reject_iis_tilde::reject_iis_tilde(tilde_probe),
@@ -148,9 +153,24 @@ fn l65b_l65c_l66_and_l67_omitted_security_snippets_behavioral_parity() {
             "reject_iis_tilde must reject {tilde_probe:?}"
         );
     }
+    for malformed in ["/secret%7", "/secret%ZZ", "/secret%ff"] {
+        assert_eq!(
+            l66_reject_iis_tilde::reject_iis_tilde(malformed),
+            Err(l66_reject_iis_tilde::PathProbeError::MalformedPercentEncoding),
+            "reject_iis_tilde must reject malformed percent escape {malformed:?}"
+        );
+    }
+    assert_eq!(
+        l66_reject_iis_tilde::reject_iis_tilde("/secret%2525257e1/"),
+        Err(l66_reject_iis_tilde::PathProbeError::ExcessiveEncodingDepth)
+    );
     assert_eq!(
         l66_reject_iis_tilde::reject_iis_tilde("/public/report.pdf"),
         Ok("/public/report.pdf")
+    );
+    assert_eq!(
+        l66_reject_iis_tilde::reject_iis_tilde("/public/my%20report.pdf"),
+        Ok("/public/my%20report.pdf")
     );
 
     l66_has_critical_unknown_tag::run();
