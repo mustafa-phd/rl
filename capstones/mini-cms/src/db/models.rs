@@ -2,5 +2,5 @@
 
 pub use mini_cms_core::models::{
     AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, PublicPostLookup,
-    PublicPostView, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
+    PublicPostView, QueryLimit, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
 };

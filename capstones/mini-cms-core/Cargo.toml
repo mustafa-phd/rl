@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 description = "Shared non-stage infrastructure (errors, domain models, hook traits, router helpers) for Mini-CMS capstones"
 
+[features]
+test-support = []
+
 [dependencies]
 axum.workspace = true
 idempotency-primitives.workspace = true

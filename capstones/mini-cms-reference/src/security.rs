@@ -174,8 +174,7 @@ pub type CmsIdempotencyDecision<'a> =
 /// Creates a bounded [`CmsIdempotencyStore`] directly over `idempotency-primitives`
 /// with fail-closed `RejectOnFull` inflight leases and `EvictSoonest` completed response caching.
 pub fn new_cms_idempotency_store(max_entries: usize) -> Result<CmsIdempotencyStore, CmsError> {
-    let cap = max_entries.max(1);
-    let config = IdempotencyConfig::try_new(cap, DEFAULT_IDEMPOTENCY_TTL_SECS)?
+    let config = IdempotencyConfig::try_new(max_entries, DEFAULT_IDEMPOTENCY_TTL_SECS)?
         .try_with_inflight_ttl_secs(DEFAULT_IDEMPOTENCY_INFLIGHT_TTL_SECS)?;
     Ok(IdempotencyStore::try_new(config)?)
 }

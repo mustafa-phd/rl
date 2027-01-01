@@ -400,6 +400,7 @@ assert_eq!(
 
 - **إسقاطات المجال ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** يُسقِط `PublicPostView` و`PublicPostLookup` المقال المنشور دون `password_hash`، بينما يُحصَر `UserAuthRecord` في مسار الدخول مع حجب `Debug`.
 - **كيانات المحتوى ووسوم `ETag` ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** تنمذج `UserIdentity` و`Slug` و`SlugLookup` و`ContentKind` و`ContentStatus` و`ContentRecord` و`RevisionRecord` و`MediaRecord` و`AuditLogRecord` و`StackEtag` (بسعة `ETAG_STACK_CAPACITY`) بقية المجال.
+- **حدود الاستعلام المقيّدة ([`query_limit.rs`](../capstones/mini-cms-core/src/query_limit.rs)):** يفرض النوع الجديد `QueryLimit` حدّ صفوف غير صفري ومحصورًا بسقف ثابت وقت الترجمة لاستعلامات التصفح.
 - **القدرات النوعية ([`extractors.rs`](../capstones/mini-cms-core/src/extractors.rs)):** تُسقِط سمة `Capability` ومستخلصات `CanCreatePost` و`CanEditPost` (`EditScope`) و`CanPublishPost` و`CanUploadMedia` و`CanReadAuditLogs` الصلاحيات فوق `PolicyActor` و`ClientSourceIp` و`RateLimitSink`.
 - **مستخلصات الطلبات ([`routes/extractors.rs`](../capstones/mini-cms/src/routes/extractors.rs)):** توفّر `ValidatedJson` و`AuthorizedActor` و`CsrfActor` و`CsrfAuthorizedActor` التحقق الصارم من الحمولة ورمز `CSRF`.
 

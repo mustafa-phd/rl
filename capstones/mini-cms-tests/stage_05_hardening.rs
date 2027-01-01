@@ -81,6 +81,17 @@ async fn login(app: &Router, username: &str, password: &str) -> (String, LoginRe
 use rl_test_utils::media_fixtures::{append_png_chunk, minimal_png};
 
 #[test]
+fn idempotency_store_rejects_zero_capacity_fail_closed() {
+    let err = new_cms_idempotency_store(0)
+        .expect_err("zero capacity must fail closed instead of clamping to 1");
+    assert!(matches!(
+        err,
+        CmsError::Idempotency(IdempotencyError::InvalidConfig)
+    ));
+    assert_eq!(err.status_and_message().0, StatusCode::BAD_REQUEST);
+}
+
+#[test]
 fn idempotency_store_inflight_conflict_raii_rollback_and_payload_mismatch() {
     let store = new_cms_idempotency_store(8).unwrap();
     let hash_a = [0xAAu8; 32];

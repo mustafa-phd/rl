@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use stack_buf_primitives::{BufFull, FixedStr};
 
 use crate::error::CmsError;
+pub use crate::query_limit::QueryLimit;
 
 /// Stack buffer capacity for formatting strong HTTP `ETag` values (`"cms-{id}-v{version}"`).
 pub const ETAG_STACK_CAPACITY: usize = 128;

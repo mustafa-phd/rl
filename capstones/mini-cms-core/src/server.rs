@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+#[cfg(any(test, feature = "test-support"))]
 use std::time::Duration;
 
 use axum::Router;
@@ -112,6 +113,7 @@ where
 
 /// Shared regression test helper verifying that a `SIGINT` (`ctrl_c`) registration error does
 /// not trigger immediate shutdown while `SIGTERM` (`terminate`) still completes gracefully.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn assert_ctrl_c_error_waits_for_terminate<F, Fut>(shutdown_with: F)
 where
     F: FnOnce(std::future::Ready<std::io::Result<()>>, tokio::sync::oneshot::Receiver<()>) -> Fut,

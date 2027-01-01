@@ -11,7 +11,7 @@ use std::path::Path;
 
 pub use self::models::{
     AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, PublicPostLookup,
-    PublicPostView, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
+    PublicPostView, QueryLimit, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
 };
 use crate::error::CmsError;
 

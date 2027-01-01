@@ -19,7 +19,7 @@ use crate::error::CmsError;
 pub use self::content_reads::{PublicPostMeta, PublicPostMetaLookup};
 pub use self::models::{
     AuditLogRecord, ContentKind, ContentRecord, ContentStatus, MediaRecord, PublicPostLookup,
-    PublicPostView, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
+    PublicPostView, QueryLimit, RevisionRecord, Slug, SlugLookup, UserAuthRecord, UserIdentity,
 };
 
 /// Default number of read-only WAL connections in the file-backed reader pool.

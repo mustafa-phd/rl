@@ -4,7 +4,7 @@ use libsql::{TransactionBehavior, params};
 
 use crate::db::CmsStore;
 use crate::db::models::{
-    ContentRecord, PublicPostLookup, PublicPostView, RevisionRecord, Slug, SlugLookup,
+    ContentRecord, PublicPostLookup, PublicPostView, QueryLimit, RevisionRecord, Slug, SlugLookup,
     row_to_content, row_to_content_and_revision, row_to_revision,
 };
 use crate::error::CmsError;
@@ -142,16 +142,24 @@ impl CmsStore {
         .await
     }
 
-    /// Lists all append-only revisions for a content item in chronological order.
-    pub async fn list_revisions(&self, content_id: &str) -> Result<Vec<RevisionRecord>, CmsError> {
+    /// Lists append-only revisions for a content item in chronological order using bounded
+    /// keyset pagination (`after_rowid` cursor and validated `QueryLimit<200>`).
+    pub async fn list_revisions(
+        &self,
+        content_id: &str,
+        limit: QueryLimit<200>,
+        after_rowid: Option<i64>,
+    ) -> Result<Vec<RevisionRecord>, CmsError> {
         self.with_reader(async |conn| {
             let mut rows = conn
                 .query(
                     "SELECT id, content_id, title, body_md, editor_id, created_at
                      FROM content_revisions
                      WHERE content_id = ?1
-                     ORDER BY rowid ASC",
-                    params![content_id],
+                       AND (?2 IS NULL OR rowid > ?2)
+                     ORDER BY rowid ASC
+                     LIMIT ?3",
+                    params![content_id, after_rowid, limit.as_i64()],
                 )
                 .await?;
             let mut out = Vec::new();
