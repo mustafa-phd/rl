@@ -397,12 +397,12 @@ impl rustls::sign::Signer for Pkcs11Key {
 غياب `Copy`/`Clone` يحظر نقل المقبض مرتين (`E0382`)، وبالمثل فإن خصوصية حقول المقبض داخل وحدته تحظر على الشيفرة الخارجية تزويره كبنية حرفية (`E0451`):
 
 ```rust
+// ❌ محاولة تزوير مقبض المفتاح العتادي مباشرة من خارج الوحدة (E0451: field is private)
 mod hsm {
     pub struct VaultKeyRef {
         slot_id: u32,
     }
 }
-// ❌ محاولة تزوير مقبض المفتاح العتادي مباشرة من خارج الوحدة (E0451: field is private)
 let _forged = hsm::VaultKeyRef { slot_id: 1 };
 ```
 

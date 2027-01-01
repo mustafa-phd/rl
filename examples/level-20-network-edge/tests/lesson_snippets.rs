@@ -10,6 +10,8 @@ include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[path = "lesson_snippets/companion_parity.rs"]
 mod companion_parity;
+#[path = "lesson_snippets/coverage_wave.rs"]
+mod coverage_wave;
 #[path = "lesson_snippets/edge_and_cloud_workflows.rs"]
 mod edge_and_cloud_workflows;
 #[path = "lesson_snippets/http_tls_and_security.rs"]

@@ -283,3 +283,44 @@ module = "l125_ext_wait_for_space"
 lesson = "05-capstone-principal-systems-architecture.md"
 needles = ["async fn wait_for_space(space_available: &tokio::sync::Notify)"]
 auto_pub_crate = true
+
+[[snippet]]
+module = "l121_endian_shrinker"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["let enc = u32::to_be_bytes;", "shrunk minimal counterexample={hi}"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (u32, String) {"],
+  ["println!(\"pass=0, fail=1000 -> shrunk minimal counterexample={hi}\");", "let out = format!(\"pass=0, fail=1000 -> shrunk minimal counterexample={hi}\");\n    println!(\"{out}\");\n    (hi, out)"],
+]
+
+[[snippet]]
+module = "l121_ring_model_check"
+lesson = "01-property-based-testing-proptest.md"
+needles = ["let mut buf = [0u8; 2];", "let mut model = std::collections::VecDeque::new();"]
+wrapper = "run_fn_return"
+return_expr = "(len, model.len(), buf[head])"
+return_ty = "(usize, usize, u8)"
+
+[[snippet]]
+module = "l124_handshake_session_size"
+lesson = "04-proof-oriented-invariant-design.md"
+needles = ["pub mod handshake {", "pub struct Session<P: Phase>"]
+replacements = [
+  ["#![no_std]\n", ""],
+]
+
+[[snippet]]
+module = "l125_frame_slice_payload"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["struct Frame<'a> {", "fn slice_payload(seq: u16, len: usize, rest: &[u8])"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let wire = [0xAAu8, 0xBB];"
+
+[[snippet]]
+module = "l125_admission_shutdown"
+lesson = "05-capstone-principal-systems-architecture.md"
+needles = ["enum Admission {", "fn admit(closed: bool) -> Admission"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let buffered = 3usize;"

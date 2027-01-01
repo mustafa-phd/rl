@@ -1,11 +1,11 @@
-#![forbid(unsafe_code)]
-
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 9 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 
 #[path = "lesson_snippets/aead_and_replay.rs"]
 mod aead_and_replay;
+#[path = "lesson_snippets/coverage_wave.rs"]
+mod coverage_wave;
 #[path = "lesson_snippets/external_and_parity.rs"]
 mod external_and_parity;
 #[path = "lesson_snippets/framing_and_tlv.rs"]

@@ -381,3 +381,16 @@ module = "l103_ext_cap_std_open_confined"
 lesson = "03-syscalls-and-sandboxing.md"
 needles = ["fn open_confined(root: &Path, rel_path: &Path)", "cap_std::fs::Dir::open_ambient_dir"]
 auto_pub_crate = true
+
+[[snippet]]
+module = "l101_halt_forever_never_type"
+lesson = "01-no-std-and-alloc.md"
+needles = ["fn halt_forever() -> !", "println!(\"x={val}\");"]
+wrapper = "run_fn_return"
+return_expr = "(val, format!(\"x={val}\"))"
+return_ty = "(u32, String)"
+
+[[snippet]]
+module = "l102_sealed_cell_modes"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["pub trait CellMode: sealed::Sealed {}", "pub struct RoCell(());"]

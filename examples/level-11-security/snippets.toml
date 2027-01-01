@@ -230,3 +230,59 @@ module = "l115_ext_ed25519_policy"
 lesson = "05-supply-chain-sbom-slsa-and-observability.md"
 needles = ["struct TrustedRootPolicy<'a> {", "fn demo_policy()"]
 auto_pub_crate = true
+
+[[snippet]]
+module = "l111_packet_add_len"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["pub struct Packet {", "pub extern \"C\" fn add_len("]
+auto_pub_crate = true
+replacements = [
+  ["#[unsafe(no_mangle)]", ""],
+  ["#[test]", ""],
+]
+
+[[snippet]]
+module = "l111_ref_vs_slice_sizes"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["use std::mem::size_of;", "println!(\"&u8={}B | &[u8]={}B\""]
+wrapper = "run_fn_return"
+return_expr = "(size_of::<&u8>(), size_of::<&[u8]>(), format!(\"&u8={}B | &[u8]={}B\", size_of::<&u8>(), size_of::<&[u8]>()))"
+return_ty = "(usize, usize, String)"
+
+[[snippet]]
+module = "l111_bswap_and_rotr64"
+lesson = "01-reverse-engineering-and-assembly.md"
+needles = ["pub extern \"C\" fn bswap_and_rotr64("]
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(bswap_and_rotr64("
+replacements = [
+  ["#[unsafe(no_mangle)]", ""],
+]
+
+[[snippet]]
+module = "l112_index_mask"
+lesson = "02-memory-mitigations-and-side-channels.md"
+needles = ["fn index_mask(idx: usize, len: usize) -> usize"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (usize, usize, usize) {"],
+  ["println!(\"ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}\", 5 & bad_mask);", "println!(\"ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}\", 5 & bad_mask);\n    (ok_mask, bad_mask, 5 & bad_mask)"],
+]
+
+[[snippet]]
+module = "l114_simulate_read_at"
+lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
+needles = ["fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8])"]
+auto_pub_crate = true
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (usize, String) {"],
+  ["println!(\"read={count} bytes | data={:?}\", std::str::from_utf8(&buf[..count]).unwrap());", "let text = std::str::from_utf8(&buf[..count]).unwrap().to_owned();\n    println!(\"read={count} bytes | data={text:?}\");\n    (count, text)"],
+]
+
+[[snippet]]
+module = "l115_release_bundle_zst"
+lesson = "05-supply-chain-sbom-slsa-and-observability.md"
+needles = ["pub mod rel {", "pub struct ReleaseBundle<S: BundleState>"]
+replacements = [
+  ["#![no_std]\n", ""],
+]

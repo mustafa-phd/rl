@@ -291,10 +291,10 @@ pub fn read_id<P: OutputPin, S: SpiDevice>(
 يتطلّب التعميم الساكن في مشغّلات `embedded-hal` التصريح بقيد السمة (`P: OutputPin`) على المعامل العام كي يتمكّن المترجم من إيجاد دوال الدبوس وقت الترجمة:
 
 ```rust
+// ❌ نسيان قيد السمة OutputPin على النوع العام P عند استدعاء set_high
 trait OutputPin {
     fn set_high(&mut self);
 }
-// ❌ نسيان قيد السمة OutputPin على النوع العام P عند استدعاء set_high
 fn activate<P>(pin: &mut P) {
     pin.set_high(); // E0599: no method named `set_high` found
 }

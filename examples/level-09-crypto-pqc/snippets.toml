@@ -485,3 +485,99 @@ needles = ["enum FuelError {"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "println!(\"fuel=2"
+
+[[snippet]]
+module = "l91_wire_len_be"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["let wire_len = [0x01u8, 0x00u8];", "println!(\"be={}\""]
+wrapper = "run_fn_return"
+return_expr = "format!(\"be={}\", u16::from_be_bytes(wire_len))"
+return_ty = "String"
+
+[[snippet]]
+module = "l91_cursor_take_bytes"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["struct Cursor<'a>", "fn take_bytes(&mut self, count: usize)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let raw = [0x01, 0x02, 0x03, 0x04];"
+
+[[snippet]]
+module = "l91_be_le_u16"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["let be = u16::from_be_bytes([0x01, 0x02]);", "println!(\"BE={be} | LE={le}\");"]
+wrapper = "run_fn_return"
+return_expr = "(be, le, format!(\"BE={be} | LE={le}\"))"
+return_ty = "(u16, u16, String)"
+
+[[snippet]]
+module = "l91_read_exact_deadline"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["fn remaining_budget(deadline: Instant)", "fn read_exact_with_deadline("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let Some(past) = Instant::now().checked_sub("
+
+[[snippet]]
+module = "l92_secret_word_drop"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["struct SecretWord(u32);", "0xCAFE_BABE"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let word = SecretWord(0xCAFE_BABE);"
+
+[[snippet]]
+module = "l92_kms_kek_handle"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["pub enum KekHandleError {", "pub struct KekHandle {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(kms::KekHandle::new(0, 1)"
+
+[[snippet]]
+module = "l92_gateway_config_debug"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["struct GatewayConfig {", "bearer_secret: String,"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let config = GatewayConfig {"
+
+[[snippet]]
+module = "l92_secret_key_words_drop"
+lesson = "02-classical-crypto-constant-time-and-zeroize.md"
+needles = ["struct SecretKeyWords(Vec<u64>);", "word_count"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let formatted = format!(\"{:?}\", SecretKeyWords(vec![1, 2]));"
+
+[[snippet]]
+module = "l93_toy_lwe_public_b"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["const TOY_Q: i32 = 17;", "fn lwe_public_b("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let public_b = lwe_public_b("
+
+[[snippet]]
+module = "l93_mlkem768_share_sizes"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["const MLKEM768_PK: usize = 1_184;", "const TCP_IPV4_MSS: usize = 1_460;"]
+wrapper = "run_fn_return"
+return_expr = "(client_share, server_share, format!(\"client_share={client_share}B server_share={server_share}B\"))"
+return_ty = "(usize, usize, String)"
+
+[[snippet]]
+module = "l93_post_quantum_symmetric_bits"
+lesson = "03-quantum-threats-and-post-quantum-crypto.md"
+needles = ["fn post_quantum_symmetric_bits(classical_bits: u32) -> u32"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l94_parse_tlv_fast"
+lesson = "04-fuzzing-and-supply-chain-hardening.md"
+needles = ["fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])>", "println!(\"{:?}\", parse_tlv_fast(&[0x01, 200, 0xAA]));"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"{:?}\", parse_tlv_fast("
