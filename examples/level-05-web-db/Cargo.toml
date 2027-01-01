@@ -41,7 +41,7 @@ http-body-util = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
-rl-test-utils = { workspace = true, features = ["media-fixtures", "zeroize"] }
+rl-test-utils = { workspace = true, features = ["axum", "media-fixtures", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tempfile = { workspace = true }
 tower-http = { workspace = true, features = ["trace"] }

@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
     routing::post,
 };
-use http_body_util::BodyExt;
+use rl_test_utils::axum_helpers::{oneshot_get, oneshot_json_raw, oneshot_request, response_text};
 use std::collections::HashMap;
 use std::future::{Ready, ready};
 use std::marker::PhantomData;
@@ -15,16 +15,6 @@ use std::task::{Context, Poll};
 use token_primitives::{ApiKeyPepper, compute_hs256_mac_pae};
 use tonic::server::UnaryService;
 use tower::ServiceExt;
-
-async fn body_text(resp: axum::response::Response) -> String {
-    let bytes = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    String::from_utf8(bytes.to_vec()).expect("utf8 body")
-}
 
 #[tokio::test]
 async fn l51_external_axum_and_reqwest_blocks_work_offline() {
@@ -35,48 +25,35 @@ async fn l51_external_axum_and_reqwest_blocks_work_offline() {
     );
 
     let notes = l51_ext_notes_router::notes_router();
-    let get_resp = notes
-        .clone()
-        .oneshot(Request::get("/notes").body(Body::empty()).expect("req"))
-        .await
-        .expect("resp");
+    let get_resp = oneshot_get(&notes, "/notes").await;
     assert_eq!(get_resp.status(), StatusCode::OK);
-    assert_eq!(body_text(get_resp).await, "note-1, note-2");
+    assert_eq!(response_text(get_resp).await, "note-1, note-2");
 
-    let post_resp = notes
-        .clone()
-        .oneshot(Request::post("/notes").body(Body::empty()).expect("req"))
-        .await
-        .expect("resp");
+    let post_resp = oneshot_request(
+        &notes,
+        Request::post("/notes").body(Body::empty()).expect("req"),
+    )
+    .await;
     assert_eq!(post_resp.status(), StatusCode::CREATED);
 
-    let del_resp = notes
-        .oneshot(
-            Request::builder()
-                .method(Method::DELETE)
-                .uri("/notes/7")
-                .body(Body::empty())
-                .expect("req"),
-        )
-        .await
-        .expect("resp");
+    let del_resp = oneshot_request(
+        &notes,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri("/notes/7")
+            .body(Body::empty())
+            .expect("req"),
+    )
+    .await;
     assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
 
-    let user_resp = l51_ext_user_by_id_router::user_by_id_router()
-        .oneshot(Request::get("/users/42").body(Body::empty()).expect("req"))
-        .await
-        .expect("resp");
-    assert_eq!(body_text(user_resp).await, "user #42");
+    let user_app = l51_ext_user_by_id_router::user_by_id_router();
+    let user_resp = oneshot_get(&user_app, "/users/42").await;
+    assert_eq!(response_text(user_resp).await, "user #42");
 
-    let query_resp = l51_ext_users_query_router::users_query_router()
-        .oneshot(
-            Request::get("/users?page=3&limit=10")
-                .body(Body::empty())
-                .expect("req"),
-        )
-        .await
-        .expect("resp");
-    assert_eq!(body_text(query_resp).await, "page=3, limit=10");
+    let query_app = l51_ext_users_query_router::users_query_router();
+    let query_resp = oneshot_get(&query_app, "/users?page=3&limit=10").await;
+    assert_eq!(response_text(query_resp).await, "page=3, limit=10");
 
     let (status, Json(reply)) =
         l51_ext_create_item_json::create_item(Json(l51_ext_create_item_json::CreateItem {
@@ -87,17 +64,10 @@ async fn l51_external_axum_and_reqwest_blocks_work_offline() {
     assert_eq!((reply.id, reply.title.as_str()), (1, "Rust"));
 
     let stateful = l51_ext_stateful_router::stateful_router();
-    let hit1 = stateful
-        .clone()
-        .oneshot(Request::get("/visits").body(Body::empty()).expect("req"))
-        .await
-        .expect("resp");
-    let hit2 = stateful
-        .oneshot(Request::get("/visits").body(Body::empty()).expect("req"))
-        .await
-        .expect("resp");
-    assert_eq!(body_text(hit1).await, "visits=1");
-    assert_eq!(body_text(hit2).await, "visits=2");
+    let hit1 = oneshot_get(&stateful, "/visits").await;
+    let hit2 = oneshot_get(&stateful, "/visits").await;
+    assert_eq!(response_text(hit1).await, "visits=1");
+    assert_eq!(response_text(hit2).await, "visits=2");
 
     let client = l51_ext_build_http_client::build_http_client().expect("build reqwest client");
     let fetch_res = l51_ext_fetch_item_reqwest::fetch_item(&client).await;
@@ -188,19 +158,9 @@ async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
     let router0 = Router::new()
         .route("/graphql", post(l51c_ext_graphql_axum_ok::graphql_handler))
         .with_state(schema0);
-    let resp0 = router0
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/graphql")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"query":"{ ok }"}"#))
-                .expect("graphql req"),
-        )
-        .await
-        .expect("graphql resp");
+    let resp0 = oneshot_json_raw(&router0, Method::POST, "/graphql", r#"{"query":"{ ok }"}"#).await;
     assert_eq!(resp0.status(), StatusCode::OK);
-    let body0 = body_text(resp0).await;
+    let body0 = response_text(resp0).await;
     assert!(body0.contains(r#""ok":true"#), "unexpected body: {body0}");
 
     // Block 8: per-request RequestBatchLoader handler via Axum Router::oneshot
@@ -215,19 +175,15 @@ async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
             post(l51c_ext_graphql_dataloader_handler::graphql_dataloader_handler),
         )
         .with_state(dl_schema);
-    let dl_resp = dl_router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/graphql")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"query":"{ ping }"}"#))
-                .expect("dataloader graphql req"),
-        )
-        .await
-        .expect("dataloader graphql resp");
+    let dl_resp = oneshot_json_raw(
+        &dl_router,
+        Method::POST,
+        "/graphql",
+        r#"{"query":"{ ping }"}"#,
+    )
+    .await;
     assert_eq!(dl_resp.status(), StatusCode::OK);
-    let dl_body = body_text(dl_resp).await;
+    let dl_body = response_text(dl_resp).await;
     assert!(
         dl_body.contains(r#""ping":true"#),
         "unexpected ping: {dl_body}"

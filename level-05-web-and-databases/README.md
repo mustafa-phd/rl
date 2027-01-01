@@ -97,7 +97,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 
 - **حزم التخزين والجلسات والتكافؤ:** تعتمد `level-05-web-db` على [`ttl-store`](../examples/ttl-store/) (`KeyedTtlStore`) و[`idempotency-primitives`](../examples/idempotency-primitives/) (`IdempotencyStore`) و[`session-primitives`](../examples/session-primitives/) (`BlindedSessionRegistry`).
 - **حزم الأمان والبروتوكولات:** تعتمد كذلك على [`authority-primitives`](../examples/authority-primitives/) (أصول `CORS`) و[`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و[`secret-primitives`](../examples/secret-primitives/) و[`token-primitives`](../examples/token-primitives/) (`JWT`/`PASETO`/`PKCE`).
-- **حزم الوسائط والتنقيح:** تستخدم أيضًا [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات).
+- **حزم الوسائط والتنقيح والاختبار:** تستخدم أيضًا [`media-primitives`](../examples/media-primitives/) (فحص حاويات الصور وتجريد البيانات الوصفية ومنع `Polyglot`) و[`redact-primitives`](../examples/redact-primitives/) (تنقيح الأسرار في السجلات)، ومساعدات اختبار `Axum` الاختيارية في `examples/rl-test-utils/src/axum_helpers.rs` (`oneshot_get` و`oneshot_json` و`response_text`).
 - **مثال خادم قابل للتشغيل:** يطبّق [`hello_server.rs`](../examples/level-05-web-db/examples/hello_server.rs) خادم `Axum` كاملًا على `127.0.0.1:0` مع طبقة `PrefixLayer` وإرسال طلب `HTTP` حقيقي وإغلاق آمن.
 
 ```bash

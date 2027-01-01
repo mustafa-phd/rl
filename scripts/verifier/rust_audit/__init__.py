@@ -53,6 +53,11 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'mask_typestate_allow_lines_unified', 'parse_compile_fail_doc_lines',
         'strip_rust_exemptions',
     ),
+    '.clone_window_audit': (
+        'CLONE_WINDOW_LINES', 'MAX_CROSS_CRATE_CLONE_WINDOWS',
+        'STARTER_SOLUTION_CLONE_ALLOWLIST', 'find_cross_crate_clone_windows',
+        'normalize_rust_lines_for_clones', 'verify_cross_crate_clone_windows',
+    ),
     '.rust_code_helpers': (
         'classify_block', 'collect_rust_literal_ranges', 'extract_block_expected_error_codes',
         'extract_brace_body', 'extract_fn_body', 'extract_fn_body_spans',
@@ -67,6 +72,7 @@ _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(
 )
 
 __all__ = [
+    'CLONE_WINDOW_LINES', 'MAX_CROSS_CRATE_CLONE_WINDOWS', 'STARTER_SOLUTION_CLONE_ALLOWLIST',
     'RustCommentSpan', 'RustConstSymbol', 'RustCrateAttrs', 'RustEnumSymbol', 'RustExemptionIndex',
     'RustFnSymbol', 'RustImplSymbol', 'RustLexResult', 'RustMacroSymbol', 'RustModSymbol',
     'RustStructField', 'RustStructSymbol', 'RustSymbolIndex', 'RustTraitSymbol',
@@ -83,5 +89,6 @@ __all__ = [
     'reset_ex_guard_audit_freshness_cache', 'resolve_ex_guard_audit_bin',
     'run_ex_guard_audit_batch', 'run_ex_guard_audit_files', 'should_skip_block',
     'strip_cfg_test_via_audit', 'strip_line_comments', 'strip_rust_exemptions',
-    'symbol_index_via_audit',
+    'symbol_index_via_audit', 'find_cross_crate_clone_windows',
+    'normalize_rust_lines_for_clones', 'verify_cross_crate_clone_windows',
 ]

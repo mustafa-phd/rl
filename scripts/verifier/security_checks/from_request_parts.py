@@ -308,6 +308,7 @@ def verify_level04_tokio_no_production_panics(
 _FUZZ_ORACLE_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/level-09-fuzz/src/",
     "examples/rl-snippet-harness/src/",
+    "examples/rl-test-utils/src/",
 )
 
 

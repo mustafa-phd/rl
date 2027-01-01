@@ -4,16 +4,26 @@
 //! أدوات تحقق وقت الترجمة والاختبار الحتمي المشتركة عبر مساحة عمل الدورة.
 //!
 //! تعمل هذه الحزمة تحت `#![no_std]` و`#![forbid(unsafe_code)]` بصفر اعتماديات وقت تشغيل
-//! إلزامية، لتوحيد تأكيدات السمات السكونية ومولّد [`SplitMix64`] الحتمي، مع بوابات ميزات اختيارية:
+//! إلزامية، لتوحيد تأكيدات السمات السكونية ومولّد [`SplitMix64`] الحتمي واختبارات التوافق
+//! المعيارية للمستوى 10، مع بوابات ميزات اختيارية:
+//! - `axum`: أدوات اختبار موجّهات `Axum` داخل الذاكرة (`response_text` و`oneshot_get` و`oneshot_json`).
 //! - `elf64`: بناة عينات اختبار `ELF64` المشتركة (باستخدام `alloc` فقط).
 //! - `media-fixtures`: بناة عينات اختبار `PNG` و`JPEG` و`WebP` الثنائية (باستخدام `alloc` و`checksum-primitives`).
 //! - `zeroize`: للتحقق من [`zeroize::ZeroizeOnDrop`] في الحزم التشفيرية فقط.
 
+#[cfg(feature = "axum")]
+extern crate std;
+
 #[cfg(any(feature = "elf64", feature = "media-fixtures"))]
 extern crate alloc;
 
+#[cfg(feature = "axum")]
+pub mod axum_helpers;
+
 #[cfg(feature = "elf64")]
 pub mod elf64;
+
+pub mod level10_conformance;
 
 #[cfg(feature = "media-fixtures")]
 pub mod media_fixtures {

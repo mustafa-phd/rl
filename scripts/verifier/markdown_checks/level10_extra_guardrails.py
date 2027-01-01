@@ -321,15 +321,26 @@ def verify_level10_02b_delay_ns_guards(
             _check_delay_ns_chunked_impl(lex_rust2024_via_audit(snapshot_read_text(rs_path)).masked_code, crate_rel, 1, errors)
         elif has_ws:
             errors.append(f"{crate_rel}:1: level10-delay-ns-overflow lint: missing required HAL source file `{crate_rel}`")
+    shared_hal_harness = repo_root / "examples" / "rl-test-utils" / "src" / "level10_conformance.rs"
+    shared_hal_code = (
+        lex_rust2024_via_audit(snapshot_read_text(shared_hal_harness)).masked_code
+        if snapshot_is_file(shared_hal_harness)
+        else ""
+    )
     hal_tests_rel = "examples/level-10-nostd/tests/hal_tests.rs"
     if snapshot_is_file(repo_root / hal_tests_rel):
-        if not _DELAY_MS_10K_CALL_RE.search(lex_rust2024_via_audit(snapshot_read_text(repo_root / hal_tests_rel)).masked_code):
+        hal_tests_code = lex_rust2024_via_audit(snapshot_read_text(repo_root / hal_tests_rel)).masked_code
+        uses_shared = "define_level10_hal_conformance_tests!" in hal_tests_code
+        effective_code = f"{hal_tests_code}\n{shared_hal_code}" if uses_shared else hal_tests_code
+        if not _DELAY_MS_10K_CALL_RE.search(effective_code):
             errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: `{hal_tests_rel}` must test `delay_ms(10_000)`")
     elif has_examples_dir:
         errors.append(f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: missing required HAL test file `{hal_tests_rel}`")
     ex10_cands = [repo_root / r for r in ("exercises/ex-10-nostd-mmio/tests/hal_tests.rs", "exercises/ex-10-nostd-mmio/src/hal_tests.rs") if snapshot_is_file(repo_root / r)]
     if ex10_cands:
         ex10_code = "\n".join(lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in ex10_cands)
+        if "define_level10_hal_conformance_" in ex10_code:
+            ex10_code = f"{ex10_code}\n{shared_hal_code}"
         if not _EX10_HAL_10K_TEST_RE.search(ex10_code):
             errors.append("exercises/ex-10-nostd-mmio/tests/hal_tests.rs:1: level10-delay-ns-overflow lint: `ex-10-nostd-mmio` HAL tests must test a `10_000` ms delay (`delay_ms(10_000)` or `pulse_reset_with_delay(..., 10_000)`)")
     elif (

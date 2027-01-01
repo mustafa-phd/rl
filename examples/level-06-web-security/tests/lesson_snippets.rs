@@ -12,6 +12,7 @@ use axum::{
     routing::post,
 };
 use level_06_web_security::access::{AuthIssuer, Role};
+use rl_test_utils::axum_helpers::oneshot_request;
 use tower::ServiceExt;
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));

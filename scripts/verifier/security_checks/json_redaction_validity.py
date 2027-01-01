@@ -179,10 +179,9 @@ _ALLOWED_TEST_ONLY_FORBID_CFGS: frozenset[str] = frozenset(
 )
 
 _FORBIDDEN_SECRET_DERIVE_EXEMPTIONS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
-    # `LoginResponse` in capstone HTTP routes intentionally serializes `csrf_token` in
+    # `LoginResponse` in shared capstone HTTP routes intentionally serializes `csrf_token` in
     # the `POST /auth/login` JSON response while zeroizing on `Drop` and redacting `Debug`.
-    ("capstones/mini-cms/src/routes/mod.rs", "LoginResponse", ("Serialize",)),
-    ("capstones/mini-cms-reference/src/routes/mod.rs", "LoginResponse", ("Serialize",)),
+    ("capstones/mini-cms-core/src/routes.rs", "LoginResponse", ("Serialize",)),
 )
 
 _MISSING_SECRET_DROP_EXEMPTIONS: Tuple[Tuple[str, str], ...] = (

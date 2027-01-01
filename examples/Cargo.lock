@@ -3220,8 +3220,14 @@ dependencies = [
 name = "rl-test-utils"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "checksum-primitives",
+ "http-body-util",
  "rl-alloc-counter",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
  "zeroize",
 ]
 

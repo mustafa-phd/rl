@@ -8,16 +8,23 @@ publish.workspace = true
 
 [features]
 default = []
+axum = ["dep:axum", "dep:http-body-util", "dep:serde", "dep:serde_json", "dep:tower"]
 elf64 = []
 media-fixtures = ["dep:checksum-primitives"]
 zeroize = ["dep:zeroize"]
 
 [dependencies]
+axum = { workspace = true, optional = true }
 checksum-primitives = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tower = { workspace = true, features = ["util"], optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

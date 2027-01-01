@@ -405,27 +405,30 @@ fn l62_authorization_tenant_vault_tsv_and_jpeg_entropy_invariants() {
 
 #[tokio::test]
 async fn l62_update_profile_and_extract_actor_enforce_auth_and_dto_strictness() {
-    use axum::http::HeaderMap;
+    use axum::http::{HeaderMap, Method};
+    use rl_test_utils::axum_helpers::oneshot_json_raw;
 
     let app = Router::new().route("/api/profile", post(l62_update_profile::update_profile));
-    let valid_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"display_name":"Nadia","bio":"Rust dev"}"#))
-        .unwrap();
     assert_eq!(
-        app.clone().oneshot(valid_req).await.unwrap().status(),
+        oneshot_json_raw(
+            &app,
+            Method::POST,
+            "/api/profile",
+            r#"{"display_name":"Nadia","bio":"Rust dev"}"#,
+        )
+        .await
+        .status(),
         StatusCode::NO_CONTENT
     );
-    let extra_req = Request::builder()
-        .method("POST")
-        .uri("/api/profile")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"display_name":"Nadia","role":"admin"}"#))
-        .unwrap();
     assert_eq!(
-        app.oneshot(extra_req).await.unwrap().status(),
+        oneshot_json_raw(
+            &app,
+            Method::POST,
+            "/api/profile",
+            r#"{"display_name":"Nadia","role":"admin"}"#,
+        )
+        .await
+        .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
 
@@ -532,27 +535,22 @@ async fn l62b_delete_deployment_rebac_and_export_policy_invariants() {
     );
     let zero_uid = sign_ops_token(&signing_key, 0, "release-admin");
     assert_eq!(
-        app.clone()
-            .oneshot(req(Some(format!("Bearer {zero_uid}")), false))
+        oneshot_request(&app, req(Some(format!("Bearer {zero_uid}")), false))
             .await
-            .unwrap()
             .status(),
         StatusCode::UNAUTHORIZED
     );
     let analyst = sign_ops_token(&signing_key, 11, "analyst");
     assert_eq!(
-        app.clone()
-            .oneshot(req(Some(format!("Bearer {analyst}")), false))
+        oneshot_request(&app, req(Some(format!("Bearer {analyst}")), false))
             .await
-            .unwrap()
             .status(),
         StatusCode::FORBIDDEN
     );
     let admin = sign_ops_token(&signing_key, 99, "release-admin");
     assert_eq!(
-        app.oneshot(req(Some(format!("Bearer {admin}")), false))
+        oneshot_request(&app, req(Some(format!("Bearer {admin}")), false))
             .await
-            .unwrap()
             .status(),
         StatusCode::OK
     );

@@ -24,11 +24,17 @@ from verifier.snapshot import (
 COMPANION_INTERNAL_HELPER_OPT_OUT: frozenset[str] = frozenset(
     {
         "AppStateParts",
+        "CmsRouteHandlers",
         "ContentRecordParts",
+        "ExtractAuthorizedActor",
+        "ExtractCsrfActor",
+        "ExtractCsrfAuthorizedActor",
         "InternalScratch",
         "TokenFuzzScratch",
         "FuzzKms",
         "StarterComponents",
+        "StarterJsonValidator",
+        "ValidateJsonPayload",
     }
 )
 
