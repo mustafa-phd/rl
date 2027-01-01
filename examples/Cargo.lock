@@ -2019,6 +2019,7 @@ dependencies = [
  "axum",
  "ed25519-dalek",
  "graphql-guard-primitives",
+ "hashbrown",
  "http-body-util",
  "idempotency-primitives",
  "libsql",

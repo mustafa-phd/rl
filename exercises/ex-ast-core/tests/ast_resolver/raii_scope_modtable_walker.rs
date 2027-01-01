@@ -150,6 +150,157 @@ fn bind_pat_with_and_bind_local_with_handle_destructured_and_raw_idents() {
 }
 
 #[test]
+fn bind_local_with_single_ident_performs_zero_clones() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct CountedVal {
+        id: usize,
+        clones: Arc<AtomicUsize>,
+    }
+
+    impl Clone for CountedVal {
+        fn clone(&self) -> Self {
+            self.clones.fetch_add(1, Ordering::Relaxed);
+            Self {
+                id: self.id,
+                clones: Arc::clone(&self.clones),
+            }
+        }
+    }
+
+    let clones = Arc::new(AtomicUsize::new(0));
+    let mut stack: ScopeStack<CountedVal> = ScopeStack::new();
+
+    for code in [
+        "let x = 1;",
+        "let y: u32 = 2;",
+        "let (z) = 3;",
+        "let _ = 4;",
+    ] {
+        let Stmt::Local(local) = syn::parse_str::<Stmt>(code).expect("parse local") else {
+            panic!("expected Stmt::Local");
+        };
+        let c = Arc::clone(&clones);
+        stack.bind_local_with(&local, |_, _| CountedVal { id: 7, clones: c });
+    }
+    assert_eq!(
+        clones.load(Ordering::Relaxed),
+        0,
+        "single-ident and wildcard let bindings must perform zero Clone::clone calls"
+    );
+    assert_eq!(
+        stack
+            .lookup_ref(&syn::parse_str("x").unwrap())
+            .map(|v| v.id),
+        Some(7)
+    );
+    assert_eq!(
+        stack
+            .lookup_ref(&syn::parse_str("y").unwrap())
+            .map(|v| v.id),
+        Some(7)
+    );
+    assert_eq!(
+        stack
+            .lookup_ref(&syn::parse_str("z").unwrap())
+            .map(|v| v.id),
+        Some(7)
+    );
+}
+
+#[test]
+fn expanded_file_index_uses_in_block_stmt_with_empty_owned_slices_for_direct_fn_blocks() {
+    use ex_ast_core::{ExpandedFileIndex, ParsedSource};
+
+    let src = r#"
+        fn top_fn() {
+            struct LocalInFn;
+            fn helper() {}
+        }
+        struct Holder;
+        impl Holder {
+            fn method(&self) {
+                struct LocalInImplFn;
+            }
+        }
+        trait Demo {
+            fn default_fn(&self) {
+                struct LocalInTraitFn;
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("parse src");
+    let index = ExpandedFileIndex::build(&parsed, false);
+    assert_eq!(
+        index.__owned_slice_count(),
+        0,
+        "direct fn / impl fn / trait fn blocks must not clone Stmt::Item into owned_slices"
+    );
+    assert!(
+        index.__in_block_stmt_count() >= 4,
+        "expected ItemRef::InBlockStmt entries for direct fn blocks, got {}",
+        index.__in_block_stmt_count()
+    );
+    let mut visited_names = Vec::new();
+    index.visit(&parsed, true, &mut |item, _| match item {
+        syn::Item::Struct(s) => visited_names.push(s.ident.to_string()),
+        syn::Item::Fn(f) => visited_names.push(f.sig.ident.to_string()),
+        _ => {}
+    });
+    for expected in ["LocalInFn", "helper", "LocalInImplFn", "LocalInTraitFn"] {
+        assert!(
+            visited_names.iter().any(|n| n == expected),
+            "missing visited block item `{expected}` in {visited_names:?}"
+        );
+    }
+
+    // Nested expression blocks still resolve soundly via Owned fallback.
+    let nested_src = r#"
+        fn with_nested(flag: bool) {
+            if flag {
+                struct NestedOnly;
+            }
+        }
+    "#;
+    let nested_parsed = ParsedSource::parse(nested_src).expect("parse nested");
+    let nested_index = ExpandedFileIndex::build(&nested_parsed, false);
+    let mut found_nested = false;
+    nested_index.visit(&nested_parsed, true, &mut |item, _| {
+        if let syn::Item::Struct(s) = item
+            && s.ident == "NestedOnly"
+        {
+            found_nested = true;
+        }
+    });
+    assert!(
+        found_nested,
+        "nested expression block item must still resolve"
+    );
+}
+
+#[test]
+fn use_alias_table_record_use_tree_shares_parent_node_when_cloned() {
+    use ex_ast_core::UseAliasTable;
+
+    let mut base = UseAliasTable::new();
+    let u1: syn::ItemUse = syn::parse_str("use alpha::Orig as A;").expect("parse u1");
+    base.record_use_tree(&u1.tree);
+
+    let mut forked = base.clone();
+    let u2: syn::ItemUse = syn::parse_str("use beta::Other as B;").expect("parse u2");
+    forked.record_use_tree(&u2.tree);
+
+    assert!(base.resolves_to("A", "Orig"));
+    assert!(!base.resolves_to("B", "Other"));
+    assert!(forked.resolves_to("A", "Orig"));
+    assert!(forked.resolves_to("B", "Other"));
+}
+
+#[test]
 fn mod_table_auto_syncs_entries_with_arena_and_resolves_paths() {
     #[derive(Default, Debug, PartialEq, Eq)]
     struct NodeData {

@@ -219,6 +219,23 @@ impl ExpandedFileIndex {
         EXPANSION_BUILD_COUNT.load(Ordering::Relaxed)
     }
 
+    /// يعيد عدد شرائح العناصر المملوكة (`owned_slices`) لاختبارات الفهرسة خالية الاستنساخ.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __owned_slice_count(&self) -> usize {
+        self.owned_slices.len()
+    }
+
+    /// يعيد عدد العناصر المفهرسة عبر `ItemRef::InBlockStmt` لاختبارات الفهرسة خالية الاستنساخ.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __in_block_stmt_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.item_ref, ItemRef::InBlockStmt { .. }))
+            .count()
+    }
+
     /// يعيد ما إذا كان الفهرس قد بُني مع تخطّي `#[cfg(test)]`.
     #[must_use]
     pub const fn skip_cfg_test(&self) -> bool {

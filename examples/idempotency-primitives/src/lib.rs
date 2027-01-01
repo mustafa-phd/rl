@@ -152,26 +152,6 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
             return Err(IdempotencyError::PayloadMismatch);
         }
 
-        if let Some(existing) = tables.inflight.get_live(&blinded_key, effective_now) {
-            if existing.request_fingerprint == request_fingerprint {
-                return Err(IdempotencyError::InFlightConflict);
-            }
-            return Err(IdempotencyError::PayloadMismatch);
-        }
-
-        let has_inflight_capacity = tables.inflight.len() < tables.inflight.max_entries()
-            || tables.inflight.get(&blinded_key).is_some()
-            || tables
-                .inflight
-                .earliest_live_expiry()
-                .is_some_and(|exp| exp <= effective_now);
-        if !has_inflight_capacity {
-            return Err(IdempotencyError::CapacityExceeded);
-        }
-
-        let effective_now = pending.commit();
-        tables.completed.prune_expired(effective_now);
-
         match tables.inflight.entry_live_ref(&blinded_key, effective_now) {
             TtlEntryRef::Occupied(occ) => {
                 if occ.get().request_fingerprint == request_fingerprint {
@@ -189,6 +169,8 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
                         deadline,
                     )
                     .map_err(|_| IdempotencyError::CapacityExceeded)?;
+                let effective_now = pending.commit();
+                tables.completed.prune_expired(effective_now);
 
                 Ok(IdempotencyDecision::Proceed(IdempotencyLease {
                     store: self,

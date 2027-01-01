@@ -256,11 +256,46 @@ fn check_taint_closure_invoke_shadowing_budget() {
     );
 }
 
+fn check_scope_stack_single_ident_budget() {
+    use ex_ast_core::ast::ScopeStack;
+
+    let syn::Stmt::Local(ident_local) =
+        syn::parse_str::<syn::Stmt>("let target: u64 = 1;").expect("parse ident local")
+    else {
+        panic!("expected Stmt::Local");
+    };
+    let syn::Stmt::Local(wild_local) =
+        syn::parse_str::<syn::Stmt>("let _ = 1;").expect("parse wild local")
+    else {
+        panic!("expected Stmt::Local");
+    };
+
+    let mut stack: ScopeStack<u64> = ScopeStack::new();
+    // Pre-size internal vectors by pushing and popping a scope once so steady-state binds only
+    // allocate the identifier String itself (0 temporary Vec<String> allocations).
+    stack.in_scope(|s| {
+        s.bind("warmup".to_owned(), 0);
+    });
+
+    ALLOC.assert_zero_allocs("ScopeStack::bind_local_with(Pat::Wild)", || {
+        stack.bind_local_with(&wild_local, |_, _| 1);
+    });
+    ALLOC.assert_max_allocs(
+        "ScopeStack::bind_local_with(Pat::Ident)",
+        AllocDelta::new(1, 0),
+        || {
+            stack.bind_local_with(&ident_local, |_, _| 42);
+        },
+    );
+    assert_eq!(stack.lookup_str("target"), Some(42));
+}
+
 rl_alloc_counter::allocation_budget_suite! {
     harness_main {
     check_shared_ident_and_taxonomy();
     check_stack_ident_buf_helpers();
     check_ast_unwrappers();
+    check_scope_stack_single_ident_budget();
     let _parsed = check_parsed_and_type_resolver();
     #[cfg(feature = "taint")]
     check_taint_closure_invoke_shadowing_budget();

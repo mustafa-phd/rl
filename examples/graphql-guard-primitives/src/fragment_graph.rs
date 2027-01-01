@@ -5,6 +5,7 @@
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::hash::{BuildHasher, Hash};
 
 use crate::policy::{GraphQlGuardError, InlineLabel};
@@ -43,12 +44,15 @@ where
     }
 
     let mut names = [""; INLINE_GRAPH_NODES];
+    let mut edges: [&[T]; INLINE_GRAPH_NODES] = [&[]; INLINE_GRAPH_NODES];
     let mut n = 0usize;
-    for key in graph.keys() {
+    for (key, targets) in graph {
         names[n] = key.borrow();
+        edges[n] = targets.as_ref();
         n += 1;
     }
     let names = &names[..n];
+    let edges = &edges[..n];
 
     let mut states = [NodeState::Unvisited; INLINE_GRAPH_NODES];
     let mut stack: HybridStack<Frame, 32> = HybridStack::new();
@@ -73,20 +77,18 @@ where
                     NodeState::Unvisited => {
                         states[idx] = NodeState::Visiting;
                         stack.push(Frame::Exit(idx));
-                        if let Some(targets) = graph.get(names[idx]) {
-                            for next in targets.as_ref().iter().rev() {
-                                if let Some(child_idx) = find_node_index(names, next.as_ref()) {
-                                    match states[child_idx] {
-                                        NodeState::Visiting => {
-                                            return Err(GraphQlGuardError::CyclicFragment(
-                                                InlineLabel::from_str_trunc(names[child_idx]),
-                                            ));
-                                        }
-                                        NodeState::Unvisited => {
-                                            stack.push(Frame::Enter(child_idx));
-                                        }
-                                        NodeState::Visited(_) => {}
+                        for next in edges[idx].iter().rev() {
+                            if let Some(child_idx) = find_node_index(names, next.as_ref()) {
+                                match states[child_idx] {
+                                    NodeState::Visiting => {
+                                        return Err(GraphQlGuardError::CyclicFragment(
+                                            InlineLabel::from_str_trunc(names[child_idx]),
+                                        ));
                                     }
+                                    NodeState::Unvisited => {
+                                        stack.push(Frame::Enter(child_idx));
+                                    }
+                                    NodeState::Visited(_) => {}
                                 }
                             }
                         }
@@ -94,22 +96,20 @@ where
                 },
                 Frame::Exit(idx) => {
                     let mut expanded = 1usize;
-                    if let Some(targets) = graph.get(names[idx]) {
-                        for next in targets.as_ref() {
-                            let child_expanded = match find_node_index(names, next.as_ref()) {
-                                Some(child_idx) => match states[child_idx] {
-                                    NodeState::Visited(c) => c,
-                                    _ => 1,
-                                },
-                                None => 1,
-                            };
-                            expanded = expanded.saturating_add(child_expanded);
-                            if expanded > max_expanded_nodes {
-                                return Err(GraphQlGuardError::FragmentExpansionExceeded {
-                                    expanded,
-                                    max: max_expanded_nodes,
-                                });
-                            }
+                    for next in edges[idx] {
+                        let child_expanded = match find_node_index(names, next.as_ref()) {
+                            Some(child_idx) => match states[child_idx] {
+                                NodeState::Visited(c) => c,
+                                _ => 1,
+                            },
+                            None => 1,
+                        };
+                        expanded = expanded.saturating_add(child_expanded);
+                        if expanded > max_expanded_nodes {
+                            return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                                expanded,
+                                max: max_expanded_nodes,
+                            });
                         }
                     }
                     if expanded > max_expanded_nodes {
@@ -143,71 +143,69 @@ where
     T: AsRef<str>,
     S: BuildHasher,
 {
-    enum Frame<'a> {
-        Enter(&'a str),
-        Exit(&'a str),
+    enum Frame<'a, T> {
+        Enter(&'a str, &'a [T]),
+        Exit(&'a str, &'a [T]),
     }
 
     let mut states: HashMap<&str, NodeState> = HashMap::with_capacity(graph.len());
-    let mut stack: HybridStack<Frame<'_>, 32> = HybridStack::new();
+    let mut stack: HybridStack<Frame<'_, T>, 32> = HybridStack::new();
     let mut max_seen = 0usize;
 
-    for root_key in graph.keys() {
+    for (root_key, root_targets) in graph {
         let root = root_key.borrow();
         if let Some(&NodeState::Visited(cached)) = states.get(root) {
             max_seen = max_seen.max(cached);
             continue;
         }
 
-        stack.push(Frame::Enter(root));
+        stack.push(Frame::Enter(root, root_targets.as_ref()));
         while let Some(frame) = stack.pop() {
             match frame {
-                Frame::Enter(node) => match states.get(node).copied() {
-                    Some(NodeState::Visited(_)) => continue,
-                    Some(NodeState::Visiting) => {
-                        return Err(GraphQlGuardError::CyclicFragment(
-                            InlineLabel::from_str_trunc(node),
-                        ));
-                    }
-                    Some(NodeState::Unvisited) | None => {
-                        states.insert(node, NodeState::Visiting);
-                        stack.push(Frame::Exit(node));
-                        if let Some(targets) = graph.get(node) {
-                            for next in targets.as_ref().iter().rev() {
-                                let next_name = next.as_ref();
-                                if !graph.contains_key(next_name) {
-                                    continue;
+                Frame::Enter(node, edges) => match states.entry(node) {
+                    Entry::Occupied(occ) => match *occ.get() {
+                        NodeState::Visited(_) => continue,
+                        NodeState::Visiting => {
+                            return Err(GraphQlGuardError::CyclicFragment(
+                                InlineLabel::from_str_trunc(node),
+                            ));
+                        }
+                        NodeState::Unvisited => {}
+                    },
+                    Entry::Vacant(vac) => {
+                        vac.insert(NodeState::Visiting);
+                        stack.push(Frame::Exit(node, edges));
+                        for next in edges.iter().rev() {
+                            let next_name = next.as_ref();
+                            match states.get(next_name).copied() {
+                                Some(NodeState::Visiting) => {
+                                    return Err(GraphQlGuardError::CyclicFragment(
+                                        InlineLabel::from_str_trunc(next_name),
+                                    ));
                                 }
-                                match states.get(next_name).copied() {
-                                    Some(NodeState::Visiting) => {
-                                        return Err(GraphQlGuardError::CyclicFragment(
-                                            InlineLabel::from_str_trunc(next_name),
-                                        ));
-                                    }
-                                    Some(NodeState::Visited(_)) => {}
-                                    Some(NodeState::Unvisited) | None => {
-                                        stack.push(Frame::Enter(next_name));
+                                Some(NodeState::Visited(_)) => {}
+                                Some(NodeState::Unvisited) | None => {
+                                    if let Some(next_targets) = graph.get(next_name) {
+                                        stack.push(Frame::Enter(next_name, next_targets.as_ref()));
                                     }
                                 }
                             }
                         }
                     }
                 },
-                Frame::Exit(node) => {
+                Frame::Exit(node, edges) => {
                     let mut expanded = 1usize;
-                    if let Some(targets) = graph.get(node) {
-                        for next in targets.as_ref() {
-                            let child_expanded = match states.get(next.as_ref()).copied() {
-                                Some(NodeState::Visited(c)) => c,
-                                _ => 1,
-                            };
-                            expanded = expanded.saturating_add(child_expanded);
-                            if expanded > max_expanded_nodes {
-                                return Err(GraphQlGuardError::FragmentExpansionExceeded {
-                                    expanded,
-                                    max: max_expanded_nodes,
-                                });
-                            }
+                    for next in edges {
+                        let child_expanded = match states.get(next.as_ref()).copied() {
+                            Some(NodeState::Visited(c)) => c,
+                            _ => 1,
+                        };
+                        expanded = expanded.saturating_add(child_expanded);
+                        if expanded > max_expanded_nodes {
+                            return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                                expanded,
+                                max: max_expanded_nodes,
+                            });
                         }
                     }
                     if expanded > max_expanded_nodes {

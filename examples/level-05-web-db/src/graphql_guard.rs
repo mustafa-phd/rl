@@ -5,7 +5,9 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::hash::{Hash, RandomState};
+
+use hashbrown::hash_map::{Entry as HbEntry, EntryRef as HbEntryRef, HashMap as HbHashMap};
 
 pub use graphql_guard_primitives::{
     ActorContext, ActorRole, AuthIssuer, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy,
@@ -16,10 +18,9 @@ pub use graphql_guard_primitives::{
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 
-const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
-
 /// السقف الافتراضي لعدد المفاتيح الفريدة المخزّنة في ذاكرة تخزين مؤقت الطلب الواحد لمنع استنزاف الذاكرة (`OOM`).
 pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
+const LINEAR_MISSING_DEDUP_LIMIT: usize = 16;
 
 /// أخطاء محمّل الدفعات المقيَّد على نطاق الطلب الواحد ([`RequestBatchLoader`] و[`DataLoader`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -35,17 +36,14 @@ pub enum BatchLoaderError {
 pub trait DataLoaderCache<K, V> {
     /// يسترجع مرجعًا مستعارًا إلى قيمة مخزّنة مسبقًا دون استنساخ (بما في ذلك التخزين السلبي `Some(None)`).
     fn get_ref(&self, key: &K) -> Option<Option<&V>>;
-
     /// يفحص وجود المفتاح في ذاكرة التخزين المؤقت دون استنساخ القيمة.
     fn contains_key(&self, key: &K) -> bool {
         self.get_ref(key).is_some()
     }
-
     /// يعيد `true` إذا كان التخزين المؤقت مفعّلًا؛ وتُعيد [`NoCache`] القيمة `false` لتفادي الاستنساخ غير المجدي.
     fn is_enabled(&self) -> bool {
         true
     }
-
     /// يسترجع نسخة مملوكة من قيمة مخزّنة مسبقًا (بما في ذلك التخزين السلبي `Some(None)`).
     fn get(&self, key: &K) -> Option<Option<V>>
     where
@@ -53,26 +51,41 @@ pub trait DataLoaderCache<K, V> {
     {
         self.get_ref(key).map(|entry| entry.cloned())
     }
-
     /// يخزّن نتيجة مفتاح في ذاكرة التخزين المؤقت مع احترام سقف السعة إن وُجد.
     fn insert(&mut self, key: K, value: Option<V>) -> Result<(), BatchLoaderError> {
         self.insert_and_get_ref(key, value).map(|_| ())
     }
-
     /// يخزّن نتيجة مفتاح ويعيد مرجعًا مستعارًا للقيمة المخزّنة في فحص واحد دون إعادة تجزئة.
     fn insert_and_get_ref(&mut self, k: K, v: Option<V>) -> Result<Option<&V>, BatchLoaderError>;
-
+    /// يسترجع قيمة مخزّنة مسبقًا أو يحمّلها ويدرجها بفحص واحد دون `contains_key` قبل `get_ref`.
+    fn get_or_insert_ref_with<F: FnOnce() -> Option<V>>(
+        &mut self,
+        key: &K,
+        load: F,
+    ) -> Result<Option<&V>, BatchLoaderError>
+    where
+        K: Clone,
+    {
+        if !self.is_enabled() {
+            return Err(BatchLoaderError::CacheDisabled);
+        }
+        if self.get_ref(key).is_none() {
+            if self.remaining_capacity() == 0 {
+                return Err(BatchLoaderError::CacheCapacityExceeded);
+            }
+            let value = load();
+            return self.insert_and_get_ref(key.clone(), value);
+        }
+        Ok(self.get_ref(key).flatten())
+    }
     /// يحجز سعة مسبقة اختياريًا لتقليل إعادة التخصيص عند إدراج دفعة مفاتيح.
     fn reserve(&mut self, _additional: usize) {}
-
     /// يعيد السعة المتبقية للمفاتيح الجديدة إن كان التخزين المؤقت مقيّدًا (`usize::MAX` إن كان غير مقيّد).
     fn remaining_capacity(&self) -> usize {
         usize::MAX
     }
-
     /// يعيد عدد المفاتيح المخزّنة حاليًا في ذاكرة التخزين المؤقت.
     fn len(&self) -> usize;
-
     /// يعيد `true` إذا كان ذاكرة التخزين المؤقت فارغًا.
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -88,19 +101,15 @@ impl<K, V> DataLoaderCache<K, V> for NoCache {
     fn get_ref(&self, _key: &K) -> Option<Option<&V>> {
         None
     }
-
     fn contains_key(&self, _key: &K) -> bool {
         false
     }
-
     fn is_enabled(&self) -> bool {
         false
     }
-
     fn insert_and_get_ref(&mut self, _k: K, _v: Option<V>) -> Result<Option<&V>, BatchLoaderError> {
         Ok(None)
     }
-
     fn len(&self) -> usize {
         0
     }
@@ -109,7 +118,7 @@ impl<K, V> DataLoaderCache<K, V> for NoCache {
 /// ذاكرة تخزين مؤقت `HashMap` مقيّد السعة على نطاق الطلب الواحد للاستخدام مع [`DataLoader::with_cache`].
 #[derive(Debug, Clone)]
 pub struct HashMapCache<K, V> {
-    entries: HashMap<K, Option<V>>,
+    entries: HbHashMap<K, Option<V>, RandomState>,
     max_entries: usize,
 }
 
@@ -123,47 +132,56 @@ impl<K, V> HashMapCache<K, V> {
     /// ينشئ ذاكرة تخزين مؤقت `HashMap` بسقف سعة صريح لمنع استنزاف الذاكرة.
     pub fn with_max_entries(max_entries: usize) -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: HbHashMap::with_hasher(RandomState::new()),
             max_entries,
         }
     }
 }
 
-impl<K, V> DataLoaderCache<K, V> for HashMapCache<K, V>
-where
-    K: Eq + Hash,
-{
+impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
     fn get_ref(&self, key: &K) -> Option<Option<&V>> {
         self.entries.get(key).map(Option::as_ref)
     }
-
     fn contains_key(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
-
     fn insert_and_get_ref(&mut self, k: K, v: Option<V>) -> Result<Option<&V>, BatchLoaderError> {
         let current_len = self.entries.len();
         let slot = match self.entries.entry(k) {
-            Entry::Occupied(occ) => {
-                let entry = occ.into_mut();
-                *entry = v;
-                entry
+            HbEntry::Occupied(occ) => {
+                let slot = occ.into_mut();
+                *slot = v;
+                slot
             }
-            Entry::Vacant(vac) if current_len < self.max_entries => vac.insert(v),
-            Entry::Vacant(_) => return Err(BatchLoaderError::CacheCapacityExceeded),
+            HbEntry::Vacant(vac) if current_len < self.max_entries => vac.insert(v),
+            HbEntry::Vacant(_) => return Err(BatchLoaderError::CacheCapacityExceeded),
         };
         Ok(slot.as_ref())
     }
-
+    fn get_or_insert_ref_with<F: FnOnce() -> Option<V>>(
+        &mut self,
+        key: &K,
+        load: F,
+    ) -> Result<Option<&V>, BatchLoaderError>
+    where
+        K: Clone,
+    {
+        let current_len = self.entries.len();
+        match self.entries.entry_ref(key) {
+            HbEntryRef::Occupied(occ) => Ok(occ.into_mut().as_ref()),
+            HbEntryRef::Vacant(vac) if current_len < self.max_entries => {
+                Ok(vac.insert(load()).as_ref())
+            }
+            HbEntryRef::Vacant(_) => Err(BatchLoaderError::CacheCapacityExceeded),
+        }
+    }
     fn reserve(&mut self, additional: usize) {
         self.entries
             .reserve(additional.min(self.remaining_capacity()));
     }
-
     fn remaining_capacity(&self) -> usize {
         self.max_entries.saturating_sub(self.entries.len())
     }
-
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -232,16 +250,13 @@ impl<F, C> DataLoader<F, C> {
         if !self.cache.is_enabled() {
             return Err(BatchLoaderError::CacheDisabled);
         }
-        if self.cache.contains_key(key) {
-            return Ok(self.cache.get_ref(key).flatten());
-        }
-        if self.cache.remaining_capacity() == 0 {
-            return Err(BatchLoaderError::CacheCapacityExceeded);
-        }
-        self.batch_calls += 1;
-        let mut loaded = (self.batch_fn)(std::slice::from_ref(key));
-        let value = loaded.remove(key);
-        self.cache.insert_and_get_ref(key.clone(), value)
+        let batch_fn = &mut self.batch_fn;
+        let batch_calls = &mut self.batch_calls;
+        self.cache.get_or_insert_ref_with(key, || {
+            *batch_calls += 1;
+            let mut loaded = (batch_fn)(std::slice::from_ref(key));
+            loaded.remove(key)
+        })
     }
 
     /// يحمّل مجموعة مفاتيح ويملأ مخزن المستدعي `out` بمراجع مستعارة (`Option<&V>`) من ذاكرة التخزين المؤقت
@@ -448,7 +463,6 @@ impl<F, C> DataLoader<F, C> {
     pub fn batch_calls(&self) -> usize {
         self.batch_calls
     }
-
     /// عدد المفاتيح المخزَّنة حاليًا في ذاكرة التخزين المؤقت.
     pub fn cached_len<K, V>(&self) -> usize
     where
@@ -463,16 +477,11 @@ pub struct RequestBatchLoader<K, V, F> {
     inner: DataLoader<F, HashMapCache<K, V>>,
 }
 
-impl<K, V, F> RequestBatchLoader<K, V, F>
-where
-    K: Eq + Hash + Clone,
-    F: FnMut(&[K]) -> HashMap<K, V>,
-{
+impl<K: Eq + Hash + Clone, V, F: FnMut(&[K]) -> HashMap<K, V>> RequestBatchLoader<K, V, F> {
     /// ينشئ `DataLoader` جديدًا معزولًا لطلب HTTP/GraphQL واحد بالسقف الافتراضي [`DEFAULT_MAX_CACHE_ENTRIES`].
     pub fn new(batch_fn: F) -> Self {
         Self::with_max_cache_entries(batch_fn, DEFAULT_MAX_CACHE_ENTRIES)
     }
-
     /// ينشئ `DataLoader` معزولًا بسقف مخصّص لعدد المفاتيح الفريدة المخزَّنة في ذاكرة التخزين المؤقت.
     pub fn with_max_cache_entries(batch_fn: F, max_cache_entries: usize) -> Self {
         Self {
@@ -482,17 +491,14 @@ where
             ),
         }
     }
-
     /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في ذاكرة تخزين مؤقت الطلب.
     pub fn max_cache_entries(&self) -> usize {
         self.inner.cache.max_entries
     }
-
     /// عدد المفاتيح الفريدة المخزّنة حاليًا في ذاكرة التخزين المؤقت (بما فيها نتائج التخزين السلبي `None`).
     pub fn cached_len(&self) -> usize {
         self.inner.cached_len()
     }
-
     /// يجلب مجموعة مفاتيح ويملأ مخزن المستدعي `out` بمراجع مستعارة (`Option<&V>`)
     /// بصفر تخصيص عند الإصابة الكاملة وإعادة استخدام `out` ودون اشتراط `V: Clone`.
     pub fn load_many_refs_into<'a>(
@@ -502,24 +508,17 @@ where
     ) -> Result<(), BatchLoaderError> {
         self.inner.load_many_refs_into(keys, out)
     }
-
     /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
     pub fn load_many_refs(&mut self, keys: &[K]) -> Result<Vec<Option<&V>>, BatchLoaderError> {
         self.inner.load_many_refs(keys)
     }
-
     /// عدد الاستدعاءات الفعلية لقاعدة البيانات (يثبت القضاء على N+1).
     pub fn batch_calls(&self) -> usize {
         self.inner.batch_calls()
     }
 }
 
-impl<K, V, F> RequestBatchLoader<K, V, F>
-where
-    K: Eq + Hash + Clone,
-    V: Clone,
-    F: FnMut(&[K]) -> HashMap<K, V>,
-{
+impl<K: Eq + Hash + Clone, V: Clone, F: FnMut(&[K]) -> HashMap<K, V>> RequestBatchLoader<K, V, F> {
     /// يجلب مجموعة مفاتيح في تمريرة واحدة (`single-pass`) داخل مخزن المستدعي `out`،
     /// مع تفادي إعادة التجزئة عند الإصابة الكاملة أو للمفاتيح المصابة قبل أول فقدان.
     pub fn load_many_into(
@@ -529,7 +528,6 @@ where
     ) -> Result<(), BatchLoaderError> {
         self.inner.load_many_into(keys, out)
     }
-
     /// يجلب مجموعة مفاتيح مع إزالة التكرار والتخزين المؤقت المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
     pub fn load_many(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
         self.inner.load_many(keys)
