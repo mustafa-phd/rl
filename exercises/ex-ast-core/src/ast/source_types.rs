@@ -50,7 +50,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -71,7 +71,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -85,11 +85,11 @@ impl ParsedSource {
     pub fn type_has_non_exhaustive(&self, type_name: &str) -> bool {
         let mut found_any = false;
         let failed = any_in_file(self.file(), |ev| match ev {
-            AstEvent::ItemEnum(node) if node.ident == type_name => {
+            AstEvent::ItemEnum(node) if ident_eq(&node.ident, type_name) => {
                 found_any = true;
                 !attrs_have_non_exhaustive(&node.attrs)
             }
-            AstEvent::ItemStruct(node) if node.ident == type_name => {
+            AstEvent::ItemStruct(node) if ident_eq(&node.ident, type_name) => {
                 found_any = true;
                 !attrs_have_non_exhaustive(&node.attrs)
             }
@@ -124,7 +124,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -179,13 +179,13 @@ impl ParsedSource {
             return true;
         }
         any_in_file(self.file(), |ev| match ev {
-            AstEvent::ItemStruct(node) if node.ident == type_name => {
+            AstEvent::ItemStruct(node) if ident_eq(&node.ident, type_name) => {
                 attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
-            AstEvent::ItemEnum(node) if node.ident == type_name => {
+            AstEvent::ItemEnum(node) if ident_eq(&node.ident, type_name) => {
                 attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
-            AstEvent::ItemUnion(node) if node.ident == type_name => {
+            AstEvent::ItemUnion(node) if ident_eq(&node.ident, type_name) => {
                 attrs_may_have_derive_with_aliases(&node.attrs, trait_name, self.use_aliases())
             }
             _ => false,
@@ -200,13 +200,15 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
             let is_private = match &node.fields {
                 syn::Fields::Named(fields) => fields.named.iter().any(|f| {
-                    f.ident.as_ref().is_some_and(|id| id == field_name_or_index)
+                    f.ident
+                        .as_ref()
+                        .is_some_and(|id| ident_eq(id, field_name_or_index))
                         && matches!(f.vis, Visibility::Inherited)
                 }),
                 syn::Fields::Unnamed(fields) => field_name_or_index
@@ -281,7 +283,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -289,7 +291,7 @@ impl ParsedSource {
                 syn::Fields::Named(fields) => fields
                     .named
                     .iter()
-                    .find(|f| f.ident.as_ref().is_some_and(|id| id == field_name)),
+                    .find(|f| f.ident.as_ref().is_some_and(|id| ident_eq(id, field_name))),
                 syn::Fields::Unnamed(fields) => field_name
                     .parse::<usize>()
                     .ok()
@@ -301,7 +303,7 @@ impl ParsedSource {
             };
             !any_in_type(
                 &field.ty,
-                |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if idents.iter().any(|&want| id == want)),
+                |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if idents.iter().any(|&want| ident_eq(id, want))),
             )
         });
         found_any && !failed

@@ -3,122 +3,90 @@
 
 use std::collections::BTreeSet;
 
-use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only};
+use ex_ast_core::ast::cfg::{CfgPolarity, any_effective_meta_with_polarity};
+use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only, ident_eq};
 use ex_ast_core::shared::{attrs_have_test_fn_attr, item_attrs as item_attrs_slice};
-use syn::punctuated::Punctuated;
+use proc_macro2::TokenTree;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, File, ImplItem, Item, Meta, Token, TraitItem};
 
-fn parse_cfg_attr_args(attr: &Attribute) -> Option<(Meta, Vec<Meta>)> {
+fn parse_stream_mentions_test_ident(input: syn::parse::ParseStream<'_>) -> syn::Result<bool> {
+    let mut found = false;
+    while !input.is_empty() {
+        let tt = input.parse::<TokenTree>()?;
+        if !found {
+            match tt {
+                TokenTree::Ident(id) if ident_eq(&id, "test") => found = true,
+                TokenTree::Group(g) => {
+                    found =
+                        syn::parse::Parser::parse2(parse_stream_mentions_test_ident, g.stream())
+                            .unwrap_or(false);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn cfg_attr_pred_mentions_test(attr: &Attribute) -> bool {
     if !attr.path().is_ident("cfg_attr") {
-        return None;
+        return false;
     }
     attr.parse_args_with(|input: syn::parse::ParseStream<'_>| {
-        let pred = input.parse::<Meta>()?;
-        let mut metas = Vec::new();
-        while input.peek(Token![,]) {
-            let _ = input.parse::<Token![,]>()?;
-            if input.is_empty() {
-                break;
+        let mut found = false;
+        while !input.is_empty() && !input.peek(Token![,]) {
+            let tt = input.parse::<TokenTree>()?;
+            if !found {
+                match tt {
+                    TokenTree::Ident(id) if ident_eq(&id, "test") => found = true,
+                    TokenTree::Group(g) => {
+                        found = syn::parse::Parser::parse2(
+                            parse_stream_mentions_test_ident,
+                            g.stream(),
+                        )
+                        .unwrap_or(false);
+                    }
+                    _ => {}
+                }
             }
-            metas.push(input.parse::<Meta>()?);
         }
-        Ok((pred, metas))
+        let _ = input.parse::<proc_macro2::TokenStream>();
+        Ok(found)
     })
-    .ok()
+    .unwrap_or(false)
 }
 
-fn cfg_pred_mentions_test(pred: &Meta) -> bool {
-    match pred {
-        Meta::Path(p) => p.is_ident("test"),
-        Meta::List(ml)
-            if ml.path.is_ident("all") || ml.path.is_ident("any") || ml.path.is_ident("not") =>
-        {
-            let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            else {
-                return false;
-            };
-            nested.iter().any(cfg_pred_mentions_test)
-        }
-        _ => false,
-    }
-}
-
-fn cfg_pred_is_unconditionally_true(pred: &Meta) -> bool {
-    let Meta::List(ml) = pred else {
-        return false;
-    };
-    let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
-        return false;
-    };
-    if ml.path.is_ident("all") {
-        nested.iter().all(cfg_pred_is_unconditionally_true)
-    } else if ml.path.is_ident("any") {
-        nested.iter().any(cfg_pred_is_unconditionally_true)
-    } else if ml.path.is_ident("not") {
-        nested.len() == 1
-            && matches!(&nested[0], Meta::List(inner) if inner.path.is_ident("any") && inner.tokens.is_empty())
-    } else {
-        false
-    }
-}
-
-fn meta_is_test_attr(meta: &Meta) -> bool {
-    if meta
-        .path()
+fn meta_is_leaf_test_attr(meta: &Meta) -> bool {
+    meta.path()
         .segments
         .last()
-        .is_some_and(|seg| seg.ident == "test")
-    {
+        .is_some_and(|seg| ident_eq(&seg.ident, "test"))
+}
+
+fn meta_is_leaf_test_or_cfg_test(meta: &Meta) -> bool {
+    if meta_is_leaf_test_attr(meta) {
         return true;
     }
     if meta.path().is_ident("cfg")
         && let Meta::List(ml) = meta
-        && let Ok(pred) = ml.parse_args::<Meta>()
     {
-        return cfg_pred_mentions_test(&pred);
-    }
-    if meta.path().is_ident("cfg_attr")
-        && let Meta::List(ml) = meta
-        && let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    {
-        let mut iter = nested.iter();
-        if let Some(pred) = iter.next() {
-            return cfg_pred_mentions_test(pred) || iter.any(meta_is_test_attr);
-        }
-    }
-    false
-}
-
-fn meta_is_unconditional_test_attr(meta: &Meta) -> bool {
-    if meta
-        .path()
-        .segments
-        .last()
-        .is_some_and(|seg| seg.ident == "test")
-    {
-        return true;
-    }
-    if meta.path().is_ident("cfg_attr")
-        && let Meta::List(ml) = meta
-        && let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    {
-        let mut iter = nested.iter();
-        if let Some(pred) = iter.next() {
-            return cfg_pred_is_unconditionally_true(pred)
-                && iter.any(meta_is_unconditional_test_attr);
-        }
+        return ml
+            .parse_args_with(parse_stream_mentions_test_ident)
+            .unwrap_or(false);
     }
     false
 }
 
 fn attrs_is_unconditional_cfg_attr_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        parse_cfg_attr_args(attr).is_some_and(|(pred, metas)| {
-            cfg_pred_is_unconditionally_true(&pred)
-                && metas.iter().any(meta_is_unconditional_test_attr)
-        })
+        attr.path().is_ident("cfg_attr")
+            && any_effective_meta_with_polarity(
+                &attr.meta,
+                CfgPolarity::MustHold,
+                &mut meta_is_leaf_test_attr,
+            )
     })
 }
 
@@ -126,9 +94,13 @@ fn attrs_have_any_test_or_cfg_test(attrs: &[Attribute]) -> bool {
     attrs_is_test_only(attrs)
         || attrs_have_test_fn_attr(attrs)
         || attrs.iter().any(|attr| {
-            parse_cfg_attr_args(attr).is_some_and(|(pred, metas)| {
-                cfg_pred_mentions_test(&pred) || metas.iter().any(meta_is_test_attr)
-            })
+            attr.path().is_ident("cfg_attr")
+                && (cfg_attr_pred_mentions_test(attr)
+                    || any_effective_meta_with_polarity(
+                        &attr.meta,
+                        CfgPolarity::MayHold,
+                        &mut meta_is_leaf_test_or_cfg_test,
+                    ))
         })
 }
 

@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Sequence, Set
 
 from verifier.cargo_checks import CrateSymbolIndex, WorkspaceCargoCatalog
 from verifier.cli.args import parse_cli_args
-from verifier.core import Stats, extract_fenced_blocks
+from verifier.core import Stats, extract_fenced_blocks, normalize_level_prefixes
 from verifier.exercise_checks import collect_exercise_drill_prewarm_literals
 from verifier.exercise_checks.embedded_drill_solutions import collect_ex10_doc_prewarm_snippets
 from verifier.markdown_checks import parse_source_url_levels
@@ -155,7 +155,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         doc_files = list(snapshot.doc_files)
         lesson_files = list(snapshot.lesson_files)
         policy_extra_files = list(snapshot.policy_extra_files)
-        only_levels = parse_source_url_levels(args.only_level) if args.only_level else set()
+        only_levels = (
+            normalize_level_prefixes(parse_source_url_levels(args.only_level))
+            if args.only_level
+            else set()
+        )
         if only_levels:
             from verifier.cli.scoped_level_phase import (
                 _matching_example_crate_dirs,

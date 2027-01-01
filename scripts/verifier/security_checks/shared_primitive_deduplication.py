@@ -354,54 +354,80 @@ _DURABLE_OPT_IN_RE = re.compile(
 
 
 _DISK_PERSISTENCE_PRIMITIVE_RE = re.compile(
-    r"\b(?:"
-    r"sync_all|sync_data|fsync|fdatasync|OpenOptions|"
-    r"std::fs|tokio::fs|libsql|sqlx|redb|sled|"
-    r"File::create|File::open|File::options|std::fs::File"
-    r")\b"
+    r"\b(?:sync_all|sync_data|fsync|fdatasync|libsql|sqlx|redb|sled)\b"
 )
+_MOD_DECL_RE = re.compile(r"\bmod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
+_USE_REL_MOD_RE = re.compile(r"\buse\s+(super|self)::([A-Za-z_][A-Za-z0-9_]*)")
+_USE_REL_GROUP_RE = re.compile(r"\buse\s+(super|self)::\{([^}]*)\}")
+_USE_CRATE_PATH_RE = re.compile(r"\buse\s+crate::([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)")
+
+
+def _resolve_mod_file(base_dir: pathlib.Path, mod_name: str) -> Optional[pathlib.Path]:
+    for cand in (base_dir / f"{mod_name}.rs", base_dir / mod_name / "mod.rs"):
+        if snapshot_is_file(cand):
+            return cand
+    return None
+
+
+def _collect_direct_module_helpers(
+    rs_file: pathlib.Path, prod_masked: str, repo_root: pathlib.Path
+) -> List[pathlib.Path]:
+    """Return directly declared (`mod x;`) or imported (`use super/self/crate::...`) `.rs` helpers."""
+    mod_dir = rs_file.parent if rs_file.name in ("lib.rs", "main.rs", "mod.rs") else (rs_file.parent / rs_file.stem)
+    parent_dir = rs_file.parent.parent if rs_file.name == "mod.rs" else rs_file.parent
+    helpers: List[pathlib.Path] = []
+    seen: set[pathlib.Path] = {rs_file}
+
+    def _add(cand: Optional[pathlib.Path]) -> None:
+        if cand is not None and cand not in seen:
+            seen.add(cand)
+            helpers.append(cand)
+
+    for m in _MOD_DECL_RE.finditer(prod_masked):
+        _add(_resolve_mod_file(mod_dir, m.group(1)))
+    for m in _USE_REL_MOD_RE.finditer(prod_masked):
+        _add(_resolve_mod_file(parent_dir if m.group(1) == "super" else mod_dir, m.group(2)))
+    for m in _USE_REL_GROUP_RE.finditer(prod_masked):
+        base = parent_dir if m.group(1) == "super" else mod_dir
+        for item in m.group(2).split(","):
+            head = item.strip().split("::", 1)[0].split(" as ", 1)[0].strip()
+            if head and head != "self":
+                _add(_resolve_mod_file(base, head))
+    cur = rs_file.parent
+    crate_src: Optional[pathlib.Path] = None
+    while cur != repo_root and cur.parent != cur:
+        if snapshot_is_file(cur / "Cargo.toml"):
+            crate_src = cur / "src" if snapshot_is_dir(cur / "src") else cur
+            break
+        cur = cur.parent
+    if crate_src is not None:
+        for m in _USE_CRATE_PATH_RE.finditer(prod_masked):
+            segs = m.group(1).split("::")
+            for end in range(len(segs), 0, -1):
+                cand = _resolve_mod_file(crate_src.joinpath(*segs[: end - 1]), segs[end - 1])
+                if cand is not None:
+                    _add(cand)
+                    break
+    return helpers
 
 
 def verify_durable_persistent_honesty(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify every `struct Durable*` / `struct Persistent*` in `examples/` uses real disk persistence.
-
-    Exempts explicit serializable state/record DTOs (e.g. `PersistentState`, `DurableRecord`)
-    and structs explicitly annotated with `// verify: durable-dto` or
-    `// verify: in-memory-test-double` on the line above or in the file header.
-    """
+    """Verify `struct Durable*` / `struct Persistent*` in `examples/` uses real disk durability primitives."""
     examples_dir = repo_root / "examples"
     if not snapshot_is_dir(examples_dir):
         return
+    file_disk_cache: Dict[pathlib.Path, bool] = {}
 
-    crate_disk_cache: Dict[pathlib.Path, bool] = {}
-
-    def _crate_has_disk_persistence(rs_file: pathlib.Path) -> bool:
-        cur = rs_file.parent
-        crate_dir = rs_file.parent
-        while cur != repo_root and cur.parent != cur:
-            if snapshot_is_file(cur / "Cargo.toml"):
-                crate_dir = cur
-                break
-            cur = cur.parent
-        cached = crate_disk_cache.get(crate_dir)
-        if cached is not None:
-            return cached
-        src_dir = crate_dir / "src"
-        search_root = src_dir if snapshot_is_dir(src_dir) else crate_dir
-        found = False
-        for sibling in snapshot_iter_rs_files(search_root):
-            if not snapshot_is_file(sibling):
-                continue
-            sib_raw = snapshot_read_text(sibling)
-            sib_masked = lex_rust2024_via_audit(sib_raw).masked_code
-            sib_prod = _mask_cfg_test_using_audit(sib_raw, sib_masked)
-            if _DISK_PERSISTENCE_PRIMITIVE_RE.search(sib_prod):
-                found = True
-                break
-        crate_disk_cache[crate_dir] = found
+    def _file_has_disk_persistence(target: pathlib.Path) -> bool:
+        if target in file_disk_cache:
+            return file_disk_cache[target]
+        raw_t = snapshot_read_text(target)
+        prod_t = _mask_cfg_test_using_audit(raw_t, lex_rust2024_via_audit(raw_t).masked_code)
+        found = bool(_DISK_PERSISTENCE_PRIMITIVE_RE.search(prod_t))
+        file_disk_cache[target] = found
         return found
 
     for _rel_rs_file, rs_file in snapshot_iter_rs_entries(examples_dir, repo_root):
@@ -413,17 +439,20 @@ def verify_durable_persistent_honesty(
         raw = snapshot_read_text(rs_file)
         if _DURABLE_OPT_IN_RE.search(raw):
             continue
-        sym_idx = symbol_index_via_audit(raw)
         durable_structs = [
-            st
-            for st in sym_idx.structs
+            st for st in symbol_index_via_audit(raw).structs
             if not st.in_cfg_test and st.name.startswith(("Durable", "Persistent"))
         ]
         if not durable_structs:
             continue
-        masked = lex_rust2024_via_audit(raw).masked_code
-        prod_masked = _mask_cfg_test_using_audit(raw, masked)
-        has_disk = bool(_DISK_PERSISTENCE_PRIMITIVE_RE.search(prod_masked)) or _crate_has_disk_persistence(rs_file)
+        prod_masked = _mask_cfg_test_using_audit(raw, lex_rust2024_via_audit(raw).masked_code)
+        has_disk = bool(_DISK_PERSISTENCE_PRIMITIVE_RE.search(prod_masked))
+        file_disk_cache[rs_file] = has_disk
+        if not has_disk:
+            has_disk = any(
+                _file_has_disk_persistence(h)
+                for h in _collect_direct_module_helpers(rs_file, prod_masked, repo_root)
+            )
         if has_disk:
             continue
         rel_posix = rel.as_posix()
@@ -432,8 +461,8 @@ def verify_durable_persistent_honesty(
                 continue
             errors.append(
                 f"{rel_posix}:{st.start_line}: durable-naming-honesty lint: `struct {st.name}` "
-                "claims durability/persistence without real disk persistence primitives "
-                "(`sync_all`, `fsync`, `OpenOptions`, `std::fs`, `tokio::fs`, `libsql`, `sqlx`, `redb`); "
+                "claims durability/persistence without real disk durability primitives "
+                "(`sync_all`, `sync_data`, `fsync`, `fdatasync`, `libsql`, `sqlx`, `redb`, `sled`); "
                 "implement real disk persistence, rename as an in-memory store, or annotate as a DTO "
                 "(`// verify: durable-dto`)"
             )

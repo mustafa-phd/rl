@@ -217,7 +217,9 @@ impl<'p> AstWalker<'p> {
                     let fallback_ts: proc_macro2::TokenStream = trees.iter().cloned().collect();
                     let _ = syn::parse::Parser::parse2(
                         |input: syn::parse::ParseStream<'_>| {
-                            self.scan_parse_stream_for_attrs_and_directives(input, depth, false);
+                            self.scan_parse_stream_for_attrs_and_directives(
+                                input, depth, false, false,
+                            );
                             Ok(())
                         },
                         fallback_ts,
@@ -262,10 +264,10 @@ impl<'p> AstWalker<'p> {
                     if self.short_circuit && self.matched {
                         break;
                     }
-                    self.scan_token_stream_for_attrs_and_directives(arm.transcriber, depth);
+                    self.scan_token_stream_for_attrs_and_directives(arm.transcriber, depth, true);
                 }
             } else {
-                self.scan_parse_stream_for_attrs_and_directives(input, depth, true);
+                self.scan_parse_stream_for_attrs_and_directives(input, depth, true, true);
             }
             Ok(())
         });
@@ -276,6 +278,7 @@ impl<'p> AstWalker<'p> {
         &mut self,
         tokens: proc_macro2::TokenStream,
         depth: usize,
+        scan_type_items: bool,
     ) {
         if (self.short_circuit && self.matched)
             || tokens.is_empty()
@@ -285,7 +288,12 @@ impl<'p> AstWalker<'p> {
         }
         let _ = syn::parse::Parser::parse2(
             |input: syn::parse::ParseStream<'_>| {
-                self.scan_parse_stream_for_attrs_and_directives(input, depth, true);
+                self.scan_parse_stream_for_attrs_and_directives(
+                    input,
+                    depth,
+                    true,
+                    scan_type_items,
+                );
                 Ok(())
             },
             tokens,
@@ -297,12 +305,37 @@ impl<'p> AstWalker<'p> {
         input: syn::parse::ParseStream<'_>,
         depth: usize,
         recurse_groups: bool,
+        scan_type_items: bool,
     ) {
         use syn::ext::IdentExt;
+        use syn::parse::discouraged::Speculative;
 
         while !input.is_empty() {
             if self.short_circuit && self.matched {
                 break;
+            }
+            if scan_type_items
+                && let Some((parsed_item, after_fork)) = try_parse_concrete_type_item(input)
+            {
+                input.advance_to(&after_fork);
+                match parsed_item {
+                    ConcreteTypeItem::Struct(s) => {
+                        if !self.is_disabled_in_prod(&s.attrs) {
+                            self.visit_item_struct(&s);
+                        }
+                    }
+                    ConcreteTypeItem::Enum(e) => {
+                        if !self.is_disabled_in_prod(&e.attrs) {
+                            self.visit_item_enum(&e);
+                        }
+                    }
+                    ConcreteTypeItem::Union(u) => {
+                        if !self.is_disabled_in_prod(&u.attrs) {
+                            self.visit_item_union(&u);
+                        }
+                    }
+                }
+                continue;
             }
             if input.peek(syn::Token![#]) {
                 if let Some(attr) = try_parse_attr_from_stream(input) {
@@ -325,9 +358,54 @@ impl<'p> AstWalker<'p> {
                 && !(self.short_circuit && self.matched)
                 && let TokenTree::Group(group) = tt
             {
-                self.scan_token_stream_for_attrs_and_directives(group.stream(), depth + 1);
+                self.scan_token_stream_for_attrs_and_directives(
+                    group.stream(),
+                    depth + 1,
+                    scan_type_items,
+                );
             }
         }
+    }
+}
+
+enum ConcreteTypeItem {
+    Struct(ItemStruct),
+    Enum(ItemEnum),
+    Union(ItemUnion),
+}
+
+fn try_parse_concrete_type_item<'a>(
+    input: syn::parse::ParseStream<'a>,
+) -> Option<(ConcreteTypeItem, syn::parse::ParseBuffer<'a>)> {
+    if !(input.peek(syn::Token![#])
+        || input.peek(syn::Token![pub])
+        || input.peek(syn::Token![struct])
+        || input.peek(syn::Token![enum])
+        || input.peek(syn::Token![union]))
+    {
+        return None;
+    }
+    let probe = input.fork();
+    let _ = Attribute::parse_outer(&probe).ok()?;
+    let _ = probe.parse::<syn::Visibility>().ok()?;
+    let item_fork = input.fork();
+    if probe.peek(syn::Token![struct]) {
+        item_fork
+            .parse::<ItemStruct>()
+            .ok()
+            .map(|s| (ConcreteTypeItem::Struct(s), item_fork))
+    } else if probe.peek(syn::Token![enum]) {
+        item_fork
+            .parse::<ItemEnum>()
+            .ok()
+            .map(|e| (ConcreteTypeItem::Enum(e), item_fork))
+    } else if probe.peek(syn::Token![union]) {
+        item_fork
+            .parse::<ItemUnion>()
+            .ok()
+            .map(|u| (ConcreteTypeItem::Union(u), item_fork))
+    } else {
+        None
     }
 }
 

@@ -234,7 +234,7 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_ci_example_parity", verify_ci_example_parity),
     RepoGuardSpec("verify_ci_capstone_parity", verify_ci_capstone_parity, requires_dir="capstones"),
     RepoGuardSpec("verify_mini_cms_starter_parity", verify_mini_cms_starter_parity, requires_dir="capstones"),
-    RepoGuardSpec("verify_ffi_c_interop_crates", verify_ffi_c_interop_crates, levels=frozenset({"level-08"})),
+    RepoGuardSpec("verify_ffi_c_interop_crates", verify_ffi_c_interop_crates, levels=frozenset({"level-07"})),
     RepoGuardSpec(
         "verify_ci_exercise_loom_parity",
         verify_ci_exercise_loom_parity,
