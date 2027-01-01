@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from typing import Tuple
+from typing import Dict, Tuple
 
 
 EX05_OIDC_AZP_TEMPORAL_VECTORS = (
@@ -87,23 +87,48 @@ ALLOWED_UNSAFE_OP_LINT_LEVELS = frozenset({"deny", "forbid"})
 ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS = frozenset({"deny", "forbid"})
 
 
-ALLOWED_UNSAFE_CRATES = frozenset(
-    {
-        "examples/level-04-loom",
-        "examples/level-07-unsafe-miri",
-        "examples/level-08-performance",
-        "examples/level-10-nostd",
-        # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
-        "examples/rl-alloc-counter",
-        # Holds the audited `volatile_zeroize` and `FixedStr`/`FixedAscii` `from_utf8_unchecked` boundary.
-        "examples/stack-buf-primitives",
-        "exercises/ex-04-atomics",
-        "exercises/ex-07-unsafe-ffi",
-        "exercises/ex-08-perf-swar",
-        "exercises/ex-09-constant-time",
-        "exercises/ex-10-nostd-mmio",
-    }
-)
+@dataclasses.dataclass(frozen=True)
+class UnsafeCratePolicy:
+    """Explicit per-crate unsafe-code governance policy."""
+
+    allow_lib_root: bool = False
+    allowed_submodules: frozenset[str] = frozenset()
+    allow_empty_starter_stub: bool = False
+
+
+UNSAFE_CRATE_POLICIES: Dict[str, UnsafeCratePolicy] = {
+    "examples/level-04-loom": UnsafeCratePolicy(allow_lib_root=True),
+    "examples/level-07-unsafe-miri": UnsafeCratePolicy(
+        allowed_submodules=frozenset(
+            {"c_bridge", "cell", "ffi", "pinned", "raw_box", "tagged_ptr", "uninit"}
+        ),
+    ),
+    "examples/level-08-performance": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"arena", "simd_ops"}),
+    ),
+    "examples/level-10-nostd": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"mmio"}),
+    ),
+    # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
+    "examples/rl-alloc-counter": UnsafeCratePolicy(allow_lib_root=True),
+    # Holds the audited `volatile_zeroize` and `FixedStr`/`FixedAscii` `from_utf8_unchecked` boundary.
+    "examples/stack-buf-primitives": UnsafeCratePolicy(allow_lib_root=True),
+    "exercises/ex-07-unsafe-ffi": UnsafeCratePolicy(
+        allowed_submodules=frozenset(
+            {"edition2024", "ffi", "memory", "milestone", "observability", "pointers"}
+        ),
+    ),
+    "exercises/ex-08-perf-swar": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"simd"}),
+    ),
+    "exercises/ex-10-nostd-mmio": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"mmio"}),
+        allow_empty_starter_stub=True,
+    ),
+}
+
+
+ALLOWED_UNSAFE_CRATES = frozenset(UNSAFE_CRATE_POLICIES.keys())
 
 
 FORBID_UNSAFE_CODE_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")

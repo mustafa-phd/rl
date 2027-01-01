@@ -1,8 +1,9 @@
 //! # مختبر المستوى 4: التزامن النظمي، الذرّيات، `Future`/`Pin`، والإجماع الموزَّع
 //!
-//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 عبر الدروس `4.1` حتى `4.6` بأمان كامل
-//! (`#![cfg_attr(not(all(loom, test)), forbid(unsafe_code))]` مع `#[forbid(unsafe_code)]`
-//! على جميع الوحدات الفرعية) ودعم التحقق الشامل من التداخلات عبر `loom`:
+//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 عبر الدروس `4.1` حتى `4.6` بأمان كامل وبصفر
+//! `unsafe` في الشيفرة الإنتاجية (`#![cfg_attr(not(all(loom, test)), forbid(unsafe_code))]` على
+//! جذر الحزمة مع `#[forbid(unsafe_code)]` على جميع الوحدات الفرعية، مع حصر أي `unsafe` داخل
+//! اختبارات `#[cfg(all(loom, test))]` فقط):
 //! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
 //! 2. **درسا 4.2 و 4.3 (`lib.rs` و `lock_free`):** `BoundedCounter`، `OnceSignal` (نشر قيمة ذرّية

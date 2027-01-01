@@ -7,6 +7,7 @@ import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, parse_workspace_members
+from verifier.core.basic_syntax_reteach_rule import UNSAFE_CRATE_POLICIES, UnsafeCratePolicy
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, crate_id_for_rs_path, get_rust_symbol_index,
     is_internal_tooling_crate, lex_rust2024_via_audit, run_ex_guard_audit_files,
@@ -164,24 +165,8 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
 
 
 ALLOWED_UNSAFE_SUBMODULES: Dict[str, frozenset[str]] = {
-    "examples/level-04-loom": frozenset(),
-    "examples/level-07-unsafe-miri": frozenset(
-        {"c_bridge", "cell", "ffi", "pinned", "raw_box", "tagged_ptr", "uninit"}
-    ),
-    "examples/level-08-performance": frozenset({"arena", "simd_ops"}),
-    "examples/level-10-nostd": frozenset({"mmio"}),
-    "examples/level-12-verification": frozenset({"slot_pool"}),
-    "examples/rl-alloc-counter": frozenset(),
-    "examples/stack-buf-primitives": frozenset(),
-    "exercises/ex-04-atomics": frozenset(),
-    "exercises/ex-07-unsafe-ffi": frozenset(
-        {"edition2024", "ffi", "memory", "milestone", "observability", "pointers"}
-    ),
-    "exercises/ex-08-perf-swar": frozenset({"simd"}),
-    "exercises/ex-09-constant-time": frozenset(),
-    "exercises/ex-10-nostd-mmio": frozenset({"mmio"}),
+    crate: policy.allowed_submodules for crate, policy in UNSAFE_CRATE_POLICIES.items()
 }
-
 
 ALLOWED_UNSAFE_TARGETS: frozenset[str] = frozenset(
     {
@@ -189,11 +174,20 @@ ALLOWED_UNSAFE_TARGETS: frozenset[str] = frozenset(
     }
 )
 
-# Pure `pub use` loom/std re-export shim in `exercises/ex-04-atomics` (outside this crate's unsafe body).
-_ALLOWED_REEXPORT_INLINE_MODS: frozenset[Tuple[str, str]] = frozenset(
-    {
-        ("exercises/ex-04-atomics", "sync"),
-    }
+_ALLOWED_TEST_ONLY_FORBID_CFGS: frozenset[str] = frozenset(
+    {"not(test)", "not(all(loom,test))", "not(all(test,loom))"}
+)
+
+_FORBIDDEN_SECRET_DERIVE_EXEMPTIONS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    # `LoginResponse` in capstone HTTP routes intentionally serializes `csrf_token` in
+    # the `POST /auth/login` JSON response while zeroizing on `Drop` and redacting `Debug`.
+    ("capstones/mini-cms/src/routes/mod.rs", "LoginResponse", ("Serialize",)),
+    ("capstones/mini-cms-reference/src/routes/mod.rs", "LoginResponse", ("Serialize",)),
+)
+
+_MISSING_SECRET_DROP_EXEMPTIONS: Tuple[Tuple[str, str], ...] = (
+    # Starter exercise stub whose `Drop` body is a learner TODO.
+    ("exercises/ex-09-constant-time/src/lib.rs", "SecretBuf"),
 )
 
 _UNSAFE_KEYWORD_RE = re.compile(r"\bunsafe\b")
@@ -252,37 +246,20 @@ def _verify_lib_root_has_no_unsafe(
 ) -> None:
     """Ensure `src/lib.rs` in an allowlisted crate with delegated unsafe submodules has zero `unsafe`."""
     reported_lines: Set[int] = set()
-    for fn_sym in getattr(sym_idx, "functions", ()):
-        if not fn_sym.in_cfg_test and fn_sym.is_unsafe:
-            reported_lines.add(fn_sym.start_line)
-            errors.append(
-                f"{root_rel}:{fn_sym.start_line}: unsafe-governance lint: allowlisted crate "
-                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
-                f"`unsafe fn {fn_sym.name}`"
-            )
-    for imp_sym in getattr(sym_idx, "impls", ()):
-        if not imp_sym.in_cfg_test and imp_sym.is_unsafe:
-            reported_lines.add(imp_sym.start_line)
-            errors.append(
-                f"{root_rel}:{imp_sym.start_line}: unsafe-governance lint: allowlisted crate "
-                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
-                "`unsafe impl`"
-            )
-    for tr_sym in getattr(sym_idx, "traits", ()):
-        if not tr_sym.in_cfg_test and tr_sym.is_unsafe:
-            reported_lines.add(tr_sym.start_line)
-            errors.append(
-                f"{root_rel}:{tr_sym.start_line}: unsafe-governance lint: allowlisted crate "
-                f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define "
-                f"`unsafe trait {tr_sym.name}`"
-            )
+    for attr, label in (("functions", "unsafe fn"), ("impls", "unsafe impl"), ("traits", "unsafe trait")):
+        for sym in getattr(sym_idx, attr, ()):
+            if not sym.in_cfg_test and sym.is_unsafe:
+                reported_lines.add(sym.start_line)
+                item = f"{label} {sym.name}" if attr != "impls" else label
+                errors.append(
+                    f"{root_rel}:{sym.start_line}: unsafe-governance lint: allowlisted crate "
+                    f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define `{item}`"
+                )
 
     cfg_test_spans = _cfg_test_line_spans(sym_idx)
     masked_code = lex_rust2024_via_audit(snapshot_read_text(root_file)).masked_code
     for line_no, line in enumerate(masked_code.splitlines(), start=1):
-        if line_no in reported_lines:
-            continue
-        if any(start <= line_no <= end for start, end in cfg_test_spans):
+        if line_no in reported_lines or any(s <= line_no <= e for s, e in cfg_test_spans):
             continue
         if _UNSAFE_KEYWORD_RE.search(line):
             errors.append(
@@ -327,8 +304,6 @@ def _verify_mod_tree_forbid_unsafe(
         if mod_sym.forbids_unsafe:
             continue
         if mod_sym.is_inline:
-            if (crate_rel, qual_name) in _ALLOWED_REEXPORT_INLINE_MODS:
-                continue
             errors.append(
                 f"{mod_rel}:{mod_sym.start_line}: unsafe-governance lint: inline safe module "
                 f"`{qual_name}` in allowlisted crate `{crate_rel}` must declare "
@@ -352,12 +327,57 @@ def _verify_mod_tree_forbid_unsafe(
             )
 
 
+def _file_has_production_unsafe(rs_file: pathlib.Path, sym_idx: object) -> bool:
+    """Return True if `rs_file` contains any `unsafe` item or keyword outside `#[cfg(test)]`."""
+    for attr in ("functions", "impls", "traits"):
+        for sym in getattr(sym_idx, attr, ()):
+            if not sym.in_cfg_test and sym.is_unsafe:
+                return True
+    cfg_test_spans = _cfg_test_line_spans(sym_idx)
+    masked_code = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+    for line_no, line in enumerate(masked_code.splitlines(), start=1):
+        if any(start <= line_no <= end for start, end in cfg_test_spans):
+            continue
+        if _UNSAFE_KEYWORD_RE.search(line):
+            return True
+    return False
+
+
+def _crate_tree_has_production_unsafe(root_file: pathlib.Path, visited: Set[pathlib.Path]) -> bool:
+    """Return True if `root_file` or any reachable non-test external submodule has production `unsafe`."""
+    resolved = snapshot_resolve(root_file)
+    if resolved in visited:
+        return False
+    visited.add(resolved)
+    sym_idx = get_rust_symbol_index(root_file)
+    if not sym_idx.parse_ok:
+        return True
+    if _file_has_production_unsafe(root_file, sym_idx):
+        return True
+    for mod_sym in sym_idx.mods:
+        if mod_sym.in_cfg_test or mod_sym.in_fn_body or mod_sym.is_inline:
+            continue
+        child_file = _resolve_external_mod_file(root_file, mod_sym.name, mod_sym.path_attr)
+        if child_file is not None and _crate_tree_has_production_unsafe(child_file, visited):
+            return True
+    return False
+
+
+def _has_test_only_cfg_forbid_unsafe(sym_idx: object) -> bool:
+    """Return True if crate attrs forbid `unsafe_code` outside `test` or `(loom, test)` harnesses."""
+    for pred in getattr(sym_idx.crate_attrs, "cfg_attr_forbid_unsafe_code", ()):
+        if "".join(pred.split()) in _ALLOWED_TEST_ONLY_FORBID_CFGS:
+            return True
+    return False
+
+
 def _check_crate_root_forbid(
     root_file: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify a standalone Cargo crate root declares `#![forbid(unsafe_code)]`."""
+    """Verify a standalone Cargo crate root declares `#![forbid(unsafe_code)]` (or a test-only
+    `#![cfg_attr(not(...), forbid(unsafe_code))]` with zero production `unsafe`)."""
     root_rel = snapshot_rel_posix(root_file, repo_root)
     if root_rel in ALLOWED_UNSAFE_TARGETS:
         return
@@ -367,11 +387,20 @@ def _check_crate_root_forbid(
         if sym_idx.parse_ok
         else bool(FORBID_UNSAFE_CODE_RE.search(snapshot_read_text(root_file)))
     )
-    if not has_forbid:
+    if has_forbid:
+        return
+    if sym_idx.parse_ok and _has_test_only_cfg_forbid_unsafe(sym_idx):
+        if not _crate_tree_has_production_unsafe(root_file, set()):
+            return
         errors.append(
-            f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
-            "'#![forbid(unsafe_code)]'"
+            f"{root_rel}: unsafe-governance lint: crate with test-only "
+            "`cfg_attr(..., forbid(unsafe_code))` must contain zero production `unsafe`"
         )
+        return
+    errors.append(
+        f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
+        "'#![forbid(unsafe_code)]'"
+    )
 
 
 def _verify_allowed_unsafe_crate_submodules(
@@ -381,15 +410,16 @@ def _verify_allowed_unsafe_crate_submodules(
     errors: List[str],
 ) -> None:
     """Enforce `#[forbid(unsafe_code)]` on every non-allowlisted submodule, inline module,
-    nested external submodule, standalone target, and zero-unsafe `src/lib.rs` body."""
-    if crate_rel not in ALLOWED_UNSAFE_SUBMODULES:
+    nested external submodule, standalone target, root-unsafe policy, and dead-allowlist check."""
+    policy: Optional[UnsafeCratePolicy] = UNSAFE_CRATE_POLICIES.get(crate_rel)
+    if policy is None:
         errors.append(
             f"{crate_rel}: unsafe-governance lint: crate in `ALLOWED_UNSAFE_CRATES` is missing "
-            "an entry in `ALLOWED_UNSAFE_SUBMODULES`"
+            "an entry in `UNSAFE_CRATE_POLICIES`"
         )
         return
 
-    allowed_submodules = ALLOWED_UNSAFE_SUBMODULES[crate_rel]
+    allowed_submodules = policy.allowed_submodules
     lib_file = crate_dir / "src" / "lib.rs"
     visited: Set[pathlib.Path] = set()
     for root_file in _collect_crate_root_files(crate_dir):
@@ -407,10 +437,22 @@ def _verify_allowed_unsafe_crate_submodules(
             continue
         if sym_idx.crate_attrs.forbid_unsafe_code:
             continue
-        if allowed_submodules:
+        if not policy.allow_lib_root:
             _verify_lib_root_has_no_unsafe(root_file, root_rel, crate_rel, sym_idx, errors)
         _verify_mod_tree_forbid_unsafe(
             root_file, "", allowed_submodules, crate_rel, repo_root, errors, visited
+        )
+
+    if (
+        not policy.allow_empty_starter_stub
+        and snapshot_is_file(crate_dir / "Cargo.toml")
+        and snapshot_is_file(lib_file)
+        and not _crate_tree_has_production_unsafe(lib_file, set())
+    ):
+        errors.append(
+            f"{crate_rel}: unsafe-governance lint: dead allowlist entry — crate in "
+            "`UNSAFE_CRATE_POLICIES` contains zero production `unsafe` blocks; remove it "
+            "from `UNSAFE_CRATE_POLICIES` and enforce `#![forbid(unsafe_code)]`"
         )
 
 
@@ -482,6 +524,10 @@ def verify_verifier_sealing_and_secret_derives(
     payload = sys.modules["verifier.security_checks"].run_ex_guard_audit(repo_root, audit_files, mode="verifier")
     findings = payload.get("findings", [])
 
+    audited_rels = {snapshot_rel_posix(f, repo_root) for f in audit_files}
+    used_derive_exemptions: Set[Tuple[str, str, Tuple[str, ...]]] = set()
+    used_drop_exemptions: Set[Tuple[str, str]] = set()
+
     for finding in findings:
         file_rel = finding.get("file", "<unknown>")
         line_no = finding.get("line", 1)
@@ -494,23 +540,9 @@ def verify_verifier_sealing_and_secret_derives(
                 f"`pub trait {item_name}` must be sealed via a private `Sealed` supertrait"
             )
         elif kind == "forbidden_secret_derive":
-            # `LoginResponse` in capstone HTTP routes intentionally serializes `csrf_token` in
-            # the `POST /auth/login` JSON response while zeroizing on `Drop` and redacting `Debug`.
-            if (
-                file_rel
-                in (
-                    "capstones/mini-cms/src/routes/mod.rs",
-                    "capstones/mini-cms-reference/src/routes/mod.rs",
-                )
-                and item_name == "LoginResponse"
-                and derives == ["Serialize"]
-            ):
-                continue
-            # `capstones/mini-cms/src/auth.rs` is the learner starter crate (reference crate is audited).
-            if file_rel == "capstones/mini-cms/src/auth.rs" and item_name in (
-                "SessionRecord",
-                "AuthenticatedActor",
-            ):
+            derive_key = (file_rel, item_name, tuple(derives))
+            if derive_key in _FORBIDDEN_SECRET_DERIVE_EXEMPTIONS:
+                used_derive_exemptions.add(derive_key)
                 continue
             derives_str = ", ".join(derives) if derives else "forbidden traits"
             errors.append(
@@ -535,14 +567,9 @@ def verify_verifier_sealing_and_secret_derives(
                     f"`{item_name}` must not manually implement forbidden secret traits"
                 )
         elif kind == "missing_secret_drop_scrubbing":
-            # Starter exercise / capstone stubs whose `Drop` body is a learner TODO.
-            if (
-                (file_rel == "exercises/ex-09-constant-time/src/lib.rs" and item_name == "SecretBuf")
-                or (
-                    file_rel == "capstones/mini-cms/src/auth.rs"
-                    and item_name in ("SessionRecord", "AuthenticatedActor")
-                )
-            ):
+            drop_key = (file_rel, item_name)
+            if drop_key in _MISSING_SECRET_DROP_EXEMPTIONS:
+                used_drop_exemptions.add(drop_key)
                 continue
             detail = finding.get("detail", "")
             suffix = f" ({detail})" if detail else ""
@@ -555,4 +582,17 @@ def verify_verifier_sealing_and_secret_derives(
             detail = finding.get("detail", "audit error")
             errors.append(
                 f"{file_rel}:{line_no}: verifier-sealing lint: {detail}"
+            )
+
+    for ex_file, ex_item, ex_derives in _FORBIDDEN_SECRET_DERIVE_EXEMPTIONS:
+        if ex_file in audited_rels and (ex_file, ex_item, ex_derives) not in used_derive_exemptions:
+            errors.append(
+                f"{ex_file}: secret-derive lint: stale exemption for `{ex_item}` "
+                f"({', '.join(ex_derives)}) suppressed zero findings; remove it"
+            )
+    for ex_file, ex_item in _MISSING_SECRET_DROP_EXEMPTIONS:
+        if ex_file in audited_rels and (ex_file, ex_item) not in used_drop_exemptions:
+            errors.append(
+                f"{ex_file}: secret-drop-scrubbing lint: stale exemption for `{ex_item}` "
+                "suppressed zero findings; remove it"
             )
