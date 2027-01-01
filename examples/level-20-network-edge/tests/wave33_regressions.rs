@@ -170,11 +170,8 @@ fn mqtt_qos_publish_reuses_expired_ttl_packet_id() {
     );
     // Unauthenticated unknown packet_id must NOT advance the clock.
     assert!(tracker.on_puback(99, 120).is_err());
-    // Advance clock legitimately past TTL (110) via a valid QoS 0 publish.
-    assert_eq!(
-        tracker.publish_with_ttl(0, MqttQos::AtMostOnce0, 120, 10),
-        Ok(MqttQosStage::Delivered)
-    );
+    // Advance clock legitimately past TTL (110) via prune_expired (QoS 0 must not mutate clock).
+    assert_eq!(tracker.prune_expired(120), 1);
 
     // Now publish(7, ...) must succeed because packet 7's TTL expired at 110
     assert_eq!(

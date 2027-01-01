@@ -410,6 +410,15 @@ where
             .peek()
             .map(|Reverse(top)| top.expires_at_unix)
     }
+
+    /// يعيد أقرب وقت انتهاء مع مرجع إلى قيمته لسجل مؤقت حيّ بزمن `O(1)` وفق ثابت قمة الكومة الحيّة.
+    pub fn earliest_live_value(&self) -> Option<(u64, &V)> {
+        self.expiry_queue.peek().and_then(|Reverse(top)| {
+            self.slots
+                .get(top.slot)
+                .map(|rec| (top.expires_at_unix, &rec.value))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -573,5 +582,17 @@ mod tests {
         assert_eq!(store.peek_expiry_key().map(String::as_str), Some("second"));
         assert!(store.evict_one_soonest());
         assert_eq!(store.peek_expiry_key().map(String::as_str), Some("third"));
+    }
+
+    #[test]
+    fn earliest_live_value_tracks_soonest_expiring_entry_in_o1() {
+        let mut store = BoundedTtlStore::new(4, OverflowPolicy::RejectOnFull);
+        store.insert_permanent("p", 99u32).unwrap();
+        assert_eq!(store.earliest_live_value(), None);
+        store.insert("l", 20u32, 1_050, 1_000).unwrap();
+        store.insert("e", 10u32, 1_010, 1_000).unwrap();
+        assert_eq!(store.earliest_live_value(), Some((1_010, &10u32)));
+        assert_eq!(store.remove("e"), Some(10u32));
+        assert_eq!(store.earliest_live_value(), Some((1_050, &20u32)));
     }
 }

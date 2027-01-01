@@ -163,7 +163,7 @@ impl EdgeCache {
     pub fn with_limits(max_objects: usize, max_in_flight: usize, in_flight_ttl_secs: u64) -> Self {
         Self {
             objects: BoundedTtlStore::new(max_objects, OverflowPolicy::EvictSoonest),
-            in_flight: BoundedTtlStore::new(max_in_flight, OverflowPolicy::EvictSoonest),
+            in_flight: BoundedTtlStore::new(max_in_flight, OverflowPolicy::RejectOnFull),
             in_flight_ttl_secs: in_flight_ttl_secs.max(1),
             clock: MonotonicWatermark::new(),
         }
@@ -281,6 +281,24 @@ impl EdgeCache {
         Ok(out)
     }
 
+    fn track_in_flight(&mut self, key: &str, now: u64, deadline: FutureDeadline) -> bool {
+        if self.in_flight.get_live(key, now).is_some() {
+            return true;
+        }
+        let max_in_flight = self.in_flight.max_entries();
+        if max_in_flight == 0 {
+            return false;
+        }
+        self.in_flight.prune_expired(now);
+        if self.in_flight.len() >= max_in_flight {
+            return false;
+        }
+        let _ = self
+            .in_flight
+            .insert(key.to_owned(), (), deadline.as_unix(), now);
+        false
+    }
+
     pub fn lookup(&mut self, key: &str, now_secs: u64) -> CacheDecision {
         let effective_now = self.clock.effective_now(now_secs);
         let Some(in_flight_deadline) =
@@ -296,22 +314,18 @@ impl EdgeCache {
             }
             if now < obj.swr_until {
                 let body = Arc::clone(&obj.body);
-                if self.in_flight.get_live(key, now).is_some() {
-                    return CacheDecision::HitStaleWhileRevalidateCoalesced(body);
-                }
-                let _ =
-                    self.in_flight
-                        .insert(key.to_owned(), (), in_flight_deadline.as_unix(), now);
-                return CacheDecision::HitStaleWhileRevalidate(body);
+                return if self.track_in_flight(key, now, in_flight_deadline) {
+                    CacheDecision::HitStaleWhileRevalidateCoalesced(body)
+                } else {
+                    CacheDecision::HitStaleWhileRevalidate(body)
+                };
             }
         }
-        if self.in_flight.get_live(key, now).is_some() {
-            return CacheDecision::CoalescedInFlight;
+        if self.track_in_flight(key, now, in_flight_deadline) {
+            CacheDecision::CoalescedInFlight
+        } else {
+            CacheDecision::MissFetchOrigin
         }
-        let _ = self
-            .in_flight
-            .insert(key.to_owned(), (), in_flight_deadline.as_unix(), now);
-        CacheDecision::MissFetchOrigin
     }
 
     pub fn store(
@@ -339,18 +353,15 @@ impl EdgeCache {
                 return false;
             }
             let Some(swr_deadline) = FutureDeadline::after(effective_now, swr_window) else {
-                self.in_flight.remove(&key);
                 return false;
             };
             (effective_now, swr_deadline.as_unix())
         } else {
             let Some(fresh_deadline) = FutureDeadline::after(effective_now, ttl) else {
-                self.in_flight.remove(&key);
                 return false;
             };
             let fresh_until = fresh_deadline.as_unix();
             let Some(swr_until) = fresh_until.checked_add(swr_window) else {
-                self.in_flight.remove(&key);
                 return false;
             };
             (fresh_until, swr_until)
@@ -395,5 +406,19 @@ mod tests {
             cache.lookup("k1", 1_010),
             CacheDecision::HitFresh(_)
         ));
+    }
+
+    #[test]
+    fn edge_cache_store_preserves_live_in_flight_key_on_clock_overflow() {
+        let mut cache = EdgeCache::with_limits(8, 2, 30);
+        assert_eq!(cache.lookup("hot", 1_000), CacheDecision::MissFetchOrigin);
+        assert_eq!(cache.in_flight_len(), 1);
+        let directives = CacheDirectives {
+            max_age: Some(60),
+            ..CacheDirectives::default()
+        };
+        assert!(!cache.store("hot".to_owned(), b"bad".as_slice(), directives, u64::MAX));
+        assert_eq!(cache.in_flight_len(), 1);
+        assert_eq!(cache.lookup("hot", 1_005), CacheDecision::CoalescedInFlight);
     }
 }

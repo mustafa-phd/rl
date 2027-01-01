@@ -177,12 +177,17 @@ impl StatefulFirewall {
         let rev = reverse_tuple(pkt.tuple);
         if let Some(existing) = self.conntrack.get_live(&rev, effective_now) {
             let mut meta = *existing;
+            let flow_dir = if rev == pkt.tuple && pkt.direction == existing.initiator_direction {
+                FlowDirection::InitiatorToResponder
+            } else {
+                FlowDirection::ResponderToInitiator
+            };
             let Some(next_expiry) = Self::apply_existing_flow(
                 idle_ttl,
                 linger_ttl,
                 &mut meta,
                 pkt,
-                FlowDirection::ResponderToInitiator,
+                flow_dir,
                 effective_now,
             ) else {
                 return FirewallAction::Deny;
@@ -342,5 +347,55 @@ mod tests {
         assert_eq!(fw.evaluate(pkt, u64::MAX), FirewallAction::Deny);
         assert_eq!(fw.active_connections(), 1);
         assert_eq!(fw.evaluate(pkt, 1_010), FirewallAction::Allow);
+    }
+
+    #[test]
+    fn stateful_firewall_allows_symmetric_five_tuple_initiator_and_responder() {
+        let loopback = Ipv4Addr::LOCALHOST;
+        let rule = FirewallRule {
+            direction: TrafficDirection::Egress,
+            proto: TransportProto::Tcp,
+            dst_cidr: Ipv4Cidr::new(loopback, 32).unwrap(),
+            dst_port: 8_080,
+            action: FirewallAction::Allow,
+        };
+        let mut fw = StatefulFirewall::new(vec![rule], 60);
+        let sym_tuple = FiveTuple {
+            src_ip: loopback,
+            src_port: 8_080,
+            dst_ip: loopback,
+            dst_port: 8_080,
+            proto: TransportProto::Tcp,
+        };
+        let syn = PacketMeta {
+            direction: TrafficDirection::Egress,
+            tuple: sym_tuple,
+            tcp_syn: true,
+            tcp_ack: false,
+            tcp_fin_or_rst: false,
+        };
+        assert_eq!(fw.evaluate(syn, 100), FirewallAction::Allow);
+        // Initiator SYN retransmit on symmetric 5-tuple must be allowed.
+        assert_eq!(fw.evaluate(syn, 101), FirewallAction::Allow);
+        // Responder SYN-ACK in opposite direction must be allowed.
+        let syn_ack = PacketMeta {
+            direction: TrafficDirection::Ingress,
+            tuple: sym_tuple,
+            tcp_syn: true,
+            tcp_ack: true,
+            tcp_fin_or_rst: false,
+        };
+        assert_eq!(fw.evaluate(syn_ack, 102), FirewallAction::Allow);
+        // Initiator ACK completes handshake; responder ACK before Established was rejected if wrong direction.
+        let ack = PacketMeta {
+            direction: TrafficDirection::Egress,
+            tuple: sym_tuple,
+            tcp_syn: false,
+            tcp_ack: true,
+            tcp_fin_or_rst: false,
+        };
+        assert_eq!(fw.evaluate(ack, 103), FirewallAction::Allow);
+        // Initiator data ACK continues to be allowed.
+        assert_eq!(fw.evaluate(ack, 104), FirewallAction::Allow);
     }
 }

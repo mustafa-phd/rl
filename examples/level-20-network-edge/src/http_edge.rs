@@ -21,6 +21,9 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// الحد الأقصى لعدد العقد الافتراضية لكل خادم خلفي في حلقة التجزئة المتسقة.
+pub const MAX_VIRTUAL_NODES: u32 = 1_024;
+
 /// ترويسات القفزة الواحدة الواجب تجريدها عند الوسيط العكسي (RFC 9110 §7.6.1).
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
@@ -60,6 +63,8 @@ pub enum HttpEdgeError {
     NoHealthyBackend,
     #[error("duplicate load-balancer backend id at index {backend_index}")]
     DuplicateBackendId { backend_index: usize },
+    #[error("virtual_nodes ({requested}) exceeds maximum ({max})")]
+    VirtualNodesLimitExceeded { requested: u32, max: u32 },
 }
 
 /// نتيجة تأطير جسم طلب `HTTP/1.1` بعد التحقق الصارم.
@@ -320,6 +325,12 @@ impl L7LoadBalancer {
         outlier_threshold: u32,
         virtual_nodes: u32,
     ) -> Result<Self, HttpEdgeError> {
+        if virtual_nodes > MAX_VIRTUAL_NODES {
+            return Err(HttpEdgeError::VirtualNodesLimitExceeded {
+                requested: virtual_nodes,
+                max: MAX_VIRTUAL_NODES,
+            });
+        }
         let mut seen = HashSet::with_capacity(backends.len());
         for (backend_index, node) in backends.iter().enumerate() {
             if !seen.insert(Arc::clone(&node.id)) {
@@ -331,6 +342,10 @@ impl L7LoadBalancer {
             outlier_threshold,
             virtual_nodes,
         ))
+    }
+
+    pub const fn virtual_nodes(&self) -> u32 {
+        self.virtual_nodes
     }
 
     fn from_unique_backends(
@@ -354,7 +369,7 @@ impl L7LoadBalancer {
             healthy_indices,
             healthy_pos,
             outlier_threshold: outlier_threshold.max(1),
-            virtual_nodes: virtual_nodes.max(1),
+            virtual_nodes: virtual_nodes.clamp(1, MAX_VIRTUAL_NODES),
             ring: BTreeMap::new(),
         };
         for idx in 0..lb.backends.len() {
@@ -520,5 +535,26 @@ impl L7LoadBalancer {
         } else {
             Ok(second)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_balancer_bounds_virtual_nodes_by_max_virtual_nodes() {
+        let lb = L7LoadBalancer::new(vec![BackendNode::healthy("app-1")], 2, u32::MAX);
+        assert_eq!(lb.virtual_nodes(), MAX_VIRTUAL_NODES);
+        assert_eq!(lb.select_consistent("k").unwrap().id(), "app-1");
+
+        let err = L7LoadBalancer::try_new(vec![BackendNode::healthy("app-1")], 2, u32::MAX);
+        assert_eq!(
+            err.unwrap_err(),
+            HttpEdgeError::VirtualNodesLimitExceeded {
+                requested: u32::MAX,
+                max: MAX_VIRTUAL_NODES,
+            }
+        );
     }
 }
