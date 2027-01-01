@@ -111,6 +111,7 @@ serde = { workspace = true, optional = true }
 <!-- verify: uncoded-compile-fail -->
 ```rust
 #![deny(private_interfaces)]
+// ❌ خطأ ترجمة مع deny(private_interfaces): دالة عامة تُرجع نوعًا خاصًا
 
 mod internal {
     struct SecretKey(u64); // خاص بالوحدة internal فقط (بدون pub)

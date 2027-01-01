@@ -89,13 +89,13 @@ assert_eq!(v2, pack(1, 10));
 رغم أن `Cell<u64>` يطبّق `Send`، فإن تعديلاته غير ذرّية فتجعله `!Sync` ويرفض المترجم مشاركة مرجعه بين الخيوط:
 
 ```rust
+// ❌ Cell<u64> يتيح تعديلًا داخليًا غير ذرّي؛ لذا فهو !Sync (E0277)
 use std::cell::Cell;
 
 fn require_sync<T: Sync>(_: &T) {
     let _ = std::mem::size_of::<T>();
 }
 
-// ❌ Cell<u64> يتيح تعديلًا داخليًا غير ذرّي؛ لذا فهو !Sync
 let shared = Cell::new(0u64);
 // خطأ ترجمة E0277: `Cell<u64>` cannot be shared between threads safely
 require_sync(&shared);

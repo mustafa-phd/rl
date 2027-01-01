@@ -530,3 +530,83 @@ needles = ["fn mm1_times_ms(service_ms: f64, rho: f64)"]
 wrapper = "run_fn_return"
 return_expr = "(wq, sojourn)"
 return_ty = "(f64, f64)"
+
+[[snippet]]
+module = "l32_config_error_display"
+lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
+needles = ["enum ConfigError {", "Self::OutOfRange(port) => write!(f, \"خارج النطاق: {port}\")"]
+wrapper = "run_fn_return"
+return_expr = "(msg, ConfigError::OutOfRange(80).to_string())"
+return_ty = "(String, String)"
+
+[[snippet]]
+module = "l32b_resume_unwind_audit"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["panic::resume_unwind(payload);", "audit_log.try_borrow_mut()"]
+wrapper = "run_fn_return"
+return_expr = "(outer.is_err(), panic_count.get(), audit_log.into_inner())"
+return_ty = "(bool, usize, Vec<&'static str>)"
+
+[[snippet]]
+module = "l32b_custom_panic_hook_restore"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["let prev_hook = panic::take_hook();", "panic::set_hook(prev_hook);"]
+wrapper = "run_fn_return"
+return_expr = "caught.is_err()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l33_doctest_percent"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["pub fn percent(part: u64, total: u64) -> Option<u64>"]
+wrapper = "module_and_run_from"
+run_from = "\nassert_eq!(percent(25, 100), Some(25));"
+
+[[snippet]]
+module = "l33_doctest_session_token"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["pub struct SessionToken(String);", "pub fn as_str(&self) -> &str"]
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(SessionToken::new(\"sec-token-1\")"
+
+[[snippet]]
+module = "l33_must_nonzero_should_panic"
+lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
+needles = ["fn must_nonzero(val: u32) -> u32", "#[should_panic(expected = \"صفر\")]"]
+auto_pub_crate = true
+wrapper = "module"
+
+[[snippet]]
+module = "l34_tagged_crate_path"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["pub fn tag_value(val: u32) -> String", "$crate::tag_value($val)"]
+wrapper = "module"
+
+[[snippet]]
+module = "l34_kv_spec_muncher"
+lesson = "level-03-tooling-errors-testing-macros/04-declarative-macros.md"
+needles = ["macro_rules! kv_spec {", "$crate::kv_spec!(@munch entries;"]
+wrapper = "module"
+
+[[snippet]]
+module = "l35_emit_report_and_true_cmd"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "// ملاحظة منصة:"
+
+[[snippet]]
+module = "l35_temp_file_feed_cat"
+lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
+needles = ["struct TempFileGuard {", "fn feed_cat_via_file(payload: &[u8])"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let big = vec![b'x'; 256 * 1024];"
+
+[[snippet]]
+module = "l36_non_exhaustive_status_describe"
+lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+needles = ["pub enum Status {", "pub fn describe(status: Status) -> &'static str"]
+wrapper = "module"
+

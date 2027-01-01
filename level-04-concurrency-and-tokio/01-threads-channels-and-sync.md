@@ -104,10 +104,10 @@ println!("العدّاد={}", *counter.lock().unwrap());
 المؤشر `Rc<T>` يحدّث عدّاد مراجعه بعمليات عادية غير ذرّية ليكون أسرع في الخيط الواحد، ولذلك لا يطبّق `Send`:
 
 ```rust
+// ❌ محاولة إرسال Rc<T> عبر خيط آخر (Rc لا يطبّق Send!)
 use std::rc::Rc;
 use std::thread;
 
-// ❌ محاولة إرسال Rc<T> عبر خيط آخر (Rc لا يطبّق Send!)
 let shared = Rc::new(99);
 thread::spawn(move || {
     println!("{shared}"); // خطأ ترجمة E0277: `Rc<i32>` cannot be sent between threads safely

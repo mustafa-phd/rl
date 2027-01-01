@@ -66,6 +66,7 @@ println!("err={} | count={} | log={:?}", outer.is_err(), panic_count.get(), audi
 يرفض المترجم افتراضيًا أي دالة مغلقة تلتقط مرجعًا قابلًا للتعديل `&mut T` داخل `catch_unwind`:
 
 ```rust
+// ❌ خطأ ترجمة E0277: `&mut Vec<u32>` ليس `UnwindSafe` داخل `catch_unwind`
 use std::panic;
 
 let mut items = vec![1u32, 2];

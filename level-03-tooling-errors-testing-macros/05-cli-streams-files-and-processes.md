@@ -46,9 +46,9 @@ println!("matched={matched}");
 تعمل سمة `std::io::Write` على بايتات خام (`&[u8]`) لا نصوص بترميز `UTF-8`، لأن التدفقات قد تحمل بيانات ثنائية غير نصية:
 
 ```rust
+// ❌ تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
 use std::io::Write;
 
-// ❌ تمرير `&str` بدل `&[u8]` إلى `Write::write_all`
 let mut buf = Vec::new();
 // خطأ ترجمة error[E0308] (mismatched types): الدالة write_all تتوقع &[u8] وليس &str
 let _ = buf.write_all("HEADER"); // استخدم b"HEADER" أو "HEADER".as_bytes()

@@ -416,3 +416,173 @@ needles = ["fn clamp_port(port: u16) -> u16"]
 wrapper = "run_fn_return"
 return_expr = "(low, high)"
 return_ty = "(u16, u16)"
+
+[[snippet]]
+module = "l11_hello_rust"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["println!(\"Hello, Rust!\");"]
+first_match = true
+wrapper = "run_fn_return"
+return_expr = "out"
+return_ty = "String"
+replacements = [
+  ["println!(\"Hello, Rust!\");", "let out = format!(\"Hello, Rust!\");"],
+]
+
+[[snippet]]
+module = "l11_let_count"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let count = 5;", "println!(\"count = {count}\");"]
+wrapper = "run_fn_return"
+return_expr = "(count, out)"
+return_ty = "(i32, String)"
+replacements = [
+  ["println!(\"count = {count}\");", "let out = format!(\"count = {count}\");"],
+]
+
+[[snippet]]
+module = "l11_scope_shadow_narrow_cast"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["let base: u8 = 10;", "let sign_ext = -1i8 as u16;"]
+wrapper = "run_fn_return"
+return_expr = "(base, pair, narrowed, sign_ext)"
+return_ty = "(u8, (u8, u16), u8, u16)"
+
+[[snippet]]
+module = "l11_hello_main"
+lesson = "01-cargo-variables-and-types.md"
+needles = ["fn main() {", "println!(\"Hello, Rust!\");"]
+wrapper = "module"
+replacements = [
+  ["fn main() {", "pub(crate) fn run_main() -> String {"],
+  ["println!(\"Hello, Rust!\");", "format!(\"Hello, Rust!\")"],
+]
+
+[[snippet]]
+module = "l12_never_continue_sum"
+lesson = "02-functions-and-control-flow.md"
+needles = ["fn abort_invalid(code: u16) -> !"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut active_sum = 0u16;"
+
+[[snippet]]
+module = "l12_array_for_loops"
+lesson = "02-functions-and-control-flow.md"
+needles = ["let arr: [u8; 3] = [1, 2, 3];", "for elem in arr"]
+wrapper = "run_fn_return"
+return_expr = "(doubled, ports)"
+return_ty = "(u8, [u16; 3])"
+
+[[snippet]]
+module = "l13_move_clone_consume"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["fn consume(buf: String)", "let s3 = s2.clone();"]
+wrapper = "run_fn_return"
+return_expr = "s3"
+return_ty = "String"
+
+[[snippet]]
+module = "l13_scope_copy_and_drop"
+lesson = "03-memory-model-and-ownership.md"
+needles = ["let first = String::from(\"db-conn\");", "let second = String::from(\"req-buf\");"]
+wrapper = "run_fn_return"
+return_expr = "(code, first)"
+return_ty = "(i32, String)"
+
+[[snippet]]
+module = "l14_shared_borrows_len"
+lesson = "04-borrowing-and-slices.md"
+needles = ["let title = String::from(\"Rust Systems\");", "let r1 = &title;"]
+wrapper = "run_fn_return"
+return_expr = "(r1.to_owned(), r2.len())"
+return_ty = "(String, usize)"
+
+[[snippet]]
+module = "l14_iter_ref_and_mut_ports"
+lesson = "04-borrowing-and-slices.md"
+needles = ["for port in &ports", "for port in &mut ports"]
+wrapper = "run_fn_return"
+return_expr = "(count, ports)"
+return_ty = "(usize, [u16; 3])"
+
+[[snippet]]
+module = "l14_vec_nll_push_len"
+lesson = "04-borrowing-and-slices.md"
+needles = ["let mut nums = vec![10usize, 20];", "nums.push(nums.len());"]
+wrapper = "run_fn_return"
+return_expr = "nums"
+return_ty = "Vec<usize>"
+
+[[snippet]]
+module = "l15_nll_scores_push"
+lesson = "05-lifetimes.md"
+needles = ["let mut scores = vec![10, 20, 30];", "scores.push(40);"]
+wrapper = "run_fn_return"
+return_expr = "scores"
+return_ty = "Vec<i32>"
+
+[[snippet]]
+module = "l15_pick_first_env"
+lesson = "05-lifetimes.md"
+needles = ["fn pick_first<'a>(first: &'a str, second: &'a str) -> &'a str"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let primary = String::from(\"\");"
+
+[[snippet]]
+module = "l16_utf8_sample_char_indices"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["let sample = \"ع🦀\";", "sample.char_indices()"]
+wrapper = "run_fn_return"
+return_expr = "(sample.len(), sample.chars().count(), sample.char_indices().collect())"
+return_ty = "(usize, usize, Vec<(usize, char)>)"
+
+[[snippet]]
+module = "l16_arabic_diacritic_boundaries"
+lesson = "06-utf8-strings-and-os-paths.md"
+needles = ["let word = \"مَ\";", "word.is_char_boundary(2)"]
+wrapper = "run_fn_return"
+return_expr = "(word.len(), word.chars().count(), word.is_char_boundary(1), word.is_char_boundary(2))"
+return_ty = "(usize, usize, bool, bool)"
+
+[[snippet]]
+module = "l17_expect_unused_dispatch_job"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["fn dispatch_job(job_id: u32, trace_id: &str) -> u32"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let dispatched = dispatch_job(21, \"req-001\");"
+
+[[snippet]]
+module = "l17_dbg_borrows_name"
+lesson = "07-day-one-tooling-and-debugging.md"
+needles = ["let name = String::from(\"Rust\");", "let _ = dbg!(&name);"]
+wrapper = "run_fn_return"
+return_expr = "name"
+return_ty = "String"
+
+[[snippet]]
+module = "l18_covariant_print_two"
+lesson = "08-lifetime-variance.md"
+needles = ["fn print_two<'a>(first: &'a str, second: &'a str)"]
+wrapper = "run_fn_return"
+return_expr = "local"
+return_ty = "String"
+
+[[snippet]]
+module = "l18_contravariant_fn_ptr"
+lesson = "08-lifetime-variance.md"
+needles = ["fn use_with_static<'a>(general_fn: fn(&'a str))"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "use_with_static(show);"
+
+[[snippet]]
+module = "l18_invariant_push_item"
+lesson = "08-lifetime-variance.md"
+needles = ["fn push_item<'a>(list: &mut Vec<&'a str>, item: &'a str)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut items: Vec<&str> = Vec::new();"
+

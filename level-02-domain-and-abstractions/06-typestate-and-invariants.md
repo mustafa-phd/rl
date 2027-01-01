@@ -104,6 +104,7 @@ println!("ready={}", release::manifest(&release::approve("edge-api")));
 لأن `manifest()` مُعرَّفة حصريًا على `Plan<Approved>`، فإن استدعاءها على `Plan<Draft>` يُوقَف فورًا وقت الترجمة:
 
 ```rust
+// ❌ استدعاء manifest() على خطة في حالة Draft يرفضه المترجم (E0599)
 mod release {
     mod sealed {
         pub trait Sealed {}
@@ -141,6 +142,7 @@ println!("{}", pending.manifest()); // ❌ E0599
 **كود قصير:** لأن نظام الملكية في Rust استهلاكي لمرة واحدة (`Affine Type System`)، فإن دالة `close(c: Conn<Auth>)` تستهلك المقبض بالملكية، فتسقط أي محاولة إعادة استخدام بـ **`E0382`**:
 
 ```rust
+// ❌ إغلاق الاتصال مرتين يرفضه المترجم بعد انتقال الملكية (E0382)
 mod net {
     mod sealed {
         pub trait Sealed {}

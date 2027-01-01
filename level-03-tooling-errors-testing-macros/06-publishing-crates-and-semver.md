@@ -86,6 +86,7 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 كشف حقول الهيكل بـ `pub` يسمح للمستخدمين ببنائه حرفيًا، فيكسر أي حقل `pub` جديد التوافق الخلفي بالخطأ `E0063`:
 
 ```rust
+// ❌ كسر SemVer (E0063): إضافة حقل pub جديد تكسر البناء الحرفي لدى المستخدمين
 mod lib_v1 {
     // إضافة حقل pub جديد تكسر البناء الحرفي لدى المستخدمين!
     pub struct Config {
@@ -146,6 +147,7 @@ println!("alg={}", crypto_api::HashAlg::alg_name(&crypto_api::Sha256));
 في المقابل، يرفض المترجم محاولة تطبيق `HashAlg` من خارج الوحدة بالخطأ `E0277`:
 
 ```rust
+// ❌ خطأ ترجمة E0277: لا يمكن تطبيق سمة مختومة `HashAlg` من خارج الوحدة
 mod crypto_api {
     mod private { pub trait Sealed {} }
     pub trait HashAlg: private::Sealed {

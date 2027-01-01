@@ -71,6 +71,7 @@ async fn graceful_worker(mut rx: tokio::sync::mpsc::Receiver<String>,
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
+// ❌ خطأ ترجمة: Rc ليس Send فلا يمكن إرسال المستقبل عبر الخيوط
 use std::rc::Rc;
 
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {
@@ -92,6 +93,7 @@ spawn_like(async move {
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
+// ❌ خطأ ترجمة: MutexGuard ليس Send ويبقى حيًّا عبر نقطة التعليق .await
 use std::sync::{Arc, Mutex};
 
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {

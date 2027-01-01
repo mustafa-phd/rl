@@ -85,3 +85,123 @@ async fn l4_external_tokio_and_backoff_future_snippets_work_in_process() {
     };
     assert_eq!(pool_permits, 2);
 }
+
+thread_local! {
+    static L4_CAPTURED_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(super) fn record_l4_line(line: String) {
+    L4_CAPTURED_LINES.with(|buf| buf.borrow_mut().push(line));
+}
+
+pub(super) fn take_l4_lines() -> Vec<String> {
+    L4_CAPTURED_LINES.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
+}
+
+#[test]
+fn l4_full_coverage_sync_atomics_futures_and_consensus() {
+    let saved_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let recorded = l41_panic_hook_telemetry::run();
+    std::panic::set_hook(saved_hook);
+    assert_eq!(recorded, vec![String::from("فشل فحص التوقيع")]);
+
+    assert_eq!(l43_seqlock_read_fence::run(), (0, 0));
+
+    l44_handshake_future_state_machine::run();
+    let mut hs = std::pin::pin!(l44_handshake_future_state_machine::HandshakeFuture::new(
+        0x0001
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(hs.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(hs.as_mut().poll(&mut cx), Poll::Ready(0x0011));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = hs.as_mut().poll(&mut cx);
+        }))
+        .is_err()
+    );
+
+    assert!(l44_timer_future_drop_cancel::run());
+
+    l44_poll_timer_waker_update::run();
+    let pending_timer = std::sync::Mutex::new(l44_poll_timer_waker_update::TimerState {
+        completed: false,
+        waker: None,
+    });
+    assert_eq!(
+        l44_poll_timer_waker_update::poll_timer(&pending_timer, &mut cx),
+        Poll::Pending
+    );
+    assert!(pending_timer.lock().unwrap().waker.is_some());
+
+    let _ = take_l4_lines();
+    assert_eq!(
+        l44_lazy_async_work::run(),
+        vec![String::from("انتهى التشغيل")]
+    );
+
+    assert_eq!(
+        l45_scoped_mutex_guard_send_future::run(),
+        (String::from("Send future verified"), 0)
+    );
+
+    l45b_lease_types_demo::run();
+    let leased =
+        l45b_lease_types_demo::lease_types::LeasedJob::issue_demo(9, String::from("ship-order"), 2);
+    let delivery = leased.delivery();
+    assert_eq!(delivery.job_id, 9);
+    assert_eq!(delivery.attempt, 2);
+    assert_eq!(leased.token_value(), 2);
+
+    l45b_lease_fencing_slot::run();
+    let mut slot = l45b_lease_fencing_slot::lease_fencing::QueueLeaseSlot::new(77);
+    let stale = slot.claim().unwrap();
+    let fresh = slot.claim().unwrap();
+    assert!(!slot.ack_completed(stale));
+    assert!(slot.ack_completed(fresh));
+    assert!(slot.claim().is_none());
+
+    l45b_checkpoint_compact_step::run();
+    let (mut mem, mut disk) = (10u64, 10u64);
+    assert!(matches!(
+        l45b_checkpoint_compact_step::compact_step(&mut mem, &mut disk, 20, false, true),
+        Err(l45b_checkpoint_compact_step::CheckpointErr::PreRenameIo)
+    ));
+    assert_eq!((mem, disk), (10, 10));
+    assert!(matches!(
+        l45b_checkpoint_compact_step::compact_step(&mut mem, &mut disk, 20, true, false),
+        Err(l45b_checkpoint_compact_step::CheckpointErr::PostRenameDirSync)
+    ));
+    assert_eq!((mem, disk), (20, 20));
+    assert!(
+        l45b_checkpoint_compact_step::compact_step(&mut mem, &mut disk, 25, true, true).is_ok()
+    );
+    assert_eq!((mem, disk), (25, 25));
+
+    let mut term = 3u64;
+    let mut role = l46_on_append_req_raft::Role::Candidate;
+    let mut deadline = 0u64;
+    assert!(!l46_on_append_req_raft::on_append_req(
+        &mut term,
+        &mut role,
+        &mut deadline,
+        2,
+        &[1, 2, 3],
+        2,
+        3,
+        100,
+    ));
+    assert!(l46_on_append_req_raft::on_append_req(
+        &mut term,
+        &mut role,
+        &mut deadline,
+        4,
+        &[1, 2, 3],
+        2,
+        3,
+        100,
+    ));
+    assert_eq!((term, deadline), (4, 115));
+    assert!(matches!(role, l46_on_append_req_raft::Role::Follower));
+}

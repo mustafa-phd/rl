@@ -63,6 +63,7 @@ println!("ready={}", deploy::manifest(&deploy::approve("edge-api"))); // ready=r
 إذا حاول كود خارج `mod deploy` تمرير نوع غير مختوم إلى `Gate<S>`، يوقفه المترجم فورًا بـ **`E0277`**:
 
 ```rust
+// ❌ محاولة تمرير حالة مزوّرة خارج الوحدة المختومة (E0277)
 mod deploy {
     mod sealed { pub trait Sealed {} }
     pub trait State: sealed::Sealed {}
@@ -112,6 +113,7 @@ println!("host={}", cfg::build(cfg::host("api.internal"))); // host=api.internal
 إغلاق `Slot` عبر `mod sealed` وإبقاء حقول `Builder` و`Set` خاصةً يضمنان أن `host` وحدها تنتج `Builder<Set<String>>` دون أي `Option`، ثم تستخرج `build` القيمة النهائية. ولا تتوفّر `build()` إلا بعد ضبط المضيف والمنفذ معًا، لذا فإن استدعاءها قبل ضبط المنفذ (`Unset(())`) يُرفض فورًا بـ **`E0599`**:
 
 ```rust
+// ❌ استدعاء build() قبل تعبئة حقل المنفذ يرفضه المترجم (E0599)
 mod sealed { pub trait Sealed {} }
 pub trait Slot: sealed::Sealed {}
 pub struct Unset(());

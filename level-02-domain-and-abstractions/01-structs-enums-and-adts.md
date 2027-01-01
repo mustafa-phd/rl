@@ -126,12 +126,12 @@ println!("{}", audit(&AuthEvent::Token { user_id: 7, scope: "admin" })); // مش
 جرّب حذف ذراع واحدة من `match` على `enum`، وانظر كيف يوقفك المترجم قبل تشغيل البرنامج:
 
 ```rust
+// ❌ مثال يفشل ترجمته (E0004): نسيان تغطية إحدى حالات enum في match
 enum State {
     Open,
     Closed,
     HalfOpen,
 }
-// ❌ نسيان تغطية إحدى حالات enum في match
 fn label(state: State) -> &'static str {
     match state {
         State::Open => "مفتوح",
@@ -230,13 +230,13 @@ println!("{} ({}) | {}", redirected.id, redirected.payload, summarize(&[10, 20, 
 تفكيك حقل غير `Copy` مثل `String` داخل `match` بالاسم المباشر ينقل ملكيته خارج الهيكل، مما يجعل استخدام الحقل الأصلي لاحقًا غير صالح:
 
 ```rust
+// ❌ مثال يفشل ترجمته (E0382): النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
 struct Packet {
     id: u16,
     payload: String,
 }
 
 let pkt = Packet { id: 200, payload: String::from("ok") };
-// ❌ النمط `payload` ينقل ملكية String خارج `pkt` (نقل جزئي)
 match pkt {
     Packet { id, payload } => println!("{id}: {payload}"),
 }
