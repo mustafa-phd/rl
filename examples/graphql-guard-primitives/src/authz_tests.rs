@@ -340,3 +340,46 @@ fn actor_context_authenticate_at_read_only_preserves_watermark_while_prune_block
         Err(GraphQlGuardError::FieldUnauthorized)
     );
 }
+
+#[test]
+fn field_authz_policy_enforces_max_rules_fail_closed() {
+    let default_policy = FieldAuthzPolicy::new();
+    assert_eq!(default_policy.max_rules(), DEFAULT_MAX_AUTHZ_RULES);
+    assert!(default_policy.is_empty());
+
+    let mut policy = FieldAuthzPolicy::with_max_rules(2);
+    assert_eq!(policy.max_rules(), 2);
+    assert_eq!(
+        policy.try_register("User", "name", FieldAuthzRule::Public),
+        Ok(())
+    );
+    assert_eq!(
+        policy.try_register("User", "salary", FieldAuthzRule::OwnerOrAdmin),
+        Ok(())
+    );
+    assert_eq!(policy.len(), 2);
+
+    // Updating an existing rule succeeds at capacity.
+    assert_eq!(
+        policy.try_register("User", "salary", FieldAuthzRule::AdminOnly),
+        Ok(())
+    );
+    assert_eq!(policy.len(), 2);
+
+    // Registering a new rule beyond capacity fails closed.
+    let err = policy
+        .try_register("User", "ssn", FieldAuthzRule::AdminOnly)
+        .unwrap_err();
+    assert_eq!(err, GraphQlGuardError::AuthzRuleLimitExceeded { max: 2 });
+    assert_eq!(err.domain(), crate::GraphQlErrorDomain::FieldAuthz);
+    assert!(err.is_dos_rejection());
+    assert_eq!(policy.len(), 2);
+
+    // Infallible register also respects max_rules without growing past capacity.
+    policy.register("User", "taxId", FieldAuthzRule::Public);
+    assert_eq!(policy.len(), 2);
+    assert_eq!(
+        policy.authorize_field("User", "taxId", &ActorContext::anonymous(), None),
+        Err(GraphQlGuardError::FieldUnauthorized)
+    );
+}

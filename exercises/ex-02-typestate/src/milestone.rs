@@ -163,15 +163,38 @@ pub trait AuditSink {
     }
 }
 
-/// مخزن تدقيق في الذاكرة يستخدم التعديل الداخلي (`RefCell`) لتنفيذ `AuditSink`.
-#[derive(Debug, Default)]
+/// السقف الافتراضي لعدد أحداث التدقيق في [`MemoryAuditSink`].
+pub const DEFAULT_MAX_AUDIT_EVENTS: usize = 1_024;
+
+/// مخزن تدقيق محدود السعة في الذاكرة يستخدم التعديل الداخلي (`RefCell`) لتنفيذ `AuditSink`.
+#[derive(Debug)]
 pub struct MemoryAuditSink {
     events: RefCell<Vec<String>>,
+    max_events: usize,
+}
+
+impl Default for MemoryAuditSink {
+    fn default() -> Self {
+        Self::with_max_events(DEFAULT_MAX_AUDIT_EVENTS)
+    }
 }
 
 impl MemoryAuditSink {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ مخزن تدقيق فارغًا بسقف سعة صريح (`max_events`).
+    pub fn with_max_events(max_events: usize) -> Self {
+        Self {
+            events: RefCell::new(Vec::new()),
+            max_events: max_events.max(1),
+        }
+    }
+
+    /// يعيد السقف الأقصى لعدد الأحداث المسموح بتخزينها.
+    pub const fn max_events(&self) -> usize {
+        self.max_events
     }
 
     /// يعيد عرضًا مستعارًا (`Ref<'_, [String]>`) للأحداث المسجّلة دون استنساخ `Vec<String>`.

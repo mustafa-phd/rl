@@ -142,3 +142,117 @@ fn accepts_bounded_structs_wrappers_immutable_fixtures_and_test_only_structs() {
         "expected no findings for bounded/immutable/test-only structs, got: {findings:?}"
     );
 }
+
+#[test]
+fn flags_unbounded_sibling_map_next_to_ttl_store_unless_explicitly_bounded() {
+    let src = r#"
+        use std::collections::{HashMap, HashSet};
+
+        pub struct UnboundedSecondaryIndex {
+            records: MonotonicKeyedTtlStore<u64, String>,
+            user_sessions: HashMap<u64, HashSet<u64>>,
+        }
+
+        impl UnboundedSecondaryIndex {
+            pub fn issue(&mut self, user_id: u64, key: u64) {
+                self.user_sessions.entry(user_id).or_default().insert(key);
+            }
+        }
+
+        pub struct BoundedSecondaryIndex {
+            records: MonotonicKeyedTtlStore<u64, String>,
+            user_sessions: HashMap<u64, HashSet<u64>>,
+            max_indexed_users: usize,
+        }
+
+        impl BoundedSecondaryIndex {
+            pub fn issue(&mut self, user_id: u64, key: u64) {
+                if self.user_sessions.len() < self.max_indexed_users {
+                    self.user_sessions.entry(user_id).or_default().insert(key);
+                }
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_unbounded_capacity(&AuditContext::new(&parsed));
+    let struct_findings: Vec<_> = findings
+        .iter()
+        .filter(|f| f.kind == "unbounded_struct_collection")
+        .collect();
+    assert_eq!(struct_findings.len(), 1, "findings: {struct_findings:?}");
+    assert_eq!(struct_findings[0].item_name, "UnboundedSecondaryIndex");
+    assert!(struct_findings[0].detail.contains("user_sessions: HashMap"));
+}
+
+#[test]
+fn flags_stateful_append_only_vec_and_refcell_vec_but_skips_immutable_snapshots() {
+    let src = r#"
+        use std::cell::{Cell, RefCell};
+
+        pub struct UnboundedHookRegistry {
+            hooks: Vec<String>,
+        }
+
+        impl UnboundedHookRegistry {
+            pub fn register(&mut self, hook: String) {
+                self.hooks.push(hook);
+            }
+        }
+
+        pub trait AuditSink {
+            fn record(&self, event: &str);
+        }
+
+        pub struct UnboundedMemorySink {
+            events: RefCell<Vec<String>>,
+        }
+
+        impl AuditSink for UnboundedMemorySink {
+            fn record(&self, event: &str) {
+                self.events.borrow_mut().push(event.to_string());
+            }
+        }
+
+        pub struct BoundedHookRegistry {
+            hooks: Vec<String>,
+            max_hooks: usize,
+        }
+
+        impl BoundedHookRegistry {
+            pub fn register(&mut self, hook: String) {
+                if self.hooks.len() < self.max_hooks {
+                    self.hooks.push(hook);
+                }
+            }
+        }
+
+        pub struct AuditSession {
+            events: Vec<String>,
+            rejected: Vec<String>,
+            queries: Cell<usize>,
+        }
+
+        impl AuditSession {
+            pub fn new(events: Vec<String>, rejected: Vec<String>) -> Self {
+                Self { events, rejected, queries: Cell::new(0) }
+            }
+
+            pub fn events(&self) -> &[String] {
+                self.queries.set(self.queries.get() + 1);
+                &self.events
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("valid rust");
+    let findings = audit_unbounded_capacity(&AuditContext::new(&parsed));
+    let flagged: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.kind == "unbounded_struct_collection")
+        .map(|f| f.item_name.as_str())
+        .collect();
+    assert_eq!(
+        flagged,
+        vec!["UnboundedHookRegistry", "UnboundedMemorySink"],
+        "findings: {findings:?}"
+    );
+}

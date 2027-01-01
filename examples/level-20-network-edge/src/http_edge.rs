@@ -21,8 +21,14 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use thiserror::Error;
 
+/// الحد الأقصى لعدد الخوادم الخلفية المسموح به في موازن أحمال طبقة 7.
+pub const MAX_BACKENDS: usize = 4_096;
+
 /// الحد الأقصى لعدد العقد الافتراضية لكل خادم خلفي في حلقة التجزئة المتسقة.
 pub const MAX_VIRTUAL_NODES: u32 = 1_024;
+
+/// الحد الأقصى لإجمالي نقاط حلقة التجزئة المتسقة (`backends.len() * virtual_nodes`).
+pub const MAX_RING_ENTRIES: usize = 65_536;
 
 /// ترويسات القفزة الواحدة الواجب تجريدها عند الوسيط العكسي (RFC 9110 §7.6.1).
 const HOP_BY_HOP_HEADERS: &[&str] = &[
@@ -63,8 +69,12 @@ pub enum HttpEdgeError {
     NoHealthyBackend,
     #[error("duplicate load-balancer backend id at index {backend_index}")]
     DuplicateBackendId { backend_index: usize },
+    #[error("load-balancer backend count ({requested}) exceeds maximum ({max})")]
+    TooManyBackends { requested: usize, max: usize },
     #[error("virtual_nodes ({requested}) exceeds maximum ({max})")]
     VirtualNodesLimitExceeded { requested: u32, max: u32 },
+    #[error("consistent-hash ring entries ({requested}) exceed maximum ({max})")]
+    RingEntriesLimitExceeded { requested: usize, max: usize },
 }
 
 /// نتيجة تأطير جسم طلب `HTTP/1.1` بعد التحقق الصارم.
@@ -307,17 +317,30 @@ pub struct L7LoadBalancer {
     healthy_pos: Vec<Option<usize>>,
     outlier_threshold: u32,
     virtual_nodes: u32,
+    max_backends: usize,
+    max_ring_entries: usize,
     ring: BTreeMap<u64, usize>,
 }
 
 impl L7LoadBalancer {
     pub fn new(backends: Vec<BackendNode>, outlier_threshold: u32, virtual_nodes: u32) -> Self {
-        let mut seen = HashSet::with_capacity(backends.len());
-        let unique: Vec<_> = backends
+        let mut seen = HashSet::with_capacity(backends.len().min(MAX_BACKENDS));
+        let mut unique: Vec<_> = backends
             .into_iter()
             .filter(|node| seen.insert(Arc::clone(&node.id)))
+            .take(MAX_BACKENDS)
             .collect();
-        Self::from_unique_backends(unique, outlier_threshold, virtual_nodes)
+        if unique.len() > MAX_RING_ENTRIES {
+            unique.truncate(MAX_RING_ENTRIES);
+        }
+        let clamped_vnodes = virtual_nodes.clamp(1, MAX_VIRTUAL_NODES);
+        let bounded_vnodes = if unique.is_empty() {
+            clamped_vnodes
+        } else {
+            let max_vnodes = (MAX_RING_ENTRIES / unique.len()).clamp(1, MAX_VIRTUAL_NODES as usize);
+            clamped_vnodes.min(max_vnodes as u32)
+        };
+        Self::from_unique_backends(unique, outlier_threshold, bounded_vnodes)
     }
 
     pub fn try_new(
@@ -325,10 +348,24 @@ impl L7LoadBalancer {
         outlier_threshold: u32,
         virtual_nodes: u32,
     ) -> Result<Self, HttpEdgeError> {
+        if backends.len() > MAX_BACKENDS {
+            return Err(HttpEdgeError::TooManyBackends {
+                requested: backends.len(),
+                max: MAX_BACKENDS,
+            });
+        }
         if virtual_nodes > MAX_VIRTUAL_NODES {
             return Err(HttpEdgeError::VirtualNodesLimitExceeded {
                 requested: virtual_nodes,
                 max: MAX_VIRTUAL_NODES,
+            });
+        }
+        let effective_vnodes = virtual_nodes.max(1) as usize;
+        let requested_ring_entries = backends.len().saturating_mul(effective_vnodes);
+        if requested_ring_entries > MAX_RING_ENTRIES {
+            return Err(HttpEdgeError::RingEntriesLimitExceeded {
+                requested: requested_ring_entries,
+                max: MAX_RING_ENTRIES,
             });
         }
         let mut seen = HashSet::with_capacity(backends.len());
@@ -346,6 +383,22 @@ impl L7LoadBalancer {
 
     pub const fn virtual_nodes(&self) -> u32 {
         self.virtual_nodes
+    }
+
+    pub const fn max_backends(&self) -> usize {
+        self.max_backends
+    }
+
+    pub const fn max_ring_entries(&self) -> usize {
+        self.max_ring_entries
+    }
+
+    pub fn backend_count(&self) -> usize {
+        self.backends.len()
+    }
+
+    pub fn ring_len(&self) -> usize {
+        self.ring.len()
     }
 
     fn from_unique_backends(
@@ -370,6 +423,8 @@ impl L7LoadBalancer {
             healthy_pos,
             outlier_threshold: outlier_threshold.max(1),
             virtual_nodes: virtual_nodes.clamp(1, MAX_VIRTUAL_NODES),
+            max_backends: MAX_BACKENDS,
+            max_ring_entries: MAX_RING_ENTRIES,
             ring: BTreeMap::new(),
         };
         for idx in 0..lb.backends.len() {
@@ -539,22 +594,5 @@ impl L7LoadBalancer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn load_balancer_bounds_virtual_nodes_by_max_virtual_nodes() {
-        let lb = L7LoadBalancer::new(vec![BackendNode::healthy("app-1")], 2, u32::MAX);
-        assert_eq!(lb.virtual_nodes(), MAX_VIRTUAL_NODES);
-        assert_eq!(lb.select_consistent("k").unwrap().id(), "app-1");
-
-        let err = L7LoadBalancer::try_new(vec![BackendNode::healthy("app-1")], 2, u32::MAX);
-        assert_eq!(
-            err.unwrap_err(),
-            HttpEdgeError::VirtualNodesLimitExceeded {
-                requested: u32::MAX,
-                max: MAX_VIRTUAL_NODES,
-            }
-        );
-    }
-}
+#[path = "http_edge_tests.rs"]
+mod tests;

@@ -1,8 +1,25 @@
-//! بوابة الخروج الآمنة (`Secure Web / DNS Gateway`) ومصرف التدقيق الحلقي محدود السعة.
+//! بوابة الخروج الآمنة (`Secure Web / DNS Gateway`) ومقيّم وصول الثقة الصفرية (`Zero-Trust Access`).
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::net::Ipv4Addr;
+use thiserror::Error;
+
+/// الحد الأقصى لعدد لواحق النطاقات المحظورة في [`OutboundGateway`].
+pub const MAX_BLOCKED_SUFFIXES: usize = 16_384;
+
+/// الحد الأقصى لعدد المنافذ المسموح بها في [`OutboundGateway`].
+pub const MAX_ALLOWED_PORTS: usize = 8_192;
+
+/// أخطاء تهيئة بوابة الخروج الآمنة عند تجاوز سقوف السياسة (فشل مغلق).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum GatewayConfigError {
+    #[error("blocked domain suffix count ({requested}) exceeds maximum ({max})")]
+    TooManyBlockedSuffixes { requested: usize, max: usize },
+    #[error("allowed egress port count ({requested}) exceeds maximum ({max})")]
+    TooManyAllowedPorts { requested: usize, max: usize },
+}
 
 /// تصنيف النطاقات في بوابة الخروج الآمنة (`Secure Web / DNS Gateway`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,20 +91,62 @@ impl AuditSink for BoundedRingAuditSink {
 pub struct OutboundGateway<S: AuditSink> {
     blocked_suffixes: HashSet<String>,
     allowed_ports: HashSet<u16>,
+    max_blocked_suffixes: usize,
+    max_allowed_ports: usize,
     audit_sink: S,
 }
 
 impl<S: AuditSink> OutboundGateway<S> {
+    /// ينشئ بوابة خروج بفشل مغلق إذا تجاوز عدد اللواحق المحظورة أو المنافذ المسموح بها السقف المحدد.
+    pub fn try_new(
+        blocked_suffixes: Vec<String>,
+        allowed_ports: Vec<u16>,
+        audit_sink: S,
+    ) -> Result<Self, GatewayConfigError> {
+        if blocked_suffixes.len() > MAX_BLOCKED_SUFFIXES {
+            return Err(GatewayConfigError::TooManyBlockedSuffixes {
+                requested: blocked_suffixes.len(),
+                max: MAX_BLOCKED_SUFFIXES,
+            });
+        }
+        if allowed_ports.len() > MAX_ALLOWED_PORTS {
+            return Err(GatewayConfigError::TooManyAllowedPorts {
+                requested: allowed_ports.len(),
+                max: MAX_ALLOWED_PORTS,
+            });
+        }
+        Ok(Self::new(blocked_suffixes, allowed_ports, audit_sink))
+    }
+
     pub fn new(blocked_suffixes: Vec<String>, allowed_ports: Vec<u16>, audit_sink: S) -> Self {
         Self {
             blocked_suffixes: blocked_suffixes
                 .into_iter()
+                .take(MAX_BLOCKED_SUFFIXES)
                 .map(|s| s.trim_matches('.').to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect(),
-            allowed_ports: allowed_ports.into_iter().collect(),
+            allowed_ports: allowed_ports.into_iter().take(MAX_ALLOWED_PORTS).collect(),
+            max_blocked_suffixes: MAX_BLOCKED_SUFFIXES,
+            max_allowed_ports: MAX_ALLOWED_PORTS,
             audit_sink,
         }
+    }
+
+    pub const fn max_blocked_suffixes(&self) -> usize {
+        self.max_blocked_suffixes
+    }
+
+    pub const fn max_allowed_ports(&self) -> usize {
+        self.max_allowed_ports
+    }
+
+    pub fn blocked_suffix_count(&self) -> usize {
+        self.blocked_suffixes.len()
+    }
+
+    pub fn allowed_port_count(&self) -> usize {
+        self.allowed_ports.len()
     }
 
     pub fn evaluate_egress(
@@ -99,32 +158,30 @@ impl<S: AuditSink> OutboundGateway<S> {
         category: DomainCategory,
     ) -> bool {
         let stripped = domain.strip_suffix('.').unwrap_or(domain);
-        if !authority_primitives::is_valid_dns_name(stripped) {
-            self.audit_sink.record(GatewayAuditRecord {
-                timestamp,
-                src_ip,
-                domain: Cow::Borrowed("<invalid-dns-name>"),
-                dst_port,
-                allowed: false,
-                reason: "invalid_dns_name",
-            });
-            return false;
-        }
-        let normalized = stripped.to_ascii_lowercase();
-        let (allowed, reason) = if !self.allowed_ports.contains(&dst_port) {
-            (false, "disallowed_egress_port")
-        } else if category != DomainCategory::CorporateAllowed {
-            (false, "blocked_domain_category")
-        } else if self.is_blocked_suffix(&normalized) {
-            (false, "blocked_domain_suffix")
-        } else {
-            (true, "allowed_corporate_egress")
-        };
-
+        let (recorded_domain, allowed, reason) =
+            if !authority_primitives::is_valid_dns_name(stripped) {
+                (
+                    Cow::Borrowed("<invalid-dns-name>"),
+                    false,
+                    "invalid_dns_name",
+                )
+            } else {
+                let normalized = stripped.to_ascii_lowercase();
+                let (allowed, reason) = if !self.allowed_ports.contains(&dst_port) {
+                    (false, "disallowed_egress_port")
+                } else if category != DomainCategory::CorporateAllowed {
+                    (false, "blocked_domain_category")
+                } else if self.is_blocked_suffix(&normalized) {
+                    (false, "blocked_domain_suffix")
+                } else {
+                    (true, "allowed_corporate_egress")
+                };
+                (Cow::Owned(normalized), allowed, reason)
+            };
         self.audit_sink.record(GatewayAuditRecord {
             timestamp,
             src_ip,
-            domain: Cow::Owned(normalized),
+            domain: recorded_domain,
             dst_port,
             allowed,
             reason,
@@ -154,9 +211,6 @@ impl<S: AuditSink> OutboundGateway<S> {
 }
 
 pub(super) mod access {
-    //! مقيّم وصول الثقة الصفرية (`Zero-Trust Access`) مع ربط `DevicePosture` وبصمة `mTLS`
-    //! و`nbf` ومنع إعادة تشغيل `jti` عبر `BoundedTtlStore` وحالة نوعية مختومة (`Sealed Typestate`).
-
     use super::super::{AccessDenyReason, ZeroTrustError};
     use secret_primitives::hmac_framing::DomainHmacVerifier;
     use secret_primitives::{CtDigest32, constant_time_eq};
@@ -229,15 +283,9 @@ pub(super) mod access {
     ///     cert_sha256: [0x11u8; 32],
     /// };
     /// let req = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x22u8; 16], posture);
-    /// let verified = evaluate_zero_trust_access(
-    ///     &mut verifier,
-    ///     &req,
-    ///     posture,
-    ///     "prod-admin",
-    ///     &["sre"],
-    ///     150,
-    /// )
-    /// .unwrap();
+    /// let verified =
+    ///     evaluate_zero_trust_access(&mut verifier, &req, posture, "prod-admin", &["sre"], 150)
+    ///         .unwrap();
     /// let _first = verified.execute_once(|principal, _, _, _| principal.len());
     /// // ❌ لا يُترجم (E0382): الرمز الموثّق أُحادي الاستهلاك وقد نُقلت ملكيته بالفعل
     /// let _second = verified.execute_once(|principal, _, _, _| principal.len());
@@ -299,6 +347,16 @@ pub(super) mod access {
         pub cert_sha256: [u8; 32],
     }
 
+    impl DevicePosture {
+        const fn flags_bytes(self) -> [u8; 3] {
+            [
+                self.disk_encrypted as u8,
+                self.os_patch_current as u8,
+                self.mtls_cert_valid as u8,
+            ]
+        }
+    }
+
     /// مدقّق ومُصدِر تأكيدات وصول الثقة الصفرية عبر `DomainHmacVerifier` مع سجل منع إعادة تشغيل `jti`.
     #[derive(Debug)]
     pub struct ZeroTrustVerifier {
@@ -322,6 +380,24 @@ pub(super) mod access {
             }
         }
 
+        fn compute_request_tag(&self, req: &SignedAccessRequest) -> CtDigest32 {
+            let (nbf_be, exp_be, flags) = (
+                req.nbf.to_be_bytes(),
+                req.expires_at.to_be_bytes(),
+                req.posture.flags_bytes(),
+            );
+            self.verifier.compute_tag(&[
+                req.principal.as_bytes(),
+                req.role.as_bytes(),
+                req.audience.as_bytes(),
+                &nbf_be,
+                &exp_be,
+                &req.jti,
+                &flags,
+                &req.posture.cert_sha256,
+            ])
+        }
+
         #[allow(clippy::too_many_arguments)]
         pub fn issue(
             &self,
@@ -333,24 +409,7 @@ pub(super) mod access {
             jti: [u8; 16],
             posture: DevicePosture,
         ) -> SignedAccessRequest {
-            let nbf_be = nbf.to_be_bytes();
-            let exp_be = expires_at.to_be_bytes();
-            let posture_flags = [
-                u8::from(posture.disk_encrypted),
-                u8::from(posture.os_patch_current),
-                u8::from(posture.mtls_cert_valid),
-            ];
-            let signature = self.verifier.compute_tag(&[
-                principal.as_bytes(),
-                role.as_bytes(),
-                audience.as_bytes(),
-                &nbf_be,
-                &exp_be,
-                &jti,
-                &posture_flags,
-                &posture.cert_sha256,
-            ]);
-            SignedAccessRequest {
+            let mut req = SignedAccessRequest {
                 principal: principal.to_string(),
                 role: role.to_string(),
                 audience: audience.to_string(),
@@ -358,31 +417,15 @@ pub(super) mod access {
                 expires_at,
                 jti,
                 posture,
-                signature,
-            }
+                signature: CtDigest32::new([0u8; 32]),
+            };
+            req.signature = self.compute_request_tag(&req);
+            req
         }
 
         fn verify_request(&self, assertion: &SignedAccessRequest) -> bool {
-            let nbf_be = assertion.nbf.to_be_bytes();
-            let exp_be = assertion.expires_at.to_be_bytes();
-            let posture_flags = [
-                u8::from(assertion.posture.disk_encrypted),
-                u8::from(assertion.posture.os_patch_current),
-                u8::from(assertion.posture.mtls_cert_valid),
-            ];
-            self.verifier.verify_tag(
-                &[
-                    assertion.principal.as_bytes(),
-                    assertion.role.as_bytes(),
-                    assertion.audience.as_bytes(),
-                    &nbf_be,
-                    &exp_be,
-                    &assertion.jti,
-                    &posture_flags,
-                    &assertion.posture.cert_sha256,
-                ],
-                assertion.signature.as_slice(),
-            )
+            let expected = self.compute_request_tag(assertion);
+            constant_time_eq(expected.as_bytes(), assertion.signature.as_bytes())
         }
 
         pub fn seen_jti_count(&self) -> usize {
@@ -501,9 +544,7 @@ pub(super) mod access {
                 now: effective_now,
             });
         }
-        if observed_posture.disk_encrypted != assertion.posture.disk_encrypted
-            || observed_posture.os_patch_current != assertion.posture.os_patch_current
-            || observed_posture.mtls_cert_valid != assertion.posture.mtls_cert_valid
+        if observed_posture.flags_bytes() != assertion.posture.flags_bytes()
             || !constant_time_eq(
                 &observed_posture.cert_sha256,
                 &assertion.posture.cert_sha256,
@@ -513,10 +554,7 @@ pub(super) mod access {
                 reason: "observed device posture or mTLS thumbprint does not match signed assertion",
             });
         }
-        if !observed_posture.disk_encrypted
-            || !observed_posture.os_patch_current
-            || !observed_posture.mtls_cert_valid
-        {
+        if observed_posture.flags_bytes() != [1, 1, 1] {
             return Err(ZeroTrustError::UnhealthyDevice {
                 reason: "disk encryption, OS patch, and mTLS cert are all required",
             });
@@ -553,3 +591,7 @@ pub(super) mod access {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_tests.rs"]
+mod tests;

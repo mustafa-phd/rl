@@ -245,16 +245,39 @@ pub fn normalize_slashes<'a>(_path: &'a str) -> Cow<'a, str> {
     todo!("أعد Cow::Borrowed للمسار النظيف و Cow::Owned بعد تقليص الشرطات المتتالية")
 }
 
-/// مخزن تدقيق يستخدم التعديل الداخلي (`RefCell`) للتسجيل عبر مرجع مشترك `&self` داخل خيط واحد.
-#[derive(Debug, Default)]
+/// السقف الافتراضي لعدد السجلات في [`AuditBuffer`].
+pub const DEFAULT_MAX_AUDIT_ENTRIES: usize = 1_024;
+
+/// مخزن تدقيق محدود السعة يستخدم التعديل الداخلي (`RefCell`) للتسجيل عبر مرجع مشترك `&self` داخل خيط واحد.
+#[derive(Debug)]
 pub struct AuditBuffer {
     entries: RefCell<Vec<String>>,
+    max_entries: usize,
+}
+
+impl Default for AuditBuffer {
+    fn default() -> Self {
+        Self::with_max_entries(DEFAULT_MAX_AUDIT_ENTRIES)
+    }
 }
 
 impl AuditBuffer {
-    /// أنشئ مخزن تدقيق فارغًا.
+    /// أنشئ مخزن تدقيق فارغًا بالسقف الافتراضي ([`DEFAULT_MAX_AUDIT_ENTRIES`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// أنشئ مخزن تدقيق فارغًا بسقف سعة صريح (`max_entries`).
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            entries: RefCell::new(Vec::new()),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    /// أعد السقف الأقصى لعدد السجلات المسموح بحفظها.
+    pub const fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     /// أعد عدد السجلات الحالية دون تعديل.

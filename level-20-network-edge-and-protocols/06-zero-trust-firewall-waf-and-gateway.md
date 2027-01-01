@@ -238,7 +238,9 @@ println!("https_ok={https_ok} multi_dot={multi_dot_denied} raw_tcp={raw_tcp_deni
 **لماذا نستخدم `strip_suffix('.')` بدل `trim_end_matches('.')`؟**
 لا يُسمح في `FQDN` السليم إلا بنقطة جذرية واحدة فقط في النهاية؛ أمّا `trim_end_matches('.')` فكانت ستبتلع عدة نقاط متتالية مثل `"example.com..."` وتقبل نطاقًا مشوّهًا! إزالة نقطة واحدة بـ `strip_suffix('.')` ثم فحص كل تسمية (`!label.is_empty()`) يرفض النقاط المتتالية بصفر تخصيص، ويقصر الخروج على `443` (`HTTPS`) و`853` (**نظام أسماء النطاقات فوق أمان طبقة النقل (`DoT`)**).
 
-يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود.
+يبث [`OutboundGateway`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) كل قرار إلى مصرف تدقيق محدود السعة (`BoundedRingAuditSink`) بدل `Vec` غير محدود، ويفرض سقوف سعة صريحة على جداول السياسة (`MAX_BLOCKED_SUFFIXES` للواحق النطاقات و`MAX_ALLOWED_PORTS` للمنافذ).
+
+يرفض الباني القابل للفشل [`OutboundGateway::try_new`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) أي سياسة تتجاوز هذين السقفين قبل تخصيص `HashSet` بخطأ نوعي واضح (`TooManyBlockedSuffixes` أو `TooManyAllowedPorts`) بفشل مغلق، بينما يقتطع الباني `new` المدخلات ضمن الحدود نفسها.
 
 ### مقارنة سريعة بين طبقات حماية الحافة
 

@@ -54,6 +54,8 @@ pub enum GraphQlGuardError {
         field: InlineLabel,
         required_scope: InlineLabel,
     },
+    #[error("GraphQL field authorization rule count exceeds maximum allowed ({max})")]
+    AuthzRuleLimitExceeded { max: usize },
     #[error("GraphQL query is malformed")]
     Malformed,
     #[error("GraphQL auth session registry capacity exceeded")]
@@ -83,9 +85,9 @@ impl GraphQlGuardError {
             Self::CyclicFragment(_) | Self::FragmentExpansionExceeded { .. } => {
                 GraphQlErrorDomain::FragmentGraph
             }
-            Self::FieldUnauthorized | Self::FieldScopeUnauthorized { .. } => {
-                GraphQlErrorDomain::FieldAuthz
-            }
+            Self::FieldUnauthorized
+            | Self::FieldScopeUnauthorized { .. }
+            | Self::AuthzRuleLimitExceeded { .. } => GraphQlErrorDomain::FieldAuthz,
             Self::SessionCapacityExceeded | Self::InvalidSessionTtl | Self::RngUnavailable => {
                 GraphQlErrorDomain::SessionRegistry
             }
@@ -108,6 +110,7 @@ impl GraphQlGuardError {
                 | Self::BatchLimitExceeded { .. }
                 | Self::CyclicFragment(_)
                 | Self::FragmentExpansionExceeded { .. }
+                | Self::AuthzRuleLimitExceeded { .. }
                 | Self::SessionCapacityExceeded
         )
     }
