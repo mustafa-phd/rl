@@ -343,4 +343,60 @@ fn jwks_cache_enforces_max_keys_ceiling_in_try_new_and_refresh_with_cooldown() {
         Ok(())
     );
     assert_eq!(refresh_calls, 2);
+
+    assert_jwks_wall_clock_rollback_rejected();
+}
+
+fn assert_jwks_wall_clock_rollback_rejected() {
+    let mut cache = JwksCache::try_new(&[("k1", "EdDSA")], 30).unwrap();
+    let mut refresh_calls = 0usize;
+
+    // 1. أول تحديث عند t = 5_000 يختم العلامة المائية الرتيبة عند 5_000
+    assert_eq!(
+        cache.resolve_and_pin_alg("missing-1", "EdDSA", 5_000, || {
+            refresh_calls += 1;
+            Some(vec![("k1".to_string(), "EdDSA".to_string())])
+        }),
+        Err(JwksResolveError::UnknownKeyId)
+    );
+    assert_eq!(refresh_calls, 1);
+
+    // 2. تراجع ساعة النظام للخلف (4_999، 4_900، 0) لا يجوز أن يتجاوز نافذة التبريد
+    for rolled_back in [4_999u64, 4_900, 1_000, 0] {
+        assert_eq!(
+            cache.resolve_and_pin_alg("attacker-kid", "EdDSA", rolled_back, || {
+                refresh_calls += 1;
+                Some(vec![("k2".to_string(), "EdDSA".to_string())])
+            }),
+            Err(JwksResolveError::UnknownKeyId),
+            "wall-clock rollback to {rolled_back} must not bypass JWKS cooldown"
+        );
+    }
+    assert_eq!(refresh_calls, 1);
+
+    // 3. قبل انقضاء 30 ثانية من العلامة المائية (5_029): لا يزال التبريد فعّالًا
+    assert_eq!(
+        cache.resolve_and_pin_alg("k2", "EdDSA", 5_029, || {
+            refresh_calls += 1;
+            Some(vec![
+                ("k1".to_string(), "EdDSA".to_string()),
+                ("k2".to_string(), "EdDSA".to_string()),
+            ])
+        }),
+        Err(JwksResolveError::UnknownKeyId)
+    );
+    assert_eq!(refresh_calls, 1);
+
+    // 4. عند 5_030 (انقضاء التبريد بالنسبة للعلامة المائية 5_000): يُسمح بالتحديث ويُحلّ k2
+    assert_eq!(
+        cache.resolve_and_pin_alg("k2", "EdDSA", 5_030, || {
+            refresh_calls += 1;
+            Some(vec![
+                ("k1".to_string(), "EdDSA".to_string()),
+                ("k2".to_string(), "EdDSA".to_string()),
+            ])
+        }),
+        Ok(())
+    );
+    assert_eq!(refresh_calls, 2);
 }

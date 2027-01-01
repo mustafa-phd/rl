@@ -1,6 +1,7 @@
 //! وحدة مساعدة لـ `auth_tokens`: حارس ترويسة `JWT` وذاكرة التخزين المؤقت `JWKS` وفحص `kid`.
 
 use std::collections::HashMap;
+use ttl_store::MonotonicWatermark;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// أخطاء حارس ترويسة `JWT` قبل التحقق من التوقيع.
@@ -69,12 +70,13 @@ pub fn validate_safe_kid(_kid: &str) -> Result<(), JwksResolveError> {
 }
 
 /// ذاكرة تخزين مؤقت مفاتيح `JWKS` مبسّط يربط `kid -> pinned_alg` مع فترة تبريد دنيا (`cooldown_secs`)
-/// وسقف سعة صريح (`max_keys`) لمنع تضخيم الحرمان من الخدمة واستنزاف الذاكرة (`DoS Amplification` / `OOM`).
+/// محمية بعلامة مائية رتيبة ([`MonotonicWatermark`]) ضد تراجع ساعة النظام وسقف سعة صريح (`max_keys`)
+/// لمنع تضخيم الحرمان من الخدمة واستنزاف الذاكرة (`DoS Amplification` / `OOM`).
 #[derive(Debug)]
 pub struct JwksCache {
     keys: HashMap<String, String>,
     cooldown_secs: u64,
-    last_refresh_unix: Option<u64>,
+    last_refresh_watermark: MonotonicWatermark,
     max_keys: usize,
 }
 
@@ -141,7 +143,7 @@ impl JwksCache {
         let _ = (
             &self.keys,
             self.cooldown_secs,
-            self.last_refresh_unix,
+            &self.last_refresh_watermark,
             self.max_keys,
         );
         todo!("حلّ kid وثبّت الخوارزمية مع احترام فترة التبريد وسقف max_keys وحماية التخزين المؤقت")

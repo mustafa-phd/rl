@@ -365,9 +365,21 @@ fn test_check_graphql_budget() {
     }
 }
 
+fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
 #[test]
 fn test_idempotent_reservation_guard() {
-    let guard = Arc::new(IdempotentReservationGuard::with_max_keys(100, 4));
+    assert_zeroize_on_drop::<IdempotentReservationGuard>();
+    assert!(
+        ReservationError::RngUnavailable
+            .to_string()
+            .contains("CSPRNG")
+    );
+
+    let guard = Arc::new(
+        IdempotentReservationGuard::try_with_max_keys(100, 4)
+            .expect("OS CSPRNG should initialize reservation guard"),
+    );
 
     assert_eq!(
         guard.reserve("", 10),
@@ -382,6 +394,11 @@ fn test_idempotent_reservation_guard() {
         guard.reserve("order-1", 60),
         Ok(ReservationOutcome::Reserved { remaining: 40 })
     );
+    // التحقق من تعمية المفاتيح وحجب الحالة في Debug
+    let rendered = format!("{guard:?}");
+    assert!(rendered.contains("[REDACTED]"));
+    assert!(!rendered.contains("order-1"));
+
     // Replay with same key & amount must not double-deduct
     assert_eq!(
         guard.reserve("order-1", 60),
@@ -417,7 +434,8 @@ fn test_idempotent_reservation_guard() {
     assert_eq!(guard.remaining(), Ok(0));
 
     // FIFO max_keys eviction: oldest key is evicted when capacity is exceeded
-    let fifo = IdempotentReservationGuard::with_max_keys(100, 2);
+    let fifo = IdempotentReservationGuard::try_with_max_keys(100, 2)
+        .expect("OS CSPRNG should initialize reservation guard");
     assert_eq!(
         fifo.reserve("k1", 10),
         Ok(ReservationOutcome::Reserved { remaining: 90 })
@@ -441,7 +459,8 @@ fn test_idempotent_reservation_guard() {
     );
 
     // max_keys == 0 must clamp to 1
-    let clamped = IdempotentReservationGuard::with_max_keys(100, 0);
+    let clamped = IdempotentReservationGuard::try_with_max_keys(100, 0)
+        .expect("OS CSPRNG should initialize reservation guard");
     assert_eq!(
         clamped.reserve("a", 10),
         Ok(ReservationOutcome::Reserved { remaining: 90 })
@@ -459,8 +478,9 @@ fn test_idempotent_reservation_guard() {
         Ok(ReservationOutcome::Reserved { remaining: 70 })
     );
 
-    // Default constructor IdempotentReservationGuard::new
-    let default_guard = IdempotentReservationGuard::new(50);
+    // Default fallible constructor IdempotentReservationGuard::try_new
+    let default_guard = IdempotentReservationGuard::try_new(50)
+        .expect("OS CSPRNG should initialize reservation guard");
     assert_eq!(
         default_guard.reserve("d1", 20),
         Ok(ReservationOutcome::Reserved { remaining: 30 })

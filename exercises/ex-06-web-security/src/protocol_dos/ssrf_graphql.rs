@@ -1,7 +1,16 @@
-use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
+use ttl_store::keyed::{BlindedKey, KeyBlinder};
+use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use zeroize::ZeroizeOnDrop;
+
+ttl_store::define_key_domains! {
+    /// نطاق مفاتيح الحجز المتكافئ في `ex-06-web-security::protocol_dos`.
+    pub(crate) ReservationKeyDomain => b"ex06.protocol_dos.reservation_key",
+}
+
+const DEFAULT_MAX_SEEN_KEYS: usize = 10_000;
 
 // ============================================================================
 // التمرين 1 (درس 6.5): حارس SSRF (بما يشمل IMDS و IPv4-mapped IPv6)
@@ -391,40 +400,51 @@ struct GuardState {
     #[allow(dead_code)]
     remaining: u64,
     #[allow(dead_code)]
-    max_keys: usize,
+    next_seq: u64,
     #[allow(dead_code)]
-    seen_keys: HashMap<String, u64>,
-    #[allow(dead_code)]
-    key_order: VecDeque<String>,
+    seen_keys: BoundedTtlStore<BlindedKey<ReservationKeyDomain>, u64>,
 }
 
 /// حارس حجز ذرّي بمفتاح تكافؤ يمنع تجاوز الحد (`Limit Overrun`) وسباقات التزامن (`Single-Packet Race`).
 ///
 /// القواعد المطلوبة:
+/// - تُخزَّن مفاتيح التكافؤ معمّاةً عبر [`KeyBlinder`] داخل [`BoundedTtlStore`] بسقف `max_keys`
+///   (الحد الأدنى 1) مع التصفير عند الإسقاط (`Drop` + `ZeroizeOnDrop`) وحجب الحالة في `Debug`.
 /// - `reserve` يرفض بـ [`ReservationError::InvalidReservation`] إذا كان `idempotency_key` فارغًا أو `amount == 0`.
-/// - إذا سبق رؤية `idempotency_key`:
+/// - إذا سبق رؤية `idempotency_key` (بعد تعميته عبر `self.blinder.blind(idempotency_key)`):
 ///   - بنفس المبلغ -> أعد `Ok(ReservationOutcome::Replayed { remaining })` دون خصم جديد.
 ///   - بمبلغ مختلف -> أعد `Err(ReservationError::IdempotencyConflict)`.
 /// - إذا كان `amount > remaining` -> أعد `Err(ReservationError::LimitOverrun)`.
-/// - التزم بسقف `max_keys` (الحد الأدنى 1) عبر إخراج أقدم مفتاح من `key_order` عند الامتلاء لمنع نمو الذاكرة بلا حد.
+/// - التزم بسقف `max_keys` (الحد الأدنى 1) عبر إخلاء أقدم مفتاح (`OverflowPolicy::EvictSoonest`)
+///   باستخدام رقم التسلسل الرتيب `next_seq` لمنع نمو الذاكرة بلا حد.
 /// - **قيد FIFO في الإنتاج:** إخلاء المفاتيح القديمة عند امتلاء `max_keys` قد يسمح بخصم مزدوج عند
 ///   إعادة محاولة متأخرة؛ في الإنتاج يجب حفظ مفاتيح التكافؤ في قاعدة بيانات بقيد `UNIQUE` مع `TTL`
 ///   أطول من نافذة إعادة المحاولة للعميل.
-#[derive(Debug)]
 pub struct IdempotentReservationGuard {
     #[allow(dead_code)]
+    blinder: KeyBlinder<ReservationKeyDomain>,
     state: Mutex<GuardState>,
 }
 
 impl IdempotentReservationGuard {
-    /// ينشئ حارسًا برصيد أولي وسقف افتراضي (`10_000`) لعدد مفاتيح التكافؤ المخزَّنة.
-    pub fn new(_initial_balance: u64) -> Self {
-        todo!("أكمل IdempotentReservationGuard::new وفق المواصفة")
+    /// ينشئ حارسًا برصيد أولي وسقف افتراضي (`10_000`) لعدد مفاتيح التكافؤ المخزَّنة دون `panic!`.
+    pub fn try_new(initial_balance: u64) -> Result<Self, ReservationError> {
+        Self::try_with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
     }
 
-    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة.
-    pub fn with_max_keys(_initial_balance: u64, _max_keys: usize) -> Self {
-        todo!("أكمل IdempotentReservationGuard::with_max_keys وفق المواصفة")
+    /// ينشئ حارسًا برصيد أولي وسقف صريح (`>= 1`) لعدد المفاتيح المخزَّنة دون `panic!`.
+    pub fn try_with_max_keys(
+        _initial_balance: u64,
+        _max_keys: usize,
+    ) -> Result<Self, ReservationError> {
+        let _ = (
+            KeyBlinder::<ReservationKeyDomain>::try_new,
+            BoundedTtlStore::<BlindedKey<ReservationKeyDomain>, u64>::new,
+            OverflowPolicy::EvictSoonest,
+        );
+        todo!(
+            "أكمل IdempotentReservationGuard::try_with_max_keys بتعمية KeyBlinder وBoundedTtlStore"
+        )
     }
 
     /// يحجز مبلغًا بشكل ذرّي مع ضمان التكافؤ ومنع الخصم المزدوج وتجاوز الحد.
@@ -433,11 +453,31 @@ impl IdempotentReservationGuard {
         _idempotency_key: &str,
         _amount: u64,
     ) -> Result<ReservationOutcome, ReservationError> {
+        let _ = (&self.blinder, &self.state);
         todo!("أكمل IdempotentReservationGuard::reserve وفق المواصفة")
     }
 
     /// يعيد الرصيد المتبقي الحالي.
     pub fn remaining(&self) -> Result<u64, ReservationError> {
         todo!("أكمل IdempotentReservationGuard::remaining وفق المواصفة")
+    }
+}
+
+impl ZeroizeOnDrop for IdempotentReservationGuard {}
+
+impl Drop for IdempotentReservationGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.seen_keys.clear();
+        }
+    }
+}
+
+impl fmt::Debug for IdempotentReservationGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdempotentReservationGuard")
+            .field("blinder", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .finish()
     }
 }

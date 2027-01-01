@@ -8,14 +8,21 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Borrow;
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
 use secret_primitives::{CtDigest32, SecretKeyBytes, SecretString};
-use ttl_store::AtomicMonotonicWatermark;
+use ttl_store::{AtomicMonotonicWatermark, OverflowPolicy, TtlEntry, keyed::KeyedTtlStore};
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+ttl_store::define_key_domains! {
+    /// نطاق معرّفات مفاتيح API (`key_id`) في `ex-05-web-db::api_keys`.
+    pub(crate) ApiKeyDomain => b"ex05.api_keys.key_id",
+}
+
+/// مفتاح الفلفل الخادمي (`32` بايت) المغلَّف بالتصفير التلقائي عند الإسقاط (`ZeroizeOnDrop`).
+pub type ApiKeyPepper = SecretKeyBytes<32>;
 
 mod crypto;
 
@@ -104,6 +111,8 @@ pub enum ApiKeyError {
     MissingScope,
     /// امتلأت سعة المخزن (`len >= max_entries`).
     CapacityExceeded,
+    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تهيئة مخزن مفاتيح API.
+    RngUnavailable,
     /// تجاوز حساب موعد انتهاء نافذة السماح حدود `u64::MAX` (فيضان زمني).
     ClockOverflow,
 }
@@ -358,13 +367,26 @@ impl fmt::Debug for IssuedApiKey {
     }
 }
 
-/// مخزن مفاتيح API محدود السعة يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي
+/// مخزن مفاتيح API محدود السعة فوق [`KeyedTtlStore`] بمفاتيح مُعمّاة (`BlindedKey<ApiKeyDomain>`)،
+/// يدعم التحقق **MAC-first** بزمن ثابت وتقليم المنتهي بزمن `O(k log n)`
 /// وحماية العلامة المائية الرتيبة (`AtomicMonotonicWatermark`) وتدوير المفاتيح بلا توقف.
 pub struct ApiKeyStore {
-    pepper: SecretKeyBytes<32>,
-    records: HashMap<Arc<str>, ApiKeyRecord>,
+    pepper: ApiKeyPepper,
+    records: KeyedTtlStore<ApiKeyDomain, ApiKeyRecord>,
     max_entries: usize,
     clock_watermark: AtomicMonotonicWatermark,
+}
+
+impl ZeroizeOnDrop for ApiKeyStore {}
+
+impl fmt::Debug for ApiKeyStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiKeyStore")
+            .field("pepper", &"[REDACTED]")
+            .field("max_entries", &self.records.max_entries())
+            .field("record_count", &self.records.len())
+            .finish()
+    }
 }
 
 impl Drop for ApiKeyStore {
@@ -374,31 +396,31 @@ impl Drop for ApiKeyStore {
     }
 }
 
-impl ZeroizeOnDrop for ApiKeyStore {}
-
-impl fmt::Debug for ApiKeyStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ApiKeyStore")
-            .field("pepper", &"[REDACTED]")
-            .field("record_count", &self.records.len())
-            .field("max_entries", &self.max_entries)
-            .finish()
-    }
-}
-
 impl ApiKeyStore {
-    /// ينشئ مخزن مفاتيح محميًا بمفتاح فلفل (`pepper`) وسقف السعة الافتراضي ([`DEFAULT_MAX_API_KEYS`]).
-    pub fn new(pepper: [u8; 32]) -> Self {
-        Self::with_capacity(pepper, DEFAULT_MAX_API_KEYS)
-    }
-
-    /// ينشئ مخزن مفاتيح محميًا بمفتاح فلفل (`pepper`) وسقف سعة صريح (`max_entries`).
-    pub fn with_capacity(pepper: [u8; 32], max_entries: usize) -> Self {
-        Self {
-            pepper: SecretKeyBytes::new(pepper),
-            records: HashMap::new(),
+    /// ينشئ مخزن مفاتيح محميًا بمفتاح فلفل (`pepper`) وسقف سعة صريح (`max_entries`) تحت سياسة [`OverflowPolicy::RejectOnFull`].
+    pub fn try_with_capacity(
+        pepper: ApiKeyPepper,
+        max_entries: usize,
+    ) -> Result<Self, ApiKeyError> {
+        Ok(Self {
+            pepper,
+            records: KeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
+                .map_err(|_| ApiKeyError::RngUnavailable)?,
             max_entries,
             clock_watermark: AtomicMonotonicWatermark::new(),
+        })
+    }
+
+    /// ينشئ مخزن مفاتيح محميًا بمفتاح فلفل (`pepper`) وسقف السعة الافتراضي ([`DEFAULT_MAX_API_KEYS`]) دون `panic!`.
+    pub fn try_new(pepper: ApiKeyPepper) -> Result<Self, ApiKeyError> {
+        Self::try_with_capacity(pepper, DEFAULT_MAX_API_KEYS)
+    }
+
+    #[doc(hidden)]
+    pub fn with_capacity(pepper: [u8; 32], max_entries: usize) -> Self {
+        match Self::try_with_capacity(ApiKeyPepper::new(pepper), max_entries) {
+            Ok(store) => store,
+            Err(_) => unreachable!("OS CSPRNG unavailable in test harness"),
         }
     }
 
@@ -452,14 +474,10 @@ impl ApiKeyStore {
         if secret.len() < MIN_SECRET_CHARS {
             return Err(ApiKeyError::WeakSecret);
         }
-        let current_len = self.records.len();
         let shared_key_id: Arc<str> = Arc::from(key_id);
-        match self.records.entry(Arc::clone(&shared_key_id)) {
-            Entry::Occupied(_) => Err(ApiKeyError::DuplicateKeyId),
-            Entry::Vacant(vacant) => {
-                if current_len >= self.max_entries {
-                    return Err(ApiKeyError::CapacityExceeded);
-                }
+        match self.records.entry(key_id) {
+            TtlEntry::Occupied(_) => Err(ApiKeyError::DuplicateKeyId),
+            TtlEntry::Vacant(vacant) => {
                 let env_str = env_prefix.as_str();
                 let digest = CtDigest32::new(educational_keyed_digest(
                     self.pepper.as_bytes(),
@@ -467,14 +485,19 @@ impl ApiKeyStore {
                     key_id,
                     secret,
                 ));
-                vacant.insert(ApiKeyRecord {
+                let record = ApiKeyRecord {
                     key_id: shared_key_id,
                     owner_id: owner_id.to_string(),
                     env_prefix,
                     digest,
                     scopes: scopes.iter().cloned().collect(),
                     status: ApiKeyStatus::Active { expires_at_unix },
-                });
+                };
+                match expires_at_unix {
+                    Some(exp) => vacant.insert(record, exp),
+                    None => vacant.insert_permanent(record),
+                }
+                .map_err(|_| ApiKeyError::CapacityExceeded)?;
                 Ok(IssuedApiKey::from_secret(SecretString::new(format!(
                     "{env_str}_{key_id}_{secret}"
                 ))))

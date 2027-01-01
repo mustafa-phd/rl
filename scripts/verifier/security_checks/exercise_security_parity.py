@@ -314,6 +314,54 @@ def _verify_l5_l6_hardening_parity(repo_root: pathlib.Path, errors: List[str], s
                 errors.append(f"{rel}: security-parity lint: `RefreshTokenStore/JtiRevocationStore` must use `MonotonicKeyedTtlStore`, `ZeroizeOnDrop`, and checked `ClockOverflow`")
 
 
+def _has_pub_inherent_method(sym_idx: object, owner_ty: str, method_name: str) -> bool:
+    return any(
+        not fn.in_cfg_test and not fn.in_trait_impl and fn.visibility == "pub"
+        and (fn.owner or "").split("<", 1)[0].rsplit("::", 1)[-1].strip() == owner_ty and fn.name == method_name
+        for fn in getattr(sym_idx, "functions", ())
+    )
+
+
+def _verify_l5_l6_shared_primitives_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    scoped_crates: Optional[set[str]] = None,
+) -> None:
+    """Enforce shared `ttl-store` primitives and fallible CSPRNG constructors in L5/L6 starter labs."""
+    snap = get_active_snapshot(repo_root)
+    rel_of = lambda p: snap.rel_posix(p) if snap is not None else snapshot_rel_posix(p, repo_root)
+    if scoped_crates is None or "ex-06-web-security" in scoped_crates:
+        ssrf_rs = repo_root / "exercises" / "ex-06-web-security" / "src" / "protocol_dos" / "ssrf_graphql.rs"
+        if snapshot_is_file(ssrf_rs):
+            rel, idx = rel_of(ssrf_rs), get_rust_symbol_index(ssrf_rs)
+            code = lex_rust2024_via_audit(snapshot_read_text(ssrf_rs)).masked_code
+            if any(not st.in_cfg_test and st.name == "IdempotentReservationGuard" for st in idx.structs):
+                ref_rs = repo_root / "examples" / "level-06-web-security" / "src" / "protocol" / "concurrency.rs"
+                ref_code = lex_rust2024_via_audit(snapshot_read_text(ref_rs)).masked_code if snapshot_is_file(ref_rs) else "KeyBlinder BoundedTtlStore"
+                req_prims = [p for p in ("KeyBlinder", "BoundedTtlStore") if p in ref_code]
+                if any(p not in code for p in req_prims) or _struct_has_field_prefix(idx, "seen_keys", "HashMap<") or _struct_has_field_prefix(idx, "key_order", "VecDeque<") or not _has_non_test_drop_impl(idx, "IdempotentReservationGuard") or "ZeroizeOnDrop" not in code:
+                    errors.append(f"{rel}: security-parity lint: `IdempotentReservationGuard` must use `KeyBlinder`, `BoundedTtlStore`, `Drop`, and `ZeroizeOnDrop` (not raw `HashMap`/`VecDeque`)")
+                if "RngUnavailable" in code and not (_has_pub_inherent_method(idx, "IdempotentReservationGuard", "try_new") and _has_pub_inherent_method(idx, "IdempotentReservationGuard", "try_with_max_keys")):
+                    errors.append(f"{rel}: security-parity lint: `IdempotentReservationGuard` defines `RngUnavailable` and must expose fallible `try_new` and `try_with_max_keys` constructors")
+    if scoped_crates is None or "ex-05-web-db" in scoped_crates:
+        api_rs = repo_root / "exercises" / "ex-05-web-db" / "src" / "api_keys.rs"
+        if snapshot_is_file(api_rs):
+            rel, idx = rel_of(api_rs), get_rust_symbol_index(api_rs)
+            code = lex_rust2024_via_audit(snapshot_read_text(api_rs)).masked_code
+            if any(not st.in_cfg_test and st.name == "ApiKeyStore" for st in idx.structs):
+                ref_api = repo_root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+                if ((not snapshot_is_file(ref_api)) or "KeyedTtlStore" in lex_rust2024_via_audit(snapshot_read_text(ref_api)).masked_code) and ("KeyedTtlStore" not in code or _struct_has_field_prefix(idx, "records", "HashMap<")):
+                    errors.append(f"{rel}: security-parity lint: `ApiKeyStore` must use `KeyedTtlStore` instead of raw `HashMap`")
+                if "RngUnavailable" not in code or not (_has_pub_inherent_method(idx, "ApiKeyStore", "try_new") and _has_pub_inherent_method(idx, "ApiKeyStore", "try_with_capacity")):
+                    errors.append(f"{rel}: security-parity lint: `ApiKeyStore` must define `RngUnavailable` and expose fallible `try_new` and `try_with_capacity` constructors")
+        jwks_rs = repo_root / "exercises" / "ex-05-web-db" / "src" / "auth_tokens_jwks.rs"
+        if snapshot_is_file(jwks_rs):
+            rel, idx = rel_of(jwks_rs), get_rust_symbol_index(jwks_rs)
+            code = lex_rust2024_via_audit(snapshot_read_text(jwks_rs)).masked_code
+            if any(not st.in_cfg_test and st.name == "JwksCache" for st in idx.structs) and ("MonotonicWatermark" not in code or _struct_has_field_prefix(idx, "last_refresh_unix", "Option<u64>")):
+                errors.append(f"{rel}: security-parity lint: `JwksCache` must track cooldown with `MonotonicWatermark` (not plain `last_refresh_unix: Option<u64>`)")
+
+
 def verify_exercise_security_parity(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -352,6 +400,7 @@ def verify_exercise_security_parity(
             _verify_ex05_api_keys_parity(ex05_src, repo_root, errors)
 
     _verify_l5_l6_hardening_parity(repo_root, errors, scoped_crates)
+    _verify_l5_l6_shared_primitives_parity(repo_root, errors, scoped_crates)
 
     if scoped_crates is None or "ex-09-constant-time" in scoped_crates:
         _verify_ex09_token_lifetime_parity(repo_root, errors)

@@ -211,10 +211,12 @@ fn pae_digest_binds_env_prefix_and_prevents_concatenation_ambiguity() {
 fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyRecord>();
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyStore>();
+    rl_test_utils::assert_zeroize_on_drop::<ApiKeyPepper>();
     rl_test_utils::assert_zeroize_on_drop::<CtDigest32>();
     rl_test_utils::assert_zeroize_on_drop::<IssuedApiKey>();
+    assert_ne!(ApiKeyError::RngUnavailable, ApiKeyError::CapacityExceeded);
 
-    let mut store = ApiKeyStore::with_capacity([0xA5; 32], 2);
+    let mut store = ApiKeyStore::try_with_capacity(ApiKeyPepper::new([0xA5; 32]), 2).unwrap();
     assert_eq!(store.max_entries(), 2);
     let key = store
         .issue(
@@ -234,6 +236,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     assert!(store_dbg.contains("record_count: 1"));
     assert!(store_dbg.contains("max_entries: 2"));
     assert!(!store_dbg.contains("165"));
+    assert!(!store_dbg.contains("k-01"));
     assert!(!store_dbg.contains(SECRET_V1));
 
     assert!(ct_digest_eq(&[0x11; 32], &[0x11; 32]));
@@ -349,7 +352,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
 
 #[test]
 fn rotate_with_grace_supports_dual_key_window_and_rejects_invalid_rotations() {
-    let mut store = ApiKeyStore::new([0x5A; 32]);
+    let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0x5A; 32])).unwrap();
     for bad_id in ["", "k:01", "k_01", "k 01"] {
         assert_eq!(
             store
