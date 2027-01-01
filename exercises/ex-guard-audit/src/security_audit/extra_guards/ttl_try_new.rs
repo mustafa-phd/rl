@@ -3,6 +3,8 @@
 //! `KeyBlinder::try_new`, and any `Type::try_new`) unwrapped via `.unwrap()`,
 //! `.expect()`, or `.unwrap_unchecked()` either directly or through local bindings.
 
+use std::borrow::Cow;
+
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
 use syn::{Block, Expr, ImplItem, Item, Pat, Stmt, TraitItem};
 
@@ -48,10 +50,13 @@ fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<String> {
     }
 }
 
-fn lookup_ttl_binding(bindings: &[(String, Option<String>)], ident: &syn::Ident) -> Option<String> {
+fn lookup_ttl_binding<'a>(
+    bindings: &'a [(String, Option<String>)],
+    ident: &syn::Ident,
+) -> Option<&'a str> {
     for (name, val) in bindings.iter().rev() {
         if ident == name {
-            return val.clone();
+            return val.as_deref();
         }
     }
     None
@@ -99,7 +104,10 @@ fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<String>)>) {
     }
 }
 
-fn expr_ttl_try_new_source(expr: &Expr, bindings: &[(String, Option<String>)]) -> Option<String> {
+fn expr_ttl_try_new_source<'a>(
+    expr: &Expr,
+    bindings: &'a [(String, Option<String>)],
+) -> Option<Cow<'a, str>> {
     let mut cur = expr;
     loop {
         match cur {
@@ -117,9 +125,10 @@ fn expr_ttl_try_new_source(expr: &Expr, bindings: &[(String, Option<String>)]) -
                 return ep
                     .path
                     .get_ident()
-                    .and_then(|id| lookup_ttl_binding(bindings, id));
+                    .and_then(|id| lookup_ttl_binding(bindings, id))
+                    .map(Cow::Borrowed);
             }
-            _ => return expr_is_ttl_try_new_call(cur),
+            _ => return expr_is_ttl_try_new_call(cur).map(Cow::Owned),
         }
     }
 }
@@ -142,7 +151,8 @@ fn scan_ttl_try_new_in_block(
                 let src = loc
                     .init
                     .as_ref()
-                    .and_then(|i| expr_ttl_try_new_source(&i.expr, bindings));
+                    .and_then(|i| expr_ttl_try_new_source(&i.expr, bindings))
+                    .map(Cow::into_owned);
                 if let Some((ident, _)) = pat_single_ident(&loc.pat) {
                     bindings.push((ident.to_string(), src));
                 } else {
@@ -281,7 +291,7 @@ fn scan_ttl_try_new_in_expr(
             if let Expr::Path(ep) = assign.left.as_ref()
                 && let Some(ident) = ep.path.get_ident()
             {
-                let src = expr_ttl_try_new_source(&assign.right, bindings);
+                let src = expr_ttl_try_new_source(&assign.right, bindings).map(Cow::into_owned);
                 bindings.push((ident.to_string(), src));
             }
         }

@@ -220,7 +220,9 @@ impl FencedTaskCoordinator {
             &self.committed,
             self.max_committed,
         );
-        todo!("تحقق من التسييج بالدورة ونصاب الأغلبية وعدم التكرار وسقف max_committed في السجل الحتمي")
+        todo!(
+            "تحقق من التسييج بالدورة ونصاب الأغلبية وعدم التكرار وسقف max_committed في السجل الحتمي"
+        )
     }
 }
 

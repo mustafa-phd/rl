@@ -508,6 +508,7 @@ fn check_realistic_finding_and_branching_audits() {
     assert!(!slsa_findings.is_empty(), "expected slsa findings");
     json_ndjson_alloc_budgets::check_zero_alloc_hot_paths();
     json_ndjson_alloc_budgets::check_json_mini_and_ndjson_render_budgets();
+    json_ndjson_alloc_budgets::check_hotpath_zero_clone_audit_budgets();
 }
 
 rl_alloc_counter::allocation_budget_suite! {

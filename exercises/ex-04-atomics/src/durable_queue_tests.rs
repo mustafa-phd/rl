@@ -10,8 +10,11 @@ fn parsed_durable_queue() -> ex_guard_kit::ParsedSource {
 #[test]
 fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
     let ast = parsed_durable_queue();
-    ast.assert_non_exhaustive("src/durable_queue.rs", &["LeaseAckError", "LeaseClaimError"])
-        .expect("حارس #[non_exhaustive] على LeaseAckError و LeaseClaimError");
+    ast.assert_non_exhaustive(
+        "src/durable_queue.rs",
+        &["LeaseAckError", "LeaseClaimError"],
+    )
+    .expect("حارس #[non_exhaustive] على LeaseAckError و LeaseClaimError");
 
     let mut tracker = FencedLeaseTracker::new();
     let mut foreign_tracker = FencedLeaseTracker::new();

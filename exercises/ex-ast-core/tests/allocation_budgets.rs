@@ -207,12 +207,63 @@ fn check_stack_ident_buf_helpers() {
     assert_eq!(overflow_stripped_buf, long_raw_body);
 }
 
+#[cfg(feature = "taint")]
+fn check_taint_closure_invoke_shadowing_budget() {
+    let sample = r#"
+        fn apply_cb<F: FnOnce()>(cb: F) {
+            let (s0, s1, s2, s3, s4, s5, s6, s7, s8, s9) = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+            let _ = (s0, s1, s2, s3, s4, s5, s6, s7, s8, s9);
+            let alias = cb;
+            alias();
+        }
+        fn shadow_cb<F: FnOnce()>(cb: F) {
+            let (s0, s1, s2, s3, s4, s5, s6, s7, cb) = (0, 1, 2, 3, 4, 5, 6, 7, || {});
+            let _ = (s0, s1, s2, s3, s4, s5, s6, s7);
+            cb();
+        }
+        pub fn driver_live() {
+            apply_cb(|| {
+                target_sink();
+            });
+        }
+        pub fn driver_shadowed() {
+            shadow_cb(|| {
+                target_sink();
+            });
+        }
+    "#;
+    let parsed = ParsedSource::parse(sample).expect("parse closure_invoke sample");
+    let live_body = parsed.fn_body("driver_live").expect("driver_live fn_body");
+    let shadowed_body = parsed
+        .fn_body("driver_shadowed")
+        .expect("driver_shadowed fn_body");
+    let (live_hit, shadowed_hit) = ALLOC.assert_max_allocs(
+        "taint_closure_invoke_multi_shadow_warm",
+        AllocDelta::new(256, 32),
+        || {
+            let live = live_body.contains_reachable_call_in_source(&parsed, "target_sink");
+            let shadowed = shadowed_body.contains_reachable_call_in_source(&parsed, "target_sink");
+            (live, shadowed)
+        },
+    );
+    assert!(
+        live_hit,
+        "expected target_sink inside non-shadowed closure helper to be reachable"
+    );
+    assert!(
+        !shadowed_hit,
+        "expected target_sink inside shadowed closure helper to be unreachable"
+    );
+}
+
 rl_alloc_counter::allocation_budget_suite! {
     harness_main {
     check_shared_ident_and_taxonomy();
     check_stack_ident_buf_helpers();
     check_ast_unwrappers();
     let _parsed = check_parsed_and_type_resolver();
+    #[cfg(feature = "taint")]
+    check_taint_closure_invoke_shadowing_budget();
 
     println!("ex-ast-core allocation_budgets: all checks passed.");
 }
