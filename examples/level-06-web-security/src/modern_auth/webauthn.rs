@@ -376,7 +376,10 @@ impl WebAuthnVerifier {
 
     ttl_store::delegate_monotonic_ttl_store! {
         watermark(self.pending_challenges);
-        prune_expired(self.pending_challenges as prune_expired_challenges);
+        prune_expired(
+            self.pending_challenges as prune_expired_challenges,
+            horizon: DEFAULT_CHALLENGE_TTL_SECS
+        );
         len(self.pending_challenges as pending_challenges_len);
     }
 
@@ -548,5 +551,36 @@ impl WebAuthnVerifier {
             .stage(effective_now)
             .commit_watermark();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_expired_challenges_preserves_watermark_on_far_future_timestamp() {
+        let mut verifier = WebAuthnVerifier::try_new(
+            "https://app.example.com",
+            compute_rp_id_hash("app.example.com"),
+        )
+        .expect("valid origin must initialize verifier");
+        let uv = UserVerificationRequirement::Required;
+        verifier
+            .issue_challenge_at("c1", 42, uv, 1_000, DEFAULT_CHALLENGE_TTL_SECS)
+            .expect("initial challenge must succeed");
+        assert_eq!(verifier.prune_expired_challenges(u64::MAX - 5), 0);
+        assert_eq!(verifier.watermark(), Some(1_000));
+        assert_eq!(verifier.pending_challenges_len(), 1);
+        verifier
+            .issue_challenge_at("c2", 42, uv, 1_001, DEFAULT_CHALLENGE_TTL_SECS)
+            .expect("subsequent issue_challenge_at must succeed");
+        assert_eq!(verifier.watermark(), Some(1_001));
+        assert_eq!(verifier.pending_challenges_len(), 2);
+        assert_eq!(
+            verifier.prune_expired_challenges(1_000 + DEFAULT_CHALLENGE_TTL_SECS),
+            1
+        );
+        assert_eq!(verifier.pending_challenges_len(), 1);
     }
 }
