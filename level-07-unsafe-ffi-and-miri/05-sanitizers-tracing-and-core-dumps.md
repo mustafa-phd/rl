@@ -241,11 +241,11 @@ println!("valid={:?}, overflow={:?}", check_range(4, 1, 2), check_range(4, usize
 في Safe Rust لا تحتاج إلى `TSan` لاكتشاف سباق بيانات بسيط، لأن مشاركة `RefCell<u32>` (`!Sync`) عبر `Arc` بين خيطين تُرفض وقت الترجمة (`E0277`):
 
 ```rust
+// ❌ مشاركة RefCell (ليس Sync) بين خيطين: Rust تمنع سباق البيانات وقت الترجمة
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::thread;
 
-// ❌ مشاركة RefCell (ليس Sync) بين خيطين: Rust تمنع سباق البيانات وقت الترجمة
 let shared = Arc::new(RefCell::new(0u32));
 let clone = Arc::clone(&shared);
 thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`

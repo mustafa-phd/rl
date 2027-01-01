@@ -378,3 +378,114 @@ needles = ["static SAFE_REQUESTS: AtomicU64", "unsafe fn bump_raw()"]
 wrapper = "run_fn_return"
 return_expr = "(SAFE_REQUESTS.load(Ordering::Relaxed), raw)"
 return_ty = "(u64, u32)"
+
+[[snippet]]
+module = "l71_nonnull_niche_and_mut"
+lesson = "01-raw-pointers-and-soundness.md"
+needles = ["assert_eq!(size_of::<Option<NonNull<u64>>>()", "println!(\"nonnull_num={num}\");"]
+wrapper = "run_fn_return"
+return_expr = "num"
+return_ty = "u64"
+
+[[snippet]]
+module = "l72_shared_view_send_sync"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["pub struct SharedView<'a, T>", "println!(\"send={sent}, sync={shared}\");"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "use std::thread;"
+
+[[snippet]]
+module = "l72_pinned_sensor_frame"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct PinnedSensorFrame {", "assert_eq!(unsafe { *peak.as_ptr() }, 47);"]
+wrapper = "run_fn_return"
+return_expr = "frame.as_ref().peak_ptr.get().is_some()"
+return_ty = "bool"
+
+[[snippet]]
+module = "l72_pinned_val_rc_clone"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["struct PinnedVal {", "println!(\"pinned_value={value}\");"]
+wrapper = "run_fn_return"
+return_expr = "value"
+return_ty = "i32"
+
+[[snippet]]
+module = "l72_shared_tag_send_sync"
+lesson = "02-aliasing-and-stacked-borrows.md"
+needles = ["pub struct SharedTag<'a, T>", "println!(\"send_tag={sent_tag}, sync_tag={shared_tag}\");"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "use std::thread;"
+
+[[snippet]]
+module = "l73_packet_meta_main"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["struct PacketMeta {", "println!(\"status={}, text={text}\", meta.status);"]
+auto_pub_crate = true
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (c_int, String)"],
+  ["println!(\"status={}, text={text}\", meta.status);", "println!(\"status={}, text={text}\", meta.status);\n    (meta.status, text.to_owned())"],
+]
+
+[[snippet]]
+module = "l73_extern_libc_abs"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["fn abs(input: c_int) -> c_int;", "println!(\"abs={positive}\");"]
+wrapper = "run_fn_return"
+return_expr = "positive"
+return_ty = "std::ffi::c_int"
+
+[[snippet]]
+module = "l73_ffi_invoke_callback_demo"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["pub extern \"C\" fn ffi_invoke_callback(", "extern \"C-unwind\" fn panic_cb("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ok = ffi_invoke_callback("
+replacements = [
+  ["#[unsafe(no_mangle)]\n", ""],
+]
+
+[[snippet]]
+module = "l73_opaque_timer_guard"
+lesson = "03-c-ffi-and-abi.md"
+needles = ["struct OpaqueTimer {", "struct TimerGuard("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(size_of::<Option<TimerGuard>>(),"
+
+[[snippet]]
+module = "l74_alloc_aligned64"
+lesson = "04-custom-allocators-and-miri.md"
+needles = ["fn alloc_aligned64<T>() -> NonNull<T>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let ptr = alloc_aligned64::<u64>();"
+
+[[snippet]]
+module = "l76_export_name_clamp_pct"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["#[unsafe(export_name = \"rl_clamp_pct\")]", "safe fn rl_clamp_pct("]
+auto_pub_crate = true
+replacements = [
+  ["fn main()", "pub(crate) fn main() -> (c_int, c_int)"],
+  ["println!(\"input={raw_input}, clamped={clamped}\");", "println!(\"input={raw_input}, clamped={clamped}\");\n    (raw_input, clamped)"],
+]
+
+[[snippet]]
+module = "l76_link_name_add_saturating"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["#[unsafe(export_name = \"rl_add_saturating_c\")]", "safe fn add_saturating_c("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"sat={}\", add_saturating_c("
+
+[[snippet]]
+module = "l76_unsafe_extern_abs_strlen"
+lesson = "06-rust-2024-edition-features.md"
+needles = ["unsafe fn strlen(c_str: *const c_char) -> usize;", "println!(\"mag={mag} | c_len={c_len}\");"]
+wrapper = "run_fn_return"
+return_expr = "(mag, c_len)"
+return_ty = "(std::ffi::c_int, usize)"

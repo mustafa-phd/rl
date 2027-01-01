@@ -205,6 +205,7 @@ assert_eq!(mfa_ticket.account_id(), 7);
 عندما يطلب مسار إعادة تعيين `MFA` النوع `ActionTicket<MfaReset>` تحديدًا، يوقف المترجم أي محاولة لتمرير `ActionTicket<InviteAccept>` بخطأ **`E0308`**:
 
 ```rust
+// ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
 use std::marker::PhantomData;
 
 struct InviteAccept;
@@ -219,7 +220,6 @@ fn redeem_mfa_reset(ticket: ActionTicket<MfaReset>) {
 }
 
 let invite_ticket: ActionTicket<InviteAccept> = ActionTicket { _kind: PhantomData };
-// ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
 redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`
 ```
 

@@ -471,3 +471,171 @@ replacements = [
 module = "l54_ext_ammonia_sanitize_demo"
 lesson = "04-templates-uploads-and-sessions.md"
 needles = ["pub fn sanitize_demo() -> String", "ammonia::clean(raw)"]
+
+[[snippet]]
+module = "l51_idempotency_charge"
+lesson = "01-web-apis-axum-hyper-reqwest.md"
+needles = ["type IdempotencyStore =", "fn charge("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut store = IdempotencyStore::new();"
+
+[[snippet]]
+module = "l51b_prefix_layer_try_new"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["struct PrefixLayer(String);", "fn try_new("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(PrefixLayer::try_new("
+
+[[snippet]]
+module = "l51b_gate_per_route_vs_server"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["struct Gate {", "fn enter(&mut self)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut route_a_gate ="
+
+[[snippet]]
+module = "l51b_grpc_limits_const"
+lesson = "01b-grpc-tonic-and-tower-middleware.md"
+needles = ["mod grpc_limits {", "pub struct GrpcWebDecodeLimits"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(grpc_limits::limits("
+
+[[snippet]]
+module = "l51c_fragment_has_cycle"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["type FragmentGraph<'a>", "fn has_cycle<'a>("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let graph: FragmentGraph ="
+
+[[snippet]]
+module = "l51c_load_batch_cache"
+lesson = "01c-graphql-in-rust-and-security.md"
+needles = ["type UserStore =", "fn load_batch("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let db = UserStore::from("
+
+[[snippet]]
+module = "l52_pool_and_lock_guards"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["struct PoolGuard<'a>", "struct LockGuard<'a>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let active_slots = Cell::new(0usize);"
+
+[[snippet]]
+module = "l52_acid_write_tx"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["struct AcidWriteTx<'a>", "fn finalize_commit("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut committed_rows = Vec::new();"
+
+[[snippet]]
+module = "l52_conn_quota"
+lesson = "02-databases-sqlx-libsql-diesel.md"
+needles = ["enum PoolCheckoutError", "struct ConnQuota"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut quota = ConnQuota"
+
+[[snippet]]
+module = "l53_parse_claims"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["enum ClaimsParseError", "fn parse_claims("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"ok={:?}\", parse_claims("
+
+[[snippet]]
+module = "l53_revocation_guard"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["pub enum RevocationError", "pub struct RevocationGuard"]
+
+[[snippet]]
+module = "l53_oidc_validation_policy"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["mod oidc_policy {", "pub struct OidcValidationPolicy"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "use oidc_policy::{OidcError, OidcValidationPolicy};"
+
+[[snippet]]
+module = "l53_refresh_token_rotation"
+lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
+needles = ["let mut cur = \"rt_1\";", "reuse_detected_revoked_all"]
+wrapper = "run_fn_return"
+return_ty = "String"
+return_expr = "out"
+replacements = [
+  ["println!(\"{} | {} | {}\", rotate(\"forged\", \"rt_x\"), rotate(\"rt_1\", \"rt_2\"), rotate(\"rt_1\", \"rt_3\"));", "let out = format!(\"{} | {} | {}\", rotate(\"forged\", \"rt_x\"), rotate(\"rt_1\", \"rt_2\"), rotate(\"rt_1\", \"rt_3\"));"],
+]
+
+[[snippet]]
+module = "l53b_parse_key_env_prefix"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["enum EnvPrefix {", "fn parse_key("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!(\"live={:?}\", parse_key("
+
+[[snippet]]
+module = "l53b_rotate_status"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["enum RotateKeyError {", "fn rotate_status("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let active = rotate_status("
+
+[[snippet]]
+module = "l53b_extract_and_redact_bearer"
+lesson = "03b-api-keys-and-modern-access-methods.md"
+needles = ["enum BearerParseError {", "fn extract_and_redact_bearer("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let redacted = extract_and_redact_bearer("
+
+[[snippet]]
+module = "l54_cookie_and_session_rotation"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["enum CookieError {", "fn build_set_cookie("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (_key, mut sessions) ="
+
+[[snippet]]
+module = "l54_save_avatar_upload"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["enum AvatarUploadError {", "fn save_avatar("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let png ="
+
+[[snippet]]
+module = "l54_public_post_and_auth_redaction"
+lesson = "04-templates-uploads-and-sessions.md"
+needles = ["struct PublicPostView {", "fn can_edit_post("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let post = PublicPostView"
+
+[[snippet]]
+module = "l5_adv_build_bounded_snapshot"
+lesson = "advanced-hardening.md"
+needles = ["enum RefreshError {", "fn build_bounded_snapshot<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut active = build_bounded_snapshot("
+
+[[snippet]]
+module = "l5_adv_try_insert_bounded"
+lesson = "advanced-hardening.md"
+needles = ["enum BoundedInsertError {", "fn try_insert_bounded("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut keys = vec![\"k1\"];"

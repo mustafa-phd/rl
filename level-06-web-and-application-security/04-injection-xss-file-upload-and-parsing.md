@@ -199,6 +199,7 @@ assert_eq!(
 عندما تفرض دالة بناء الاستعلام النوع المغلق `SortColumn` بدل `&str`، يوقف المترجم تمرير أي نص خام بخطأ **`E0308`**:
 
 ```rust
+// ❌ محاولة تمرير مدخل المستخدم النصي مباشرة بدل تحويله عبر قائمة بيضاء
 enum SortColumn {
     CreatedAt,
     Price,
@@ -210,7 +211,6 @@ fn build_order_clause(column: SortColumn) -> &'static str {
     }
 }
 let user_sort = String::from("created_at; SELECT pg_sleep(5)--");
-// ❌ محاولة تمرير مدخل المستخدم النصي مباشرة بدل تحويله عبر قائمة بيضاء
 let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `String`
 ```
 

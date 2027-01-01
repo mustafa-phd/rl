@@ -408,6 +408,7 @@ assert_eq!(auth_flow::perform_key_rotation(&step_up), "signing key rotated");
 لو حاول مطوّر استدعاء العملية الإدارية الحساسة بجلسة لم تجتز `MFA` بعد، يرفض مترجم Rust الشيفرة فورًا بخطأ **`E0308`** قبل تشغيل الخادم أصلًا:
 
 ```rust
+// ❌ محاولة تخطّي خطوة MFA وتمرير جلسة Primary مباشرة للعملية الحساسة
 use std::marker::PhantomData;
 
 struct Primary;
@@ -422,7 +423,6 @@ fn perform_privileged_action(session: &ElevatedSession<StepUp>) {
 }
 
 let primary_session: ElevatedSession<Primary> = ElevatedSession { _tier: PhantomData };
-// ❌ محاولة تخطّي خطوة MFA وتمرير جلسة Primary مباشرة للعملية الحساسة
 perform_privileged_action(&primary_session); // E0308: expected `&ElevatedSession<StepUp>`
 ```
 

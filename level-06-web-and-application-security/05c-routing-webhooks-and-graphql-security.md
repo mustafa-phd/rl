@@ -510,6 +510,7 @@ assert_eq!(authz::can_read(&admin, None, 42), Decision::Deny);
 بفضل إغلاق حقول `ActorContext` داخل `mod authz`، يرفض المترجم أي محاولة خارجية لصكّ هوية مشرف مباشرةً:
 
 ```rust
+// ❌ محاولة تزوير هوية مشرف مباشرةً تتوقف وقت الترجمة!
 mod authz {
     #[derive(Clone, Copy)]
     pub enum Role {
@@ -520,7 +521,6 @@ mod authz {
         role: Role,
     }
 }
-// ❌ محاولة تزوير هوية مشرف مباشرةً تتوقف وقت الترجمة!
 let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 // E0451: field `id` is private
 ```

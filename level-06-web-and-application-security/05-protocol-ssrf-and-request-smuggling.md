@@ -215,12 +215,12 @@ fn main() {
 عندما تشترط طبقة الشبكة نوعًا مثبّتًا `PinnedPublicEndpoint` بدل `&str`، يوقف المترجم تمرير رابط المستخدم الخام قبل التشغيل:
 
 ```rust
+// ❌ تمرير رابط المستخدم النصي مباشرة دون Resolve-Once + IP Check
 struct PinnedPublicEndpoint(std::net::SocketAddr);
 fn dispatch_webhook(endpoint: PinnedPublicEndpoint) {
     let _ = endpoint;
 }
 let user_url = "http://169.254.169.254/latest/meta-data/";
-// ❌ تمرير رابط المستخدم النصي مباشرة دون Resolve-Once + IP Check
 dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&str`
 ```
 

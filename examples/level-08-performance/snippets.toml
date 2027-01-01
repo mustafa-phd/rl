@@ -393,3 +393,107 @@ return_ty = "(Option<usize>, Option<usize>)"
 replacements = [
   ["#![forbid(unsafe_code)]\n", ""],
 ]
+
+[[snippet]]
+module = "l81_audit_footer_packed"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["struct AuditFooter {", "write_unaligned(&raw mut footer.crc32"]
+wrapper = "run_fn_return"
+return_expr = "(footer.version, crc, std::mem::size_of::<AuditFooter>())"
+return_ty = "(u8, u32, usize)"
+
+[[snippet]]
+module = "l81_dma_desc_compact"
+lesson = "01-memory-layout-and-cache-locality.md"
+needles = ["struct DmaDescRaw {", "struct DmaDescCompact {"]
+wrapper = "run_fn_return"
+return_expr = "(size_of::<DmaDescRaw>(), size_of::<DmaDescCompact>())"
+return_ty = "(usize, usize)"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l82_ext_dhat_profile_heap"
+lesson = "02-profiling-and-benchmarking.md"
+needles = ["fn profile_heap_allocations()", "dhat::Profiler::new_heap()"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l83_format_batch_zero_alloc"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn format_batch(ids: &[u32]) -> usize"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert_eq!(format_batch("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
+
+[[snippet]]
+module = "l83_secure_zeroize_volatile"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn secure_zeroize(buf: &mut [u8])", "write_volatile(slot, 0)"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut secret_buf ="
+
+[[snippet]]
+module = "l83_alloc_from_maybe_uninit"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn alloc_from<'a, T: Copy>(", "println!(\"first={first}, second={second}\");"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut buf = [MaybeUninit::uninit(); 32];"
+
+[[snippet]]
+module = "l83_owned_slab_drop"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["mod owned_slab {", "pub struct OwnedSlab {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let empty_slab = owned_slab::OwnedSlab::with_capacity(0);"
+
+[[snippet]]
+module = "l84_avx2_token_summon"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["pub struct Avx2Token(());", "pub fn sum4(token: Avx2Token"]
+
+[[snippet]]
+module = "l84_avx2_loadu_io"
+lesson = "04-simd-vectorization-and-intrinsics.md"
+needles = ["mod io {", "_mm256_loadu_si256(src.as_ptr().cast())"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "#[cfg(target_arch = \"x86_64\")]\nlet _ = (io::summon()"
+
+[[snippet]]
+module = "l85_classify_struct_32_avx2"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn classify_struct_32_avx2(src: &[u8; 32]) -> u32"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l85_prefix_xor_pclmul"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["fn prefix_xor_pclmul(mask: u64) -> u64", "fn prefix_xor_pmull(mask: u64) -> u64"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "l85_span_entry_scan_into"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["struct SpanEntry<K> {", "fn scan_into(out: &mut Vec<SpanEntry<u8>>"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let mut out = Vec::with_capacity(4);"
+
+[[snippet]]
+module = "l85_validate_utf8_3lut"
+lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
+needles = ["const B1H: [u8; 16]", "fn validate_utf8_3lut(input: &[u8]) -> bool"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(validate_utf8_3lut("
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]

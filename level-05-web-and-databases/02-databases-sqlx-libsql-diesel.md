@@ -143,11 +143,11 @@ println!("parameterized_rows={} ({:?})", safe.len(), safe);
 في Rust يمكنك تحويل هذا الفحص الأمني إلى خطأ ترجمة مستحيل التجاوز: إذا اشترطت دالة تحضير الاستعلام قالبًا من النوع `&'static str` (نص ثابت مكتوب في الشيفرة)، فسيرفض المترجم تمرير أي سلسلة مبنية ديناميكيًا بـ `format!` بخطأ `E0597`:
 
 ```rust
+// ❌ تمرير استعلام مبني بـ format! لدالة تشترط قالبًا ثابتًا &'static str
 fn prepare(sql: &'static str) -> &'static str {
     sql
 }
 
-// ❌ تمرير استعلام مبني بـ format! لدالة تشترط قالبًا ثابتًا &'static str
 fn find_user(email: &str) {
     let dynamic_sql = format!("SELECT * FROM users WHERE email = '{email}'");
     let _ = prepare(&dynamic_sql); // E0597: `dynamic_sql` does not live long enough

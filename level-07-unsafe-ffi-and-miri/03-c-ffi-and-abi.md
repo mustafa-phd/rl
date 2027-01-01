@@ -317,13 +317,13 @@ println!("aligned={}", unaligned.is_aligned());
 استدعاء أي دالة مصرَّح عنها داخل `unsafe extern "C"` دون كتلة `unsafe` يُرفض وقت الترجمة (`E0133`):
 
 ```rust
+// ❌ استدعاء دالة extern "C" بدون كتلة unsafe
 use std::ffi::c_int;
 
 unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
-// ❌ استدعاء دالة extern "C" بدون كتلة unsafe
 let abs_value = abs(-7); // خطأ ترجمة E0133: call to extern function `abs` is unsafe
 println!("{abs_value}");
 ```

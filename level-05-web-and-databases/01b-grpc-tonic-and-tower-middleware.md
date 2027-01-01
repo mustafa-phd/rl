@@ -550,7 +550,8 @@ assert_eq!(call_with_retry(&mut true, 2), (CallRes::Ok, 2));
 لإعادة إرسال طلب فشل مؤقتًا، يجب أن تحتفظ طبقة إعادة المحاولة (`RetryLayer`) بنسخة منه قبل تسليمه للخدمة الداخلية (التي تستهلكه بالملكية). لذلك إذا مرّرت نوع طلب لا يطبّق `Clone`، يوقفك المترجم فورًا:
 
 ```rust
-struct NonCloneReq(String); // ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer
+// ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer
+struct NonCloneReq(String);
 fn retry_once<R: Clone, F: Fn(R) -> bool>(req: R, f: F) -> bool {
     f(req.clone()) || f(req)
 }

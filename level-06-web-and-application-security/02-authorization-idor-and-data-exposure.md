@@ -217,6 +217,7 @@ assert_eq!(issuer.verify_at("TOK-U11", 1_060), Err(SessionLookupError::UnknownTo
 لو حاول مستدعٍ خارج وحدة `mod auth` إنشاء `Actor` مزوَّر مباشرةً، يمنعه مترجم Rust بخطأ **`E0451`** لأن حقول `Actor` خاصة:
 
 ```rust
+// ❌ محاولة تزوير Actor من خارج الوحدة مباشرةً دون AuthIssuer!
 mod auth {
     pub struct Actor {
         tenant_id: u64,
@@ -224,7 +225,6 @@ mod auth {
     }
 }
 
-// ❌ محاولة تزوير Actor من خارج الوحدة مباشرةً دون AuthIssuer!
 let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant_id` is private
 ```
 
@@ -380,11 +380,12 @@ fn extract_actor(headers: &HeaderMap, issuer: &AuthIssuer) -> Result<Actor, Stat
 عندما لا يطبّق `Redacted<T>` سمة `Debug`، يرفض المترجم تلقائيًا اشتقاق `#[derive(Debug)]` لأي هيكل يحتوي سرًا بخطأ **`E0277`**:
 
 ```rust
+// ❌ اشتقاق Debug لنوع يحتوي Redacted<String> يُرفض وقت الترجمة (E0277)
 struct Redacted<T>(T); // لا يطبّق Debug تلقائيًا — يمنع طباعة السر عرضيًا!
 
 #[derive(Debug)]
 struct AuthConfig {
-    db_password: Redacted<String>, // ❌ خطأ ترجمة E0277: doesn't implement `Debug`
+    db_password: Redacted<String>, // خطأ ترجمة E0277: doesn't implement `Debug`
 }
 
 let config = AuthConfig { db_password: Redacted("s3cr3t!".to_string()) };
