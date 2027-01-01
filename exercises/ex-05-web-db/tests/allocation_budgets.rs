@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use ex_05_web_db::api_keys::{
-    ApiKeyError, ApiKeyRecord, ApiKeyScope, ApiKeyStore, EnvPrefix, IssuedApiKey,
+    ApiKeyError, ApiKeyPepper, ApiKeyRecord, ApiKeyScope, ApiKeyStore, EnvPrefix, IssuedApiKey,
 };
 use ex_05_web_db::{admit_request, parse_user_id};
 rl_alloc_counter::allocation_budget_suite! {
@@ -44,7 +44,7 @@ rl_alloc_counter::allocation_budget_suite! {
     });
     assert_eq!(scope_err, Err(ApiKeyError::MalformedFormat));
 
-    let mut store = ApiKeyStore::with_capacity([0x5Au8; 32], 8);
+    let mut store = ApiKeyStore::try_with_capacity(ApiKeyPepper::new([0x5Au8; 32]), 8).unwrap();
     let read_scope = ApiKeyScope::parse("invoices:read").unwrap();
     let issued = store
         .issue(
