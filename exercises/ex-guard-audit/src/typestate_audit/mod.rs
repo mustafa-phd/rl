@@ -17,11 +17,13 @@ use syn::{
 };
 
 mod crate_context;
+mod extra_rules;
 mod paired_and_markers;
 mod transport;
 
 pub use crate_context::CrateTypestateContext;
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+pub use extra_rules::audit_typestate_extra;
 use paired_and_markers::{
     check_paired_transitions, check_sealed_markers, collect_phantom_data_inners,
 };

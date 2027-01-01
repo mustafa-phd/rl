@@ -1,30 +1,15 @@
 """Anti-regression guard banning shadowed definitions of canonical workspace primitives
-and unsafe derives on secret/digest structs in Markdown lessons.
-
-Flags local `struct` definitions of:
-- `BoundedBlockingExecutor` outside `capstones/mini-cms-core/`
-  (narrowly allowing the standalone Level 4 Tokio concurrency exercise
-  `exercises/ex-04-atomics/src/tokio_patterns.rs`),
-- `IdempotencyLease` outside `examples/idempotency-primitives/`,
-- `Secret` outside `examples/secret-primitives/`, and
-- `CtDigest32` outside `examples/secret-primitives/`.
-
-Also scans all `level-*` Markdown lessons (skipping vulnerable/compile_fail demos via
-`is_vulnerable_demo_block`) and flags non-vulnerable Rust blocks that shadow `CtDigest32`
-or define `CtDigest*` / `Secret*` structs deriving `Debug`, `Clone`, `Copy`, `PartialEq`,
-`Eq`, or `Serialize`.
+and unsafe derives on secret/digest structs in Markdown lessons (AST-backed via `ex-guard-audit`).
 """
 
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Dict, Iterable, List, Tuple
 
 from verifier.core import extract_fenced_blocks
-from verifier.core.rust_text_helpers import preceding_attr_block
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
+from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import (
     RUST_POLICY_WORKSPACE_ROOTS,
     is_course_track_dir,
@@ -37,7 +22,6 @@ from verifier.snapshot import (
 )
 
 from .constant_time_helper import is_vulnerable_demo_block
-from .rust_scan_utils import line_number_at
 
 __all__ = [
     "CANONICAL_PRIMITIVE_OWNERS",
@@ -45,7 +29,6 @@ __all__ = [
     "verify_shadowed_primitives_guard",
 ]
 
-# Maps canonical struct name -> (canonical_crate_prefix, allowed_exact_paths, canonical_import_hint)
 CANONICAL_PRIMITIVE_OWNERS: Dict[str, Tuple[str, frozenset[str], str]] = {
     "BoundedBlockingExecutor": (
         "capstones/mini-cms-core/",
@@ -72,14 +55,6 @@ CANONICAL_PRIMITIVE_OWNERS: Dict[str, Tuple[str, frozenset[str], str]] = {
 FORBIDDEN_SECRET_DERIVES: frozenset[str] = frozenset(
     {"Debug", "Clone", "Copy", "PartialEq", "Eq", "Serialize"}
 )
-
-_SHADOWED_STRUCT_FALLBACK_RE = re.compile(
-    r"\bstruct\s+(BoundedBlockingExecutor|IdempotencyLease|Secret|CtDigest32)\b"
-)
-_MARKDOWN_SECRET_STRUCT_RE = re.compile(
-    r"\bstruct\s+((?:CtDigest|Secret)[A-Za-z0-9_]*)\b"
-)
-_SECRET_DERIVE_ATTR_RE = re.compile(r"#\s*\[\s*derive\s*\(([^)]*)\)\s*\]")
 
 
 def _is_non_production_rs_path(rel_posix: str) -> bool:
@@ -108,7 +83,7 @@ def _normalize_forbidden_derives(derives: Iterable[str]) -> List[str]:
 def _extract_markdown_secret_structs(
     body: str,
 ) -> List[Tuple[str, int, Tuple[str, ...]]]:
-    """Return `(struct_name, 1-based line_in_block, derives)` for non-test structs."""
+    """Return `(struct_name, 1-based line_in_block, derives)` for non-test structs via AST."""
     sym_idx = get_rust_symbol_index(body)
     line_offset = 0
     if not sym_idx.parse_ok:
@@ -118,26 +93,14 @@ def _extract_markdown_secret_structs(
             sym_idx = wrapped_idx
             line_offset = -1
 
-    if sym_idx.parse_ok:
-        return [
-            (st.name, max(1, st.start_line + line_offset), st.derives)
-            for st in sym_idx.structs
-            if not st.in_cfg_test and st.name.startswith(("CtDigest", "Secret"))
-        ]
+    if not sym_idx.parse_ok:
+        return []
 
-    masked = lex_rust2024_via_audit(body).masked_code
-    results: List[Tuple[str, int, Tuple[str, ...]]] = []
-    for match in _MARKDOWN_SECRET_STRUCT_RE.finditer(masked):
-        name = match.group(1)
-        attrs = preceding_attr_block(masked, match.start())
-        derives: List[str] = []
-        for derive_match in _SECRET_DERIVE_ATTR_RE.finditer(attrs):
-            for item in derive_match.group(1).split(","):
-                tok = item.strip()
-                if tok:
-                    derives.append(tok)
-        results.append((name, line_number_at(masked, match.start()), tuple(derives)))
-    return results
+    return [
+        (st.name, max(1, st.start_line + line_offset), st.derives)
+        for st in sym_idx.structs
+        if not st.in_cfg_test and st.name.startswith(("CtDigest", "Secret"))
+    ]
 
 
 def _verify_markdown_secret_struct_guard(
@@ -193,30 +156,18 @@ def verify_shadowed_primitives_guard(repo_root: pathlib.Path, errors: List[str])
             if not any(name in raw for name in CANONICAL_PRIMITIVE_OWNERS):
                 continue
             sym_idx = get_rust_symbol_index(raw)
-            if sym_idx.parse_ok:
-                for st in sym_idx.structs:
-                    if st.in_cfg_test or st.name not in CANONICAL_PRIMITIVE_OWNERS:
-                        continue
-                    if _is_allowed_owner(st.name, rel_posix):
-                        continue
-                    canonical_prefix, _, import_hint = CANONICAL_PRIMITIVE_OWNERS[st.name]
-                    errors.append(
-                        f"{rel_posix}:{st.start_line}: shadowed-primitives-guard lint: "
-                        f"shadowed `struct {st.name}` is forbidden outside `{canonical_prefix}`; "
-                        f"reuse `{import_hint}` instead"
-                    )
-            else:
-                masked = lex_rust2024_via_audit(raw).masked_code
-                for match in _SHADOWED_STRUCT_FALLBACK_RE.finditer(masked):
-                    name = match.group(1)
-                    if _is_allowed_owner(name, rel_posix):
-                        continue
-                    canonical_prefix, _, import_hint = CANONICAL_PRIMITIVE_OWNERS[name]
-                    line_no = line_number_at(masked, match.start())
-                    errors.append(
-                        f"{rel_posix}:{line_no}: shadowed-primitives-guard lint: "
-                        f"shadowed `struct {name}` is forbidden outside `{canonical_prefix}`; "
-                        f"reuse `{import_hint}` instead"
-                    )
+            if not sym_idx.parse_ok:
+                continue
+            for st in sym_idx.structs:
+                if st.in_cfg_test or st.name not in CANONICAL_PRIMITIVE_OWNERS:
+                    continue
+                if _is_allowed_owner(st.name, rel_posix):
+                    continue
+                canonical_prefix, _, import_hint = CANONICAL_PRIMITIVE_OWNERS[st.name]
+                errors.append(
+                    f"{rel_posix}:{st.start_line}: shadowed-primitives-guard lint: "
+                    f"shadowed `struct {st.name}` is forbidden outside `{canonical_prefix}`; "
+                    f"reuse `{import_hint}` instead"
+                )
 
     _verify_markdown_secret_struct_guard(repo_root, errors)

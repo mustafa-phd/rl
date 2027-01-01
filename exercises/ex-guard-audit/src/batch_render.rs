@@ -79,14 +79,121 @@ fn push_pair_array(out: &mut String, items: &[(String, String)]) {
     out.push(']');
 }
 
-/// ينسّق استجابة الحزمة الدُفعية (`schema_version: 1`) في سطر JSON واحد داخل المخزن المؤقت `out`
-/// بعد مسحه، ما يسمح بإعادة استخدام السعة المحجوزة دون إعادة تخصيص عبر طلبات NDJSON المتتابعة.
-pub fn render_batch_json(
-    outputs: &[BatchItemOutput<'_>],
-    parse_calls: u64,
-    request_id: Option<&JsonValue<'_>>,
-    out: &mut String,
-) {
+/// ينسّق عنصر مخرجات دُفعية واحد ككائن JSON داخل المخزن المؤقت `out`.
+pub fn push_batch_item_json(out: &mut String, item: &BatchItemOutput<'_>) {
+    out.push_str("{\"id\":");
+    push_json_str(out, item.id);
+    out.push_str(",\"findings\":[");
+    for (f_idx, f) in item.findings.iter().enumerate() {
+        if f_idx > 0 {
+            out.push(',');
+        }
+        push_json_finding(out, f);
+    }
+    out.push(']');
+    if let Some(insp) = &item.exercise_inspect {
+        out.push_str(",\"exercise_inspect\":{\"todo_free_fns\":");
+        push_str_array(out, &insp.todo_free_fns);
+        out.push_str(",\"free_fns\":");
+        push_str_array(out, &insp.free_fns);
+        out.push_str(",\"todo_impl_methods\":");
+        push_pair_array(out, &insp.todo_impl_methods);
+        out.push_str(",\"impl_methods\":");
+        push_pair_array(out, &insp.impl_methods);
+        out.push_str(",\"todo_trait_methods\":");
+        push_pair_array(out, &insp.todo_trait_methods);
+        out.push_str(",\"trait_methods\":");
+        push_pair_array(out, &insp.trait_methods);
+        out.push_str(",\"top_level_symbols\":");
+        push_str_array(out, &insp.top_level_symbols);
+        out.push_str(",\"ct_eq_defs\":[");
+        for (ci, (name, line)) in insp.ct_eq_defs.iter().enumerate() {
+            if ci > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            push_json_str(out, name);
+            let _ = write!(out, ",{line}]");
+        }
+        out.push_str("],\"string_candidates\":[");
+        for (si, cand) in insp.string_candidates.iter().enumerate() {
+            if si > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"line\":{},\"kind\":", cand.line);
+            push_json_str(out, cand.kind);
+            out.push_str(",\"value\":");
+            push_json_str(out, &cand.value);
+            out.push_str(",\"binding\":");
+            match &cand.binding {
+                Some(b) => push_json_str(out, b),
+                None => out.push_str("null"),
+            }
+            out.push('}');
+        }
+        out.push_str("],\"cfg_test_spans\":[");
+        for (ci, (s, e)) in insp.cfg_test_spans.iter().enumerate() {
+            if ci > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "[{s},{e}]");
+        }
+        let _ = write!(
+            out,
+            "],\"inline_cfg_test_lines\":{},\"has_test_attr\":{}}}",
+            insp.inline_cfg_test_lines, insp.has_test_attr
+        );
+    }
+    if let Some(lex) = &item.lex {
+        out.push_str(",\"lex\":{\"masked_code\":");
+        push_json_str(out, &lex.masked_code);
+        out.push_str(",\"comment_spans\":[");
+        for (ci, c) in lex.comment_spans.iter().enumerate() {
+            if ci > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "[{},{},{},{},{},{},{},{}]",
+                c.start,
+                c.end,
+                c.line_no,
+                c.col_start,
+                c.end_line_no,
+                c.col_end,
+                if c.is_block { "true" } else { "false" },
+                if c.in_attr { "true" } else { "false" }
+            );
+        }
+        out.push_str("],\"literal_spans\":[");
+        for (li, (s, e)) in lex.literal_spans.iter().enumerate() {
+            if li > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "[{s},{e}]");
+        }
+        out.push_str("],\"attr_spans\":[");
+        for (ai, (s, e)) in lex.attr_spans.iter().enumerate() {
+            if ai > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "[{s},{e}]");
+        }
+        out.push(']');
+        if item.symbol_index.is_some() {
+            let tokens = collect_ident_tokens(&lex.masked_code);
+            out.push_str(",\"ident_tokens\":");
+            push_str_array(out, &tokens);
+        }
+        out.push('}');
+    }
+    if let Some(sym) = &item.symbol_index {
+        symbol_index::push_symbol_index_json(out, sym);
+    }
+    out.push('}');
+}
+
+fn push_batch_header(out: &mut String, parse_calls: u64, request_id: Option<&JsonValue<'_>>) {
     out.clear();
     let _ = write!(out, "{{\"schema_version\":1,\"parse_calls\":{parse_calls}");
     match request_id {
@@ -100,120 +207,39 @@ pub fn render_batch_json(
         _ => {}
     }
     out.push_str(",\"results\":[");
+}
+
+/// ينسّق استجابة الحزمة الدُفعية (`schema_version: 1`) في سطر JSON واحد داخل المخزن المؤقت `out`
+/// بعد مسحه، ما يسمح بإعادة استخدام السعة المحجوزة دون إعادة تخصيص عبر طلبات NDJSON المتتابعة.
+pub fn render_batch_json(
+    outputs: &[BatchItemOutput<'_>],
+    parse_calls: u64,
+    request_id: Option<&JsonValue<'_>>,
+    out: &mut String,
+) {
+    push_batch_header(out, parse_calls, request_id);
     for (idx, item) in outputs.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        out.push_str("{\"id\":");
-        push_json_str(out, item.id);
-        out.push_str(",\"findings\":[");
-        for (f_idx, f) in item.findings.iter().enumerate() {
-            if f_idx > 0 {
-                out.push(',');
-            }
-            push_json_finding(out, f);
+        push_batch_item_json(out, item);
+    }
+    out.push_str("]}");
+}
+
+/// ينسّق استجابة الحزمة الدُفعية من شرائح JSON جاهزة منتَجة عبر التنفيذ المتوازي الداخلي.
+pub fn render_batch_json_raw_items(
+    raw_items: &[String],
+    parse_calls: u64,
+    request_id: Option<&JsonValue<'_>>,
+    out: &mut String,
+) {
+    push_batch_header(out, parse_calls, request_id);
+    for (idx, item_json) in raw_items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
         }
-        out.push(']');
-        if let Some(insp) = &item.exercise_inspect {
-            out.push_str(",\"exercise_inspect\":{\"todo_free_fns\":");
-            push_str_array(out, &insp.todo_free_fns);
-            out.push_str(",\"free_fns\":");
-            push_str_array(out, &insp.free_fns);
-            out.push_str(",\"todo_impl_methods\":");
-            push_pair_array(out, &insp.todo_impl_methods);
-            out.push_str(",\"impl_methods\":");
-            push_pair_array(out, &insp.impl_methods);
-            out.push_str(",\"todo_trait_methods\":");
-            push_pair_array(out, &insp.todo_trait_methods);
-            out.push_str(",\"trait_methods\":");
-            push_pair_array(out, &insp.trait_methods);
-            out.push_str(",\"top_level_symbols\":");
-            push_str_array(out, &insp.top_level_symbols);
-            out.push_str(",\"ct_eq_defs\":[");
-            for (ci, (name, line)) in insp.ct_eq_defs.iter().enumerate() {
-                if ci > 0 {
-                    out.push(',');
-                }
-                out.push('[');
-                push_json_str(out, name);
-                let _ = write!(out, ",{line}]");
-            }
-            out.push_str("],\"string_candidates\":[");
-            for (si, cand) in insp.string_candidates.iter().enumerate() {
-                if si > 0 {
-                    out.push(',');
-                }
-                let _ = write!(out, "{{\"line\":{},\"kind\":", cand.line);
-                push_json_str(out, cand.kind);
-                out.push_str(",\"value\":");
-                push_json_str(out, &cand.value);
-                out.push_str(",\"binding\":");
-                match &cand.binding {
-                    Some(b) => push_json_str(out, b),
-                    None => out.push_str("null"),
-                }
-                out.push('}');
-            }
-            out.push_str("],\"cfg_test_spans\":[");
-            for (ci, (s, e)) in insp.cfg_test_spans.iter().enumerate() {
-                if ci > 0 {
-                    out.push(',');
-                }
-                let _ = write!(out, "[{s},{e}]");
-            }
-            let _ = write!(
-                out,
-                "],\"inline_cfg_test_lines\":{},\"has_test_attr\":{}}}",
-                insp.inline_cfg_test_lines, insp.has_test_attr
-            );
-        }
-        if let Some(lex) = &item.lex {
-            out.push_str(",\"lex\":{\"masked_code\":");
-            push_json_str(out, &lex.masked_code);
-            out.push_str(",\"comment_spans\":[");
-            for (ci, c) in lex.comment_spans.iter().enumerate() {
-                if ci > 0 {
-                    out.push(',');
-                }
-                let _ = write!(
-                    out,
-                    "[{},{},{},{},{},{},{},{}]",
-                    c.start,
-                    c.end,
-                    c.line_no,
-                    c.col_start,
-                    c.end_line_no,
-                    c.col_end,
-                    if c.is_block { "true" } else { "false" },
-                    if c.in_attr { "true" } else { "false" }
-                );
-            }
-            out.push_str("],\"literal_spans\":[");
-            for (li, (s, e)) in lex.literal_spans.iter().enumerate() {
-                if li > 0 {
-                    out.push(',');
-                }
-                let _ = write!(out, "[{s},{e}]");
-            }
-            out.push_str("],\"attr_spans\":[");
-            for (ai, (s, e)) in lex.attr_spans.iter().enumerate() {
-                if ai > 0 {
-                    out.push(',');
-                }
-                let _ = write!(out, "[{s},{e}]");
-            }
-            out.push(']');
-            if item.symbol_index.is_some() {
-                let tokens = collect_ident_tokens(&lex.masked_code);
-                out.push_str(",\"ident_tokens\":");
-                push_str_array(out, &tokens);
-            }
-            out.push('}');
-        }
-        if let Some(sym) = &item.symbol_index {
-            symbol_index::push_symbol_index_json(out, sym);
-        }
-        out.push('}');
+        out.push_str(item_json);
     }
     out.push_str("]}");
 }

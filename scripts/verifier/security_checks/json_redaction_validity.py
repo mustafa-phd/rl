@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import pathlib
-import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
-from verifier.core import ALLOWED_UNSAFE_CRATES, FORBID_UNSAFE_CODE_RE, parse_workspace_members
+from verifier.core import ALLOWED_UNSAFE_CRATES, parse_workspace_members
 from verifier.core.basic_syntax_reteach_rule import UNSAFE_CRATE_POLICIES, UnsafeCratePolicy
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, crate_id_for_rs_path, get_rust_symbol_index,
-    is_internal_tooling_crate, lex_rust2024_via_audit, run_ex_guard_audit_files,
+    is_internal_tooling_crate, run_ex_guard_audit_files,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, iter_rust_workspace_roots, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, iter_rust_workspace_roots, snapshot_glob_files, snapshot_is_dir,
+    snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text,
+    snapshot_rel_posix, snapshot_resolve,
+)
 
-from .token_issuer_secret import (
-    _AUTH_SCHEME_QUOTE_REJECT_RE, _DUPLICATED_REDACT_HELPER_RE, _UNQUOTED_JSON_REDACTED_RE,
-    _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE,
-)
+_DUPLICATED_REDACT_HELPERS = frozenset({"is_sensitive_key", "match_auth_scheme"})
 
 
 def verify_json_redaction_validity(
@@ -38,13 +38,12 @@ def verify_json_redaction_validity(
         return
     if exempt_files and rel in exempt_files:
         return
+    if "[REDACTED]" not in text:
+        return
 
-    lex = lex_rust2024_via_audit(text)
-    for start, end in lex.literal_spans:
-        literal = text[start:end]
-        for match in _UNQUOTED_JSON_REDACTED_RE.finditer(literal):
-            abs_pos = start + match.start()
-            line_no = text.count("\n", 0, abs_pos) + 1
+    for finding in audit_ast_checks_via_audit(text, ("guard_hygiene_extra",), skip_cfg_test=False):
+        if finding.get("kind") == "unquoted_json_redacted":
+            line_no = int(finding.get("line", 1))
             errors.append(
                 f"{rel}:{line_no}: json-redaction-validity lint: unquoted `[REDACTED]` JSON "
                 'value in format string/literal; quote it as `"[REDACTED]"` for valid JSON'
@@ -78,7 +77,9 @@ def verify_level1_redaction_hardening(
         return
 
     prim_text = snapshot_read_text(prim_lib)
-    if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(prim_text):
+    prim_findings = audit_ast_checks_via_audit(prim_text, ("guard_hygiene_extra",), skip_cfg_test=False)
+    prim_kinds = {str(f.get("kind", "")) for f in prim_findings}
+    if "unredacted_sensitive_obj_descent" in prim_kinds:
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "must not descend unredacted into sensitive `{` JSON objects"
@@ -93,7 +94,7 @@ def verify_level1_redaction_hardening(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "missing RFC 8259 multiline JSON whitespace helper `skip_json_ws`"
         )
-    if "fn match_auth_scheme(" not in prim_text or _AUTH_SCHEME_QUOTE_REJECT_RE.search(prim_text):
+    if "fn match_auth_scheme(" not in prim_text or "auth_scheme_quote_reject" in prim_kinds:
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "`match_auth_scheme` must support quoted credentials without rejecting quotes"
@@ -106,16 +107,20 @@ def verify_level1_redaction_hardening(
         for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
             rel = _rel_rs_file
             text = snapshot_read_text(rs_file)
-            if _UNREDACTED_SENSITIVE_OBJ_DESCENT_RE.search(text):
-                errors.append(
-                    f"{rel}: level1-redaction-hardening lint: "
-                    "must not descend unredacted into sensitive `{` JSON objects"
-                )
-            if _DUPLICATED_REDACT_HELPER_RE.search(text):
-                errors.append(
-                    f"{rel}: level1-redaction-hardening lint: "
-                    "duplicated redaction helper; delegate to `redact-primitives`"
-                )
+            if "val_start" in text:
+                file_findings = audit_ast_checks_via_audit(text, ("guard_hygiene_extra",), skip_cfg_test=False)
+                if any(f.get("kind") == "unredacted_sensitive_obj_descent" for f in file_findings):
+                    errors.append(
+                        f"{rel}: level1-redaction-hardening lint: "
+                        "must not descend unredacted into sensitive `{` JSON objects"
+                    )
+            if "is_sensitive_key" in text or "match_auth_scheme" in text:
+                sym_idx = get_rust_symbol_index(rs_file)
+                if any(fn.name in _DUPLICATED_REDACT_HELPERS for fn in sym_idx.functions):
+                    errors.append(
+                        f"{rel}: level1-redaction-hardening lint: "
+                        "duplicated redaction helper; delegate to `redact-primitives`"
+                    )
 
 
 def run_ex_guard_audit(
@@ -179,17 +184,13 @@ _ALLOWED_TEST_ONLY_FORBID_CFGS: frozenset[str] = frozenset(
 )
 
 _FORBIDDEN_SECRET_DERIVE_EXEMPTIONS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
-    # `LoginResponse` in shared capstone HTTP routes intentionally serializes `csrf_token` in
-    # the `POST /auth/login` JSON response while zeroizing on `Drop` and redacting `Debug`.
     ("capstones/mini-cms-core/src/routes.rs", "LoginResponse", ("Serialize",)),
 )
 
 _MISSING_SECRET_DROP_EXEMPTIONS: Tuple[Tuple[str, str], ...] = (
-    # Starter exercise stub whose `Drop` body is a learner TODO.
     ("exercises/ex-09-constant-time/src/lib.rs", "SecretBuf"),
 )
 
-_UNSAFE_KEYWORD_RE = re.compile(r"\bunsafe\b")
 _SAFE_UNSAFE_FN_TRAMPOLINE_TAG = "[safe-unsafe-fn-trampoline]"
 
 
@@ -226,16 +227,6 @@ def _resolve_external_mod_file(
     return None
 
 
-def _cfg_test_line_spans(sym_idx: object) -> List[Tuple[int, int]]:
-    """Collect 1-based inclusive `(start_line, end_line)` spans of `#[cfg(test)]` items."""
-    spans: List[Tuple[int, int]] = []
-    for attr in ("mods", "functions", "impls", "traits", "structs", "enums", "consts"):
-        for sym in getattr(sym_idx, attr, ()):
-            if getattr(sym, "in_cfg_test", False):
-                spans.append((sym.start_line, sym.end_line))
-    return spans
-
-
 def _verify_lib_root_has_no_unsafe(
     root_file: pathlib.Path,
     root_rel: str,
@@ -255,17 +246,21 @@ def _verify_lib_root_has_no_unsafe(
                     f"`{crate_rel}` delegates unsafe to submodules; `src/lib.rs` must not define `{item}`"
                 )
 
-    cfg_test_spans = _cfg_test_line_spans(sym_idx)
-    masked_code = lex_rust2024_via_audit(snapshot_read_text(root_file)).masked_code
-    for line_no, line in enumerate(masked_code.splitlines(), start=1):
-        if line_no in reported_lines or any(s <= line_no <= e for s, e in cfg_test_spans):
+    raw_text = snapshot_read_text(root_file)
+    if "unsafe" not in raw_text:
+        return
+    for finding in audit_ast_checks_via_audit(raw_text, ("guard_hygiene_extra",), skip_cfg_test=True):
+        if finding.get("kind") != "production_unsafe":
             continue
-        if _UNSAFE_KEYWORD_RE.search(line):
-            errors.append(
-                f"{root_rel}:{line_no}: unsafe-governance lint: allowlisted crate `{crate_rel}` "
-                "delegates unsafe to submodules; `src/lib.rs` must not contain `unsafe` blocks, "
-                "`unsafe extern`, or `#[unsafe(...)]` outside `#[cfg(test)]`"
-            )
+        line_no = int(finding.get("line", 1))
+        if line_no in reported_lines:
+            continue
+        reported_lines.add(line_no)
+        errors.append(
+            f"{root_rel}:{line_no}: unsafe-governance lint: allowlisted crate `{crate_rel}` "
+            "delegates unsafe to submodules; `src/lib.rs` must not contain `unsafe` blocks, "
+            "`unsafe extern`, or `#[unsafe(...)]` outside `#[cfg(test)]`"
+        )
 
 
 def _verify_mod_tree_forbid_unsafe(
@@ -327,19 +322,18 @@ def _verify_mod_tree_forbid_unsafe(
 
 
 def _file_has_production_unsafe(rs_file: pathlib.Path, sym_idx: object) -> bool:
-    """Return True if `rs_file` contains any `unsafe` item or keyword outside `#[cfg(test)]`."""
+    """Return True if `rs_file` contains any `unsafe` item or block outside `#[cfg(test)]`."""
     for attr in ("functions", "impls", "traits"):
         for sym in getattr(sym_idx, attr, ()):
             if not sym.in_cfg_test and sym.is_unsafe:
                 return True
-    cfg_test_spans = _cfg_test_line_spans(sym_idx)
-    masked_code = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
-    for line_no, line in enumerate(masked_code.splitlines(), start=1):
-        if any(start <= line_no <= end for start, end in cfg_test_spans):
-            continue
-        if _UNSAFE_KEYWORD_RE.search(line):
-            return True
-    return False
+    raw_text = snapshot_read_text(rs_file)
+    if "unsafe" not in raw_text:
+        return False
+    return any(
+        f.get("kind") == "production_unsafe"
+        for f in audit_ast_checks_via_audit(raw_text, ("guard_hygiene_extra",), skip_cfg_test=True)
+    )
 
 
 def _crate_tree_has_production_unsafe(root_file: pathlib.Path, visited: Set[pathlib.Path]) -> bool:
@@ -384,7 +378,7 @@ def _check_crate_root_forbid(
     has_forbid = (
         sym_idx.crate_attrs.forbid_unsafe_code
         if sym_idx.parse_ok
-        else bool(FORBID_UNSAFE_CODE_RE.search(snapshot_read_text(root_file)))
+        else ("#![forbid(unsafe_code)]" in "".join(snapshot_read_text(root_file).split()))
     )
     if has_forbid:
         return
@@ -461,7 +455,6 @@ def verify_unsafe_code_governance(
 ) -> None:
     """Cfg-agnostic static unsafe-code governance audit across `examples/`, `exercises/`, and `capstones/`."""
     for _ws_name, ws_dir in iter_rust_workspace_roots(repo_root):
-
         members = parse_workspace_members(ws_dir / "Cargo.toml")
         if members:
             crate_dirs = [ws_dir / m for m in members if snapshot_is_dir(ws_dir / m)]

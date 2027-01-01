@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Dict, List, Optional, Set
 
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     lex_rust2024_via_audit,
-    strip_cfg_test_via_audit,
-    strip_line_comments,
     symbol_index_via_audit,
 )
 from verifier.snapshot import (
@@ -18,80 +15,6 @@ from verifier.snapshot import (
     snapshot_is_file,
     snapshot_read_text,
     snapshot_rel_posix,
-)
-
-# Length-prefixed plaintext API key / secret fingerprint format (e.g. `7:sk_live:3:k01:6:sec_v1`).
-_PLAINTEXT_LEN_PREFIXED_KEY_RE = re.compile(
-    r"\b\d+:sk_(?:live|test):\d+:[A-Za-z0-9_-]+:\d+:[A-Za-z0-9_.-]+"
-)
-
-# `format!` building a 6-part length-prefixed plaintext secret string as a stored fingerprint/digest.
-_FORMAT_LEN_PREFIXED_SECRET_RE = re.compile(
-    r'format!\s*\(\s*"[^"]*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}\s*:\s*\{\}[^"]*"'
-    r"[^;]*\b(?:secret|raw_secret|api_key)\b"
-)
-
-# Raw secret literal stored directly in a `digest` / `fingerprint` / `mac_digest` / `secret_hash` field.
-_PLAINTEXT_DIGEST_FIELD_LITERAL_RE = re.compile(
-    r'\b(?:digest|stored_digest|fingerprint|mac_digest|secret_hash|token_hash)\s*:\s*'
-    r'"(?:sec_v\d+|sk_(?:live|test)_[A-Za-z0-9_-]+|secret[A-Za-z0-9_-]*)"'
-)
-
-# Direct plaintext equality comparison between a raw secret and a stored digest/fingerprint field.
-_PLAINTEXT_SECRET_DIGEST_CMP_RE = re.compile(
-    r"\b(?:"
-    r"(?:secret|raw_secret)\s*(?:==|!=)\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:digest|stored_digest|fingerprint|mac_digest|secret_hash)"
-    r"|(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:digest|stored_digest|fingerprint|mac_digest|secret_hash)\s*(?:==|!=)\s*(?:secret|raw_secret)"
-    r")\b"
-)
-
-# Key-length-only forgeable signature / MAC / fingerprint formatting (e.g. `format!("sig:{}", key.len())`).
-_FORGEABLE_LEN_ONLY_SIG_FORMAT_RE = re.compile(
-    r'format!\s*\(\s*"(?:sig|mac|tag|hmac|digest|fp|fingerprint)\s*[:=_-]\s*\{\}"\s*,'
-    r"\s*[A-Za-z0-9_.]+\.len\(\)\s*\)",
-    re.IGNORECASE,
-)
-
-# Key-length-only byte array signature/digest (e.g. `let sig = key.len().to_le_bytes()`).
-_FORGEABLE_LEN_ONLY_BYTES_RE = re.compile(
-    r"\b(?:sig|signature|mac|tag|hmac|digest|fingerprint)\b[^\n;]{0,60}"
-    r"\b(?:key|secret|token|raw|api_key)\s*\.\s*len\(\)\s*\.\s*to_(?:le|be|ne)_bytes\s*\(\s*\)"
-)
-
-# One-liner signing/fingerprint function whose entire body only hashes/formats `.len()`.
-_FORGEABLE_LEN_ONLY_FN_BODY_RE = re.compile(
-    r"\bfn\s+(?:compute_)?(?:api_key_)?(?:mac|hmac|sig|signature|digest|fingerprint)\s*"
-    r"\([^)]*\)\s*->\s*[^{]+\{\s*"
-    r"(?:format!\s*\([^;]*\.len\(\)\s*\)|[A-Za-z0-9_.]+\.len\(\)\s*\.\s*to_(?:le|be|ne)_bytes\(\)(?:\.to_vec\(\))?)"
-    r"\s*\}"
-)
-
-# `fn format_set_cookie(...)` definition (captures return type up to `{` or `;`).
-_FORMAT_SET_COOKIE_FN_RE = re.compile(
-    r"\bfn\s+format_set_cookie\s*\([^)]*\)\s*(?:->\s*([^{;]+))?(?:\{|;)",
-    re.DOTALL,
-)
-_VALID_SET_COOKIE_RET_RE = re.compile(
-    r"^(?:(?:std|core)::result::)?Result\s*<\s*(?:[A-Za-z0-9_]+::)*SecretString\b"
-)
-
-# Silent fallback via `::try_new(...).unwrap_or_default()` defeating fail-closed config validation.
-_TRY_NEW_UNWRAP_OR_DEFAULT_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*::\s*try_new\s*\([^;{}]*\)\s*\.\s*unwrap_or_default\s*\(\s*\)",
-    re.DOTALL,
-)
-
-_EX05_VERIFIED_API_KEY_STRUCT_RE = re.compile(
-    r"(?:(?:#\s*\[[^\]]*\]\s*)*)pub\s+struct\s+VerifiedApiKey\s*(<[^>]*>)?\s*\{([^}]*)\}",
-    re.DOTALL,
-)
-_EX05_API_KEY_RECORD_DROP_RE = re.compile(r"\bimpl\s+Drop\s+for\s+ApiKeyRecord\b")
-_EX05_API_KEY_RECORD_ZOD_RE = re.compile(
-    r"\bimpl\s+(?:[A-Za-z0-9_]+::)*ZeroizeOnDrop\s+for\s+ApiKeyRecord\b"
-)
-_EX05_VERIFY_SIG_RE = re.compile(
-    r"\bpub\s+fn\s+verify\s*\([^)]*\)\s*->\s*Result\s*<\s*VerifiedApiKey\s*<\s*'[A-Za-z0-9_]+\s*>\s*,\s*ApiKeyError\s*>",
-    re.DOTALL,
 )
 
 
@@ -137,6 +60,33 @@ def _extract_derives_from_masked_attr(attr_masked: str) -> Set[str]:
     return traits
 
 
+def _find_keyword_name_offset(slice_text: str, keyword: str, name: str) -> Optional[int]:
+    """Find `<keyword> <name>` with identifier boundaries in masked Rust code (no regex)."""
+    idx = 0
+    kw_len = len(keyword)
+    n = len(slice_text)
+    while idx < n:
+        pos = slice_text.find(keyword, idx)
+        if pos == -1:
+            return None
+        if pos > 0 and (slice_text[pos - 1].isalnum() or slice_text[pos - 1] == "_"):
+            idx = pos + kw_len
+            continue
+        after = pos + kw_len
+        if after >= n or not slice_text[after].isspace():
+            idx = pos + kw_len
+            continue
+        cursor = after
+        while cursor < n and slice_text[cursor].isspace():
+            cursor += 1
+        if slice_text.startswith(name, cursor):
+            end = cursor + len(name)
+            if end >= n or not (slice_text[end].isalnum() or slice_text[end] == "_"):
+                return pos
+        idx = pos + kw_len
+    return None
+
+
 def _collect_item_outer_attr_derives(
     lex_masked: str,
     attr_spans: tuple[tuple[int, int], ...],
@@ -152,8 +102,8 @@ def _collect_item_outer_attr_derives(
     item_start = line_ranges[start_line - 1][0]
     clamped_end_line = min(max(end_line, start_line), len(line_ranges))
     item_end = line_ranges[clamped_end_line - 1][1]
-    kw_match = re.search(rf"\b{keyword}\s+{re.escape(name)}\b", lex_masked[item_start:item_end])
-    attr_limit = (item_start + kw_match.start()) if kw_match is not None else item_end
+    kw_off = _find_keyword_name_offset(lex_masked[item_start:item_end], keyword, name)
+    attr_limit = (item_start + kw_off) if kw_off is not None else item_end
     derives: Set[str] = set()
     for span_start, span_end in attr_spans:
         if span_start < item_start:
@@ -277,8 +227,7 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     skip_cfg_test: bool = False,
 ) -> None:
     """Reject stored API key/token fingerprint formats that leak raw secrets in plaintext
-    or use key-length-only forgeable signatures across non-vulnerable lesson snippets and
-    non-test Rust source files."""
+    or use key-length-only forgeable signatures via `ex-guard-audit` AST rules."""
     has_secret_key_tok = "sk_live" in raw_code or "sk_test" in raw_code
     has_digest_tok = (
         "digest" in raw_code
@@ -304,73 +253,64 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
         or has_try_new_fallback
     ):
         return
-    effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
-    code = strip_line_comments(effective)
 
-    if has_zeroize_clone:
-        findings = audit_ast_checks_via_audit(
-            raw_code,
-            ("non_clone_secret",),
-            skip_cfg_test=skip_cfg_test,
-        )
-        for finding in findings:
-            if finding.get("kind") == "non_clone_secret":
-                detail = str(finding.get("detail", ""))
-                errors.append(f"{loc}: {detail}")
+    findings = (
+        audit_ast_checks_via_audit(raw_code, ["plaintext_and_ssrf", "non_clone_secret"], skip_cfg_test=skip_cfg_test)
+        if has_zeroize_clone
+        else audit_ast_checks_via_audit(raw_code, ["plaintext_and_ssrf"], skip_cfg_test=skip_cfg_test)
+    )
+    emitted_len_prefixed = False
+    emitted_digest_lit = False
+    emitted_secret_cmp = False
+    emitted_forgeable = False
 
-    if has_try_new_fallback:
-        for m in _TRY_NEW_UNWRAP_OR_DEFAULT_RE.finditer(code):
-            ty_name = m.group(1)
+    for finding in findings:
+        kind = str(finding.get("kind", ""))
+        item_name = str(finding.get("item_name", ""))
+        detail = str(finding.get("detail", ""))
+        if kind == "non_clone_secret":
+            errors.append(f"{loc}: {detail}")
+        elif kind == "try_new_unwrap_or_default" and has_try_new_fallback:
             errors.append(
-                f"{loc}: fail-closed-config lint: `{ty_name}::try_new(...).unwrap_or_default()` "
+                f"{loc}: fail-closed-config lint: `{item_name}::try_new(...).unwrap_or_default()` "
                 "silently masks invalid configuration; propagate `Result` fail-closed instead"
             )
-
-    if has_format_set_cookie:
-        for match in _FORMAT_SET_COOKIE_FN_RE.finditer(code):
-            ret_ty = " ".join((match.group(1) or "").split())
-            if not _VALID_SET_COOKIE_RET_RE.match(ret_ty):
-                shown = ret_ty or "()"
-                errors.append(
-                    f"{loc}: plaintext-secret-cookie lint: `fn format_set_cookie` must validate "
-                    f"RFC 6265 cookie values and return `Result<SecretString, ...>` (found `{shown}`); "
-                    "returning plain `String` or an infallible header allows CR/LF/semicolon "
-                    "injection and leaves session credentials unzeroized on drop"
-                )
-
-    if (has_secret_key_tok and _PLAINTEXT_LEN_PREFIXED_KEY_RE.search(code)) or (
-        has_format_braces and _FORMAT_LEN_PREFIXED_SECRET_RE.search(code)
-    ):
-        errors.append(
-            f"{loc}: plaintext-secret-fingerprint lint: stored API key/token fingerprint "
-            "embeds raw secret bytes in plaintext (e.g. `7:sk_live:3:k01:6:sec_v1`); "
-            "store a keyed cryptographic MAC such as `HMAC-SHA256(pepper, PAE(...))` instead"
-        )
-
-    if has_digest_tok and _PLAINTEXT_DIGEST_FIELD_LITERAL_RE.search(code):
-        errors.append(
-            f"{loc}: plaintext-secret-fingerprint lint: `digest`/`fingerprint` field stores a "
-            'raw plaintext secret literal (e.g. `digest: "sec_v1"`); store a cryptographic '
-            "HMAC-SHA256/PAE digest instead"
-        )
-
-    if has_digest_tok and "secret" in code and _PLAINTEXT_SECRET_DIGEST_CMP_RE.search(code):
-        errors.append(
-            f"{loc}: plaintext-secret-fingerprint lint: direct plaintext comparison between "
-            "`secret` and stored `digest`/`fingerprint`; hash/MAC the candidate secret with a "
-            "server pepper and compare digests in constant time (`subtle::ConstantTimeEq`)"
-        )
-
-    if has_len_bytes and (
-        (has_format_braces and _FORGEABLE_LEN_ONLY_SIG_FORMAT_RE.search(code))
-        or ("_bytes" in code and _FORGEABLE_LEN_ONLY_BYTES_RE.search(code))
-        or ("fn " in code and _FORGEABLE_LEN_ONLY_FN_BODY_RE.search(code))
-    ):
-        errors.append(
-            f"{loc}: forgeable-fingerprint lint: key-length-only signature/MAC/digest is "
-            "trivially forgeable by any input of equal length; compute a keyed cryptographic "
-            "MAC (`HMAC-SHA256`) over canonical PAE-framed inputs instead"
-        )
+        elif kind == "format_set_cookie_bad_ret" and has_format_set_cookie:
+            shown = " ".join(detail.split()) or "()"
+            errors.append(
+                f"{loc}: plaintext-secret-cookie lint: `fn format_set_cookie` must validate "
+                f"RFC 6265 cookie values and return `Result<SecretString, ...>` (found `{shown}`); "
+                "returning plain `String` or an infallible header allows CR/LF/semicolon "
+                "injection and leaves session credentials unzeroized on drop"
+            )
+        elif kind == "plaintext_len_prefixed_key" and not emitted_len_prefixed:
+            emitted_len_prefixed = True
+            errors.append(
+                f"{loc}: plaintext-secret-fingerprint lint: stored API key/token fingerprint "
+                "embeds raw secret bytes in plaintext (e.g. `7:sk_live:3:k01:6:sec_v1`); "
+                "store a keyed cryptographic MAC such as `HMAC-SHA256(pepper, PAE(...))` instead"
+            )
+        elif kind == "plaintext_digest_field_literal" and not emitted_digest_lit:
+            emitted_digest_lit = True
+            errors.append(
+                f"{loc}: plaintext-secret-fingerprint lint: `digest`/`fingerprint` field stores a "
+                'raw plaintext secret literal (e.g. `digest: "sec_v1"`); store a cryptographic '
+                "HMAC-SHA256/PAE digest instead"
+            )
+        elif kind == "plaintext_secret_digest_cmp" and not emitted_secret_cmp:
+            emitted_secret_cmp = True
+            errors.append(
+                f"{loc}: plaintext-secret-fingerprint lint: direct plaintext comparison between "
+                "`secret` and stored `digest`/`fingerprint`; hash/MAC the candidate secret with a "
+                "server pepper and compare digests in constant time (`subtle::ConstantTimeEq`)"
+            )
+        elif kind == "forgeable_len_only_fingerprint" and not emitted_forgeable:
+            emitted_forgeable = True
+            errors.append(
+                f"{loc}: forgeable-fingerprint lint: key-length-only signature/MAC/digest is "
+                "trivially forgeable by any input of equal length; compute a keyed cryptographic "
+                "MAC (`HMAC-SHA256`) over canonical PAE-framed inputs instead"
+            )
 
 
 _EX05_COOKIE_INJECTION_TEST_VECTORS: tuple[str, ...] = (r"\r", r"\n", r"\0", ";")
@@ -392,20 +332,21 @@ def _verify_ex05_session_cookie_parity(
         if snap is not None
         else snapshot_rel_posix(web_forms, repo_root)
     )
-    code = strip_line_comments(snapshot_read_text(web_forms))
-    matches = list(_FORMAT_SET_COOKIE_FN_RE.finditer(code))
-    if not matches:
+    raw_text = snapshot_read_text(web_forms)
+    sym_idx = symbol_index_via_audit(raw_text)
+    has_fn = any(fn.name == "format_set_cookie" for fn in sym_idx.functions)
+    if not has_fn:
         errors.append(
             f"{rel_posix}: security-parity lint: missing `fn format_set_cookie` returning "
             "`Result<SecretString, SessionStoreError>` in `ex-05-web-db`"
         )
     else:
-        for m in matches:
-            ret_ty = " ".join((m.group(1) or "").split())
-            if not _VALID_SET_COOKIE_RET_RE.match(ret_ty):
+        for finding in audit_ast_checks_via_audit(raw_text, ("plaintext_and_ssrf",), skip_cfg_test=False):
+            if finding.get("kind") == "format_set_cookie_bad_ret":
+                shown = " ".join(str(finding.get("detail", "")).split()) or "()"
                 errors.append(
                     f"{rel_posix}: security-parity lint: `fn format_set_cookie` in `ex-05-web-db` "
-                    f"must return `Result<SecretString, ...>` (found `{ret_ty or '()'}`)"
+                    f"must return `Result<SecretString, ...>` (found `{shown}`)"
                 )
 
     web_forms_tests = ex05_src / "web_forms_tests.rs"
@@ -441,14 +382,24 @@ def _verify_ex05_api_keys_parity(
         else snapshot_rel_posix(api_keys, repo_root)
     )
     raw_text = snapshot_read_text(api_keys)
-    code = strip_line_comments(raw_text)
+    sym_idx = symbol_index_via_audit(raw_text)
 
-    if not _EX05_API_KEY_RECORD_DROP_RE.search(code):
+    has_drop = any(
+        _normalize_rust_leaf_name(imp.trait_name or "") == "Drop"
+        and _normalize_rust_leaf_name(imp.self_ty) == "ApiKeyRecord"
+        for imp in sym_idx.impls
+    )
+    has_zod = any(
+        _normalize_rust_leaf_name(imp.trait_name or "") == "ZeroizeOnDrop"
+        and _normalize_rust_leaf_name(imp.self_ty) == "ApiKeyRecord"
+        for imp in sym_idx.impls
+    )
+    if not has_drop:
         errors.append(
             f"{rel_posix}: security-parity lint: `ApiKeyRecord` in `ex-05-web-db` must "
             "implement `Drop` to zeroize `digest` and `owner_id`"
         )
-    if not _EX05_API_KEY_RECORD_ZOD_RE.search(code):
+    if not has_zod:
         errors.append(
             f"{rel_posix}: security-parity lint: `ApiKeyRecord` in `ex-05-web-db` must "
             "implement `ZeroizeOnDrop`"
@@ -461,22 +412,23 @@ def _verify_ex05_api_keys_parity(
                 f"{rel_posix}: security-parity lint: `{item_name}` in `ex-05-web-db` must not derive `Clone`"
             )
 
-    vm = _EX05_VERIFIED_API_KEY_STRUCT_RE.search(code)
-    if vm is None:
+    findings = audit_ast_checks_via_audit(raw_text, ("plaintext_and_ssrf",), skip_cfg_test=False)
+    kinds = {str(f.get("kind", "")) for f in findings}
+    has_verified_struct = any(
+        st.name == "VerifiedApiKey" and st.visibility == "pub" for st in sym_idx.structs
+    )
+    if not has_verified_struct:
         errors.append(
             f"{rel_posix}: security-parity lint: missing `pub struct VerifiedApiKey<'a>` in `ex-05-web-db`"
         )
-    else:
-        generics = (vm.group(1) or "").strip()
-        body = vm.group(2)
-        if "'" not in generics or "&'" not in body or re.search(r":\s*String\b", body):
-            errors.append(
-                f"{rel_posix}: security-parity lint: `VerifiedApiKey` in `ex-05-web-db` must "
-                "borrow zero-copy references (`VerifiedApiKey<'a>` with `&'a str` and `&'a HashSet<ApiKeyScope>`) "
-                "instead of allocating owned `String` fields"
-            )
+    elif "ex05_verified_api_key_ok" not in kinds:
+        errors.append(
+            f"{rel_posix}: security-parity lint: `VerifiedApiKey` in `ex-05-web-db` must "
+            "borrow zero-copy references (`VerifiedApiKey<'a>` with `&'a str` and `&'a HashSet<ApiKeyScope>`) "
+            "instead of allocating owned `String` fields"
+        )
 
-    if not _EX05_VERIFY_SIG_RE.search(code):
+    if "ex05_verify_sig_ok" not in kinds:
         errors.append(
             f"{rel_posix}: security-parity lint: `ApiKeyStore::verify` in `ex-05-web-db` must "
             "return `Result<VerifiedApiKey<'_>, ApiKeyError>`"

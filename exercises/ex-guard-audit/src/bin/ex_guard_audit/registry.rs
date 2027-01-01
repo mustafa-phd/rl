@@ -8,19 +8,23 @@ use std::borrow::Cow;
 use ex_ast_core::ExpandedFileIndex;
 use ex_guard_audit::{
     AuditContext, AuditRule, FnAuditRule, ParsedSource, SecurityAuditFinding, VerifierAuditKind,
-    audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by,
+    audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_boundary,
     audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
     audit_constant_time_helpers, audit_contains_key_before_insert, audit_csp_policy,
     audit_discarded_audit_log, audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind,
-    audit_filtered_verifiers, audit_foreign_mod_ffi, audit_from_request_parts_raw_headers,
-    audit_generic_zeroize_on_drop, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
-    audit_level11_vault_xor, audit_mac_verifier_ct, audit_newtype_privacy, audit_non_clone_secret,
-    audit_primitive_policy_enums, audit_primitives_boilerplate, audit_prod_panics,
-    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
-    audit_safety_rule, audit_session_auth_drift, audit_stack_buf_zeroize,
-    audit_token_issuer_secret, audit_transport_typestate, audit_ttl_store_hygiene,
-    audit_typestate_builder_option, audit_typestate_rule, audit_unbounded_capacity,
+    audit_fail_closed_clock, audit_filtered_verifiers, audit_foreign_mod_ffi,
+    audit_from_request_parts_raw_headers, audit_generic_zeroize_on_drop, audit_guard_hygiene_extra,
+    audit_hardcoded_past_and_router, audit_invariant_zeroize_guard, audit_jwt_claims,
+    audit_level_hygiene, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
+    audit_monotonic_replay, audit_newtype_privacy, audit_non_clone_secret, audit_parity_and_bounds,
+    audit_plaintext_and_ssrf, audit_primitive_facade, audit_primitive_policy_enums,
+    audit_primitives_boilerplate, audit_prod_panics, audit_provenance_structs,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_safety_rule,
+    audit_security_drift, audit_session_auth_drift, audit_stack_buf_zeroize,
+    audit_token_issuer_secret, audit_transport_typestate, audit_ttl_and_cookie_extra,
+    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_typestate_extra,
+    audit_typestate_rule, audit_unbounded_capacity,
 };
 
 use super::{CrateAuditContexts, JsonFinding, PreparedRequest};
@@ -190,6 +194,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     rule_audit!("anti_golfing", audit_anti_golfing),
     rule_audit!("api_guard_calls", audit_api_guard_calls),
     rule_audit!("app_state_and_order_by", audit_app_state_and_order_by),
+    rule_audit!("auth_boundary", audit_auth_boundary),
     rule_audit!("auth_extractor", audit_auth_extractor_encapsulation),
     rule_audit!("blocking_in_async", audit_blocking_in_async),
     rule_audit!("canonical_ed25519_key", audit_canonical_ed25519_key),
@@ -215,9 +220,12 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         "extern_c_catch_unwind",
         audit_extern_c_requires_catch_unwind
     ),
+    rule_audit!("fail_closed_clock", audit_fail_closed_clock),
     rule_audit!("ffi_audit", audit_foreign_mod_ffi),
     rule_audit!("from_request_parts", audit_from_request_parts_raw_headers),
     rule_audit_prod_default!("generic_zeroize_on_drop", audit_generic_zeroize_on_drop),
+    rule_audit!("guard_hygiene_extra", audit_guard_hygiene_extra),
+    rule_audit!("hardcoded_past_and_router", audit_hardcoded_past_and_router),
     rule_audit_with_options!(
         "invariant_zeroize_guard",
         CrateContextKind::StringAliases,
@@ -231,9 +239,14 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     rule_audit!("level11_slsa_gate", audit_level11_slsa_gate),
     rule_audit!("level11_traceparent", audit_level11_traceparent),
     rule_audit!("level11_vault_xor", audit_level11_vault_xor),
+    rule_audit!("level_hygiene", audit_level_hygiene),
     rule_audit!("mac_verifier_ct", audit_mac_verifier_ct),
+    rule_audit!("monotonic_replay", audit_monotonic_replay),
     rule_audit!("newtype_privacy", audit_newtype_privacy),
     rule_audit!("non_clone_secret", audit_non_clone_secret),
+    rule_audit!("parity_and_bounds", audit_parity_and_bounds),
+    rule_audit!("plaintext_and_ssrf", audit_plaintext_and_ssrf),
+    rule_audit!("primitive_facade", audit_primitive_facade),
     rule_audit!("primitive_policy_enums", audit_primitive_policy_enums),
     rule_audit!("primitives_boilerplate", audit_primitives_boilerplate),
     rule_audit_prod_default!("prod_panics", audit_prod_panics),
@@ -248,6 +261,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         false,
         audit_safety_rule
     ),
+    rule_audit!("security_drift", audit_security_drift),
     rule_audit!("session_auth", audit_session_auth_drift),
     rule_audit!("stack_buf_zeroize", audit_stack_buf_zeroize),
     AuditDescriptor {
@@ -269,6 +283,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         audit_token_issuer_secret
     ),
     rule_audit_prod_default!("transport_typestate", audit_transport_typestate),
+    rule_audit!("ttl_and_cookie_extra", audit_ttl_and_cookie_extra),
     rule_audit_prod_default!("ttl_store_hygiene", audit_ttl_store_hygiene),
     rule_audit_with_options!(
         "typestate",
@@ -289,6 +304,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         check_sealed_unit_markers_sensitive: false,
         kind: AuditKind::ContextOnly,
     },
+    rule_audit!("typestate_extra", audit_typestate_extra),
     rule_audit_prod_default!("unbounded_capacity", audit_unbounded_capacity),
     custom_audit(
         "verifier",

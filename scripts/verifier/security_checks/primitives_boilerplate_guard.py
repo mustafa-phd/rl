@@ -12,10 +12,9 @@ Enforces two repository-wide invariants across `examples/`, `exercises/`, and `c
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import List
 
-from verifier.rust_audit import audit_ast_checks_via_audit, strip_line_comments
+from verifier.rust_audit import audit_ast_checks_via_audit
 from verifier.snapshot import (
     RUST_POLICY_WORKSPACE_ROOTS,
     snapshot_is_dir,
@@ -30,8 +29,6 @@ _HEX_PRIMITIVE_PREFIXES = (
     "examples/stack-buf-primitives/",
     "examples/token-primitives/",
 )
-
-_ALLOC_BUDGET_SUITE_MACRO_RE = re.compile(r"\ballocation_budget_suite\s*!")
 
 
 def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -50,36 +47,43 @@ def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[st
                 is_alloc_budget
                 or (not is_hex_exempt and ("HEX" in raw_text or "hex_nibble" in raw_text))
             )
-            if needs_ast:
-                findings = audit_ast_checks_via_audit(
-                    raw_text,
-                    ("primitives_boilerplate",),
-                    skip_cfg_test=False,
-                )
-                for finding in findings:
-                    kind = str(finding.get("kind", ""))
-                    if kind == "parse_error":
+            if not needs_ast:
+                continue
+
+            findings = (
+                audit_ast_checks_via_audit(raw_text, ["primitives_boilerplate", "guard_hygiene_extra"], skip_cfg_test=False)
+                if is_alloc_budget
+                else audit_ast_checks_via_audit(raw_text, ["primitives_boilerplate"], skip_cfg_test=False)
+            )
+            has_alloc_suite_macro = False
+            reported_parse_err = False
+            for finding in findings:
+                kind = str(finding.get("kind", ""))
+                if kind == "parse_error":
+                    if not reported_parse_err:
+                        reported_parse_err = True
                         line_no = int(finding.get("line", 1))
                         detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
                         errors.append(
                             f"{rel_posix}:{line_no}: primitives-boilerplate lint (parse_error): {detail}"
                         )
-                        continue
-                    if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble") and is_hex_exempt:
-                        continue
-                    if kind == "raw_global_allocator" and not is_alloc_budget:
-                        continue
-                    if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble", "raw_global_allocator"):
-                        line_no = int(finding.get("line", 1))
-                        detail = str(finding.get("detail", ""))
-                        errors.append(f"{rel_posix}:{line_no}: {detail}")
+                    continue
+                if kind == "has_alloc_budget_suite_macro":
+                    has_alloc_suite_macro = True
+                    continue
+                if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble") and is_hex_exempt:
+                    continue
+                if kind == "raw_global_allocator" and not is_alloc_budget:
+                    continue
+                if kind in ("hand_rolled_hex_table", "hand_rolled_hex_nibble", "raw_global_allocator"):
+                    line_no = int(finding.get("line", 1))
+                    detail = str(finding.get("detail", ""))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
 
-            if is_alloc_budget:
-                code_text = strip_line_comments(raw_text)
-                if _ALLOC_BUDGET_SUITE_MACRO_RE.search(code_text) is None:
-                    errors.append(
-                        f"{rel_posix}:1: primitives-boilerplate lint: `allocation_budgets*.rs` "
-                        "must invoke `rl_alloc_counter::allocation_budget_suite!`"
-                    )
+            if is_alloc_budget and not has_alloc_suite_macro:
+                errors.append(
+                    f"{rel_posix}:1: primitives-boilerplate lint: `allocation_budgets*.rs` "
+                    "must invoke `rl_alloc_counter::allocation_budget_suite!`"
+                )
 
     verify_shadowed_primitives_guard(repo_root, errors)

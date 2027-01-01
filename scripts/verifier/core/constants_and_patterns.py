@@ -397,86 +397,15 @@ RUNTIME_MARKER_RE = re.compile(
 TYPESTATE_LINT_ALLOW_FILE_RE = re.compile(r"//\s*typestate-lint:\s*allow-file\b")
 
 
-WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
-
-
 WEBHOOK_NONCE_IDENT_RE = NONCE_WORD_RE
-
-
-WEBHOOK_MAC_CALL_RE = re.compile(
-    r"\b(?:[A-Za-z_]\w*::)*([A-Za-z0-9_]*(?:webhook[A-Za-z0-9_]*(?:tag|mac|hmac)|(?:mac|tag)_for_webhook))\s*\("
-)
-
-
-WEBHOOK_MAC_UPDATE_CALL_RE = re.compile(r"\.\s*update\s*\(")
 
 
 MAX_JWT_LEEWAY_SECS = 30
 
 
-JWT_VALIDATION_NEW_RE = re.compile(r"\bValidation::new\s*\(")
-
-
-JWT_LEEWAY_ASSIGN_RE = re.compile(r"\.\s*leeway\s*=\s*(\d[\d_]*)(?:_?(?:u64|usize))?\b")
-
-
-JWT_VALIDATE_NBF_RE = re.compile(r"\.\s*validate_nbf\s*=\s*true\b")
-
-
-JWT_NBF_EXP_WINDOW_GUARD_RE = re.compile(
-    r"(?:\b(?:[A-Za-z_]\w*\.)*nbf\s*>=\s*(?:[A-Za-z_]\w*\.)*exp\b"
-    r"|\b(?:[A-Za-z_]\w*\.)*exp\s*<=\s*(?:[A-Za-z_]\w*\.)*nbf\b"
-    r"|\bvalidate_jwt_temporal_claims\b)"
-)
-
-
-JWT_LIFETIME_BOUND_GUARD_RE = re.compile(
-    r"(?:\b(?:[A-Za-z_]\w*\.)*exp\s*(?:\.\s*(?:saturating_sub|checked_sub)\s*\([^)\n]+\)|-\s*(?:[A-Za-z_]\w*\.)*(?:iat|now(?:_unix)?)\b)\s*(?:>=?|<=?)\s*"
-    r"|\bvalidate_jwt_temporal_claims\b)"
-)
-
-
-JWT_CASE_SENSITIVE_TYP_RE = re.compile(
-    r'(?:\bheader\.typ\b[^\n;]*?(?:==|!=)\s*(?:Some\s*\(\s*)?"at\+jwt"|'
-    r'(?:Some\s*\(\s*)?"at\+jwt"\s*\)?\s*(?:==|!=)\s*header\.typ\b)',
-    re.I,
-)
-
-
-GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE = re.compile(r"\bfn\s+validate_fragment_graph\b")
-
-
-GRAPHQL_RECURSIVE_DFS_RE = re.compile(r"\bfn\s+dfs\s*(?:<[^>]*>)?\s*\(")
-
-
-CHECKED_ARITH_OPTION_ORD_RE = re.compile(
-    r"(?:\.|::)\s*checked_(?:mul|add|sub)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\s*<=?\s*Some\s*\("
-)
-
-
-REVOCATION_STORE_TRAIT_RE = re.compile(r"\btrait\s+RevocationStore\b[^{]*\{")
-
-
-RETENTION_LEEWAY_FN_RE = re.compile(r"\bfn\s+retention_leeway_secs\s*\(")
-
-
-PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
-    r"\bpasetors::(?:[\w:]*\bImplicitAssertion\b|\{[^}]*\bImplicitAssertion\b)"
-)
-
-
-SERDE_DERIVE_RE = re.compile(r"#\[\s*derive\s*\([^)]*\b(?:serde::)?(?:De)?[Ss]erialize\b")
-
-
-EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
-
-
 CT_EQ_HELPER_NAME_RE = re.compile(
     r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq(?:_choice)?|verify_pinned_fingerprint)$"
 )
-
-
-TEST_ATTR_NAME_RE = re.compile(r"^\s*(?:[A-Za-z_]\w*::)*test\b")
 
 
 CANONICAL_PORT_REJECTION_VECTORS = (":0443", ":00080", ":+443")
