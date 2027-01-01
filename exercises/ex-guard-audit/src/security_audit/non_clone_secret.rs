@@ -18,6 +18,8 @@ const SCALAR_NON_SECRET_TYPES: &[&str] = &[
 
 const AUDITED_BLINDED_DIGEST_CLONE_TYPES: &[&str] = &["BlindedKey"];
 
+const DROP_SCRUB_CALL_TOKENS: &[&str] = &["zeroize", "write_volatile"];
+
 #[derive(Default)]
 struct TypeCloneSecretInfo {
     has_zeroize_on_drop: bool,
@@ -87,6 +89,32 @@ fn fields_all_arc_or_scalar(fields: &Fields) -> bool {
     }
 }
 
+fn enum_fields_all_arc_or_scalar(en: &syn::ItemEnum) -> bool {
+    let mut has_any_field = false;
+    for variant in &en.variants {
+        match &variant.fields {
+            Fields::Named(named) => {
+                for f in &named.named {
+                    has_any_field = true;
+                    if !is_arc_or_scalar_type(&f.ty) {
+                        return false;
+                    }
+                }
+            }
+            Fields::Unnamed(unnamed) => {
+                for f in &unnamed.unnamed {
+                    has_any_field = true;
+                    if !is_arc_or_scalar_type(&f.ty) {
+                        return false;
+                    }
+                }
+            }
+            Fields::Unit => {}
+        }
+    }
+    has_any_field
+}
+
 fn impl_body_calls_zeroize(imp: &ItemImpl) -> bool {
     struct ZeroizeCallFinder {
         found: bool,
@@ -97,7 +125,8 @@ fn impl_body_calls_zeroize(imp: &ItemImpl) -> bool {
             if self.found {
                 return;
             }
-            if node.method == "zeroize" {
+            let method = ident_to_owned_stripped(&node.method);
+            if DROP_SCRUB_CALL_TOKENS.contains(&method.as_str()) {
                 self.found = true;
                 return;
             }
@@ -109,14 +138,13 @@ fn impl_body_calls_zeroize(imp: &ItemImpl) -> bool {
                 return;
             }
             if let Expr::Path(ep) = node.func.as_ref()
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident == "zeroize")
+                && let Some(seg) = ep.path.segments.last()
             {
-                self.found = true;
-                return;
+                let callee = ident_to_owned_stripped(&seg.ident);
+                if DROP_SCRUB_CALL_TOKENS.contains(&callee.as_str()) {
+                    self.found = true;
+                    return;
+                }
             }
             visit::visit_expr_call(self, node);
         }
@@ -129,14 +157,19 @@ fn impl_body_calls_zeroize(imp: &ItemImpl) -> bool {
 
 fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
     struct ArcCloneFinder {
-        found: bool,
+        saw_arc_clone: bool,
+        saw_non_arc_clone: bool,
     }
 
     impl<'ast> Visit<'ast> for ArcCloneFinder {
-        fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-            if self.found {
-                return;
+        fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+            if node.method == "clone" {
+                self.saw_non_arc_clone = true;
             }
+            visit::visit_expr_method_call(self, node);
+        }
+
+        fn visit_expr_call(&mut self, node: &'ast ExprCall) {
             if let Expr::Path(ep) = node.func.as_ref() {
                 let segs: Vec<String> = ep
                     .path
@@ -144,21 +177,24 @@ fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
                     .iter()
                     .map(|s| ident_to_owned_stripped(&s.ident))
                     .collect();
-                if segs.len() >= 2
-                    && segs[segs.len() - 2] == "Arc"
-                    && segs[segs.len() - 1] == "clone"
-                {
-                    self.found = true;
-                    return;
+                if segs.last().map(String::as_str) == Some("clone") {
+                    if segs.len() >= 2 && segs[segs.len() - 2] == "Arc" {
+                        self.saw_arc_clone = true;
+                    } else {
+                        self.saw_non_arc_clone = true;
+                    }
                 }
             }
             visit::visit_expr_call(self, node);
         }
     }
 
-    let mut finder = ArcCloneFinder { found: false };
+    let mut finder = ArcCloneFinder {
+        saw_arc_clone: false,
+        saw_non_arc_clone: false,
+    };
     visit::visit_item_impl(&mut finder, imp);
-    finder.found
+    finder.saw_arc_clone && !finder.saw_non_arc_clone
 }
 
 /// يدقّق البنى والتعدادات وتطبيقات السمات بحثًا عن أي نوع يطبّق `ZeroizeOnDrop` أو يصفّر
@@ -184,7 +220,9 @@ pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
         }
         Item::Enum(en) => {
             let name = ident_to_owned_stripped(&en.ident);
+            let arc_only = enum_fields_all_arc_or_scalar(en);
             let entry = info_by_type.entry(name).or_default();
+            entry.all_fields_arc_or_scalar = Some(arc_only);
             for (trait_name, line) in collect_attr_derives(&en.attrs) {
                 if trait_name == "ZeroizeOnDrop" {
                     entry.has_zeroize_on_drop = true;
@@ -231,7 +269,7 @@ pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
         {
             let arc_only_fields = info.all_fields_arc_or_scalar;
             for (line, uses_arc_clone) in &info.manual_clone_impls {
-                let is_safe_arc_wrapper = *uses_arc_clone && arc_only_fields.unwrap_or(true);
+                let is_safe_arc_wrapper = *uses_arc_clone && arc_only_fields.unwrap_or(false);
                 if !is_safe_arc_wrapper {
                     violating_line = Some(*line);
                     break;
