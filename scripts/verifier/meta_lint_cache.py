@@ -18,10 +18,15 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
-META_LINT_RULE_VERSION = "meta-lint-v6"
+META_LINT_RULE_VERSION = "meta-lint-v7"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_LOADED_PATHS: Set[str] = set()
+
+_AST_PARSE_ALLOWLIST = frozenset({
+    "scripts/verifier/meta_lint.py", "scripts/verifier/meta_lint_cache.py", "scripts/verifier/meta_lint_hygiene.py",
+})
+_SECURITY_WIRING_SKIP_NAMES = frozenset({"__init__.py", "facade_map.py", "meta_lint.py", "meta_lint_cache.py"})
 
 _SNAPSHOT_BOUNDARY_FILES = frozenset({
     "scripts/verifier/snapshot.py",
@@ -268,55 +273,30 @@ def check_cross_module_duplicate_regexes(
             )
 
 
-def check_verifier_self_hygiene_ast(
-    tree: ast.Module,
-    rel_posix: str,
-    errors: List[str],
-) -> None:
-    """Enforce permanent verifier self-hygiene invariants on a single module AST:
-    1. Zero hand-rolled `in_fence` state variables or direct `extract_fenced_blocks(...)`
-       calls in `scripts/verifier/markdown_checks/`.
-    2. Zero duplicated `_line_number_at` / `line_number_at` definitions in
-       `scripts/verifier/security_checks/` outside `rust_scan_utils.py`.
-    """
-    if rel_posix.startswith("scripts/verifier/markdown_checks/"):
-        reported_in_fence: Set[int] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Name) and node.id == "in_fence":
-                if node.lineno not in reported_in_fence:
-                    reported_in_fence.add(node.lineno)
-                    errors.append(
-                        f"{rel_posix}:{node.lineno}: verifier-meta-lint: hand-rolled `in_fence` "
-                        "state variable is forbidden in `scripts/verifier/markdown_checks/`; "
-                        "consume `ParsedMarkdownDoc` (`get_parsed_markdown_doc`) instead"
-                    )
-            elif isinstance(node, ast.Call):
-                func = node.func
-                is_efb = (
-                    (isinstance(func, ast.Name) and func.id == "extract_fenced_blocks")
-                    or (isinstance(func, ast.Attribute) and func.attr == "extract_fenced_blocks")
-                )
-                if is_efb:
-                    errors.append(
-                        f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct "
-                        "`extract_fenced_blocks(...)` call is forbidden in "
-                        "`scripts/verifier/markdown_checks/`; consume `ParsedMarkdownDoc` "
-                        "(`get_parsed_markdown_doc`) instead"
-                    )
-    elif (
-        rel_posix.startswith("scripts/verifier/security_checks/")
-        and rel_posix != "scripts/verifier/security_checks/rust_scan_utils.py"
-    ):
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.name in ("_line_number_at", "line_number_at")
-            ):
-                errors.append(
-                    f"{rel_posix}:{node.lineno}: verifier-meta-lint: duplicate `{node.name}` "
-                    "helper is forbidden in `scripts/verifier/security_checks/`; import "
-                    "`line_number_at` from `verifier.security_checks.rust_scan_utils`"
-                )
+def check_verifier_self_hygiene_ast(tree: ast.Module, rel_posix: str, errors: List[str]) -> None:
+    """Enforce permanent verifier self-hygiene invariants on a single module AST."""
+    is_md = rel_posix.startswith("scripts/verifier/markdown_checks/")
+    is_sec = rel_posix.startswith("scripts/verifier/security_checks/") and rel_posix != "scripts/verifier/security_checks/rust_scan_utils.py"
+    is_ex = rel_posix.startswith("scripts/verifier/exercise_checks/")
+    forbid_ast_parse = rel_posix not in _AST_PARSE_ALLOWLIST
+    reported_in_fence: Set[int] = set()
+    for node in ast.walk(tree):
+        if is_md and isinstance(node, ast.Name) and node.id == "in_fence":
+            if node.lineno not in reported_in_fence:
+                reported_in_fence.add(node.lineno)
+                errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: hand-rolled `in_fence` state variable is forbidden in `scripts/verifier/markdown_checks/`; consume `ParsedMarkdownDoc` (`get_parsed_markdown_doc`) instead")
+        elif is_sec and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in ("_line_number_at", "line_number_at"):
+            errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: duplicate `{node.name}` helper is forbidden in `scripts/verifier/security_checks/`; import `line_number_at` from `verifier.security_checks.rust_scan_utils`")
+        elif forbid_ast_parse and isinstance(node, ast.ImportFrom) and node.module == "ast" and any(a.name == "parse" for a in node.names):
+            errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct uncached `ast.parse` import outside approved cache boundaries; route Python AST fact extraction through `verifier.meta_lint` / `verifier.meta_lint_cache`")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if is_md and ((isinstance(func, ast.Name) and func.id == "extract_fenced_blocks") or (isinstance(func, ast.Attribute) and func.attr == "extract_fenced_blocks")):
+                errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `extract_fenced_blocks(...)` call is forbidden in `scripts/verifier/markdown_checks/`; consume `ParsedMarkdownDoc` (`get_parsed_markdown_doc`) instead")
+            if forbid_ast_parse and isinstance(func, ast.Attribute) and func.attr == "parse" and isinstance(func.value, ast.Name) and func.value.id == "ast":
+                errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct uncached `ast.parse(...)` call outside approved cache boundaries; route Python AST fact extraction through `verifier.meta_lint` / `verifier.meta_lint_cache`")
+            if is_ex and ((isinstance(func, ast.Name) and func.id == "mask_rust_literals") or (isinstance(func, ast.Attribute) and func.attr == "mask_rust_literals")):
+                errors.append(f"{rel_posix}:{node.lineno}: verifier-meta-lint: direct `mask_rust_literals(...)` call is forbidden in `scripts/verifier/exercise_checks/`; reuse prewarmed `lex_rust2024_via_audit(...).masked_code` from `verifier.rust_audit`")
 
 
 def check_no_wave_filenames_under_verifier(
@@ -358,10 +338,73 @@ def _extract_registry_helper_modules(tree: ast.Module) -> Set[str]:
     return helpers
 
 
+def _extract_markdown_registry_facts(tree: ast.Module) -> Dict[str, List[str]]:
+    imported_mods: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+            imported_mods.add(node.module.split(".")[0])
+    return {
+        "imported_mods": sorted(imported_mods),
+        "helper_mods": sorted(_extract_registry_helper_modules(tree)),
+    }
+
+
+def _tree_calls_repo_md_dispatcher(tree: ast.Module) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Name) and func.id == "dispatch_repo_markdown_rules") or (
+                isinstance(func, ast.Attribute) and func.attr == "dispatch_repo_markdown_rules"
+            ):
+                return True
+    return False
+
+
+def extract_wiring_facts(tree: ast.Module, rel_posix: str) -> Dict[str, Any]:
+    """Extract serializable security-guard and markdown-registry wiring facts in one AST pass."""
+    facts: Dict[str, Any] = {}
+    if rel_posix == "scripts/verifier/security_checks/__init__.py":
+        facts["sec_exports"] = sorted(_extract_security_check_verify_exports(tree))
+    elif rel_posix.startswith("scripts/verifier/") and pathlib.PurePosixPath(rel_posix).name not in _SECURITY_WIRING_SKIP_NAMES:
+        is_cli = rel_posix.startswith("scripts/verifier/cli/")
+        fn_refs: Dict[str, Set[str]] = {}
+        cli_roots: Set[str] = set()
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                continue
+            refs = _collect_node_symbol_refs(stmt)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_refs.setdefault(stmt.name, set()).update(refs)
+                if is_cli:
+                    cli_roots.add(stmt.name)
+                    cli_roots.update(refs)
+            else:
+                if isinstance(stmt, ast.Assign):
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id != "__all__":
+                            fn_refs.setdefault(tgt.id, set()).update(refs)
+                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id != "__all__":
+                    fn_refs.setdefault(stmt.target.id, set()).update(refs)
+                if is_cli:
+                    cli_roots.update(refs)
+        if fn_refs:
+            facts["fn_refs"] = {k: sorted(v) for k, v in fn_refs.items()}
+        if cli_roots:
+            facts["cli_roots"] = sorted(cli_roots)
+    if rel_posix == "scripts/verifier/markdown_checks/rule_registry.py":
+        facts["md_registry"] = _extract_markdown_registry_facts(tree)
+    if rel_posix.startswith("scripts/verifier/cli/") and not rel_posix.endswith("/__init__.py"):
+        if _tree_calls_repo_md_dispatcher(tree):
+            facts["calls_repo_md_dispatcher"] = True
+    return facts
+
+
 def check_markdown_rule_registry_completeness(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    cached_registry: Optional[Dict[str, List[str]]] = None,
 ) -> None:
     """Reject any unregistered `.py` module under `scripts/verifier/markdown_checks/`."""
     md_dir = verifier_dir / "markdown_checks"
@@ -369,15 +412,17 @@ def check_markdown_rule_registry_completeness(
     if not snapshot_is_dir(md_dir) or not snapshot_is_file(reg_path):
         return
     reg_rel = snapshot_rel_posix(reg_path, repo_root)
-    try:
-        reg_tree = ast.parse(snapshot_read_text(reg_path), filename=reg_rel)
-    except (OSError, SyntaxError):
-        return
-    imported_mods: Set[str] = set()
-    for node in ast.walk(reg_tree):
-        if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
-            imported_mods.add(node.module.split(".")[0])
-    helper_mods = _extract_registry_helper_modules(reg_tree)
+    if cached_registry is not None:
+        imported_mods = set(cached_registry.get("imported_mods", ()))
+        helper_mods = set(cached_registry.get("helper_mods", ()))
+    else:
+        try:
+            reg_tree = ast.parse(snapshot_read_text(reg_path), filename=reg_rel)
+        except (OSError, SyntaxError):
+            return
+        extracted = _extract_markdown_registry_facts(reg_tree)
+        imported_mods = set(extracted["imported_mods"])
+        helper_mods = set(extracted["helper_mods"])
     disk_mods: Dict[str, pathlib.Path] = {}
     for py_file in snapshot_iter_files(md_dir, suffix=".py"):
         if py_file.parent != md_dir or py_file.stem in ("__init__", "rule_registry"):
@@ -402,27 +447,27 @@ def check_repo_markdown_dispatcher_wired(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    cached_wired: Optional[bool] = None,
 ) -> None:
     """Fail if `dispatch_repo_markdown_rules` has zero callers in `scripts/verifier/cli/`."""
     cli_dir = verifier_dir / "cli"
     reg_path = verifier_dir / "markdown_checks" / "rule_registry.py"
     if not snapshot_is_dir(cli_dir) or not snapshot_is_file(reg_path):
         return
-    for py_file in snapshot_iter_files(cli_dir, suffix=".py"):
-        if py_file.name == "__init__.py":
-            continue
-        rel = snapshot_rel_posix(py_file, repo_root)
-        try:
-            tree = ast.parse(snapshot_read_text(py_file), filename=rel)
-        except (OSError, SyntaxError):
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+    if cached_wired is not None:
+        if cached_wired:
+            return
+    else:
+        for py_file in snapshot_iter_files(cli_dir, suffix=".py"):
+            if py_file.name == "__init__.py":
                 continue
-            func = node.func
-            if (isinstance(func, ast.Name) and func.id == "dispatch_repo_markdown_rules") or (
-                isinstance(func, ast.Attribute) and func.attr == "dispatch_repo_markdown_rules"
-            ):
+            rel = snapshot_rel_posix(py_file, repo_root)
+            try:
+                tree = ast.parse(snapshot_read_text(py_file), filename=rel)
+            except (OSError, SyntaxError):
+                continue
+            if _tree_calls_repo_md_dispatcher(tree):
                 return
     reg_rel = snapshot_rel_posix(reg_path, repo_root)
     errors.append(
@@ -477,6 +522,8 @@ def check_security_guards_wired_in_cli(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    cached_wiring: Optional[Tuple[Set[str], Dict[str, Set[str]], Set[str]]] = None,
 ) -> None:
     """Fail if any `verify_*` guard exported in `security_checks/__init__.py` has zero production callers reachable from `scripts/verifier/cli/`."""
     cli_dir = verifier_dir / "cli"
@@ -484,44 +531,33 @@ def check_security_guards_wired_in_cli(
     if not snapshot_is_dir(cli_dir) or not snapshot_is_file(sec_init):
         return
     init_rel = snapshot_rel_posix(sec_init, repo_root)
-    try:
-        init_tree = ast.parse(snapshot_read_text(sec_init), filename=init_rel)
-    except (OSError, SyntaxError):
-        return
-    exported = _extract_security_check_verify_exports(init_tree)
-    if not exported:
-        return
-    skip_names = frozenset({"__init__.py", "facade_map.py", "meta_lint.py", "meta_lint_cache.py"})
-    exclude_dirs = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", "tests"})
-    fn_refs: Dict[str, Set[str]] = {}
-    cli_roots: Set[str] = set()
-    for py_file in snapshot_iter_files(verifier_dir, suffix=".py", exclude_dirs=exclude_dirs):
-        if py_file.name in skip_names:
-            continue
-        rel = snapshot_rel_posix(py_file, repo_root)
+    if cached_wiring is not None:
+        exported, fn_refs, cli_roots = cached_wiring
+        if not exported:
+            return
+    else:
         try:
-            tree = ast.parse(snapshot_read_text(py_file), filename=rel)
+            init_tree = ast.parse(snapshot_read_text(sec_init), filename=init_rel)
         except (OSError, SyntaxError):
-            continue
-        is_cli = rel.startswith("scripts/verifier/cli/")
-        for stmt in tree.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            return
+        exported = _extract_security_check_verify_exports(init_tree)
+        if not exported:
+            return
+        exclude_dirs = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", "tests"})
+        fn_refs = {}
+        cli_roots = set()
+        for py_file in snapshot_iter_files(verifier_dir, suffix=".py", exclude_dirs=exclude_dirs):
+            if py_file.name in _SECURITY_WIRING_SKIP_NAMES:
                 continue
-            refs = _collect_node_symbol_refs(stmt)
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                fn_refs.setdefault(stmt.name, set()).update(refs)
-                if is_cli:
-                    cli_roots.add(stmt.name)
-                    cli_roots.update(refs)
-            else:
-                if isinstance(stmt, ast.Assign):
-                    for tgt in stmt.targets:
-                        if isinstance(tgt, ast.Name) and tgt.id != "__all__":
-                            fn_refs.setdefault(tgt.id, set()).update(refs)
-                elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.target.id != "__all__":
-                    fn_refs.setdefault(stmt.target.id, set()).update(refs)
-                if is_cli:
-                    cli_roots.update(refs)
+            rel = snapshot_rel_posix(py_file, repo_root)
+            try:
+                tree = ast.parse(snapshot_read_text(py_file), filename=rel)
+            except (OSError, SyntaxError):
+                continue
+            wf = extract_wiring_facts(tree, rel)
+            for k, v in wf.get("fn_refs", {}).items():
+                fn_refs.setdefault(k, set()).update(v)
+            cli_roots.update(wf.get("cli_roots", ()))
     reachable: Set[str] = set(cli_roots)
     queue: List[str] = list(cli_roots)
     while queue:
@@ -536,6 +572,3 @@ def check_security_guards_wired_in_cli(
             "`scripts/verifier/security_checks/__init__.py` has zero production call sites "
             "reachable from `scripts/verifier/cli/`; wire it into `repo_phase.py` / `scoped_level_phase.py`"
         )
-
-
-

@@ -12,8 +12,14 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
+from verifier.meta_lint_cache import (
+    META_LINT_RULE_VERSION,
+    load_meta_lint_cache,
+    make_meta_lint_cache_key,
+    save_meta_lint_cache,
+)
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
@@ -62,8 +68,18 @@ _TOP_LEVEL_PRIVATE_DEF_RE = re.compile(
 _INNER_CFG_FEATURE_RE = re.compile(r"#!\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
 
 
-def check_python_test_function_line_caps(repo_root: pathlib.Path, errors: List[str]) -> None:
+def check_python_test_function_line_caps(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    ast_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    cache_path: Optional[pathlib.Path] = None,
+) -> bool:
     """Fail if any Python `test_*` function or method exceeds `MAX_TEST_FUNCTION_LINES`."""
+    owns_cache = ast_cache is None
+    cache = load_meta_lint_cache(cache_path) if owns_cache else ast_cache
+    assert cache is not None
+    cache_dirty = False
     for test_dir in (repo_root / "scripts" / "tests", repo_root / "scripts" / "verifier" / "tests"):
         if not snapshot_is_dir(test_dir):
             continue
@@ -71,24 +87,37 @@ def check_python_test_function_line_caps(repo_root: pathlib.Path, errors: List[s
             if py_file.suffix != ".py" or "__pycache__" in py_file.parts:
                 continue
             rel = snapshot_rel_posix(py_file, repo_root)
-            try:
-                tree = ast.parse(snapshot_read_text(py_file), filename=rel)
-            except SyntaxError as exc:
-                errors.append(f"{rel}:1: verifier-meta-lint: failed to parse test module ({exc})")
+            source = snapshot_read_text(py_file)
+            cache_key = make_meta_lint_cache_key(rel, source, META_LINT_RULE_VERSION)
+            entry = cache.get(cache_key)
+            if entry is not None and isinstance(entry.get("test_line_cap_errors"), list):
+                errors.extend(entry["test_line_cap_errors"])
                 continue
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                if not node.name.startswith("test_"):
-                    continue
-                end_line = node.end_lineno or node.lineno
-                span = end_line - node.lineno + 1
-                if span > MAX_TEST_FUNCTION_LINES:
-                    errors.append(
-                        f"{rel}:{node.lineno}: verifier-meta-lint: Python test `{node.name}` "
-                        f"has {span} lines (exceeds max {MAX_TEST_FUNCTION_LINES}); "
-                        "split into focused single-scenario tests"
-                    )
+            file_errors: List[str] = []
+            try:
+                tree = ast.parse(source, filename=rel)
+            except SyntaxError as exc:
+                file_errors.append(f"{rel}:1: verifier-meta-lint: failed to parse test module ({exc})")
+            else:
+                for node in ast.walk(tree):
+                    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    if not node.name.startswith("test_"):
+                        continue
+                    end_line = node.end_lineno or node.lineno
+                    span = end_line - node.lineno + 1
+                    if span > MAX_TEST_FUNCTION_LINES:
+                        file_errors.append(
+                            f"{rel}:{node.lineno}: verifier-meta-lint: Python test `{node.name}` "
+                            f"has {span} lines (exceeds max {MAX_TEST_FUNCTION_LINES}); "
+                            "split into focused single-scenario tests"
+                        )
+            cache[cache_key] = {"test_line_cap_errors": file_errors}
+            cache_dirty = True
+            errors.extend(file_errors)
+    if owns_cache and cache_dirty:
+        save_meta_lint_cache(cache, cache_path)
+    return cache_dirty
 
 
 def check_rust_test_function_line_caps(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -229,10 +258,16 @@ def run_meta_lint_hygiene_checks(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
-) -> None:
+    *,
+    ast_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    cache_path: Optional[pathlib.Path] = None,
+) -> bool:
     """Run all anti-regression hygiene guards (test caps, snippet roots, helper dedup, feature gates)."""
-    check_python_test_function_line_caps(repo_root, errors)
+    cache_dirty = check_python_test_function_line_caps(
+        repo_root, errors, ast_cache=ast_cache, cache_path=cache_path
+    )
     check_rust_test_function_line_caps(repo_root, errors)
     check_lesson_snippets_root_caps(repo_root, errors)
     check_cross_subpackage_private_helpers(verifier_dir, repo_root, errors)
     check_ex_guard_audit_test_feature_gates(repo_root, errors)
+    return cache_dirty

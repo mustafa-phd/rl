@@ -607,6 +607,101 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertNotIn("gated_in_manifest.rs", joined)
             self.assertNotIn("gated_in_source.rs", joined)
 
+    def test_security_guard_wiring_detects_unwired_identically_cold_and_warm_with_zero_warm_parses(self) -> None:
+        import ast
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cache_file = root / "meta_cache.json"
+            sec_dir = root / "scripts" / "verifier" / "security_checks"
+            cli_dir = root / "scripts" / "verifier" / "cli"
+            tests_dir = root / "scripts" / "tests"
+            sec_dir.mkdir(parents=True)
+            cli_dir.mkdir(parents=True)
+            tests_dir.mkdir(parents=True)
+
+            (sec_dir / "guards.py").write_text(
+                "def verify_wired_guard() -> None:\n    pass\n\n"
+                "def verify_orphan_guard() -> None:\n    pass\n",
+                encoding="utf-8",
+            )
+            (sec_dir / "__init__.py").write_text(
+                "from .guards import verify_wired_guard, verify_orphan_guard\n"
+                "__all__ = ['verify_wired_guard', 'verify_orphan_guard']\n",
+                encoding="utf-8",
+            )
+            (cli_dir / "runner.py").write_text(
+                "from verifier.security_checks import verify_wired_guard\n\n"
+                "def run_cli() -> None:\n"
+                "    verify_wired_guard()\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "main.py").write_text(
+                "from verifier.cli.runner import run_cli\n"
+                "run_cli()\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_sample.py").write_text(
+                "def test_ok() -> None:\n    assert True\n",
+                encoding="utf-8",
+            )
+
+            real_parse = ast.parse
+            parse_calls: list[str] = []
+
+            def counting_parse(source: str, *args, **kwargs):
+                parse_calls.append(str(kwargs.get("filename", "")))
+                return real_parse(source, *args, **kwargs)
+
+            with mock.patch("ast.parse", side_effect=counting_parse):
+                cold_errors: list[str] = []
+                verify_verifier_meta_lint(root, cold_errors, cache_path=cache_file)
+                self.assertGreater(len(parse_calls), 0)
+                self.assertTrue(
+                    any("verify_orphan_guard" in e and "zero production call sites" in e for e in cold_errors),
+                    cold_errors,
+                )
+                self.assertFalse(any("verify_wired_guard" in e for e in cold_errors), cold_errors)
+
+                parse_calls.clear()
+                warm_errors: list[str] = []
+                verify_verifier_meta_lint(root, warm_errors, cache_path=cache_file)
+                self.assertEqual(parse_calls, [])
+                self.assertEqual(warm_errors, cold_errors)
+
+    def test_rejects_uncached_ast_parse_and_exercise_checks_mask_rust_literals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sec_dir = root / "scripts" / "verifier" / "security_checks"
+            ex_dir = root / "scripts" / "verifier" / "exercise_checks"
+            sec_dir.mkdir(parents=True)
+            ex_dir.mkdir(parents=True)
+
+            (sec_dir / "bad_ast_caller.py").write_text(
+                "import ast\n\n"
+                "def parse_uncached(src: str) -> ast.Module:\n"
+                "    return ast.parse(src)\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "bad_mask_caller.py").write_text(
+                "from verifier.rust_audit import mask_rust_literals\n\n"
+                "def mask_again(src: str) -> str:\n"
+                "    return mask_rust_literals(src)\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "runner.py").write_text(
+                "from verifier.security_checks.bad_ast_caller import parse_uncached\n"
+                "from verifier.exercise_checks.bad_mask_caller import mask_again\n"
+                "parse_uncached(''); mask_again('')\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors, cache_path=root / "meta_cache.json")
+            joined = "\n".join(errors)
+            self.assertIn("direct uncached `ast.parse(...)`", joined)
+            self.assertIn("direct `mask_rust_literals(...)`", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

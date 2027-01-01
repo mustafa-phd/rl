@@ -13,7 +13,7 @@ from verifier.core import (
     TEST_ATTR_LINE_RE,
     strip_fenced_blocks_for_links,
 )
-from verifier.rust_audit import mask_rust_literals, strip_line_comments
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 
@@ -25,7 +25,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 
 CFG_TEST_PATH_MOD_RE = re.compile(
-    r"#\[path\s*=\s*\"([^\"]+)\"\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*;"
+    r"#\[\s*path\s*=([^\]]+)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*;"
 )
 
 
@@ -39,13 +39,11 @@ def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, in
         for _rel_rs_file, rs_file in snapshot_iter_rs_entries(subdir, crate_dir):
             if not snapshot_is_file(rs_file):
                 continue
-            rs_text = snapshot_read_text(rs_file)
-            cleaned = mask_rust_literals(strip_line_comments(rs_text))
-            rel = _rel_rs_file
+            cleaned = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
             count = len(TEST_ATTR_LINE_RE.findall(cleaned))
             if "allocation_budget_suite!" in cleaned and "harness_main" not in cleaned:
                 count += 1
-            counts[rel] = count
+            counts[_rel_rs_file] = count
     return counts
 
 
@@ -61,10 +59,16 @@ def _resolve_effective_file_test_counts(
         rs_file = crate_dir / rel
         if not snapshot_is_file(rs_file):
             continue
-        rs_text = strip_line_comments(snapshot_read_text(rs_file))
+        raw_text = snapshot_read_text(rs_file)
+        if "path" not in raw_text:
+            continue
+        masked = lex_rust2024_via_audit(raw_text).masked_code
         delegated_total = 0
-        for m in CFG_TEST_PATH_MOD_RE.finditer(rs_text):
-            target_path = snapshot_resolve(rs_file.parent / m.group(1))
+        for m in CFG_TEST_PATH_MOD_RE.finditer(masked):
+            raw_path = raw_text[m.start(1) : m.end(1)].strip()
+            if len(raw_path) < 2 or raw_path[0] != '"' or raw_path[-1] != '"':
+                continue
+            target_path = snapshot_resolve(rs_file.parent / raw_path[1:-1])
             try:
                 target_rel = (_s.rel_posix(target_path) if (_s := get_active_snapshot(snapshot_resolve(crate_dir))) is not None else snapshot_rel_posix(target_path, snapshot_resolve(crate_dir)))
             except ValueError:
@@ -201,9 +205,13 @@ def _count_crate_feature_gated_tests(crate_dir: pathlib.Path) -> int:
         if not snapshot_is_dir(subdir):
             continue
         for _rel, rs_file in snapshot_iter_rs_entries(subdir, crate_dir):
-            if snapshot_is_file(rs_file):
-                cleaned = mask_rust_literals(strip_line_comments(snapshot_read_text(rs_file)))
-                total += len(_CFG_FEATURE_TEST_RE.findall(cleaned))
+            if not snapshot_is_file(rs_file):
+                continue
+            rs_text = snapshot_read_text(rs_file)
+            if "feature" not in rs_text:
+                continue
+            cleaned = lex_rust2024_via_audit(rs_text).masked_code
+            total += len(_CFG_FEATURE_TEST_RE.findall(cleaned))
     return total
 
 

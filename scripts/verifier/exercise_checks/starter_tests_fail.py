@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import pathlib
 import re
 import subprocess
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 from verifier.cargo_checks import (
     discover_helper_exercise_crates, discover_loom_exercise_crates,
     extract_compile_fail_doctests,
@@ -20,6 +21,7 @@ from verifier.core.shared_patterns import WHERE_SELF_SIZED_RE
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
+from .companion_api_parity import _WORD_TOKEN_RE
 from .exercise_test_counts import _verify_loom_starter_tests_fail, parse_cargo_test_output
 
 
@@ -453,26 +455,69 @@ def verify_exercise_compile_fail_probe_parity(
             )
 
 
+@dataclasses.dataclass(frozen=True)
+class _CrateTestTokenIndex:
+    """Pre-tokenized per-crate identifier index for O(1) starter API coverage checks."""
+
+    file_tokens: Dict[str, frozenset[str]]
+    token_file_counts: Dict[str, int]
+    cfg_test_tokens: Dict[str, frozenset[str]]
+
+
+def _build_crate_test_token_index(
+    test_corpus: List[Tuple[str, str]],
+) -> _CrateTestTokenIndex:
+    """Build full-file and post-`#[cfg(test)]` identifier token sets once per crate."""
+    per_file_sets: Dict[str, Set[str]] = {}
+    per_file_cfg_sets: Dict[str, Set[str]] = {}
+    for rel_t, t_txt in test_corpus:
+        per_file_sets.setdefault(rel_t, set()).update(_WORD_TOKEN_RE.findall(t_txt))
+        pos = t_txt.find("#[cfg(test)]")
+        if pos != -1:
+            per_file_cfg_sets.setdefault(rel_t, set()).update(_WORD_TOKEN_RE.findall(t_txt[pos:]))
+    file_tokens: Dict[str, frozenset[str]] = {}
+    token_file_counts: Dict[str, int] = {}
+    for rel_t, toks in per_file_sets.items():
+        frozen = frozenset(toks)
+        file_tokens[rel_t] = frozen
+        for tok in frozen:
+            token_file_counts[tok] = token_file_counts.get(tok, 0) + 1
+    cfg_test_tokens = {rel_t: frozenset(toks) for rel_t, toks in per_file_cfg_sets.items()}
+    return _CrateTestTokenIndex(
+        file_tokens=file_tokens,
+        token_file_counts=token_file_counts,
+        cfg_test_tokens=cfg_test_tokens,
+    )
+
+
 def _is_starter_api_tested(
     fn_name: str,
     owner: Optional[str],
     rel_rs: str,
     rs_text: str,
-    test_corpus: List[Tuple[str, str]],
+    test_corpus: Union[_CrateTestTokenIndex, List[Tuple[str, str]]],
 ) -> bool:
     """Return True if a public `todo!()` starter API is referenced by crate tests
     or a tested trait impl on the same owner."""
-    pat = re.compile(rf"\b{re.escape(fn_name)}\b")
-    for rel_t, t_txt in test_corpus:
-        if rel_t == rel_rs:
-            pos = t_txt.find("#[cfg(test)]")
-            if pos != -1 and pat.search(t_txt[pos:]):
-                return True
-        elif pat.search(t_txt):
-            return True
+    idx = (
+        test_corpus
+        if isinstance(test_corpus, _CrateTestTokenIndex)
+        else _build_crate_test_token_index(test_corpus)
+    )
+    self_tokens = idx.file_tokens.get(rel_rs)
+    fn_in_other = idx.token_file_counts.get(fn_name, 0) - (
+        1 if (self_tokens is not None and fn_name in self_tokens) else 0
+    )
+    if fn_in_other > 0:
+        return True
+    self_cfg_tokens = idx.cfg_test_tokens.get(rel_rs)
+    if self_cfg_tokens is not None and fn_name in self_cfg_tokens:
+        return True
     if owner is not None and f"self.{fn_name}(" in rs_text:
-        owner_pat = re.compile(rf"\b{re.escape(owner)}\b")
-        if any(owner_pat.search(t_txt) for rel_t, t_txt in test_corpus if rel_t != rel_rs):
+        owner_in_other = idx.token_file_counts.get(owner, 0) - (
+            1 if (self_tokens is not None and owner in self_tokens) else 0
+        )
+        if owner_in_other > 0:
             return True
     return False
 
@@ -511,6 +556,7 @@ def verify_untested_public_todo_starter_apis(
                     or "#[cfg(test)]" in txt
                 ):
                     test_corpus.append((rel_p, txt))
+        token_index = _build_crate_test_token_index(test_corpus)
         for rel_rs, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
             if rs_file.name.endswith("_tests.rs"):
                 continue
@@ -526,7 +572,7 @@ def verify_untested_public_todo_starter_apis(
                     or not fn.has_todo_or_unimplemented
                 ):
                     continue
-                if not _is_starter_api_tested(fn.name, fn.owner, rel_rs, rs_text, test_corpus):
+                if not _is_starter_api_tested(fn.name, fn.owner, rel_rs, rs_text, token_index):
                     qual = f"{fn.owner}::{fn.name}" if fn.owner else fn.name
                     errors.append(
                         f"{rel_rs}:{fn.start_line}: starter-api-test-coverage lint: public "
