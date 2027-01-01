@@ -314,17 +314,17 @@ _FORK_POLICY_CHUNKS: Optional[Sequence[Sequence[pathlib.Path]]] = None
 _FORK_REPO_TASKS: Optional[Sequence[Callable[[List[str]], None]]] = None
 _POLICY_CHUNK_SIZE = 48
 _REPO_TASK_LPT_WEIGHTS: Dict[str, int] = {
-    "verify_verifier_meta_lint": 1620, "verify_no_near_duplicate_positive_blocks": 1320,
-    "verify_exercise_test_counts": 1230, "verify_untested_public_todo_starter_apis": 1140,
-    "repo_md:curriculum_snippet_harness_coverage": 1130, "verify_lesson_prose_symbol_drift": 1070,
-    "verify_ttl_store_consumer_hygiene": 810, "verify_exercise_guard_anti_regression": 790,
+    "verify_no_near_duplicate_positive_blocks": 1320, "repo_md:curriculum_snippet_harness_coverage": 1130,
+    "verify_lesson_prose_symbol_drift": 1070, "verify_ttl_store_consumer_hygiene": 810,
+    "verify_exercise_guard_anti_regression": 790, "verify_exercise_test_counts": 540,
     "repo_md:prose_acronym_coverage": 520, "verify_exercise_typestate_compile_fail_coverage": 420,
-    "verify_stack_buf_and_zeroization_guardrails": 390, "verify_compile_fail_doctest_pins": 360,
-    "verify_workspace_manifest_hygiene": 290, "_run_cached_offline_lockfile_drift": 260,
-    "verify_drill_harness_guard_coverage": 250, "verify_lesson_walkthrough_consistency": 240,
-    "verify_no_exercise_test_fallback_engines": 240, "verify_embedded_drill_solutions_and_l05_anti_spoilers": 220,
-    "repo_md:glossary_acronym_completeness": 210, "verify_no_option_unwrap_or_default_in_typestate_builders": 200,
-    "verify_lesson_exercise_coverage": 180, "verify_exercise_structural_and_level3_parity": 150,
+    "verify_verifier_meta_lint": 390, "verify_stack_buf_and_zeroization_guardrails": 390,
+    "verify_compile_fail_doctest_pins": 360, "verify_workspace_manifest_hygiene": 290,
+    "_run_cached_offline_lockfile_drift": 260, "verify_drill_harness_guard_coverage": 250,
+    "verify_lesson_walkthrough_consistency": 240, "verify_no_exercise_test_fallback_engines": 240,
+    "verify_embedded_drill_solutions_and_l05_anti_spoilers": 220, "repo_md:glossary_acronym_completeness": 210,
+    "verify_no_option_unwrap_or_default_in_typestate_builders": 200, "verify_lesson_exercise_coverage": 180,
+    "verify_untested_public_todo_starter_apis": 170, "verify_exercise_structural_and_level3_parity": 150,
 }
 
 

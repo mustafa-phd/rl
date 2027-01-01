@@ -29,8 +29,8 @@ from verifier.meta_lint_cache import (
     check_no_wave_filenames_under_verifier, check_package_dag_cycles,
     check_repo_markdown_dispatcher_wired, check_security_guards_wired_in_cli,
     check_verifier_self_hygiene_ast, extract_module_bindings,
-    extract_re_compile_literals, is_re_compile_call, load_meta_lint_cache,
-    make_meta_lint_cache_key, save_meta_lint_cache,
+    extract_re_compile_literals, extract_wiring_facts, is_re_compile_call,
+    load_meta_lint_cache, make_meta_lint_cache_key, save_meta_lint_cache,
 )
 from verifier.meta_lint_hygiene import run_meta_lint_hygiene_checks
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
@@ -497,6 +497,11 @@ def verify_verifier_meta_lint(
     package_edges: Dict[str, Set[str]] = {}
     verifier_bindings: List[Tuple[str, Dict[str, Any]]] = []
     verifier_re_literals: List[Tuple[str, List[List[Any]]]] = []
+    sec_exported: Set[str] = set()
+    sec_fn_refs: Dict[str, Set[str]] = {}
+    sec_cli_roots: Set[str] = set()
+    md_registry_facts: Optional[Dict[str, List[str]]] = None
+    repo_md_wired = False
     crate_id_rel = "scripts/verifier/rust_audit/crate_id_for.py"
 
     for py_file in prod_script_files:
@@ -506,9 +511,7 @@ def verify_verifier_meta_lint(
             source = snapshot_read_text(py_file)
         except OSError as exc:
             if is_verifier:
-                errors.append(
-                    f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})"
-                )
+                errors.append(f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})")
             continue
 
         cache_key = make_meta_lint_cache_key(rel_posix, source, META_LINT_RULE_VERSION)
@@ -518,9 +521,7 @@ def verify_verifier_meta_lint(
                 tree = ast.parse(source, filename=rel_posix)
             except SyntaxError as exc:
                 if is_verifier:
-                    errors.append(
-                        f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})"
-                    )
+                    errors.append(f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})")
                 continue
 
             file_errors: List[str] = []
@@ -529,44 +530,32 @@ def verify_verifier_meta_lint(
             file_edges: Dict[str, Set[str]] = {}
             bindings: Optional[Dict[str, Any]] = None
             re_literals: List[List[Any]] = []
+            wiring: Dict[str, Any] = {}
             if is_verifier:
                 module_lines = len(source.splitlines())
                 if module_lines > _MAX_VERIFIER_MODULE_LINES:
-                    file_errors.append(
-                        f"{rel_posix}:1: verifier-meta-lint: module has {module_lines} lines "
-                        f"(exceeds max {_MAX_VERIFIER_MODULE_LINES}); decompose into cohesive submodules"
-                    )
+                    file_errors.append(f"{rel_posix}:1: verifier-meta-lint: module has {module_lines} lines (exceeds max {_MAX_VERIFIER_MODULE_LINES}); decompose into cohesive submodules")
                 bindings = extract_module_bindings(tree, rel_posix)
                 re_literals = extract_re_compile_literals(tree)
+                wiring = extract_wiring_facts(tree, rel_posix)
                 check_verifier_self_hygiene_ast(tree, rel_posix, file_errors)
                 if rel_posix == crate_id_rel:
                     file_declared.update(_extract_declared_ex_guard_checks(tree))
             if rel_posix == "scripts/verify_course.py":
                 _check_lazy_verify_course_facade(tree, rel_posix, file_errors)
             is_meta_lint = py_file.name == "meta_lint.py"
-            collect_consumers = (
-                is_verifier
-                and not rel_posix.startswith("scripts/verifier/rust_audit/")
-                and not is_meta_lint
-            )
+            collect_consumers = is_verifier and not rel_posix.startswith("scripts/verifier/rust_audit/") and not is_meta_lint
             visitor = _SinglePassMetaVisitor(
-                rel_posix,
-                is_verifier=is_verifier,
-                is_meta_lint=is_meta_lint,
-                collect_consumers=collect_consumers,
-                errors=file_errors,
-                consumed_checks=file_consumed,
-                package_edges=file_edges,
+                rel_posix, is_verifier=is_verifier, is_meta_lint=is_meta_lint,
+                collect_consumers=collect_consumers, errors=file_errors,
+                consumed_checks=file_consumed, package_edges=file_edges,
             )
             file_refs = visitor.visit_module_tree(tree, is_init=(py_file.name == "__init__.py"))
             entry = {
-                "errors": file_errors,
-                "prod_refs": sorted(file_refs),
-                "consumed_checks": sorted(file_consumed),
-                "declared_checks": sorted(file_declared),
+                "errors": file_errors, "prod_refs": sorted(file_refs),
+                "consumed_checks": sorted(file_consumed), "declared_checks": sorted(file_declared),
                 "package_edges": {k: sorted(v) for k, v in file_edges.items()},
-                "bindings": bindings,
-                "re_literals": re_literals,
+                "bindings": bindings, "re_literals": re_literals, "wiring": wiring,
             }
             ast_cache[cache_key] = entry
             cache_dirty = True
@@ -577,13 +566,21 @@ def verify_verifier_meta_lint(
         declared_checks.update(entry.get("declared_checks", ()))
         for src_pkg, dst_pkgs in entry.get("package_edges", {}).items():
             package_edges.setdefault(src_pkg, set()).update(dst_pkgs)
-        if is_verifier and isinstance(entry.get("bindings"), dict):
-            verifier_bindings.append((rel_posix, entry["bindings"]))
-        if is_verifier and isinstance(entry.get("re_literals"), list):
-            verifier_re_literals.append((rel_posix, entry["re_literals"]))
-
-    if cache_dirty:
-        save_meta_lint_cache(ast_cache, cache_path)
+        if is_verifier:
+            if isinstance(entry.get("bindings"), dict):
+                verifier_bindings.append((rel_posix, entry["bindings"]))
+            if isinstance(entry.get("re_literals"), list):
+                verifier_re_literals.append((rel_posix, entry["re_literals"]))
+            wf = entry.get("wiring")
+            if isinstance(wf, dict):
+                sec_exported.update(wf.get("sec_exports", ()))
+                for k, v in wf.get("fn_refs", {}).items():
+                    sec_fn_refs.setdefault(k, set()).update(v)
+                sec_cli_roots.update(wf.get("cli_roots", ()))
+                if isinstance(wf.get("md_registry"), dict):
+                    md_registry_facts = wf["md_registry"]
+                if wf.get("calls_repo_md_dispatcher"):
+                    repo_md_wired = True
 
     declared_checks.update(_extract_rust_ast_checks(repo_root))
     for unconsumed in sorted(declared_checks - consumed_checks):
@@ -591,9 +588,12 @@ def verify_verifier_meta_lint(
     check_package_dag_cycles(package_edges, errors)
     check_cross_module_duplicate_regexes(verifier_re_literals, errors)
     check_no_wave_filenames_under_verifier(verifier_dir, repo_root, errors)
-    check_markdown_rule_registry_completeness(verifier_dir, repo_root, errors)
-    check_repo_markdown_dispatcher_wired(verifier_dir, repo_root, errors)
-    check_security_guards_wired_in_cli(verifier_dir, repo_root, errors)
-    run_meta_lint_hygiene_checks(verifier_dir, repo_root, errors)
+    check_markdown_rule_registry_completeness(verifier_dir, repo_root, errors, cached_registry=md_registry_facts)
+    check_repo_markdown_dispatcher_wired(verifier_dir, repo_root, errors, cached_wired=repo_md_wired)
+    check_security_guards_wired_in_cli(verifier_dir, repo_root, errors, cached_wiring=(sec_exported, sec_fn_refs, sec_cli_roots))
+    if run_meta_lint_hygiene_checks(verifier_dir, repo_root, errors, ast_cache=ast_cache):
+        cache_dirty = True
+    if cache_dirty:
+        save_meta_lint_cache(ast_cache, cache_path)
     for rel_posix, bindings in verifier_bindings:
         check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)

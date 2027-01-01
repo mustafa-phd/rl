@@ -106,6 +106,51 @@ class MetaLintHygieneTest(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("_has_copy_or_clone", errors[0])
 
+    def test_python_test_line_cap_cache_cold_warm_and_invalidation(self) -> None:
+        import ast
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            cache_file = root / "meta_cache.json"
+            tests_dir = root / "scripts" / "tests"
+            vtests_dir = root / "scripts" / "verifier" / "tests"
+            tests_dir.mkdir(parents=True)
+            vtests_dir.mkdir(parents=True)
+
+            ok_file = tests_dir / "test_ok.py"
+            ok_file.write_text("def test_short():\n    assert True\n", encoding="utf-8")
+            oversized_body = "\n".join("    x = 1" for _ in range(MAX_TEST_FUNCTION_LINES + 5))
+            big_file = vtests_dir / "test_big.py"
+            big_file.write_text(f"def test_too_long():\n{oversized_body}\n", encoding="utf-8")
+
+            real_parse = ast.parse
+            parse_calls: list[str] = []
+
+            def counting_parse(source: str, *args, **kwargs):
+                parse_calls.append(str(kwargs.get("filename", "")))
+                return real_parse(source, *args, **kwargs)
+
+            with mock.patch("verifier.meta_lint_hygiene.ast.parse", side_effect=counting_parse):
+                cold_errors: list[str] = []
+                check_python_test_function_line_caps(root, cold_errors, cache_path=cache_file)
+                self.assertEqual(len(parse_calls), 2)
+                self.assertEqual(len(cold_errors), 1)
+                self.assertIn("test_too_long", cold_errors[0])
+
+                parse_calls.clear()
+                warm_errors: list[str] = []
+                check_python_test_function_line_caps(root, warm_errors, cache_path=cache_file)
+                self.assertEqual(parse_calls, [])
+                self.assertEqual(warm_errors, cold_errors)
+
+                big_file.write_text("def test_now_short():\n    assert True\n", encoding="utf-8")
+                parse_calls.clear()
+                fixed_errors: list[str] = []
+                check_python_test_function_line_caps(root, fixed_errors, cache_path=cache_file)
+                self.assertEqual(len(parse_calls), 1)
+                self.assertEqual(fixed_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
