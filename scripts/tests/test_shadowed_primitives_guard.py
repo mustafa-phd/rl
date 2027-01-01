@@ -47,8 +47,18 @@ class ShadowedPrimitivesGuardTests(unittest.TestCase):
             )
             _write(
                 root,
+                "examples/secret-primitives/src/digest.rs",
+                "pub struct CtDigest32 { bytes: [u8; 32] }\n",
+            )
+            _write(
+                root,
                 "exercises/ex-06-web-security/src/auth_access.rs",
                 "pub use secret_primitives::Secret;\n",
+            )
+            _write(
+                root,
+                "examples/level-11-security/src/vault.rs",
+                "pub use secret_primitives::CtDigest32;\n",
             )
             _write(
                 root,
@@ -78,14 +88,85 @@ class ShadowedPrimitivesGuardTests(unittest.TestCase):
                 "exercises/ex-06-web-security/src/auth_access.rs",
                 "pub struct Secret<T>(T);\n",
             )
+            _write(
+                root,
+                "examples/level-11-security/src/vault.rs",
+                "pub struct CtDigest32([u8; 32]);\n",
+            )
 
             errors: list[str] = []
             verify_shadowed_primitives_guard(root, errors)
             joined = "\n".join(errors)
-            self.assertEqual(len(errors), 3, joined)
+            self.assertEqual(len(errors), 4, joined)
             self.assertIn("shadowed `struct BoundedBlockingExecutor`", joined)
             self.assertIn("shadowed `struct IdempotencyLease`", joined)
             self.assertIn("shadowed `struct Secret`", joined)
+            self.assertIn("shadowed `struct CtDigest32`", joined)
+            self.assertIn("secret_primitives::CtDigest32", joined)
+
+    def test_flags_unsafe_derives_and_shadowed_ctdigest_in_markdown_lessons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write(
+                root,
+                "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md",
+                (
+                    "# Lesson 11.3\n\n"
+                    "```rust\n"
+                    "mod vault {\n"
+                    "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+                    "    pub struct CtDigest32([u8; 32]);\n"
+                    "}\n"
+                    "```\n\n"
+                    "```rust\n"
+                    "#[derive(serde::Serialize, Debug)]\n"
+                    "struct SecretToken(String);\n"
+                    "let _t = SecretToken(String::new());\n"
+                    "```\n"
+                ),
+            )
+
+            errors: list[str] = []
+            verify_shadowed_primitives_guard(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("shadowed `struct CtDigest32`", joined)
+            self.assertIn("`struct CtDigest32` in lesson snippet must not derive unsafe traits", joined)
+            self.assertIn("`struct SecretToken` in lesson snippet must not derive unsafe traits", joined)
+            self.assertIn("Serialize", joined)
+            self.assertIn("Debug", joined)
+
+    def test_allows_vulnerable_and_compile_fail_demos_and_safe_teaching_structs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write(
+                root,
+                "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+                (
+                    "# Lesson 9.2\n\n"
+                    "```rust\n"
+                    "struct SecretWord(u32);\n"
+                    "let word = SecretWord(0xCAFE_BABE);\n"
+                    "let _ = word.0;\n"
+                    "```\n\n"
+                    "```rust\n"
+                    "#[derive(Zeroize, ZeroizeOnDrop)]\n"
+                    "struct SecretKeyWords(Vec<u64>);\n"
+                    "```\n\n"
+                    "```rust\n"
+                    "// ❌ unsafe derive demo\n"
+                    "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]\n"
+                    "struct SecretLeak([u8; 32]);\n"
+                    "```\n\n"
+                    "```rust,compile_fail\n"
+                    "#[derive(Debug, Clone)]\n"
+                    "struct CtDigest32([u8; 32]);\n"
+                    "```\n"
+                ),
+            )
+
+            errors: list[str] = []
+            verify_shadowed_primitives_guard(root, errors)
+            self.assertEqual(errors, [])
 
     def test_wired_into_registered_primitives_boilerplate_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
