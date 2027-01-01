@@ -32,8 +32,43 @@ pub(super) fn expr_looks_like_bound_const_or_param(expr: &Expr) -> bool {
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CapacityArg {
+    LenReceiver(String),
+    DirectIdent(String),
+}
+
+impl CapacityArg {
+    pub(super) fn ident(&self) -> &str {
+        match self {
+            Self::LenReceiver(id) | Self::DirectIdent(id) => id.as_str(),
+        }
+    }
+}
+
+fn peel_expr_casts(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = unwrap_expr_parens_groups(expr);
+        if let Expr::Cast(ec) = expr {
+            expr = &ec.expr;
+        } else {
+            return expr;
+        }
+    }
+}
+
+pub(super) fn extract_bare_ident(expr: &Expr) -> Option<String> {
+    let Expr::Path(ep) = peel_expr_casts(expr) else {
+        return None;
+    };
+    let id = (ep.qself.is_none())
+        .then(|| ep.path.get_ident().map(ident_to_owned_stripped))
+        .flatten()?;
+    id.chars().any(|c| c.is_ascii_lowercase()).then_some(id)
+}
+
 pub(super) fn extract_len_receiver_ident(expr: &Expr) -> Option<String> {
-    let Expr::MethodCall(mc) = unwrap_expr_parens_groups(expr) else {
+    let Expr::MethodCall(mc) = peel_expr_casts(expr) else {
         return None;
     };
     if mc.method != "len" || !mc.args.is_empty() {
@@ -47,9 +82,30 @@ pub(super) fn extract_len_receiver_ident(expr: &Expr) -> Option<String> {
         .flatten()
 }
 
+pub(super) fn extract_capacity_subject_ident(expr: &Expr) -> Option<String> {
+    extract_len_receiver_ident(expr).or_else(|| extract_bare_ident(expr))
+}
+
+pub(super) fn extract_local_alias_source(expr: &Expr) -> Option<(String, bool)> {
+    let mut e = peel_expr_casts(expr);
+    while let Expr::Reference(er) = e {
+        e = peel_expr_casts(&er.expr);
+    }
+    if let Expr::MethodCall(mc) = e
+        && mc.args.is_empty()
+    {
+        let method = ident_to_owned_stripped(&mc.method);
+        let is_len = method == "len";
+        if is_len || matches!(method.as_str(), "as_bytes" | "as_slice" | "as_str") {
+            return extract_bare_ident(&mc.receiver).map(|src| (src, is_len));
+        }
+    }
+    extract_bare_ident(e).map(|src| (src, false))
+}
+
 fn expr_contains_clamp_min(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::MethodCall(mc) => mc.method == "min",
+    match peel_expr_casts(expr) {
+        Expr::MethodCall(mc) => mc.method == "min" || mc.method == "clamp",
         Expr::Call(ec) => matches!(
             unwrap_expr_parens_groups(&ec.func),
             Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "min" || s.ident == "clamp")
@@ -58,13 +114,16 @@ fn expr_contains_clamp_min(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn extract_unclamped_len_ident(expr: &Expr) -> Option<String> {
-    let e = unwrap_expr_parens_groups(expr);
+pub(super) fn extract_unclamped_capacity_arg(expr: &Expr) -> Option<CapacityArg> {
+    let e = peel_expr_casts(expr);
     if expr_contains_clamp_min(e) {
         return None;
     }
     if let Some(id) = extract_len_receiver_ident(e) {
-        return Some(id);
+        return Some(CapacityArg::LenReceiver(id));
+    }
+    if let Some(id) = extract_bare_ident(e) {
+        return Some(CapacityArg::DirectIdent(id));
     }
     if let Expr::Binary(eb) = e
         && matches!(
@@ -72,8 +131,8 @@ pub(super) fn extract_unclamped_len_ident(expr: &Expr) -> Option<String> {
             BinOp::Add(_) | BinOp::Sub(_) | BinOp::Mul(_) | BinOp::Div(_)
         )
     {
-        return extract_unclamped_len_ident(&eb.left)
-            .or_else(|| extract_unclamped_len_ident(&eb.right));
+        return extract_unclamped_capacity_arg(&eb.left)
+            .or_else(|| extract_unclamped_capacity_arg(&eb.right));
     }
     None
 }
@@ -120,12 +179,12 @@ pub(super) fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut ScopedBounded
             cond_is_upper_bound_rejection(&eb.right, out);
         }
         Expr::Binary(eb) => {
-            if let Some(id) = extract_len_receiver_ident(&eb.left)
+            if let Some(id) = extract_capacity_subject_ident(&eb.left)
                 && (matches!(eb.op, BinOp::Gt(_))
                     || (matches!(eb.op, BinOp::Ge(_)) && !expr_looks_like_lower_bound(&eb.right)))
             {
                 out.insert(id);
-            } else if let Some(id) = extract_len_receiver_ident(&eb.right)
+            } else if let Some(id) = extract_capacity_subject_ident(&eb.right)
                 && (matches!(eb.op, BinOp::Lt(_))
                     || (matches!(eb.op, BinOp::Le(_)) && !expr_looks_like_lower_bound(&eb.left)))
             {
@@ -146,13 +205,29 @@ pub(super) fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut ScopedBounde
             cond_is_upper_bound_acceptance(&eb.right, out);
         }
         Expr::Binary(eb) => {
-            if let Some(id) = extract_len_receiver_ident(&eb.left)
+            if let Some(id) = extract_capacity_subject_ident(&eb.left)
                 && matches!(eb.op, BinOp::Le(_) | BinOp::Lt(_))
             {
                 out.insert(id);
-            } else if let Some(id) = extract_len_receiver_ident(&eb.right)
+            } else if let Some(id) = extract_capacity_subject_ident(&eb.right)
                 && matches!(eb.op, BinOp::Ge(_) | BinOp::Gt(_))
             {
+                out.insert(id);
+            }
+        }
+        Expr::MethodCall(mc)
+            if mc.method == "contains"
+                && mc.args.len() == 1
+                && matches!(
+                    unwrap_expr_parens_groups(&mc.receiver),
+                    Expr::Range(er) if er.end.is_some()
+                ) =>
+        {
+            let mut arg = unwrap_expr_parens_groups(&mc.args[0]);
+            while let Expr::Reference(er) = arg {
+                arg = unwrap_expr_parens_groups(&er.expr);
+            }
+            if let Some(id) = extract_capacity_subject_ident(arg) {
                 out.insert(id);
             }
         }
@@ -248,7 +323,7 @@ pub(super) fn record_try_validated_len_args(expr: &Expr, bounded: &mut ScopedBou
         .as_deref()
         .is_some_and(callee_indicates_upper_bound);
     for (idx, arg) in args.iter().enumerate() {
-        if let Some(id) = extract_len_receiver_ident(arg) {
+        if let Some(id) = extract_capacity_subject_ident(arg) {
             let has_bound_sibling = args
                 .iter()
                 .enumerate()

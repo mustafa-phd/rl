@@ -4,6 +4,7 @@
 use token_primitives::hex_digit_value;
 
 pub(super) const MAX_PERCENT_DECODE_LAYERS: usize = 4;
+pub(super) const MAX_PERCENT_DECODE_INPUT_BYTES: usize = 64 * 1024;
 
 /// نتيجة فك ترميز `%XX` أحادي الجولة: إما لم يحتوي المدخل على `%` أو كُتب الناتج داخل المخزن الممرَّر.
 pub(super) enum PercentDecode<'a, 'b> {
@@ -81,6 +82,9 @@ where
     F: FnMut(u8) -> bool,
 {
     let bytes = input.as_bytes();
+    if bytes.len() > MAX_PERCENT_DECODE_INPUT_BYTES {
+        return None;
+    }
     let mut first_pct = None;
     for (idx, &byte) in bytes.iter().enumerate() {
         if byte == b'%' {

@@ -25,12 +25,15 @@ use syn::{
     Visibility,
 };
 
+use crate::secret_taxonomy::is_sealed_security_trait_name;
 use crate::security::sealed::file_publicly_reexports_sealed;
 use ex_ast_core::ast::{
     FilteredAstView, ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, collect_pat_idents,
     visit_prod_items, walk_expanded_items,
 };
-use ex_ast_core::shared::{ident_to_owned, item_attrs, with_raw_ident};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned, ident_to_owned_stripped, item_attrs, with_raw_ident,
+};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
 #[rustfmt::skip]
@@ -120,7 +123,7 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
     visit_view_prod_items(view, &mut |item, aliases| match item {
         Item::Trait(node) => {
             if matches!(node.vis, Visibility::Public(_))
-                && with_raw_ident(&node.ident, |name| name.ends_with("Verifier"))
+                && with_raw_ident(&node.ident, is_sealed_security_trait_name)
                 && !trait_has_private_sealed_supertrait(view, node)
             {
                 let name = ident_to_owned(&node.ident);
@@ -218,7 +221,7 @@ fn collect_verifier_impl_structs(view: &FilteredAstView<'_>) -> HashSet<String> 
         if let Item::Impl(node) = item
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
-            && with_raw_ident(&last.ident, |name| name.ends_with("Verifier"))
+            && with_raw_ident(&last.ident, is_sealed_security_trait_name)
             && let Some(self_name) =
                 ex_ast_core::shared::last_type_ident(&node.self_ty).map(ToString::to_string)
         {
@@ -235,9 +238,13 @@ fn type_is_self(ty: &Type) -> bool {
     )
 }
 
-fn bare_sealed_is_valid(file: &syn::File) -> bool {
+fn is_sealed_supertrait_name(name: &str) -> bool {
+    name.contains("Sealed")
+}
+
+fn bare_sealed_is_valid(file: &syn::File, trait_name: &str) -> bool {
     let has_outer = file.items.iter().any(|i| {
-        matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && tr.ident == "Sealed" && !matches!(tr.vis, Visibility::Inherited))
+        matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && ident_eq_raw(&tr.ident, trait_name) && !matches!(tr.vis, Visibility::Inherited))
     });
     if has_outer {
         return false;
@@ -247,7 +254,7 @@ fn bare_sealed_is_valid(file: &syn::File) -> bool {
         if let Item::Mod(node) = item
             && let Some((_, items)) = &node.content
             && items.iter().any(|i| {
-                matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && tr.ident == "Sealed" && matches!(tr.vis, Visibility::Public(_)))
+                matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && ident_eq_raw(&tr.ident, trait_name) && matches!(tr.vis, Visibility::Public(_)))
             })
         {
             if matches!(node.vis, Visibility::Inherited) {
@@ -259,40 +266,46 @@ fn bare_sealed_is_valid(file: &syn::File) -> bool {
     });
     !private_mods.is_empty()
         && !found_non_private
-        && !file_publicly_reexports_sealed(&file.items, &private_mods, "Sealed")
+        && !file_publicly_reexports_sealed(&file.items, &private_mods, trait_name)
 }
 
 fn bound_is_private_sealed(view: &FilteredAstView<'_>, bound: &syn::TypeParamBound) -> bool {
-    let mod_opt: Option<Option<String>> = if let syn::TypeParamBound::Trait(tb) = bound {
-        if tb.path.segments.last().is_none_or(|s| s.ident != "Sealed") {
-            None
+    let parsed_bound: Option<(Option<String>, String)> =
+        if let syn::TypeParamBound::Trait(tb) = bound {
+            tb.path.segments.last().and_then(|last| {
+                let trait_name = ident_to_owned_stripped(&last.ident);
+                is_sealed_supertrait_name(&trait_name).then(|| {
+                    let n = tb.path.segments.len();
+                    let mod_name =
+                        (n >= 2).then(|| ident_to_owned_stripped(&tb.path.segments[n - 2].ident));
+                    (mod_name, trait_name)
+                })
+            })
         } else {
-            let n = tb.path.segments.len();
-            Some((n >= 2).then(|| ident_to_owned(&tb.path.segments[n - 2].ident)))
-        }
-    } else {
-        let compact: String = bound
-            .to_token_stream()
-            .to_string()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        if compact == "Sealed" {
-            Some(None)
-        } else {
-            compact
-                .strip_suffix("::Sealed")
-                .and_then(|p| p.rsplit("::").next())
-                .filter(|m| !m.is_empty())
-                .map(|m| Some(m.to_owned()))
-        }
-    };
-    match mod_opt {
+            let compact: String = bound
+                .to_token_stream()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let mut parts = compact.rsplit("::");
+            parts.next().and_then(|raw_trait| {
+                let trait_name = raw_trait.strip_prefix("r#").unwrap_or(raw_trait);
+                is_sealed_supertrait_name(trait_name).then(|| {
+                    let mod_name = parts
+                        .next()
+                        .filter(|m| !m.is_empty())
+                        .map(|m| m.strip_prefix("r#").unwrap_or(m).to_owned());
+                    (mod_name, trait_name.to_owned())
+                })
+            })
+        };
+    match parsed_bound {
         None => false,
-        Some(None) => bare_sealed_is_valid(view.file()),
-        Some(Some(m)) => {
-            view.has_private_mod_with_pub_trait(&m, "Sealed")
-                && !file_publicly_reexports_sealed(&view.file().items, &[m], "Sealed")
+        Some((None, trait_name)) => bare_sealed_is_valid(view.file(), &trait_name),
+        Some((Some(m), trait_name)) => {
+            view.has_private_mod_with_pub_trait(&m, &trait_name)
+                && !file_publicly_reexports_sealed(&view.file().items, &[m], &trait_name)
         }
     }
 }

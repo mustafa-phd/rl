@@ -85,7 +85,11 @@ def _rs_path_matches_scoped_crates(
 
 
 def _needs_unbounded_capacity_ast_check(raw_text: str) -> bool:
-    if "with_capacity" in raw_text:
+    if (
+        "with_capacity" in raw_text
+        or ".reserve(" in raw_text
+        or ".reserve_exact(" in raw_text
+    ):
         return True
     if "struct " not in raw_text:
         return False
