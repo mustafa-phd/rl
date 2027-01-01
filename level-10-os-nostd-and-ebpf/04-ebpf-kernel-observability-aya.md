@@ -2,7 +2,7 @@
 
 تتيح تقنية **`eBPF`** (مرشّح حزم بيركلي الموسّع) تشغيل برامج صغيرة داخل نواة Linux (`Ring 0`) بسرعة خط الشبكة دون وحدات النواة القابلة للتحميل الخطرة؛ حيث يفحصها **مدقّق النواة (`eBPF Verifier`)** رياضيًا ثم يترجمها فوريًا إلى تعليمات المعالج (`JIT`). وتُمكّنك حزمة **`aya`** من كتابة برنامج النواة ومحمّل فضاء المستخدم معًا بلغة Rust.
 
-**خريطة الدرس:** قراءة حقل حزمة بلا توقف فجائي ← قواعد مدقّق النواة ← بنية الآلة الافتراضية وتتبع حدود الحزم ← مسار البيانات السريع `XDP` ← خرائط النواة وقابلية النقل ← برنامج `XDP` موحّد وآمن مع بناء `bpf-linker` واختبار `veth` المعزول ← خطّافات الرصد الأمني ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** قراءة حقل حزمة بلا توقف فجائي ← قواعد مدقّق النواة ← بنية الآلة الافتراضية وتتبع حدود الحزم ← مسار البيانات السريع `XDP` ← خرائط النواة وقابلية النقل ← مرشّح `XDP` في النواة (`packet_core.rs`) ← محمّل فضاء المستخدم `aya` مع `DRV_MODE` ← بناء `bpf-linker` واختبار `veth` المعزول ← خطّافات الرصد الأمني ← خطأ قريب (`PTR_TO_PACKET`) ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: قراءة حقل من حزمة شبكة بلا `panic!`
 
@@ -98,13 +98,11 @@ fn main() {
 | **`HashMap`** | جدول تجزئة ديناميكي (مفتاح ← قيمة) | تتبع الاتصالات، قيود المعدل، وسياسات الحظر لكل منفذ أو معرّف عملية (`PID`) |
 | **`LpmTrie`** | شجرة مطابقة أطول بادئة (**Longest Prefix Match**) | قوائم حظر/سماح شبكات **`CIDR`** (مثل `192.0.2.0/24`) |
 
-## 5. بناء برنامج `XDP` موحّد وآمن بـ `aya-ebpf` واختباره المعزول (`veth`)
+## 5. مرشّح حزم `XDP` في النواة بـ `aya-ebpf` ووحدة `packet_core.rs`
 
 **المشكلة في جملة واحدة:** كيف نكتب مرشّح `XDP` متكاملًا في `#![no_std]` لهدف **`bpfel-unknown-none`** يحظر منافذ `TCP`/`UDP` خطرة دون أن يُسقط حركة الشبكة الأساسية (`ARP` و`IPv6` و`ICMP`) ويعزل الخادم؟
 
 **تشبيه ملموس وحدوده:** تخيّل حارس بوابة يفتّش شاحنات البضائع (`IPv4` + `TCP`/`UDP`) فقط: إذا وصلت سيارة إسعاف (`ARP` لاكتشاف الجيران أو `IPv6` أو `ICMP`) مرّرها فورًا (`XDP_PASS`)، ولا يُسقط إلا الشاحنة المشوّهة أو التي تحمل منفذًا محظورًا. **أين ينكسر التشبيه؟** في `XDP` يؤدي خطأ واحد يُسقط `ARP` إلى قطع الاتصال بالخادم البعيد فورًا؛ لذلك نضع `#[inline(always)]` على دوال فحص الحدود ونختبر البرنامج دائمًا على واجهة افتراضية معزولة أولًا.
-
-### أ) برنامج `XDP` الموحّد القابل للتشغيل (تمرير `ARP` و `IPv6` و `ICMP`)
 
 نُنظّم برنامج النواة في حزمة `xdp-fw-ebpf` حول وحدة مركزية واحدة هي `packet_core.rs`. والسبب تقني مباشر: كل خريطة `eBPF` تحمل السمة `#[map]` تُصدَّر كرمز ساكن في قسم الخرائط داخل صيغة الملفات التنفيذية في Linux (`ELF`)، وتكرار تعريف الخريطة نفسها في وحدتَين داخل الحزمة يسبّب تصادم رموز عند الربط.
 
@@ -234,7 +232,9 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 
 بهذا التصميم تبقى كل خريطة `eBPF` معرّفة في موضع واحد داخل `packet_core.rs`، وتكتب `log_if_blocked` بنية `DropEvent` نفسها التي يتوقعها محمّل فضاء المستخدم، بينما تفحص `try_xdp_firewall` إزاحة الشظية عبر `& 0x1FFF` وتمرّر غير `IPv4` وغير `TCP`/`UDP` بـ `Ok(XDP_PASS)` وتسقط الحزم المشوّهة أو المحظورة عبر `.unwrap_or(XDP_DROP)`.
 
-### ب) محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
+## 6. محمّل فضاء المستخدم بـ `aya` وفرض `DRV_MODE`
+
+**المشكلة في جملة واحدة:** كيف يحمّل تطبيق فضاء المستخدم ملف `ELF` لبرنامج `XDP` ويربطه ببطاقة الشبكة بالنمط الأصلي السريع دون تراجع صامت إلى `SKB`، مع تعبئة قائمة المنافذ المحظورة؟
 
 **التشبيه:** محمّل فضاء المستخدم كمدير محطة يثبّت الحارس عند البوابة الرئيسية (`DRV_MODE`) ويسلّمه قائمة الممنوعات (`BLOCKED_PORTS`) ثم يسحبه تلقائيًا عند المغادرة؛ وينكسر التشبيه في أن فشل `DRV_MODE` يوقف التحميل صراحةً بدل التراجع البطيء.
 
@@ -258,9 +258,12 @@ pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Err
 
 **لماذا نربط بـ `DRV_MODE` ونعيد ملكية `Ebpf`؟** يحمّل `prog.load()?` البرنامج عبر مدقّق النواة ويربطه `DRV_MODE` ببطاقة الشبكة صراحةً دون تراجع صامت لـ `SKB`، وتُدرج المنافذ المحظورة (`23` و`2323`) في الخريطة المشتركة، وتبقى الرابطة حيةً ما دام كائن `Ebpf` مملوكًا.
 
-### ج) بناء المشروع بـ `bpf-linker` واختباره بأمان على `veth` + `ip netns`
+## 7. بناء `bpf-linker` واختبار `XDP` المعزول عبر `veth` و`ip netns`
+
+**المشكلة في جملة واحدة:** كيف نترجم برنامج `eBPF` إلى هدف `bpfel-unknown-none` ونختبر إسقاط المنفذ `23` وتمرير `ARP`/`ICMP` دون المخاطرة بقطع اتصال بطاقة الشبكة الرئيسية للخادم؟
 
 > **تحذير تشغيلي حاسم:** لا تربط برنامج `XDP` تجريبيًا ببطاقة الشبكة الرئيسية لخادم بعيد (`eth0`/`ens3`) أبدًا! اختبره دائمًا على زوج واجهات افتراضية (**`veth`**) معزول داخل مساحة اسم شبكة (**`ip netns`**).
+
 ثبّت أدوات النواة و`bpf-linker`، وأنشئ قالب `aya` (`xdp-fw` للمحمّل و`xdp-fw-ebpf` للنواة و`xdp-fw-common` للهياكل المشتركة)، ثم ابنِ الكائن والمحمّل:
 
 ```bash
@@ -287,37 +290,9 @@ sudo ip netns exec xdp-lab nc -z -w 1 10.200.0.1 23    # يفشل بمهلة: XD
 sudo ip netns del xdp-lab && sudo ip link del veth-host
 ```
 
-### خطأ قريب (Near-Miss)
-
-استبدال مقارنة `ptr + len > end` على سجل `PTR_TO_PACKET` نفسه بطرح مؤشّرَين (`end - start`) يحوّل طول الحزمة إلى عدد قياسي منفصل (`SCALAR_VALUE`) فيرفض مدقّق `eBPF` القراءة اللاحقة رغم نجاح ترجمة `LLVM`:
-
-```rust
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
-// ❌ [runtime] يترجم على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
-use aya_ebpf::programs::XdpContext;
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum BoundsError {
-    OutOfBounds,
-}
-
-#[inline(always)]
-fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, BoundsError> {
-    let start = ctx.data();
-    let end = ctx.data_end();
-    let len = core::mem::size_of::<T>();
-    let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
-    if offset + len > pkt_len {
-        return Err(BoundsError::OutOfBounds);
-    }
-    Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` بـ `PTR_TO_PACKET_END`
-}
-```
-
-**لماذا يفشل في النواة رغم نجاح الترجمة؟** لأن طرح `end - start` يُنتج `SCALAR_VALUE` لا يربطه المدقّق بنطاق `PTR_TO_PACKET`؛ فيظل المدى الآمن لـ `start` يساوي `0`. الإصلاح هو حساب البداية والنهاية بـ `checked_add` على **نفس سجل `PTR_TO_PACKET`** (`let ptr = start.checked_add(offset)?; let ptr_end = ptr.checked_add(len)?; if ptr_end > end`) ثم مقارنتها مباشرةً بـ `ctx.data_end()` كما في `ptr_at` أعلاه!
 ---
 
-## 6. خطّافات `eBPF` الأمنية وبناء وكيل `EDR/IDS` (`Tracepoints` و `BPF_LSM`)
+## 8. خطّافات `eBPF` الأمنية وبناء وكيل `EDR/IDS` (`Tracepoints` و `BPF_LSM`)
 
 **المشكلة في جملة واحدة:** كيف تراقب إطلاق كل عملية جديدة في النظام أو تمنع تشغيل ملفات مشبوهة من `/tmp` دون تعديل النواة أو إبطاء الخادم؟
 
@@ -386,6 +361,38 @@ pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::
 ```
 
 **لماذا نفحص الطول `0..8` ونفكّ بـ `from_ne_bytes`؟** يربط `tp.attach` البرنامج بنقطة تتبع مستقرة في النواة، ثم تتحقّق `item.get(0..8)` من اكتمال الحدث قبل فكّ `pid` و`tid` بترتيب بايتات المضيف الأصلي دون أي `panic!`.
+
+---
+
+### خطأ قريب (Near-Miss): طرح مؤشّرَي الحزمة وفقدان برهان `PTR_TO_PACKET`
+
+استبدال مقارنة `ptr + len > end` على سجل `PTR_TO_PACKET` نفسه بطرح مؤشّرَين (`end - start`) يحوّل طول الحزمة إلى عدد قياسي منفصل (`SCALAR_VALUE`) فيرفض مدقّق `eBPF` القراءة اللاحقة رغم نجاح ترجمة `LLVM`:
+
+```rust
+// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+// ❌ [runtime] يترجم على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
+use aya_ebpf::programs::XdpContext;
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum BoundsError {
+    OutOfBounds,
+}
+
+#[inline(always)]
+fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, BoundsError> {
+    let start = ctx.data();
+    let end = ctx.data_end();
+    let len = core::mem::size_of::<T>();
+    let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
+    if offset + len > pkt_len {
+        return Err(BoundsError::OutOfBounds);
+    }
+    Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` بـ `PTR_TO_PACKET_END`
+}
+```
+
+**لماذا يفشل في النواة رغم نجاح الترجمة؟** لأن طرح `end - start` يُنتج `SCALAR_VALUE` لا يربطه المدقّق بنطاق `PTR_TO_PACKET`؛ فيظل المدى الآمن لـ `start` يساوي `0`. الإصلاح هو حساب البداية والنهاية بـ `checked_add` على **نفس سجل `PTR_TO_PACKET`** (`let ptr = start.checked_add(offset)?; let ptr_end = ptr.checked_add(len)?; if ptr_end > end`) ثم مقارنتها مباشرةً بـ `ctx.data_end()` كما في `ptr_at` أعلاه!
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
