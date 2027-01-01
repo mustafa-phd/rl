@@ -30,6 +30,7 @@ pub mod contract;
 pub mod drills;
 #[cfg(feature = "mmio-guard")]
 pub mod mmio_guard;
+pub mod presets;
 #[cfg(feature = "taint")]
 pub mod reachability;
 #[cfg(feature = "streaming")]
@@ -69,6 +70,10 @@ pub use ex_guard_audit::{
 };
 #[cfg(feature = "mmio-guard")]
 pub use mmio_guard::{verify_volatile_read_write_guard, verify_volatile_wait_ready_guard};
+pub use presets::{
+    DEFAULT_TRAIT_PATH, ExternalCompileFailSpec, LINEAR_FORBIDDEN_TRAITS, LibDrillSpec,
+    SealedTypestateWitnessSpec,
+};
 #[cfg(feature = "taint")]
 pub use reachability::{
     count_reachable_calls_in_source, reachable_callable_bodies, reachable_local_helper_bodies,

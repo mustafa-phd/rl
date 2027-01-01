@@ -11,6 +11,7 @@ from verifier.core import (
     EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE,
     extract_fenced_blocks, parse_workspace_members, split_top_level_commas,
 )
+from verifier.core.rust_text_helpers import has_copy_or_clone, has_public_fields
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, classify_block, crate_id_for_rs_path, get_rust_symbol_index,
     is_structural_only_rs_file, lex_rust2024_via_audit, run_ex_guard_audit_batch,
@@ -131,20 +132,9 @@ def _has_non_test_drop_impl(sym_idx: object, type_name: str) -> bool:
     )
 
 
-def _has_copy_or_clone(masked: str, sym_idx: object, type_name: str) -> bool:
-    if any(not imp.in_cfg_test and imp.trait_name in ("Copy", "Clone") and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == type_name for imp in sym_idx.impls):
-        return True
-    attr_pat = re.compile(rf"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(type_name)}\b", re.S)
-    return any(re.search(r"(?:#\s*\[\s*|,\s*)derive\s*\([^)]*\b(?:Copy|Clone)\b[^)]*\)", m.group(1), re.S) for m in attr_pat.finditer(masked))
-
-
 def _has_owned_param_type(params: str, ty_name: str) -> bool:
     pat = re.compile(rf"(?:[A-Za-z_]\w*::)*{re.escape(ty_name)}")
     return any(pat.fullmatch(re.sub(r"\s+", "", p.split(":", 1)[1])) for p in split_top_level_commas(params) if ":" in p)
-
-
-def _has_public_fields(sym_idx: object, type_name: str) -> bool:
-    return any(f.visibility != "private" for st in sym_idx.structs if not st.in_cfg_test and st.name == type_name for f in st.fields)
 
 
 def _verify_wave42_raii_and_affine_leases(
@@ -164,7 +154,7 @@ def _verify_wave42_raii_and_affine_leases(
             mp_code = lex_rust2024_via_audit(snapshot_read_text(mp_file)).masked_code
             if not _has_non_test_drop_impl(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must implement `Drop` for RAII multipart cleanup")
-            if _has_public_fields(mp_idx, "MultipartUploadGuard"):
+            if has_public_fields(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must keep all fields private to protect RAII upload state")
             if re.search(r"\bfn\s+begin_multipart\b[^{]*->\s*Result\s*<\s*u64\b", mp_code, re.S):
                 errors.append(f"{mp_rel}: security-parity lint: `begin_multipart` must return `MultipartUploadGuard`, not raw `u64`")
@@ -181,9 +171,9 @@ def _verify_wave42_raii_and_affine_leases(
             cp_code = lex_rust2024_via_audit(snapshot_read_text(cp_file)).masked_code
             if re.search(r"\bpub\s+lease_token\s*:\s*u64\b", cp_code):
                 errors.append(f"{cp_rel}: security-parity lint: `QueueMessage` must not expose `pub lease_token: u64`; use affine `QueueLease`")
-            if _has_copy_or_clone(cp_code, cp_idx, "QueueLease"):
+            if has_copy_or_clone(cp_code, cp_idx, "QueueLease"):
                 errors.append(f"{cp_rel}: security-parity lint: affine `QueueLease` must not derive or implement `Copy`/`Clone`")
-            if _has_public_fields(cp_idx, "QueueLease"):
+            if has_public_fields(cp_idx, "QueueLease"):
                 errors.append(f"{cp_rel}: security-parity lint: `QueueLease` must keep all fields private to prevent lease forgery")
             for fn_name in ("ack", "nack"):
                 m = re.search(rf"\bpub\s+fn\s+{fn_name}\s*\(([^)]*)\)", cp_code, re.S)
@@ -197,18 +187,18 @@ def _verify_wave42_raii_and_affine_leases(
             if not _has_non_test_drop_impl(h2_idx, "Http2StreamGuard"):
                 errors.append(f"{h2_rel}: security-parity lint: `Http2StreamGuard` must implement `Drop` for RAII stream release")
             for ty in ("Http2StreamGuard", "Http2ResetGuard"):
-                if _has_copy_or_clone(h2_code, h2_idx, ty):
+                if has_copy_or_clone(h2_code, h2_idx, ty):
                     errors.append(f"{h2_rel}: security-parity lint: affine `{ty}` must not derive or implement `Copy`/`Clone`")
-                if _has_public_fields(h2_idx, ty):
+                if has_public_fields(h2_idx, ty):
                     errors.append(f"{h2_rel}: security-parity lint: `{ty}` must keep all fields private to protect HTTP/2 stream accounting")
 
         ip_file = l20_src / "ip_link.rs"
         if snapshot_is_file(ip_file):
             ip_rel, ip_idx = rel_of(ip_file), get_rust_symbol_index(ip_file)
             ip_code = lex_rust2024_via_audit(snapshot_read_text(ip_file)).masked_code
-            if _has_copy_or_clone(ip_code, ip_idx, "DhcpLease"):
+            if has_copy_or_clone(ip_code, ip_idx, "DhcpLease"):
                 errors.append(f"{ip_rel}: security-parity lint: affine `DhcpLease` must not derive or implement `Copy`/`Clone`")
-            if _has_public_fields(ip_idx, "DhcpLease"):
+            if has_public_fields(ip_idx, "DhcpLease"):
                 errors.append(f"{ip_rel}: security-parity lint: `DhcpLease` must keep all fields private to prevent lease forgery")
 
         for rel_sub, ty, reason in (
@@ -217,7 +207,7 @@ def _verify_wave42_raii_and_affine_leases(
             ("cloud_primitives/sigv4.rs", "S3PresignedEnvelope", "prevent capability forgery"),
         ):
             target = l20_src / rel_sub
-            if snapshot_is_file(target) and _has_public_fields(get_rust_symbol_index(target), ty):
+            if snapshot_is_file(target) and has_public_fields(get_rust_symbol_index(target), ty):
                 errors.append(f"{rel_of(target)}: security-parity lint: `{ty}` must keep all fields private to {reason}")
 
     if scoped_crates is None or "ex-04-atomics" in scoped_crates:
@@ -225,7 +215,7 @@ def _verify_wave42_raii_and_affine_leases(
         if snapshot_is_file(dq_file):
             dq_rel, dq_idx = rel_of(dq_file), get_rust_symbol_index(dq_file)
             dq_code = lex_rust2024_via_audit(snapshot_read_text(dq_file)).masked_code
-            if _has_copy_or_clone(dq_code, dq_idx, "FencedLease"):
+            if has_copy_or_clone(dq_code, dq_idx, "FencedLease"):
                 errors.append(f"{dq_rel}: security-parity lint: affine `FencedLease` must not derive or implement `Copy`/`Clone`")
             if re.search(r"\bfn\s+claim_lease\b[^{]*->\s*Option\s*<\s*u64\b", dq_code, re.S) or not re.search(r"\bfn\s+claim_lease\b[^{]*->\s*(?:Option\s*<\s*FencedLease\s*>|Result\s*<\s*FencedLease\s*,)", dq_code, re.S):
                 errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::claim_lease` must return `Option<FencedLease>` or `Result<FencedLease, ...>`, not `Option<u64>`")

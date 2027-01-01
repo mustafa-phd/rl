@@ -94,7 +94,7 @@ def verify_cross_level_drill_anti_spoilers(
 
 
 _DRILL_HARNESS_DRIVER_RE = re.compile(
-    r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|compile_and_run_driver)\s*\("
+    r"\b(?:add_lib_with_driver|add_lib_with_driver_contract|add_lib_drills_with_contracts|compile_and_run_driver)\s*\("
 )
 
 

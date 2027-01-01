@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import List, Tuple
 
+from verifier.core.rust_text_helpers import find_matching_delim
 from verifier.core.shared_patterns import ARABIC_CHAR_RE
 from verifier.rust_audit import get_cfg_test_spans_via_audit, lex_rust2024_via_audit
 from verifier.snapshot import (
@@ -15,23 +16,7 @@ from verifier.snapshot import (
 )
 
 _TODO_MACRO_RE = re.compile(r"\btodo!\s*([(\[{])")
-_CLOSING_DELIM = {"(": ")", "[": "]", "{": "}"}
 _STARTER_ROOTS: Tuple[str, ...] = ("exercises", "capstones")
-
-
-def _find_matching_delim(masked: str, open_idx: int, open_ch: str) -> int:
-    """Return index of matching closing delimiter in `masked`, or -1 if unmatched."""
-    close_ch = _CLOSING_DELIM[open_ch]
-    depth = 0
-    for idx in range(open_idx, len(masked)):
-        ch = masked[idx]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return idx
-    return -1
 
 
 def _offset_in_spans(offset: int, spans: Tuple[Tuple[int, int], ...]) -> bool:
@@ -65,7 +50,7 @@ def verify_starter_arabic_parity(
                 if _offset_in_spans(start, cfg_test_spans):
                     continue
                 open_idx = match.start(1)
-                close_idx = _find_matching_delim(masked, open_idx, match.group(1))
+                close_idx = find_matching_delim(masked, open_idx, match.group(1))
                 if close_idx == -1:
                     continue
                 args_raw = src[open_idx + 1 : close_idx]

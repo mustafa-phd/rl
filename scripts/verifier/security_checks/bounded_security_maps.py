@@ -15,6 +15,7 @@ import pathlib
 import re
 from typing import List, Optional, Set
 
+from verifier.core.path_helpers import is_test_file_name
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     crate_id_for_rs_path,
@@ -100,10 +101,6 @@ _STRUCT_FIELD_EXEMPT_FIXTURES = frozenset(
 )
 
 
-def _is_test_file_name(name: str) -> bool:
-    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
-
-
 def _rs_path_matches_scoped_crates(
     rel_posix: str,
     scoped_crates: Optional[Set[str]],
@@ -134,7 +131,7 @@ def _check_unbounded_with_capacity_ast(
         if not snapshot_is_dir(root_dir):
             continue
         for rs_path in snapshot_iter_rs_files(root_dir):
-            if _is_test_file_name(rs_path.name):
+            if is_test_file_name(rs_path.name):
                 continue
             rel_posix = snapshot_rel_posix(rs_path, repo_root)
             if "/tests/" in f"/{rel_posix}" or "/benches/" in f"/{rel_posix}":

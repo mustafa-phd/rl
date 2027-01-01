@@ -385,7 +385,20 @@ _REQUIRED_COMPILE_FAIL_PROBE_CRATES: Tuple[Tuple[str, int, int], ...] = (
 )
 
 _EXPECT_EXTERNAL_COMPILE_FAIL_RE = re.compile(r"\.\s*expect_external_compile_fail\s*\(")
+_EXTERNAL_COMPILE_FAIL_SPEC_RE = re.compile(r"\bExternalCompileFailSpec\s*::\s*new\s*\(")
 _FORBID_TRAIT_COMPILE_FAIL_RE = re.compile(r"\.\s*forbid_trait_compile_fail\s*\(")
+_FORBID_TRAITS_COMPILE_FAIL_RE = re.compile(
+    r"\.\s*forbid_traits_compile_fail\s*\([^;]*?&\s*\[([^\]]*)\]",
+    re.DOTALL,
+)
+_FORBID_LINEAR_TRAITS_COMPILE_FAIL_RE = re.compile(
+    r"\.\s*forbid_linear_traits_compile_fail\s*\([^;]*?&\s*\[([^\]]*)\]",
+    re.DOTALL,
+)
+
+
+def _count_slice_items(slice_body: str) -> int:
+    return sum(1 for item in slice_body.split(",") if item.strip())
 
 
 def verify_exercise_compile_fail_probe_parity(
@@ -417,9 +430,15 @@ def verify_exercise_compile_fail_probe_parity(
                 continue
             if not snapshot_is_file(rs_file):
                 continue
-            masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+            raw_text = snapshot_read_text(rs_file)
+            masked = lex_rust2024_via_audit(raw_text).masked_code
             ext_count += len(_EXPECT_EXTERNAL_COMPILE_FAIL_RE.findall(masked))
+            ext_count += len(_EXTERNAL_COMPILE_FAIL_SPEC_RE.findall(masked))
             forbid_count += len(_FORBID_TRAIT_COMPILE_FAIL_RE.findall(masked))
+            for m in _FORBID_TRAITS_COMPILE_FAIL_RE.finditer(masked):
+                forbid_count += _count_slice_items(raw_text[m.start(1) : m.end(1)])
+            for m in _FORBID_LINEAR_TRAITS_COMPILE_FAIL_RE.finditer(masked):
+                forbid_count += 3 * _count_slice_items(raw_text[m.start(1) : m.end(1)])
         if ext_count < min_external:
             errors.append(
                 f"exercises/{crate_name}/tests: exercise-compile-fail-probe lint: "

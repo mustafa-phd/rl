@@ -25,7 +25,15 @@ from verifier.security_checks import (
     is_vulnerable_demo_block,
     verify_traceparent_rust_code_guard,
 )
-from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_file, snapshot_read_text, snapshot_rel_posix, get_parsed_markdown_doc
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    get_parsed_markdown_doc,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_rs_entries,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
 # --- 1. W3C traceparent non-zero spec prose guard ---
 
@@ -328,7 +336,15 @@ def verify_level20_readme_and_snippet_harness_parity(
             f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: must include "
             "`lesson_snippets_gen.rs` for in-process snippet verification"
         )
-    missing_lessons = [p for p in _L20_SNIPPET_TEST_PREFIXES if p not in harness_text]
+    combined_harness_text = harness_text
+    sub_dir = harness_test.parent / "lesson_snippets"
+    if snapshot_is_dir(sub_dir):
+        parts = [harness_text]
+        for _rel_rs, rs_file in snapshot_iter_rs_entries(sub_dir, sub_dir):
+            if snapshot_is_file(rs_file):
+                parts.append(snapshot_read_text(rs_file))
+        combined_harness_text = "\n".join(parts)
+    missing_lessons = [p for p in _L20_SNIPPET_TEST_PREFIXES if p not in combined_harness_text]
     if missing_lessons:
         errors.append(
             f"{_L20_SNIPPET_HARNESS_TEST_REL}:1: level20-snippet-harness lint: missing snippet "

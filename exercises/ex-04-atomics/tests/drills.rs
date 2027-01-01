@@ -131,20 +131,14 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
         "06_borrowed_permit_across_spawn.rs" => {
             DrillContract::new("06_borrowed_permit_across_spawn.rs")
                 .require_unique_fn("spawn_with_owned_permit")
+                .forbid_any_unsafe(
+                    "انتهاك الأمان في التدريب 06: يُمنع استخدام `unsafe` (في أي موضع بالملف) لتمديد مدة الصلاحية؛ انقل ملكية `Arc<SpawnPermitPool>` إلى داخل `SpawnPermitGuard`.",
+                )
                 .custom(|parsed, _raw| {
                     let body = parsed.unique_fn_body(
                         "06_borrowed_permit_across_spawn.rs",
                         "spawn_with_owned_permit",
                     )?;
-                    if parsed.has_any_unsafe_code()
-                        || body.is_unsafe_fn()
-                        || body.has_unsafe_block()
-                    {
-                        return Err(
-                            "انتهاك الأمان في التدريب 06: يُمنع استخدام `unsafe` (في أي موضع بالملف) لتمديد مدة الصلاحية؛ انقل ملكية `Arc<SpawnPermitPool>` إلى داخل `SpawnPermitGuard`."
-                                .to_string(),
-                        );
-                    }
                     if !parsed.contains_ident("Arc") {
                         return Err(
                             "انتهاك ثابت التدريب 06: يجب استخدام `Arc<SpawnPermitPool>` لنقل ملكية التصريح عبر حدود الخيط."
@@ -164,23 +158,18 @@ pub(crate) fn drill_contract(file_name: &str) -> DrillContract {
     }
 }
 
-fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+#[test]
+fn drills_compile_and_pass() {
+    let specs: Vec<_> = drills_self_checks::drivers::DRILL_SPECS
+        .iter()
+        .map(|&(file_name, crate_name, driver_src)| {
+            ex_guard_kit::LibDrillSpec::safe(file_name, crate_name, driver_src)
+        })
+        .collect();
+    let suite = DrillSuite::new("ex_04", env!("CARGO_MANIFEST_DIR"))
+        .add_lib_drills_with_contracts(&specs, drill_contract);
     suite.assert_contract_self_checks(drills_self_checks::NEGATIVE_AST_CASES);
     suite.assert_contract_bypasses(&drills_self_checks::mutated_bypass_cases());
     drills_self_checks::assert_extra_self_checks();
-}
-
-#[test]
-fn drills_compile_and_pass() {
-    let mut suite = DrillSuite::new("ex_04", env!("CARGO_MANIFEST_DIR"));
-    for (file_name, crate_name, driver_src) in drills_self_checks::drivers::DRILL_SPECS {
-        suite = suite.add_lib_with_driver_contract(
-            drill_contract(file_name),
-            crate_name,
-            true,
-            driver_src,
-        );
-    }
-    assert_drill_contract_self_checks(&suite);
     suite.run();
 }

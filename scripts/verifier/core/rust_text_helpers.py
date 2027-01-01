@@ -13,6 +13,11 @@ _LEVEL_PREFIX_NORM_RE = re.compile(r"^(?:level-)?(\d+)(?:-.*)?$")
 _LEADING_VULNERABLE_COMMENT_RE = VULNERABLE_DEMO_MARKER_RE
 _STRUCT_DECL_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\b")
 _PUB_FIELD_PREFIX_RE = re.compile(r"^pub(?:\s*\([^)]*\)\s*|\s+)")
+_COPY_CLONE_DERIVE_RE = re.compile(
+    r"(?:#\s*\[\s*|,\s*)derive\s*\([^)]*\b(?:Copy|Clone)\b[^)]*\)",
+    re.S,
+)
+_CLOSING_DELIM = {"(": ")", "[": "]", "{": "}", "<": ">"}
 
 
 def skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
@@ -185,3 +190,101 @@ def find_struct_pub_fields(
             if any(_field_has_pub_visibility(f) for f in split_top_level_commas(inner)):
                 hits.append((name, "braced", inner))
     return hits
+
+
+def has_copy_or_clone(masked: str, sym_idx: object, type_name: str) -> bool:
+    """Return True if `type_name` implements or derives `Copy` or `Clone` outside `#[cfg(test)]`."""
+    if any(
+        not imp.in_cfg_test
+        and imp.trait_name in ("Copy", "Clone")
+        and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == type_name
+        for imp in sym_idx.impls
+    ):
+        return True
+    attr_pat = re.compile(
+        rf"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(type_name)}\b",
+        re.S,
+    )
+    return any(_COPY_CLONE_DERIVE_RE.search(m.group(1)) for m in attr_pat.finditer(masked))
+
+
+def has_public_fields(sym_idx: object, type_name: str) -> bool:
+    """Return True if any non-`#[cfg(test)]` struct named `type_name` has a non-private field."""
+    return any(
+        f.visibility != "private"
+        for st in sym_idx.structs
+        if not st.in_cfg_test and st.name == type_name
+        for f in st.fields
+    )
+
+
+def scan_to_top_level_semi(masked: str, start: int) -> int:
+    """Return the index of the first `;` at `()`/`[]`/`{}` depth 0 from `start`, or `len(masked)`."""
+    dp = db = dc = 0
+    for idx in range(start, len(masked)):
+        ch = masked[idx]
+        if ch == "(":
+            dp += 1
+        elif ch == ")" and dp > 0:
+            dp -= 1
+        elif ch == "[":
+            db += 1
+        elif ch == "]" and db > 0:
+            db -= 1
+        elif ch == "{":
+            dc += 1
+        elif ch == "}" and dc > 0:
+            dc -= 1
+        elif ch == ";" and dp == 0 and db == 0 and dc == 0:
+            return idx
+    return len(masked)
+
+
+def find_matching_delim(
+    text: str,
+    start: int,
+    open_ch: str,
+    close_ch: Optional[str] = None,
+) -> int:
+    """Return index of matching `close_ch` starting at `text[start] == open_ch`, or -1."""
+    closing = close_ch if close_ch is not None else _CLOSING_DELIM[open_ch]
+    depth = 0
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if ch == open_ch:
+            depth += 1
+        elif ch == closing:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return -1
+
+
+def preceding_attr_block(code: str, item_start: int) -> str:
+    """Return the contiguous `#[...]` attribute text immediately preceding `item_start`."""
+    last_nl = code.rfind("\n", 0, item_start)
+    same_line_prefix = code[last_nl + 1 : item_start]
+    sep_pos = max(same_line_prefix.rfind(";"), same_line_prefix.rfind("}"))
+    if sep_pos != -1:
+        return same_line_prefix[sep_pos + 1 :]
+    prefix_lines = code[:item_start].splitlines()
+    if last_nl != item_start - 1 and prefix_lines:
+        prefix_lines = prefix_lines[:-1]
+    collected: List[str] = []
+    for line in reversed(prefix_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if (
+            (stripped.startswith("#[") or stripped.startswith("]"))
+            and not stripped.endswith(";")
+            and not stripped.endswith("}")
+        ):
+            collected.append(stripped)
+            continue
+        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
+            collected.append(stripped)
+            continue
+        break
+    return "\n".join(reversed(collected)) + "\n" + same_line_prefix
+

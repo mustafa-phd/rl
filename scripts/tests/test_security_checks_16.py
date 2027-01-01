@@ -162,99 +162,102 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
                 )
                 self.assertEqual(good_errors, [])
 
+    _EX10_VALID_LIB_RS = (
+        "pub struct FixedStr<const N: usize>;\n"
+        "pub fn try_as_str() {}\n"
+        "pub trait AccessMode {}\n"
+        "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+        "pub struct LandlockRelPath<'a>(&'a str);\n"
+        "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+        "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+        "pub const IPPROTO_ESP: u8 = 50;\n"
+        "pub const IPPROTO_AH: u8 = 51;\n"
+        "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+        "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+        "pub const ETH_P_ARP: u16 = 0x0806;\n"
+        "pub const TCP_MIN_HLEN: usize = 20;\n"
+        "pub const UDP_MIN_HLEN: usize = 8;\n"
+        "pub const ICMP_MIN_HLEN: usize = 4;\n"
+        "pub const ARP_MIN_HLEN: usize = 28;\n"
+        "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n"
+    )
+
+    def _write_non_ex10_parity_fixtures(self, root: pathlib.Path) -> pathlib.Path:
+        ex06_file = root / "exercises" / "ex-06-web-security" / "src" / "lib.rs"
+        ex06_file.parent.mkdir(parents=True, exist_ok=True)
+        ex06_file.write_text('const P: [&str; 3] = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+        ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+        ex05_file.parent.mkdir(parents=True, exist_ok=True)
+        ex05_file.write_text(
+            'const A: &str = " none ";\n'
+            'fn f() { resolve_and_pin_alg("unknown-attacker"); }\n'
+            "const B: &str = \"SUPPORTED_JWKS_ALGORITHMS JwksResolveError::UnsupportedAlgorithm "
+            "JwtHeaderError::AlgNoneRejected DEFAULT_JWT_MAX_TOKEN_AGE_SECS max_token_age_secs "
+            "OidcError::MissingAuthorizedParty OidcError::InvalidAuthorizedParty "
+            "OidcError::ExcessiveLeeway OidcError::InvalidTimeWindow "
+            "OidcError::InvalidIssuedAt OidcError::TokenLifetimeExceeded iat: None\";\n",
+            encoding="utf-8",
+        )
+
+        ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "lib.rs"
+        ex09_file.parent.mkdir(parents=True, exist_ok=True)
+        ex09_file.write_text(
+            "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 900;\n"
+            "pub struct TokenCfg { pub max_token_age_secs: u64 }\n"
+            "pub enum TokenError { TokenLifetimeExceeded }\n",
+            encoding="utf-8",
+        )
+        ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
+        ex09_tests.parent.mkdir(parents=True, exist_ok=True)
+        ex09_tests.write_text(
+            "fn _test_tokens() {\n"
+            "    let _ = DEFAULT_MAX_TOKEN_AGE_SECS;\n"
+            "    let max_token_age_secs = 60u64;\n"
+            "    let _ = (max_token_age_secs, TokenError::TokenLifetimeExceeded);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+        ex11_file.parent.mkdir(parents=True, exist_ok=True)
+        ex11_file.write_text(
+            "pub fn verify_pinned_fingerprint() {}\n"
+            "pub fn array_index_mask_nospec() {}\n"
+            "pub fn spectre_safe_get_with_mask() {}\n"
+            'const R: &str = "SecretBuf([REDACTED])";\n'
+            "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+            encoding="utf-8",
+        )
+        ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "edge_tests.rs"
+        ex20_file.parent.mkdir(parents=True, exist_ok=True)
+        ex20_file.write_text(
+            "fn t() { is_rfc6598_cgnat(); ipv4_prefix_contains(); parse_icmp_frag_needed_mtu(); "
+            "parse_icmpv6_packet_too_big_mtu(); allocate_cgnat_port(); select_bgp_best_route(); "
+            "decode_dns_name_bounded(); evaluate_cdn_cache_action(); parse_quic_varint(); "
+            "check_udp_amplification(); admit_quic_zero_rtt(); validate_http1_framing(); "
+            "sanitize_forwarded_for(); select_p2c_backend(); check_tls13_downgrade_sentinel(); "
+            "lookup_wireguard_peer(); compute_tunnel_inner_mtu(); evaluate_stateful_egress(); "
+            "score_waf_anomaly(); allow_gateway_egress(); validate_xmlrpc_no_xxe(); "
+            "decode_proto_varint(); mqtt_topic_matches(); decide_queue_disposition(); "
+            "build_saga_compensation_plan(); check_s3_presigned_scope(); evaluate_edge_ingress(); "
+            "let _ = (CompressionLoop, NameTooLong, AmplificationBlocked, ConflictingFraming, "
+            "DowngradeDetected, PayloadTooLarge, XxeForbidden, PresignedExpired, WafBlocked, EgressDenied); }\n",
+            encoding="utf-8",
+        )
+        ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+        ex10_src.mkdir(parents=True, exist_ok=True)
+        return ex10_src
+
     def test_ex10_security_parity_rejects_string_literal_spoofing_and_uninvoked_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            # Satisfy non-ex10 exercise parity fixtures so assertions isolate ex-10-nostd-mmio
-            ex06_file = root / "exercises" / "ex-06-web-security" / "src" / "lib.rs"
-            ex06_file.parent.mkdir(parents=True, exist_ok=True)
-            ex06_file.write_text('const P: [&str; 3] = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
-
-            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
-            ex05_file.parent.mkdir(parents=True, exist_ok=True)
-            ex05_file.write_text(
-                'const A: &str = " none ";\n'
-                'fn f() { resolve_and_pin_alg("unknown-attacker"); }\n'
-                "const B: &str = \"SUPPORTED_JWKS_ALGORITHMS JwksResolveError::UnsupportedAlgorithm "
-                "JwtHeaderError::AlgNoneRejected DEFAULT_JWT_MAX_TOKEN_AGE_SECS max_token_age_secs "
-                "OidcError::MissingAuthorizedParty OidcError::InvalidAuthorizedParty "
-                "OidcError::ExcessiveLeeway OidcError::InvalidTimeWindow "
-                "OidcError::InvalidIssuedAt OidcError::TokenLifetimeExceeded iat: None\";\n",
-                encoding="utf-8",
-            )
-
-            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "lib.rs"
-            ex09_file.parent.mkdir(parents=True, exist_ok=True)
-            ex09_text = (
-                "pub const DEFAULT_MAX_TOKEN_AGE_SECS: u64 = 900;\n"
-                "pub struct TokenCfg { pub max_token_age_secs: u64 }\n"
-                "pub enum TokenError { TokenLifetimeExceeded }\n"
-            )
-            ex09_file.write_text(ex09_text, encoding="utf-8")
-            ex09_tests = root / "exercises" / "ex-09-constant-time" / "tests" / "tokens.rs"
-            ex09_tests.parent.mkdir(parents=True, exist_ok=True)
-            ex09_tests.write_text(
-                "fn _test_tokens() {\n"
-                "    let _ = DEFAULT_MAX_TOKEN_AGE_SECS;\n"
-                "    let max_token_age_secs = 60u64;\n"
-                "    let _ = (max_token_age_secs, TokenError::TokenLifetimeExceeded);\n"
-                "}\n",
-                encoding="utf-8",
-            )
-
-            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
-            ex11_file.parent.mkdir(parents=True, exist_ok=True)
-            ex11_file.write_text(
-                "pub fn verify_pinned_fingerprint() {}\n"
-                "pub fn array_index_mask_nospec() {}\n"
-                "pub fn spectre_safe_get_with_mask() {}\n"
-                'const R: &str = "SecretBuf([REDACTED])";\n'
-                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
-                encoding="utf-8",
-            )
-            ex20_file = root / "exercises" / "ex-20-network-edge" / "src" / "edge_tests.rs"
-            ex20_file.parent.mkdir(parents=True, exist_ok=True)
-            ex20_file.write_text(
-                "fn t() { is_rfc6598_cgnat(); ipv4_prefix_contains(); parse_icmp_frag_needed_mtu(); "
-                "parse_icmpv6_packet_too_big_mtu(); allocate_cgnat_port(); select_bgp_best_route(); "
-                "decode_dns_name_bounded(); evaluate_cdn_cache_action(); parse_quic_varint(); "
-                "check_udp_amplification(); admit_quic_zero_rtt(); validate_http1_framing(); "
-                "sanitize_forwarded_for(); select_p2c_backend(); check_tls13_downgrade_sentinel(); "
-                "lookup_wireguard_peer(); compute_tunnel_inner_mtu(); evaluate_stateful_egress(); "
-                "score_waf_anomaly(); allow_gateway_egress(); validate_xmlrpc_no_xxe(); "
-                "decode_proto_varint(); mqtt_topic_matches(); decide_queue_disposition(); "
-                "build_saga_compensation_plan(); check_s3_presigned_scope(); evaluate_edge_ingress(); "
-                "let _ = (CompressionLoop, NameTooLong, AmplificationBlocked, ConflictingFraming, "
-                "DowngradeDetected, PayloadTooLarge, XxeForbidden, PresignedExpired, WafBlocked, EgressDenied); }\n",
-                encoding="utf-8",
-            )
-
-            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
-            ex10_src.mkdir(parents=True, exist_ok=True)
+            ex10_src = self._write_non_ex10_parity_fixtures(root)
             ex10_lib = ex10_src / "lib.rs"
             ex10_mmio = ex10_src / "mmio.rs"
 
             # Positive: real Rust tokens + invoked MMIO guard calls
-            ex10_lib.write_text(
-                "pub struct FixedStr<const N: usize>;\n"
-                "pub fn try_as_str() {}\n"
-                "pub trait AccessMode {}\n"
-                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
-                "pub struct LandlockRelPath<'a>(&'a str);\n"
-                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
-                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n"
-                "pub const IPPROTO_AH: u8 = 51;\n"
-                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
-                "pub const ETH_P_ARP: u16 = 0x0806;\n"
-                "pub const TCP_MIN_HLEN: usize = 20;\n"
-                "pub const UDP_MIN_HLEN: usize = 8;\n"
-                "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "pub const ARP_MIN_HLEN: usize = 28;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
-                encoding="utf-8",
-            )
+            ex10_lib.write_text(self._EX10_VALID_LIB_RS, encoding="utf-8")
             ex10_mmio.write_text(
                 "#[cfg(test)] mod tests {\n"
                 "    fn run_guards(parsed: &ParsedSource) {\n"
@@ -297,28 +300,12 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertIn("verify_volatile_read_write_guard(...)", guard_err)
             self.assertIn("verify_volatile_wait_ready_guard(...)", guard_err)
 
-            # Positive 2: extracted #[path = "mmio_tests.rs"] companion file with real guard calls
-            ex10_lib.write_text(
-                "pub struct FixedStr<const N: usize>;\n"
-                "pub fn try_as_str() {}\n"
-                "pub trait AccessMode {}\n"
-                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
-                "pub struct LandlockRelPath<'a>(&'a str);\n"
-                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
-                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n"
-                "pub const IPPROTO_AH: u8 = 51;\n"
-                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
-                "pub const ETH_P_ARP: u16 = 0x0806;\n"
-                "pub const TCP_MIN_HLEN: usize = 20;\n"
-                "pub const UDP_MIN_HLEN: usize = 8;\n"
-                "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "pub const ARP_MIN_HLEN: usize = 28;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
-                encoding="utf-8",
-            )
-            ex10_mmio.write_text(
+    def test_ex10_security_parity_checks_companion_mmio_tests_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src = self._write_non_ex10_parity_fixtures(root)
+            (ex10_src / "lib.rs").write_text(self._EX10_VALID_LIB_RS, encoding="utf-8")
+            (ex10_src / "mmio.rs").write_text(
                 '#[cfg(test)]\n#[path = "mmio_tests.rs"]\nmod tests;\n',
                 encoding="utf-8",
             )

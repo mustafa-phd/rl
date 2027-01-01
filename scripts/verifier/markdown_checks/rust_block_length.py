@@ -12,6 +12,7 @@ from verifier.core import (
     MARKDOWN_HR_RE, MARKDOWN_TABLE_SEP_RE, REBUILT_STRICT_RUST_LINE_LEVELS,
     STRICT_MAX_RUST_LINE_CHARS, strip_leading_rust_attrs,
 )
+from verifier.core.rust_text_helpers import find_matching_delim
 from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import get_parsed_markdown_view_for_text, snapshot_rel_posix
 
@@ -22,7 +23,6 @@ from .rust_line_delims import (
     _detect_chained_assert_conditions,
     _detect_single_line_if_statement,
     _find_macro_matcher_spans,
-    _find_matching_delim,
     _find_top_level_brace_span,
     _verify_rust_block_cohesion_impl,
 )
@@ -230,7 +230,7 @@ def _is_golfed_single_line_macro(s: str, after_name_pos: int) -> bool:
         return False
     open_ch = s[pos]
     close_ch = {"{": "}", "(": ")", "[": "]"}[open_ch]
-    end = _find_matching_delim(s, pos, open_ch, close_ch)
+    end = find_matching_delim(s, pos, open_ch, close_ch)
     if end <= pos:
         return False
     inner = s[pos + 1 : end].strip()
@@ -285,13 +285,13 @@ def _detect_anti_golfing_line_violation(masked_line: str) -> Optional[str]:
         while pos < len(s) and s[pos].isspace():
             pos += 1
         if pos < len(s) and s[pos] == "<":
-            ang_end = _find_matching_delim(s, pos, "<", ">")
+            ang_end = find_matching_delim(s, pos, "<", ">")
             if ang_end > pos:
                 pos = ang_end + 1
         while pos < len(s) and s[pos].isspace():
             pos += 1
         if pos < len(s) and s[pos] == "(":
-            param_end = _find_matching_delim(s, pos, "(", ")")
+            param_end = find_matching_delim(s, pos, "(", ")")
             if param_end > pos and _find_top_level_brace_span(s, param_end + 1) is not None:
                 return "single-line `fn` definition with body is disallowed; format across multiple readable lines"
     if _has_multi_statement_semicolon(s):

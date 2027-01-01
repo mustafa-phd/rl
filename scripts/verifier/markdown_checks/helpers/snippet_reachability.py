@@ -6,6 +6,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from verifier.core import skip_balanced_delims, split_top_level_commas_paired
+from verifier.core.rust_text_helpers import scan_to_top_level_semi
 
 from .snippet_literal_expr import is_pure_literal_expr as _is_pure_literal_expr
 
@@ -192,27 +193,6 @@ def check_bool_expr_tautology(raw_expr: str, masked_expr: str) -> Tuple[bool, st
     return False, ""
 
 
-def _scan_to_top_level_semi(masked: str, start: int) -> int:
-    dp = db = dc = 0
-    for idx in range(start, len(masked)):
-        ch = masked[idx]
-        if ch == "(":
-            dp += 1
-        elif ch == ")" and dp > 0:
-            dp -= 1
-        elif ch == "[":
-            db += 1
-        elif ch == "]" and db > 0:
-            db -= 1
-        elif ch == "{":
-            dc += 1
-        elif ch == "}" and dc > 0:
-            dc -= 1
-        elif ch == ";" and dp == 0 and db == 0 and dc == 0:
-            return idx
-    return len(masked)
-
-
 def _apply_blank_ranges(text: str, ranges: Sequence[Tuple[int, int]]) -> str:
     if not ranges:
         return text
@@ -295,7 +275,7 @@ def _collect_after_return_ranges(masked: str, block_open: int, block_close: int,
         if dp == 0 and db == 0 and last_sig in ("{", ";", "}") and masked.startswith("return", idx):
             m = _RETURN_KW_RE.match(masked, idx)
             if m is not None:
-                semi = _scan_to_top_level_semi(masked, m.end())
+                semi = scan_to_top_level_semi(masked, m.end())
                 if semi < block_close:
                     ranges.append((semi + 1, block_close))
                     return
@@ -323,7 +303,7 @@ def blank_unreachable_body_spans(raw_body: str, masked_body: str) -> Tuple[str, 
 
     for m in _LET_CLOSURE_RE.finditer(masked_body):
         binding = m.group(1)
-        semi = _scan_to_top_level_semi(masked_body, m.end())
+        semi = scan_to_top_level_semi(masked_body, m.end())
         if semi >= n:
             continue
         if binding == "_" or not re.search(rf"\b{re.escape(binding)}\b", masked_body[semi + 1 :]):

@@ -5,21 +5,9 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Tuple
 
+from verifier.core.rust_text_helpers import find_matching_delim
+
 _SINGLE_LINE_MACRO_RULES_PREFIX_RE = re.compile(r"^macro_rules!\s+[A-Za-z_]\w*")
-
-
-def _find_matching_delim(text: str, start: int, open_ch: str, close_ch: str) -> int:
-    """Find matching closing delimiter index starting at `text[start] == open_ch`."""
-    depth = 0
-    for idx in range(start, len(text)):
-        ch = text[idx]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return idx
-    return -1
 
 
 def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int]]:
@@ -35,7 +23,7 @@ def _find_top_level_brace_span(text: str, start: int) -> Optional[Tuple[int, int
             k = ")]>".index(ch)
             depths[k] = max(0, depths[k] - 1)
         elif ch == "{" and depths == [0, 0, 0]:
-            close_idx = _find_matching_delim(text, i, "{", "}")
+            close_idx = find_matching_delim(text, i, "{", "}")
             return (i, close_idx) if close_idx > i else None
         elif ch == ";" and depths == [0, 0, 0]:
             return None
@@ -52,21 +40,21 @@ def _find_macro_matcher_spans(s: str) -> List[Tuple[int, int]]:
     if not m_mac:
         pos = len(s) - len(s.lstrip())
         if pos < len(s) and s[pos] in close_for:
-            m_end = _find_matching_delim(s, pos, s[pos], close_for[s[pos]])
+            m_end = find_matching_delim(s, pos, s[pos], close_for[s[pos]])
             if m_end > pos and s[m_end + 1 :].lstrip().startswith("=>"):
                 spans.append((pos, m_end + 1))
         return spans
     pos = m_mac.end() + (len(s[m_mac.end() :]) - len(s[m_mac.end() :].lstrip()))
     if pos >= len(s) or s[pos] not in close_for:
         return spans
-    body_end = _find_matching_delim(s, pos, s[pos], close_for[s[pos]])
+    body_end = find_matching_delim(s, pos, s[pos], close_for[s[pos]])
     idx = pos + 1
     while idx < body_end:
         while idx < body_end and s[idx].isspace():
             idx += 1
         if idx >= body_end or s[idx] not in close_for:
             break
-        m_end = _find_matching_delim(s, idx, s[idx], close_for[s[idx]])
+        m_end = find_matching_delim(s, idx, s[idx], close_for[s[idx]])
         after = m_end + 1
         while after < body_end and s[after].isspace():
             after += 1
@@ -78,7 +66,7 @@ def _find_macro_matcher_spans(s: str) -> List[Tuple[int, int]]:
             after += 1
         if after >= body_end or s[after] not in close_for:
             break
-        t_end = _find_matching_delim(s, after, s[after], close_for[s[after]])
+        t_end = find_matching_delim(s, after, s[after], close_for[s[after]])
         idx = (t_end + 1) if t_end > after else body_end
         while idx < body_end and (s[idx].isspace() or s[idx] == ";"):
             idx += 1
@@ -110,7 +98,7 @@ def _find_if_brace_span(s: str, start: int) -> Optional[Tuple[int, int]]:
         elif ch == "]":
             bracket = max(0, bracket - 1)
         elif ch == "{" and paren == 0 and bracket == 0:
-            close = _find_matching_delim(s, i, "{", "}")
+            close = find_matching_delim(s, i, "{", "}")
             if close > i:
                 return (i, close)
             return None
@@ -171,7 +159,7 @@ def _detect_chained_assert_conditions(s: str) -> Optional[str]:
         open_ch = m.group(2)
         close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
         open_delim = m.end() - 1
-        close_delim = _find_matching_delim(s, open_delim, open_ch, close_ch)
+        close_delim = find_matching_delim(s, open_delim, open_ch, close_ch)
         if close_delim <= open_delim:
             continue
         inner = s[open_delim + 1 : close_delim]

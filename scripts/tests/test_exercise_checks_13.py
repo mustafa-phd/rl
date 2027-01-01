@@ -295,39 +295,42 @@ class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
             "}\n"
         )
 
+    def _write_ex10_packet_builder_baseline(self, root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+        ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+        ex10_src.mkdir(parents=True)
+        ex_lib = root / "examples" / "level-10-nostd" / "src" / "lib.rs"
+        ex_lib.parent.mkdir(parents=True)
+        (ex10_src / "sandbox.rs").write_text(
+            "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
+            "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+            "impl core::error::Error for PathError {}\n"
+            "#[cfg(test)] mod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
+            encoding="utf-8",
+        )
+        (ex10_src / "hal.rs").write_text(
+            "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+            "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+            "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
+            encoding="utf-8",
+        )
+        (ex10_src / "lib.rs").write_text(
+            "pub mod xdp;\n"
+            "pub use xdp::{ARP_MIN_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
+            encoding="utf-8",
+        )
+        (ex10_src / "xdp.rs").write_text(self._sample_ex10_xdp_rs(), encoding="utf-8")
+        (ex10_src / "fixed_buf.rs").write_text(
+            "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+            "impl FixedStr { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+            "#[cfg(test)] mod tests { #[test] fn t() { b.clear_zeroize(); } }\n",
+            encoding="utf-8",
+        )
+        return ex10_src, ex_lib
+
     def test_ex10_nostd_mmio_packet_builder_lengths_and_no_inline_guard_selftests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
-            ex10_src.mkdir(parents=True)
-            ex_lib = root / "examples" / "level-10-nostd" / "src" / "lib.rs"
-            ex_lib.parent.mkdir(parents=True)
-
-            (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
-                "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
-                "impl core::error::Error for PathError {}\n"
-                "#[cfg(test)] mod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
-                encoding="utf-8",
-            )
-            (ex10_src / "hal.rs").write_text(
-                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
-                "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
-                "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
-                encoding="utf-8",
-            )
-            (ex10_src / "lib.rs").write_text(
-                "pub mod xdp;\n"
-                "pub use xdp::{ARP_MIN_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
-                encoding="utf-8",
-            )
-            (ex10_src / "xdp.rs").write_text(self._sample_ex10_xdp_rs(), encoding="utf-8")
-            (ex10_src / "fixed_buf.rs").write_text(
-                "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
-                "impl FixedStr { pub fn clear_zeroize(&mut self) { todo!() } }\n"
-                "#[cfg(test)] mod tests { #[test] fn t() { b.clear_zeroize(); } }\n",
-                encoding="utf-8",
-            )
+            ex10_src, ex_lib = self._write_ex10_packet_builder_baseline(root)
 
             # Positive: valid non-zero L3 lengths in milestone.rs & level-10-nostd/src/lib.rs, no inline guard self-tests
             (ex10_src / "milestone.rs").write_text(
@@ -426,7 +429,12 @@ class TestWave3ExerciseStructuralAndLevel3ParityPart1(unittest.TestCase):
                 bad_errors,
             )
 
-            # Negative (Wave 11): out-of-line #[path = "milestone_tests.rs"] with bad builder & missing files fail closed
+    def test_ex10_nostd_mmio_out_of_line_milestone_tests_and_missing_files_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src, _ = self._write_ex10_packet_builder_baseline(root)
+
+            # Negative: out-of-line #[path = "milestone_tests.rs"] with bad builder & missing files fail closed
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\npub enum GateError { Denied }\n"
                 "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"

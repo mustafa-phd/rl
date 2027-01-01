@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
+from verifier.core.rust_text_helpers import preceding_attr_block
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, get_rust_symbol_index,
     lex_rust2024_via_audit, run_ex_guard_audit_batch,
@@ -311,35 +312,6 @@ def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
     return None
 
 
-def _preceding_attr_block(masked: str, fn_start: int) -> str:
-    """Return the contiguous `#[...]` attribute text immediately preceding `fn_start`."""
-    last_nl = masked.rfind("\n", 0, fn_start)
-    same_line_prefix = masked[last_nl + 1 : fn_start]
-    sep_pos = max(same_line_prefix.rfind(";"), same_line_prefix.rfind("}"))
-    if sep_pos != -1:
-        return same_line_prefix[sep_pos + 1 :]
-    prefix_lines = masked[:fn_start].splitlines()
-    if last_nl != fn_start - 1 and prefix_lines:
-        prefix_lines = prefix_lines[:-1]
-    collected: List[str] = []
-    for line in reversed(prefix_lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if (
-            (stripped.startswith("#[") or stripped.startswith("]"))
-            and not stripped.endswith(";")
-            and not stripped.endswith("}")
-        ):
-            collected.append(stripped)
-            continue
-        if collected and not stripped.endswith(";") and not stripped.endswith("}"):
-            collected.append(stripped)
-            continue
-        break
-    return "\n".join(reversed(collected)) + "\n" + same_line_prefix
-
-
 def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, str]]]:
     """Extract `(direct_test_count, [(fn_name, body), ...])` for active `#[test]` functions and helpers they call."""
     ordered: List[Tuple[int, str]] = []
@@ -356,7 +328,7 @@ def _extract_ex10_reachable_test_fns(masked: str) -> Tuple[int, List[Tuple[str, 
         ordered.append(fn_id)
         fn_bodies[fn_id] = body
         ids_by_name.setdefault(name, []).append(fn_id)
-        attr_block = _preceding_attr_block(masked, m.start())
+        attr_block = preceding_attr_block(masked, m.start())
         if _EX10_IGNORE_ATTR_RE.search(attr_block):
             disabled_ids.add(fn_id)
         elif _EX10_TEST_ATTR_RE.search(attr_block):
