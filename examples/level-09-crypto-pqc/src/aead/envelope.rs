@@ -158,9 +158,9 @@ pub trait KekProvider: Send + Sync {
     fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError>;
 }
 
-/// مظروف مشفَّر يحتوي على معرّف فتحة `KMS` (`slot_id`) وإصدار `KEK` والـ `Nonce`
+/// مظروف مشفَّر يحتوي على معرّف فتحة `KMS` (`slot_id`) وإصدار `KEK` وقيمة `Nonce`
 /// ووسم الالتزام بالمفتاح `key_commitment` (CMT-4 بطول 32 بايت عبر `HKDF-SHA256`)
-/// والـ `DEK` المغلَّف والنص المشفّر المصادَق.
+/// ومفتاح `DEK` المغلَّف والنص المشفّر المصادَق.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedEnvelope {
     pub slot_id: u32,
@@ -252,10 +252,10 @@ fn envelope_aad_len(record_id_len: usize, wrapped_dek_len: usize) -> Result<usiz
         .ok_or(EnvelopeError::AadLengthOverflow)
 }
 
-/// يبني الـ `AAD` لربط بيانات المظروف (`Wrap-Before-Encrypt`) مع وسم الالتزام `key_commitment`
+/// يبني البيانات المرتبطة (`AAD`) لربط بيانات المظروف (`Wrap-Before-Encrypt`) مع وسم الالتزام `key_commitment`
 /// على المكدّس داخل مخزن `[u8; 256]` دون أي تخصيص على الكومة للحالات المعتادة، ولا يلجأ إلى `Vec<u8>`
-/// إلا عندما يتجاوز الطول الفعلي للـ `AAD` سقف 256 بايت، مع تمرير كلا المسارين عبر [`write_envelope_aad`]
-/// والرفض الآمن (`Fail-Closed`) فور فيضان طول الـ `AAD` (`EnvelopeError::AadLengthOverflow`).
+/// إلا عندما يتجاوز الطول الفعلي للبيانات المرتبطة (`AAD`) سقف 256 بايت، مع تمرير كلا المسارين عبر [`write_envelope_aad`]
+/// والرفض الآمن (`Fail-Closed`) فور فيضان طول البيانات المرتبطة (`AAD`) (`EnvelopeError::AadLengthOverflow`).
 fn with_envelope_aad<R>(
     slot_id: u32,
     key_version: u32,
@@ -298,7 +298,7 @@ fn with_envelope_aad<R>(
 ///    `key_commitment` بطول 32 بايت (`CMT-4`) لمنع هجمات تزوير المفاتيح المتعددة (*Invisible Salamanders*).
 /// 4. يبني `AAD` مفصول النطاق (`ENVELOPE_AAD_DOMAIN_V2`) ومسبوق الطول على المكدّس (`[u8; 256]` مع احتياطي `Vec<u8>`)
 ///    يربط `key_commitment` و`slot_id` و`key_version` و`record_id` و`wrapped_dek`.
-/// 5. يستهلك الـ `OutboundNonce` ويشفّر الحمولة محليًا بـ `AES-256-GCM` باستخدام `enc_key` فوق هذا الـ `AAD`.
+/// 5. يستهلك قيمة `OutboundNonce` ويشفّر الحمولة محليًا بـ `AES-256-GCM` باستخدام `enc_key` فوق بيانات `AAD` هذه.
 ///    يُصفَّر `DEK` و`prk` و`enc_key` تلقائيًا عند كل مسار خروج أو خطأ.
 pub fn seal_record(
     kms: &impl KekProvider,
@@ -376,7 +376,7 @@ pub fn seal_record(
 /// 3. التحقق من أن `env.wrapped_dek` غير فارغ ولا يتجاوز [`DEFAULT_MAX_WRAPPED_DEK_LEN`].
 /// 4. التحقق من أن `AES_GCM_TAG_LEN <= env.ciphertext.len() <= max_plaintext.saturating_add(16)`
 ///    لرفض النصوص المبتورة ومنع تخصيص ذاكرة غير محدود (`OOM DoS`) قبل أي نداء `KMS`.
-/// 5. التحقق من عدم فيضان طول الـ `AAD` عبر `envelope_aad_len` (`EnvelopeError::AadLengthOverflow`)
+/// 5. التحقق من عدم فيضان طول البيانات المرتبطة (`AAD`) عبر `envelope_aad_len` (`EnvelopeError::AadLengthOverflow`)
 ///    **قبل** استدعاء `KMS` لتفادي فك تغليف `DEK` مهدور.
 /// 6. اشتقاق `(enc_key, expected_commitment)` عبر `HKDF-SHA256` فوق `(dek, env.nonce, domain)`
 ///    والتحقق ثابت الزمن من [`CtDigest32`] ضد `env.key_commitment` **قبل** استدعاء `Aes256Gcm::decrypt`.

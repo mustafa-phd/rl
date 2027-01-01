@@ -124,7 +124,7 @@ pub(crate) fn store_i32x8(dst: &mut [i32; 8], vecs: (int32x4_t, int32x4_t)) {
 ///
 /// لأن ARM64 NEON لا يملك تعليمة `movemask` مباشرة مثل `x86_64` (`_mm256_movemask_epi8`)،
 /// نضرب كل مسار بوزنه البتّي `[1, 2, 4, 8, 16, 32, 64, 128]` عبر `vandq_u8` ثم نجمع الأزواج
-/// ثلاث مرات بـ `vpaddq_u8` لتجميع الـ 64 بتًا داخل أدنى كلمة `u64`.
+/// ثلاث مرات بـ `vpaddq_u8` لتجميع البتّات الأربع والستين (`64` بتًا) داخل أدنى كلمة `u64`.
 #[target_feature(enable = "neon")]
 #[inline]
 pub(crate) fn neon_movemask_64(

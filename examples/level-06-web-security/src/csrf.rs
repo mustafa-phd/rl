@@ -93,7 +93,7 @@ impl CsrfTokenManager {
 
     /// يولّد رمز CSRF بنونس صادر أفيني أحادي الاستخدام (`CsrfOutboundNonce`) ويعيده داخل [`SecretString`].
     ///
-    /// تستهلك الدالة [`CsrfOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
+    /// تستهلك الدالة [`CsrfOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام قيمة `nonce` نفسها
     /// مرتين وقت الترجمة:
     ///
     /// ```compile_fail,E0382

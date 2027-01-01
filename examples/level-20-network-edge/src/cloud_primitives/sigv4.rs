@@ -526,7 +526,7 @@ pub fn sign_presigned_s3_request(
 }
 
 /// يتحقق من رابط `S3` مسبق التوقيع بالترتيب الآمن: التوقيع التشفيري أولًا، ثم النطاق و`content_sha256`،
-/// ثم سقف الـ 7 أيام ونافذة الزمن، ويعيد مظروفًا مختومًا [`S3PresignedEnvelope<VerifiedS3Request>`].
+/// ثم سقف الأيام السبعة (`7` أيام) ونافذة الزمن، ويعيد مظروفًا مختومًا [`S3PresignedEnvelope<VerifiedS3Request>`].
 #[allow(clippy::too_many_arguments)]
 pub fn verify_presigned_s3_request<'a>(
     signer: &SigV4Signer,

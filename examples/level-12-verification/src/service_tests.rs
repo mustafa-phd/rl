@@ -459,7 +459,7 @@ async fn blocked_waiters_hold_no_pooled_slots_across_await() {
         assert_eq!(service.shared.pool.free_slots_len(), 0);
     }
 
-    // 3) عند تحرير العامل، يكمل جميع المنتجين الثمانية دون أي تجويع وتعود جميع الخانات الـ 3 للحوض.
+    // 3) عند تحرير العامل، يكمل جميع المنتجين الثمانية دون أي تجويع وتعود جميع الخانات الثلاث للحوض.
     worker_release.notify_one();
     for waiter in waiters {
         let res = tokio::time::timeout(Duration::from_secs(2), waiter)

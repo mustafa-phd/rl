@@ -150,7 +150,7 @@ impl<const N: usize> Buffer for SecretStackBuf<N> {
 /// **قاعدة أمنية:** للجلسات المتدفقة استخدم [`derive_directional_channels`] لإنتاج [`AeadSealer`]
 /// و[`AeadOpener`] بمفاتيح اتجاهية مستقلة.
 /// تستهلك هذه الدالة [`AesGcmOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام
-/// نفس الـ `nonce` (12 بايت) مرتين تحت نفس المفتاح وقت الترجمة:
+/// قيمة `nonce` نفسها (12 بايت) مرتين تحت نفس المفتاح وقت الترجمة:
 ///
 /// ```compile_fail,E0382
 /// use level_09_crypto_pqc::aead::{NonceSequence, SecretKey, SecretKeyBytes, seal_aes_256_gcm};
@@ -210,7 +210,7 @@ pub(super) fn encrypt_in_place_reserved(
 /// يشفّر رسالة ويصادق عليها في الموضع (`In-Place`) داخل أي مخزن يطبّق [`aes_gcm::aead::Buffer`]
 /// (مثل [`SecretStackBuf`] على المكدس) بصفر تخصيص على الكومة (`AllocDelta::ZERO`).
 ///
-/// تستهلك هذه الدالة [`AesGcmOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام نفس الـ `nonce`
+/// تستهلك هذه الدالة [`AesGcmOutboundNonce`] بالملكية (`move`) لمنع إعادة استخدام قيمة `nonce` نفسها
 /// وقت الترجمة، وتلحق وسم المصادقة (`16` بايت) بنهاية المخزن:
 ///
 /// ```compile_fail,E0382
@@ -262,7 +262,7 @@ pub fn seal_aes_256_gcm_in_place(
     encrypt_in_place_reserved(&cipher, nonce, aad, plaintext_len, buffer)
 }
 
-/// يفك تشفير نص مشفّر بـ `AES-256-GCM` باستخدام [`AesGcmInboundNonce`] وارد ويتحقق من وسم المصادقة والـ `AAD`،
+/// يفك تشفير نص مشفّر بـ `AES-256-GCM` باستخدام [`AesGcmInboundNonce`] وارد ويتحقق من وسم المصادقة والبيانات المرتبطة (`AAD`)،
 /// ويعيد النص الواضح داخل [`SecretBuffer`] (`ZeroizeOnDrop` مع حجب `Debug`).
 ///
 /// **ضبط دفاعي مغلق على الفشل (`Fail-Closed`):**

@@ -46,7 +46,7 @@ fn is_v0_mangled(symbol: &str) -> bool {
         return false;
     }
     match bytes[0] {
-        // مسار متداخل: `N <namespace> <path> <ident>` (أحرف صغيرة أو `C` للـ closure أو `S` للـ shim)
+        // مسار متداخل: `N <namespace> <path> <ident>` (أحرف صغيرة أو `C` للدالة المغلقة (`closure`) أو `S` لطبقة التكييف (`shim`))
         b'N' => matches!(bytes[1], b'a'..=b'z' | b'C' | b'S'),
         // جذر حزمة: `C [<disambiguator 's'>] ["u"] <decimal-len> ...`
         b'C' => matches!(bytes[1], b's' | b'u' | b'0'..=b'9'),

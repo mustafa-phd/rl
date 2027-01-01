@@ -16,7 +16,7 @@
 //! - **إلغاء الرموز (`RevocationList`)**: قائمة رفض في الذاكرة مفهرسة بـ `jti` وآمنة للتزامن.
 //!
 //! > **تنبيه تعليمي:** هذا التنفيذ مخصّص للتعلّم وفهم الثوابت الأمنية محليًا؛ في الأنظمة الإنتاجية
-//! > استخدم مكتبات معيارية مدقَّقة ومواكبة للمواصفات مع مولّد عشوائي تشفيري (`CSPRNG`) للـ `nonce`.
+//! > استخدم مكتبات معيارية مدقَّقة ومواكبة للمواصفات مع مولّد عشوائي تشفيري (`CSPRNG`) لقيمة `nonce`.
 
 //!
 //! الوحدات الفرعية:
@@ -24,7 +24,7 @@
 //! - [`oidc`]: التحقق من مطالبات `OIDC` (`OidcError`).
 //! - [`jwt`]: توقيع والتحقق من `JWT HS256` و`Ed25519`/`EdDSA`.
 //! - التشفير المصادَق `PASETO v4.local` (`seal_paseto_v4_local` و`open_paseto_v4_local` عبر `token-primitives`).
-//! - [`revocation`]: قائمة إلغاء `jti` محدودة السعة وواعية بالـ `TTL` (`RevocationError`).
+//! - [`revocation`]: قائمة إلغاء `jti` محدودة السعة وواعية بمدة الصلاحية (`TTL`) (`RevocationError`).
 //! - [`jwks`]: محقّق `JWKS` غير متماثل بلقطات `watch` وتحديث غير حاجب (`JwksError`).
 //! - [`typestate`]: آلة الحالة المختومة `AuthToken<State>` (`Unverified` -> `Verified`).
 
@@ -44,7 +44,7 @@ pub fn current_unix_timestamp() -> u64 {
     ttl_store::current_unix_secs().unwrap_or(u64::MAX)
 }
 
-/// طول الـ `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
+/// طول قيمة `nonce` القياسي لرموز `PASETO v4.local` (32 بايت = 256-bit، متوافق مع المستوى 9).
 pub const PASETO_LOCAL_NONCE_LEN: usize = PASETO_V4_LOCAL_NONCE_LEN;
 
 pub use ed25519_dalek::{SigningKey as Ed25519SigningKey, VerifyingKey as Ed25519VerifyingKey};

@@ -1,4 +1,4 @@
-//! قائمة رفض `jti` في الذاكرة محدودة السعة وواعية بالـ `TTL` وهامش انحراف الساعة (`RevocationStore`).
+//! قائمة رفض `jti` في الذاكرة محدودة السعة وواعية بمدة الصلاحية (`TTL`) وهامش انحراف الساعة (`RevocationStore`).
 
 use crate::key_domains::JwtRevocationDomain;
 use std::sync::atomic::{AtomicU64, Ordering};

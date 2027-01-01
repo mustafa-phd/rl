@@ -385,7 +385,7 @@ pub(super) fn fuzz_structured_paseto(
         tokens::PrimitiveError::PasetoDecryptionFailed
     );
 
-    // العبث ببايتات الـ nonce والنص المشفّر ووسم المصادقة والتذييل داخل رمز PASETO v4.local
+    // العبث ببايتات `nonce` والنص المشفّر ووسم المصادقة والتذييل داخل رمز PASETO v4.local
     // مع إعادة استخدام مخازن TokenFuzzScratch لتحقيق صفر تخصيص إضافي في الحالة المستقرة.
     const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
     let payload_and_footer = sealed

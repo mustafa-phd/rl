@@ -22,7 +22,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     let jti = claims.jti.as_deref().unwrap();
     revocations.revoke_until(jti, claims.exp);
 
-    // تقليم عند claims.exp أو قبل نهاية نافذة الـ leeway بثانية لا يحذف القيد
+    // تقليم عند claims.exp أو قبل نهاية نافذة التسامح الزمني (`leeway`) بثانية لا يحذف القيد
     assert_eq!(revocations.prune_expired(claims.exp), 0);
     assert_eq!(
         revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
@@ -307,7 +307,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
         Ok(claims.clone())
     );
 
-    // إلغاء الرمز ثم التقليم عند exp لا يزيل القيد قبل exp + 5، فيظل مرفوضًا أثناء نافذة الـ leeway
+    // إلغاء الرمز ثم التقليم عند exp لا يزيل القيد قبل exp + 5، فيظل مرفوضًا أثناء نافذة التسامح الزمني (`leeway`)
     let jti = claims.jti.as_deref().unwrap();
     exact_store.revoke_until(jti, claims.exp);
     assert_eq!(exact_store.prune_expired(claims.exp), 0);

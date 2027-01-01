@@ -70,8 +70,8 @@ println!("len={}, packet={packet:?}", packet.len());
 ```rust
 // ❌ الجمع بين مرجع قراءة (&) ومرجع تعديل (&mut) في نفس الفترة النشطة
 let mut data = vec![10, 20, 30];
-let first = &data[0];     // استعارة قراءة تشير إلى مخزن الـ Vec
-data.push(40);            // خطأ ترجمة E0502: استعارة &mut قد تعيد تخصيص الـ Vec!
+let first = &data[0];     // استعارة قراءة تشير إلى مخزن المتجه Vec
+data.push(40);            // خطأ ترجمة E0502: استعارة &mut قد تعيد تخصيص المتجه Vec!
 println!("{first}");      // لو سُمح به لأصبح first مؤشرًا معلقًا (Dangling Pointer)
 ```
 

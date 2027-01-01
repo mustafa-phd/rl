@@ -147,20 +147,20 @@ fn webhook_verifier_accepts_valid_and_rejects_replay_forged_and_stale() {
     assert_eq!(verifier.verify(ts + 20, ts, "evt_1", body, &sig), Ok(()));
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
 
-    // 2. إعادة تشغيل نفس الـ nonce تُرفض
+    // 2. إعادة تشغيل قيمة `nonce` نفسها تُرفض
     assert_eq!(
         verifier.verify(ts + 25, ts, "evt_1", body, &sig),
         Err(WebhookError::ReplayedNonce)
     );
 
-    // 3. استبدال الـ nonce بآخر مزوَّر مع نفس التوقيع يُرفض قبل لمس ذاكرة التخزين المؤقت
+    // 3. استبدال قيمة `nonce` بأخرى مزوَّرة مع نفس التوقيع يُرفض قبل لمس ذاكرة التخزين المؤقت
     assert_eq!(
         verifier.verify(ts + 26, ts, "evt_forged", body, &sig),
         Err(WebhookError::InvalidSignature)
     );
     assert_eq!(verifier.tracked_nonces_len().unwrap(), 1);
 
-    // 4. طابع زمني خارج نافذة الـ 300 ثانية يُرفض
+    // 4. طابع زمني خارج نافذة `300` ثانية يُرفض
     let stale_sig = verifier.sign(ts, "evt_2", body).unwrap();
     assert_eq!(
         verifier.verify(ts + 301, ts, "evt_2", body, &stale_sig),

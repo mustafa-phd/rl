@@ -392,7 +392,7 @@ fn sealer_seal_in_place_fails_closed_on_undersized_secret_stack_buf_without_muta
     let mut undersized = SecretStackBuf::<{ 20 + AES_GCM_TAG_LEN - 1 }>::new();
     undersized.try_extend_from_slice(original).unwrap();
 
-    // التحقق من seal_in_place_raw مباشرةً للتأكد أيضًا من عدم استهلاك الـ Nonce قبل التحقق من السعة
+    // التحقق من seal_in_place_raw مباشرةً للتأكد أيضًا من عدم استهلاك قيمة `Nonce` قبل التحقق من السعة
     assert_eq!(
         sealer.seal_in_place_raw(b"aad", &mut undersized),
         Err(AeadError::EncryptionFailed)

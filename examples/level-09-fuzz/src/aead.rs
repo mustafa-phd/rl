@@ -1,4 +1,4 @@
-//! أهداف الاختبار العشوائي للتشفير المصادَق (`AES-256-GCM`) ومولّد الـ `Nonce` والتشفير المغلَّف.
+//! أهداف الاختبار العشوائي للتشفير المصادَق (`AES-256-GCM`) ومولّد قيم `Nonce` والتشفير المغلَّف.
 
 use crate::take_bounded_bytes;
 use arbitrary::Unstructured;
@@ -108,7 +108,7 @@ pub fn fuzz_aead_open(data: &[u8]) {
     });
 }
 
-/// دالة هدف Fuzzing لمولّد الـ `Nonce` الحتمي الرتيب ([`aead::NonceSequence`]):
+/// دالة هدف Fuzzing لمولّد قيم `Nonce` الحتمي الرتيب ([`aead::NonceSequence`]):
 /// تتحقق من رتابة أرقام التسلسل وتفرّد كل `Nonce` ومطابقة [`aead::derive_nonce`]
 /// وسقف إعادة توليد المفتاح ([`aead::AeadError::RekeyRequired`]) ورفض فيضان العداد
 /// ([`aead::AeadError::NonceOverflow`]).

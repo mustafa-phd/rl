@@ -330,14 +330,15 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
     ContextAwareCalqueRule(
         name="tatweel-backtick-hybrid",
         pattern=re.compile(
-            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل)ـ+\s*`[^`]*[A-Za-z][^`]*`"
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل)ـ+\s*(?:\*{1,2})?(?:`[^`]*[A-Za-z0-9][^`]*`|[A-Za-z0-9][A-Za-z0-9_./:-]*)"
         ),
         guidance=(
-            "awkward tatweel hybrid `الـ` + backticked English identifier; "
-            "rewrite into a natural Arabic noun phrase (e.g. `ذاكرة المكدس (`Stack`)`)"
+            "awkward tatweel hybrid `الـ`/`للـ` before a backticked, emphasis-wrapped, "
+            "unbackticked English, numeric, or fenced-comment token; rewrite into natural "
+            "Arabic phrasing (e.g. `ذاكرة المكدس (`Stack`)` or `الدروس الستة`)"
         ),
         allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
-        scope=SCOPE_MARKDOWN_PROSE,
+        scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
         match_raw_inline_code=True,
         exclude_path_prefixes=("capstones/", "exercises/"),
     ),

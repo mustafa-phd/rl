@@ -18,7 +18,7 @@ pub fn init_array_with<T, const N: usize>(mut f: impl FnMut(usize) -> T) -> [T; 
     impl<T, const N: usize> Drop for InitGuard<'_, T, N> {
         fn drop(&mut self) {
             for slot in &mut self.buf[..self.initialized] {
-                // SAFETY: جميع الخانات في `0..self.initialized` كُتبت قيمها بنجاح قبل وقوع الـ panic.
+                // SAFETY: جميع الخانات في `0..self.initialized` كُتبت قيمها بنجاح قبل وقوع التوقّف الطارئ (`panic`).
                 unsafe { slot.assume_init_drop() };
             }
         }

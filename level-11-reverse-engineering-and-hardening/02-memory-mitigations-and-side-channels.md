@@ -88,7 +88,7 @@ fn verify_tag_and_select(
 }
 ```
 
-**كيف توحّد `subtle` مسار التنفيذ ونمط الذاكرة؟** تقارن `expected.ct_eq(actual)` جميع البايتات الـ `32` وتعيد `Choice` محصّنة ضد التفرّع، ثم تختار `u32::conditional_select` بين `fallback` و`secret` بقناع بتّي خفي بدل `if`.
+**كيف توحّد `subtle` مسار التنفيذ ونمط الذاكرة؟** تقارن `expected.ct_eq(actual)` جميع البايتات الاثنين والثلاثين (`32` بايتًا) وتعيد `Choice` محصّنة ضد التفرّع، ثم تختار `u32::conditional_select` بين `fallback` و`secret` بقناع بتّي خفي بدل `if`.
 
 ---
 

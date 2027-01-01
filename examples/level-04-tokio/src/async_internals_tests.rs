@@ -209,7 +209,7 @@ fn timer_future_poll_skips_redundant_waker_clones_with_will_wake() {
         assert_eq!(pinned.as_mut().poll(&mut cx_a), Poll::Pending);
         assert_eq!(shared.0.lock().unwrap().waker_updates, 1);
 
-        // عند تبديل الـ Waker لمهمة/منفّذ آخر، يعيد will_wake القيمة false فيُحدَّث الـ Waker
+        // عند تبديل الموقِظ (`Waker`) لمهمة/منفّذ آخر، يعيد `will_wake` القيمة `false` فيُحدَّث الموقِظ
         let (tx_b, _rx_b) = std_mpsc::sync_channel(1);
         let waker_b = Waker::from(Arc::new(ReadySignal(tx_b)));
         let mut cx_b = Context::from_waker(&waker_b);

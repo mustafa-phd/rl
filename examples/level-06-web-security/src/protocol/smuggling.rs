@@ -63,7 +63,7 @@ fn next_crlf_line<'a>(raw_head: &'a str, pos: &mut usize) -> Result<&'a str, Smu
 /// - يرفض `TE.TE` (تكرار `Transfer-Encoding`، أو قيم مموّهة مثل `xchunked` أو `chunked, identity`،
 ///   أو مسافة قبل النقطتين `Transfer-Encoding : chunked`).
 /// - يرفض تكرار `Content-Length` أو قيمها غير الرقمية (`+5`, `-1`, `5, 5`).
-/// - يرفض أسطر الاستمرار المهملة (`obs-fold`) والـ LF/CR العاري وبايتات NUL و`\r\n\r\n` المدمج.
+/// - يرفض أسطر الاستمرار المهملة (`obs-fold`) ومحارف `LF`/`CR` العارية وبايتات NUL و`\r\n\r\n` المدمج.
 pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingError> {
     if raw_head.len() < 4 {
         return Err(SmugglingError::HttpSmugglingRejected);

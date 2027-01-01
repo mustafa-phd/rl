@@ -22,7 +22,7 @@ pub enum BlockingError {
     /// جميع التصاريح أو خانات الطابور مشغولة — يُترجم في خوادم الويب إلى HTTP 429 أو 503.
     #[error("blocking/CPU pool is overloaded (load shed)")]
     Overloaded,
-    /// تم إغلاق المجمّع أو الـ `Semaphore` ولم يعد يقبل مهامًا جديدة.
+    /// تم إغلاق المجمّع أو عدّاد التصاريح (`Semaphore`) ولم يعد يقبل مهامًا جديدة.
     #[error("blocking/CPU pool is closed")]
     Closed,
     /// انهار التنفيذ داخل الخيط العامل (`panic!`) أو انقطع المرسِل قبل إرسال النتيجة.

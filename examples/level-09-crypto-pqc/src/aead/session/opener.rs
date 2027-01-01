@@ -106,7 +106,7 @@ impl ReplayWindow {
 ///
 /// تفرض القناة ضبطًا دفاعيًا مغلقًا على الفشل (`Fail-Closed`) **قبل** أي تخصيص على الكومة:
 /// - تتحقق `open_in_place` من نافذة منع إعادة التشغيل ومن أن `buffer.len() >= AES_GCM_TAG_LEN`
-///   قبل اشتقاق الـ `Nonce` وفك التشفير.
+///   قبل اشتقاق قيمة `Nonce` وفك التشفير.
 /// - تتحقق `open_bounded` من نافذة منع إعادة التشغيل ومن أن
 ///   `AES_GCM_TAG_LEN <= ciphertext.len() <= max_plaintext.saturating_add(AES_GCM_TAG_LEN)`
 ///   قبل حجز مخزن فك التشفير، بينما تفوّض `open` إليها بسقف افتراضي [`DEFAULT_MAX_PLAINTEXT_LEN`].
@@ -168,7 +168,7 @@ impl AeadOpener {
 
     /// يفك التشفير ويصادق على `AAD` في الموضع (`In-Place`) داخل مخزن يملكه المستدعي بصفر تخصيص على الكومة؛
     /// يتحقق أولًا من نافذة منع إعادة التشغيل ومن أن `buffer.len() >= AES_GCM_TAG_LEN`
-    /// (`AeadError::CiphertextTooShort`) قبل اشتقاق الـ `Nonce` وفك التشفير،
+    /// (`AeadError::CiphertextTooShort`) قبل اشتقاق قيمة `Nonce` وفك التشفير،
     /// ويزيل وسم المصادقة (`16` بايت) من ذيل المخزن عند النجاح، ولا تتقدّم النافذة إلا بعد نجاح المصادقة.
     pub fn open_in_place(
         &mut self,

@@ -92,7 +92,7 @@ fn fuzz_kms_wraps_same_dek_distinctly_and_rejects_any_tampering() {
         "per-wrap nonces must differ"
     );
 
-    // العبث بالـ nonce (0..12) أو النص المشفّر (12..44) أو الوسم (44..60) يفشل
+    // العبث بقيمة `nonce` (0..12) أو النص المشفّر (12..44) أو الوسم (44..60) يفشل
     for flip_pos in [0usize, 11, 12, 43, 44, 59] {
         let mut tampered = wrapped_a.as_bytes().to_vec();
         tampered[flip_pos] ^= 0x01;

@@ -14,6 +14,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from verifier.markdown_checks.arabic_glossary_registry import TRACKED_GLOSSARY_TERMS  # noqa: E402
 from verifier.markdown_checks.arabic_term_glossing import verify_first_use_term_glossing  # noqa: E402
+from verifier.markdown_checks.let_underscore_drop import verify_arabic_terminology_hygiene  # noqa: E402
 from verifier.markdown_checks.prose_hygiene_and_h2_guards import (  # noqa: E402
     verify_no_zwnj_in_glossary_json,
     verify_no_zwnj_in_markdown,
@@ -141,6 +142,43 @@ class TestWave48OwaspZwnjAndGlossing(unittest.TestCase):
             )
             errors_ok: list[str] = []
             verify_owasp_matrix_bilingual_titles(md, good_matrix, root, errors_ok, rel_posix=_OWASP_REL)
+            self.assertEqual(errors_ok, [])
+
+    def test_unified_tatweel_hybrid_rule_covers_prose_numeric_and_fenced_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "02-demo.md"
+            md.parent.mkdir(parents=True, exist_ok=True)
+
+            bad = (
+                "# درس تجريبي\n\n"
+                "تُخزَّن القيمة في الـ `Stack` دون تخصيص.\n"
+                "يستدعي المهاجم الـ Syscalls المحظورة ويكسر الـ **Heap**.\n"
+                "تقارن الدالة البايتات الـ `32` والـ 35 حزمة بالتساوي.\n"
+                "```rust\n"
+                "// استعارة تشير إلى مخزن الـ Vec\n"
+                "let n = 1;\n"
+                "```\n"
+            )
+            md.write_text(bad, encoding="utf-8")
+            errors: list[str] = []
+            verify_arabic_terminology_hygiene(md, bad, root, errors)
+            tatweel_errs = [e for e in errors if "(tatweel-backtick-hybrid)" in e]
+            self.assertEqual(len(tatweel_errs), 4, tatweel_errs)
+
+            safe = (
+                "# درس تجريبي\n\n"
+                "تُخزَّن القيمة في ذاكرة المكدس (`Stack`) وتُفحص بـ Miri لـ T وكـ `Box`.\n"
+                "تقارن الدالة البايتات الاثنتين والثلاثين كافةً؛ والـعربية تقبل التطويل الزخرفي.\n"
+                "لا تكتب الـ `32` أو الـ Heap؛ استخدم صياغة عربية طبيعية بدلًا من ذلك.\n"
+                "```rust\n"
+                "// استعارة تشير إلى مخزن المتجه `Vec`\n"
+                "let n = 1;\n"
+                "```\n"
+            )
+            md.write_text(safe, encoding="utf-8")
+            errors_ok: list[str] = []
+            verify_arabic_terminology_hygiene(md, safe, root, errors_ok)
             self.assertEqual(errors_ok, [])
 
 

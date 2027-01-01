@@ -111,7 +111,7 @@
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
 2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
 3. [3.2ب احتواء الذعر وأدوات التشخيص](level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md) — `catch_unwind`، `UnwindSafe`/`AssertUnwindSafe`، `resume_unwind`، `Backtrace`، `set_hook`، و `miette`/`ariadne`/`color-eyre`
-4. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
+4. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، وتجهيزات الاختبار (Fixtures)، وتمهيد الاختبار الخصائصي
 5. [3.4 الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](level-03-tooling-errors-testing-macros/04-declarative-macros.md) — نحو التكرار، `Hygiene`، `$crate::`، قواعد التصدير، و `TT-Muncher`
 6. [3.4ب الماكروز الإجرائية (`Procedural Macros`)](level-03-tooling-errors-testing-macros/04b-procedural-macros.md) — `Derive` (`split_for_impl`)، `Attribute` (`ItemFn`)، `Function-Like` (`syn::parse::Parse`)، و `syn::Error::new_spanned`
 7. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/`postcard`)
@@ -123,7 +123,7 @@
 1. [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) — `thread::scope`، `sync_channel`، `Arc<Mutex/RwLock>`، وتجنّب Deadlocks
 2. [4.2 الذرّيات وترتيب الذاكرة](level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md) — `Atomic*`، و `Relaxed` / `Acquire` / `Release` / `SeqCst`
 3. [4.3 الأنماط الخالية من الأقفال (`CAS`, ABA, و `SpinLock`)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — المقارنة والتبديل (`compare_exchange_weak`)، `try_update`، Spinlock، ومشكلة تغيّر القيمة (`ABA`)
-4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات (`Executor` و `Reactor`)](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
+4. [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات (`Executor` و `Reactor`)](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل المنفّذات (Executors)
 5. [4.5 وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — جدولة Work-Stealing و`LocalSet`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، الضغط العكسي (Backpressure)، وعزل المهام الحاجبة عبر `spawn_blocking`/`rayon`
 6. [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و `WAL`)](level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md) — `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite`)، عقود الإيجار والتسييج وطابور الرسائل الميتة (`DLQ`)، مجمّع `JoinSet`، وسجلّ الكتابة المسبقة `WAL` في `DurableJobStore`
 7. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — انتخاب متعدد الدورات، نسخ السجلات (`AppendEntries`)، تسييج القراءة، والساعات والشبكات المُحاكاة ببذرة حتمية
@@ -207,7 +207,7 @@
 2. [10.2 العتاد، `MMIO`، والمقاطعات](level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md) — سجلات العتاد المربوطة بالذاكرة (`read_volatile`/`write_volatile`)، حواجز الوصول المباشر للذاكرة `DMA Fences`، والأقسام الحرجة للمقاطعات
 3. [10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md) — سمات `OutputPin`/`SpiDevice` لمشغّلات محمولة عبر `nrf-hal` و `rppal` واختبارها بـ Mock
 4. [10.3 استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)](level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) — Syscalls، `OwnedFd` (I/O Safety)، و `seccomp-bpf`/Landlock/`cap-std`
-5. [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) — فحص الحزم عبر مسار البيانات السريع (`XDP`/`TC`)، تتبع الـ Syscalls وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
+5. [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md) — فحص الحزم عبر مسار البيانات السريع (`XDP`/`TC`)، تتبع استدعاءات النظام (Syscalls) وكشف الاختراق بـ `aya` وقيود مدقّق eBPF
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 10](level-10-os-nostd-and-ebpf/README.md) · المشروع المرجعي: [`examples/level-10-nostd/`](examples/level-10-nostd/) · مختبر البداية: [`exercises/ex-10-nostd-mmio/`](exercises/ex-10-nostd-mmio/)
 
@@ -270,7 +270,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 91 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل جميع الدروس العربية (91 درسًا) في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |

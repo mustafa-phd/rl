@@ -381,7 +381,7 @@ impl<'de> Deserialize<'de> for IsolationPolicy<Unvalidated> {
 }
 
 impl IsolationPolicy<Unvalidated> {
-    /// سياسة تحصين افتراضية لخدمة معزولة بأقل صلاحيات ممكنة تستعير أسماء الـ syscalls الثابتة دون تخصيص نصي.
+    /// سياسة تحصين افتراضية لخدمة معزولة بأقل صلاحيات ممكنة تستعير أسماء استدعاءات النظام (`syscalls`) الثابتة دون تخصيص نصي.
     pub fn hardened_default() -> Self {
         let allowed_syscalls = [
             "read",

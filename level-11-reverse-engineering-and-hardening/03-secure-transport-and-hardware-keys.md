@@ -233,7 +233,7 @@ impl RateLimitedVault {
 2. تستهلك دالة **`NoiseSession<Unpinned>::pin_remote_static(self, expected: &[u8; 32])`** الجلسة بالملكية (`self`)، وتقارن المفتاح العام الثابت للطرف المقابل (`remote_static_public_key()`) بالمفتاح المتوقَّع بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`).
 3. إن تطابق المفتاحان، تُرقّى الجلسة إلى **`NoiseSession<Pinned>`** حيث تصبح `encrypt` و`decrypt` و`encrypt_into` و`decrypt_into` متاحةً بأمان:
 
-نعرّف أولًا السمة المختومة `PinState` وحالتي `Unpinned` و`Pinned` مع انتقال التثبيت `pin_remote_static(self, expected)` الذي يفحص البايتات الـ32 بلا دائرة قصيرة قبل ترقية نوع الجلسة:
+نعرّف أولًا السمة المختومة `PinState` وحالتي `Unpinned` و`Pinned` مع انتقال التثبيت `pin_remote_static(self, expected)` الذي يفحص البايتات الاثنين والثلاثين (`32` بايتًا) بلا دائرة قصيرة قبل ترقية نوع الجلسة:
 
 ```rust
 mod noise_pin {

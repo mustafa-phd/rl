@@ -18,7 +18,7 @@
 
 - **لمن هذا الكورس؟** لمهندسي Rust القادرين على كتابة هياكل وسمات ومكررات ويريدون بناء مشاريع إنتاجية متعددة الحزم وماكروز ومكتبات قابلة للنشر.
 - **المتطلبات المسبقة:** إتقان الهياكل والتعدادات والسمات الأساسية (مراجعة اختيارية: [المستوى 2: نمذجة النطاق والتجريد](../level-02-domain-and-abstractions/README.md)).
-- **كيف تدرسه مستقلًا؟** اقرأ الدروس الـ 8 بالترتيب، نفّذ مختبر `ex-03-errors-and-macros` (بالميزات الافتراضية وبـ `--all-features`)، ثم افحص الترابط بين حزم مساحة العمل الثلاث في `examples/level-03-*`.
+- **كيف تدرسه مستقلًا؟** اقرأ الدروس الثمانية (8 دروس) بالترتيب، نفّذ مختبر `ex-03-errors-and-macros` (بالميزات الافتراضية وبـ `--all-features`)، ثم افحص الترابط بين حزم مساحة العمل الثلاث في `examples/level-03-*`.
 
 ---
 
@@ -89,8 +89,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 37 تحت `--all-features` في `ex-03-errors-and-macros` (29 اختبار بداية افتراضيًا و31 تحت `--all-features` + 6 اختبارات توثيق، بإجمالي 35 افتراضيًا و37 تحت `--all-features`، وتشمل التمارين الأساسية و`panic_containment` و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary` و`ui_diagnostics` و`tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
+- [ ] تجتاز جميع الاختبارات (37 اختبارًا) تحت `--all-features` في `ex-03-errors-and-macros` (29 اختبار بداية افتراضيًا و31 تحت `--all-features` + 6 اختبارات توثيق، بإجمالي 35 افتراضيًا و37 تحت `--all-features`، وتشمل التمارين الأساسية و`panic_containment` و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary` و`ui_diagnostics` و`tests/allocation_budgets.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الخمسة (5 ملفات) في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
 - [ ] تكتب مجموعة اختبارات تقتل جميع الطفرات المعيبة في `exercises/ex-03-errors-and-macros/src/mutation_lab.rs` (`verify_record_parser` و `MUTANT_PARSERS`).
 - [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وتُكمل الماكروز الإجرائية في `ex-03-proc-macro` (`#[derive(AuditFields)]` و `#[trace_tag]`) مع تشخيصات دقيقة واختبارات `compile_fail`/`trybuild`.

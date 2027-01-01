@@ -63,7 +63,7 @@ impl fmt::Debug for RememberMeRecord {
     }
 }
 
-/// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator` ومخزن محدود السعة وواعٍ بالـ `TTL`.
+/// مخزن جلسات «تذكّرني» (`Remember-Me`) بنمط `selector:validator` ومخزن محدود السعة وواعٍ بمدة الصلاحية (`TTL`).
 ///
 /// - يُخزَّن `selector` كبصمة `HMAC-SHA256` مفصولة بالنطاق داخل [`MonotonicKeyedTtlStore`] دون حفظ النص الخام.
 /// - يُخزَّن `validator` كتجزئة `SHA-256` فقط داخل [`CtDigest32`].

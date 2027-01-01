@@ -218,7 +218,7 @@ impl Drop for ActiveCountGuard {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum BoundedRunError {
-    /// أُغلق الـ `Semaphore` قبل الحصول على تصريح تنفيذ جديد.
+    /// أُغلق عدّاد التصاريح (`Semaphore`) قبل الحصول على تصريح تنفيذ جديد.
     #[error("semaphore closed while acquiring permit")]
     SemaphoreClosed,
     /// أطلقت إحدى المهام المتزامنة ذعرًا (`panic`)، فأُلغيت المهام الشقيقة تلقائيًا عبر `JoinSet`.

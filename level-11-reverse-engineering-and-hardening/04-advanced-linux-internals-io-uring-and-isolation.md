@@ -404,7 +404,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 | **`Namespaces` (8)** + `pivot_root` | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا وتمنع هروب `chroot` |
 | **`Cgroups v2`** | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة وFork Bombs وتفرض حصص CPU/IO |
 | **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + جذر للقراءة فقط | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |
-| **`seccomp` + `Landlock`** | قائمة بيضاء للـ Syscalls وتقييد المسارات ([الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)) | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` لغير الموثوق) |
+| **`seccomp` + `Landlock`** | قائمة بيضاء لاستدعاءات النظام (`Syscalls`) وتقييد المسارات ([الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)) | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` لغير الموثوق) |
 
 ### 3. تحصين حدود تحميل سياسة العزل (`BoundedSyscallSet`، `deny_unknown_fields`، و`[a-z_][a-z0-9_]*`)
 
@@ -479,7 +479,7 @@ assert_eq!(collect_bounded_syscalls(&["READ"]), Err(SyscallListError::InvalidSys
 ---
 
 - اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع `Use-After-Free` عند إلغاء العملية المؤجّلة (`Future`)، واحظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة.
-- اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/`Landlock`**.
+- اجمع **مساحات الأسماء الثماني (`8 Namespaces`)** + **`pivot_root`** + **`Cgroups v2`** + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/`Landlock`**.
 - احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` وحصّن سياسات العزل بـ `BoundedSyscallSet` و`#[serde(deny_unknown_fields)]` وفحص `validate_baseline` أحادي المرور بلا `.expect()`.
 
 **المصادر:** [Efficient IO with `io_uring`](https://kernel.dk/io_uring.pdf)، [`tokio-uring`](https://docs.rs/tokio-uring/)، Linux [`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)، [`pivot_root(2)`](https://man7.org/linux/man-pages/man2/pivot_root.2.html)، [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)، [`prctl(2)`](https://man7.org/linux/man-pages/man2/prctl.2.html) و [`cgroups(7)`](https://man7.org/linux/man-pages/man7/cgroups.7.html) ([cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md) | **الدليل:** [دليل المستوى](./README.md)

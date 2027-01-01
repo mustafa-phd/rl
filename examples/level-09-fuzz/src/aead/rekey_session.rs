@@ -249,7 +249,7 @@ fn fuzz_aead_rekey_and_replay_window(
 }
 
 /// هدف اختبار عشوائي واعي بالبنية لدورة `AeadSealer::seal` -> طفرة -> `AeadOpener::open`
-/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم والـ `Nonce` والـ `AAD` والمفتاح ومنع إعادة التشغيل.
+/// يعبُر جدار وسم 128 بت ويختبر كل طفرات النص المشفّر والوسم وقيمة `Nonce` والبيانات المرتبطة (`AAD`) والمفتاح ومنع إعادة التشغيل.
 pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     let mut unstructured = Unstructured::new(data);
     let Ok(key_bytes) = unstructured.arbitrary::<[u8; 32]>() else {

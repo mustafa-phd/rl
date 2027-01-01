@@ -20,7 +20,7 @@ fn tagged_ptr_round_trips_tags_under_strict_provenance() {
     let updated = tagged.try_with_tag(0b011).expect("valid replacement tag");
     assert_eq!(updated.tag(), 0b011);
     assert_eq!(updated.untagged_ptr(), ptr::from_ref(&node));
-    // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بالـ Provenance الأصلي.
+    // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بالأصل المرجعي (`Provenance`) الأصلي.
     assert_eq!(unsafe { updated.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 
     let cleared = updated.try_with_tag(0).expect("tag 0 is valid");
@@ -51,7 +51,7 @@ fn tagged_ptr_fallible_apis_handle_valid_tags_overflow_and_unaligned_pointers() 
 
     let p_max = TaggedPtr::try_new(NonNull::from(&value), max_tag).expect("max tag is valid");
     assert_eq!(p_max.tag(), max_tag);
-    // SAFETY: `value` حيّ والمؤشر يحتفظ بالـ Provenance الأصلي.
+    // SAFETY: `value` حيّ والمؤشر يحتفظ بالأصل المرجعي (`Provenance`) الأصلي.
     assert_eq!(unsafe { p_max.with_ref(|v| *v) }, value);
 
     // `try_with_tag` مع وسم صالح ووسم متجاوز.

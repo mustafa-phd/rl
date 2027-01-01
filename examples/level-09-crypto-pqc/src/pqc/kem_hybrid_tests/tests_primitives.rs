@@ -166,7 +166,7 @@ fn x25519_public_key_rejects_all_rfc7748_low_order_points_and_bad_lengths() {
         valid_pk
     );
 
-    // رفض جميع نقاط الرتبة المنخفضة الـ 7 (بما فيها النقطة الصفرية) وكذلك نظائرها ذات البت 255 = 1 (14 تمثيلًا)
+    // رفض جميع نقاط الرتبة المنخفضة السبع (`7`) (بما فيها النقطة الصفرية) وكذلك نظائرها ذات البت 255 = 1 (14 تمثيلًا)
     for point in &X25519_LOW_ORDER_POINTS {
         assert_eq!(
             X25519PublicKey::try_from_array(point).unwrap_err(),

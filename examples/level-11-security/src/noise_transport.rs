@@ -160,7 +160,7 @@ impl NoiseSession<Pinned> {
 
     /// تشفير رسالة صريحة وإرجاع النص المشفّر مع وسم المصادقة (ChaCha20-Poly1305).
     ///
-    /// **تأطير TCP:** أرسل طول الـ `Vec<u8>` المُعاد كبادئة `u16` بترتيب Big-Endian (الدرس `9.1`)
+    /// **تأطير TCP:** أرسل طول المتجه `Vec<u8>` المُعاد كبادئة `u16` بترتيب Big-Endian (الدرس `9.1`)
     /// قبل كتابة النص المشفّر على دفق TCP.
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, NoiseError> {
         let max_plaintext = MAX_NOISE_MESSAGE_LEN - AEAD_TAG_LEN;

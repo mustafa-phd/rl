@@ -31,7 +31,7 @@ use std::ptr::NonNull;
 ///
 /// let retagged = tagged.try_with_tag(0b010).unwrap();
 /// assert_eq!(retagged.tag(), 0b010);
-/// // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بنفس الـ Provenance الأصلي.
+/// // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بالأصل المرجعي (`Provenance`) نفسه.
 /// assert_eq!(unsafe { retagged.with_ref(|n| n.0) }, 0xCAFE);
 /// ```
 ///
@@ -188,7 +188,7 @@ impl<T> TaggedPtr<T> {
     /// let _ = leaked;
     /// ```
     pub unsafe fn with_ref<R>(self, f: impl for<'a> FnOnce(&'a T) -> R) -> R {
-        // SAFETY: يعيد `untagged_ptr` العنوان المحاذى الأصلي مع كامل الـ Provenance؛
+        // SAFETY: يعيد `untagged_ptr` العنوان المحاذى الأصلي مع كامل الأصل المرجعي (`Provenance`)؛
         // ويضمن المستدعي استيفاء شروط العمر وعدم الترادف الموثّقة في `# Safety` طوال تنفيذ `f`.
         let reference = unsafe { &*self.untagged_ptr() };
         f(reference)
@@ -329,7 +329,7 @@ impl<'a, T> TaggedRef<'a, T> {
     pub fn as_ref(self) -> &'a T {
         // SAFETY: `self.inner` بُني حصريًا من مرجع مشترك صالح `&'a T` ومقيّد بمدة الصلاحية `'a`
         // عبر `PhantomData<&'a T>`، لذا يظل الكائن حيًّا ومهيأً وخاليًا من الترادف الكتابي طوال `'a`،
-        // ويعيد `untagged_ptr` العنوان الأصلي المحاذى مع كامل الـ Provenance.
+        // ويعيد `untagged_ptr` العنوان الأصلي المحاذى مع كامل الأصل المرجعي (`Provenance`).
         unsafe { &*self.inner.untagged_ptr() }
     }
 }

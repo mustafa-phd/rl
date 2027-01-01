@@ -381,7 +381,7 @@ fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
     assert!(revocations.is_revoked_at(jti, 1_700_000_150));
     assert!(revocations.is_revoked_at("jti-permanent", 9_999_999_999));
 
-    // لا يُقلَّم قيد claims.jti عند claims.exp وحده بل بعد انتهاء نافذة الـ leeway الكاملة
+    // لا يُقلَّم قيد claims.jti عند claims.exp وحده بل بعد انتهاء نافذة التسامح الزمني (`leeway`) الكاملة
     assert_eq!(revocations.prune_expired(claims.exp), 0);
     assert_eq!(
         revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),

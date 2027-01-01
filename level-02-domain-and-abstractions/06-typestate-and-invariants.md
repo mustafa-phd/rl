@@ -210,7 +210,7 @@ println!("plan={}", plan::label(plan::new::<&'static str>("edge"), &local));
 
 ### ب) ضمان التخطيط الثنائي عبر `#[repr(transparent)]`
 
-إضافة **`#[repr(transparent)]`** على هيكل يحوي حقلًا واحدًا غير صفري الحجم مع `PhantomData` تضمن تطابق الحجم والمحاذاة والـ ABI بالكامل مع الحقل الداخلي:
+إضافة **`#[repr(transparent)]`** على هيكل يحوي حقلًا واحدًا غير صفري الحجم مع `PhantomData` تضمن تطابق الحجم والمحاذاة والواجهة الثنائية (`ABI`) بالكامل مع الحقل الداخلي:
 
 ```rust
 mod ports {
@@ -233,7 +233,7 @@ println!("tls_port={port} | size={sz}B | align={al}B");
 // tls_port=443 | size=2B | align=2B
 ```
 
-تضمن السمة `#[repr(transparent)]` أن `TaggedPort<Tls>` يطابق `u16` تمامًا في الحجم (`2B`) والمحاذاة والـ ABI لأن `PhantomData` صفري الحجم؛ فنجمع بذلك أمان الوسم النوعي `Tls` وقت الترجمة مع كلفة ذاكرة صفرية عبر حدود الواجهة الثنائية.
+تضمن السمة `#[repr(transparent)]` أن `TaggedPort<Tls>` يطابق `u16` تمامًا في الحجم (`2B`) والمحاذاة والواجهة الثنائية (`ABI`) لأن `PhantomData` صفري الحجم؛ فنجمع بذلك أمان الوسم النوعي `Tls` وقت الترجمة مع كلفة ذاكرة صفرية عبر حدود الواجهة الثنائية.
 
 ### ج) فخ `#[derive(Debug)]` الزائف على هياكل `Typestate`
 
@@ -385,7 +385,7 @@ println!("saved={}", closed_again.contents());
 
 ---
 
-- `Newtype` مع `#[repr(transparent)]` و `bool::then_some` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
+- `Newtype` مع `#[repr(transparent)]` و `bool::then_some` يمنع خلط القيم ويضمن تطابق التخطيط والواجهة الثنائية (`ABI`) مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
 - `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت**، وتستهلك الانتقالات الاستهلاكية لمرة واحدة (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
 - لتحصين `Typestate` ضد التزوير عبر حدود الحزم وبناء `Typestate Builder`، انتقل إلى [الدرس 2.6ب](06b-typestate-hardening-and-type-level-programming.md)، ثم طبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 

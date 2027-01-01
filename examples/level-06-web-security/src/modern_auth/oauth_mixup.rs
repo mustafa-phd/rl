@@ -73,7 +73,7 @@ impl fmt::Debug for PendingOAuthState {
 }
 
 /// حارس ضد هجوم `OAuth Mix-Up` و`Login CSRF` عبر ربط `state` بمعرّف الجلسة
-/// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207` داخل مخزن محدود السعة وواعٍ بالـ `TTL`.
+/// والتحقق الحرفي من معرّف المصدِر `iss` وفق `RFC 9207` داخل مخزن محدود السعة وواعٍ بمدة الصلاحية (`TTL`).
 #[derive(ZeroizeOnDrop)]
 pub struct OAuthMixUpGuard {
     pending_states: MonotonicKeyedTtlStore<OAuthStateDomain, PendingOAuthState>,

@@ -253,7 +253,7 @@ fn fuzz_x25519_and_shared_secret_boundary_mutators_cover_all_selectors_and_try_f
         }
     }
 
-    // 2) تطابق X25519PublicKey::try_from_array و try_from_bytes على جميع النقاط الـ 14 والأطوال الخاطئة
+    // 2) تطابق X25519PublicKey::try_from_array و try_from_bytes على جميع النقاط الأربع عشرة (`14`) والأطوال الخاطئة
     for pt in &x25519::X25519_LOW_ORDER_POINTS {
         let mut clear = *pt;
         clear[31] &= 0x7F;

@@ -266,7 +266,7 @@ println!("bounded ok");
 ## ملحق: خريطة المراجع والاختبارات في المستودع
 
 - **الحزمة المرجعية المحلولة (`examples/level-05-web-db`):** افحص [`web.rs`](../examples/level-05-web-db/src/web.rs)، و[`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs)، و[`grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)، و[`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs)، و[`auth.rs`](../examples/level-05-web-db/src/auth.rs)، و[`api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs).
-- **مختبر التمارين (`exercises/ex-05-web-db`):** نفّذ `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db` للتحقق من التمارين الـ 12 وتدريبات الأخطاء ومشروع المرحلة `milestone`.
+- **مختبر التمارين (`exercises/ex-05-web-db`):** نفّذ `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db` للتحقق من التمارين الاثني عشر (12 تمرينًا) وتدريبات الأخطاء ومشروع المرحلة `milestone`.
 
 ---
 

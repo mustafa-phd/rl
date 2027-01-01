@@ -113,9 +113,23 @@ class ArabicCalqueHygieneTests(unittest.TestCase):
             "اربط القرار بالـ `ADR` قبل التنفيذ.\n"
             "يُرسل الطلب للـ `HSM` لتوقيعه.\n"
             "عند إلغاء الـ `Future` تتوقف المهمة.\n"
+            "جهّز الـ Fixtures قبل تشغيل الاختبارات.\n"
+            "تضمن السمة تطابق الحجم والمحاذاة والـ ABI بالكامل.\n"
+            "تفرض القائمة البيضاء قيودًا صارمة للـ Syscalls المسموحة.\n"
+            "تجنّب التخصيص المتكرر على الـ **Heap** في المسار الساخن.\n"
+            "تقارن الدالة البايتات الـ `32` كافةً بزمن ثابت.\n"
+            "يوضّح الجدول الحزم الـ 35 وأمر التحقق لكل منها.\n"
+            "```rust\n"
+            "// استعارة قراءة تشير إلى مخزن الـ Vec\n"
+            "let x = 1;\n"
+            "```\n"
+            "```bash\n"
+            "# تشغيل فحص الحزم الـ 35 محليًا\n"
+            "cargo test\n"
+            "```\n"
         )
         errs = _lint_markdown(bad)
-        self.assertEqual(len(errs), 4, f"Expected 4 tatweel-hybrid errors, got: {errs}")
+        self.assertEqual(len(errs), 12, f"Expected 12 tatweel-hybrid errors, got: {errs}")
         for err in errs:
             self.assertIn("(tatweel-backtick-hybrid)", err)
 
@@ -124,7 +138,13 @@ class ArabicCalqueHygieneTests(unittest.TestCase):
             "اربط القرار بسجل القرار المعماري (`ADR`) قبل التنفيذ.\n"
             "يُرسل الطلب إلى وحدة `HSM` لتوقيعه.\n"
             "عند إلغاء العملية المؤجّلة (`Future`) تتوقف المهمة.\n"
-            "لا تكتب الـ `Stack`؛ استخدم ذاكرة المكدس بدلًا من ذلك.\n"
+            "نفّذ الفحص بـ Miri وبـ `cargo test` ومرّر المعامل لـ T وكـ `Box`.\n"
+            "اللغة الـعربية الفصيحة تقبل التطويل الزخرفي قبل الحروف العربية.\n"
+            "لا تكتب الـ `Stack` أو الـ Fixtures؛ استخدم ذاكرة المكدس بدلًا من ذلك.\n"
+            "```rust\n"
+            "// استعارة قراءة تشير إلى مخزن المتجه `Vec`\n"
+            "let x = 1;\n"
+            "```\n"
         )
         self.assertEqual(_lint_markdown(safe), [])
 

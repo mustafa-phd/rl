@@ -203,7 +203,7 @@ fn power_of_two_stride_causes_cache_set_conflicts_unlike_coprime_stride() {
         count_unique_cache_sets(0, 4096, 64, line_bytes, num_sets),
         1
     );
-    // خطوة 4160B (65 * 64B، أولي نسبيًا مع 64) تغطي جميع المجموعات الـ 64 بالتساوي
+    // خطوة 4160B (65 * 64B، أولي نسبيًا مع 64) تغطي جميع المجموعات الأربع والستين (`64`) بالتساوي
     assert_eq!(
         count_unique_cache_sets(0, 4160, 64, line_bytes, num_sets),
         64

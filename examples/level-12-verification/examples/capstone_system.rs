@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let service_report = service.shutdown().await?;
     println!("[shutdown] report: {service_report:?}");
 
-    // 4) تشغيل محرك الـ Fuzzing الحتمي للتحقق من الثوابت ضد المدخلات العشوائية
+    // 4) تشغيل محرك الاختبار العشوائي (`Fuzzing`) الحتمي للتحقق من الثوابت ضد المدخلات العشوائية
     let fuzz_report = run_deterministic_fuzz_corpus(250, 0x0011_C4F5_2026);
     println!("[fuzz] report: {fuzz_report:?}");
 

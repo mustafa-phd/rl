@@ -124,7 +124,7 @@ fn envelope_open_rejects_tampered_aad_ciphertext_nonce_and_wrapped_dek() {
         EnvelopeError::AuthenticationFailed
     );
 
-    // 2-4) العبث بالنص المشفّر أو الـ Nonce أو الـ wrapped_dek يبطل المصادقة
+    // 2-4) العبث بالنص المشفّر أو `Nonce` أو `wrapped_dek` يبطل المصادقة
     let mutators: [fn(&mut SealedEnvelope); 3] = [
         |e| e.ciphertext[0] ^= 0x01,
         |e| e.nonce[0] ^= 0x80,

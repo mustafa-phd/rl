@@ -83,7 +83,7 @@ pub struct XmlToken<'a> {
     pub slice: &'a [u8],
 }
 
-/// الشريط المسطّح (`Flat Tape`) لـ XML: مصفوفة متجاورة بدل شجرة DOM مبعثرة على الـ Heap.
+/// الشريط المسطّح (`Flat Tape`) لـ XML: مصفوفة متجاورة بدل شجرة DOM مبعثرة على ذاكرة الكومة (`Heap`).
 pub type XmlTape<'a> = Vec<XmlToken<'a>>;
 
 /// مدخل شريط إزاحات خالٍ من مدد الصلاحية لرموز XML (24 بايت على 64-بت).
@@ -140,7 +140,7 @@ pub(super) fn xml_tape_sink<'a>(
     )
 }
 
-/// أقنعة المحارف الهيكلية الـ 11 لـ XML في كتلة 64 بايت (`< > / ! ? [ ] = " ' -`).
+/// أقنعة المحارف الهيكلية الإحدى عشر (`11` محرفًا) لـ XML في كتلة 64 بايت (`< > / ! ? [ ] = " ' -`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct XmlBlockMasks {
     pub(super) lt: u64,
@@ -149,7 +149,7 @@ pub(super) struct XmlBlockMasks {
     pub(super) dquote: u64,
     pub(super) squote: u64,
     pub(super) dash: u64,
-    /// قناع مجمّع لجميع المحارف الهيكلية الـ 11 (`< > / ! ? [ ] = " ' -`) لتسريع تخطي الكتل النصية الخالصة.
+    /// قناع مجمّع لجميع المحارف الهيكلية الإحدى عشر (`11` محرفًا) (`< > / ! ? [ ] = " ' -`) لتسريع تخطي الكتل النصية الخالصة.
     pub(super) structural: u64,
 }
 

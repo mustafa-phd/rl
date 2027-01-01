@@ -30,7 +30,7 @@
 - **الاكتفاء الذاتي (قراءة تعمّقية اختيارية فقط):**
   - يشرح كل درس المصطلحات اللازمة قبل استخدامها مباشرةً، بما في ذلك التراجع التلقائي عبر `Drop` (`5.2`)، وتحويلات `From` وحدود الإغلاقات (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` (`5.3`).
   - للتوسّع الاختياري لاحقًا راجع [المستوى 2](../level-02-domain-and-abstractions/README.md) أو [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) أو [المستوى 4](../level-04-concurrency-and-tokio/README.md) أو [المستوى 9](../level-09-networking-crypto-and-pqc/README.md).
-- **مسار الدراسة المقترح:** ادرس الدروس الـ 8 بالتسلسل (REST ← gRPC/tower ← GraphQL ← قواعد البيانات ← المصادقة والرموز ← مفاتيح API ← القوالب والملفات والجلسات ← دليل التحصين المتقدّم)، ثم طبّق تمارين `ex-05-web-db` واختبر المرجع داخل `level-05-web-db`.
+- **مسار الدراسة المقترح:** ادرس الدروس الثمانية (8 دروس) بالتسلسل (REST ← gRPC/tower ← GraphQL ← قواعد البيانات ← المصادقة والرموز ← مفاتيح API ← القوالب والملفات والجلسات ← دليل التحصين المتقدّم)، ثم طبّق تمارين `ex-05-web-db` واختبر المرجع داخل `level-05-web-db`.
 
 ---
 
@@ -109,7 +109,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --exam
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل البوابة المحصّنة `HardenedGateway` داخل [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` الـ 89 (69 اختبار بداية: التمارين 1–12 + تدريبات `drills/` الـ 4 + اختبارات `milestone` الـ 6 + فحصَي `web_forms_structural` وفحص `allocation_budgets` + 20 اختبار توثيق `compile_fail`)، ثم قارن تصميمك بالمرجع الإنتاجي في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل `HardenedGateway` في [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` (89 اختبارًا: 69 بداية — التمارين 1–12 و4 `drills/` و6 `milestone` و`web_forms_structural` و`allocation_budgets` — إضافةً إلى 20 توثيقًا `compile_fail`)، ثم قارن حلّك بالمرجع في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

@@ -57,7 +57,7 @@ fn i64_to_ordered_u64(ts: i64) -> u64 {
 /// - يفحص الحداثة عبر `now_unix.abs_diff(timestamp) <= max_skew_secs` بلا خطر فيضان `i64::MIN`.
 /// - يقارن وسم `HMAC-SHA256` بزمن ثابت (`subtle::ConstantTimeEq`) **قبل** لمس مخزن `nonce`
 ///   حتى لا يستطيع المهاجم إخلاء `nonces` صالحة بطلبات مزوَّرة.
-/// - يحدّ حجم مخزن `seen_nonces` بسياسة **الرفض المغلق (`RejectOnFull`)** بعد تقليم الـ `nonces`
+/// - يحدّ حجم مخزن `seen_nonces` بسياسة **الرفض المغلق (`RejectOnFull`)** بعد تقليم قيم `nonces`
 ///   المنتهية صلاحيتها (يرفض الطلبات الجديدة بـ [`WebhookError::NonceCapacityExceeded`] بدل إخلاء
 ///   `nonces` حيّة وقبول إعادة التشغيل)؛ وفي بيئات الإنتاج الموزَّعة يُستبدل بمخزن مشترك
 ///   مع قيد `UNIQUE` و `TTL > max_skew_secs`.
@@ -80,12 +80,12 @@ impl Drop for WebhookVerifier {
 impl ZeroizeOnDrop for WebhookVerifier {}
 
 impl WebhookVerifier {
-    /// ينشئ مدقّقًا بنافذة حداثة افتراضية (`300` ثانية) وسقف افتراضي للـ `nonces` (`10_000`).
+    /// ينشئ مدقّقًا بنافذة حداثة افتراضية (`300` ثانية) وسقف افتراضي لقيم `nonces` (`10_000`).
     pub fn try_new(secret: Vec<u8>) -> Result<Self, WebhookError> {
         Self::try_with_config(secret, DEFAULT_WEBHOOK_MAX_SKEW_SECS, DEFAULT_MAX_SEEN_KEYS)
     }
 
-    /// ينشئ مدقّقًا بنافذة حداثة مخصّصة وسقف صريح لمخزن الـ `nonces`.
+    /// ينشئ مدقّقًا بنافذة حداثة مخصّصة وسقف صريح لمخزن قيم `nonces`.
     pub fn try_with_config(
         secret: Vec<u8>,
         max_skew_secs: u64,
@@ -117,7 +117,7 @@ impl WebhookVerifier {
         hex_encode(tag.as_slice()).map_err(|_| WebhookError::MalformedSignature)
     }
 
-    /// يتحقق من صلاحية توقيع الـ `Webhook` وحداثته وعدم إعادة تشغيل `nonce`.
+    /// يتحقق من صلاحية توقيع إشعار الويب (`Webhook`) وحداثته وعدم إعادة تشغيل `nonce`.
     pub fn verify(
         &self,
         now_unix: i64,
@@ -170,7 +170,7 @@ impl WebhookVerifier {
         })
     }
 
-    /// يعيد عدد الـ `nonces` المخزَّنة حاليًا في ذاكرة التخزين المؤقت المحدود.
+    /// يعيد عدد قيم `nonces` المخزَّنة حاليًا في ذاكرة التخزين المؤقت المحدود.
     pub fn tracked_nonces_len(&self) -> Result<usize, WebhookError> {
         let guard = self.state.lock().map_err(|_| WebhookError::StatePoisoned)?;
         Ok(guard.store.len())

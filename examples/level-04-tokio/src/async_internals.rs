@@ -220,7 +220,7 @@ pub fn block_on_reactor<F: Future>(fut: F) -> F::Output {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(val) => return val,
             Poll::Pending => {
-                // يبقى `waker` حيًا في هذا الإطار حاملًا `tx`، لذا ينتظر الخيط إيقاظ الـ Reactor بصفر CPU
+                // يبقى `waker` حيًا في هذا الإطار حاملًا `tx`، لذا ينتظر الخيط إيقاظ المراقب (`Reactor`) بصفر CPU
                 let _ = rx.recv();
             }
         }

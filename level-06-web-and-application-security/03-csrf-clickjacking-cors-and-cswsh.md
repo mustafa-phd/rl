@@ -322,7 +322,7 @@ fn verify_hmac_constant_time(expected_tag: &[u8], provided_tag: &[u8]) -> bool {
 
 ## 4. طبقة `CorsLayer` الصارمة في `tower-http`
 
-عكس ترويسة `Origin` ديناميكيًا أو قبول `Origin: null` مع `allow_credentials(true)` يتيح لأي موقع خبيث قراءة استجابات الـ API المصادَقة باسم الضحية.
+عكس ترويسة `Origin` ديناميكيًا أو قبول `Origin: null` مع `allow_credentials(true)` يتيح لأي موقع خبيث قراءة استجابات واجهة البرمجة (`API`) المصادَقة باسم الضحية.
 
 `CorsLayer` مثل قائمة ضيوف مكتوبة بالحبر الدائم على باب القاعة: إذا كتبتَ اسمًا واحدًا صريحًا (`https://app.example.com`) لا يدخل غيره، أما إذا قلت للحارس «اسمح لكل من ينادي باسمه» فقد فتحت القاعة للجميع! **حدّ التشبيه:** `CORS` يحمي قراءة الاستجابة في المتصفح ولا يمنع إرسال الطلب نفسه؛ لذا لا يغني عن حماية `CSRF`.
 
@@ -519,9 +519,9 @@ pub fn validate_request(
 
 | نمط الفشل في الإنتاج | آلية الكسر الأمني | الثابت الهندسي المعتمد |
 | --- | --- | --- |
-| **تسميم التخزين المؤقت في شبكة توصيل المحتوى (`CDN`) بغياب `Vary: Origin`** | خادم يعكس أصلًا مسموحًا (`ACAO: https://app.example.com`) دون إرسال `Vary: Origin` فيُخزّن الـ CDN الاستجابة ويعيدها لأصل مختلف أو يسقط `CORS` | إرسال **`Vary: Origin`** دائمًا مع أي استجابة `CORS` ديناميكية (وحزمة `tower-http::cors::CorsLayer` تضيفها تلقائيًا) |
+| **تسميم التخزين المؤقت في شبكة توصيل المحتوى (`CDN`) بغياب `Vary: Origin`** | خادم يعكس أصلًا مسموحًا (`ACAO: https://app.example.com`) دون إرسال `Vary: Origin` فتُخزّن شبكة `CDN` الاستجابة وتعيدها لأصل مختلف أو تسقط `CORS` | إرسال **`Vary: Origin`** دائمًا مع أي استجابة `CORS` ديناميكية (وحزمة `tower-http::cors::CorsLayer` تضيفها تلقائيًا) |
 | **نافذة الدقيقتين في `SameSite=Lax` (`Lax+POST`)** | متصفح Chromium يُرسل ملفات تعريف الارتباط غير المصرَّح بـ `SameSite` في طلبات `POST` العابرة للمواقع خلال أول `120` ثانية من إصدارها لتوافق `SSO` | التصريح دائمًا بـ **`SameSite=Lax` أو `Strict`** صراحةً وعدم الاعتماد على السلوك الافتراضي للمتصفح، مع فرض رمز `CSRF` على كل `POST` |
-| **نسيان `Sec-Fetch-Mode` و`Sec-Fetch-Dest`** | قبول طلب `Sec-Fetch-Site: cross-site` عندما يكون `mode=no-cors` أو `dest=image` يسمح بـ `XS-Leaks` وتوقيت الاستجابات | في نقاط النهاية الحساسة للـ API، السماح فقط بـ `Sec-Fetch-Site: same-origin` ورفض `Sec-Fetch-Mode: no-cors` على المسارات الموثّقة |
+| **نسيان `Sec-Fetch-Mode` و`Sec-Fetch-Dest`** | قبول طلب `Sec-Fetch-Site: cross-site` عندما يكون `mode=no-cors` أو `dest=image` يسمح بـ `XS-Leaks` وتوقيت الاستجابات | في نقاط النهاية الحساسة لواجهة البرمجة (`API`)، السماح فقط بـ `Sec-Fetch-Site: same-origin` ورفض `Sec-Fetch-Mode: no-cors` على المسارات الموثّقة |
 | **تضارب `COEP: require-corp` مع موارد الطرف الثالث** | تفعيل `COEP` يكسر تحميل الصور والخطوط الخارجية إن لم تُرسل `CORP: cross-origin`، فيتراجع الفريق عن العزل كاملًا | تطبيق `COOP: same-origin` و`CORP: same-origin` أولًا على لوحات التحكم، وتفعيل `COEP: credentialless` عند الحاجة لعزل `SharedArrayBuffer` |
 
 ---

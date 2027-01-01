@@ -318,7 +318,7 @@ async fn axum_extractor_with_leeway_rejects_revoked_token_across_leeway_window()
     );
     let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
 
-    // قبل الإلغاء: يُقبل الرمز داخل نافذة الـ leeway عند exp + 29
+    // قبل الإلغاء: يُقبل الرمز داخل نافذة التسامح الزمني (`leeway`) عند exp + 29
     state.now_unix.store(
         claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1,
         Ordering::Relaxed,

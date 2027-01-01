@@ -99,8 +99,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 54 في `ex-04-atomics` (46 قياسيًا تشمل اختبارات `#[tokio::test]` الأربعة في `tokio_patterns::*` و `durable_queue::*` و `drills_compile_and_pass` و `tests/allocation_budgets.rs` و `raft::tests::*` و `milestone::tests::*` + 1 اختبار توثيق `compile_fail` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
-- [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
+- [ ] تجتاز جميع الاختبارات (54 اختبارًا) في `ex-04-atomics` (46 قياسيًا تشمل اختبارات `#[tokio::test]` الأربعة في `tokio_patterns::*` و `durable_queue::*` و `drills_compile_and_pass` و `tests/allocation_budgets.rs` و `raft::tests::*` و `milestone::tests::*` + 1 اختبار توثيق `compile_fail` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الستة (6 ملفات) في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.
 - [ ] تشرح لماذا يكسر `std::sync::MutexGuard` عبر `.await` سمة `Send` أو يسبب جمودًا في `Tokio`، وتصمّم فروع `tokio::select!` آمنةً للإلغاء (`read_buf`/`BytesMut`/`tokio::pin!`).

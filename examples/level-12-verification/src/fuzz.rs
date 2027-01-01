@@ -26,10 +26,10 @@ use crate::protocol::{
 use crate::queue::RingQueue;
 use rl_test_utils::SplitMix64;
 
-/// سعة الطابور الحلقي المستخدمة داخل هدف الـ Fuzzing الحتمي.
+/// سعة الطابور الحلقي المستخدمة داخل هدف الاختبار العشوائي (`Fuzzing`) الحتمي.
 const FUZZ_QUEUE_CAP: usize = 8;
 
-/// تمثيل مضغوط لخانة إطار داخل طابور الـ Fuzzing لتجنّب تضخم المكدّس بنسخ 1040 بايت لكل خانة.
+/// تمثيل مضغوط لخانة إطار داخل طابور الاختبار العشوائي (`Fuzzing`) لتجنّب تضخم المكدّس بنسخ 1040 بايت لكل خانة.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FuzzSlot {
     kind: FrameKind,
@@ -37,7 +37,7 @@ struct FuzzSlot {
     payload_len: u16,
 }
 
-/// ملخص إحصائي لتشغيل هدف الـ Fuzzing.
+/// ملخص إحصائي لتشغيل هدف الاختبار العشوائي (`Fuzzing`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FuzzReport {
     pub inputs_tested: usize,
@@ -59,7 +59,7 @@ impl FuzzReport {
     }
 }
 
-/// نواة هدف الـ Fuzzing باستخدام طابور ومخزن ترميز قابلين لإعادة الاستخدام بصفر تخصيصات كومة.
+/// نواة هدف الاختبار العشوائي (`Fuzzing`) باستخدام طابور ومخزن ترميز قابلين لإعادة الاستخدام بصفر تخصيصات كومة.
 fn fuzz_target_bytes_with(
     data: &[u8],
     queue: &mut RingQueue<FuzzSlot, FUZZ_QUEUE_CAP>,
