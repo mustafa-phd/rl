@@ -153,10 +153,10 @@ impl BftReplica {
 
     /// تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في كل `(view, phase)` وفق قاعدة HotStuff `safeNode`:
     /// - ترفض الجولات المتقادمة (`view < locked_qc.view`).
-    /// - تتحقّق أن أي `justify_qc` مُرفَقة تخص الكتلة المقترحة نفسها (`qc.block_id == block_id`).
+    /// - تتحقّق دون شرط أن أي `justify_qc` مُرفَقة صالحة لمرحلة `Prepare` بنصاب وموقّعي العنقود،
+    ///   ولها جولة أقدم (`qc.view < view`)، وتخص الكتلة المقترحة نفسها (`qc.block_id == block_id`).
     /// - عند تعارض الكتلة مع `locked_qc` في `view >= locked_qc.view`، لا تصوّت إلا بوجود `justify_qc`
-    ///   صالحة من مرحلة `Prepare` بنصاب مكتمل وجولة أعلى (`locked_qc.view < justify_qc.view < view`)
-    ///   وتطابق الكتلة المقترحة (`justify_qc.block_id == block_id`).
+    ///   صالحة بجولة أعلى من القفل (`locked_qc.view < justify_qc.view < view`).
     pub fn vote_prepare(
         &mut self,
         view: View,
@@ -165,7 +165,9 @@ impl BftReplica {
     ) -> Option<Vote> {
         if self.behavior == ReplicaBehavior::Honest {
             if let Some(qc) = justify_qc
-                && qc.block_id != block_id
+                && (!qc.matches_cluster(Phase::Prepare, self.quorum_size, self.node_count)
+                    || qc.view >= view
+                    || qc.block_id != block_id)
             {
                 return None;
             }
@@ -173,16 +175,8 @@ impl BftReplica {
                 if view < lock.view {
                     return None;
                 }
-                if block_id != lock.block_id {
-                    let unlocked = justify_qc.is_some_and(|qc| {
-                        qc.matches_cluster(Phase::Prepare, self.quorum_size, self.node_count)
-                            && qc.view > lock.view
-                            && qc.view < view
-                            && qc.block_id == block_id
-                    });
-                    if !unlocked {
-                        return None;
-                    }
+                if block_id != lock.block_id && !justify_qc.is_some_and(|qc| qc.view > lock.view) {
+                    return None;
                 }
             }
             let key = (view, Phase::Prepare);

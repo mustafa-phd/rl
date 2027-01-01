@@ -418,7 +418,11 @@ fn assert_bft_safety_and_warm_view_zero_allocs() {
         BftCluster::try_with_standard_quorum(4, byzantine).expect("valid 4-node BFT cluster");
     let mut all_commit_qcs = Vec::new();
     let mut prev_prepare_qc = None;
+    let mut view3_justify_qc = None;
     for view_num in 1..=3u64 {
+        if view_num == 3 {
+            view3_justify_qc = prev_prepare_qc;
+        }
         let proposal = Proposal {
             view: View::new(view_num),
             block_id: BlockId::new(100),
@@ -456,7 +460,7 @@ fn assert_bft_safety_and_warm_view_zero_allocs() {
         view: View::new(3),
         block_id: BlockId::new(100),
         payload: Arc::from("warm-view"),
-        justify_qc: prev_prepare_qc,
+        justify_qc: view3_justify_qc,
     };
     let warm_outcome = ALLOC
         .assert_zero_allocs("warm BftCluster::run_honest_view via InlineQcs", || {

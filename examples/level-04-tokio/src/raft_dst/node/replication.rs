@@ -164,6 +164,9 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
+        if from.get() >= self.cluster_size {
+            return;
+        }
         let mut ctx = RpcCtx {
             clock,
             rng,

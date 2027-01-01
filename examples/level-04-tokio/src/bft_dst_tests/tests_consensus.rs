@@ -583,3 +583,18 @@ fn assert_observe_commit_qc_preserves_first_commit_and_handles_idempotent_and_in
     }
     assert_eq!(replica.committed().get(&v(1)), Some(&b(0xAA)));
 }
+
+#[test]
+fn vote_prepare_unconditionally_validates_justify_qc() {
+    let [q3, ex] = [[0, 1, 2], [0, 1, 4]].map(|a| SignerSet::try_from(a.map(r)).unwrap());
+    let q2 = SignerSet::try_from([r(0), r(1)]).unwrap();
+    let m = |w, p, k, s, q, n| QuorumCertificate::try_new(v(w), p, b(k), s, q, n).unwrap();
+    for (locked, p) in [(false, Phase::Prepare), (true, Phase::Prepare)] {
+        let mut x = BftReplica::try_new(r(0), ReplicaBehavior::Honest, 3, 4).unwrap();
+        assert!(!locked || x.vote_commit(&m(1, p, 1, q3, 3, 4)).is_some());
+        let mut f = |qc| x.vote_prepare(v(3), b(1), Some(&qc)).is_none();
+        assert!(f(m(2, p, 2, q3, 3, 4)) && f(m(3, p, 1, q3, 3, 4)) && f(m(4, p, 1, q3, 3, 4)));
+        assert!(f(m(2, p, 1, q2, 2, 4)) && f(m(2, p, 1, ex, 3, 5)));
+        assert!(f(m(2, Phase::Commit, 1, q3, 3, 4)) && !f(m(2, p, 1, q3, 3, 4)));
+    }
+}
