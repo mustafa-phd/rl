@@ -42,6 +42,7 @@ _REQUIRED_MONOTONIC_CONSUMERS: Tuple[Tuple[str, str], ...] = (
     ("examples/level-20-network-edge/src/http_edge/h2_reset.rs", "MonotonicWatermark"),
     ("examples/level-20-network-edge/src/cloud_primitives.rs", "MonotonicWatermark"),
     ("examples/idempotency-primitives/src/lib.rs", "MonotonicWatermark"),
+    ("exercises/ex-20-network-edge/src/transport.rs", "MonotonicReplayStore"),
 )
 
 _REQUIRED_MONOTONIC_STRUCTS: Tuple[Tuple[str, str, str], ...] = (
@@ -576,23 +577,13 @@ def _verify_checked_clock_deadlines_guard(repo_root: pathlib.Path, errors: List[
     """Forbid saturating clock helpers and saturating deadline arithmetic in monotonic consumers."""
     clock_path = repo_root / _TTL_STORE_CLOCK_REL
     if snapshot_is_file(clock_path) and _FORBIDDEN_SATURATING_CLOCK_FN_RE.search(_sanitize_production_rust(snapshot_read_text(clock_path))):
-        errors.append(
-            f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: "
-            "saturating `MonotonicWatermark::observe_with_ttl` / `expires_at_unix` helpers "
-            "are forbidden; use checked `try_observe_with_ttl` / `try_expires_at_unix`"
-        )
+        errors.append(f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: saturating `MonotonicWatermark::observe_with_ttl` / `expires_at_unix` helpers are forbidden; use checked `try_observe_with_ttl` / `try_expires_at_unix`")
     for rel_path, _ in _REQUIRED_MONOTONIC_CONSUMERS:
         target = repo_root / rel_path
         if not snapshot_is_file(target):
             continue
         prod_code = _sanitize_production_rust(snapshot_read_text(target))
         if _FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE.search(prod_code):
-            errors.append(
-                f"{rel_path}:1: clock-overflow-guard lint: saturating `.observe_with_ttl(...)` is forbidden "
-                "in production code; use checked `FutureDeadline::after` or `.try_observe_with_ttl(...)`"
-            )
+            errors.append(f"{rel_path}:1: clock-overflow-guard lint: saturating `.observe_with_ttl(...)` is forbidden in production code; use checked `FutureDeadline::after` or `.try_observe_with_ttl(...)`")
         if _has_saturating_deadline(prod_code):
-            errors.append(
-                f"{rel_path}:1: clock-overflow-guard lint: saturating deadline arithmetic (`saturating_add`) "
-                "is forbidden in monotonic clock consumers; validate `FutureDeadline::after` or `checked_add` before observing"
-            )
+            errors.append(f"{rel_path}:1: clock-overflow-guard lint: saturating deadline arithmetic (`saturating_add`) is forbidden in monotonic clock consumers; validate `FutureDeadline::after` or `checked_add` before observing")

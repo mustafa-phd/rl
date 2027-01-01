@@ -1,5 +1,7 @@
 //! تمارين الدرس 20.3: بروتوكولات النقل (`TCP` و`UDP` و`QUIC` — RFC 9000).
 
+use ttl_store::MonotonicReplayStore;
+
 /// أخطاء طبقة النقل المغلقة على الفشل.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,16 +52,16 @@ pub fn check_udp_amplification(
     todo!("تحقق من سقف MTU وسقف تضخيم UDP قبل التحقق من عنوان النظير")
 }
 
-/// التمرين 11 (درس 20.3): قرّر قبول طلب `QUIC 0-RTT`:
+/// التمرين 11 (درس 20.3): قرّر قبول طلب `QUIC 0-RTT` عبر مخزن منع إعادة التشغيل محدود السعة:
 /// - ارفض فورًا بـ `Err(TransportDrillError::ZeroRttRejected)` إذا كان `!is_idempotent`
-///   أو إذا كان `nonce` موجودًا مسبقًا في `seen_nonces`.
-/// - إذا قُبل، أضف `nonce` إلى `seen_nonces` وأعد `Ok(())`.
+///   أو إذا كان `nonce` مسجّلًا مسبقًا أو امتلأت سعة `seen_nonces`.
+/// - إذا قُبل، سجّل `nonce` عبر `seen_nonces.check_and_record_permanent(&nonce)` وأعد `Ok(())`.
 pub fn admit_quic_zero_rtt(
     _is_idempotent: bool,
     _nonce: u64,
-    _seen_nonces: &mut Vec<u64>,
+    _seen_nonces: &mut MonotonicReplayStore<u64>,
 ) -> Result<(), TransportDrillError> {
-    todo!("احرس طلبات QUIC 0-RTT برفض غير المتكافئ والمعاد تشغيله")
+    todo!("احرس طلبات QUIC 0-RTT برفض غير المتكافئ والمعاد تشغيله وامتلاء السعة")
 }
 
 #[cfg(test)]

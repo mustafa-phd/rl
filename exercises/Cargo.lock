@@ -365,6 +365,7 @@ dependencies = [
  "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
+ "ttl-store",
 ]
 
 [[package]]

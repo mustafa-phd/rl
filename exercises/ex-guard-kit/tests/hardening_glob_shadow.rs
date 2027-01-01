@@ -97,3 +97,75 @@ impl MultipartUploadGuard {
     let raw_part = valid_multipart.replace("NonZeroU16", "u16");
     assert!(multipart_contract.verify(&raw_part).is_err());
 }
+
+#[test]
+fn drill_filter_child_helper() {
+    let Ok(mode) = std::env::var("EX_GUARD_DRILL_FILTER_TEST_MODE") else {
+        return;
+    };
+    let tmp = ex_guard_kit::drills::TempDirGuard::new("ex_guard_filter_child");
+    std::fs::write(
+        tmp.path().join("01_good.rs"),
+        "#![crate_type = \"lib\"]\npub fn ok() -> u32 { 1 }\n",
+    )
+    .expect("write 01_good.rs");
+    std::fs::write(tmp.path().join("02_bad.rs"), "invalid rust syntax {{{\n")
+        .expect("write 02_bad.rs");
+
+    let suite = ex_guard_kit::DrillSuite::new("filter_test", tmp.path())
+        .with_drills_dir(tmp.path())
+        .add_lib_with_driver(
+            "01_good.rs",
+            "d_good",
+            true,
+            "fn main() { assert_eq!(d_good::ok(), 1); }",
+        )
+        .add_lib_with_driver("02_bad.rs", "d_bad", true, "fn main() {}");
+    let errors = suite.run_collecting_errors();
+    match mode.as_str() {
+        "match_good" => assert!(
+            errors.is_empty(),
+            "expected filtered good drill to pass, got: {errors:?}"
+        ),
+        "unmatched" => assert!(
+            errors.iter().any(|e| e.contains("[99_missing.rs]")),
+            "expected unmatched filter to fail closed, got: {errors:?}"
+        ),
+        "unfiltered" => assert!(
+            errors.iter().any(|e| e.contains("[02_bad.rs]")),
+            "expected unfiltered suite to run all drills and catch 02_bad.rs, got: {errors:?}"
+        ),
+        other => panic!("unexpected test mode: {other}"),
+    }
+}
+
+#[test]
+fn ex_guard_drill_filter_runs_single_drill_and_fails_closed_when_unmatched() {
+    let exe = std::env::current_exe().expect("current test binary");
+    for (mode, filter) in [
+        ("match_good", Some("01_good.rs")),
+        ("unmatched", Some("99_missing.rs")),
+        ("unfiltered", None),
+    ] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--exact")
+            .arg("drill_filter_child_helper")
+            .arg("--nocapture")
+            .env("EX_GUARD_DRILL_FILTER_TEST_MODE", mode);
+        match filter {
+            Some(val) => {
+                cmd.env("EX_GUARD_DRILL_FILTER", val);
+            }
+            None => {
+                cmd.env_remove("EX_GUARD_DRILL_FILTER");
+            }
+        }
+        let out = cmd.output().expect("spawn child test process");
+        assert!(
+            out.status.success(),
+            "mode `{mode}` failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

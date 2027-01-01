@@ -66,8 +66,8 @@ fn udp_amplification_guard_enforces_mtu_and_three_x_cap() {
 }
 
 #[test]
-fn quic_zero_rtt_rejects_non_idempotent_and_replays() {
-    let mut seen = Vec::new();
+fn quic_zero_rtt_rejects_non_idempotent_replays_and_capacity_exhaustion() {
+    let mut seen = MonotonicReplayStore::new(2);
     assert_eq!(
         admit_quic_zero_rtt(false, 10, &mut seen),
         Err(TransportDrillError::ZeroRttRejected)
@@ -75,9 +75,21 @@ fn quic_zero_rtt_rejects_non_idempotent_and_replays() {
     // Rejected non-idempotent attempt must not poison seen_nonces
     assert!(seen.is_empty());
     assert_eq!(admit_quic_zero_rtt(true, 10, &mut seen), Ok(()));
+    assert_eq!(seen.len(), 1);
     assert_eq!(
         admit_quic_zero_rtt(true, 10, &mut seen),
         Err(TransportDrillError::ZeroRttRejected)
     );
     assert_eq!(admit_quic_zero_rtt(true, 11, &mut seen), Ok(()));
+    assert_eq!(seen.len(), 2);
+    // Bounded MonotonicReplayStore capacity exhaustion must fail closed without evicting live nonces
+    assert_eq!(
+        admit_quic_zero_rtt(true, 12, &mut seen),
+        Err(TransportDrillError::ZeroRttRejected)
+    );
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        admit_quic_zero_rtt(true, 10, &mut seen),
+        Err(TransportDrillError::ZeroRttRejected)
+    );
 }

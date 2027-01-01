@@ -139,6 +139,26 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
         score_waf_anomaly("a\0bcdef", 4),
         Err(ZeroTrustDrillError::PayloadTooLarge)
     );
+    // Backslash traversal, SQL comment obfuscation, XSS vectors, and malformed percent-encoding
+    assert_eq!(score_waf_anomaly("/files/..\\..\\etc\\passwd", 256), Ok(5));
+    assert_eq!(
+        score_waf_anomaly("/search?q=1+union/**/select+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/redirect?u=javascript:alert(1)", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/img?x=<img+onerror=alert(1)>", 256),
+        Ok(5)
+    );
+    for malformed in ["/a%ZZb", "/a%2", "/trailing%"] {
+        assert_eq!(
+            score_waf_anomaly(malformed, 256),
+            Err(ZeroTrustDrillError::MalformedEncoding)
+        );
+    }
 }
 
 #[test]
@@ -185,4 +205,31 @@ fn outbound_gateway_blocks_suffixes_and_non_https_ports() {
     ));
     assert!(allow_gateway_egress("notevil.example", 443, &blocked));
     assert!(!allow_gateway_egress("api.corp.example", 80, &blocked));
+    // Empty labels, control characters, and RFC 1035 label (63) / name (253) length limits
+    assert!(!allow_gateway_egress("api..corp.example", 443, &blocked));
+    assert!(!allow_gateway_egress("api.corp\r\n.example", 443, &blocked));
+    assert!(!allow_gateway_egress("api.corp\0.example", 443, &blocked));
+    assert!(!allow_gateway_egress("api.corp\x1f.example", 443, &blocked));
+    let label_63 = format!("{}.example", "a".repeat(63));
+    let label_64 = format!("{}.example", "a".repeat(64));
+    assert!(allow_gateway_egress(&label_63, 443, &blocked));
+    assert!(!allow_gateway_egress(&label_64, 443, &blocked));
+    let name_253 = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(61)
+    );
+    let name_254 = format!(
+        "{}.{}.{}.{}",
+        "a".repeat(63),
+        "b".repeat(63),
+        "c".repeat(63),
+        "d".repeat(62)
+    );
+    assert_eq!(name_253.len(), 253);
+    assert_eq!(name_254.len(), 254);
+    assert!(allow_gateway_egress(&name_253, 443, &blocked));
+    assert!(!allow_gateway_egress(&name_254, 443, &blocked));
 }

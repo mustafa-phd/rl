@@ -4,72 +4,97 @@ use super::*;
 fn http1_framing_rejects_cl_te_smuggling_and_duplicate_cl() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("http_edge.rs"))
         .expect("http_edge.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/http_edge.rs", &["HttpEdgeDrillError"])
-        .expect("حارس #[non_exhaustive] على HttpEdgeDrillError");
+    ast.assert_non_exhaustive("src/http_edge.rs", &["HttpEdgeError"])
+        .expect("حارس #[non_exhaustive] على HttpEdgeError");
 
-    assert_eq!(validate_http1_framing(&[]), Ok(Http1Framing::Empty));
+    assert_eq!(validate_http1_framing(&[]), Ok(Http1BodyFraming::Empty));
     assert_eq!(
         validate_http1_framing(&[("Host", "edge.example")]),
-        Ok(Http1Framing::Empty)
+        Ok(Http1BodyFraming::Empty)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "64")]),
-        Ok(Http1Framing::ContentLength(64))
+        Ok(Http1BodyFraming::ContentLength(64))
     );
     assert_eq!(
         validate_http1_framing(&[("content-length", "10"), ("Content-Length", "10")]),
-        Ok(Http1Framing::ContentLength(10))
+        Ok(Http1BodyFraming::ContentLength(10))
     );
     assert_eq!(
         validate_http1_framing(&[("Transfer-Encoding", "chunked")]),
-        Ok(Http1Framing::Chunked)
+        Ok(Http1BodyFraming::Chunked)
     );
     assert_eq!(
         validate_http1_framing(&[("transfer-encoding", " CHUNKED ")]),
-        Ok(Http1Framing::Chunked)
+        Ok(Http1BodyFraming::Chunked)
     );
     // CL.TE and TE.CL smuggling orders must both be rejected
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "10"), ("Transfer-Encoding", "chunked")]),
-        Err(HttpEdgeDrillError::ConflictingFraming)
+        Err(HttpEdgeError::ConflictingFraming)
     );
     assert_eq!(
         validate_http1_framing(&[("transfer-encoding", "chunked"), ("content-length", "10")]),
-        Err(HttpEdgeDrillError::ConflictingFraming)
+        Err(HttpEdgeError::ConflictingFraming)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "10"), ("Content-Length", "12")]),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "abc")]),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
     );
-    // RFC 9112 requires 1*DIGIT: signed "+10", empty, or u64::MAX+1 overflow must be rejected
+    // RFC 9112 requires 1*DIGIT: signed "+10", empty, comma-separated, or u64::MAX+1 overflow must be rejected
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "+10")]),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "")]),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Content-Length", "10, 10")]),
+        Err(HttpEdgeError::InvalidContentLength)
     );
     assert_eq!(
         validate_http1_framing(&[("Content-Length", "18446744073709551616")]),
-        Err(HttpEdgeDrillError::InvalidContentLength)
+        Err(HttpEdgeError::InvalidContentLength)
     );
-    // Unsupported or duplicate Transfer-Encoding must be rejected
+    // Unsupported, comma-separated, or duplicate Transfer-Encoding must be rejected
     assert_eq!(
         validate_http1_framing(&[("Transfer-Encoding", "gzip")]),
-        Err(HttpEdgeDrillError::InvalidTransferEncoding)
+        Err(HttpEdgeError::InvalidTransferEncoding)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Transfer-Encoding", "gzip, chunked")]),
+        Err(HttpEdgeError::InvalidTransferEncoding)
+    );
+    assert_eq!(
+        validate_http1_framing(&[("Transfer-Encoding", "chunked, chunked")]),
+        Err(HttpEdgeError::InvalidTransferEncoding)
     );
     assert_eq!(
         validate_http1_framing(&[
             ("Transfer-Encoding", "chunked"),
             ("transfer-encoding", "chunked"),
         ]),
-        Err(HttpEdgeDrillError::InvalidTransferEncoding)
+        Err(HttpEdgeError::InvalidTransferEncoding)
     );
+    // RFC 9110 §5.6.2 invalid tchar header names and CR/LF/NUL header values must be rejected
+    for bad_name in ["", "Bad Name", "Bad:Name", "Content\tLength"] {
+        assert_eq!(
+            validate_http1_framing(&[(bad_name, "value")]),
+            Err(HttpEdgeError::InvalidHeaderName)
+        );
+    }
+    for bad_val in ["ok\r\nX-Injected: 1", "ok\nfoo", "ok\rbar", "ok\0baz"] {
+        assert_eq!(
+            validate_http1_framing(&[("X-Custom", bad_val)]),
+            Err(HttpEdgeError::InvalidHeaderValue)
+        );
+    }
 }
 
 #[test]
@@ -94,6 +119,18 @@ fn reverse_proxy_xff_enforces_trusted_peer_boundary() {
         "10.0.0.5"
     );
     assert_eq!(sanitize_forwarded_for(trusted, true, None), "10.0.0.5");
+    // CR/LF/NUL injection in X-Forwarded-For from a trusted peer must fail closed to peer_ip
+    for injected in [
+        "198.51.100.2\r\nX-Admin: true",
+        "198.51.100.2\nX-Injected: 1",
+        "198.51.100.2\rX-Injected: 1",
+        "198.51.100.2\0evil",
+    ] {
+        assert_eq!(
+            sanitize_forwarded_for(trusted, true, Some(injected)),
+            "10.0.0.5"
+        );
+    }
 }
 
 #[test]
@@ -130,6 +167,6 @@ fn p2c_load_balancer_picks_least_loaded_healthy_candidate() {
     assert_eq!(select_p2c_backend(&nodes, 3, 1), Ok(4));
     assert_eq!(
         select_p2c_backend(&nodes, 2, 99),
-        Err(HttpEdgeDrillError::NoHealthyBackend)
+        Err(HttpEdgeError::NoHealthyBackend)
     );
 }

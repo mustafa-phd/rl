@@ -54,6 +54,7 @@ _PANIC_CHAIN_CALL_RE = re.compile(r"^\s*\.\s*(expect|unwrap)\s*\(")
 
 
 _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
+    "ex-20-network-edge",
     "level-10-nostd",
     "level-11-security",
     "level-20-network-edge",
@@ -136,6 +137,31 @@ def verify_stack_buf_and_zeroization_guardrails(
                                     "reuse `stack_buf_primitives::FixedBuf` instead"
                                 )
 
+                    is_test_module = (
+                        rs_file.name == "tests.rs"
+                        or rs_file.name.endswith("_tests.rs")
+                        or rs_file.name.startswith("tests_")
+                    )
+                    if (
+                        crate_dir.name in _UTF8_NO_PANIC_CRATES
+                        and scan_dir.name == "src"
+                        and not is_test_module
+                        and "from_utf8" in prod_masked
+                    ):
+                        for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
+                            close_end = find_matching_paren_end(prod_masked, um.end() - 1)
+                            if close_end is None:
+                                continue
+                            chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
+                            if chain:
+                                line_no = filtered.count("\n", 0, um.start()) + 1
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
+                                    f"calls `from_utf8(...).{chain.group(1)}(...)` in "
+                                    f"`{workspace_name}/{crate_dir.name}/src/`; propagate UTF-8 errors via "
+                                    "`Result` / `try_as_str` instead of panicking"
+                                )
+
                     if workspace_name == "exercises" and _exercise_module_forbids_unsafe(
                         crate_dir, rs_file, sym_idx, lib_sym_cache
                     ):
@@ -190,26 +216,6 @@ def verify_stack_buf_and_zeroization_guardrails(
                                     "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
                                 )
 
-                    if (
-                        workspace_name == "examples"
-                        and crate_dir.name in _UTF8_NO_PANIC_CRATES
-                        and scan_dir.name == "src"
-                        and "from_utf8" in prod_masked
-                    ):
-                        for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
-                            close_end = find_matching_paren_end(prod_masked, um.end() - 1)
-                            if close_end is None:
-                                continue
-                            chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
-                            if chain:
-                                line_no = filtered.count("\n", 0, um.start()) + 1
-                                errors.append(
-                                    f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
-                                    f"calls `from_utf8(...).{chain.group(1)}(...)` in "
-                                    f"`examples/{crate_dir.name}/src/`; propagate UTF-8 errors via "
-                                    "`Result` / `try_as_str` instead of panicking"
-                                )
-
 
 _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
     "examples/level-11-security/src/policy/provenance/codec.rs",
@@ -246,6 +252,7 @@ _CANONICAL_NO_PANIC_CRATE_SRC_DIRS: Tuple[str, ...] = (
     "examples/quic-varint-primitives/src",
     "examples/secret-primitives/src",
     "examples/token-primitives/src",
+    "exercises/ex-20-network-edge/src",
 )
 
 

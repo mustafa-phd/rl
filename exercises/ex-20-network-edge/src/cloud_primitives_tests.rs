@@ -175,4 +175,54 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 1_001),
         Err(CloudDrillError::PresignedExpired)
     );
+    assert_s3_presigned_scope_control_bytes_and_overflow(&signer, sha);
+}
+
+fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner, sha: &str) {
+    // CR/LF/NUL injection in signed fields must be rejected
+    for (method, bucket, key, hash) in [
+        ("GET\r\n", "docs", "a/b.pdf", sha),
+        ("GET", "docs\n", "a/b.pdf", sha),
+        ("GET", "docs", "a/b.pdf\0", sha),
+        ("GET", "docs", "a/b.pdf", "abc\rdef"),
+    ] {
+        let injected = signer.sign(method, bucket, key, hash, 100, 1_000);
+        assert_eq!(
+            check_s3_presigned_scope(signer, &injected, method, bucket, key, hash, 500),
+            Err(CloudDrillError::InvalidInput)
+        );
+    }
+
+    // Near-u64::MAX timestamps must not panic or overflow when checking the 7-day cap
+    let near_max = signer.sign("GET", "docs", "a/b.pdf", sha, u64::MAX - 10, u64::MAX);
+    assert!(
+        check_s3_presigned_scope(
+            signer,
+            &near_max,
+            "GET",
+            "docs",
+            "a/b.pdf",
+            sha,
+            u64::MAX - 5
+        )
+        .is_ok()
+    );
+    let max_zero_ttl = signer.sign("GET", "docs", "a/b.pdf", sha, u64::MAX, u64::MAX);
+    assert_eq!(
+        check_s3_presigned_scope(
+            signer,
+            &max_zero_ttl,
+            "GET",
+            "docs",
+            "a/b.pdf",
+            sha,
+            u64::MAX
+        ),
+        Err(CloudDrillError::ExpirationTooLong)
+    );
+    let max_span = signer.sign("GET", "docs", "a/b.pdf", sha, 100, u64::MAX);
+    assert_eq!(
+        check_s3_presigned_scope(signer, &max_span, "GET", "docs", "a/b.pdf", sha, 500),
+        Err(CloudDrillError::ExpirationTooLong)
+    );
 }

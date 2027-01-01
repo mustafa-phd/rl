@@ -66,7 +66,11 @@ def _check_zero_trust_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, err
     rel = snap.rel_posix(target) if snap is not None else snapshot_rel_posix(target, repo_root)
     prod = strip_comments_and_cfg_test(snapshot_read_text(target))
 
-    if re.search(r"\bstruct\s+EgressRule\b[^{]*\{[^}]*\ballow\s*:\s*bool\b", prod, re.S):
+    if not re.search(r"\b(?:pub\s+)?struct\s+EgressRule\b", prod):
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required struct `EgressRule`"
+        )
+    elif re.search(r"\bstruct\s+EgressRule\b[^{]*\{[^}]*\ballow\s*:\s*bool\b", prod, re.S):
         errors.append(
             f"{rel}: level20-security-parity lint: `EgressRule` must not expose raw `allow: bool`; "
             "use typed `FirewallAction`"
@@ -78,7 +82,11 @@ def _check_zero_trust_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, err
             )
 
     sig = _extract_fn_signature(prod, "evaluate_stateful_egress")
-    if sig is not None:
+    if sig is None:
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required function `evaluate_stateful_egress`"
+        )
+    else:
         params, ret_ty = sig
         if _has_bool_param(params) or _BOOL_TYPE_RE.search(ret_ty):
             errors.append(
@@ -115,6 +123,10 @@ def _check_tls_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, errors: Li
             f"{rel}: level20-security-parity lint: `tls_pqc_tunnels.rs` must reference "
             "`secret_primitives::constant_time_eq` for downgrade sentinel comparison"
         )
+    if not re.search(r"\b(?:pub\s+)?struct\s+TlsHandshakeWitness\b", prod):
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required witness struct `TlsHandshakeWitness`"
+        )
     if has_public_fields(sym_idx, "TlsHandshakeWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: `TlsHandshakeWitness` must keep all fields private"
@@ -125,7 +137,11 @@ def _check_tls_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, errors: Li
         )
 
     sig = _extract_fn_signature(prod, "check_tls13_downgrade_sentinel")
-    if sig is not None:
+    if sig is None:
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required function `check_tls13_downgrade_sentinel`"
+        )
+    else:
         params, ret_ty = sig
         if _has_bool_param(params):
             errors.append(
@@ -165,6 +181,10 @@ def _check_cloud_s3_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, error
         errors.append(
             f"{rel}: level20-security-parity lint: missing sealed `S3PresignedState` trait (`mod sealed`)"
         )
+    if not re.search(r"\b(?:pub\s+)?struct\s+S3PresignedWitness\b", prod):
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required witness struct `S3PresignedWitness`"
+        )
     if has_public_fields(sym_idx, "S3PresignedWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: `S3PresignedWitness` must keep all fields private"
@@ -175,7 +195,11 @@ def _check_cloud_s3_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, error
         )
 
     sig = _extract_fn_signature(prod, "check_s3_presigned_scope")
-    if sig is not None:
+    if sig is None:
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required function `check_s3_presigned_scope`"
+        )
+    else:
         params, ret_ty = sig
         if re.search(r"Result\s*<\s*\(\s*\)", ret_ty):
             errors.append(
@@ -196,7 +220,11 @@ def _check_milestone_hardening(ex20_src: pathlib.Path, repo_root: pathlib.Path, 
     snap = get_active_snapshot(repo_root)
     rel = snap.rel_posix(target) if snap is not None else snapshot_rel_posix(target, repo_root)
     prod = lex_rust2024_via_audit(snapshot_read_text(target)).masked_code
-    if _MILESTONE_BOOL_TLS_RE.search(prod):
+    if not re.search(r"\b(?:pub\s+)?struct\s+EdgeIngressRequest\b", prod):
+        errors.append(
+            f"{rel}: level20-security-parity lint: missing required struct `EdgeIngressRequest`"
+        )
+    elif _MILESTONE_BOOL_TLS_RE.search(prod):
         errors.append(
             f"{rel}: level20-security-parity lint: `EdgeIngressRequest` must use `TlsVersion`, "
             "not raw `negotiated_tls13: bool`"

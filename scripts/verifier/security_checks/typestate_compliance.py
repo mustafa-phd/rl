@@ -74,11 +74,11 @@ _LEASED_JOB_STRUCT_RE = re.compile(
 )
 _LEASED_JOB_CLONE_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bClone\s+for\s+LeasedJob\b")
 _LEVEL20_CAPABILITY_STRUCT_RE = re.compile(
-    r"((?:#\s*\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease)\b",
+    r"((?:#\s*\[[^\]]*\]\s*)*)\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease|MultipartUploadGuard|QuicPathMigration)\b",
     re.S,
 )
 _LEVEL20_CAPABILITY_COPY_CLONE_IMPL_RE = re.compile(
-    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease)\b"
+    r"\bimpl\b[^{]*\b(Copy|Clone)\s+for\s+(ZeroTrustAccessToken|S3PresignedEnvelope|Http2StreamGuard|Http2ResetGuard|DhcpLease|QueueLease|MultipartUploadGuard|QuicPathMigration)\b"
 )
 _LEVEL20_AFFINE_TOKENS = (
     "ZeroTrustAccessToken",
@@ -87,6 +87,8 @@ _LEVEL20_AFFINE_TOKENS = (
     "Http2ResetGuard",
     "DhcpLease",
     "QueueLease",
+    "MultipartUploadGuard",
+    "QuicPathMigration",
 )
 _LEVEL20_PRIVATE_FIELD_TYPES = (
     "QueueLease",

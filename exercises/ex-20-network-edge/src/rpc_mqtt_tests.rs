@@ -4,8 +4,8 @@ use super::*;
 fn xmlrpc_validator_rejects_doctype_entity_and_oversized_docs() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("rpc_mqtt.rs"))
         .expect("rpc_mqtt.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/rpc_mqtt.rs", &["RpcMqttDrillError"])
-        .expect("حارس #[non_exhaustive] على RpcMqttDrillError");
+    ast.assert_non_exhaustive("src/rpc_mqtt.rs", &["RpcMqttError"])
+        .expect("حارس #[non_exhaustive] على RpcMqttError");
 
     assert_eq!(
         validate_xmlrpc_no_xxe(
@@ -17,32 +17,52 @@ fn xmlrpc_validator_rejects_doctype_entity_and_oversized_docs() {
     assert_eq!(validate_xmlrpc_no_xxe("<methodCall/>", 13), Ok(()));
     assert_eq!(
         validate_xmlrpc_no_xxe("<!doctype foo><methodCall/>", 256),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         validate_xmlrpc_no_xxe("<!DOCTYPE foo><methodCall/>", 256),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         validate_xmlrpc_no_xxe("<!ENTITY lol \"lol\">", 256),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         validate_xmlrpc_no_xxe("<!entity x \"y\">", 256),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         validate_xmlrpc_no_xxe("<!DoCtYpE foo><methodCall/>", 256),
-        Err(RpcMqttDrillError::XxeForbidden)
+        Err(RpcMqttError::XxeForbidden)
+    );
+    // XML comments, processing instructions, custom entity references, and NUL bytes must be rejected
+    assert_eq!(
+        validate_xmlrpc_no_xxe("<!-- comment --><methodCall/>", 256),
+        Err(RpcMqttError::XxeForbidden)
+    );
+    assert_eq!(
+        validate_xmlrpc_no_xxe("<?xml-stylesheet type=\"text/xsl\"?><methodCall/>", 256),
+        Err(RpcMqttError::XxeForbidden)
+    );
+    assert_eq!(
+        validate_xmlrpc_no_xxe(
+            "<methodCall><methodName>&xxe;</methodName></methodCall>",
+            256
+        ),
+        Err(RpcMqttError::XxeForbidden)
+    );
+    assert_eq!(
+        validate_xmlrpc_no_xxe("<methodCall>\0</methodCall>", 256),
+        Err(RpcMqttError::XxeForbidden)
     );
     assert_eq!(
         validate_xmlrpc_no_xxe("<methodCall/>", 4),
-        Err(RpcMqttDrillError::PayloadTooLarge)
+        Err(RpcMqttError::PayloadTooLarge)
     );
     // PayloadTooLarge takes precedence over <!DOCTYPE
     assert_eq!(
         validate_xmlrpc_no_xxe("<!DOCTYPE foo><methodCall/>", 8),
-        Err(RpcMqttDrillError::PayloadTooLarge)
+        Err(RpcMqttError::PayloadTooLarge)
     );
 }
 
@@ -59,21 +79,18 @@ fn protobuf_varint_decodes_multibyte_and_rejects_truncated() {
     // Overlong 11-byte varint must be rejected
     assert_eq!(
         decode_proto_varint(&[0x80; 11]),
-        Err(RpcMqttDrillError::InvalidVarint)
+        Err(RpcMqttError::InvalidVarint)
     );
     // 10th byte > 1 overflows u64
     assert_eq!(
         decode_proto_varint(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]),
-        Err(RpcMqttDrillError::InvalidVarint)
+        Err(RpcMqttError::InvalidVarint)
     );
     assert_eq!(
         decode_proto_varint(&[0x80]),
-        Err(RpcMqttDrillError::InvalidVarint)
+        Err(RpcMqttError::InvalidVarint)
     );
-    assert_eq!(
-        decode_proto_varint(&[]),
-        Err(RpcMqttDrillError::InvalidVarint)
-    );
+    assert_eq!(decode_proto_varint(&[]), Err(RpcMqttError::InvalidVarint));
 }
 
 #[test]
@@ -127,39 +144,39 @@ fn mqtt_topic_matcher_enforces_wildcards_and_sys_isolation() {
     assert_eq!(mqtt_topic_matches("$SYS/#", "$SYS/broker/uptime"), Ok(true));
     assert_eq!(
         mqtt_topic_matches("sensors/#/temp", "sensors/r1/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("", "sensors/r1/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/+", ""),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/+", "sensors/+/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/#", "sensors/r1/#"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/a+b/temp", "sensors/a1b/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/a#", "sensors/a1"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     // NUL bytes in filter or topic must be rejected
     assert_eq!(
         mqtt_topic_matches("sensors/\0/temp", "sensors/r1/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
     assert_eq!(
         mqtt_topic_matches("sensors/+/temp", "sensors/r1\0/temp"),
-        Err(RpcMqttDrillError::InvalidMqttTopic)
+        Err(RpcMqttError::InvalidMqttTopic)
     );
 }
