@@ -14,6 +14,7 @@ from verifier.rust_audit import (
     strip_cfg_test_via_audit,
 )
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_read_text
+from .horizon_prune_guard import verify_horizon_guarded_pruning_and_mqtt_ack_commits
 
 _TTL_STORE_CLOCK_REL = "examples/ttl-store/src/clock.rs"
 _TTL_STORE_REPLAY_REL = "examples/ttl-store/src/replay.rs"
@@ -547,6 +548,7 @@ def verify_monotonic_replay_watermark_guard(repo_root: pathlib.Path, errors: Lis
 
     _verify_atomic_self_verification_watermark_guard(repo_root, errors)
     _verify_checked_clock_deadlines_guard(repo_root, errors)
+    verify_horizon_guarded_pruning_and_mqtt_ack_commits(repo_root, _REQUIRED_MONOTONIC_CONSUMERS, errors)
     verify_revocation_tombstone_and_denylist_clock_guard(repo_root, errors)
     verify_level05_session_watermark_and_cookie_prefix_guard(repo_root, errors)
 

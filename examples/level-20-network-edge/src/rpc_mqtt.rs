@@ -371,7 +371,9 @@ impl MqttQosTracker {
     }
 
     pub fn prune_expired(&mut self, now_secs: u64) -> usize {
-        let watermark = self.clock.observe(now_secs);
+        let Ok(watermark) = self.clock.try_observe_with_horizon(now_secs, 1) else {
+            return 0;
+        };
         self.inflight.prune_expired(watermark)
     }
 
@@ -399,6 +401,9 @@ impl MqttQosTracker {
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        staged
+            .try_deadline(1)
+            .map_err(|_| RpcMqttError::ClockOverflow)?;
         let watermark = staged.commit();
         if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubAck
@@ -425,6 +430,9 @@ impl MqttQosTracker {
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        staged
+            .try_deadline(1)
+            .map_err(|_| RpcMqttError::ClockOverflow)?;
         let watermark = staged.commit();
         if let TtlEntry::Occupied(mut entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubRec
@@ -451,6 +459,9 @@ impl MqttQosTracker {
             self.prune_if_already_expired(packet_id);
             return Err(RpcMqttError::InvalidQosTransition { packet_id });
         }
+        staged
+            .try_deadline(1)
+            .map_err(|_| RpcMqttError::ClockOverflow)?;
         let watermark = staged.commit();
         if let TtlEntry::Occupied(entry) = self.inflight.entry_live(packet_id, watermark)
             && *entry.get() == MqttQosStage::AwaitingPubComp

@@ -545,3 +545,46 @@ fn mqtt_qos_tracker_capacity_rejection_never_poisons_clock() {
     );
     assert_eq!(tracker.on_puback(2, 1_020), Ok(MqttQosStage::Delivered));
 }
+
+#[test]
+fn mqtt_qos_handlers_reject_u64_max_on_live_permanent_packets_without_poisoning_clock() {
+    use MqttQosStage::{AwaitingPubAck, AwaitingPubComp, AwaitingPubRec, Delivered};
+    use RpcMqttError::{ClockOverflow, InvalidQosTransition};
+    let mut t = MqttQosTracker::new();
+    assert_eq!(t.publish(1, MqttQos::AtLeastOnce1), Ok(AwaitingPubAck));
+    assert_eq!(t.publish(2, MqttQos::ExactlyOnce2), Ok(AwaitingPubRec));
+    assert_eq!(
+        t.publish_with_ttl(3, MqttQos::AtLeastOnce1, 1_000, 60),
+        Ok(AwaitingPubAck)
+    );
+    // Invalid/expired transitions at u64::MAX must still return InvalidQosTransition.
+    assert_eq!(
+        t.on_puback(0, u64::MAX),
+        Err(InvalidQosTransition { packet_id: 0 })
+    );
+    assert_eq!(
+        t.on_puback(3, u64::MAX),
+        Err(InvalidQosTransition { packet_id: 3 })
+    );
+    assert_eq!(
+        t.on_pubcomp(2, u64::MAX),
+        Err(InvalidQosTransition { packet_id: 2 })
+    );
+    // Live permanent packets at u64::MAX must fail closed with ClockOverflow without committing clock.
+    assert_eq!(t.on_puback(1, u64::MAX), Err(ClockOverflow));
+    assert_eq!(t.on_pubrec(2, u64::MAX), Err(ClockOverflow));
+    assert_eq!((t.watermark(), t.inflight_count()), (Some(1_000), 3));
+    // Advance packet 2 to AwaitingPubComp, then verify on_pubcomp also rejects u64::MAX.
+    assert_eq!(t.on_pubrec(2, 1_010), Ok(AwaitingPubComp));
+    assert_eq!(t.on_pubcomp(2, u64::MAX), Err(ClockOverflow));
+    assert_eq!((t.watermark(), t.inflight_count()), (Some(1_010), 3));
+    // All live packets complete cleanly at valid timestamps and subsequent publish_with_ttl succeeds.
+    assert_eq!(t.on_puback(1, 1_015), Ok(Delivered));
+    assert_eq!(t.on_pubcomp(2, 1_020), Ok(Delivered));
+    assert_eq!(t.on_puback(3, 1_025), Ok(Delivered));
+    assert_eq!(t.inflight_count(), 0);
+    assert_eq!(
+        t.publish_with_ttl(4, MqttQos::AtLeastOnce1, 1_030, 30),
+        Ok(AwaitingPubAck)
+    );
+}

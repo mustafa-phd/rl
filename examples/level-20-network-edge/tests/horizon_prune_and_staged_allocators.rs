@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use level_20_network_edge::ip_link::{
     DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, Ipv4Cidr, MacAddr, NatMode, NatTable,
     NeighborCache, NeighborState, TransportProto,
 };
+use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosStage, MqttQosTracker};
+use level_20_network_edge::transport::{QuicConnection, TransportError};
 use level_20_network_edge::zero_trust_security::{
     FirewallAction, FirewallRule, PacketMeta, StatefulFirewall, TrafficDirection,
 };
@@ -179,4 +181,53 @@ fn nat_table_translate_outbound_preserves_clock_and_bindings_on_port_exhaustion(
     // Once TCP binding legitimately expires at t=1_080, tcp2 reuses port 10_000.
     let out_tcp2 = nat.translate_outbound(tcp2, 1_080).unwrap();
     assert_eq!(out_tcp2.src_port, 10_000);
+}
+
+#[test]
+fn quic_prune_expired_zero_rtt_rejects_u64_max_without_poisoning_watermark() {
+    let cid = [1, 2, 3, 4, 5, 6, 7, 8];
+    let peer: SocketAddr = "198.51.100.10:50000".parse().unwrap();
+    let mut quic = QuicConnection::new(cid, peer, [0x42u8; 32], false);
+    let nonce_a = [0xA1u8; 16];
+    let nonce_b = [0xB2u8; 16];
+
+    assert_eq!(quic.admit_zero_rtt_at(true, nonce_a, 1_000, 60), Ok(()));
+    assert_eq!(quic.prune_expired_zero_rtt(u64::MAX), 0);
+
+    // Live 0-RTT nonce must still block replay, and new timed nonces must still be admitted.
+    assert_eq!(
+        quic.admit_zero_rtt_at(true, nonce_a, 1_020, 60),
+        Err(TransportError::ZeroRttRejected)
+    );
+    assert_eq!(quic.admit_zero_rtt_at(true, nonce_b, 1_020, 60), Ok(()));
+
+    // Legitimate pruning at t=1_060 removes only nonce_a.
+    assert_eq!(quic.prune_expired_zero_rtt(1_060), 1);
+    assert_eq!(
+        quic.admit_zero_rtt_at(true, nonce_b, 1_065, 60),
+        Err(TransportError::ZeroRttRejected)
+    );
+}
+
+#[test]
+fn mqtt_qos_tracker_prune_expired_rejects_u64_max_without_poisoning_clock() {
+    let mut tracker = MqttQosTracker::new();
+    assert_eq!(
+        tracker.publish_with_ttl(1, MqttQos::AtLeastOnce1, 1_000, 60),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+    assert_eq!(tracker.watermark(), Some(1_000));
+
+    assert_eq!(tracker.prune_expired(u64::MAX), 0);
+    assert_eq!(tracker.watermark(), Some(1_000));
+    assert_eq!(tracker.inflight_count(), 1);
+
+    // Live packet completes cleanly and subsequent timed publish succeeds.
+    assert_eq!(tracker.on_puback(1, 1_020), Ok(MqttQosStage::Delivered));
+    assert_eq!(
+        tracker.publish_with_ttl(2, MqttQos::AtLeastOnce1, 1_025, 30),
+        Ok(MqttQosStage::AwaitingPubAck)
+    );
+    assert_eq!(tracker.prune_expired(1_055), 1);
+    assert_eq!(tracker.inflight_count(), 0);
 }

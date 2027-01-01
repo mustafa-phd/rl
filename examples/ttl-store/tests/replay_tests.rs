@@ -175,6 +175,50 @@ fn assert_clear_preserves_monotonic_watermark() {
     );
 }
 
+fn assert_horizon_guarded_pruning_prevents_watermark_latch() {
+    let mut store = MonotonicReplayStore::<[u8; 16]>::new(4);
+    assert_eq!(
+        store.check_and_record_with_ttl(&[0x11; 16], 1_000, 60),
+        Ok(1_000)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 1);
+
+    // Default 1-second horizon rejects u64::MAX without latching watermark or evicting live entries.
+    let pruned_max = ALLOC.assert_zero_allocs("MonotonicReplayStore::prune_expired_max", || {
+        store.prune_expired(u64::MAX)
+    });
+    assert_eq!(pruned_max, 0);
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 1);
+
+    // Custom 60-second horizon rejects u64::MAX - 59 without latching watermark.
+    let pruned_horizon = ALLOC.assert_zero_allocs(
+        "MonotonicReplayStore::prune_expired_with_horizon_overflow",
+        || store.prune_expired_with_horizon(u64::MAX - 59, 60),
+    );
+    assert_eq!(pruned_horizon, 0);
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(store.len(), 1);
+
+    // Live entry still blocks replay and subsequent timed recording succeeds.
+    assert_eq!(
+        store.check_and_record_with_ttl(&[0x11; 16], 1_020, 60),
+        Err(ReplayError::Replayed)
+    );
+    assert_eq!(
+        store.check_and_record_with_ttl(&[0x22; 16], 1_020, 60),
+        Ok(1_020)
+    );
+    assert_eq!(store.watermark(), Some(1_020));
+    assert_eq!(store.len(), 2);
+
+    // Legitimate pruning with a valid horizon removes expired entries.
+    assert_eq!(store.prune_expired_with_horizon(1_060, 60), 1);
+    assert_eq!(store.watermark(), Some(1_060));
+    assert_eq!(store.len(), 1);
+}
+
 rl_alloc_counter::allocation_budget_suite! {
     runner monotonic_replay_store_invariants_and_zero_alloc_rejections {
         assert_ttl_replay_and_clock_rollback,
@@ -182,6 +226,7 @@ rl_alloc_counter::allocation_budget_suite! {
         assert_permanent_record_and_pruning,
         assert_u64_max_and_initial_watermark,
         assert_clear_preserves_monotonic_watermark,
+        assert_horizon_guarded_pruning_prevents_watermark_latch,
         assert_zero_alloc_hot_rejection_paths,
     }
 }
