@@ -54,6 +54,29 @@
 /// assert_eq!(guard.prune_expired(1_000), 0);
 /// assert_eq!(guard.watermark(), Some(1_000));
 /// ```
+///
+/// يرفض الماكرو وقت الترجمة أي تفويض لـ `prune_expired` دون تحديد `horizon:` صراحةً لمنع تسميم العلامة المائية:
+///
+/// verify: uncoded-compile-fail
+/// ```compile_fail
+/// use ttl_store::keyed::MonotonicKeyedTtlStore;
+/// use zeroize::{ZeroizeOnDrop, Zeroizing};
+///
+/// ttl_store::define_key_domains! {
+///     DocMissingHorizonDomain => b"ttl_store.doc.missing_horizon.v1",
+/// }
+///
+/// #[derive(ZeroizeOnDrop)]
+/// struct Guard {
+///     entries: MonotonicKeyedTtlStore<DocMissingHorizonDomain, Zeroizing<u64>>,
+/// }
+///
+/// impl Guard {
+///     ttl_store::delegate_monotonic_ttl_store! {
+///         prune_expired(self.entries);
+///     }
+/// }
+/// ```
 #[macro_export]
 macro_rules! delegate_monotonic_ttl_store {
     () => {};
@@ -154,28 +177,6 @@ macro_rules! delegate_monotonic_ttl_store {
     };
 
     (
-        prune_expired(self.$field:ident as $fn_name:ident);
-        $($rest:tt)*
-    ) => {
-        /// يقلّم السجلات المنتهية صلاحيتها عند `now_unix` ويعيد عدد السجلات المُزالة.
-        pub fn $fn_name(&mut self, now_unix: u64) -> usize {
-            self.$field.prune_expired(now_unix)
-        }
-
-        $crate::delegate_monotonic_ttl_store! { $($rest)* }
-    };
-
-    (
-        prune_expired(self.$field:ident);
-        $($rest:tt)*
-    ) => {
-        $crate::delegate_monotonic_ttl_store! {
-            prune_expired(self.$field as prune_expired);
-            $($rest)*
-        }
-    };
-
-    (
         len(self.$field:ident as $fn_name:ident);
         $($rest:tt)*
     ) => {
@@ -255,7 +256,7 @@ mod tests {
             );
             watermark(self.primary);
             prune_expired(self.primary, horizon: 30);
-            prune_expired(self.secondary as prune_secondary);
+            prune_expired(self.secondary as prune_secondary, horizon: 30);
             len(self.primary);
             len(self.secondary as secondary_len);
             is_empty(self.primary);
@@ -288,6 +289,8 @@ mod tests {
         assert_eq!(wrapper.prune_expired(u64::MAX - 5), 0);
         assert_eq!(wrapper.watermark(), Some(1_000));
         assert_eq!(wrapper.len(), 1);
+        assert_eq!(wrapper.prune_secondary(u64::MAX - 5), 0);
+        assert_eq!(wrapper.secondary_len(), 1);
 
         // Normal expiry pruning removes expired entries and advances watermark
         assert_eq!(wrapper.prune_expired(1_010), 1);

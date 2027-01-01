@@ -4,12 +4,14 @@ and strict Rustdoc builds without leaking solutions into starter files."""
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -219,7 +221,10 @@ impl WebAuthnVerifier {{
 
     ttl_store::delegate_monotonic_ttl_store! {{
         watermark(self.pending_challenges);
-        prune_expired(self.pending_challenges as prune_expired_challenges);
+        prune_expired(
+            self.pending_challenges as prune_expired_challenges,
+            horizon: DEFAULT_CHALLENGE_TTL_SECS
+        );
         len(self.pending_challenges as pending_challenges_len);
     }}
 
@@ -388,7 +393,8 @@ impl TotpReplayGuard {{
     }}
 
     pub fn prune_expired(&mut self, current_step: u64) -> usize {{
-        self.last_accepted_step.prune_expired(current_step)
+        self.last_accepted_step
+            .prune_expired_with_horizon(current_step, MAX_TOTP_SKEW_STEPS + 1)
     }}
 
     pub fn len(&self) -> usize {{
@@ -743,28 +749,84 @@ impl RecoveryService {
 """
 
 
+def _format_toml_value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_format_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        items = ", ".join(f"{k} = {_format_toml_value(v)}" for k, v in value.items())
+        return f"{{ {items} }}"
+    raise TypeError(f"unsupported TOML value: {value!r}")
+
+
+def _resolve_dependency_spec(
+    name: str,
+    spec: object,
+    ws_deps: dict[str, object],
+) -> object:
+    if isinstance(spec, dict) and spec.get("workspace") is True:
+        if name not in ws_deps:
+            raise KeyError(f"workspace dependency `{name}` not found in exercises/Cargo.toml")
+        ws_spec = ws_deps[name]
+        resolved: dict[str, object] = (
+            {"version": ws_spec} if isinstance(ws_spec, str) else dict(ws_spec)
+        )
+        if "path" in resolved:
+            resolved["path"] = (EXERCISES_DIR / str(resolved["path"])).resolve().as_posix()
+        for key, value in spec.items():
+            if key == "workspace":
+                continue
+            if key == "features" and "features" in resolved:
+                merged = list(dict.fromkeys([*resolved["features"], *value]))
+                resolved["features"] = merged
+            else:
+                resolved[key] = value
+        if list(resolved.keys()) == ["version"]:
+            return resolved["version"]
+        return resolved
+
+    if isinstance(spec, dict) and "path" in spec:
+        resolved = dict(spec)
+        resolved["path"] = (EX06_DIR / str(resolved["path"])).resolve().as_posix()
+        return resolved
+
+    return spec
+
+
 def _write_standalone_manifest(dest_dir: pathlib.Path) -> None:
-    manifest = f"""[package]
-name = "ex-06-web-security"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.100.1"
-publish = false
+    with (EXERCISES_DIR / "Cargo.toml").open("rb") as ws_file:
+        ws_toml = tomllib.load(ws_file)
+    with (EX06_DIR / "Cargo.toml").open("rb") as crate_file:
+        crate_toml = tomllib.load(crate_file)
 
-[dependencies]
-authority-primitives = {{ path = "{(REPO_ROOT / "examples/authority-primitives").as_posix()}" }}
-secret-primitives = {{ path = "{(REPO_ROOT / "examples/secret-primitives").as_posix()}", features = ["hmac-framing"] }}
-sha2 = {{ version = "0.11", features = ["zeroize"] }}
-subtle = "2.6"
-token-primitives = {{ path = "{(REPO_ROOT / "examples/token-primitives").as_posix()}" }}
-ttl-store = {{ path = "{(REPO_ROOT / "examples/ttl-store").as_posix()}", features = ["keyed"] }}
-zeroize = {{ version = "1.9", features = ["derive"] }}
+    ws_pkg = ws_toml.get("workspace", {}).get("package", {})
+    ws_deps = ws_toml.get("workspace", {}).get("dependencies", {})
 
-[dev-dependencies]
-ex-guard-kit = {{ path = "{(EXERCISES_DIR / "ex-guard-kit").as_posix()}", features = ["taint"] }}
-rl-alloc-counter = {{ path = "{(REPO_ROOT / "examples/rl-alloc-counter").as_posix()}" }}
-"""
-    (dest_dir / "Cargo.toml").write_text(manifest, encoding="utf-8")
+    lines: list[str] = ["[package]"]
+    for key, value in crate_toml["package"].items():
+        if isinstance(value, dict) and value.get("workspace") is True:
+            if key not in ws_pkg:
+                raise KeyError(f"workspace.package.{key} not found in exercises/Cargo.toml")
+            value = ws_pkg[key]
+        lines.append(f"{key} = {_format_toml_value(value)}")
+
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        deps = crate_toml.get(section)
+        if not deps:
+            continue
+        lines.append("")
+        lines.append(f"[{section}]")
+        for dep_name, dep_spec in deps.items():
+            resolved = _resolve_dependency_spec(dep_name, dep_spec, ws_deps)
+            lines.append(f"{dep_name} = {_format_toml_value(resolved)}")
+
+    lines.append("")
+    (dest_dir / "Cargo.toml").write_text("\n".join(lines), encoding="utf-8")
     shutil.copy2(EXERCISES_DIR / "Cargo.lock", dest_dir / "Cargo.lock")
 
 

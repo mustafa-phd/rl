@@ -89,7 +89,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 - هذه المساحة معزولة عمدًا عن [`examples/`](../examples/README.md) حتى تبقى اختبارات الأمثلة المحلولة ناجحة دائمًا بينما تبدأ المختبرات هنا فاشلة لتتدرّب عليها.
 - **توزيع تبعيات المختبرات الـ 13:**
   - **`[dependencies]` فارغ (6 مختبرات):** ست حزم دون تبعيات وقت تشغيل (بما فيها `ex-01-ownership`).
-  - **تبعيات مسار محلية فقط (6 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` و`ex-06-web-security` (`secret-primitives`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` و`ex-20-network-edge` (`secret-primitives` بميزة `hmac-framing`).
+  - **تبعيات مسار محلية فقط (6 مختبرات):** `ex-03-errors-and-macros` (`ex-03-proc-macro`)، `ex-05-web-db` (`secret-primitives`)، `ex-06-web-security` (`authority-primitives` و`secret-primitives` و`token-primitives` و`ttl-store`)، `ex-11-hardening` (`stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing`)، و`ex-12-invariants` و`ex-20-network-edge` (`secret-primitives` بميزة `hmac-framing`).
   - **تبعية خارجية واحدة:** `ex-04-atomics` مع `tokio`.
 - في `[dev-dependencies]` تعتمد المختبرات على `ex-guard-kit` (`proc-macro2`/`quote`/`syn` لتوحيد حراس AST وتشغيل تدريبات `drills/`) و`rl-alloc-counter` و`rl-test-utils` و`trybuild` (لاختبارات تشخيص المترجم في `ex-03-errors-and-macros`)، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`.
 - بعد نجاح `cargo test --manifest-path exercises/Cargo.toml -p <crate>`، شغّل `cargo clippy --manifest-path exercises/Cargo.toml -p <crate> --all-targets -- -D warnings` (ولمختبر `ex-07-unsafe-ffi` جرّب `cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` عند توفر مُفسّر Rust الرسمي `Miri`).

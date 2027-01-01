@@ -1,4 +1,4 @@
-use super::{TotpError, TotpMaxSkew, WebAuthnError};
+use super::{MAX_TOTP_SKEW_STEPS, TotpError, TotpMaxSkew, WebAuthnError};
 use authority_primitives::{
     AuthorityHost, AuthorityScheme, HttpOrigin, OwnedAuthority, ValidatedAuthority,
 };
@@ -278,7 +278,10 @@ impl WebAuthnVerifier {
 
     ttl_store::delegate_monotonic_ttl_store! {
         watermark(self.pending_challenges);
-        prune_expired(self.pending_challenges as prune_expired_challenges);
+        prune_expired(
+            self.pending_challenges as prune_expired_challenges,
+            horizon: DEFAULT_CHALLENGE_TTL_SECS
+        );
         len(self.pending_challenges as pending_challenges_len);
     }
 
@@ -399,7 +402,7 @@ impl TotpReplayGuard {
             error: TotpError,
             rng_err: TotpError::RngUnavailable,
         );
-        prune_expired(self.last_accepted_step);
+        prune_expired(self.last_accepted_step, horizon: MAX_TOTP_SKEW_STEPS + 1);
         len(self.last_accepted_step);
         is_empty(self.last_accepted_step);
     }
