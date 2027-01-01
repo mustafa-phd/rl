@@ -58,13 +58,38 @@ fn tls13_downgrade_sentinel_detects_forced_downgrade() {
         TlsVersion::Tls11OrOlder
     );
 
-    // Ensure learner's solution uses constant_time_eq rather than short-circuit slice equality
+    // Ensure learner's solution uses constant_time_eq for the actual downgrade decision
+    // and never compares server_random or downgrade sentinels with short-circuit `==` / `!=`.
     let body = ast
         .fn_body("check_tls13_downgrade_sentinel")
         .expect("check_tls13_downgrade_sentinel body must exist");
+    let random_param = body
+        .param_names()
+        .into_iter()
+        .nth(1)
+        .unwrap_or_else(|| "server_random".to_string());
     assert!(
-        body.contains_call("constant_time_eq"),
+        body.contains_reachable_call_in_source(&ast, "constant_time_eq"),
         "يجب مقارنة حراس خفض الإصدار بزمن ثابت عبر `secret_primitives::constant_time_eq`"
+    );
+    assert!(
+        body.has_call_with_tainted_arg(&["constant_time_eq"], &[random_param.as_str()], &[], &[]),
+        "يجب تمرير شريحة `server_random` فعليًا إلى `constant_time_eq` وليس استدعاءً شكليًا"
+    );
+    assert!(
+        body.has_call_with_tainted_arg(&["constant_time_eq"], &["TLS12_SENTINEL"], &[], &[])
+            && body.has_call_with_tainted_arg(&["constant_time_eq"], &["TLS11_SENTINEL"], &[], &[]),
+        "يجب تمرير `TLS12_SENTINEL` و`TLS11_SENTINEL` إلى `constant_time_eq`"
+    );
+    assert!(
+        !body.has_short_circuit_on_tainted_bindings_in_source(
+            &ast,
+            &[random_param.as_str(), "TLS12_SENTINEL", "TLS11_SENTINEL"],
+            &[],
+            &[],
+            &["constant_time_eq"],
+        ),
+        "تُحظر مقارنة `server_random` أو حراس خفض الإصدار بـ `==`/`!=` قصير الدائرة"
     );
 }
 

@@ -155,27 +155,28 @@ def _check_mqtt_qos_tracker_horizon_and_acks(repo_root: pathlib.Path, errors: Li
                 f"`MqttQosTracker::{handler_name}` is missing"
             )
             continue
-        _, body = bodies[0]
-        pkt_zero_m = _PACKET_ID_ZERO_RE.search(body)
-        stage_m = _STAGE_CALL_RE.search(body)
-        live_m = _GET_LIVE_CALL_RE.search(body)
-        deadline_m = _TRY_DEADLINE_CALL_RE.search(body)
-        commit_m = _COMMIT_CALL_RE.search(body)
-        valid_order = (
-            pkt_zero_m is not None
-            and stage_m is not None
-            and live_m is not None
-            and deadline_m is not None
-            and commit_m is not None
-            and pkt_zero_m.start() < live_m.start() < deadline_m.start() < commit_m.start()
-            and stage_m.start() < deadline_m.start()
-        )
-        if not valid_order:
-            errors.append(
-                f"{_LEVEL20_RPC_MQTT_REL}:1: horizon-prune-guard lint: "
-                f"`MqttQosTracker::{handler_name}` must check `packet_id == 0` and "
-                "`.get_live(...)`, then validate `.try_deadline(...)` BEFORE `.commit()`"
+        for _, body in bodies:
+            pkt_zero_m = _PACKET_ID_ZERO_RE.search(body)
+            stage_m = _STAGE_CALL_RE.search(body)
+            live_m = _GET_LIVE_CALL_RE.search(body)
+            deadline_m = _TRY_DEADLINE_CALL_RE.search(body)
+            commit_m = _COMMIT_CALL_RE.search(body)
+            valid_order = (
+                pkt_zero_m is not None
+                and stage_m is not None
+                and live_m is not None
+                and deadline_m is not None
+                and commit_m is not None
+                and pkt_zero_m.start() < live_m.start() < deadline_m.start() < commit_m.start()
+                and stage_m.start() < deadline_m.start()
             )
+            if not valid_order:
+                errors.append(
+                    f"{_LEVEL20_RPC_MQTT_REL}:1: horizon-prune-guard lint: "
+                    f"`MqttQosTracker::{handler_name}` must check `packet_id == 0` and "
+                    "`.get_live(...)`, then validate `.try_deadline(...)` BEFORE `.commit()`"
+                )
+                break
 
 
 def verify_horizon_guarded_pruning_and_mqtt_ack_commits(

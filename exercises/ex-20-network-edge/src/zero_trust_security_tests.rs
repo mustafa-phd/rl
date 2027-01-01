@@ -146,6 +146,26 @@ fn waf_anomaly_scorer_flags_traversal_double_encoding_and_null_bytes() {
         Ok(5)
     );
     assert_eq!(
+        score_waf_anomaly("/search?q=1+union/*bypass*/select+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/search?q=1+UnIoN/*comment*/SeLeCt+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/search?q=1+union   select+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/search?q=1+union\t\tselect+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
+        score_waf_anomaly("/search?q=1+union/*a*/ /*b*/select+1", 256),
+        Ok(5)
+    );
+    assert_eq!(
         score_waf_anomaly("/redirect?u=javascript:alert(1)", 256),
         Ok(5)
     );

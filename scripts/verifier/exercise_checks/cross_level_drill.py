@@ -234,6 +234,27 @@ def verify_no_exercise_test_fallback_engines(
 
 
 
+def _copy_if_changed(src: str, dst: str) -> str:
+    """Copy `src` to `dst` preserving metadata only when size or mtime changed."""
+    src_st = os.stat(src)
+    try:
+        dst_st = os.stat(dst)
+        if dst_st.st_size == src_st.st_size and dst_st.st_mtime_ns == src_st.st_mtime_ns:
+            return dst
+    except OSError:
+        pass
+    return shutil.copy2(src, dst)
+
+
+def _drill_test_target_name(crate_dir: pathlib.Path) -> Optional[str]:
+    """Return the Cargo `--test` target name hosting `drills_compile_and_pass`, if present."""
+    if snapshot_is_file(crate_dir / "tests" / "drills.rs"):
+        return "drills"
+    if snapshot_is_file(crate_dir / "tests" / "drill_harness.rs"):
+        return "drill_harness"
+    return None
+
+
 def verify_drill_stub_rejection_for_crates(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -241,98 +262,104 @@ def verify_drill_stub_rejection_for_crates(
     selected_crate_names: Optional[Set[str]] = None,
     verbose: bool = False,
 ) -> None:
-    """Copy `exercises/` to a temp dir, pre-build test binaries once into a shared
-    `--target-dir`, then stub ONE `drills/*.rs` file at a time (`fn main() {}` or
-    `#![no_std]`), restore it in `try/finally`, and assert `cargo test -p <crate>
-    drills_compile_and_pass` fails closed and reports that specific stubbed drill."""
+    """Sync `exercises/` into a deterministic staging cache, pre-build `--test drills`
+    binaries once into a shared `--target-dir`, then stub ONE `drills/*.rs` file at a time
+    (`fn main() {}` or `#![no_std]`), restore it in `try/finally`, and assert `cargo test
+    -p <crate> --test drills drills_compile_and_pass` fails closed and reports that drill."""
     exercises_dir = repo_root / "exercises"
     if not snapshot_is_file(exercises_dir / "Cargo.toml"):
         return
 
-    prefix = (
-        "verify_scoped_drill_stub_"
-        if selected_crate_names is not None
-        else "verify_drill_stub_rejection_"
+    staging_root = repo_root / "exercises" / "target" / "drill-stub-staging"
+    staging_exercises = staging_root / "exercises"
+    shutil.copytree(
+        exercises_dir,
+        staging_exercises,
+        ignore=shutil.ignore_patterns("target"),
+        copy_function=_copy_if_changed,
+        dirs_exist_ok=True,
     )
-    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
-        tmp_root = pathlib.Path(tmp)
-        tmp_exercises = tmp_root / "exercises"
-        shutil.copytree(
-            exercises_dir,
-            tmp_exercises,
-            ignore=shutil.ignore_patterns("target"),
+
+    examples_dir = repo_root / "examples"
+    if snapshot_is_dir(examples_dir):
+        staging_examples = staging_root / "examples"
+        resolved_examples = snapshot_resolve(examples_dir)
+        needs_link = not (
+            staging_examples.is_symlink() and os.readlink(staging_examples) == str(resolved_examples)
         )
-        examples_dir = repo_root / "examples"
-        if snapshot_is_dir(examples_dir):
-            tmp_examples = tmp_root / "examples"
+        if needs_link:
+            if staging_examples.is_symlink():
+                staging_examples.unlink(missing_ok=True)
+            elif snapshot_is_dir(staging_examples):
+                shutil.rmtree(staging_examples, ignore_errors=True)
             try:
-                tmp_examples.symlink_to(snapshot_resolve(examples_dir), target_is_directory=True)
+                staging_examples.symlink_to(resolved_examples, target_is_directory=True)
             except OSError:
                 shutil.copytree(
                     examples_dir,
-                    tmp_examples,
+                    staging_examples,
                     ignore=shutil.ignore_patterns("target"),
+                    copy_function=_copy_if_changed,
+                    dirs_exist_ok=True,
                 )
-        shared_target_dir = repo_root / "exercises" / "target" / "drill-stub-cache"
-        shared_target_dir.mkdir(parents=True, exist_ok=True)
-        tmp_manifest = tmp_exercises / "Cargo.toml"
-        has_lockfile = snapshot_is_file(tmp_exercises / "Cargo.lock")
 
-        crates_with_drills: List[Tuple[str, str, List[pathlib.Path]]] = []
-        if selected_crate_names is not None:
-            candidate_dirs = [tmp_exercises / name for name in sorted(selected_crate_names)]
-        else:
-            candidate_dirs = [
-                d
-                for d in sorted(snapshot_iterdir(tmp_exercises))
-                if snapshot_is_dir(d) and d.name.startswith("ex-")
-            ]
+    shared_target_dir = repo_root / "exercises" / "target" / "drill-stub-cache"
+    shared_target_dir.mkdir(parents=True, exist_ok=True)
+    staging_manifest = staging_exercises / "Cargo.toml"
+    has_lockfile = snapshot_is_file(staging_exercises / "Cargo.lock")
 
-        for crate_dir in candidate_dirs:
-            if not snapshot_is_dir(crate_dir):
-                continue
-            drills_dir = crate_dir / "drills"
-            if not snapshot_is_dir(drills_dir):
-                continue
-            drill_files = snapshot_glob_files(drills_dir, "*.rs")
-            if not drill_files:
-                continue
+    crates_with_drills: List[Tuple[str, str, List[pathlib.Path], Optional[str]]] = []
+    if selected_crate_names is not None:
+        candidate_dirs = [staging_exercises / name for name in sorted(selected_crate_names)]
+    else:
+        candidate_dirs = [
+            d
+            for d in sorted(snapshot_iterdir(staging_exercises))
+            if snapshot_is_dir(d) and d.name.startswith("ex-")
+        ]
 
-            pkg_name = crate_dir.name
-            crate_manifest = crate_dir / "Cargo.toml"
-            if snapshot_is_file(crate_manifest):
-                m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
-                if m:
-                    pkg_name = m.group(1)
+    for crate_dir in candidate_dirs:
+        if not snapshot_is_dir(crate_dir):
+            continue
+        drills_dir = crate_dir / "drills"
+        if not snapshot_is_dir(drills_dir):
+            continue
+        drill_files = snapshot_glob_files(drills_dir, "*.rs")
+        if not drill_files:
+            continue
 
-            crates_with_drills.append((crate_dir.name, pkg_name, drill_files))
+        pkg_name = crate_dir.name
+        crate_manifest = crate_dir / "Cargo.toml"
+        if snapshot_is_file(crate_manifest):
+            m = CARGO_TOML_PACKAGE_NAME_RE.search(snapshot_read_text(crate_manifest))
+            if m:
+                pkg_name = m.group(1)
 
-        if not crates_with_drills:
-            return
+        crates_with_drills.append(
+            (crate_dir.name, pkg_name, drill_files, _drill_test_target_name(crate_dir))
+        )
 
-        # Pre-build test binaries once into the shared target-dir so the
-        # per-drill stub loop only executes already-compiled test binaries.
+    if not crates_with_drills:
+        return
+
+    prebuild_groups: Dict[Optional[str], List[str]] = {}
+    for _, pkg_name, _, test_target in crates_with_drills:
+        prebuild_groups.setdefault(test_target, []).append(pkg_name)
+
+    for test_target, pkg_names in prebuild_groups.items():
         prebuild_cmd = ["cargo", "test"]
         if has_lockfile:
             prebuild_cmd.append("--locked")
-        prebuild_cmd.extend(
-            [
-                "--manifest-path",
-                str(tmp_manifest),
-                "--target-dir",
-                str(shared_target_dir),
-            ]
-        )
-        if selected_crate_names is not None:
-            for _, pkg_name, _ in crates_with_drills:
-                prebuild_cmd.extend(["-p", pkg_name])
-        else:
-            prebuild_cmd.append("--workspace")
+        prebuild_cmd.extend(["--manifest-path", str(staging_manifest), "--target-dir", str(shared_target_dir)])
+        for pkg_name in pkg_names:
+            prebuild_cmd.extend(["-p", pkg_name])
+        if test_target is not None:
+            prebuild_cmd.extend(["--test", test_target])
         prebuild_cmd.append("--no-run")
         try:
             prebuild_proc = subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
-            scope_desc = "scoped `cargo test --no-run`" if selected_crate_names is not None else "workspace `cargo test --workspace --no-run`"
+            scope_desc = "scoped `cargo test --no-run`" if selected_crate_names is not None else "workspace `cargo test --no-run`"
             errors.append(
                 f"exercises: drill-stub-rejection lint: pre-building {scope_desc} timed out after 600s"
             )
@@ -348,11 +375,12 @@ def verify_drill_stub_rejection_for_crates(
             )
             return
 
-        for crate_dir_name, pkg_name, drill_files in crates_with_drills:
-            _run_crate_drill_stub_rejection(
-                tmp_manifest, shared_target_dir, has_lockfile,
-                crate_dir_name, pkg_name, drill_files, errors, verbose=verbose,
-            )
+    for crate_dir_name, pkg_name, drill_files, test_target in crates_with_drills:
+        _run_crate_drill_stub_rejection(
+            staging_manifest, shared_target_dir, has_lockfile,
+            crate_dir_name, pkg_name, drill_files, errors,
+            test_target=test_target, verbose=verbose,
+        )
 
 
 def _run_crate_drill_stub_rejection(
@@ -364,6 +392,7 @@ def _run_crate_drill_stub_rejection(
     drill_files: List[pathlib.Path],
     errors: List[str],
     *,
+    test_target: Optional[str] = None,
     verbose: bool = False,
 ) -> None:
     cmd = ["cargo", "test"]
@@ -372,9 +401,13 @@ def _run_crate_drill_stub_rejection(
     cmd.extend([
         "--manifest-path", str(tmp_manifest),
         "--target-dir", str(shared_target_dir),
-        "-p", pkg_name, "drills_compile_and_pass",
+        "-p", pkg_name,
     ])
+    if test_target is not None:
+        cmd.extend(["--test", test_target])
+    cmd.append("drills_compile_and_pass")
     for df in drill_files:
+        orig_stat = df.stat()
         original = snapshot_read_text(df)
         stub = "#![no_std]\n" if ACTIVE_NO_STD_RE.search(original) else "fn main() {}\n"
         try:
@@ -421,6 +454,7 @@ def _run_crate_drill_stub_rejection(
                 )
         finally:
             df.write_text(original, encoding="utf-8")
+            os.utime(df, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
 
 
 def verify_drill_stub_rejection(

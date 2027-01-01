@@ -152,6 +152,114 @@ class TestLevel20VerifierSupport(unittest.TestCase):
             self.assertIn("ex-20-network-edge", captured_cmds[0])
             self.assertNotIn("ex-01-ownership", captured_cmds[0])
             self.assertNotIn("--workspace", captured_cmds[0])
+            self.assertEqual(
+                captured_cmds[0][-3:],
+                ["--", "--skip", "drill_harness_self_checks"],
+            )
+
+    def test_drill_stub_rejection_uses_deterministic_staging_and_test_drills_flag(self) -> None:
+        from verifier.exercise_checks.cross_level_drill import (
+            verify_drill_stub_rejection_for_crates,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            crate = ex_dir / "ex-20-network-edge"
+            (crate / "drills").mkdir(parents=True)
+            (crate / "tests").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-20-network-edge"]\n', encoding="utf-8"
+            )
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "ex-20-network-edge"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate / "tests" / "drills.rs").write_text(
+                "#[test] fn drills_compile_and_pass() {}\n", encoding="utf-8"
+            )
+            (crate / "drills" / "01_demo.rs").write_text(
+                "pub fn ok() -> u32 { 1 }\n", encoding="utf-8"
+            )
+
+            captured_cmds: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                captured_cmds.append(list(cmd))
+                if "--no-run" in cmd:
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                return mock.Mock(
+                    returncode=101,
+                    stdout="FAIL [01_demo.rs]: stub rejected\n",
+                    stderr="",
+                )
+
+            errors: list[str] = []
+            with mock.patch("subprocess.run", side_effect=fake_run):
+                verify_drill_stub_rejection_for_crates(
+                    root, errors, selected_crate_names={"ex-20-network-edge"}
+                )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(captured_cmds), 2)
+            expected_manifest = str(
+                root / "exercises" / "target" / "drill-stub-staging" / "exercises" / "Cargo.toml"
+            )
+            for cmd in captured_cmds:
+                self.assertIn(expected_manifest, cmd)
+                test_idx = cmd.index("--test")
+                self.assertEqual(cmd[test_idx + 1], "drills")
+
+    def test_scoped_registered_guards_parallel_pool_preserves_deterministic_order(self) -> None:
+        from verifier.cli import scoped_level_phase
+        from verifier.cli.guard_registry import RepoGuardSpec
+
+        fake_specs = (
+            RepoGuardSpec("g0", lambda _r, errs: errs.append("exercises/ex-20-network-edge/src/a.rs:1: err0")),
+            RepoGuardSpec("g1", lambda _r, errs: errs.append("exercises/ex-20-network-edge/src/b.rs:1: err1")),
+            RepoGuardSpec("g2", lambda _r, errs: errs.append("exercises/ex-20-network-edge/src/c.rs:1: err2")),
+        )
+
+        class ReverseFakePool:
+            def imap_unordered(self, fn, iterable, chunksize=1):
+                # Return results in reverse index order to prove deterministic reassembly.
+                items = [fn(i) for i in iterable]
+                return reversed(items)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            seq_errors: list[str] = []
+            par_errors: list[str] = []
+            with (
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_no_option_unwrap_or_default_in_typestate_builders",
+                ),
+                mock.patch.object(scoped_level_phase, "_FORK_SCOPED_GUARD_SPECS", fake_specs),
+                mock.patch.object(scoped_level_phase, "_FORK_SCOPED_GUARD_CTX", (root, {}, {})),
+                mock.patch(
+                    "verifier.cli.guard_registry.iter_guards_for_levels",
+                    return_value=fake_specs,
+                ),
+            ):
+                scoped_level_phase._run_scoped_level06_parity_guards(
+                    root,
+                    [],
+                    {"level-20"},
+                    {"ex-20-network-edge"},
+                    seq_errors,
+                    pool=None,
+                )
+                scoped_level_phase._run_scoped_level06_parity_guards(
+                    root,
+                    [],
+                    {"level-20"},
+                    {"ex-20-network-edge"},
+                    par_errors,
+                    pool=ReverseFakePool(),
+                )
+            self.assertEqual(par_errors, seq_errors)
+            self.assertEqual(len(par_errors), 3)
 
 
 if __name__ == "__main__":

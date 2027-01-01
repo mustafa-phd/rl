@@ -162,7 +162,11 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         Err(CloudDrillError::ExpirationTooLong)
     );
 
-    // Temporal validity window: before issued_at and at/after expires_at
+    // Temporal validity window: inclusive start boundary now == issued_at succeeds,
+    // while before issued_at and at/after expires_at fail with PresignedExpired
+    let at_issued = check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 100)
+        .expect("inclusive start boundary now == issued_at must succeed");
+    assert_eq!(at_issued.authorized_key(), "a/b.pdf");
     assert_eq!(
         check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 99),
         Err(CloudDrillError::PresignedExpired)
@@ -179,7 +183,8 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
 }
 
 fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner, sha: &str) {
-    // CR/LF/NUL injection in signed fields must be rejected
+    // CR/LF/NUL injection in signed fields or target_* fields must be rejected
+    let clean = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
     for (method, bucket, key, hash) in [
         ("GET\r\n", "docs", "a/b.pdf", sha),
         ("GET", "docs\n", "a/b.pdf", sha),
@@ -189,6 +194,16 @@ fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner
         let injected = signer.sign(method, bucket, key, hash, 100, 1_000);
         assert_eq!(
             check_s3_presigned_scope(signer, &injected, method, bucket, key, hash, 500),
+            Err(CloudDrillError::InvalidInput)
+        );
+        // Clean signed request paired with injected target_* must also fail with InvalidInput
+        assert_eq!(
+            check_s3_presigned_scope(signer, &clean, method, bucket, key, hash, 500),
+            Err(CloudDrillError::InvalidInput)
+        );
+        // Injected signed request paired with clean target_* must also fail with InvalidInput
+        assert_eq!(
+            check_s3_presigned_scope(signer, &injected, "GET", "docs", "a/b.pdf", sha, 500),
             Err(CloudDrillError::InvalidInput)
         );
     }
