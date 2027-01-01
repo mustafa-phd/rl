@@ -183,7 +183,7 @@ fn l8_companion_crate_parity_and_expanded_snippets() {
 
     // Parity with `level_08_performance` companion crate APIs.
     assert_eq!(sum_squares(&[1, 2, 3, 4]), 30);
-    let arena = BumpArena::with_capacity(64);
+    let arena = BumpArena::try_with_capacity(64).expect("64B arena");
     let slice = arena
         .alloc_bytes(b"hot-path", 1)
         .expect("arena fits 8 bytes");

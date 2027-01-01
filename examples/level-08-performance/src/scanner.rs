@@ -63,7 +63,7 @@ impl TokenSpan {
     /// يعيد `None` بدل `panic!` إذا مرّر المستدعي مخزنًا مبتورًا أو غير مطابق للشريط.
     #[inline]
     pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
-        let extra_offset = usize::from(matches!(self.kind, TokenKind::String));
+        let extra_offset = usize::from(matches!(self.kind(), TokenKind::String));
         self.checked_slice_with_offset(input, extra_offset)
     }
 
@@ -71,7 +71,7 @@ impl TokenSpan {
     #[inline]
     pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<Token<'a>> {
         Some(Token {
-            kind: self.kind,
+            kind: *self.kind(),
             pos: self.pos(),
             slice: self.slice(input)?,
         })

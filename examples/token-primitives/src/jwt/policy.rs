@@ -347,7 +347,7 @@ pub fn validate_jwt_header_ref(
         header.kid(),
         header.jku(),
         header.x5u(),
-        header.crit.as_deref(),
+        header.crit(),
         policy,
     )
 }

@@ -14,7 +14,7 @@ mod span_tape;
 #[forbid(unsafe_code)]
 pub mod utf8;
 
-pub use arena::{BumpArena, alloc_from};
+pub use arena::{ArenaError, BumpArena, alloc_from};
 pub(crate) use span_tape::{SliceTapeSink, SliceTokenBuilder};
 pub use span_tape::{SpanEntry, SpanSink, SpanTape};
 

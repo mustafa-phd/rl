@@ -217,7 +217,7 @@ use level_08_performance::BumpArena;
 
 #[test]
 fn demo_bump_arena() {
-    let mut arena = BumpArena::with_capacity(64);
+    let mut arena = BumpArena::try_with_capacity(64).expect("64-byte arena fits in memory");
     let first = arena.alloc(10u64).unwrap();
     let second = arena.alloc(20u32).unwrap();
     let raw = arena.alloc_bytes(b"hdr", 8).unwrap();
@@ -231,7 +231,8 @@ fn demo_bump_arena() {
 }
 ```
 
-تعمل سلامة `BumpArena` على ثلاثة ثوابت متكاملة:
+تعمل سلامة `BumpArena` على أربعة ثوابت متكاملة:
+- **بناء قابل للفشل بلا ذعر (`try_with_capacity`):** يُعيد `Result<BumpArena, ArenaError>` فيرفض السعات التي تتجاوز `isize::MAX` بـ `ArenaError::CapacityOverflow` وفشل التخصيص بـ `ArenaError::AllocationFailed` بدل إطلاق `panic!` في شيفرة المكتبة.
 - **`&self` في `alloc` و`alloc_bytes`:** يسمح بوجود مراجع حصرية متزامنة (`first` و`second` و`raw`) من الساحة نفسها لأن كل تخصيص يقتطع نطاقًا منفصلًا عبر `NonNull<u8>` و`Cell<usize>` دون إعادة وسم المخزن الكامل (`Stacked Borrows` / `Tree Borrows`)، كما يُبقي `Cell` الساحة `!Sync` لمنع سباق البيانات.
 - **محاذاة العنوان الفعلي وحماية الفيضان:** تحسب الساحة حشو المحاذاة عبر `align_offset` على عنوان الذاكرة الحقيقي مع `checked_add` وفحص `is_power_of_two()`، وتتعامل مع الأنواع عديمة الحجم دون استهلاك أي بايت.
 - **منع تسريب الهدّامات و`Use-After-Reset`:** يقيّد `T: Copy` التخصيص بأنواع بلا `Drop`، بينما يشترط `reset(&mut self)` مرجعًا حصريًا فيرفض المترجم استدعاءه ما دام أي مرجع مخصّص حيًّا (`E0502`). *(التنفيذ الذاتي الكامل موجود في الملحق أدناه).*

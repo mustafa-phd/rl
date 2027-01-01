@@ -38,40 +38,40 @@ where
     u64::deserialize(deserializer).map(Some)
 }
 
-/// ترويسة `JWT`/`JWS` مستعارة تُفك على المكدس دون تخصيص كومة على الترويسات الصالحة غير المهروبة.
+/// ترويسة `JWT`/`JWS` مستعارة مختومة الحقول تُفك على المكدس دون تخصيص كومة على الترويسات الصالحة غير المهروبة.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JwtHeaderRef<'a> {
     #[serde(borrow, deserialize_with = "deserialize_borrowed_str")]
-    pub alg: Cow<'a, str>,
+    alg: Cow<'a, str>,
     #[serde(
         default,
         borrow,
         deserialize_with = "deserialize_non_null_borrowed_str",
         skip_serializing_if = "Option::is_none"
     )]
-    pub typ: Option<Cow<'a, str>>,
+    typ: Option<Cow<'a, str>>,
     #[serde(
         default,
         borrow,
         deserialize_with = "deserialize_non_null_borrowed_str",
         skip_serializing_if = "Option::is_none"
     )]
-    pub kid: Option<Cow<'a, str>>,
+    kid: Option<Cow<'a, str>>,
     #[serde(
         default,
         borrow,
         deserialize_with = "deserialize_non_null_borrowed_str",
         skip_serializing_if = "Option::is_none"
     )]
-    pub jku: Option<Cow<'a, str>>,
+    jku: Option<Cow<'a, str>>,
     #[serde(
         default,
         borrow,
         deserialize_with = "deserialize_non_null_borrowed_str",
         skip_serializing_if = "Option::is_none"
     )]
-    pub x5u: Option<Cow<'a, str>>,
+    x5u: Option<Cow<'a, str>>,
     /// قائمة معاملات الترويسة الحرجة وفق RFC 7515 §4.1.11 (تُرفض أي قيمة غير مدعومة أو فارغة أو `null`).
     #[serde(
         default,
@@ -79,10 +79,41 @@ pub struct JwtHeaderRef<'a> {
         deserialize_with = "deserialize_non_null_borrowed_crit",
         skip_serializing_if = "Option::is_none"
     )]
-    pub crit: Option<Vec<Cow<'a, str>>>,
+    crit: Option<Vec<Cow<'a, str>>>,
 }
 
 impl<'a> JwtHeaderRef<'a> {
+    /// ينشئ ترويسة `JWT` مستعارة غير قابلة للتعديل بعد البناء مع رفض `alg` الفارغ أو قائمة `crit` الفارغة.
+    pub fn try_new(
+        alg: Cow<'a, str>,
+        typ: Option<Cow<'a, str>>,
+        kid: Option<Cow<'a, str>>,
+        jku: Option<Cow<'a, str>>,
+        x5u: Option<Cow<'a, str>>,
+        crit: Option<Vec<Cow<'a, str>>>,
+    ) -> Result<Self, JwtError> {
+        if alg.is_empty() {
+            return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+                "",
+            )));
+        }
+        if let Some(ref crit_list) = crit
+            && crit_list.is_empty()
+        {
+            return Err(JwtError::UnsupportedCriticalHeader(
+                InlineLabel::from_str_trunc("[]"),
+            ));
+        }
+        Ok(Self {
+            alg,
+            typ,
+            kid,
+            jku,
+            x5u,
+            crit,
+        })
+    }
+
     /// يعير حقل `alg`.
     pub fn alg(&self) -> &str {
         self.alg.as_ref()
@@ -106,6 +137,11 @@ impl<'a> JwtHeaderRef<'a> {
     /// يعير حقل `x5u` إن وُجد.
     pub fn x5u(&self) -> Option<&str> {
         self.x5u.as_deref()
+    }
+
+    /// يعير شريحة معاملات الترويسة الحرجة `crit` إن وُجدت دون تخصيص.
+    pub fn crit(&self) -> Option<&[Cow<'a, str>]> {
+        self.crit.as_deref()
     }
 }
 
@@ -331,7 +367,7 @@ impl SafeJwtHeader {
             header.kid(),
             header.jku(),
             header.x5u(),
-            header.crit.as_deref(),
+            header.crit(),
         )
     }
 
@@ -506,7 +542,7 @@ mod tests {
         let header_json = format!(r#"{{"alg":"HS256","crit":[{crit_json}]}}"#);
         let header: JwtHeaderRef<'_> = serde_json::from_str(&header_json)
             .expect("JwtHeaderRef must deserialize >16 crit entries");
-        let crit = header.crit.expect("crit field must be present");
+        let crit = header.crit().expect("crit field must be present");
         assert_eq!(crit.len(), 24);
         assert_eq!(crit[0].as_ref(), "c00");
         assert_eq!(crit[23].as_ref(), "c23");

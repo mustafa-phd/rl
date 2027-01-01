@@ -5,10 +5,20 @@ fn span_entry_layout_accessors_and_checked_slice_bounds() {
     assert_eq!(std::mem::size_of::<SpanEntry<u8>>(), 24);
 
     let entry = SpanEntry::new(7u8, 2, 4);
-    assert_eq!(entry.kind, 7u8);
+    assert_eq!(entry.kind(), &7u8);
     assert_eq!(entry.pos(), 2);
     assert_eq!(entry.len(), 4);
     assert!(!entry.is_empty());
+
+    // `SliceTapeSink` يستخدم `PhantomData<fn() -> K>` فلا يقيّد `Send`/`Sync` بالنوع `K` حتى لو كان `Rc<u8>`.
+    rl_test_utils::assert_send_sync::<
+        SliceTapeSink<
+            'static,
+            std::rc::Rc<u8>,
+            u8,
+            fn(&'static [u8], std::rc::Rc<u8>, usize, usize) -> u8,
+        >,
+    >();
 
     let empty = SpanEntry::new(0u8, 3, 0);
     assert!(empty.is_empty());

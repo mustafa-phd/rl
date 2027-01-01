@@ -1,10 +1,10 @@
 //! شريط إزاحات مسطّح خالٍ من مدد الصلاحية ومصارف صفرية الكلفة (`SpanEntry`, `SpanTape`, `SpanSink`).
 
 /// مدخل شريط مسطّح خالٍ من مدد الصلاحية (`Lifetime-Free Span Entry`) لإعادة استخدام المتجه بصفر تخصيصات.
-/// حجمه 24 بايت على 64-بت؛ حقلا `pos` و`len` خاصّان وتوفّر [`Self::checked_slice_with_offset`] قصًّا محميًا.
+/// حجمه 24 بايت على 64-بت؛ جميع حقوله (`kind`، `pos`، `len`) خاصّة وتوفّر [`Self::checked_slice_with_offset`] قصًّا محميًا.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpanEntry<K> {
-    pub kind: K,
+    kind: K,
     pos: usize,
     len: usize,
 }
@@ -17,6 +17,12 @@ impl<K> SpanEntry<K> {
     #[inline]
     pub(crate) const fn new(kind: K, pos: usize, len: usize) -> Self {
         Self { kind, pos, len }
+    }
+
+    /// فئة الرمز المخزّنة في هذا المدخل.
+    #[inline]
+    pub const fn kind(&self) -> &K {
+        &self.kind
     }
 
     /// إزاحة بداية المدخل بالبايت داخل شريحة المدخل الأصلية.
@@ -98,7 +104,7 @@ pub(crate) struct SliceTapeSink<'a, K, T, F> {
     input: &'a [u8],
     tape: Vec<T>,
     build: F,
-    _kind: std::marker::PhantomData<K>,
+    _kind: std::marker::PhantomData<fn() -> K>,
 }
 
 impl<'a, K, T, F> SliceTapeSink<'a, K, T, F>

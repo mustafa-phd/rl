@@ -1,7 +1,7 @@
 //! اختبارات شاملة لمخصّص الساحة [`BumpArena`]: التخصيصات المتزامنة، المحاذاة الحقيقية،
 //! الأنواع عديمة الحجم (`ZST`)، رفض المحاذاة غير الصالحة، نفاد السعة، وإعادة الضبط (`reset`).
 
-use level_08_performance::BumpArena;
+use level_08_performance::{ArenaError, BumpArena};
 
 #[repr(align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +16,7 @@ struct AlignedZst;
 
 #[test]
 fn multiple_simultaneous_mutable_allocations_are_disjoint() {
-    let arena = BumpArena::with_capacity(128);
+    let arena = BumpArena::try_with_capacity(128).expect("128B arena");
 
     let a = arena.alloc(10u64).expect("first u64");
     let b = arena.alloc(20u32).expect("second u32");
@@ -37,7 +37,7 @@ fn multiple_simultaneous_mutable_allocations_are_disjoint() {
 
 #[test]
 fn real_pointer_alignment_holds_across_mixed_types_and_bytes() {
-    let arena = BumpArena::with_capacity(512);
+    let arena = BumpArena::try_with_capacity(512).expect("512B arena");
 
     let b1 = arena.alloc(1u8).unwrap();
     let v16 = arena.alloc(0x1234u16).unwrap();
@@ -78,7 +78,7 @@ fn real_pointer_alignment_holds_across_mixed_types_and_bytes() {
 
 #[test]
 fn invalid_and_overflowing_alignments_return_none_without_panicking() {
-    let arena = BumpArena::with_capacity(64);
+    let arena = BumpArena::try_with_capacity(64).expect("64B arena");
     let before = arena.used();
 
     assert!(arena.alloc_bytes(b"abc", 0).is_none());
@@ -96,7 +96,7 @@ fn invalid_and_overflowing_alignments_return_none_without_panicking() {
 #[test]
 fn zst_and_empty_slices_consume_zero_bytes_and_respect_alignment() {
     // حتى مع سعة 0 يجب أن ينجح تخصيص ZST والشرائح الفارغة
-    let empty_arena = BumpArena::with_capacity(0);
+    let empty_arena = BumpArena::try_with_capacity(0).expect("0B arena");
     let u = empty_arena.alloc(()).expect("unit ZST on 0-cap arena");
     let z = empty_arena
         .alloc(AlignedZst)
@@ -114,7 +114,7 @@ fn zst_and_empty_slices_consume_zero_bytes_and_respect_alignment() {
     assert!(empty_arena.alloc(1u8).is_none());
 
     // وحتى عندما تكون الساحة ممتلئة بالكامل يجب أن ينجح تخصيص ZST
-    let full = BumpArena::with_capacity(4);
+    let full = BumpArena::try_with_capacity(4).expect("4B arena");
     let _ = full.alloc_bytes(&[1, 2, 3, 4], 1).unwrap();
     assert_eq!(full.remaining(), 0);
     assert!(full.alloc(1u8).is_none());
@@ -124,7 +124,7 @@ fn zst_and_empty_slices_consume_zero_bytes_and_respect_alignment() {
 
 #[test]
 fn capacity_exhaustion_and_reset_reuse_backing_storage() {
-    let mut arena = BumpArena::with_capacity(16);
+    let mut arena = BumpArena::try_with_capacity(16).expect("16B arena");
     assert_eq!(arena.capacity(), 16);
     assert_eq!(arena.used(), 0);
     assert_eq!(arena.remaining(), 16);
@@ -154,7 +154,7 @@ fn capacity_exhaustion_and_reset_reuse_backing_storage() {
 fn bump_arena_is_send() {
     rl_test_utils::assert_send::<BumpArena>();
 
-    let arena = BumpArena::with_capacity(32);
+    let arena = BumpArena::try_with_capacity(32).expect("32B arena");
     let moved_sum = std::thread::spawn(move || {
         let x = arena.alloc(21u64).unwrap();
         let y = arena.alloc(21u64).unwrap();
@@ -209,4 +209,26 @@ fn alloc_from_slice_supports_simultaneous_aligned_and_zst_allocations() {
     assert_eq!(*u, ());
     assert!(rem.is_empty());
     assert!(rest.len() < 160);
+}
+
+#[test]
+fn try_with_capacity_rejects_overflow_without_panicking() {
+    let over_isize = (isize::MAX as usize) + 1;
+    assert_eq!(
+        BumpArena::try_with_capacity(over_isize).err(),
+        Some(ArenaError::CapacityOverflow {
+            requested: over_isize,
+        })
+    );
+    assert_eq!(
+        BumpArena::try_with_capacity(usize::MAX).err(),
+        Some(ArenaError::CapacityOverflow {
+            requested: usize::MAX,
+        })
+    );
+    let err_msg = ArenaError::CapacityOverflow {
+        requested: usize::MAX,
+    }
+    .to_string();
+    assert!(!err_msg.is_empty());
 }
