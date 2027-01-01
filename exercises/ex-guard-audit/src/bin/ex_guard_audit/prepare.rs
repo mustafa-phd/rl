@@ -48,11 +48,11 @@ pub(super) fn parse_lenient_for_ast(
 }
 
 pub(super) fn prepare_batch_requests<'a>(
-    requests: &'a [JsonValue<'a>],
+    requests: &[&'a JsonValue<'a>],
     crates_needing_ctx: &HashSet<&str>,
 ) -> Result<Vec<PreparedRequest<'a>>, String> {
     let mut prepared = Vec::with_capacity(requests.len());
-    for req in requests {
+    for &req in requests {
         let id = req
             .get("id")
             .and_then(JsonValue::as_str)

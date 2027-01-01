@@ -9,9 +9,7 @@ Enforces four permanent invariants across `exercises/`:
    `with_dual_owner_scope`, `with_owner_scope_and_saved`).
 3. No `.ident.to_string()` calls under `exercises/ex-ast-core/src/` or
    `exercises/ex-guard-audit/src/` outside `exercises/ex-ast-core/src/shared/ident.rs`;
-   callers must use zero-alloc `ex_ast_core::shared` ident helpers (`with_raw_ident`,
-   `with_stripped_ident`, `ident_eq_raw`, `ident_in_raw`, `ident_in_string_set`,
-   `push_ident`, `push_stripped_ident`, or explicit `ident_to_owned`).
+   callers must use zero-alloc `ex_ast_core::shared` ident helpers.
 4. Every quoted repo-relative path (`examples/...`, `exercises/...`, `capstones/...`,
    `level-NN-.../...` ending in `.rs`, `.md`, or `.toml`) inside
    `exercises/ex-{ast-core,guard-audit,guard-kit}/tests/**/*.rs` must exist on disk.
@@ -20,10 +18,10 @@ Enforces four permanent invariants across `exercises/`:
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import List, Tuple
 
 from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
     count_inline_cfg_test_lines_via_audit,
     get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
@@ -56,12 +54,40 @@ _GUARD_TEST_PATH_PREFIXES = (
     "exercises/ex-guard-audit/tests/",
     "exercises/ex-guard-kit/tests/",
 )
-_WAVE_TEST_FILENAME_RE = re.compile(r"^wave.*\.rs$", re.IGNORECASE)
-_MANUAL_SCOPE_TOKEN_RE = re.compile(r"\b(?:enter_scope|leave_scope)\b")
-_IDENT_TO_STRING_RE = re.compile(r"\.\s*ident\s*\.\s*to_string\s*\(\s*\)", re.S)
-_GUARD_TEST_REPO_PATH_RE = re.compile(
-    r'"((?:examples|exercises|capstones|level-\d{2}-[^"/\s]+)/[^"\s]+\.(?:rs|md|toml))"'
-)
+_REPO_PATH_ROOTS = ("examples/", "exercises/", "capstones/")
+_REPO_PATH_EXTS = (".rs", ".md", ".toml")
+
+
+def _is_repo_relative_path_candidate(val: str) -> bool:
+    if not val or any(ch.isspace() or ch == '"' for ch in val):
+        return False
+    if not val.endswith(_REPO_PATH_EXTS):
+        return False
+    if val.startswith(_REPO_PATH_ROOTS):
+        return "/" in val[val.index("/") + 1 :] or val.count("/") >= 1
+    if val.startswith("level-") and len(val) > 9 and val[6:8].isdigit() and val[8] == "-":
+        slash = val.find("/")
+        return slash > 9 and slash + 1 < len(val)
+    return False
+
+
+def _extract_quoted_repo_paths(lit_text: str) -> List[Tuple[int, str]]:
+    """Extract `(rel_offset, repo_path)` pairs from quoted substrings inside a Rust literal."""
+    results: List[Tuple[int, str]] = []
+    idx = 0
+    n = len(lit_text)
+    while idx < n:
+        q1 = lit_text.find('"', idx)
+        if q1 == -1:
+            break
+        q2 = lit_text.find('"', q1 + 1)
+        if q2 == -1:
+            break
+        candidate = lit_text[q1 + 1 : q2]
+        if _is_repo_relative_path_candidate(candidate):
+            results.append((q1, candidate))
+        idx = q2 + 1
+    return results
 
 
 def _ex_guard_audit_harnesses_disabled(repo_root: pathlib.Path) -> Tuple[bool, bool]:
@@ -98,8 +124,9 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
     for rs_path in sorted(snapshot_iter_rs_files(exercises_dir)):
         rel_posix = snapshot_rel_posix(rs_path, repo_root)
         rel_parts = pathlib.PurePosixPath(rel_posix).parts
+        lower_name = rs_path.name.lower()
 
-        if "tests" in rel_parts and _WAVE_TEST_FILENAME_RE.match(rs_path.name):
+        if "tests" in rel_parts and lower_name.startswith("wave") and lower_name.endswith(".rs"):
             errors.append(
                 f"{rel_posix}: wave-numbered test file is forbidden under exercises/**/tests/; "
                 "place tests in a topic-grouped regression suite (<= 600 SLOC)."
@@ -139,32 +166,35 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
         if not has_scope_token and not has_ident_to_string and not has_test_path_hint:
             continue
 
-        lex = lex_rust2024_via_audit(text)
-        if has_scope_token:
-            for match in _MANUAL_SCOPE_TOKEN_RE.finditer(lex.masked_code):
-                line_no = line_number_at(text, match.start())
-                errors.append(
-                    f"{rel_posix}:{line_no}: forbidden manual `{match.group(0)}` outside "
-                    f"`{_ALLOWED_SCOPE_FILE}`; use RAII scope guards (`in_scope`, `push_scope`, "
-                    "`with_owner_scope`, `with_dual_owner_scope`, `with_owner_scope_and_saved`)."
-                )
-        if has_ident_to_string:
-            for match in _IDENT_TO_STRING_RE.finditer(lex.masked_code):
-                line_no = line_number_at(text, match.start())
-                errors.append(
-                    f"{rel_posix}:{line_no}: forbidden `.ident.to_string()` outside "
-                    f"`{_ALLOWED_IDENT_TO_STRING_FILE}`; use zero-alloc `ex_ast_core::shared` "
-                    "ident helpers (`with_raw_ident`, `with_stripped_ident`, `ident_eq_raw`, "
-                    "`ident_in_raw`, `ident_in_string_set`, `push_ident`, `push_stripped_ident`, "
-                    "or explicit `ident_to_owned`)."
-                )
+        if has_scope_token or has_ident_to_string:
+            for finding in audit_ast_checks_via_audit(
+                text, ("guard_hygiene_extra",), skip_cfg_test=False
+            ):
+                kind = str(finding.get("kind", ""))
+                line_no = int(finding.get("line", 1))
+                if has_scope_token and kind == "manual_scope_token":
+                    tok = str(finding.get("item_name", "enter_scope"))
+                    errors.append(
+                        f"{rel_posix}:{line_no}: forbidden manual `{tok}` outside "
+                        f"`{_ALLOWED_SCOPE_FILE}`; use RAII scope guards (`in_scope`, `push_scope`, "
+                        "`with_owner_scope`, `with_dual_owner_scope`, `with_owner_scope_and_saved`)."
+                    )
+                elif has_ident_to_string and kind == "ident_to_string":
+                    errors.append(
+                        f"{rel_posix}:{line_no}: forbidden `.ident.to_string()` outside "
+                        f"`{_ALLOWED_IDENT_TO_STRING_FILE}`; use zero-alloc `ex_ast_core::shared` "
+                        "ident helpers (`with_raw_ident`, `with_stripped_ident`, `ident_eq_raw`, "
+                        "`ident_in_raw`, `ident_in_string_set`, `push_ident`, `push_stripped_ident`, "
+                        "or explicit `ident_to_owned`)."
+                    )
+
         if has_test_path_hint:
+            lex = lex_rust2024_via_audit(text)
             for lit_start, lit_end in lex.literal_spans:
                 lit_text = text[lit_start:lit_end]
-                for path_match in _GUARD_TEST_REPO_PATH_RE.finditer(lit_text):
-                    ref_rel = path_match.group(1)
+                for rel_off, ref_rel in _extract_quoted_repo_paths(lit_text):
                     if not snapshot_is_file(repo_root / ref_rel):
-                        line_no = line_number_at(text, lit_start + path_match.start())
+                        line_no = line_number_at(text, lit_start + rel_off)
                         errors.append(
                             f"{rel_posix}:{line_no}: stale repo-relative path `{ref_rel}` "
                             "does not exist on disk."

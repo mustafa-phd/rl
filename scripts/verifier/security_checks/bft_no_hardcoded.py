@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import pathlib
 from typing import List
-from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text
 
-from .no_hardcoded_past import _BFT_HARDCODED_SAFETY_FIELD_RE, _BFT_HARDCODED_SAFETY_LET_RE
+from verifier.rust_audit import audit_ast_checks_via_audit
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
+    snapshot_is_dir,
+    snapshot_iter_rs_entries,
+    snapshot_read_text,
+)
 
 
 def verify_bft_no_hardcoded_safety_preserved(
@@ -36,13 +40,13 @@ def verify_bft_no_hardcoded_safety_preserved(
             raw_text = snapshot_read_text(rs_file)
             if "safety_preserved" not in raw_text:
                 continue
-            non_test = strip_cfg_test_via_audit(raw_text)
-            masked = lex_rust2024_via_audit(non_test).masked_code
-            for pat in (_BFT_HARDCODED_SAFETY_FIELD_RE, _BFT_HARDCODED_SAFETY_LET_RE):
-                for m in pat.finditer(masked):
-                    line_no = masked.count("\n", 0, m.start()) + 1
+            for finding in audit_ast_checks_via_audit(
+                raw_text, ["hardcoded_past_and_router"], skip_cfg_test=True
+            ):
+                if finding.get("kind") == "bft_hardcoded_safety_preserved":
+                    line_no = int(finding.get("line", 1) or 1)
                     errors.append(
                         f"{rel_posix}:{line_no}: bft-safety-honesty lint: hardcoded literal "
-                        f"`safety_preserved: true` in non-test production code; compute safety "
-                        f"via a real invariant check (e.g. `self.check_safety(...)`) instead"
+                        "`safety_preserved: true` in non-test production code; compute safety "
+                        "via a real invariant check (e.g. `self.check_safety(...)`) instead"
                     )

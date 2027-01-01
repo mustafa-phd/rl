@@ -9,8 +9,6 @@ from verifier.snapshot import get_active_snapshot, snapshot_is_file, snapshot_re
 
 from .basic_syntax_reteach_rule import CARGO_TOML_PACKAGE_NAME_RE
 from .code_block import is_fence_close, parse_fence_open
-from .constants_and_patterns import TEST_ATTR_NAME_RE
-from .is_miri_compile import FN_QUALIFIER_WORDS
 
 LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
     "authority-primitives",
@@ -23,106 +21,6 @@ LEVEL06_SHARED_CRATE_HINTS: Tuple[str, ...] = (
     "token-primitives",
     "ttl-store",
 )
-
-
-def has_test_attribute(
-    code: str,
-    decl_start: int,
-    literal_ranges: List[Tuple[int, int]],
-) -> bool:
-    """Return True if the function declaration at `decl_start` is preceded by a `#[test]` attribute."""
-    def _in_literal(pos: int) -> bool:
-        for start, end in literal_ranges:
-            if start <= pos < end:
-                return True
-            if start > pos:
-                break
-        return False
-
-    idx = decl_start
-    while idx > 0:
-        while idx > 0 and code[idx - 1].isspace():
-            idx -= 1
-        if idx == 0:
-            break
-
-        if code[idx - 1] == "]":
-            depth = 1
-            scan = idx - 2
-            while scan >= 0 and depth > 0:
-                if not _in_literal(scan):
-                    if code[scan] == "]":
-                        depth += 1
-                    elif code[scan] == "[":
-                        depth -= 1
-                scan -= 1
-            if depth != 0:
-                break
-            open_bracket = scan + 1
-            hash_pos = open_bracket - 1
-            while hash_pos >= 0 and code[hash_pos].isspace():
-                hash_pos -= 1
-            if hash_pos < 0 or code[hash_pos] != "#":
-                break
-            attr_body = code[open_bracket + 1 : idx - 1]
-            if TEST_ATTR_NAME_RE.match(attr_body):
-                return True
-            idx = hash_pos
-            continue
-
-        if code[idx - 1] == ")":
-            depth = 1
-            scan = idx - 2
-            while scan >= 0 and depth > 0:
-                if not _in_literal(scan):
-                    if code[scan] == ")":
-                        depth += 1
-                    elif code[scan] == "(":
-                        depth -= 1
-                scan -= 1
-            if depth != 0:
-                break
-            before_paren = scan + 1
-            while before_paren > 0 and code[before_paren - 1].isspace():
-                before_paren -= 1
-            if (
-                before_paren >= 3
-                and code[before_paren - 3 : before_paren] == "pub"
-                and (
-                    before_paren == 3
-                    or not (code[before_paren - 4].isalnum() or code[before_paren - 4] == "_")
-                )
-            ):
-                idx = before_paren - 3
-                continue
-            break
-
-        if code[idx - 1] == '"':
-            matched_lit = None
-            for start, end in literal_ranges:
-                if end == idx:
-                    matched_lit = start
-                    break
-            if matched_lit is not None:
-                idx = matched_lit
-                continue
-            break
-
-        matched_qual = False
-        for kw in FN_QUALIFIER_WORDS:
-            kw_len = len(kw)
-            if idx >= kw_len and code[idx - kw_len : idx] == kw:
-                before = idx - kw_len - 1
-                if before < 0 or not (code[before].isalnum() or code[before] == "_"):
-                    idx -= kw_len
-                    matched_qual = True
-                    break
-        if matched_qual:
-            continue
-
-        break
-
-    return False
 
 
 def mask_spans(text: str, spans: List[Tuple[int, int]]) -> str:

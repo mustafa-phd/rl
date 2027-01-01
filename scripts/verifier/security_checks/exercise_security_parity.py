@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 import pathlib
-import re
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Set
 from verifier.core import (
     CANONICAL_PORT_REJECTION_VECTORS, EX05_ALG_NONE_WHITESPACE_VECTORS, EX05_JWKS_COOLDOWN_VECTORS,
     EX05_OIDC_AZP_TEMPORAL_VECTORS, EX09_TOKEN_LIFETIME_VECTORS, EX10_NOSTD_PARITY_VECTORS,
-    EX11_HARDENING_PARITY_VECTORS, TYPESTATE_LINT_ALLOW_FILE_RE, TYPESTATE_LINT_ALLOW_RE,
-    extract_fenced_blocks, parse_workspace_members, split_top_level_commas,
+    EX11_HARDENING_PARITY_VECTORS,
+    extract_fenced_blocks,
 )
 from verifier.core.rust_text_helpers import has_copy_or_clone, has_public_fields
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, classify_block, crate_id_for_rs_path, get_rust_symbol_index,
-    is_structural_only_rs_file, lex_rust2024_via_audit, run_ex_guard_audit_batch,
-    should_skip_block, strip_line_comments,
+    is_structural_only_rs_file, lex_rust2024_via_audit, should_skip_block,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files,
+    snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files,
+    snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve,
+)
 
 from .bounded_security_maps import verify_bounded_security_maps_guard
+from .exercise_parity_hygiene import (
+    ALLOWED_GLOBAL_ALLOC_FILE, REQUIRED_ALLOC_BUDGET_EXERCISES,
+    verify_examples_target_feature_safety, verify_no_contains_key_before_insert,
+    verify_single_global_alloc_harness,
+)
 from .level20_exercise_parity import verify_level20_exercise_security_parity
 from .plaintext_secret_guard import _verify_ex05_api_keys_parity, _verify_ex05_session_cookie_parity
 from .preauth_error_zero import (
@@ -27,8 +34,6 @@ from .preauth_error_zero import (
     _has_rust_fn_call_site, _read_rs_tree_text,
 )
 
-_RUST_PATH_ATTR_PREFIX_RE = re.compile(r"#\s*\[\s*path\s*=\s*")
-_RUST_QUOTED_PATH_RE = re.compile(r'"([^"]+)"')
 
 def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     """Return Rust-lexed masked code for `mmio.rs` plus any `#[path = "..."]` / `mmio_tests.rs` companion."""
@@ -38,10 +43,10 @@ def _read_ex10_mmio_masked_code(ex10_mmio: pathlib.Path) -> str:
     base_dir = snapshot_resolve(ex10_mmio.parent)
     seen: set[pathlib.Path] = {snapshot_resolve(ex10_mmio)}
     candidates: List[pathlib.Path] = []
-    for match in _RUST_PATH_ATTR_PREFIX_RE.finditer(mmio_masked):
-        quoted = _RUST_QUOTED_PATH_RE.match(mmio_text[match.end() :])
-        if quoted is not None:
-            candidates.append(ex10_mmio.parent / quoted.group(1))
+    sym_idx = get_rust_symbol_index(ex10_mmio)
+    for mod in sym_idx.mods:
+        if mod.path_attr:
+            candidates.append(ex10_mmio.parent / mod.path_attr)
     candidates.append(ex10_mmio.with_name("mmio_tests.rs"))
     for candidate in candidates:
         if not snapshot_is_file(candidate):
@@ -132,11 +137,6 @@ def _has_non_test_drop_impl(sym_idx: object, type_name: str) -> bool:
     )
 
 
-def _has_owned_param_type(params: str, ty_name: str) -> bool:
-    pat = re.compile(rf"(?:[A-Za-z_]\w*::)*{re.escape(ty_name)}")
-    return any(pat.fullmatch(re.sub(r"\s+", "", p.split(":", 1)[1])) for p in split_top_level_commas(params) if ":" in p)
-
-
 def _verify_wave42_raii_and_affine_leases(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -151,16 +151,21 @@ def _verify_wave42_raii_and_affine_leases(
         mp_file = l20_src / "cloud_primitives" / "multipart.rs"
         if snapshot_is_file(mp_file):
             mp_rel, mp_idx = rel_of(mp_file), get_rust_symbol_index(mp_file)
-            mp_code = lex_rust2024_via_audit(snapshot_read_text(mp_file)).masked_code
+            mp_raw = snapshot_read_text(mp_file)
+            mp_code = lex_rust2024_via_audit(mp_raw).masked_code
+            mp_kinds = {
+                str(f.get("kind", ""))
+                for f in audit_ast_checks_via_audit(mp_raw, ("parity_and_bounds",), skip_cfg_test=False)
+            }
             if not _has_non_test_drop_impl(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must implement `Drop` for RAII multipart cleanup")
             if has_copy_or_clone(mp_code, mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: affine `MultipartUploadGuard` must not derive or implement `Copy`/`Clone`")
             if has_public_fields(mp_idx, "MultipartUploadGuard"):
                 errors.append(f"{mp_rel}: security-parity lint: `MultipartUploadGuard` must keep all fields private to protect RAII upload state")
-            if re.search(r"\bfn\s+begin_multipart\b[^{]*->\s*Result\s*<\s*u64\b", mp_code, re.S):
+            if "begin_multipart_raw_u64" in mp_kinds:
                 errors.append(f"{mp_rel}: security-parity lint: `begin_multipart` must return `MultipartUploadGuard`, not raw `u64`")
-            if re.search(r"\bfn\s+upload_part\s*\([^)]*:\s*u16\b", mp_code, re.S) or not re.search(r"\bfn\s+upload_part\s*\([^)]*\bNonZeroU16\b", mp_code, re.S):
+            if "upload_part_bad_sig" in mp_kinds or not any(fn.name == "upload_part" for fn in mp_idx.functions):
                 errors.append(f"{mp_rel}: security-parity lint: `upload_part` must take `NonZeroU16`, not raw `u16`")
             for fn in mp_idx.functions:
                 owner = (fn.owner or "").split("<", 1)[0].rsplit("::", 1)[-1].strip()
@@ -177,16 +182,22 @@ def _verify_wave42_raii_and_affine_leases(
         cp_file = l20_src / "cloud_primitives.rs"
         if snapshot_is_file(cp_file):
             cp_rel, cp_idx = rel_of(cp_file), get_rust_symbol_index(cp_file)
-            cp_code = lex_rust2024_via_audit(snapshot_read_text(cp_file)).masked_code
-            if re.search(r"\bpub\s+lease_token\s*:\s*u64\b", cp_code):
+            cp_raw = snapshot_read_text(cp_file)
+            cp_code = lex_rust2024_via_audit(cp_raw).masked_code
+            has_pub_lease_token = any(
+                f.name == "lease_token" and f.visibility == "pub" and "".join(f.ty.split()) == "u64"
+                for st in cp_idx.structs
+                for f in st.fields
+            )
+            if has_pub_lease_token:
                 errors.append(f"{cp_rel}: security-parity lint: `QueueMessage` must not expose `pub lease_token: u64`; use affine `QueueLease`")
             if has_copy_or_clone(cp_code, cp_idx, "QueueLease"):
                 errors.append(f"{cp_rel}: security-parity lint: affine `QueueLease` must not derive or implement `Copy`/`Clone`")
             if has_public_fields(cp_idx, "QueueLease"):
                 errors.append(f"{cp_rel}: security-parity lint: `QueueLease` must keep all fields private to prevent lease forgery")
-            for fn_name in ("ack", "nack"):
-                m = re.search(rf"\bpub\s+fn\s+{fn_name}\s*\(([^)]*)\)", cp_code, re.S)
-                if m and (not _has_owned_param_type(m.group(1), "QueueLease") or len(re.findall(r":\s*u64\b", m.group(1))) >= 2):
+            for f in audit_ast_checks_via_audit(cp_raw, ("parity_and_bounds",), skip_cfg_test=False):
+                if f.get("kind") == "queue_ack_nack_bad_sig":
+                    fn_name = str(f.get("item_name", "ack"))
                     errors.append(f"{cp_rel}: security-parity lint: `EdgeQueue::{fn_name}` must consume `QueueLease` by value, not borrowed `&QueueLease` or raw `u64` lease tokens")
 
         h2_file = l20_src / "http_edge" / "h2_reset.rs"
@@ -223,14 +234,28 @@ def _verify_wave42_raii_and_affine_leases(
         dq_file = repo_root / "exercises" / "ex-04-atomics" / "src" / "durable_queue.rs"
         if snapshot_is_file(dq_file):
             dq_rel, dq_idx = rel_of(dq_file), get_rust_symbol_index(dq_file)
-            dq_code = lex_rust2024_via_audit(snapshot_read_text(dq_file)).masked_code
+            dq_raw = snapshot_read_text(dq_file)
+            dq_code = lex_rust2024_via_audit(dq_raw).masked_code
+            dq_kinds = {
+                str(f.get("kind", ""))
+                for f in audit_ast_checks_via_audit(dq_raw, ("parity_and_bounds",), skip_cfg_test=False)
+            }
             if has_copy_or_clone(dq_code, dq_idx, "FencedLease"):
                 errors.append(f"{dq_rel}: security-parity lint: affine `FencedLease` must not derive or implement `Copy`/`Clone`")
-            if re.search(r"\bfn\s+claim_lease\b[^{]*->\s*Option\s*<\s*u64\b", dq_code, re.S) or not re.search(r"\bfn\s+claim_lease\b[^{]*->\s*(?:Option\s*<\s*FencedLease\s*>|Result\s*<\s*FencedLease\s*,)", dq_code, re.S):
+            if "claim_lease_bad_sig" in dq_kinds or not any(fn.name == "claim_lease" for fn in dq_idx.functions):
                 errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::claim_lease` must return `Option<FencedLease>` or `Result<FencedLease, ...>`, not `Option<u64>`")
-            m_ack = re.search(r"\bpub\s+fn\s+ack_lease\s*\(([^)]*)\)", dq_code, re.S)
-            if m_ack and ("FencedLease" not in m_ack.group(1) or re.search(r":\s*u64\b", m_ack.group(1))):
+            if "ack_lease_bad_sig" in dq_kinds:
                 errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::ack_lease` must consume `FencedLease`, not raw `u64`")
+
+
+def _struct_has_field_prefix(sym_idx: object, field_name: str, ty_prefix: str) -> bool:
+    for st in getattr(sym_idx, "structs", ()):
+        if st.in_cfg_test:
+            continue
+        for f in st.fields:
+            if f.name == field_name and "".join(f.ty.split()).startswith(ty_prefix):
+                return True
+    return False
 
 
 def _verify_l5_l6_hardening_parity(repo_root: pathlib.Path, errors: List[str], scoped_crates: Optional[set[str]]) -> None:
@@ -240,21 +265,53 @@ def _verify_l5_l6_hardening_parity(repo_root: pathlib.Path, errors: List[str], s
     if scoped_crates is None or "ex-06-web-security" in scoped_crates:
         auth_rs = repo_root / "exercises" / "ex-06-web-security" / "src" / "auth_access.rs"
         if snapshot_is_file(auth_rs):
-            rel, idx, code = rel_of(auth_rs), get_rust_symbol_index(auth_rs), lex_rust2024_via_audit(snapshot_read_text(auth_rs)).masked_code
-            if "struct Secret" in code and (not _has_non_test_drop_impl(idx, "Secret") or "ZeroizeOnDrop" not in code or not re.search(r"\bpub\s+struct\s+Secret\s*<\s*T\s*:\s*Zeroize\b", code)):
-                errors.append(f"{rel}: security-parity lint: `Secret<T: Zeroize>` must implement `Drop` (`zeroize()`) and `ZeroizeOnDrop`")
+            rel, idx = rel_of(auth_rs), get_rust_symbol_index(auth_rs)
+            raw = snapshot_read_text(auth_rs)
+            code = lex_rust2024_via_audit(raw).masked_code
+            if "struct Secret" in code:
+                kinds = {
+                    str(f.get("kind", ""))
+                    for f in audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=False)
+                }
+                if not _has_non_test_drop_impl(idx, "Secret") or "ZeroizeOnDrop" not in code or "secret_struct_valid" not in kinds:
+                    errors.append(f"{rel}: security-parity lint: `Secret<T: Zeroize>` must implement `Drop` (`zeroize()`) and `ZeroizeOnDrop`")
         totp_rs = repo_root / "exercises" / "ex-06-web-security" / "src" / "modern_auth" / "webauthn_totp.rs"
         if snapshot_is_file(totp_rs):
-            rel, code = rel_of(totp_rs), lex_rust2024_via_audit(snapshot_read_text(totp_rs)).masked_code
-            if "struct TotpReplayGuard" in code and ("MonotonicKeyedTtlStore" not in code or "ZeroizeOnDrop" not in code or re.search(r"\bhigh_water\s*:\s*HashMap\s*<", code)):
+            rel, idx = rel_of(totp_rs), get_rust_symbol_index(totp_rs)
+            code = lex_rust2024_via_audit(snapshot_read_text(totp_rs)).masked_code
+            if "struct TotpReplayGuard" in code and (
+                "MonotonicKeyedTtlStore" not in code
+                or "ZeroizeOnDrop" not in code
+                or _struct_has_field_prefix(idx, "high_water", "HashMap<")
+            ):
                 errors.append(f"{rel}: security-parity lint: `TotpReplayGuard` must use `MonotonicKeyedTtlStore` and `ZeroizeOnDrop` (not unbounded `HashMap`)")
     if scoped_crates is None or "ex-05-web-db" in scoped_crates:
-        for rel_sub, guard_sym, names, bad_pat in (("web_forms.rs", "ServerSessionStore", "ServerSessionStore", r"\bsessions\s*:\s*HashMap\s*<|now_unix\.saturating_add\s*\(\s*ttl_secs\s*\)"), ("auth_tokens.rs", "RefreshTokenStore", "RefreshTokenStore/JtiRevocationStore", r"\b(?:records\s*:\s*HashMap\s*<\s*String\s*,\s*RefreshRecord|revoked\s*:\s*HashMap\s*<\s*String\s*,\s*u64)")):
-            target = repo_root / "exercises" / "ex-05-web-db" / "src" / rel_sub
-            if snapshot_is_file(target):
-                rel, code = rel_of(target), lex_rust2024_via_audit(snapshot_read_text(target)).masked_code
-                if guard_sym in code and (any(tok not in code for tok in ("MonotonicKeyedTtlStore", "ZeroizeOnDrop", "ClockOverflow")) or re.search(bad_pat, code)):
-                    errors.append(f"{rel}: security-parity lint: `{names}` must use `MonotonicKeyedTtlStore`, `ZeroizeOnDrop`, and checked `ClockOverflow`")
+        web_forms = repo_root / "exercises" / "ex-05-web-db" / "src" / "web_forms.rs"
+        if snapshot_is_file(web_forms):
+            rel, idx = rel_of(web_forms), get_rust_symbol_index(web_forms)
+            raw = snapshot_read_text(web_forms)
+            code = lex_rust2024_via_audit(raw).masked_code
+            if "ServerSessionStore" in code:
+                kinds = {
+                    str(f.get("kind", ""))
+                    for f in audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=False)
+                }
+                if (
+                    any(tok not in code for tok in ("MonotonicKeyedTtlStore", "ZeroizeOnDrop", "ClockOverflow"))
+                    or _struct_has_field_prefix(idx, "sessions", "HashMap<")
+                    or "saturating_add_ttl_secs" in kinds
+                ):
+                    errors.append(f"{rel}: security-parity lint: `ServerSessionStore` must use `MonotonicKeyedTtlStore`, `ZeroizeOnDrop`, and checked `ClockOverflow`")
+        auth_tokens = repo_root / "exercises" / "ex-05-web-db" / "src" / "auth_tokens.rs"
+        if snapshot_is_file(auth_tokens):
+            rel, idx = rel_of(auth_tokens), get_rust_symbol_index(auth_tokens)
+            code = lex_rust2024_via_audit(snapshot_read_text(auth_tokens)).masked_code
+            if "RefreshTokenStore" in code and (
+                any(tok not in code for tok in ("MonotonicKeyedTtlStore", "ZeroizeOnDrop", "ClockOverflow"))
+                or _struct_has_field_prefix(idx, "records", "HashMap<String,RefreshRecord")
+                or _struct_has_field_prefix(idx, "revoked", "HashMap<String,u64")
+            ):
+                errors.append(f"{rel}: security-parity lint: `RefreshTokenStore/JtiRevocationStore` must use `MonotonicKeyedTtlStore`, `ZeroizeOnDrop`, and checked `ClockOverflow`")
 
 
 def verify_exercise_security_parity(
@@ -314,7 +371,7 @@ def verify_exercise_security_parity(
                     if vec not in ex10_literals:
                         missing_ex10.append(vec)
                 elif vec in _EX10_FN_CALL_VECTORS:
-                    if not re.search(rf"\b{re.escape(vec)}\s*\(", ex10_code):
+                    if not _has_rust_fn_call_site(ex10_code, vec, allow_fn_decl=True):
                         missing_ex10.append(vec)
                 elif vec not in ex10_code:
                     missing_ex10.append(vec)
@@ -358,7 +415,34 @@ def verify_exercise_security_parity(
     verify_bounded_security_maps_guard(repo_root, errors, scoped_crates=scoped_crates)
 
 
-_DEFINED_AT_LINE_RE = re.compile(r"\(defined at line (\d+)\)")
+def _offset_defined_at_line(detail: str, line_offset: int) -> str:
+    marker = "(defined at line "
+    idx = detail.find(marker)
+    if idx == -1:
+        return detail
+    start = idx + len(marker)
+    end = detail.find(")", start)
+    if end == -1 or not detail[start:end].isdigit():
+        return detail
+    shifted = int(detail[start:end]) + line_offset
+    return f"{detail[:start]}{shifted}{detail[end:]}"
+
+
+def _typestate_allow_directives(code: str) -> tuple[List[int], bool]:
+    allow_file_lines: List[int] = []
+    has_allow = False
+    if "typestate-lint" not in code:
+        return allow_file_lines, has_allow
+    for idx, raw_line in enumerate(code.splitlines(), start=1):
+        c_pos = raw_line.find("//")
+        if c_pos == -1:
+            continue
+        comment = " ".join(raw_line[c_pos + 2 :].split()).lower()
+        if "typestate-lint: allow-file" in comment or "typestate-lint:allow-file" in comment:
+            allow_file_lines.append(idx)
+        elif "typestate-lint: allow" in comment or "typestate-lint:allow" in comment:
+            has_allow = True
+    return allow_file_lines, has_allow
 
 
 def _check_typestate_builder_option_antipattern(
@@ -373,10 +457,13 @@ def _check_typestate_builder_option_antipattern(
     crate_id: str | None = None,
 ) -> None:
     """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
-    for allow_m in TYPESTATE_LINT_ALLOW_FILE_RE.finditer(code):
-        ln = line_offset + code.count("\n", 0, allow_m.start()) + 1
-        errors.append(f"{loc_path}:{ln}: typestate lint: blanket `// typestate-lint: allow-file` directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`")
-    if TYPESTATE_LINT_ALLOW_RE.search(code) or "Builder" not in code or "unwrap_or_default" not in code:
+    allow_file_lines, has_allow = _typestate_allow_directives(code)
+    for ln in allow_file_lines:
+        errors.append(
+            f"{loc_path}:{line_offset + ln}: typestate lint: blanket `// typestate-lint: allow-file` "
+            "directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`"
+        )
+    if has_allow or "Builder" not in code or "unwrap_or_default" not in code:
         return
     for finding in audit_ast_checks_via_audit(
         code, ["typestate_builder_option"],
@@ -388,7 +475,7 @@ def _check_typestate_builder_option_antipattern(
             continue
         uod_line = line_offset + int(finding.get("line", 1))
         if line_offset > 0:
-            detail = _DEFINED_AT_LINE_RE.sub(lambda m: f"(defined at line {int(m.group(1)) + line_offset})", detail)
+            detail = _offset_defined_at_line(detail, line_offset)
         errors.append(f"{loc_path}:{uod_line}: {detail}")
 
 
@@ -438,162 +525,3 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
                 continue
             _check_typestate_builder_option_antipattern(block.body, rel, errors, line_offset=block.line_no)
 
-
-def verify_examples_target_feature_safety(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Reject `#[target_feature(...)]` combined with `unsafe fn` and safe `unsafe fn` trampolines across `examples/`."""
-    examples_dir = repo_root / "examples"
-    if not snapshot_is_dir(examples_dir):
-        return
-    trampoline_reqs: List[dict[str, object]] = []
-    for _rel_rs_file, rs_file in snapshot_iter_rs_entries(examples_dir, repo_root):
-        rel_path = pathlib.PurePosixPath(_rel_rs_file)
-        if any(part in (".git", "target") for part in rel_path.parts):
-            continue
-        rel_posix = rel_path.as_posix()
-        for fn in get_rust_symbol_index(rs_file).functions:
-            if fn.has_target_feature and fn.is_unsafe:
-                errors.append(
-                    f"{rel_posix}:{fn.start_line}: target-feature-safety lint: "
-                    f"`#[target_feature(...)]` function `{fn.name}` must be a safe `fn` under "
-                    "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` instead of `unsafe fn`)"
-                )
-        text = snapshot_read_text(rs_file)
-        if "unsafe" in text and "fn" in text and not is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
-            trampoline_reqs.append({"id": rel_posix, "source": text, "checks": ["safe_unsafe_fn_trampoline"]})
-    if trampoline_reqs:
-        if get_active_snapshot(repo_root) is not None:
-            for req in trampoline_reqs:
-                rel_posix = str(req["id"])
-                for finding in audit_ast_checks_via_audit(str(req["source"]), ("safe_unsafe_fn_trampoline",), require_inline_mod=False, skip_cfg_test=True, repo_root=repo_root):
-                    errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: target-feature-safety lint: {finding.get('detail', '')}")
-        else:
-            batch_out = run_ex_guard_audit_batch(trampoline_reqs, repo_root=repo_root)
-            for req in trampoline_reqs:
-                rel_posix = str(req["id"])
-                for finding in (batch_out.get(rel_posix) or {}).get("findings") or ():
-                    if finding.get("audit") == "safe_unsafe_fn_trampoline":
-                        errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: target-feature-safety lint: {finding.get('detail', '')}")
-
-
-ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
-
-REQUIRED_ALLOC_BUDGET_EXERCISES = (
-    "ex-01-ownership", "ex-02-typestate", "ex-03-errors-and-macros", "ex-04-atomics",
-    "ex-05-web-db", "ex-06-web-security", "ex-07-unsafe-ffi", "ex-08-perf-swar",
-    "ex-09-constant-time", "ex-10-nostd-mmio", "ex-11-hardening", "ex-12-invariants",
-    "ex-20-network-edge",
-)
-
-
-_RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
-_COUNTING_ALLOCATOR_REF_RE = re.compile(r"\b(?:CountingAllocator|rl_alloc_counter)\b")
-
-
-def verify_no_contains_key_before_insert(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Flag `<map>.contains_key(<k>)` followed by `<map>.insert(<k>, ...)` on the same map/key in `src/`."""
-    reqs: List[dict[str, object]] = []
-    for root_name in RUST_WORKSPACE_ROOTS:
-        workspace_dir = repo_root / root_name
-        if not snapshot_is_dir(workspace_dir):
-            continue
-        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(workspace_dir, repo_root):
-            rel_path = pathlib.PurePosixPath(_rel_rs_file)
-            if any(part in (".git", "target", "tests", "drills") for part in rel_path.parts):
-                continue
-            rel_posix = rel_path.as_posix()
-            if "src" not in rel_path.parts or rs_file.name.endswith("_tests.rs"):
-                continue
-            if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
-                continue
-            text = snapshot_read_text(rs_file)
-            has_probe = "contains_key" in text and any(m in text for m in (".insert(", ".get(", ".get_ref(", ".get_mut(", ".get_key_value(", "::insert(", "::get(", "::get_mut("))
-            if not has_probe and not ("split_whitespace" in text and ".join(" in text):
-                continue
-            reqs.append({"id": rel_posix, "source": text, "checks": ["contains_key_before_insert"]})
-    if not reqs:
-        return
-    if get_active_snapshot(repo_root) is not None:
-        for req in reqs:
-            rel_posix = str(req["id"])
-            for finding in audit_ast_checks_via_audit(str(req["source"]), ("contains_key_before_insert",), require_inline_mod=False, skip_cfg_test=True, repo_root=repo_root):
-                errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: {finding.get('detail', '')}")
-        return
-    batch_out = run_ex_guard_audit_batch(reqs, repo_root=repo_root)
-    for req in reqs:
-        rel_posix = str(req["id"])
-        for finding in (batch_out.get(rel_posix) or {}).get("findings") or ():
-            if finding.get("audit") == "contains_key_before_insert":
-                errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: {finding.get('detail', '')}")
-
-
-def verify_single_global_alloc_harness(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
-    """Enforce single `GlobalAlloc` implementation, single-test dev-dependency harness hygiene,
-    allocation-budget integration test coverage across `examples/` and all 12 learner `exercises/`,
-    and single-probe `HashMap::entry` lookups."""
-    crates_with_alloc_budget_test: set[tuple[str, str]] = set()
-
-    for root_name in RUST_WORKSPACE_ROOTS:
-        workspace_dir = repo_root / root_name
-        if not snapshot_is_dir(workspace_dir):
-            continue
-        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(workspace_dir, repo_root):
-            rel_path = pathlib.PurePosixPath(_rel_rs_file)
-            if any(part in (".git", "target") for part in rel_path.parts):
-                continue
-            rel_posix = rel_path.as_posix()
-            if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
-                continue
-            sym_idx = get_rust_symbol_index(rs_file)
-            for imp in sym_idx.impls:
-                if imp.is_unsafe and imp.trait_name == "GlobalAlloc":
-                    errors.append(
-                        f"{rel_posix}:{imp.start_line}: global-alloc-harness lint: "
-                        f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
-                        f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
-                    )
-
-            is_integration_test = (
-                len(rel_path.parts) >= 4
-                and rel_path.parts[0] == root_name
-                and rel_path.parts[2] == "tests"
-            )
-            has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
-            code_text = strip_line_comments(snapshot_read_text(rs_file)) if is_integration_test else ""
-            has_alloc_suite = is_integration_test and "allocation_budget_suite!" in code_text
-            if is_integration_test and (has_global_alloc or has_alloc_suite):
-                crate_name = rel_path.parts[1]
-                test_fns = [fn for fn in sym_idx.functions if fn.is_test]
-                if not (root_name == "examples" and crate_name == "rl-alloc-counter"):
-                    if len(test_fns) > 1 or (has_alloc_suite and test_fns):
-                        bad_fn = test_fns[0] if has_alloc_suite else test_fns[1]
-                        total_tests = len(test_fns) + (1 if has_alloc_suite else 0)
-                        errors.append(f"{rel_posix}:{bad_fn.start_line}: global-alloc-harness lint: `#[global_allocator]` integration test binary defines {total_tests} `#[test]` functions; combine all allocation-budget checks into a single sequential `#[test]` function so lock-free `CountingAllocator` counters cannot race under parallel `cargo test`")
-                for mod in sym_idx.mods:
-                    if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
-                        errors.append(f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: `#[global_allocator]` integration test must import `rl-alloc-counter` via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`")
-                if len(rel_path.parts) == 4 and (has_alloc_suite or (test_fns and _COUNTING_ALLOCATOR_REF_RE.search(code_text))):
-                    crates_with_alloc_budget_test.add((root_name, crate_name))
-
-    examples_manifest = repo_root / "examples" / "Cargo.toml"
-    if snapshot_is_file(examples_manifest):
-        for member in parse_workspace_members(examples_manifest):
-            if "/" not in member and member not in ("rl-alloc-counter", "rl-snippet-harness") and ("examples", member) not in crates_with_alloc_budget_test:
-                errors.append(f"examples/{member}: global-alloc-harness lint: missing `rl-alloc-counter` `#[global_allocator]` allocation-budget integration test under `tests/*.rs`")
-
-    exercises_manifest = repo_root / "exercises" / "Cargo.toml"
-    if snapshot_is_file(exercises_manifest):
-        exercise_members = set(parse_workspace_members(exercises_manifest))
-        for member in REQUIRED_ALLOC_BUDGET_EXERCISES:
-            if member in exercise_members and ("exercises", member) not in crates_with_alloc_budget_test:
-                errors.append(f"exercises/{member}: global-alloc-harness lint: missing `rl-alloc-counter` `#[global_allocator]` allocation-budget integration test under `tests/*.rs`")
-
-    verify_no_contains_key_before_insert(repo_root, errors)
-
-
-_PUB_FN_START_RE = re.compile(r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b")

@@ -131,9 +131,6 @@ UNSAFE_CRATE_POLICIES: Dict[str, UnsafeCratePolicy] = {
 ALLOWED_UNSAFE_CRATES = frozenset(UNSAFE_CRATE_POLICIES.keys())
 
 
-FORBID_UNSAFE_CODE_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
-
-
 ZEROIZE_REQUIRED_CRYPTO_CRATES = (
     "aes-gcm",
     "blake2",

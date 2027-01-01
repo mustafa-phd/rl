@@ -10,7 +10,6 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from verifier.rust_audit.batch_sharding import _request_weight, _shard_requests_by_crate  # noqa: E402
 from verifier.rust_audit.check_profiles import (  # noqa: E402
     resolve_rs_batch_checks,
     resolve_snippet_batch_checks,
@@ -80,19 +79,28 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             f"Expected slsa_caller_key finding for verify_build_policy(key: &[u8]), got {findings}",
         )
 
-    def test_byte_weighted_lpt_sharding_balances_skewed_workloads(self) -> None:
+    def test_internal_parallel_sharding_preserves_crate_context_and_results(self) -> None:
         requests = [
-            {"id": f"heavy:{i}", "source": "x" * 40_000, "checks": ["a", "b", "c", "d"]}
-            for i in range(4)
+            {
+                "id": f"crate_a:{i}",
+                "crate_id": "crate-big",
+                "source": f"pub fn f_{i}() -> u32 {{ {i} }}\n",
+                "checks": ["symbol_index"],
+            }
+            for i in range(40)
         ] + [
-            {"id": f"light:{i}", "source": "y" * 500, "checks": ["a"]}
-            for i in range(16)
+            {
+                "id": f"loose:{i}",
+                "source": f"pub fn g_{i}() -> u32 {{ {i} }}\n",
+                "checks": ["symbol_index"],
+            }
+            for i in range(40)
         ]
-        shards = _shard_requests_by_crate(requests, 4)
-        self.assertEqual(len(shards), 4)
-        self.assertEqual(sum(len(s) for s in shards), len(requests))
-        weights = [sum(_request_weight(req) for req in shard) for shard in shards]
-        self.assertLessEqual(max(weights) / max(1, min(weights)), 1.25, weights)
+        results = run_ex_guard_audit_batch(requests, repo_root=REPO_ROOT)
+        self.assertEqual(len(results), len(requests))
+        for i in range(40):
+            self.assertIn(f"crate_a:{i}", results)
+            self.assertIn(f"loose:{i}", results)
 
     def test_scoped_rs_checks_match_unfiltered_baseline_findings(self) -> None:
         sample_rels = [

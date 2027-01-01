@@ -12,34 +12,24 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from verifier.rust_audit import batch_sharding, crate_id_for, lex_rust2024_via
+from verifier.rust_audit import crate_id_for, lex_rust2024_via, run_ex_guard_audit_batch
 from verifier.snapshot import RepoSnapshot, use_snapshot
 
 
 class Workstream1Tests(unittest.TestCase):
-    def test_shard_requests_by_crate_keeps_crates_together_and_balances_loose_snippets(self) -> None:
+    def test_large_batch_executes_via_unified_ndjson_with_internal_sharding(self) -> None:
+        repo_root = _SCRIPTS_DIR.parent
         requests = [
-            {"id": "c1:0", "crate_id": "crate-big", "source": "x" * 1500, "checks": ["a", "b"]},
-            {"id": "c1:1", "crate_id": "crate-big", "source": "x" * 1500, "checks": ["a", "b"]},
-            {"id": "c2:0", "crate_id": "crate-med", "source": "x" * 1000, "checks": ["a", "b"]},
+            {"id": f"c1:{i}", "crate_id": "crate-big", "source": f"pub fn a_{i}() {{}}\n", "checks": ["symbol_index"]}
+            for i in range(36)
+        ] + [
+            {"id": f"s:{i}", "source": f"pub fn b_{i}() {{}}\n", "checks": ["symbol_index"]}
+            for i in range(36)
         ]
-        # Add 40 loose snippets that should backfill the lighter shards around crate-big.
-        for i in range(40):
-            requests.append({"id": f"s:{i}", "source": "y" * 200, "checks": ["a", "b"]})
-
-        shards = batch_sharding._shard_requests_by_crate(requests, workers=4)
-        self.assertEqual(len(shards), 4)
-
-        # Every request for crate-big must stay in the same shard.
-        big_shards = {
-            idx for idx, s in enumerate(shards) if any(r.get("crate_id") == "crate-big" for r in s)
-        }
-        self.assertEqual(len(big_shards), 1)
-
-        # Shard load spread should be tight (<10% of max load).
-        loads = [sum(batch_sharding._request_weight(r) for r in s) for s in shards]
-        spread = (max(loads) - min(loads)) / max(loads)
-        self.assertLess(spread, 0.10, f"expected <10% shard spread, got loads={loads}")
+        results = run_ex_guard_audit_batch(requests, repo_root=repo_root)
+        self.assertEqual(len(results), len(requests))
+        self.assertTrue(results["c1:0"]["symbol_index"]["parse_ok"])
+        self.assertTrue(results["s:35"]["symbol_index"]["parse_ok"])
 
     def test_lazy_lex_and_symbol_index_decoding_defers_until_first_read(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

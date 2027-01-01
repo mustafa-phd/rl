@@ -126,14 +126,17 @@ _SNAPSHOT_RS_BATCH_DONE: "weakref.WeakSet[RepoSnapshot]" = weakref.WeakSet()
 
 
 _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
-    "safety", "verifier", "typestate", "jwt", "ct_helpers", "mac_verifier_ct", "ffi_audit",
-    "auth_extractor", "session_auth", "provenance", "from_request_parts", "blocking_in_async",
+    "safety", "verifier", "typestate", "typestate_extra", "security_drift",
+    "jwt", "ct_helpers", "mac_verifier_ct", "ffi_audit",
+    "auth_boundary", "auth_extractor", "session_auth", "provenance", "from_request_parts", "blocking_in_async",
     "typestate_builder_option", "token_issuer_secret", "invariant_zeroize_guard",
-    "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "prod_panics",
+    "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "ttl_and_cookie_extra", "prod_panics",
     "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
-    "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy", "non_clone_secret",
+    "level11_slsa_gate", "level_hygiene", "canonical_ed25519_key", "newtype_privacy", "non_clone_secret",
     "csp_policy", "safe_raw_ptr_write", "discarded_audit_log", "anti_golfing",
     "ebpf_unchecked_data_add", "extern_c_catch_unwind", "transport_typestate",
+    "fail_closed_clock", "guard_hygiene_extra", "hardcoded_past_and_router",
+    "monotonic_replay", "parity_and_bounds", "plaintext_and_ssrf", "primitive_facade",
 )
 
 

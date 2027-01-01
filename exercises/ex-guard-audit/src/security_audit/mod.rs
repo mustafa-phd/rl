@@ -19,24 +19,44 @@ use syn::{
 mod anti_golfing;
 mod api_guard_calls;
 mod async_blocking;
+mod auth_boundary;
 mod canonical_ed25519;
+mod clock_guards;
 mod csp_policy;
 mod ct_and_headers;
 mod ebpf_and_ffi_guards;
 mod extra_guards;
+mod guard_hygiene_expr;
+mod guard_hygiene_extra;
 mod hygiene_and_primitives;
 mod level11_guards;
+mod level_hygiene;
+mod level_hygiene_helpers;
 mod map_entry_lookup;
+mod monotonic_body;
+mod monotonic_l5;
+mod monotonic_replay;
 mod non_clone_secret;
+mod parity_and_bounds;
+mod parity_l09;
+mod past_and_hygiene;
+mod plaintext_and_ssrf;
+mod plaintext_expr;
+mod preauth_and_ssrf;
+mod primitive_facade;
 mod safe_raw_ptr_write;
 mod secret_guards;
+mod security_drift;
+mod security_drift_global;
 mod session_and_provenance;
 mod unbounded_capacity;
 
 pub use anti_golfing::audit_anti_golfing;
 pub use api_guard_calls::audit_api_guard_calls;
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
+pub use auth_boundary::audit_auth_boundary;
 pub use canonical_ed25519::audit_canonical_ed25519_key;
+pub use clock_guards::audit_fail_closed_clock;
 pub use csp_policy::audit_csp_policy;
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
@@ -51,18 +71,26 @@ pub use extra_guards::{
     audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
     audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
+pub use guard_hygiene_extra::audit_guard_hygiene_extra;
 pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};
+pub use level_hygiene::audit_level_hygiene;
 pub use level11_guards::{
     audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
     audit_level11_vault_xor,
 };
 pub use map_entry_lookup::audit_contains_key_before_insert;
+pub use monotonic_replay::audit_monotonic_replay;
 pub use non_clone_secret::audit_non_clone_secret;
+pub use parity_and_bounds::audit_parity_and_bounds;
+pub use past_and_hygiene::{audit_hardcoded_past_and_router, audit_ttl_and_cookie_extra};
+pub use plaintext_and_ssrf::audit_plaintext_and_ssrf;
+pub use primitive_facade::audit_primitive_facade;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
     CrateStringAliasContext, audit_invariant_zeroize_guard, audit_token_issuer_secret,
 };
+pub use security_drift::audit_security_drift;
 use session_and_provenance::{
     ACTOR_PRIVILEGED_CTORS, CALLER_EXPECTED_SECRET_SUFFIXES, VERIFIER_PARAM_TYPES,
 };

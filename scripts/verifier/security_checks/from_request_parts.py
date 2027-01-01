@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import collect_markdown_files, find_matching_paren_end, has_test_attribute
+from verifier.core import collect_markdown_files
 from verifier.rust_audit import (
     RustSymbolIndex,
     audit_ast_checks_via_audit,
     crate_id_for_rs_path,
-    extract_fn_decl_and_body_spans,
     get_rust_symbol_index,
     is_structural_only_rs_file,
-    lex_rust2024_via_audit,
-    strip_line_comments,
     symbol_index_via_audit,
 )
 from verifier.snapshot import (
@@ -31,7 +27,6 @@ from verifier.snapshot import (
 )
 
 from .constant_time_helper import (
-    _mask_cfg_test_using_audit,
     _strip_rust_file_exemptions,
     is_vulnerable_demo_block,
 )
@@ -47,8 +42,7 @@ def verify_from_request_parts_raw_header_guardrails(
 ) -> None:
     """Reject `impl FromRequestParts` blocks in `examples/` that trust raw `x-user-id` /
     `x-tenant-id` / `x-role` headers without calling `Actor::authenticate` / `AuthIssuer`
-    verification. Negative tests outside `impl FromRequestParts` (e.g. asserting 401 on raw
-    headers) remain permitted."""
+    verification."""
     if "FromRequestParts" not in masked_code:
         return
     for finding in audit_ast_checks_via_audit(
@@ -58,15 +52,6 @@ def verify_from_request_parts_raw_header_guardrails(
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}:{line_no}: {detail}")
-
-
-_NON_VOLATILE_ZERO_FILL_RE = re.compile(r"\.\s*fill\s*\(\s*0(?:_?u8)?\s*\)")
-
-
-_FROM_UTF8_CALL_RE = re.compile(r"\bfrom_utf8(?:_mut)?\s*\(")
-
-
-_PANIC_CHAIN_CALL_RE = re.compile(r"^\s*\.\s*(expect|unwrap)\s*\(")
 
 
 _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
@@ -84,9 +69,7 @@ def _exercise_module_forbids_unsafe(
     file_sym_idx: RustSymbolIndex,
     lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]],
 ) -> bool:
-    """Return True if an `exercises/` Rust file is protected by `forbid(unsafe_code)`
-    either via `#![forbid(unsafe_code)]` in the file or crate root, or via
-    `#[forbid(unsafe_code)]` attached to its `mod <stem>;` declaration in `src/lib.rs`."""
+    """Return True if an `exercises/` Rust file is protected by `forbid(unsafe_code)`."""
     if file_sym_idx.crate_attrs.forbid_unsafe_code:
         return True
     if crate_dir not in lib_sym_cache:
@@ -116,14 +99,7 @@ def verify_stack_buf_and_zeroization_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce stack-buffer and zeroization anti-regression invariants in `examples/` and `exercises/`:
-    1. Production `*zeroize*` functions (outside `#[cfg(test)]` / `tests/`) must not use
-       non-volatile `.fill(0)` which LLVM can remove via Dead Store Elimination (DSE).
-    2. Non-test code in `examples/level-10-nostd/src/**` and `examples/level-11-security/src/**`
-       must not call `from_utf8(...).expect(...)` or `from_utf8(...).unwrap()`.
-    3. Non-test code outside `stack-buf-primitives` must not define duplicate `struct StackBuf`;
-       reuse `stack_buf_primitives::FixedBuf` instead.
-    """
+    """Enforce stack-buffer and zeroization anti-regression invariants in `examples/` and `exercises/`."""
     lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]] = {}
     for workspace_name in RUST_WORKSPACE_ROOTS:
         workspace_dir = repo_root / workspace_name
@@ -141,8 +117,6 @@ def verify_stack_buf_and_zeroization_guardrails(
                     raw = snapshot_read_text(rs_file)
                     filtered = _strip_rust_file_exemptions(raw, rule="stack_buf_zeroize")
                     sym_idx = symbol_index_via_audit(filtered)
-                    masked = lex_rust2024_via_audit(filtered).masked_code
-                    prod_masked = _mask_cfg_test_using_audit(filtered, masked)
 
                     if crate_dir.name != "stack-buf-primitives":
                         for st in sym_idx.structs:
@@ -158,22 +132,22 @@ def verify_stack_buf_and_zeroization_guardrails(
                         or rs_file.name.endswith("_tests.rs")
                         or rs_file.name.startswith("tests_")
                     )
-                    if (
+                    check_utf8 = (
                         crate_dir.name in _UTF8_NO_PANIC_CRATES
                         and scan_dir.name == "src"
                         and not is_test_module
-                        and "from_utf8" in prod_masked
-                    ):
-                        for um in _FROM_UTF8_CALL_RE.finditer(prod_masked):
-                            close_end = find_matching_paren_end(prod_masked, um.end() - 1)
-                            if close_end is None:
-                                continue
-                            chain = _PANIC_CHAIN_CALL_RE.match(prod_masked[close_end:])
-                            if chain:
-                                line_no = filtered.count("\n", 0, um.start()) + 1
+                        and "from_utf8" in filtered
+                    )
+                    if check_utf8:
+                        for finding in audit_ast_checks_via_audit(
+                            filtered, ("guard_hygiene_extra",), skip_cfg_test=True
+                        ):
+                            if finding.get("kind") == "from_utf8_panic_chain":
+                                line_no = int(finding.get("line", 1))
+                                method = str(finding.get("item_name", "unwrap"))
                                 errors.append(
                                     f"{rel_posix}:{line_no}: nostd-utf8-panic lint: non-test code "
-                                    f"calls `from_utf8(...).{chain.group(1)}(...)` in "
+                                    f"calls `from_utf8(...).{method}(...)` in "
                                     f"`{workspace_name}/{crate_dir.name}/src/`; propagate UTF-8 errors via "
                                     "`Result` / `try_as_str` instead of panicking"
                                 )
@@ -210,27 +184,27 @@ def verify_stack_buf_and_zeroization_guardrails(
                                     f"production zeroization function `fn {item_name}`: {detail}"
                                 )
 
-                    if "zeroize" in prod_masked.lower() and "fill" in prod_masked:
-                        for fn_name, decl_start, body_start, body_end in extract_fn_decl_and_body_spans(
-                            prod_masked, already_masked=True
+                    if "zeroize" in filtered.lower() and "fill" in filtered:
+                        for finding in audit_ast_checks_via_audit(
+                            filtered, ("guard_hygiene_extra",), skip_cfg_test=True
                         ):
-                            if "zeroize" not in fn_name.lower():
+                            if finding.get("kind") != "non_volatile_zero_fill":
                                 continue
-                            if has_test_attribute(prod_masked, decl_start, ()):
+                            line_no = int(finding.get("line", 1))
+                            fn_name = str(finding.get("item_name", ""))
+                            if line_no in ast_zeroize_reported_lines:
                                 continue
-                            fn_body = prod_masked[body_start:body_end]
-                            for fm in _NON_VOLATILE_ZERO_FILL_RE.finditer(fn_body):
-                                abs_pos = body_start + fm.start()
-                                line_no = filtered.count("\n", 0, abs_pos) + 1
-                                fn_decl_line = filtered.count("\n", 0, decl_start) + 1
-                                if line_no in ast_zeroize_reported_lines or fn_decl_line in ast_zeroize_reported_lines:
-                                    continue
-                                errors.append(
-                                    f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
-                                    f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "
-                                    "(vulnerable to Dead Store Elimination); use `volatile_zeroize` / "
-                                    "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
-                                )
+                            if any(
+                                fn.name == fn_name and fn.start_line in ast_zeroize_reported_lines
+                                for fn in sym_idx.functions
+                            ):
+                                continue
+                            errors.append(
+                                f"{rel_posix}:{line_no}: stack-buf-zeroize lint: production "
+                                f"zeroization function `fn {fn_name}` uses non-volatile `.fill(0)` "
+                                "(vulnerable to Dead Store Elimination); use `volatile_zeroize` / "
+                                "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
+                            )
 
     verify_positive_handler_raw_auth_header_guardrails(repo_root, errors)
 
@@ -319,8 +293,7 @@ def verify_examples_no_production_expect(
     errors: List[str],
 ) -> None:
     """Reject production `.expect()` calls across all `examples/*/src/` crates
-    outside `#[cfg(test)]` items via `ex-guard-audit` (excluding fuzz-oracle harnesses
-    in `examples/level-09-fuzz/src/` and test modules)."""
+    outside `#[cfg(test)]` items via `ex-guard-audit`."""
     del masked_code
     if rel_posix.startswith(_FUZZ_ORACLE_CRATE_PREFIXES):
         return
@@ -358,17 +331,22 @@ _TTL_STORE_DUP_HMAC_FNS: frozenset[str] = frozenset(
     }
 )
 
-_RAW_AUTH_HEADER_LIT_RE = re.compile(r'"(x-tenant-id|x-user-id|x-role)"', re.IGNORECASE)
-_AXUM_HANDLER_CONTEXT_RE = re.compile(
-    r"\b(?:axum::|HeaderMap|FromRequestParts|async\s+fn\s+[A-Za-z_]\w*)"
-)
-_CRYPTO_AUTH_VERIFY_RE = re.compile(
-    r"\b(?:verify_slice|HmacSha256|Hmac<|authenticate(?:_at)?|AuthIssuer|verify_token|verify_mac)\b"
-)
-_VULNERABLE_SECTION_HEADING_RE = re.compile(
-    r"(?:Vulnerable\s+Server|الخادم\s+المُ?صاب|Near-Miss)",
-    re.IGNORECASE,
-)
+_RAW_AUTH_HEADER_SUBSTRINGS = ('"x-tenant-id"', '"x-user-id"', '"x-role"')
+
+
+def _has_raw_auth_header_hint(text: str) -> bool:
+    lower = text.lower()
+    return any(tok in lower for tok in _RAW_AUTH_HEADER_SUBSTRINGS)
+
+
+def _is_vulnerable_section_heading(heading: str) -> bool:
+    norm = " ".join(heading.lower().split())
+    return (
+        "vulnerable server" in norm
+        or "near-miss" in norm
+        or "الخادم المصاب" in norm
+        or "الخادم المُصاب" in norm
+    )
 
 
 def _nearest_heading_for_line(
@@ -396,7 +374,7 @@ def verify_markdown_positive_handler_raw_auth_headers(
 ) -> None:
     """Reject non-vulnerable Axum lesson handlers that trust raw `x-tenant-id`, `x-user-id`,
     or `x-role` headers without cryptographic verification."""
-    if not _RAW_AUTH_HEADER_LIT_RE.search(text):
+    if not _has_raw_auth_header_hint(text):
         return
     rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
     if not is_course_lesson_path(rel):
@@ -406,22 +384,21 @@ def verify_markdown_positive_handler_raw_auth_headers(
         if is_vulnerable_demo_block(block):
             continue
         heading = _nearest_heading_for_line(parsed.non_fenced_lines, block.line_no)
-        if _VULNERABLE_SECTION_HEADING_RE.search(heading):
+        if _is_vulnerable_section_heading(heading):
             continue
-        code = strip_line_comments(block.body)
-        header_match = _RAW_AUTH_HEADER_LIT_RE.search(code)
-        if header_match is None:
+        if not _has_raw_auth_header_hint(block.body):
             continue
-        if not _AXUM_HANDLER_CONTEXT_RE.search(code):
-            continue
-        if _CRYPTO_AUTH_VERIFY_RE.search(code):
-            continue
-        header_name = header_match.group(1).lower()
-        errors.append(
-            f"{rel.as_posix()}:{block.line_no}: positive-handler-raw-auth-header lint: "
-            f"non-vulnerable Axum handler trusts raw `{header_name}` header without cryptographic "
-            "verification; authenticate identity via a signed token/session in `FromRequestParts`"
-        )
+        for finding in audit_ast_checks_via_audit(
+            block.body, ("guard_hygiene_extra",), skip_cfg_test=False
+        ):
+            if finding.get("kind") == "positive_handler_raw_auth_header":
+                header_name = str(finding.get("item_name", "x-user-id")).lower()
+                errors.append(
+                    f"{rel.as_posix()}:{block.line_no}: positive-handler-raw-auth-header lint: "
+                    f"non-vulnerable Axum handler trusts raw `{header_name}` header without cryptographic "
+                    "verification; authenticate identity via a signed token/session in `FromRequestParts`"
+                )
+                break
 
 
 def verify_positive_handler_raw_auth_header_guardrails(
@@ -432,7 +409,7 @@ def verify_positive_handler_raw_auth_header_guardrails(
     _, lesson_files = collect_markdown_files(repo_root)
     for md_file in lesson_files:
         text = snapshot_read_text(md_file)
-        if not _RAW_AUTH_HEADER_LIT_RE.search(text):
+        if not _has_raw_auth_header_hint(text):
             continue
         verify_markdown_positive_handler_raw_auth_headers(
             md_file,

@@ -67,17 +67,21 @@ pub use safety::{
 #[cfg(feature = "cli")]
 pub use security_audit::{
     CrateStringAliasContext, SecurityAuditFinding, audit_anti_golfing, audit_api_guard_calls,
-    audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
-    audit_csp_policy, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
-    audit_extern_c_requires_catch_unwind, audit_from_request_parts_raw_headers,
-    audit_generic_zeroize_on_drop, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
-    audit_level11_vault_xor, audit_mac_verifier_ct, audit_newtype_privacy, audit_non_clone_secret,
-    audit_primitive_policy_enums, audit_primitives_boilerplate, audit_prod_panics,
-    audit_provenance_structs, audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline,
+    audit_app_state_and_order_by, audit_auth_boundary, audit_auth_extractor_encapsulation,
+    audit_blocking_in_async, audit_canonical_ed25519_key, audit_constant_time_helpers,
+    audit_contains_key_before_insert, audit_csp_policy, audit_discarded_audit_log,
+    audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind, audit_fail_closed_clock,
+    audit_from_request_parts_raw_headers, audit_generic_zeroize_on_drop, audit_guard_hygiene_extra,
+    audit_hardcoded_past_and_router, audit_invariant_zeroize_guard, audit_jwt_claims,
+    audit_level_hygiene, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
+    audit_monotonic_replay, audit_newtype_privacy, audit_non_clone_secret, audit_parity_and_bounds,
+    audit_plaintext_and_ssrf, audit_primitive_facade, audit_primitive_policy_enums,
+    audit_primitives_boilerplate, audit_prod_panics, audit_provenance_structs,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_security_drift,
     audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret,
-    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_unbounded_capacity,
+    audit_ttl_and_cookie_extra, audit_ttl_store_hygiene, audit_typestate_builder_option,
+    audit_unbounded_capacity,
 };
 #[cfg(feature = "cli")]
 pub use self_audit::{
@@ -92,7 +96,7 @@ pub use symbol_index::{
 #[cfg(feature = "cli")]
 pub use typestate_audit::{
     CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_transport_typestate,
-    audit_typestate, audit_typestate_rule,
+    audit_typestate, audit_typestate_extra, audit_typestate_rule,
 };
 #[cfg(feature = "verifier-audit")]
 pub use verifier_audit::{

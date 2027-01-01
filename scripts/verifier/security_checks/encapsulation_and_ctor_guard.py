@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import Dict, FrozenSet, List, Set
 
 from verifier.core.path_helpers import is_test_file_name
 from verifier.rust_audit import (
-    extract_brace_body,
+    audit_ast_checks_via_audit,
     get_rust_symbol_index,
-    lex_rust2024_via_audit,
 )
 from verifier.snapshot import (
     snapshot_is_dir,
@@ -51,36 +49,11 @@ _CONSTRUCTOR_EXACT_NAMES: FrozenSet[str] = frozenset(
 )
 
 _CONSTRUCTOR_PREFIXES = ("new_", "with_capacity_", "try_new_")
-_PANIC_MACRO_RE = re.compile(r"\bpanic!\s*\(")
 
 
 def _is_public_constructor(fn_name: str) -> bool:
     """Return True if an inherent method name represents a library constructor."""
     return fn_name in _CONSTRUCTOR_EXACT_NAMES or fn_name.startswith(_CONSTRUCTOR_PREFIXES)
-
-
-def _find_body_open_brace(fn_slice: str) -> int | None:
-    """Return the index of the `{` opening a function body in masked Rust source."""
-    paren_depth = 0
-    angle_depth = 0
-    seen_params = False
-    for idx, ch in enumerate(fn_slice):
-        if ch == "(":
-            paren_depth += 1
-            seen_params = True
-        elif ch == ")" and paren_depth > 0:
-            paren_depth -= 1
-        elif paren_depth == 0:
-            if ch == "<":
-                angle_depth += 1
-            elif ch == ">" and angle_depth > 0:
-                angle_depth -= 1
-            elif angle_depth == 0 and seen_params:
-                if ch == "{":
-                    return idx
-                if ch == ";":
-                    return None
-    return None
 
 
 def _check_struct_encapsulation(
@@ -140,7 +113,7 @@ def _check_panicking_constructors(
     sym_idx: object,
     errors: List[str],
 ) -> None:
-    """Flag explicit `panic!(` calls inside public inherent constructors in `examples/`."""
+    """Flag explicit `panic!(` calls inside public inherent constructors in `examples/` via AST."""
     if "panic!" not in raw_text:
         return
     ctor_fns = [
@@ -154,20 +127,15 @@ def _check_panicking_constructors(
     if not ctor_fns:
         return
 
-    lex = lex_rust2024_via_audit(raw_text)
-    masked = lex.masked_code
-    line_ranges = lex.line_ranges
+    panic_lines = [
+        int(f.get("line", 0))
+        for f in audit_ast_checks_via_audit(raw_text, ("prod_panics",), skip_cfg_test=True)
+        if f.get("kind") == "prod_panic_macro" and f.get("item_name") == "panic!"
+    ]
+    if not panic_lines:
+        return
     for fn in ctor_fns:
-        if not (1 <= fn.start_line <= fn.end_line <= len(line_ranges)):
-            continue
-        start_off = line_ranges[fn.start_line - 1][0]
-        end_off = line_ranges[fn.end_line - 1][1]
-        fn_slice = masked[start_off:end_off]
-        open_brace = _find_body_open_brace(fn_slice)
-        if open_brace is None:
-            continue
-        body = extract_brace_body(fn_slice, open_brace, already_masked=True) or ""
-        if _PANIC_MACRO_RE.search(body):
+        if any(fn.start_line <= ln <= fn.end_line for ln in panic_lines):
             errors.append(
                 f"{rel_posix}:{fn.start_line}: encapsulation-ctor lint: public constructor "
                 f"`{fn.owner}::{fn.name}` must not call `panic!`; return a typed `Result` instead"

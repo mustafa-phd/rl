@@ -12,18 +12,15 @@ Enforces two permanent invariants across `exercises/`:
 from __future__ import annotations
 
 import pathlib
-import re
 from typing import List
 
-from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
+from verifier.rust_audit import get_rust_symbol_index
 from verifier.snapshot import (
     snapshot_is_dir,
     snapshot_iter_rs_files,
     snapshot_read_text,
     snapshot_rel_posix,
 )
-
-from .rust_scan_utils import line_number_at
 
 __all__ = ["verify_guard_walker_boundaries"]
 
@@ -34,7 +31,7 @@ _GUARD_CRATE_PREFIXES = (
     "exercises/ex-guard-audit/",
 )
 _MAX_GUARD_TEST_FN_LINES = 150
-_FORBIDDEN_WALKER_FN_DEF_RE = re.compile(r"\bfn\s+(scan_macro|unwrap_closure_expr)\b")
+_FORBIDDEN_WALKER_FNS = frozenset({"scan_macro", "unwrap_closure_expr"})
 
 
 def _is_test_submodule_name(filename: str) -> bool:
@@ -56,26 +53,32 @@ def verify_guard_walker_boundaries(repo_root: pathlib.Path, errors: List[str]) -
         is_guard_crate = rel_posix.startswith(_GUARD_CRATE_PREFIXES)
         check_walker_dup = not rel_posix.startswith(_EX_AST_CORE_PREFIX)
 
+        needs_walker_idx = False
         if check_walker_dup:
             text = snapshot_read_text(rs_path)
-            if "scan_macro" in text or "unwrap_closure_expr" in text:
-                masked = lex_rust2024_via_audit(text).masked_code
-                for match in _FORBIDDEN_WALKER_FN_DEF_RE.finditer(masked):
-                    line_no = line_number_at(text, match.start())
-                    fn_name = match.group(1)
-                    replacement = (
-                        "`ex_ast_core::ast::MacroExpandingWalker`"
-                        if fn_name == "scan_macro"
-                        else "`ex_ast_core::shared::unwrap_closure_expr`"
-                    )
-                    errors.append(
-                        f"{rel_posix}:{line_no}: guard-walker-boundary lint: forbidden duplicate "
-                        f"`fn {fn_name}` outside `exercises/ex-ast-core/`; reuse {replacement}"
-                    )
+            needs_walker_idx = "scan_macro" in text or "unwrap_closure_expr" in text
+
+        if not needs_walker_idx and not is_guard_crate:
+            continue
+
+        sym_idx = get_rust_symbol_index(rs_path)
+
+        if needs_walker_idx:
+            for fn in sym_idx.functions:
+                if fn.name not in _FORBIDDEN_WALKER_FNS:
+                    continue
+                replacement = (
+                    "`ex_ast_core::ast::MacroExpandingWalker`"
+                    if fn.name == "scan_macro"
+                    else "`ex_ast_core::shared::unwrap_closure_expr`"
+                )
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: guard-walker-boundary lint: forbidden duplicate "
+                    f"`fn {fn.name}` outside `exercises/ex-ast-core/`; reuse {replacement}"
+                )
 
         if is_guard_crate:
             is_test_file = "tests" in rel_parts or _is_test_submodule_name(rs_path.name)
-            sym_idx = get_rust_symbol_index(rs_path)
             for fn in sym_idx.functions:
                 if not fn.has_body:
                     continue
