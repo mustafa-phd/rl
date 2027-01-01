@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::sync::Arc;
 
+use ex_guard_audit::batch_render::BatchItemProjection;
 use ex_guard_audit::json_mini::JsonValue;
 use ex_guard_audit::{ParsedSource, RustLexExport, lex_rust2024_for_export};
 
@@ -21,9 +22,24 @@ pub(super) struct PreparedRequest<'a> {
     pub(super) skip_cfg_test_explicit: bool,
     pub(super) check_skip_cfg_test: Vec<(&'a str, bool)>,
     pub(super) prewarm_drill_literals: bool,
+    pub(super) projection: BatchItemProjection,
     pub(super) io_error: Option<String>,
     pub(super) lex_out: Option<RustLexExport>,
     pub(super) parsed: Option<Result<ParsedEntry, String>>,
+}
+
+fn parse_item_projection(opts: Option<&JsonValue<'_>>) -> BatchItemProjection {
+    let bool_opt = |key: &str| {
+        opts.and_then(|o| o.get(key))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false)
+    };
+    BatchItemProjection {
+        omit_lex_masked_code: bool_opt("omit_lex_masked_code"),
+        omit_lex_ident_tokens: bool_opt("omit_lex_ident_tokens"),
+        omit_symbol_index: bool_opt("omit_symbol_index"),
+        compact_symbol_index: bool_opt("compact_symbol_index"),
+    }
 }
 
 pub(super) fn parse_lenient_for_ast(
@@ -101,6 +117,7 @@ pub(super) fn prepare_batch_requests<'a>(
             .and_then(|o| o.get("prewarm_drill_literals"))
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
+        let projection = parse_item_projection(opts);
 
         let source_path = req.get("path").and_then(JsonValue::as_str);
         let raw_src: Arc<str> = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
@@ -119,6 +136,7 @@ pub(super) fn prepare_batch_requests<'a>(
                         skip_cfg_test_explicit,
                         check_skip_cfg_test,
                         prewarm_drill_literals,
+                        projection,
                         io_error: Some(format!("failed to read file: {err}")),
                         lex_out: None,
                         parsed: None,
@@ -155,6 +173,7 @@ pub(super) fn prepare_batch_requests<'a>(
             skip_cfg_test_explicit,
             check_skip_cfg_test,
             prewarm_drill_literals,
+            projection,
             io_error: None,
             lex_out,
             parsed,

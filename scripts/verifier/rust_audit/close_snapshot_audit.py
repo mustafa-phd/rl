@@ -8,14 +8,14 @@ import pathlib
 import subprocess
 import threading
 import weakref
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from verifier.snapshot import RepoSnapshot, get_active_snapshot, register_snapshot_close_hook
 
 from .rust_comment_span import (
     RustCommentSpan, RustConstSymbol, RustCrateAttrs, RustEnumSymbol, RustFnSymbol, RustImplSymbol,
     RustLexResult, RustMacroSymbol, RustModSymbol, RustStructField, RustStructSymbol,
     RustSymbolIndex, RustTraitSymbol, RustTypeAliasSymbol, RustUseSymbol,
-    _REAL_SUBPROCESS_POPEN, _REAL_SUBPROCESS_RUN, compute_line_ranges,
+    _REAL_SUBPROCESS_POPEN, _REAL_SUBPROCESS_RUN, _decode_lex_result, compute_line_ranges,
     resolve_ex_guard_audit_bin,
 )
 
@@ -97,7 +97,8 @@ class _AuditWorker:
         payload_str: str,
         *,
         expected_request_id: Optional[int] = None,
-    ) -> str:
+        parse_json: bool = False,
+    ) -> Union[str, Dict[str, object]]:
         with self._lock:
             last_error = ""
             for attempt in range(2):
@@ -136,12 +137,21 @@ class _AuditWorker:
                     raise RuntimeError(
                         f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
                     )
-                if expected_request_id is not None:
+                parsed_head: object = None
+                if parse_json or expected_request_id is not None:
                     try:
                         parsed_head = json.loads(line)
-                    except json.JSONDecodeError:
+                    except json.JSONDecodeError as exc:
+                        if parse_json:
+                            raise RuntimeError(
+                                f"ex-guard-audit --serve-ndjson emitted invalid JSON: {exc}: {line[:500]!r}"
+                            ) from exc
                         parsed_head = None
-                    if isinstance(parsed_head, dict) and parsed_head.get("request_id") is not None:
+                    if (
+                        expected_request_id is not None
+                        and isinstance(parsed_head, dict)
+                        and parsed_head.get("request_id") is not None
+                    ):
                         resp_id = parsed_head.get("request_id")
                         if resp_id != expected_request_id:
                             last_error = (
@@ -153,6 +163,12 @@ class _AuditWorker:
                             raise RuntimeError(
                                 f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
                             )
+                if parse_json:
+                    if not isinstance(parsed_head, dict):
+                        raise RuntimeError(
+                            f"ex-guard-audit --serve-ndjson emitted non-object JSON: {line[:500]!r}"
+                        )
+                    return parsed_head
                 return line
             raise RuntimeError(f"ex-guard-audit --serve-ndjson failed: {last_error}")
 
@@ -260,13 +276,16 @@ def run_ex_guard_audit_batch(
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        raw_stdout = worker.request(ndjson_payload, expected_request_id=req_id)
-        try:
-            parsed = json.loads(raw_stdout)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(
-                f"ex-guard-audit --serve-ndjson emitted invalid JSON: {exc}: {raw_stdout[:500]!r}"
-            ) from exc
+        raw_resp = worker.request(ndjson_payload, expected_request_id=req_id, parse_json=True)
+        if isinstance(raw_resp, dict):
+            parsed = raw_resp
+        else:
+            try:
+                parsed = json.loads(raw_resp)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"ex-guard-audit --serve-ndjson emitted invalid JSON: {exc}: {raw_resp[:500]!r}"
+                ) from exc
     else:
         payload_str = json.dumps(
             {"requests": list(requests)},
@@ -298,48 +317,6 @@ def run_ex_guard_audit_batch(
         for item in results
         if isinstance(item, dict) and "id" in item
     }
-
-
-def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResult:
-    masked_code = str(raw_lex.get("masked_code", code))
-    raw_comments = raw_lex.get("comment_spans", [])
-    comment_spans: List[RustCommentSpan] = []
-    if isinstance(raw_comments, list):
-        for entry in raw_comments:
-            if isinstance(entry, list) and len(entry) >= 8:
-                s, e = int(entry[0]), int(entry[1])
-                comment_spans.append(
-                    RustCommentSpan(
-                        start=s,
-                        end=e,
-                        line_no=int(entry[2]),
-                        col_start=int(entry[3]),
-                        end_line_no=int(entry[4]),
-                        col_end=int(entry[5]),
-                        text=code[s:e],
-                        is_block=bool(entry[6]),
-                        in_attr=bool(entry[7]),
-                    )
-                )
-    raw_lits = raw_lex.get("literal_spans", [])
-    literal_spans = tuple(
-        (int(pair[0]), int(pair[1]))
-        for pair in raw_lits
-        if isinstance(pair, list) and len(pair) >= 2
-    )
-    raw_attrs = raw_lex.get("attr_spans", [])
-    attr_spans = tuple(
-        (int(pair[0]), int(pair[1]))
-        for pair in raw_attrs
-        if isinstance(pair, list) and len(pair) >= 2
-    )
-    return RustLexResult(
-        source=code,
-        masked_code=masked_code,
-        comment_spans=tuple(comment_spans),
-        literal_spans=literal_spans,
-        attr_spans=attr_spans,
-    )
 
 
 def _str_tuple(val: object) -> Tuple[str, ...]:

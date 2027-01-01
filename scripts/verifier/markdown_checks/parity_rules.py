@@ -13,12 +13,18 @@ from verifier.markdown_checks.arabic_glossary_registry import (
 )
 from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit, strip_cfg_test_via_audit
+from verifier.rust_audit import (
+    lex_rust2024_via_audit,
+    register_lex_prewarm_collector,
+    strip_cfg_test_via_audit,
+)
 from verifier.security_checks import is_vulnerable_demo_block
 from verifier.snapshot import (
     ParsedMarkdownDoc,
+    RepoSnapshot,
     get_parsed_markdown_doc,
     is_course_lesson_path,
+    snapshot_read_text,
     snapshot_rel_posix,
 )
 
@@ -245,6 +251,36 @@ def verify_rust_file_binding_clarity(
                 f"{rel_str}:{doc_line}: rust-binding-clarity lint: replace single-letter "
                 f"non-index Rust doc-test binding(s) {joined} with descriptive identifier(s)"
             )
+
+
+def _collect_binding_clarity_doctest_snippets(snapshot: RepoSnapshot) -> List[str]:
+    snippets: List[str] = []
+    for rs_file in snapshot.rs_files:
+        rel_str = snapshot.rel_posix(rs_file) or ""
+        parts = rel_str.split("/")
+        if (
+            "tests" in parts
+            or "drills" in parts
+            or rs_file.name == "tests.rs"
+            or rs_file.name.endswith("_tests.rs")
+            or rs_file.name.startswith("tests_")
+        ):
+            continue
+        if not (
+            rel_str.startswith(_RUST_BINDING_CLARITY_ENFORCED_PREFIXES)
+            or rel_str in _RUST_BINDING_CLARITY_ENFORCED_FILES
+        ):
+            continue
+        text = snapshot_read_text(rs_file)
+        for _doc_line, doc_body in _extract_rust_doctest_blocks(text):
+            if doc_body:
+                snippets.append(doc_body)
+    return snippets
+
+
+register_lex_prewarm_collector(
+    "parity_rules:rs_doctests", _collect_binding_clarity_doctest_snippets
+)
 
 
 def verify_global_binding_clarity(

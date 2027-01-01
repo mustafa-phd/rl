@@ -298,7 +298,7 @@ def verify_rust_file_security_drift_guardrails(
                         _for_rule("extern_c_catch_unwind")[1], rel_posix, errors, skip_cfg_test=True
                     )
         verify_primitive_security_policy_enums_and_issuer_guardrails(
-            code, rel_posix, errors
+            base_ast_raw, rel_posix, errors
         )
         verify_preauth_error_zero_alloc_guardrails(
             _for_rule("preauth_error_zero_alloc")[1], rel_posix, errors

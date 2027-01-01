@@ -22,6 +22,15 @@ pub struct JsonFinding<'a> {
     pub audit: &'static str,
 }
 
+/// خيارات إسقاط الحقول لكل عنصر استجابة دُفعية لتقليص حجم حمولة JSON عبر IPC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatchItemProjection {
+    pub omit_lex_masked_code: bool,
+    pub omit_lex_ident_tokens: bool,
+    pub omit_symbol_index: bool,
+    pub compact_symbol_index: bool,
+}
+
 /// مخرجات عنصر واحد ضمن استجابة دُفعية (`--batch-stdin` أو `--serve-ndjson`).
 pub struct BatchItemOutput<'a> {
     pub id: &'a str,
@@ -79,8 +88,17 @@ fn push_pair_array(out: &mut String, items: &[(String, String)]) {
     out.push(']');
 }
 
-/// ينسّق عنصر مخرجات دُفعية واحد ككائن JSON داخل المخزن المؤقت `out`.
+/// ينسّق عنصر مخرجات دُفعية واحد ككائن JSON داخل المخزن المؤقت `out` بالإعدادات الافتراضية.
 pub fn push_batch_item_json(out: &mut String, item: &BatchItemOutput<'_>) {
+    push_batch_item_json_projected(out, item, BatchItemProjection::default());
+}
+
+/// ينسّق عنصر مخرجات دُفعية واحد ككائن JSON مع تطبيق خيارات إسقاط الحقول `proj`.
+pub fn push_batch_item_json_projected(
+    out: &mut String,
+    item: &BatchItemOutput<'_>,
+    proj: BatchItemProjection,
+) {
     out.push_str("{\"id\":");
     push_json_str(out, item.id);
     out.push_str(",\"findings\":[");
@@ -145,9 +163,14 @@ pub fn push_batch_item_json(out: &mut String, item: &BatchItemOutput<'_>) {
         );
     }
     if let Some(lex) = &item.lex {
-        out.push_str(",\"lex\":{\"masked_code\":");
-        push_json_str(out, &lex.masked_code);
-        out.push_str(",\"comment_spans\":[");
+        out.push_str(",\"lex\":{");
+        if !proj.omit_lex_masked_code {
+            out.push_str("\"masked_code\":");
+            push_json_str(out, &lex.masked_code);
+            out.push_str(",\"comment_spans\":[");
+        } else {
+            out.push_str("\"comment_spans\":[");
+        }
         for (ci, c) in lex.comment_spans.iter().enumerate() {
             if ci > 0 {
                 out.push(',');
@@ -180,15 +203,17 @@ pub fn push_batch_item_json(out: &mut String, item: &BatchItemOutput<'_>) {
             let _ = write!(out, "[{s},{e}]");
         }
         out.push(']');
-        if item.symbol_index.is_some() {
+        if item.symbol_index.is_some() && !proj.omit_lex_ident_tokens {
             let tokens = collect_ident_tokens(&lex.masked_code);
             out.push_str(",\"ident_tokens\":");
             push_str_array(out, &tokens);
         }
         out.push('}');
     }
-    if let Some(sym) = &item.symbol_index {
-        symbol_index::push_symbol_index_json(out, sym);
+    if !proj.omit_symbol_index
+        && let Some(sym) = &item.symbol_index
+    {
+        symbol_index::push_symbol_index_json(out, sym, proj.compact_symbol_index);
     }
     out.push('}');
 }
@@ -217,12 +242,24 @@ pub fn render_batch_json(
     request_id: Option<&JsonValue<'_>>,
     out: &mut String,
 ) {
+    render_batch_json_projected(outputs, &[], parse_calls, request_id, out);
+}
+
+/// ينسّق استجابة الحزمة الدُفعية مع إسقاط حقول مخصّص لكل عنصر عبر شريحة `projections`.
+pub fn render_batch_json_projected(
+    outputs: &[BatchItemOutput<'_>],
+    projections: &[BatchItemProjection],
+    parse_calls: u64,
+    request_id: Option<&JsonValue<'_>>,
+    out: &mut String,
+) {
     push_batch_header(out, parse_calls, request_id);
     for (idx, item) in outputs.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        push_batch_item_json(out, item);
+        let proj = projections.get(idx).copied().unwrap_or_default();
+        push_batch_item_json_projected(out, item, proj);
     }
     out.push_str("]}");
 }

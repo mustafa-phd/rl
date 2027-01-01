@@ -10,7 +10,12 @@ from __future__ import annotations
 import pathlib
 from typing import List
 
-from verifier.rust_audit import audit_ast_checks_via_audit, get_rust_symbol_index
+from verifier.rust_audit import (
+    AstPrewarmContract,
+    audit_ast_checks_via_audit,
+    get_rust_symbol_index,
+    register_ast_prewarm_contract,
+)
 from verifier.snapshot import (
     snapshot_is_dir,
     snapshot_is_file,
@@ -58,6 +63,26 @@ _MACRO_LOOP_TO_STRING_FILES = (
 _OWNED_SNAPSHOT_AUDIT_FILES = (
     _L02_AUDIT_REL,
     _EX02_MILESTONE_REL,
+)
+
+_HOT_TARGETED_FILES = frozenset(
+    {
+        _UNBOUNDED_CAPACITY_REL,
+        _USE_ALIASES_REL,
+        _POLICY_TTL_CONSUMER_REL,
+        _NON_CLONE_SECRET_REL,
+        _RAFT_REPLICATION_REL,
+    }
+)
+
+register_ast_prewarm_contract(
+    AstPrewarmContract(
+        name="guard_hygiene_extra:hot_clone_guard",
+        checks=("guard_hygiene_extra",),
+        skip_cfg_test=False,
+        path_prefixes=tuple(f"{d}/" for d in _HOT_SCAN_DIRS),
+        predicate=lambda rel, text: rel in _HOT_TARGETED_FILES or "clone" in text,
+    )
 )
 
 

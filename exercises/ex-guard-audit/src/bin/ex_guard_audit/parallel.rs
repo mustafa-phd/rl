@@ -5,7 +5,7 @@ use std::thread;
 
 use ex_guard_audit::json_mini::JsonValue;
 
-use super::render::push_batch_item_json;
+use super::render::{BatchItemProjection, push_batch_item_json_projected};
 use super::{BatchItemOutput, run_batch_slice};
 
 const PARALLEL_SHARD_MIN_REQUESTS: usize = 64;
@@ -132,8 +132,8 @@ pub(super) fn run_parallel_shards(
     Ok(rendered)
 }
 
-pub(super) fn render_single_item(item: &BatchItemOutput<'_>) -> String {
+pub(super) fn render_single_item(item: &BatchItemOutput<'_>, proj: BatchItemProjection) -> String {
     let mut buf = String::new();
-    push_batch_item_json(&mut buf, item);
+    push_batch_item_json_projected(&mut buf, item, proj);
     buf
 }

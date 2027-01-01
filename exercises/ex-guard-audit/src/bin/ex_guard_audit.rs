@@ -22,7 +22,10 @@ use batch::{
 };
 use prepare::{PreparedRequest, prepare_batch_requests};
 use registry::{CrateContextKind, find_audit};
-use render::{BatchItemOutput, JsonFinding, render_batch_json, render_batch_json_raw_items};
+use render::{
+    BatchItemOutput, BatchItemProjection, JsonFinding, render_batch_json_projected,
+    render_batch_json_raw_items,
+};
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -226,12 +229,16 @@ fn run_batch_slice(
             &mut seen_drill_canons,
             &mut drill_items,
         );
-        rendered_items.push((orig_idx, parallel::render_single_item(&out_item)));
+        rendered_items.push((
+            orig_idx,
+            parallel::render_single_item(&out_item, item.projection),
+        ));
     }
     let mut rendered_drills: Vec<(String, String)> = Vec::with_capacity(drill_items.len());
     for mut d in drill_items {
         let insp = d.exercise_inspect.take();
         let sym = d.symbol_index.take();
+        let proj = d.projection;
         let out_item = BatchItemOutput {
             id: d.id.as_str(),
             findings: Vec::new(),
@@ -239,7 +246,7 @@ fn run_batch_slice(
             lex: Some(&d.lex),
             symbol_index: sym,
         };
-        let rendered = parallel::render_single_item(&out_item);
+        let rendered = parallel::render_single_item(&out_item, proj);
         rendered_drills.push((d.id, rendered));
     }
     Ok((rendered_items, rendered_drills))
@@ -300,7 +307,7 @@ fn run_prepared_item<'a>(
     if item.prewarm_drill_literals
         && let Some(ref insp) = exercise_out
     {
-        collect_drill_prewarm_items(id, insp, seen_drill_canons, drill_items);
+        collect_drill_prewarm_items(id, insp, item.projection, seen_drill_canons, drill_items);
     }
 
     sort_findings(&mut findings);
@@ -374,6 +381,7 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
 
     // Phase 4: run requested audits.
     let mut outputs = Vec::with_capacity(prepared.len());
+    let mut projections: Vec<BatchItemProjection> = Vec::with_capacity(prepared.len());
     let mut drill_items: Vec<DrillPrewarmItem> = Vec::new();
     let mut seen_drill_canons: HashSet<String> = HashSet::new();
     for item in &prepared {
@@ -383,13 +391,20 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
             &mut seen_drill_canons,
             &mut drill_items,
         ));
+        projections.push(item.projection);
     }
 
     let drill_taken: Vec<_> = drill_items
         .iter_mut()
-        .map(|d| (d.exercise_inspect.take(), d.symbol_index.take()))
+        .map(|d| {
+            (
+                d.exercise_inspect.take(),
+                d.symbol_index.take(),
+                d.projection,
+            )
+        })
         .collect();
-    for (d, (insp, sym)) in drill_items.iter().zip(drill_taken) {
+    for (d, (insp, sym, proj)) in drill_items.iter().zip(drill_taken) {
         outputs.push(BatchItemOutput {
             id: d.id.as_str(),
             findings: Vec::new(),
@@ -397,9 +412,10 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
             lex: Some(&d.lex),
             symbol_index: sym,
         });
+        projections.push(proj);
     }
 
     let parse_calls = ParsedSource::__parse_call_count().saturating_sub(parse_calls_before);
-    render_batch_json(&outputs, parse_calls, request_id, out);
+    render_batch_json_projected(&outputs, &projections, parse_calls, request_id, out);
     Ok(())
 }

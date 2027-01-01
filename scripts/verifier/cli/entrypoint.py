@@ -21,6 +21,10 @@ from verifier.rust_audit.lex_rust2024_via import (
     detach_inherited_audit_workers,
     prewarm_extra_audit_inputs,
 )
+from verifier.rust_audit.prewarm_registry import (
+    collect_prewarm_contract_requests,
+    collect_prewarm_lex_snippets,
+)
 from verifier.snapshot import RepoSnapshot, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, use_snapshot
 
 
@@ -34,46 +38,20 @@ def _matches_only_levels(
     return any(top == lv or top.startswith(lv + "-") for lv in only_levels)
 
 
+def _ensure_prewarm_contracts_loaded() -> None:
+    """Import guard modules that declare AST/lex prewarm contracts via `prewarm_registry`."""
+    import verifier.markdown_checks.parity_rules  # noqa: F401
+    import verifier.security_checks.auth_extractor_encapsulation  # noqa: F401
+    import verifier.security_checks.hot_clone_guard  # noqa: F401
+    import verifier.security_checks.policy_alias_helpers  # noqa: F401
+
+
 def _collect_extra_ast_prewarm_requests(
     snapshot: RepoSnapshot,
 ) -> List[tuple[str, tuple[str, ...], bool, Optional[str]]]:
-    """Collect extra `(source, checks, skip_cfg_test, crate_id)` requests not covered by default `.rs` batch."""
-    reqs: List[tuple[str, tuple[str, ...], bool, Optional[str]]] = []
-    for rs_path in snapshot.rs_files:
-        rel = snapshot.rel_posix(rs_path) or ""
-        text = snapshot_read_text(rs_path)
-        checks_no_skip: List[str] = []
-        parts = rel.split("/")
-        if len(parts) >= 4 and parts[2] == "src":
-            if parts[0] == "examples" or (
-                parts[0] == "exercises"
-                and parts[1].startswith("ex-")
-                and not parts[1].startswith("ex-guard-")
-                and parts[1] != "ex-ast-core"
-            ):
-                checks_no_skip.append("newtype_privacy")
-        if (
-            parts[0] == "exercises"
-            and len(parts) >= 4
-            and parts[1].startswith("ex-")
-            and not parts[1].startswith("ex-guard-")
-            and parts[1] != "ex-ast-core"
-            and parts[2] in ("src", "tests")
-            and "ui" not in parts
-        ):
-            checks_no_skip.append("api_guard_calls")
-        if (
-            (rs_path.name.startswith("allocation_budgets") and rs_path.name.endswith(".rs"))
-            or "HEX" in text
-            or "hex_nibble" in text
-            or "global_allocator" in text
-        ):
-            checks_no_skip.append("primitives_boilerplate")
-        if checks_no_skip:
-            reqs.append((text, tuple(checks_no_skip), False, None))
-        if "ZeroizeOnDrop" in text:
-            reqs.append((text, ("generic_zeroize_on_drop",), True, None))
-    return reqs
+    """Collect extra `(source, checks, skip_cfg_test, crate_id)` requests from the declarative contract registry."""
+    _ensure_prewarm_contracts_loaded()
+    return collect_prewarm_contract_requests(snapshot)
 
 
 def _prewarm_standard_audit_cache(
@@ -105,6 +83,9 @@ def _prewarm_standard_audit_cache(
     extra_ast_reqs: List[tuple[str, tuple[str, ...], bool, Optional[str]]] = (
         _collect_extra_ast_prewarm_requests(snapshot) if not only_levels else []
     )
+    lex_only_snips: List[str] = (
+        collect_prewarm_lex_snippets(snapshot) if not only_levels else []
+    )
     ex10_doc_snips: List[str] = (
         collect_ex10_doc_prewarm_snippets(repo_root) if not only_levels else []
     )
@@ -116,6 +97,7 @@ def _prewarm_standard_audit_cache(
             include_security_checks=True,
             include_rs_files=(not only_levels) or bool(scoped_crate_ids),
             structural_only_snippets=ex10_doc_snips,
+            lex_only_snippets=lex_only_snips,
             rs_crate_ids=scoped_crate_ids,
             extra_ast_requests=extra_ast_reqs,
             prewarm_drill_literals_skip_compile=(skip_compile if not only_levels else None),

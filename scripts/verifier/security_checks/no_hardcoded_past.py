@@ -234,11 +234,12 @@ def _verify_l65b_cache_deception_block(block: CodeBlock, rel_posix: str, errors:
         return
 
     loc = f"{rel_posix}:{block.line_no}"
-    fn_spans = {name: (s, e) for name, s, e in extract_fn_body_spans(block.body)}
+    clean_block = strip_line_comments(block.body)
+    fn_spans = {name: (s, e) for name, s, e in extract_fn_body_spans(clean_block)}
     span = fn_spans.get("check_cache_deception")
     if span is None:
         return
-    body_clean = strip_line_comments(block.body[span[0] : span[1]])
+    body_clean = clean_block[span[0] : span[1]]
 
     skips_empty_or_dot = False
     rejects_empty = False
