@@ -61,11 +61,34 @@ fn check_body_and_reachable_helpers(
     body: &FnBody<'_>,
     label: &str,
     owner: &str,
+    exempt_helpers: &[&str],
 ) -> Result<(), String> {
     check_single_body_panic_free_and_checked(parsed, body, label, owner, false)?;
     for (helper_name, helper_body) in reachable_local_helper_bodies(parsed, body) {
+        if exempt_helpers.contains(&helper_name.as_str()) {
+            continue;
+        }
         let helper_owner = format!("{owner} -> {helper_name}");
         check_single_body_panic_free_and_checked(parsed, &helper_body, label, &helper_owner, true)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_fn_panic_free_and_checked_excluding(
+    parsed: &ParsedSource,
+    label: &str,
+    fn_names: &[&str],
+    method_targets: &[(&str, &str)],
+    exempt_helpers: &[&str],
+) -> Result<(), String> {
+    for &fn_name in fn_names {
+        let body = parsed.unique_fn_body(label, fn_name)?;
+        check_body_and_reachable_helpers(parsed, &body, label, fn_name, exempt_helpers)?;
+    }
+    for &(type_name, method_name) in method_targets {
+        let body = parsed.unique_method_body(label, type_name, method_name)?;
+        let owner = format!("{type_name}::{method_name}");
+        check_body_and_reachable_helpers(parsed, &body, label, &owner, exempt_helpers)?;
     }
     Ok(())
 }
@@ -76,22 +99,14 @@ fn check_fn_panic_free_and_checked(
     fn_names: &[&str],
     method_targets: &[(&str, &str)],
 ) -> Result<(), String> {
-    for &fn_name in fn_names {
-        let body = parsed.unique_fn_body(label, fn_name)?;
-        check_body_and_reachable_helpers(parsed, &body, label, fn_name)?;
-    }
-    for &(type_name, method_name) in method_targets {
-        let body = parsed.unique_method_body(label, type_name, method_name)?;
-        let owner = format!("{type_name}::{method_name}");
-        check_body_and_reachable_helpers(parsed, &body, label, &owner)?;
-    }
-    Ok(())
+    check_fn_panic_free_and_checked_excluding(parsed, label, fn_names, method_targets, &[])
 }
 
 pub(crate) fn framing_contract() -> DrillContract {
     DrillContract::new("src/framing.rs")
         .forbid_call("unwrap")
         .forbid_call("expect")
+        .require_all_fields_private("FrameHeader", &["version", "flags", "payload_len"])
         .require_all_fields_private("BoundedFrame", &["header", "payload"])
         .custom(|parsed, _| {
             check_fn_panic_free_and_checked(
@@ -159,6 +174,7 @@ pub(super) fn assert_module_contract_self_checks() {
 fn assert_framing_self_checks() {
     let contract = framing_contract();
     let valid = r#"
+pub struct FrameHeader { version: u8, flags: u8, payload_len: u16 }
 pub struct BoundedFrame<'a> { header: FrameHeader, payload: &'a [u8] }
 impl<'a> BoundedFrame<'a> {
     pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {
@@ -215,6 +231,10 @@ pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFram
             ),
         ),
         (
+            "public field on FrameHeader",
+            &valid.replace("version: u8,", "pub version: u8,"),
+        ),
+        (
             "as usize hidden in transitive private helper called by decode_quic_varint_raw",
             &format!(
                 "fn h2(v: u64) -> usize {{ v as usize }}\nfn h1(v: u64) -> usize {{ h2(v) }}\n{}",
@@ -230,6 +250,7 @@ pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFram
 fn assert_framing_hardening_bypasses() {
     let contract = framing_contract();
     let valid = r#"
+pub struct FrameHeader { version: u8, flags: u8, payload_len: u16 }
 pub struct BoundedFrame<'a> { header: FrameHeader, payload: &'a [u8] }
 impl<'a> BoundedFrame<'a> {
     pub const fn new(header: FrameHeader, payload: &'a [u8]) -> Result<Self, FrameError> {

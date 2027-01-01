@@ -284,14 +284,20 @@ const DRILL02_MUST_USE_FRAGMENT: &str = concat!(
     "    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);\n",
     "}\n",
     "pub mod key_gate {\n",
+    "    mod sealed { pub trait Sealed {} }\n",
+    "    pub trait KeyState: sealed::Sealed {}\n",
     "    pub struct Unverified(());\n",
     "    pub struct Verified(());\n",
-    "    pub struct KeyEnvelope<S> {\n",
+    "    impl sealed::Sealed for Unverified {}\n",
+    "    impl sealed::Sealed for Verified {}\n",
+    "    impl KeyState for Unverified {}\n",
+    "    impl KeyState for Verified {}\n",
+    "    pub struct KeyEnvelope<S: KeyState> {\n",
     "        key_bytes: [u8; 32],\n",
     "        binding_tag: u8,\n",
     "        _state: core::marker::PhantomData<fn() -> S>,\n",
     "    }\n",
-    "    impl<S> Drop for KeyEnvelope<S> {\n",
+    "    impl<S: KeyState> Drop for KeyEnvelope<S> {\n",
     "        fn drop(&mut self) { let _ = __ast_fragment_only; super::scrub_key_bytes(&mut self.key_bytes); }\n",
     "    }\n",
     "    impl KeyEnvelope<Unverified> {\n",
@@ -403,6 +409,31 @@ pub(crate) fn mutated_bypass_cases() -> Vec<BypassCase> {
             "loop early exit in verify_binding",
             "if std::hint::black_box(self.binding_tag ^ expected) != 0 { return Err(\"x\"); }",
             "for _ in 0..1 { if std::hint::black_box(self.binding_tag ^ expected) != 0 { return Err(\"x\"); } }",
+        )
+        .replace(
+            "missing mod sealed in Drill 02",
+            "    mod sealed { pub trait Sealed {} }\n    pub trait KeyState: sealed::Sealed {}\n",
+            "    pub trait KeyState {}\n",
+        )
+        .replace(
+            "re-exported pub mod sealed in Drill 02",
+            "mod sealed { pub trait Sealed {} }",
+            "pub mod sealed { pub trait Sealed {} }",
+        )
+        .replace(
+            "unsealed KeyState without sealed::Sealed supertrait in Drill 02",
+            "pub trait KeyState: sealed::Sealed {}",
+            "pub trait KeyState {}",
+        )
+        .replace(
+            "&self receiver bypass on verify_binding",
+            "pub fn verify_binding(self, expected: u8)",
+            "pub fn verify_binding(&self, expected: u8)",
+        )
+        .replace(
+            "&mut self receiver bypass on verify_binding",
+            "pub fn verify_binding(self, expected: u8)",
+            "pub fn verify_binding(&mut self, expected: u8)",
         )
         .extend_into(&mut cases);
     BypassMutator::new("04_secret_redaction_no_clone.rs", DRILL04_VALID_FRAGMENT)

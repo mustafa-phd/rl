@@ -58,12 +58,6 @@ STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST: frozenset[Tuple[str, str, str]] = frozen
     }
 )
 
-STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
-    {
-        ("level-09", "FrameHeader"),
-    }
-)
-
 STARTER_REFERENCE_NON_CLONE_WITNESSES: frozenset[str] = frozenset(
     {
         "PolicyAuthority",
@@ -467,8 +461,6 @@ def check_starter_to_reference_api_parity(
 
     for name, (ref_fields, _ref_derives, ref_rel) in sorted(ref_structs.items()):
         if not ref_fields or not all(vis != "pub" for _, vis in ref_fields):
-            continue
-        if (level_prefix, name) in STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST:
             continue
         if name in ex_structs:
             ex_fields, ex_derives, ex_rel = ex_structs[name]
