@@ -13,6 +13,7 @@
 //! ```
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -35,8 +36,42 @@ where
     todo!("حدّث المتجه وحرّر MutexGuard قبل _yield_point.await ثم أعد الطول الجديد")
 }
 
+/// السقف الأعلى لطول الإطار الواحد بالبايت داخل [`CancelSafeFrameAccumulator`]
+/// لمنع تخصيصات الذاكرة غير المقيّدة (`OOM DoS`) عند تمرير قيم غير موثوقة من المستدعي.
+pub const MAX_FRAME_LEN: usize = 65_536;
+
+/// أخطاء التحقق عند إنشاء [`CancelSafeFrameAccumulator`] بأسلوب الفشل المغلق (`Fail-Closed`).
+///
+/// بدل إسقاط العملية بذعر (`assert!` / `panic!`) عند استلام طول إطار صفري أو يتجاوز
+/// السقف المسموح به، يعيد المنشئ [`CancelSafeFrameAccumulator::try_new`] خطأً مكتوبًا
+/// يوضّح السبب بدقة للمستدعي.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameAccumulatorError {
+    /// طول الإطار المطلوب يساوي صفرًا، وهو غير صالح لأن الإطار يجب أن يحتوي على بايت واحد على الأقل.
+    ZeroFrameLen,
+    /// طول الإطار المطلوب يتجاوز السقف الأقصى [`MAX_FRAME_LEN`] لحماية الذاكرة من الاستنزاف.
+    FrameLenTooLarge { requested: usize, max: usize },
+}
+
+impl fmt::Display for FrameAccumulatorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ZeroFrameLen => write!(f, "frame_len must be at least 1"),
+            Self::FrameLenTooLarge { requested, max } => {
+                write!(f, "frame_len {requested} exceeds maximum allowed {max}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FrameAccumulatorError {}
+
 /// مجمّع إطارات آمن للإلغاء (`Cancel-Safe`) يحفظ البايتات الجزئية في مخزن خارجي
 /// بدل فقدانها عند إسقاط `Future` قراءة في منتصف إطار داخل `select!`.
+///
+/// يتحقّق المنشئ [`Self::try_new`] من أن طول الإطار يقع ضمن النطاق المغلق `1..=MAX_FRAME_LEN`
+/// قبل أي تخصيص على الكومة، ويضع سقفًا صريحًا للتخزين المؤقت (`max_buffered_bytes`).
 pub struct CancelSafeFrameAccumulator {
     buf: Vec<u8>,
     frame_len: usize,
@@ -44,14 +79,27 @@ pub struct CancelSafeFrameAccumulator {
 }
 
 impl CancelSafeFrameAccumulator {
-    /// أنشئ مجمّعًا يقطع الإطارات بطول ثابت `frame_len` (يجب أن يكون `frame_len > 0`).
-    pub fn new(frame_len: usize) -> Self {
-        assert!(frame_len > 0, "frame_len must be greater than 0");
-        Self {
+    /// أنشئ مجمّعًا يقطع الإطارات بطول ثابت `frame_len` ضمن الحدود الآمنة `1..=MAX_FRAME_LEN`.
+    ///
+    /// - يفشل هذا المنشئ مغلقًا دون ذعر: يعيد [`FrameAccumulatorError::ZeroFrameLen`] إذا كان
+    ///   `frame_len == 0`، ويعيد [`FrameAccumulatorError::FrameLenTooLarge`] إذا تجاوز
+    ///   `frame_len` السقف [`MAX_FRAME_LEN`].
+    /// - لا يخصّص `Vec::with_capacity(frame_len)` إلا بعد نجاح التحقق من الحد الأعلى للذاكرة.
+    pub fn try_new(frame_len: usize) -> Result<Self, FrameAccumulatorError> {
+        if frame_len == 0 {
+            return Err(FrameAccumulatorError::ZeroFrameLen);
+        }
+        if frame_len > MAX_FRAME_LEN {
+            return Err(FrameAccumulatorError::FrameLenTooLarge {
+                requested: frame_len,
+                max: MAX_FRAME_LEN,
+            });
+        }
+        Ok(Self {
             buf: Vec::with_capacity(frame_len),
             frame_len,
             max_buffered_bytes: frame_len.saturating_mul(64),
-        }
+        })
     }
 
     /// أعد السقف الأقصى لعدد البايتات المسموح بتخزينها مؤقتًا.

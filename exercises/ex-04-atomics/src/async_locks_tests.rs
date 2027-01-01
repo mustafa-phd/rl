@@ -53,8 +53,30 @@ fn push_and_len_send_releases_mutex_guard_before_await() {
 }
 
 #[test]
+fn cancel_safe_frame_accumulator_try_new_validates_bounds_without_panicking() {
+    let ast = ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("async_locks.rs"));
+    ast.assert_non_exhaustive("src/async_locks.rs", &["FrameAccumulatorError"])
+        .expect("حارس #[non_exhaustive] على FrameAccumulatorError");
+
+    assert_eq!(
+        CancelSafeFrameAccumulator::try_new(0).err(),
+        Some(FrameAccumulatorError::ZeroFrameLen)
+    );
+    assert_eq!(
+        CancelSafeFrameAccumulator::try_new(MAX_FRAME_LEN + 1).err(),
+        Some(FrameAccumulatorError::FrameLenTooLarge {
+            requested: MAX_FRAME_LEN + 1,
+            max: MAX_FRAME_LEN,
+        })
+    );
+    let acc = CancelSafeFrameAccumulator::try_new(4).expect("valid frame_len must succeed");
+    assert_eq!(acc.max_buffered_bytes(), 256);
+    assert_eq!(acc.buffered_len(), 0);
+}
+
+#[test]
 fn cancel_safe_frame_accumulator_preserves_partial_bytes_across_interruptions() {
-    let mut acc = CancelSafeFrameAccumulator::new(4);
+    let mut acc = CancelSafeFrameAccumulator::try_new(4).expect("valid frame_len");
 
     // وصول بايتين فقط ثم مقاطعة/إلغاء قبل اكتمال الإطار
     acc.push_chunk(b"AB");
@@ -76,7 +98,7 @@ fn cancel_safe_frame_accumulator_preserves_partial_bytes_across_interruptions() 
 #[test]
 fn mid_flight_future_drop_preserves_partial_frame_bytes() {
     let mut stream = ChunkedStream::new();
-    let mut acc = CancelSafeFrameAccumulator::new(4);
+    let mut acc = CancelSafeFrameAccumulator::try_new(4).expect("valid frame_len");
     let mut cx = Context::from_waker(Waker::noop());
 
     // وصول بايتين جزئيين فقط ("AB") ثم استطلاع Future مثبَّت بـ Pin وإسقاطه في منتصف الرحلة
