@@ -352,6 +352,7 @@ fn strict_cors_layer() -> CorsLayer {
 لا يفرض المتصفح سياسة `Same-Origin` على مصافحات `WebSocket` أو قنوات الأحداث المرسلة من الخادم (`SSE`). عندما تشترط دالة القبول نوعًا موثَّقًا مثل **`TrustedSseOrigin`**، يمنع المترجم تمرير `String` خام بخطأ **`E0308`**:
 
 ```rust
+// ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!
 struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق صارمة من قائمة السماح
 
 fn accept_sse_stream(origin: TrustedSseOrigin) {
@@ -359,7 +360,6 @@ fn accept_sse_stream(origin: TrustedSseOrigin) {
 }
 
 let raw_origin_header = "https://evil.com".to_string();
-// ❌ محاولة فتح قناة بث أحداث (SSE) بتمرير ترويسة Origin الخام دون التحقق منها!
 accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, found `String`
 ```
 

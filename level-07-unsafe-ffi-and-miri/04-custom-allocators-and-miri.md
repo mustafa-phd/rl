@@ -76,9 +76,9 @@ println!("squares={sq:?}");
 يمنع نظام الأنواع قراءة `MaybeUninit<u32>` مباشرةً كـ `u32` بخطأ `E0308` لحمايتك من قراءة ذاكرة غير مهيّأة:
 
 ```rust
+// ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون assume_init داخل unsafe
 use std::mem::MaybeUninit;
 
-// ❌ محاولة قراءة MaybeUninit مباشرة كـ u32 بدون assume_init داخل unsafe
 let uninit_val: MaybeUninit<u32> = MaybeUninit::uninit();
 let ready: u32 = uninit_val; // خطأ ترجمة E0308: expected `u32`, found `MaybeUninit<u32>`
 println!("{ready}");

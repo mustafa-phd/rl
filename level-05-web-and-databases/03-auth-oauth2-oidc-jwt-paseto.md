@@ -241,6 +241,7 @@ mod auth {
 ماذا يحدث لو حاول معالج إداري قبول رمز خام (`TokenEnvelope<Raw>`) مباشرةً دون المرور بـ `verify(...)`؟ يوقفك مترجم Rust فورًا قبل تشغيل الشيفرة بخطأ `E0308`:
 
 ```rust
+// ❌ تمرير غلاف خام TokenEnvelope<Raw> لدالة تتطلب TokenEnvelope<Checked>
 mod auth {
     mod sealed { pub trait Sealed {} }
     pub trait Stage: sealed::Sealed {}
@@ -255,7 +256,7 @@ mod auth {
     }
 }
 let raw: auth::TokenEnvelope<auth::Raw> = todo!();
-auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &TokenEnvelope<Raw>
+auth::delete_user(&raw); // E0308: expected &TokenEnvelope<Checked>, found &TokenEnvelope<Raw>
 ```
 
 **لماذا يفشل؟** لأن `TokenEnvelope<Raw>` و `TokenEnvelope<Checked>` نوعان مختلفان تمامًا وقت الترجمة بصفر كلفة تشغيلية؛ وهكذا يتحوّل نسيان التحقق من ثغرة أمنية خطيرة إلى خطأ ترجمة لا يمرّ أبدًا.

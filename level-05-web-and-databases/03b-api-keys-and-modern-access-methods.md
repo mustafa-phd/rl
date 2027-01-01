@@ -213,13 +213,13 @@ pub fn check_state(
 انظر ما يحدث عندما تفحص الدالة حالة الإلغاء قبل مقارنة البصمة: يمرّر المهاجم بصمة مزوّرة (`0x0000_0000`) فيحصل على `VerifyKeyError::Revoked` بدل الخطأ المعتم `VerifyKeyError::InvalidKey`:
 
 ```rust
+// ❌ [runtime] فحص الحالة قبل التحقق من البصمة يكشف للمهاجم حالة key_id دون معرفة السرّ!
 #[derive(Debug, PartialEq, Eq)]
 enum VerifyKeyError {
     Revoked,
     InvalidKey,
 }
 
-// ❌ [runtime] فحص الحالة قبل التحقق من البصمة يكشف للمهاجم حالة key_id دون معرفة السرّ!
 fn bad_verify(stored_digest: u64, revoked: bool, candidate: u64) -> Result<(), VerifyKeyError> {
     if revoked {
         return Err(VerifyKeyError::Revoked); // تسريب حالة قبل إثبات ملكية السرّ!

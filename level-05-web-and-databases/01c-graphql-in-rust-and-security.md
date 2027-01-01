@@ -439,9 +439,9 @@ async fn graphql_dataloader_handler(
 ماذا يحدث لو وضعت `DataLoader` داخل حالة التطبيق المشتركة `Arc<AppState>` (خلافًا لعزل [`web.rs`](../examples/level-05-web-db/src/web.rs)) ظنًّا منك أن ذلك «يسرّع التخزين المؤقت»؟ بمجرد أن يقرأ المستأجر `tenant-a` المستند رقم `10`، يُحفظ المستند في المخزن المشترك، وعندما يطلب المستأجر `tenant-b` الرقم نفسه `10`، يعيده التخزين المؤقت فورًا **دون فحص الصلاحية** فيتسرّب سرّ `tenant-a`!
 
 ```rust
+// ❌ [runtime] مشاركة التخزين المؤقت لـ DataLoader على مستوى التطبيق تُسرّب بيانات مستأجر لآخر!
 use std::collections::HashMap;
 
-// ❌ [runtime] مشاركة التخزين المؤقت لـ DataLoader على مستوى التطبيق تُسرّب بيانات مستأجر لآخر!
 fn fetch_cached(cache: &mut HashMap<u64, &'static str>, tenant: &str, id: u64) -> &'static str {
     if let Some(&hit) = cache.get(&id) {
         return hit; // خطأ أمني قاتل: يعيد مستند tenant-a إلى tenant-b!

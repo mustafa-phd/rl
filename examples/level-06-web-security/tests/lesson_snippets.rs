@@ -20,6 +20,8 @@ include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 mod auth_and_access;
 #[path = "lesson_snippets/cache_and_races.rs"]
 mod cache_and_races;
+#[path = "lesson_snippets/coverage_blocks.rs"]
+mod coverage_blocks;
 #[path = "lesson_snippets/csrf_xss_and_media.rs"]
 mod csrf_xss_and_media;
 #[path = "lesson_snippets/external_and_totp.rs"]

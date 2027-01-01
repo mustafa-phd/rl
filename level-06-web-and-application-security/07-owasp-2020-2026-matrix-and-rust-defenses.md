@@ -172,12 +172,12 @@ assert_eq!(Rel::approve(TenantProof::verify(7).unwrap(), sup, ctr).summary(), (7
 إذا حاول مطوّر تجاوز دالة التحقق وبناء `NonRootContainer` مباشرةً بحاوية جذرية (`uid: 0`)، فإن خصوصية الحقل تمنع الترجمة فورًا:
 
 ```rust
+// ❌ محاولة تجاوز verify(...) وبناء حاوية جذرية uid: 0 مباشرةً!
 mod container_proof {
     pub struct NonRootContainer {
         uid: u32,
     }
 }
-// ❌ محاولة تجاوز verify(...) وبناء حاوية جذرية uid: 0 مباشرةً!
 let _root = container_proof::NonRootContainer { uid: 0 };
 // E0451: field `uid` of struct `NonRootContainer` is private
 ```
@@ -187,13 +187,13 @@ let _root = container_proof::NonRootContainer { uid: 0 };
 وعندما تُضاف فئة تهديد جديدة إلى تعداد `RiskDomain` دون تغطيتها في ذراع `match`، يوقف المترجم البناء بدل تمرير حالة غير معالجة صمتًا:
 
 ```rust
+// ❌ تجاهل RiskDomain::Web2025 يوقف الترجمة بفضل Exhaustive Pattern Matching في Rust!
 enum RiskDomain {
     Web2021,
     Api2023,
     Web2025,
 }
 fn primary_rust_control(domain: RiskDomain) -> &'static str {
-    // ❌ تجاهل RiskDomain::Web2025 يوقف الترجمة بفضل Exhaustive Pattern Matching في Rust!
     match domain {
         RiskDomain::Web2021 => "Typestate + Parameterized SQL",
         RiskDomain::Api2023 => "TenantScoped BOLA + PageLimit + Pinned SSRF",

@@ -264,13 +264,13 @@ fn stateful_router() -> Router {
 قد يتساءل المبتدئ: «أليس `Rc<T>` أيضًا مؤشّر مشاركة مرجعي؟ لماذا لا أستخدمه بدل `Arc<T>`؟» السبب أن `Rc<T>` يعدّل عدّاد مراجعه بعمليات عادية غير ذرّية، فلو تشاركه خيطان معًا لتلف العدّاد فورًا! لذلك يشترط `Axum` أن تكون الحالة المشتركة `Send + Sync`، ويرفض المترجم `Rc<T>` قبل أن يشتغل الخادم أصلًا:
 
 ```rust
+// ❌ تمرير Rc<T> كحالة مشتركة لخادم Axum متعدد الخيوط بدل Arc<T>
 use std::rc::Rc;
 
 fn require_send_sync<T: Send + Sync>(val: T) {
     drop(val);
 }
 
-// ❌ تمرير Rc<T> كحالة مشتركة لخادم Axum متعدد الخيوط بدل Arc<T>
 require_send_sync(Rc::new(String::from("cfg"))); // E0277: `Rc<String>` is not Send/Sync
 ```
 

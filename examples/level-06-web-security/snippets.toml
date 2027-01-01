@@ -1065,3 +1065,99 @@ needles = ["fn dispatch_llm_tool("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!(\n    dispatch_llm_tool("
+
+[[snippet]]
+module = "l61_is_safe_redirect_compare"
+lesson = "01-authentication-identity-and-ato.md"
+needles = ["fn is_safe_naive(", "fn is_safe_strict("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let attacker ="
+
+[[snippet]]
+module = "l61b_evaluate_sign_count"
+lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
+needles = ["fn evaluate_sign_count("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l61c_allow_buggy_vs_strict"
+lesson = "01c-account-recovery-and-enterprise-identity.md"
+needles = ["enum JsonValue<'a>", "fn allow_strict("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let non_bool_claim ="
+
+[[snippet]]
+module = "l62_is_public_asset_allowed"
+lesson = "02-authorization-idor-and-data-exposure.md"
+needles = ["fn is_public_asset_allowed("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "println!("
+
+[[snippet]]
+module = "l62b_resolve_effects"
+lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
+needles = ["fn resolve_effects("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let case_conflict ="
+
+[[snippet]]
+module = "l63_is_cors_origin_allowed"
+lesson = "03-csrf-clickjacking-cors-and-cswsh.md"
+needles = ["fn is_cors_origin_allowed("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "for candidate in ["
+
+[[snippet]]
+module = "l64_safe_href"
+lesson = "04-injection-xss-file-upload-and-parsing.md"
+needles = ["fn safe_href("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "for url in ["
+
+[[snippet]]
+module = "l65_is_public_ip_mini"
+lesson = "05-protocol-ssrf-and-request-smuggling.md"
+needles = ["fn is_public_ip_mini("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "for ip in ["
+
+[[snippet]]
+module = "l65b_try_debit_atomic"
+lesson = "05b-cache-poisoning-and-race-conditions.md"
+needles = ["fn try_debit(balance: &AtomicU64"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let balance = Arc::new(AtomicU64::new(100));"
+
+[[snippet]]
+module = "l65c_is_safe_layer"
+lesson = "05c-routing-webhooks-and-graphql-security.md"
+needles = ["fn is_safe_layer("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "for path in ["
+
+[[snippet]]
+module = "l66_safe_prealloc"
+lesson = "06-infrastructure-dos-and-patch-bypass.md"
+needles = ["fn safe_prealloc("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let buffer = safe_prealloc("
+
+[[snippet]]
+module = "l67_check_policy_fail_closed"
+lesson = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
+needles = ["enum PolicyDbError", "fn check_policy("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let results = ("
