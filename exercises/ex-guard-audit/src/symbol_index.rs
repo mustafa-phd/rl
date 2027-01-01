@@ -2,6 +2,7 @@
 
 mod helpers;
 mod nested;
+mod public_api;
 mod types;
 
 use helpers::*;

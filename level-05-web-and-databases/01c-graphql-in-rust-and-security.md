@@ -527,6 +527,7 @@ assert_eq!(plan_batch_fetch(&[1, 2, 3, 4], 3), Err(BatchPlanError::LimitExceeded
 
 نُقلت تفاصيل التحصين العميقة لخوادم `GraphQL` (سقوف ما قبل التحليل، مخازن `DocumentArena` الصفرية التخصيص، تهيئة `Schema::build` و `Persisted Queries`، وتحويلات `From<T>` وحدود `FnMut`) إلى الدليل الموحّد: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
 
+- **التفويض على مستوى الحقل بسقف قواعد محصور ([`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs)):** يطبّق `FieldAuthzPolicy` قاعدة الرفض الافتراضي (**Fail-Closed**) لكل حقل غير مسجّل، ويقيّد جدول القواعد نفسه بسقف `DEFAULT_MAX_AUTHZ_RULES` افتراضيًا (أو بسقف مخصّص عبر **`with_max_rules`**) مع تسجيل قابل للفشل عبر **`try_register`** يرفض تجاوز السعة بدل تضخّم جدول الصلاحيات بلا حدّ.
 - **محرّكات الفحص الكاملة والمختبر (التمرين 9):** راجع [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/) وطبّق تمرين `graphql_guard` في [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs).
 - **التشريح الهجومي الكامل:** راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) لقنابل المقاطع الماسية وتكديس الأسماء المستعارة وتفويض الحقول المغلق.
 

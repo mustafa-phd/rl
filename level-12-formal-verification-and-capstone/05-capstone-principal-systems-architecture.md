@@ -204,31 +204,30 @@ println!("bounded stack backpressure verified");
 
 ```rust
 use std::sync::{Mutex, MutexGuard};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnqueueError {
     BackpressureFull,
 }
+struct FrameSlot(u8);
 struct PoolState {
-    free_slots: Vec<u32>,
+    free_slots: Vec<Box<FrameSlot>>,
     reserved_len: usize,
     queue_capacity: usize,
 }
 struct UnifiedSlotPool {
     state: Mutex<PoolState>,
-    slab: Box<[Mutex<u8>]>,
-    queue: Mutex<Vec<u32>>,
+    queue: Mutex<Vec<Box<FrameSlot>>>,
 }
 struct RollbackGuard<'a> {
     state: &'a Mutex<PoolState>,
-    slot: Option<u32>,
+    slot: Option<Box<FrameSlot>>,
 }
 impl Drop for RollbackGuard<'_> {
     fn drop(&mut self) {
-        if let Some(slot_idx) = self.slot.take() {
+        if let Some(owned_slot) = self.slot.take() {
             let mut st = lock_unpoison(self.state);
             st.reserved_len = st.reserved_len.saturating_sub(1);
-            st.free_slots.push(slot_idx);
+            st.free_slots.push(owned_slot);
         }
     }
 }
@@ -236,36 +235,37 @@ fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
-    let slot_idx = {
+    let owned_slot = {
         let mut st = lock_unpoison(&pool.state);
         if st.reserved_len >= st.queue_capacity {
             return Err(EnqueueError::BackpressureFull);
         }
-        let idx = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
+        let slot = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
         st.reserved_len += 1;
-        idx
+        slot
     };
-    let mut guard = RollbackGuard { state: &pool.state, slot: Some(slot_idx) };
-    *lock_unpoison(&pool.slab[slot_idx as usize]) = byte;
-    let filled = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
-    lock_unpoison(&pool.queue).push(filled);
+    let mut guard = RollbackGuard { state: &pool.state, slot: Some(owned_slot) };
+    let _ = guard.slot.as_deref_mut().map(|slot_ref| slot_ref.0 = byte);
+    let filled_slot = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
+    lock_unpoison(&pool.queue).push(filled_slot);
     Ok(())
 }
-let rollback = Mutex::new(PoolState { free_slots: vec![0], reserved_len: 1, queue_capacity: 1 });
-drop(RollbackGuard { state: &rollback, slot: Some(1) });
+let slot = |val| Box::new(FrameSlot(val));
+let rb_state = PoolState { free_slots: vec![slot(0)], reserved_len: 1, queue_capacity: 1 };
+let rollback = Mutex::new(rb_state);
+drop(RollbackGuard { state: &rollback, slot: Some(slot(7)) });
 assert_eq!(lock_unpoison(&rollback).reserved_len, 0);
-let pool = UnifiedSlotPool {
-    state: Mutex::new(PoolState { free_slots: vec![0, 1], reserved_len: 0, queue_capacity: 1 }),
-    slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
-    queue: Mutex::new(Vec::new()),
-};
+let init = PoolState { free_slots: vec![slot(0), slot(0)], reserved_len: 0, queue_capacity: 1 };
+let pool = UnifiedSlotPool { state: Mutex::new(init), queue: Mutex::new(Vec::new()) };
 assert_eq!(try_enqueue(&pool, 42), Ok(()));
 assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
 ```
 
-تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا: وجود `Some(slot_idx)` يثبت بالبنية أن الحجز والخانة مملوكان معًا، فإذا تعثّرت الكتابة في `pool.slab[slot_idx as usize]` بـ `panic!` قبل استهلاك `guard.slot.take()` أعاد `Drop` كلًا من `reserved_len` و`slot_idx` ذرّيًا. وعند امتلاء الطابور أو نفاد الخانات الحرة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون أي إشعار؛ فلا يدور المنتِج حول نفسه ولا يسرق تصريح إيقاظ من منتِج نائم آخر.
+تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا ولا مصفوفة خانات مشتركة بقفلٍ ثانٍ: امتلاك `Box<FrameSlot>` داخل `Some(owned_slot)` يثبت بالملكية الحصرية أن الحجز والخانة مملوكان للمنتِج وحده خارج قفل `PoolState`.
 
-وفي `examples/level-12-verification/src/service.rs` و`src/slot_pool.rs` يكتمل الضمان بأن يُسقط قفل `PoolState` دائمًا قبل استدعاء `space_available.notify_one()` (عبر `release` و`release_capacity` و`release_reserved_slot`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود بدقة.
+فإذا تعثّرت تعبئة `FrameSlot` بـ `panic!` قبل استهلاك `guard.slot.take()` أعاد `Drop` كلًا من `reserved_len` ومقبض `Box<FrameSlot>` إلى `free_slots` ذرّيًا. وعند امتلاء الطابور أو نفاد الخانات الحرة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون إيقاظ زائف.
+
+وفي `examples/level-12-verification/src/service.rs` و`src/slot_pool.rs` (`SlotPool` و`FrameSlot` و`FrameLease`) يكتمل الضمان بأن يُسقط قفل `PoolState` دائمًا قبل استدعاء `space_available.notify_one()` (عبر `release` و`release_capacity` و`release_reserved_slot`)، وتفحص `enqueue_wait_with_timeout` شرط `Instant::now() >= target` فتنتهي المهلة في زمن محدود بدقة.
 
 ### 3.2 دورة الإغلاق المنظّم (`Graceful Shutdown`)
 

@@ -53,6 +53,7 @@ from verifier.markdown_checks import (
     verify_curriculum_snippet_harness_coverage,
     verify_level08_level12_repo_regression_guards,
 )
+from verifier.markdown_checks.lesson_code_invariants import verify_crate_lesson_manifest_coverage
 from verifier.markdown_checks.public_api_export_parity import verify_shared_crate_public_api_export_parity
 from verifier.markdown_checks.readme_symbol_location import verify_level_readme_symbol_locations
 from verifier.markdown_checks.structure_rules import (
@@ -313,6 +314,12 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec(
         "verify_shared_crate_public_api_export_parity",
         verify_shared_crate_public_api_export_parity,
+        requires_dir="examples",
+        include_in_full_repo=False,
+    ),
+    RepoGuardSpec(
+        "verify_crate_lesson_manifest_coverage",
+        verify_crate_lesson_manifest_coverage,
         requires_dir="examples",
         include_in_full_repo=False,
     ),

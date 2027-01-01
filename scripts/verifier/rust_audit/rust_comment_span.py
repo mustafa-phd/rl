@@ -11,6 +11,12 @@ import weakref
 from typing import Dict, List, Optional, Tuple
 from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files
 
+from .symbol_public_api import (
+    index_public_consts, index_public_fallible_constructors, index_public_free_functions,
+    index_public_inherent_methods, index_public_types, param_is_self_receiver,
+    return_type_is_fallible_self,
+)
+
 
 _EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
 
@@ -121,6 +127,34 @@ class RustFnSymbol:
     return_type: Optional[str] = None
     is_infallible_result_main: bool = False
 
+    @property
+    def is_public_inherent(self) -> bool:
+        return (
+            self.kind == "impl"
+            and not self.in_trait_impl
+            and self.visibility == "pub"
+            and not self.in_cfg_test
+            and not self.in_fn_body
+            and not self.is_deprecated
+        )
+
+    @property
+    def has_self_receiver(self) -> bool:
+        return bool(self.param_types) and param_is_self_receiver(self.param_types[0])
+
+    @property
+    def is_fallible_constructor(self) -> bool:
+        return (
+            self.is_public_inherent
+            and not self.has_self_receiver
+            and bool(self.return_type)
+            and return_type_is_fallible_self(self.return_type, self.owner)
+        )
+
+    @property
+    def qualified_name(self) -> str:
+        return f"{self.owner}::{self.name}" if self.owner else self.name
+
 
 @dataclasses.dataclass(frozen=True)
 class RustStructField:
@@ -223,6 +257,17 @@ class RustConstSymbol:
     in_fn_body: bool
     in_trait_or_trait_impl: bool
 
+    @property
+    def is_public_const(self) -> bool:
+        return (
+            self.kind == "const"
+            and self.visibility == "pub"
+            and not self.in_cfg_test
+            and not self.in_fn_body
+            and not self.is_deprecated
+            and not self.in_trait_or_trait_impl
+        )
+
 
 @dataclasses.dataclass(frozen=True)
 class RustModSymbol:
@@ -283,6 +328,21 @@ class RustSymbolIndex:
     mods: Tuple[RustModSymbol, ...] = ()
     uses: Tuple[RustUseSymbol, ...] = ()
     macros: Tuple[RustMacroSymbol, ...] = ()
+
+    def public_inherent_methods(self) -> Tuple[RustFnSymbol, ...]:
+        return index_public_inherent_methods(self)
+
+    def public_fallible_constructors(self) -> Tuple[RustFnSymbol, ...]:
+        return index_public_fallible_constructors(self)
+
+    def public_consts(self) -> Tuple[RustConstSymbol, ...]:
+        return index_public_consts(self)
+
+    def public_free_functions(self) -> Tuple[RustFnSymbol, ...]:
+        return index_public_free_functions(self)
+
+    def public_types(self) -> Tuple[str, ...]:
+        return index_public_types(self)
 
 
 _EMPTY_SYMBOL_INDEX = RustSymbolIndex()

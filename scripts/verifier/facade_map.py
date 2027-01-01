@@ -94,6 +94,7 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_level05_tower_middleware_ordering',
         'verify_level11_05_slsa_ed25519_dsse_pae_guard',
         'verify_level20_readme_and_snippet_harness_parity',
+        'verify_crate_lesson_manifest_coverage',
         'verify_lesson_code_invariants',
     ),
     'verifier.exercise_checks': (
