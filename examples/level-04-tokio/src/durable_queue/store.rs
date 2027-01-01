@@ -6,8 +6,8 @@ use super::checkpoint::FaultInjector;
 use super::checkpoint::{CheckpointScratch, DiskCommitState, open_store_blocking};
 use super::state::StoreInner;
 use super::types::{
-    CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, FailOutcome, JobId, JobRecord, JobStatus,
-    LeaseToken, LeasedJob, StoreError,
+    CompactionHealth, CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, FailOutcome, JobId,
+    JobRecord, JobStatus, LeaseToken, LeasedJob, StoreError,
 };
 use super::wal::{
     SequencedWalEntry, WalBatch, WalEntry, instant_to_epoch_ms, persistence_err, try_now_epoch_ms,
@@ -102,6 +102,7 @@ impl DurableJobStore {
                     wal_entries: recovered.wal_entries,
                     wal_bytes: recovered.wal_bytes,
                     scratch: CheckpointScratch::default(),
+                    compaction_health: CompactionHealth::default(),
                 })),
                 #[cfg(test)]
                 faults: Arc::new(FaultInjector::default()),

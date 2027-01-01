@@ -401,6 +401,47 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
     .await;
 }
 
+#[tokio::test]
+async fn auto_compaction_post_rename_dir_sync_error_returns_ok_and_clears_on_sync() {
+    let dir = TempDirGuard::new("auto_post_rename_sync_err");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal_path_for(&db_path);
+    let now = Instant::now();
+    // عتبة 4 سجلات WAL: j1 (enqueue+claim+ack = 3) ثم إدراج j2 يبلغ العتبة 4
+    let policy = CompactionPolicy::new(4, 1024 * 1024, 0).unwrap();
+
+    let store = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+    let j1 = enqueue_claim_ack(&store, "auto-pr:1", "p1", ATTEMPTS_2, now).await;
+
+    store.inject_post_rename_dir_sync_failure(true);
+    let j2 = enqueue_fresh(&store, "auto-pr:2", "p2", ATTEMPTS_2, now).await;
+
+    // يجب أن تنجح المعاملة الملتزَم بها مع تسجيل PostRenameDirSync في compaction_health
+    let health = store.compaction_health().await;
+    assert!(!health.is_healthy());
+    assert_eq!(health.consecutive_failures, 1);
+    assert!(matches!(
+        health.last_error,
+        Some(StoreError::PostRenameDirSync(_))
+    ));
+
+    // الذاكرة والقرص متطابقتان (j1 مُقلَّم و j2 موجود) مع بقاء wal_bytes محفوظًا
+    assert!(wal_path.exists());
+    let (wal_entries, wal_bytes) = store.disk_commit_stats().await.unwrap();
+    assert_eq!(wal_entries, 0);
+    assert!(wal_bytes > 0);
+    assert!(store.get_job(j1).is_none());
+    assert_eq!(store.get_job(j2).unwrap().status, JobStatus::Queued);
+
+    // المزامنة الصريحة اللاحقة تنجح وتزيل `.wal` وتُصفّر compaction_health
+    store.sync_to_disk().await.unwrap();
+    assert!(!wal_path.exists());
+    assert!(store.compaction_health().await.is_healthy());
+    assert_eq!(store.disk_commit_stats().await, Some((0, 0)));
+}
+
 fn assert_try_now_epoch_ms_fails_closed_before_unix_epoch() {
     let current_ms = try_now_epoch_ms().expect("host clock should be after UNIX_EPOCH");
     assert!(current_ms > 0);

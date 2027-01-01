@@ -1,7 +1,7 @@
 //! مسارات التثبيت على القرص (`WAL` وضغط نقاط التحقّق عبر `spawn_blocking`) لـ [`DurableJobStore`].
 
 use super::super::checkpoint::{DiskCommitState, compact_checkpoint_blocking};
-use super::super::types::StoreError;
+use super::super::types::{CompactionHealth, CompactionPolicy, StoreError};
 use super::super::wal::{WalBatch, append_wal_bytes_blocking, encode_wal_frames};
 #[cfg(test)]
 use super::ScratchStats;
@@ -9,8 +9,54 @@ use super::{DurableJobStore, PersistenceBackend};
 use std::sync::{Arc, PoisonError};
 use tokio::time::Instant;
 
+/// الحد الأدنى لخطوة التهدئة بعد فشل ضغط تلقائي (بسجلات WAL) لمنع إعادة المحاولة فورًا في الكتابة التالية مباشرةً.
+const MIN_COMPACTION_RETRY_COOLDOWN_ENTRIES: usize = 2;
+
+impl DiskCommitState {
+    fn should_auto_compact(&self, policy: CompactionPolicy) -> bool {
+        if self.compaction_health.consecutive_failures > 0 {
+            self.wal_entries >= self.compaction_health.next_retry_wal_entries
+                || self.wal_bytes >= self.compaction_health.next_retry_wal_bytes
+        } else {
+            self.wal_entries >= policy.max_wal_entries() || self.wal_bytes >= policy.max_wal_bytes()
+        }
+    }
+
+    fn record_compaction_success(&mut self) {
+        self.compaction_health = CompactionHealth::default();
+    }
+
+    fn record_compaction_failure(&mut self, err: StoreError, policy: CompactionPolicy) {
+        let entry_step = policy
+            .max_wal_entries()
+            .max(MIN_COMPACTION_RETRY_COOLDOWN_ENTRIES);
+        let byte_step = policy.max_wal_bytes();
+        self.compaction_health.last_error = Some(err);
+        self.compaction_health.consecutive_failures = self
+            .compaction_health
+            .consecutive_failures
+            .saturating_add(1);
+        self.compaction_health.next_retry_wal_entries = self.wal_entries.saturating_add(entry_step);
+        self.compaction_health.next_retry_wal_bytes = self.wal_bytes.saturating_add(byte_step);
+    }
+}
+
 impl DurableJobStore {
+    /// قراءة لقطة للقراءة فقط من حالة صحة ضغط نقاط التحقّق التلقائي (يعيد حالة سليمة في وضع الذاكرة فقط).
+    pub async fn compaction_health(&self) -> CompactionHealth {
+        match &self.backend {
+            PersistenceBackend::InMemory => CompactionHealth::default(),
+            PersistenceBackend::Disk { commit_lock, .. } => {
+                let guard = commit_lock.lock().await;
+                guard.compaction_health.clone()
+            }
+        }
+    }
+
     /// مزامنة وضغط فوري لنقطة التحقّق الحالية على القرص عبر `spawn_blocking` (لا أثر في وضع الذاكرة فقط).
+    ///
+    /// تبقى هذه الدالة صارمة وتُعيد `Err` عند فشل `PreRename` أو `PostRenameDirSync`،
+    /// بينما تُصفّر حالة صحة الضغط المسجَّلة فور نجاحها.
     pub async fn sync_to_disk(&self) -> Result<(), StoreError> {
         let PersistenceBackend::Disk {
             checkpoint_path,
@@ -32,7 +78,7 @@ impl DurableJobStore {
         let faults = Arc::clone(faults);
 
         tokio::task::spawn_blocking(move || {
-            compact_checkpoint_blocking(
+            let result = compact_checkpoint_blocking(
                 &inner_arc,
                 &checkpoint_path,
                 &wal_path,
@@ -40,7 +86,12 @@ impl DurableJobStore {
                 &mut tx_guard,
                 #[cfg(test)]
                 Some(&faults),
-            )
+            );
+            match &result {
+                Ok(()) => tx_guard.record_compaction_success(),
+                Err(err) => tx_guard.record_compaction_failure(err.clone(), policy),
+            }
+            result
         })
         .await
         .map_err(|err| StoreError::Persistence(format!("sync persistence task failed: {err}")))?
@@ -89,8 +140,11 @@ impl DurableJobStore {
     }
 
     /// حفظ سجل WAL واحد أو دفعة صغيرة (`WalBatch`) خارج `std::sync::Mutex` داخل `spawn_blocking`
-    /// تحت `OwnedMutexGuard`، ثم تطبيقها على الذاكرة فقط بعد نجاح `sync_data()`،
-    /// مع تشغيل ضغط نقطة التحقّق تلقائيًا عند تجاوز حدود [`CompactionPolicy`].
+    /// تحت `OwnedMutexGuard`، ثم تطبيقها على الذاكرة فقط بعد نجاح `sync_data()`.
+    ///
+    /// بعد التزام إطار `WAL` وتطبيقه في الذاكرة تعيد الدالة `Ok(())` دائمًا؛ وأي فشل في ضغط
+    /// نقطة التحقّق التلقائي اللاحق يُلتقَط داخل [`CompactionHealth`] مع تهدئة إعادة المحاولة
+    /// دون إسقاط ملكية العقود أو إشعارات `Notify`.
     pub(super) async fn persist_and_apply_disk(
         &self,
         mut tx_guard: tokio::sync::OwnedMutexGuard<DiskCommitState>,
@@ -139,10 +193,8 @@ impl DurableJobStore {
             tx_guard.wal_entries = tx_guard.wal_entries.saturating_add(added_entries);
             tx_guard.wal_bytes = new_wal_bytes;
 
-            if tx_guard.wal_entries >= policy.max_wal_entries()
-                || tx_guard.wal_bytes >= policy.max_wal_bytes()
-            {
-                compact_checkpoint_blocking(
+            if tx_guard.should_auto_compact(policy) {
+                match compact_checkpoint_blocking(
                     &inner_arc,
                     &checkpoint_path,
                     &wal_path,
@@ -150,7 +202,10 @@ impl DurableJobStore {
                     &mut tx_guard,
                     #[cfg(test)]
                     Some(&faults),
-                )?;
+                ) {
+                    Ok(()) => tx_guard.record_compaction_success(),
+                    Err(err) => tx_guard.record_compaction_failure(err, policy),
+                }
             }
             Ok(())
         })
