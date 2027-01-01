@@ -1,5 +1,6 @@
 //! نموذج المهمة (`Task`) وسمة المستودع (`TaskRepository`) وفهرس المهام (`TaskIndex`).
 
+use crate::audit::{AuditEvent, AuditSink};
 use crate::domain::{AuthError, TaskId, TaskStatus, UserId, normalize_label};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -156,7 +157,26 @@ impl TaskIndex {
     /// يدرج مهمة جديدة ويرفض التكرار أو تجاوز سعة المهام أو الوسوم ببحث واحد عبر `Entry API`
     /// قبل تعديل أي بنية داخلية، مع تحديث فهرس المستخدم وتوحيد وسوم المهمة (`Arc<str>` interning)
     /// بحيث تشترك `Task.tags` و `TaskIndex.tags` في نفس التخصيص على الكومة دون نسخ سلاسل مكرّرة.
-    pub fn insert(&mut self, mut task: Task) -> Result<(), AuthError> {
+    pub fn insert(&mut self, task: Task) -> Result<(), AuthError> {
+        self.insert_inner(task, None)
+    }
+
+    /// يدرج مهمة جديدة ذريًّا مع تسجيل [`AuditEvent::TaskCreated`] في مصرف التدقيق قبل تعديل
+    /// `tasks` أو `tasks_by_user` أو توحيد الوسوم في `tags`؛ بحيث لا يترك امتلاء سجل التدقيق
+    /// أي مهمة شبحية أو وسم موحَّد، ولا يترك رفض الفهرس أي حدث تدقيق وهمي.
+    pub fn insert_with_audit(
+        &mut self,
+        task: Task,
+        audit: &dyn AuditSink,
+    ) -> Result<(), AuthError> {
+        self.insert_inner(task, Some(audit))
+    }
+
+    fn insert_inner(
+        &mut self,
+        mut task: Task,
+        audit: Option<&dyn AuditSink>,
+    ) -> Result<(), AuthError> {
         let id = task.id;
         let is_tasks_full = self.tasks.len() >= self.max_tasks;
         match self.tasks.entry(id) {
@@ -174,6 +194,9 @@ impl TaskIndex {
                     .count();
                 if self.tags.len().saturating_add(new_tags) > self.max_tags {
                     return Err(AuthError::CapacityExceeded { max: self.max_tags });
+                }
+                if let Some(audit) = audit {
+                    audit.record(AuditEvent::TaskCreated { task_id: id })?;
                 }
                 let owner = task.owner;
                 // نمرّ على وسوم المهمة بترتيب تصاعدي ونوحّد كل وسم مقابل `self.tags`:
@@ -217,6 +240,23 @@ impl TaskIndex {
     /// يحدّث حالة مهمة موجودة في الفهرس.
     pub fn update_status(&mut self, id: TaskId, status: TaskStatus) -> Result<(), AuthError> {
         let task = self.tasks.get_mut(&id).ok_or(AuthError::TaskNotFound(id))?;
+        task.status = status;
+        Ok(())
+    }
+
+    /// يحدّث حالة مهمة موجودة ذريًّا مع تسجيل [`AuditEvent::TaskStatusUpdated`] قبل تغيير الحالة،
+    /// فلا تُعدَّل المهمة عند امتلاء سجل التدقيق ولا يُسجَّل حدث وهمي عند غياب المهمة.
+    pub fn update_status_with_audit(
+        &mut self,
+        id: TaskId,
+        status: TaskStatus,
+        audit: &dyn AuditSink,
+    ) -> Result<(), AuthError> {
+        let task = self.tasks.get_mut(&id).ok_or(AuthError::TaskNotFound(id))?;
+        audit.record(AuditEvent::TaskStatusUpdated {
+            task_id: id,
+            status,
+        })?;
         task.status = status;
         Ok(())
     }

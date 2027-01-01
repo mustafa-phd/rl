@@ -403,6 +403,19 @@ fn audit_log_enforces_max_events_and_propagates_through_session_and_incidents()
     );
     assert_eq!(audit.len(), 2);
 
+    // Event 3 via Session::create_task fails closed without mutating TaskIndex (tasks, tasks_by_user, tags).
+    let mut tasks = TaskIndex::new();
+    let t1 = TaskId::new(101)?;
+    assert_eq!(
+        session.create_task(&mut tasks, t1, "ghost task", 5, &["orphan-tag"], &audit),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(tasks.count(), 0);
+    assert_eq!(tasks.user_task_count(uid), 0);
+    assert_eq!(tasks.interned_tag("orphan-tag"), None);
+    assert_eq!(tasks.get(t1), Err(AuthError::TaskNotFound(t1)));
+    assert_eq!(audit.len(), 2);
+
     // Event 3 via Session::revoke propagates CapacityExceeded.
     assert_eq!(
         session.revoke(&audit).unwrap_err(),
@@ -422,5 +435,101 @@ fn audit_log_enforces_max_events_and_propagates_through_session_and_incidents()
     );
     assert!(incidents.is_empty());
     assert_eq!(audit.len(), 2);
+
+    assert_task_status_and_store_rejection_audit_atomicity(uid, &store)?;
+    Ok(())
+}
+
+fn assert_task_status_and_store_rejection_audit_atomicity(
+    uid: UserId,
+    store: &AuthStore,
+) -> Result<(), AuthError> {
+    let t1 = TaskId::new(201)?;
+    let t2 = TaskId::new(202)?;
+    let t3 = TaskId::new(203)?;
+
+    // Event 4 via Session::update_task_status fails closed without changing task.status().
+    let status_audit = AuditLog::with_capacity(3);
+    let session =
+        Session::new(uid, "alice", &status_audit)?.authenticate("tok", store, &status_audit)?;
+    let mut tasks = TaskIndex::new();
+    session.create_task(&mut tasks, t1, "open task", 4, &["sec"], &status_audit)?;
+    assert_eq!(status_audit.len(), 3);
+    assert_eq!(
+        session.update_task_status(&mut tasks, t1, TaskStatus::Done, &status_audit),
+        Err(AuthError::CapacityExceeded { max: 3 })
+    );
+    assert_eq!(tasks.get(t1)?.status(), TaskStatus::Open);
+    assert_eq!(status_audit.len(), 3);
+
+    // Rejected TaskIndex operations must not record phantom TaskCreated or TaskStatusUpdated events.
+    let roomy_audit = AuditLog::with_capacity(16);
+    let editor =
+        Session::new(uid, "alice", &roomy_audit)?.authenticate("tok", store, &roomy_audit)?;
+    let mut bounded = TaskIndex::with_capacity(2, 2);
+    editor.create_task(
+        &mut bounded,
+        t1,
+        "first",
+        1,
+        &["alpha", "beta"],
+        &roomy_audit,
+    )?;
+    assert_eq!(roomy_audit.len(), 3);
+
+    assert_eq!(
+        editor.create_task(&mut bounded, t1, "dup", 1, &["alpha"], &roomy_audit),
+        Err(AuthError::DuplicateTask(t1))
+    );
+    assert_eq!(roomy_audit.len(), 3);
+
+    assert_eq!(
+        editor.create_task(
+            &mut bounded,
+            t2,
+            "tag overflow",
+            2,
+            &["gamma"],
+            &roomy_audit
+        ),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(roomy_audit.len(), 3);
+    assert_eq!(bounded.count(), 1);
+    assert_eq!(bounded.interned_tag("gamma"), None);
+
+    editor.create_task(&mut bounded, t2, "second", 2, &["alpha"], &roomy_audit)?;
+    assert_eq!(roomy_audit.len(), 4);
+
+    assert_eq!(
+        editor.create_task(
+            &mut bounded,
+            t3,
+            "task overflow",
+            3,
+            &["alpha"],
+            &roomy_audit
+        ),
+        Err(AuthError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(roomy_audit.len(), 4);
+    assert_eq!(bounded.count(), 2);
+
+    assert_eq!(
+        editor.update_task_status(&mut bounded, t3, TaskStatus::Done, &roomy_audit),
+        Err(AuthError::TaskNotFound(t3))
+    );
+    assert_eq!(roomy_audit.len(), 4);
+    roomy_audit.with_events(|events| {
+        assert_eq!(
+            events,
+            &[
+                AuditEvent::SessionCreated { user_id: uid },
+                AuditEvent::SessionAuthenticated { user_id: uid },
+                AuditEvent::TaskCreated { task_id: t1 },
+                AuditEvent::TaskCreated { task_id: t2 },
+            ]
+        );
+    });
     Ok(())
 }
