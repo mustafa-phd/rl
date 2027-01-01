@@ -342,5 +342,124 @@ fn policy_builders_reject_empty_expected_iss_and_aud_at_construction() {
     assert_eq!(base_policy.try_with_expected_aud(""), expected_aud_err);
 }
 
+#[test]
+fn hs256_and_eddsa_share_identical_header_validation_errors() {
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use token_primitives::{JwtHeader, sign_jws_compact};
+
+    let hs_key = Hs256Key::new([0x5Au8; 32]);
+    let ed_sk = SigningKey::from_bytes(&[0x6Bu8; 32]);
+    let ed_vk = CanonicalEd25519Key::try_from_verifying_key(ed_sk.verifying_key()).unwrap();
+    let claims = sample_hs256_claims();
+
+    let sign_pair = |typ: Option<String>, kid: Option<String>| {
+        let hs_hdr = JwtHeader {
+            alg: "HS256".to_string(),
+            typ: typ.clone(),
+            kid: kid.clone(),
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        let ed_hdr = JwtHeader {
+            alg: "EdDSA".to_string(),
+            typ,
+            kid,
+            jku: None,
+            x5u: None,
+            crit: None,
+        };
+        let hs_tok = sign_jws_compact::<32, _, _>(&hs_hdr, &claims, |input| {
+            let mut mac = [0u8; 32];
+            mac.copy_from_slice(compute_hs256_mac(&hs_key, input).as_slice());
+            mac
+        })
+        .unwrap();
+        let ed_tok =
+            sign_jws_compact::<64, _, _>(&ed_hdr, &claims, |input| ed_sk.sign(input).to_bytes())
+                .unwrap();
+        (hs_tok, ed_tok)
+    };
+
+    let open_policy = JwtValidationPolicy::try_strict(
+        "https://auth.example.test",
+        "api.example.test",
+        None,
+        1_700_000_100,
+        0,
+        DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    )
+    .unwrap();
+    let pinned_policy = open_policy.try_with_pinned_kid("k-2026-01").unwrap();
+
+    // 1. Empty and 65-byte typ fail identically with InvalidTokenType when expected_typ is None.
+    for bad_typ in [String::new(), "a".repeat(65)] {
+        let (hs_tok, ed_tok) = sign_pair(Some(bad_typ.clone()), None);
+        let expected_err = Err(JwtError::InvalidTokenType {
+            expected: "valid RFC 7515/9068 typ".into(),
+            actual: Some(bad_typ.as_str().into()),
+        });
+        assert_eq!(
+            verify_jwt_hs256(hs_tok.as_str(), &hs_key, &open_policy),
+            expected_err
+        );
+        assert_eq!(
+            verify_jwt_eddsa(ed_tok.as_str(), &ed_vk, &open_policy),
+            expected_err
+        );
+    }
+
+    // 2. Exact 64-byte typ succeeds identically when expected_typ is None.
+    let (hs_ok_typ, ed_ok_typ) = sign_pair(Some("a".repeat(64)), None);
+    assert_eq!(
+        verify_jwt_hs256(hs_ok_typ.as_str(), &hs_key, &open_policy),
+        Ok(claims.clone())
+    );
+    assert_eq!(
+        verify_jwt_eddsa(ed_ok_typ.as_str(), &ed_vk, &open_policy),
+        Ok(claims.clone())
+    );
+
+    // 3. Empty kid with pinned_kid set fails identically with MissingKeyId before UnpinnedKeyId.
+    for missing_kid in [None, Some(String::new())] {
+        let (hs_tok, ed_tok) = sign_pair(Some("JWT".to_string()), missing_kid);
+        assert_eq!(
+            verify_jwt_hs256(hs_tok.as_str(), &hs_key, &pinned_policy),
+            Err(JwtError::MissingKeyId)
+        );
+        assert_eq!(
+            verify_jwt_eddsa(ed_tok.as_str(), &ed_vk, &pinned_policy),
+            Err(JwtError::MissingKeyId)
+        );
+    }
+
+    // 4. Empty kid without pinned_kid fails identically with UnsafeKid.
+    let (hs_empty_kid, ed_empty_kid) = sign_pair(Some("JWT".to_string()), Some(String::new()));
+    assert_eq!(
+        verify_jwt_hs256(hs_empty_kid.as_str(), &hs_key, &open_policy),
+        Err(JwtError::UnsafeKid)
+    );
+    assert_eq!(
+        verify_jwt_eddsa(ed_empty_kid.as_str(), &ed_vk, &open_policy),
+        Err(JwtError::UnsafeKid)
+    );
+
+    // 5. Mismatched non-empty kid with pinned_kid fails identically with UnpinnedKeyId.
+    let (hs_wrong_kid, ed_wrong_kid) =
+        sign_pair(Some("JWT".to_string()), Some("k-other".to_string()));
+    let expected_unpinned = Err(JwtError::UnpinnedKeyId {
+        expected: "k-2026-01".into(),
+        actual: "k-other".into(),
+    });
+    assert_eq!(
+        verify_jwt_hs256(hs_wrong_kid.as_str(), &hs_key, &pinned_policy),
+        expected_unpinned
+    );
+    assert_eq!(
+        verify_jwt_eddsa(ed_wrong_kid.as_str(), &ed_vk, &pinned_policy),
+        expected_unpinned
+    );
+}
+
 #[path = "jwt_verify/eddsa.rs"]
 mod eddsa;

@@ -2,14 +2,14 @@
 
 #[cfg(any(test, feature = "test-forged-headers"))]
 use super::JwtHeader;
+use super::policy::validate_jwt_header_for_policy;
 use super::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
-    DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtClaimsRef, JwtError, JwtHeaderPolicy,
+    DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtClaimsRef, JwtError,
     JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
     decode_and_validate_jwt_claims, decode_and_validate_jwt_claims_with_hook,
-    decode_jwt_header_into, normalize_jwt_typ, validate_jwt_header_ref, validate_jwt_leeway,
-    validate_safe_kid,
+    decode_jwt_header_into, normalize_jwt_typ, validate_jwt_leeway, validate_safe_kid,
 };
 use crate::encoding::{
     base64url_decode_fixed, base64url_decoded_len_exact, base64url_encode_into,
@@ -361,19 +361,7 @@ fn verify_jwt_hs256_mac_and_header<'a>(
         .map_err(|_| JwtError::InvalidBase64Url)?;
     let header = decode_jwt_header_into(parts.header_b64(), header_buf)?;
 
-    let header_policy = JwtHeaderPolicy::for_validation_policy(&["HS256"], policy);
-    validate_jwt_header_ref(&header, &header_policy)?;
-
-    if let Some(pinned_kid) = policy.pinned_kid() {
-        let actual_kid = header.kid().ok_or(JwtError::MissingKeyId)?;
-        if actual_kid != pinned_kid {
-            return Err(JwtError::UnpinnedKeyId {
-                expected: InlineLabel::from_str_trunc(pinned_kid),
-                actual: InlineLabel::from_str_trunc(actual_kid),
-            });
-        }
-        validate_safe_kid(actual_kid)?;
-    }
+    validate_jwt_header_for_policy(&header, &["HS256"], policy)?;
 
     Ok(parts)
 }
@@ -383,7 +371,7 @@ fn verify_jwt_hs256_mac_and_header<'a>(
 /// 2. يقسّم الرمز عبر [`split_jwt_parts`] (رافضًا التوقيع الفارغ) ويفحص حدود طول المقاطع دون تخصيص.
 /// 3. يفك ترميز الوسم (32 بايت) على المكدس ويتحقق من وسم `HMAC-SHA256` بزمن ثابت **قبل** تحليل الترويسة.
 /// 4. يفك ترميز الترويسة المصادَق عليها على المكدس عبر [`decode_jwt_header_into`] ويفحصها عبر
-///    [`validate_jwt_header_ref`] (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
+///    [`super::validate_jwt_header_ref`] (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
 /// 5. يفحص `iss` و `aud` والثوابت الزمنية عبر [`decode_and_validate_jwt_claims`].
 pub fn verify_jwt_hs256(
     token: &str,

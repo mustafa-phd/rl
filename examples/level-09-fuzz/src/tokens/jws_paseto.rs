@@ -22,7 +22,10 @@ pub(super) fn assert_verified_jwt_claims(
         assert!(iat < claims.exp);
         assert!(iat <= policy.now_unix().saturating_add(policy.iat_leeway_secs()));
         assert!(claims.exp.saturating_sub(iat) <= max_age);
-        assert!(policy.now_unix().saturating_sub(iat) <= max_age);
+        assert!(
+            policy.now_unix().saturating_sub(iat)
+                <= max_age.saturating_add(policy.exp_nbf_leeway_secs())
+        );
     } else {
         assert!(claims.exp.saturating_sub(policy.now_unix()) <= max_age);
     }
@@ -494,5 +497,81 @@ pub(super) fn fuzz_pae_and_revocation(data: &[u8]) {
         } else {
             assert_eq!(res, Ok(exp.saturating_add(leeway_secs)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assert_verified_jwt_claims_accepts_max_age_token_within_exp_nbf_leeway() {
+        let key = tokens::Hs256Key::new([0x33u8; 32]);
+        let claims = tokens::JwtClaims {
+            sub: "user-leeway".to_string(),
+            iss: "https://auth.example.internal".to_string(),
+            aud: tokens::JwtAudience::from("billing-api"),
+            jti: Some("jti-leeway-01".to_string()),
+            iat: Some(1_000),
+            exp: 1_060,
+            nbf: Some(1_000),
+        };
+        let token = tokens::sign_jwt_hs256(&key, Some(PINNED_KID), Some("JWT"), &claims)
+            .expect("valid HS256 token must sign");
+
+        // Elapsed age is 65s (> max_age=60s) but inside max_age + exp_nbf_leeway_secs (60 + 10 = 70s)
+        // and still strictly before exp + leeway (1065 < 1070).
+        let policy = tokens::JwtValidationPolicy::try_strict(
+            "https://auth.example.internal",
+            "billing-api",
+            Some("JWT"),
+            1_065,
+            10,
+            60,
+        )
+        .expect("valid policy")
+        .try_with_pinned_kid(PINNED_KID)
+        .expect("valid pinned kid");
+
+        let verified = tokens::verify_jwt_hs256(token.as_str(), &key, &policy)
+            .expect("token within exp_nbf_leeway_secs grace window must verify");
+        assert_eq!(verified, claims);
+        assert_verified_jwt_claims(&verified, &policy);
+
+        // Exact upper grace second (now = 1069 < 1070) also passes both verifier and fuzz oracle.
+        let last_grace_policy = tokens::JwtValidationPolicy::try_strict(
+            "https://auth.example.internal",
+            "billing-api",
+            Some("JWT"),
+            1_069,
+            10,
+            60,
+        )
+        .expect("valid boundary policy")
+        .try_with_pinned_kid(PINNED_KID)
+        .expect("valid pinned kid");
+        let verified_boundary = tokens::verify_jwt_hs256(token.as_str(), &key, &last_grace_policy)
+            .expect("last grace second must verify");
+        assert_verified_jwt_claims(&verified_boundary, &last_grace_policy);
+
+        // At now = 1070 (exp + leeway), token is rejected as expired.
+        let expired_policy = tokens::JwtValidationPolicy::try_strict(
+            "https://auth.example.internal",
+            "billing-api",
+            Some("JWT"),
+            1_070,
+            10,
+            60,
+        )
+        .expect("valid expired policy")
+        .try_with_pinned_kid(PINNED_KID)
+        .expect("valid pinned kid");
+        assert_eq!(
+            tokens::verify_jwt_hs256(token.as_str(), &key, &expired_policy),
+            Err(tokens::JwtError::TokenExpired {
+                exp: 1_060,
+                now: 1_070,
+            })
+        );
     }
 }

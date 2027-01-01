@@ -421,8 +421,9 @@ impl JwtTemporalPolicy {
 /// 3. يفرض `iat < exp` و`iat <= now_unix.saturating_add(iat_leeway_secs)` عند وجود `iat`.
 /// 4. يفرض `now_unix < exp.saturating_add(exp_nbf_leeway_secs)` (RFC 7519 §4.1.4).
 /// 5. يفرض `now_unix.saturating_add(exp_nbf_leeway_secs) >= nbf` عند وجود `nbf` (RFC 7519 §4.1.5).
-/// 6. يفرض سقف العمر الأقصى `max_token_age_secs` عند تفعيله (`exp.saturating_sub(iat) <= max_age`
-///    و`now_unix.saturating_sub(iat) <= max_age` عند وجود `iat`، أو `exp.saturating_sub(now_unix) <= max_age` عند غيابه).
+/// 6. يفرض سقف العمر الأقصى `max_token_age_secs` (`exp.saturating_sub(iat) <= max_age`
+///    و`now_unix.saturating_sub(iat) <= max_age.saturating_add(exp_nbf_leeway_secs)` عند وجود `iat`،
+///    أو `exp.saturating_sub(now_unix) <= max_age` عند غيابه).
 pub fn validate_jwt_temporal_claims(
     claims: &JwtTemporalClaims,
     policy: &JwtTemporalPolicy,

@@ -173,9 +173,9 @@ pub fn parse_strict_port(port_str: &str) -> Option<u16> {
 }
 
 /// يطبّع قيمة `typ` وفق RFC 7515 §4.1.9 و RFC 9068 §§2.1/4 بإزالة بادئة `application/`
-/// غير الحساسة لحالة الأحرف عندما لا يحتوي النوع الفرعي المتبقي على `/`.
+/// غير الحساسة لحالة الأحرف عندما لا يحتوي النوع الفرعي المتبقي على `/` ولا يتجاوز الطول `MAX_VALIDATED_TYP_LEN`.
 pub fn normalize_jwt_typ(typ: &str) -> Option<&str> {
-    if typ.is_empty() {
+    if typ.is_empty() || typ.len() > MAX_VALIDATED_TYP_LEN {
         return None;
     }
     if let Some((prefix, subtype)) = typ.split_once('/') {
@@ -215,10 +215,21 @@ fn invalid_typ_error(expected: &str, actual: Option<&str>) -> JwtError {
     }
 }
 
+/// السقف الأقصى بالبايتات لقيمة `typ` في ترويسة `JWT` (متطابق مع سعة مخزن [`super::ValidatedJwtHeader`]).
+pub(crate) const MAX_VALIDATED_TYP_LEN: usize = 64;
+
 pub(crate) fn validate_expected_typ(
     actual: Option<&str>,
     expected: Option<&str>,
 ) -> Result<(), JwtError> {
+    if let Some(actual_typ) = actual
+        && (actual_typ.is_empty() || actual_typ.len() > MAX_VALIDATED_TYP_LEN)
+    {
+        return Err(invalid_typ_error(
+            expected.unwrap_or("valid RFC 7515/9068 typ"),
+            Some(actual_typ),
+        ));
+    }
     if let Some(expected_typ) = expected {
         let matched = match (actual, normalize_jwt_typ(expected_typ)) {
             (Some(actual_typ), Some(norm_expected)) => normalize_jwt_typ(actual_typ)
@@ -230,6 +241,35 @@ pub(crate) fn validate_expected_typ(
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_pinned_kid(
+    actual_kid: Option<&str>,
+    pinned_kid: Option<&str>,
+) -> Result<(), JwtError> {
+    if let Some(pinned_kid) = pinned_kid {
+        let actual_kid = actual_kid
+            .filter(|k| !k.is_empty())
+            .ok_or(JwtError::MissingKeyId)?;
+        if actual_kid != pinned_kid {
+            return Err(JwtError::UnpinnedKeyId {
+                expected: InlineLabel::from_str_trunc(pinned_kid),
+                actual: InlineLabel::from_str_trunc(actual_kid),
+            });
+        }
+        validate_safe_kid(actual_kid)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_jwt_header_for_policy(
+    header: &JwtHeaderRef<'_>,
+    allowed_algorithms: &[&str],
+    policy: &JwtValidationPolicy<'_>,
+) -> Result<(), JwtError> {
+    let header_policy = JwtHeaderPolicy::for_validation_policy(allowed_algorithms, policy);
+    validate_jwt_header_ref(header, &header_policy)?;
+    validate_pinned_kid(header.kid(), policy.pinned_kid())
 }
 
 pub(super) fn validate_jwt_header_fields(
