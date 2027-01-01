@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import pathlib
+import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.cargo_checks import (
@@ -12,6 +13,7 @@ from verifier.cargo_checks import (
 )
 from verifier.core import (
     EX_CRATE_LEVEL_RE,
+    EX_CRATE_NAME_RE,
     LEVEL06_SHARED_CRATE_HINTS,
     LEVEL_DIR_NUM_RE,
     Stats,
@@ -22,8 +24,11 @@ from verifier.core import (
 from verifier.exercise_checks import (
     verify_drill_file,
     verify_drill_stub_rejection_for_crates,
+    verify_embedded_drill_solutions_and_l05_anti_spoilers,
+    verify_exercise_structural_and_level3_parity,
 )
 from verifier.markdown_checks import (
+    dispatch_repo_markdown_rules,
     verify_arabic_terminology_hygiene,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
@@ -248,6 +253,16 @@ def _run_scoped_exercise_static_guards(
             verify_json_redaction_validity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
 
 
+_SCOPED_MARKDOWN_REPO_RULE_IDS: Tuple[str, ...] = (
+    "prose_acronym_coverage",
+    "glossary_acronym_completeness",
+    "no_zwnj_in_glossary_json",
+    "index_and_manifest_parity",
+    "bibliography_parity",
+)
+_MENTIONED_LEVEL_RE = re.compile(r"\blevel-(\d{1,2})\b")
+
+
 def _error_matches_scope(
     err: str,
     norm_levels: Set[str],
@@ -256,6 +271,14 @@ def _error_matches_scope(
     """Return True if a repo-wide diagnostic belongs to `norm_levels` or `scoped_crates`."""
     prefix = err.split(":", 1)[0].strip()
     if prefix in ("examples/Cargo.toml", "exercises/Cargo.toml", "Cargo.toml"):
+        return True
+    if prefix in ("scripts/glossary.json", "glossary.json"):
+        return True
+    if prefix in ("README.md", "مصادر.txt"):
+        mentioned_levels = {f"level-{int(m):02d}" for m in _MENTIONED_LEVEL_RE.findall(err)}
+        mentioned_crates = set(EX_CRATE_NAME_RE.findall(err))
+        if mentioned_levels or mentioned_crates:
+            return bool((mentioned_levels & norm_levels) or (mentioned_crates & scoped_crates))
         return True
     if prefix.startswith(
         (
@@ -283,6 +306,43 @@ def _error_matches_scope(
     if LEVEL_DIR_NUM_RE.match(prefix):
         return False
     return "/" not in prefix and not prefix.endswith((".rs", ".md", ".toml"))
+
+
+def _run_scoped_markdown_repo_rules(
+    repo_root: pathlib.Path,
+    lesson_files: List[pathlib.Path],
+    norm_levels: Set[str],
+    scoped_crates: Set[str],
+    errors: List[str],
+) -> None:
+    """Dispatch core repo-level Markdown rules during `--only-level` with scoped filtering."""
+    raw_errors: List[str] = []
+    for rule_id in _SCOPED_MARKDOWN_REPO_RULE_IDS:
+        dispatch_repo_markdown_rules(
+            repo_root,
+            raw_errors,
+            all_files=lesson_files,
+            lesson_files=lesson_files,
+            rule_id=rule_id,
+        )
+    for err in raw_errors:
+        if _error_matches_scope(err, norm_levels, scoped_crates):
+            errors.append(err)
+
+
+def _run_scoped_exercise_parity_checks(
+    repo_root: pathlib.Path,
+    norm_levels: Set[str],
+    scoped_crates: Set[str],
+    errors: List[str],
+) -> None:
+    """Run structural/Level-3 and embedded drill-solution/L05 anti-spoiler checks with scope filtering."""
+    raw_errors: List[str] = []
+    verify_exercise_structural_and_level3_parity(repo_root, raw_errors)
+    verify_embedded_drill_solutions_and_l05_anti_spoilers(repo_root, raw_errors)
+    for err in raw_errors:
+        if _error_matches_scope(err, norm_levels, scoped_crates):
+            errors.append(err)
 
 
 def _run_scoped_level06_parity_guards(

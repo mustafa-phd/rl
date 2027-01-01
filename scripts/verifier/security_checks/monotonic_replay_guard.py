@@ -98,51 +98,58 @@ def _extract_fn_body_by_name(raw: str, prod_code: str, fn_name: str) -> str | No
     return None
 
 
+_PHANTOM_DATA_START_RE = re.compile(r"\b(?:(?:core|std)::marker::)?PhantomData(?:\s*::)?\s*<")
+_READONLY_WM_EXEMPT_METHODS = frozenset(
+    {"watermark", "effective_now", "lookup", "active_lease", "translate_inbound", "leased_message"}
+)
+
+
+def _strip_phantom_data(text: str) -> str:
+    """Replace `PhantomData<...>` / `PhantomData::<...>` type expressions with spaces."""
+    cur = text
+    while (m := _PHANTOM_DATA_START_RE.search(cur)) is not None:
+        end_after = skip_balanced_delims(cur, m.end() - 1, "<", ">")
+        if end_after is None:
+            return cur
+        cur = cur[: m.start()] + (" " * (end_after - m.start())) + cur[end_after:]
+    return cur
+
+
 def _file_uses_required_type(raw: str, prod_code: str, required_type: str) -> bool:
-    """Return True if `required_type` is actually used in production code (not just in `use` imports)."""
+    """Return True if `required_type` is actually used in production code (not just in `use` imports or `PhantomData`)."""
     ident_re = re.compile(rf"\b{re.escape(required_type)}\b")
     sym_idx = get_rust_symbol_index(raw)
     if sym_idx.parse_ok:
-        for st in sym_idx.structs:
-            if not st.in_cfg_test and any(ident_re.search(f.ty) for f in st.fields):
-                return True
-        for fn in sym_idx.functions:
-            if fn.in_cfg_test:
-                continue
-            if any(ident_re.search(pt) for pt in fn.param_types):
-                return True
-            if fn.return_type and ident_re.search(fn.return_type):
-                return True
-        for imp in sym_idx.impls:
-            if not imp.in_cfg_test and (
-                ident_re.search(imp.self_ty)
-                or (imp.trait_name is not None and ident_re.search(imp.trait_name))
-            ):
-                return True
-        for cst in sym_idx.consts:
-            if not cst.in_cfg_test and (ident_re.search(cst.ty) or ident_re.search(cst.expr)):
-                return True
-        # Check non-import production code (e.g. function bodies calling `Type::try_new(...)`)
-        # while excluding all `use ...;` lines so unused imports fail closed.
-        use_lines: set[int] = set()
-        for use_sym in sym_idx.uses:
-            for ln in range(use_sym.start_line, use_sym.end_line + 1):
-                use_lines.add(ln)
-        non_use_code = "\n".join(
-            line
-            for idx, line in enumerate(prod_code.splitlines(), 1)
-            if idx not in use_lines
-        )
-        return bool(ident_re.search(non_use_code))
-
-    # Fallback when `syn` parse fails on a partial snippet: strip `use ...;` statements.
-    non_use_code = re.sub(
-        r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\b[^;]*;",
-        "",
-        prod_code,
-        flags=re.MULTILINE,
-    )
-    return bool(ident_re.search(non_use_code))
+        if any(not st.in_cfg_test and any(ident_re.search(_strip_phantom_data(f.ty)) for f in st.fields) for st in sym_idx.structs):
+            return True
+        if any(
+            not fn.in_cfg_test and (
+                any(ident_re.search(_strip_phantom_data(pt)) for pt in fn.param_types)
+                or (fn.return_type and ident_re.search(_strip_phantom_data(fn.return_type)))
+            )
+            for fn in sym_idx.functions
+        ):
+            return True
+        if any(
+            not imp.in_cfg_test and (
+                ident_re.search(_strip_phantom_data(imp.self_ty))
+                or (imp.trait_name is not None and ident_re.search(_strip_phantom_data(imp.trait_name)))
+            )
+            for imp in sym_idx.impls
+        ):
+            return True
+        if any(
+            not cst.in_cfg_test and (
+                ident_re.search(_strip_phantom_data(cst.ty)) or ident_re.search(_strip_phantom_data(cst.expr))
+            )
+            for cst in sym_idx.consts
+        ):
+            return True
+        use_lines = {ln for u in sym_idx.uses for ln in range(u.start_line, u.end_line + 1)}
+        non_use_code = "\n".join(line for idx, line in enumerate(prod_code.splitlines(), 1) if idx not in use_lines)
+        return bool(ident_re.search(_strip_phantom_data(non_use_code)))
+    non_use_code = re.sub(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?use\b[^;]*;", "", prod_code, flags=re.MULTILINE)
+    return bool(ident_re.search(_strip_phantom_data(non_use_code)))
 
 
 def _verify_atomic_self_verification_watermark_guard(
@@ -161,19 +168,14 @@ def _verify_atomic_self_verification_watermark_guard(
         if not snapshot_is_file(target):
             continue
         code = _sanitize_production_rust(snapshot_read_text(target))
-        self_verify_matches = list(
+        self_methods = list(
             re.finditer(
-                r"\bfn\s+verify\w*\s*(?:<[^>]*>)?\s*\(\s*&\s*(?:'[A-Za-z_]\w*\s+)?self\b", code
+                r"\bfn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(\s*&\s*(?:'[A-Za-z_]\w*\s+)?self\b", code
             )
         )
-        if not self_verify_matches:
+        if not self_methods:
             continue
-        if re.search(r":\s*(?:[A-Za-z_]\w*::)*MonotonicWatermark\b", code):
-            errors.append(
-                f"{rel_path}:1: monotonic-replay-guard lint: security store with `&self` "
-                "verification path must use `AtomicMonotonicWatermark` instead of non-atomic "
-                "`MonotonicWatermark` so read-only verification advances the watermark"
-            )
+        has_non_atomic_wm = bool(re.search(r":\s*(?:[A-Za-z_]\w*::)*MonotonicWatermark\b", code))
         wm_fields = {
             re.escape(f)
             for f in re.findall(
@@ -183,9 +185,23 @@ def _verify_atomic_self_verification_watermark_guard(
         readonly_wm_re = re.compile(
             rf"\b(?:{'|'.join(sorted(wm_fields | {'watermark', r'clock\w*'}))})\s*\.\s*(?:current|effective_now)\s*\("
         )
-        for match in self_verify_matches:
+        reported_non_atomic = False
+        for match in self_methods:
+            fn_name = match.group(1)
+            if fn_name in _READONLY_WM_EXEMPT_METHODS:
+                continue
             body = _extract_brace_block_from(code, match.end())
-            if body is not None and readonly_wm_re.search(body):
+            touches_readonly = body is not None and bool(readonly_wm_re.search(body)) and not re.search(
+                r"\.\s*observe(?:_time)?\s*\(", body
+            )
+            if has_non_atomic_wm and not reported_non_atomic and (fn_name.startswith("verify") or touches_readonly):
+                reported_non_atomic = True
+                errors.append(
+                    f"{rel_path}:1: monotonic-replay-guard lint: security store with `&self` "
+                    "verification path must use `AtomicMonotonicWatermark` instead of non-atomic "
+                    "`MonotonicWatermark` so read-only verification advances the watermark"
+                )
+            if touches_readonly:
                 errors.append(
                     f"{rel_path}:1: monotonic-replay-guard lint: `&self` verification method "
                     "must advance `AtomicMonotonicWatermark` via `.observe(...)` instead of "
@@ -290,17 +306,17 @@ def _extract_struct_body(text: str, struct_name: str) -> str | None:
 
 
 def _struct_embeds_field_type(raw: str, prod_code: str, struct_name: str, required_field_type: str) -> bool:
-    """Return True if `struct_name` declares a field whose type mentions `required_field_type`."""
+    """Return True if `struct_name` declares a real (non-`PhantomData`) field of `required_field_type`."""
     ident_re = re.compile(rf"\b{re.escape(required_field_type)}\b")
     sym_idx = get_rust_symbol_index(raw)
     if sym_idx.parse_ok:
         for st in sym_idx.structs:
             if not st.in_cfg_test and st.name == struct_name:
-                if any(ident_re.search(f.ty) for f in st.fields):
+                if any(ident_re.search(_strip_phantom_data(f.ty)) for f in st.fields):
                     return True
         return False
     body = _extract_struct_body(prod_code, struct_name)
-    return body is not None and bool(ident_re.search(body))
+    return body is not None and bool(ident_re.search(_strip_phantom_data(body)))
 
 
 def verify_revocation_tombstone_and_denylist_clock_guard(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -516,36 +532,24 @@ def verify_monotonic_replay_watermark_guard(repo_root: pathlib.Path, errors: Lis
         crate_dir = repo_root / pathlib.Path(rel_path).parts[0] / pathlib.Path(rel_path).parts[1]
         if not snapshot_is_file(target):
             if full_workspace or snapshot_is_dir(crate_dir):
-                errors.append(
-                    f"{rel_path}:1: monotonic-replay-guard lint: required monotonic consumer file "
-                    f"is missing or renamed (expected `{required_type}`)"
-                )
+                errors.append(f"{rel_path}:1: monotonic-replay-guard lint: required monotonic consumer file is missing or renamed (expected `{required_type}`)")
             continue
         raw = snapshot_read_text(target)
         text = _sanitize_production_rust(raw)
         if not _file_uses_required_type(raw, text, required_type):
-            errors.append(
-                f"{rel_path}:1: monotonic-replay-guard lint: must enforce monotonic clock "
-                f"protection via `{required_type}` instead of wall-clock-only or raw replay maps"
-            )
+            errors.append(f"{rel_path}:1: monotonic-replay-guard lint: must enforce monotonic clock protection via `{required_type}` instead of wall-clock-only or raw replay maps")
 
     for rel_path, struct_name, required_field_type in _REQUIRED_MONOTONIC_STRUCTS:
         target = repo_root / rel_path
         crate_dir = repo_root / pathlib.Path(rel_path).parts[0] / pathlib.Path(rel_path).parts[1]
         if not snapshot_is_file(target):
             if full_workspace or snapshot_is_dir(crate_dir):
-                errors.append(
-                    f"{rel_path}:1: monotonic-replay-guard lint: required struct file for "
-                    f"`{struct_name}` is missing or renamed"
-                )
+                errors.append(f"{rel_path}:1: monotonic-replay-guard lint: required struct file for `{struct_name}` is missing or renamed")
             continue
         raw = snapshot_read_text(target)
         prod_code = _sanitize_production_rust(raw)
         if not _struct_embeds_field_type(raw, prod_code, struct_name, required_field_type):
-            errors.append(
-                f"{rel_path}:1: monotonic-replay-guard lint: `pub struct {struct_name}` must "
-                f"embed a `{required_field_type}` field to prevent clock-rollback resurrection"
-            )
+            errors.append(f"{rel_path}:1: monotonic-replay-guard lint: `pub struct {struct_name}` must embed a `{required_field_type}` field to prevent clock-rollback resurrection")
 
     _verify_atomic_self_verification_watermark_guard(repo_root, errors)
     _verify_checked_clock_deadlines_guard(repo_root, errors)
@@ -557,8 +561,9 @@ def verify_monotonic_replay_watermark_guard(repo_root: pathlib.Path, errors: Lis
 _FORBIDDEN_SATURATING_CLOCK_FN_RE = re.compile(r"\bfn\s+(?:observe_with_ttl|expires_at_unix)\b")
 _FORBIDDEN_OBSERVE_WITH_TTL_CALL_RE = re.compile(r"\.\s*observe_with_ttl\s*\(")
 _SATURATING_DEADLINE_RE = re.compile(
-    r"(?:\b(?:expires_at\w*|visible_at|grace_exp|deadline\w*|expiry\w*|valid_until\w*)\s*=\s*[^;\n]*\.saturating_add\s*\("
+    r"(?:\b(?:expires_at\w*|visible_at|grace_exp|deadline\w*|expiry\w*|valid_until\w*)\s*=\s*[^;\n]*(?:\.|::)saturating_add\s*\("
     r"|(?:\b(?:now\w*|effective_now\w*|watermark\w*|candidate\w*|clock_now\w*|observed_now\w*|clamped\w*|timestamp\w*|ts)\b|(?:observe|effective_now|current)\s*\([^)]*\))\s*\.\s*saturating_add\s*\("
+    r"|\b(?:u8|u16|u32|u64|u128|usize|i64|i128|Duration)\s*::\s*saturating_add\s*\(\s*(?:(?:self\.)?(?:now\w*|effective_now\w*|watermark\w*|candidate\w*|clock_now\w*|observed_now\w*|clamped\w*|timestamp\w*|ts)\b|[^,)]*(?:observe|effective_now|current)\s*\([^)]*\)|[^,)]*,\s*(?:self\.)?(?:ttl|idle_ttl|lease|grace|visibility_timeout|skew|window|valid_for|duration_secs)\w*)"
     r"|\.saturating_add\s*\(\s*(?:self\.)?(?:ttl|idle_ttl|lease|grace|visibility_timeout|skew|window|valid_for|duration_secs)\w*)"
 )
 _CLOCK_LOCAL_BIND_RE = re.compile(
@@ -567,9 +572,11 @@ _CLOCK_LOCAL_BIND_RE = re.compile(
 
 
 def _has_saturating_deadline(prod_code: str) -> bool:
-    return bool(_SATURATING_DEADLINE_RE.search(prod_code)) or (
-        ".saturating_add(" in prod_code
-        and any(re.search(rf"\b{re.escape(v)}\s*\.\s*saturating_add\s*\(", prod_code) for v in _CLOCK_LOCAL_BIND_RE.findall(prod_code))
+    if _SATURATING_DEADLINE_RE.search(prod_code):
+        return True
+    return "saturating_add(" in prod_code and any(
+        re.search(rf"(?:\b{re.escape(v)}\s*\.\s*saturating_add\s*\(|::\s*saturating_add\s*\([^)]*\b{re.escape(v)}\b)", prod_code)
+        for v in _CLOCK_LOCAL_BIND_RE.findall(prod_code)
     )
 
 

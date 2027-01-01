@@ -49,7 +49,10 @@ _DOC_ATTR_RE = re.compile(r"^#!?\[\s*doc\s*=")
 _EX06_MODERN_AUTH_REL_DIR = "exercises/ex-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_ROOT_REL = "exercises/ex-06-web-security/src/modern_auth.rs"
 _EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs")
-_U8_ARRAY_LEN_RE = re.compile(r"\[\s*u8\s*;\s*([0-9][0-9A-Fa-f_xXoObB]*(?:_?usize)?)\s*\]")
+_U8_ARRAY_LEN_RE = re.compile(r"\[\s*u8\s*;\s*([A-Za-z0-9_]+)\s*\]")
+_LOCAL_USIZE_CONST_RE = re.compile(
+    r"\bconst\s+([A-Za-z_]\w*)\s*:\s*usize\s*=\s*([^;]+);"
+)
 _UNBOUNDED_STD_COLLECTIONS = frozenset({"HashMap", "HashSet", "BTreeMap", "BTreeSet"})
 _UNBOUNDED_AUTH_MAP_RE = re.compile(r"\b(?:HashMap|HashSet|BTreeMap|BTreeSet)\s*(?:<|::)")
 _ADHOC_ZEROIZE_FN_RE = re.compile(r"\bfn\s+zeroize\s*(?:<[^(){};]*>)?\s*\(")
@@ -73,6 +76,37 @@ def _parse_rust_usize_literal(tok: str) -> Optional[int]:
         return int(s, 10)
     except ValueError:
         return None
+
+
+def _collect_local_usize_consts(prod_code: str) -> dict[str, int]:
+    """Resolve local `const NAME: usize = <expr>;` integer values (including simple aliases/+/*)."""
+    raw_defs = _LOCAL_USIZE_CONST_RE.findall(prod_code)
+    resolved: dict[str, int] = {}
+    changed = True
+    while changed:
+        changed = False
+        for name, expr in raw_defs:
+            if name in resolved:
+                continue
+            expr_s = expr.strip()
+            val = _parse_rust_usize_literal(expr_s)
+            if val is None and expr_s in resolved:
+                val = resolved[expr_s]
+            elif val is None:
+                m_bin = re.match(r"^([A-Za-z0-9_]+)\s*([+*])\s*([A-Za-z0-9_]+)$", expr_s)
+                if m_bin is not None:
+                    lhs = _parse_rust_usize_literal(m_bin.group(1))
+                    if lhs is None:
+                        lhs = resolved.get(m_bin.group(1))
+                    rhs = _parse_rust_usize_literal(m_bin.group(3))
+                    if rhs is None:
+                        rhs = resolved.get(m_bin.group(3))
+                    if lhs is not None and rhs is not None:
+                        val = (lhs + rhs) if m_bin.group(2) == "+" else (lhs * rhs)
+            if val is not None:
+                resolved[name] = val
+                changed = True
+    return resolved
 
 
 def _collect_unbounded_collection_aliases(prod_code: str) -> set[str]:
@@ -305,8 +339,13 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
         rel_posix = snapshot_rel_posix(rs_file, repo_root)
         raw = snapshot_read_text(rs_file)
         prod_code = strip_comments_and_cfg_test(raw)
+        local_consts = _collect_local_usize_consts(prod_code)
         for match in _U8_ARRAY_LEN_RE.finditer(prod_code):
-            if _parse_rust_usize_literal(match.group(1)) != 8:
+            len_tok = match.group(1)
+            arr_len = _parse_rust_usize_literal(len_tok)
+            if arr_len is None:
+                arr_len = local_consts.get(len_tok)
+            if arr_len != 8:
                 continue
             line_no = line_number_at(prod_code, match.start())
             errors.append(
@@ -315,7 +354,7 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
                 "use 256-bit `CtDigest32` with `sha2::Sha256`"
             )
 
-        if rs_file.name not in _EX06_HARDENED_AUTH_FILES:
+        if rs_file.name not in (*_EX06_HARDENED_AUTH_FILES, "modern_auth.rs"):
             continue
         reported_map_lines: set[int] = set()
         for match in _UNBOUNDED_AUTH_MAP_RE.finditer(prod_code):

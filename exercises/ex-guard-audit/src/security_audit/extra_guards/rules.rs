@@ -27,10 +27,18 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
         ItemWalkOptions::default()
             .with_skip_cfg_test(skip_cfg_test)
             .with_fn_blocks(false),
-        &mut |item, _| {
-            if let Item::Const(c) = item {
+        &mut |item, _| match item {
+            Item::Const(c) => {
                 file_consts.insert(ident_to_owned_stripped(&c.ident));
             }
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if let ImplItem::Const(c) = ii {
+                        file_consts.insert(ident_to_owned_stripped(&c.ident));
+                    }
+                }
+            }
+            _ => {}
         },
     );
 

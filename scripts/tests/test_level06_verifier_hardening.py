@@ -250,5 +250,147 @@ class TestScopedLevelPhaseParity(unittest.TestCase):
                 )
 
 
+class TestHardenedPythonVerifiers(unittest.TestCase):
+    """Adversarial negative tests for the five hardened Python security/markdown verifiers."""
+
+    def test_fail_closed_clock_guard_rejects_match_map_add_assign_and_nested_examples(self) -> None:
+        from verifier.security_checks.fail_closed_clock_guard import (
+            verify_fail_closed_clock_and_instant_guard,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_file = root / "examples" / "level-04-tokio" / "examples" / "wal.rs"
+            ex_file.parent.mkdir(parents=True)
+            ex_file.write_text(
+                "use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};\n"
+                "pub fn bypass_match() -> u64 {\n"
+                "    match SystemTime::now().duration_since(UNIX_EPOCH) {\n"
+                "        Ok(d) => d.as_secs(),\n"
+                "        Err(_) => 0,\n"
+                "    }\n"
+                "}\n"
+                "pub fn bypass_map() -> u64 {\n"
+                "    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)\n"
+                "}\n"
+                "pub fn bypass_add_assign(mut t: Instant) -> Instant {\n"
+                "    t += Duration::from_secs(5);\n"
+                "    t\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, errors)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(any("examples/wal.rs" in e for e in errors), errors)
+
+    def test_monotonic_replay_guard_rejects_phantom_decoy_unobserved_self_and_ufcs_saturating_add(self) -> None:
+        from verifier.security_checks.monotonic_replay_guard import (
+            _file_uses_required_type,
+            _has_saturating_deadline,
+            _sanitize_production_rust,
+            _struct_embeds_field_type,
+            _verify_atomic_self_verification_watermark_guard,
+        )
+
+        decoy = (
+            "use std::marker::PhantomData;\n"
+            "pub struct FakeStore { _m: PhantomData<MonotonicWatermark> }\n"
+        )
+        prod_decoy = _sanitize_production_rust(decoy)
+        self.assertFalse(_file_uses_required_type(decoy, prod_decoy, "MonotonicWatermark"))
+        self.assertFalse(_struct_embeds_field_type(decoy, prod_decoy, "FakeStore", "MonotonicWatermark"))
+        self.assertTrue(
+            _has_saturating_deadline("let exp = u64::saturating_add(now_unix, ttl_secs);")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text(
+                "pub struct ApiKeyStore { clock_watermark: AtomicMonotonicWatermark }\n"
+                "impl ApiKeyStore {\n"
+                "    pub fn check_key(&self, now_unix: u64) -> bool {\n"
+                "        self.clock_watermark.effective_now(now_unix) > 0\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            _verify_atomic_self_verification_watermark_guard(root, errors)
+            self.assertTrue(any("api_keys.rs" in e and ".observe(" in e for e in errors), errors)
+
+    def test_auth_extractor_and_policy_aliases_catch_generics_tuples_core_bool_and_closure_decoys(self) -> None:
+        from verifier.security_checks import verify_policy_struct_encapsulation_guardrails
+        from verifier.security_checks.policy_alias_helpers import (
+            contains_raw_bool_type,
+            has_non_recursive_evaluate_abac_delegation,
+            strip_dead_false_branches,
+        )
+
+        self.assertTrue(contains_raw_bool_type("flag: core::primitive::bool", is_tuple=False))
+        self.assertTrue(contains_raw_bool_type("(pub core::primitive::bool)", is_tuple=True))
+        self.assertFalse(
+            has_non_recursive_evaluate_abac_delegation(
+                strip_dead_false_branches("let _decoy = || { evaluate_abac(); };\nOk(())"),
+                None,
+            )
+        )
+        src = (
+            "pub struct AuthPolicy<T> { pub allow_all: core::primitive::bool, pub tag: T }\n"
+            "pub struct AuthConfig(pub core::primitive::bool);\n"
+        )
+        errors: list[str] = []
+        verify_policy_struct_encapsulation_guardrails(src, "examples/level-06-web-security/src/demo.rs", errors)
+        self.assertGreaterEqual(len(errors), 2, errors)
+
+    def test_level06_crate_hygiene_resolves_const_array_len_and_scans_ex06_modern_auth(self) -> None:
+        from verifier.security_checks.level06_crate_hygiene import verify_level06_crate_hygiene
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_auth = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth.rs"
+            ex_auth.parent.mkdir(parents=True)
+            ex_auth.write_text(
+                "use std::collections::HashMap;\n"
+                "const DIGEST_LEN: usize = 8;\n"
+                "pub struct WeakDigest { bytes: [u8; DIGEST_LEN] }\n"
+                "pub struct Store { seen: HashMap<String, u64> }\n"
+                "pub fn zeroize(buf: &mut [u8]) { buf.fill(0); }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(any("[u8; 8]" in e for e in errors), errors)
+            self.assertTrue(any("HashMap" in e for e in errors), errors)
+            self.assertTrue(any("fn zeroize" in e for e in errors), errors)
+
+    def test_snippet_replacement_gate_rejects_sig_drift_println_drop_and_dead_assert_wrappers(self) -> None:
+        from verifier.markdown_checks.snippet_replacement_gate import (
+            _is_allowed_entrypoint_rename,
+            classify_replacement_violation,
+        )
+
+        self.assertFalse(
+            _is_allowed_entrypoint_rename("fn main() {", "pub(crate) fn main(x: u32) {")
+        )
+        self.assertFalse(
+            _is_allowed_entrypoint_rename("fn helper() {", "pub(crate) fn helper() {")
+        )
+        self.assertIsNotNone(
+            classify_replacement_violation('println!("hi");', "let _ = 42;")
+        )
+        self.assertIsNotNone(
+            classify_replacement_violation(
+                "assert_eq!(1, 1);", "if false { assert_eq!(1, 1); }"
+            )
+        )
+        self.assertIsNotNone(
+            classify_replacement_violation(
+                "assert!(ok);", "while false { assert!(ok); }"
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,9 @@
 //! فحص إسقاط نتيجة `append_audit_log(...)` صمتًا عبر `let _ = ...` في مسارات الإنتاج.
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use std::collections::HashSet;
+
+use ex_ast_core::ast::collect_pat_idents;
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, attrs_is_skipped_in_prod, line_of, unwrap_expr_parens_groups,
     with_stripped_ident,
@@ -59,55 +62,184 @@ fn expr_calls_append_audit_log(expr: &Expr) -> bool {
     found
 }
 
-fn expr_discards_audit_log_stmt(expr: &Expr, has_semi: bool) -> Option<&'static str> {
+fn tracked_contains(tracked: &[HashSet<String>], name: &str) -> bool {
+    tracked.iter().rev().any(|frame| frame.contains(name))
+}
+
+fn expr_is_audit_log_or_var(expr: &Expr, tracked: &[HashSet<String>]) -> bool {
+    let inner = unwrap_expr_parens_groups(expr);
+    if matches!(inner, Expr::Try(_)) {
+        return false;
+    }
+    if expr_calls_append_audit_log(inner) {
+        return true;
+    }
+    match inner {
+        Expr::Path(ep) if ep.qself.is_none() => ep
+            .path
+            .get_ident()
+            .is_some_and(|id| with_stripped_ident(id, |name| tracked_contains(tracked, name))),
+        Expr::Reference(er) => expr_is_audit_log_or_var(&er.expr, tracked),
+        _ => false,
+    }
+}
+
+fn expr_is_noop_arm_body(expr: &Expr) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Tuple(t) => t.elems.is_empty(),
+        Expr::Block(b) => match b.block.stmts.as_slice() {
+            [] => true,
+            [Stmt::Expr(inner, None)] => expr_is_noop_arm_body(inner),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn pat_covers_err_or_wildcard(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) | Pat::Ident(_) => true,
+        Pat::TupleStruct(pts) => pts
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| with_stripped_ident(&s.ident, |name| name == "Err")),
+        Pat::Or(po) => po.cases.iter().any(pat_covers_err_or_wildcard),
+        Pat::Paren(pp) => pat_covers_err_or_wildcard(&pp.pat),
+        _ => false,
+    }
+}
+
+fn expr_discards_audit_log_stmt(
+    expr: &Expr,
+    has_semi: bool,
+    tracked: &[HashSet<String>],
+) -> Option<&'static str> {
     match unwrap_expr_parens_groups(expr) {
         Expr::Assign(ea)
-            if expr_is_discard_lhs(&ea.left) && expr_calls_append_audit_log(&ea.right) =>
+            if expr_is_discard_lhs(&ea.left) && expr_is_audit_log_or_var(&ea.right, tracked) =>
         {
             Some("_ = ...")
         }
         Expr::Call(ec) => {
             if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                 && ep.path.segments.last().is_some_and(|s| s.ident == "drop")
-                && ec.args.iter().any(expr_calls_append_audit_log)
+                && ec.args.iter().any(|a| expr_is_audit_log_or_var(a, tracked))
             {
                 return Some("drop(...)");
             }
             None
         }
-        Expr::MethodCall(mc)
-            if has_semi && mc.method == "ok" && expr_calls_append_audit_log(&mc.receiver) =>
+        Expr::MethodCall(mc) if has_semi && expr_is_audit_log_or_var(&mc.receiver, tracked) => {
+            if mc.method == "ok" {
+                Some(".ok();")
+            } else if mc.method == "is_ok" {
+                Some(".is_ok();")
+            } else if mc.method == "is_err" {
+                Some(".is_err();")
+            } else {
+                None
+            }
+        }
+        Expr::Match(em)
+            if expr_is_audit_log_or_var(&em.expr, tracked)
+                && !em.arms.is_empty()
+                && em.arms.iter().all(|a| expr_is_noop_arm_body(&a.body))
+                && em.arms.iter().any(|a| pat_covers_err_or_wildcard(&a.pat)) =>
         {
-            Some(".ok();")
+            Some("match ... { _ => {} }")
         }
         _ => None,
     }
 }
 
-fn scan_block_discarded_audit_log(
-    block: &Block,
+fn scan_expr_nested_blocks(
+    expr: &Expr,
     skip_cfg_test: bool,
+    tracked: &mut Vec<HashSet<String>>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let _ = walk_block_prunable(block, skip_cfg_test, |ev, _| {
-        match ev {
-            AstEvent::Stmt(Stmt::Local(loc))
-                if pat_is_discard_wildcard(&loc.pat)
-                    && loc
-                        .init
-                        .as_ref()
-                        .is_some_and(|init| expr_calls_append_audit_log(&init.expr)) =>
-            {
-                findings.push(SecurityAuditFinding {
-                    audit: "discarded_audit_log",
-                    kind: "discarded_audit_log",
-                    line: line_of(loc.let_token.span()),
-                    item_name: "append_audit_log".to_owned(),
-                    detail: "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `let _ = ...` swallows audit write failures; propagate or handle the error explicitly".to_owned(),
-                });
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Block(eb) => scan_block_scoped(&eb.block, skip_cfg_test, tracked, findings),
+        Expr::Async(ea) => scan_block_scoped(&ea.block, skip_cfg_test, tracked, findings),
+        Expr::Unsafe(eu) => scan_block_scoped(&eu.block, skip_cfg_test, tracked, findings),
+        Expr::Loop(el) => scan_block_scoped(&el.body, skip_cfg_test, tracked, findings),
+        Expr::While(ew) => {
+            scan_expr_nested_blocks(&ew.cond, skip_cfg_test, tracked, findings);
+            scan_block_scoped(&ew.body, skip_cfg_test, tracked, findings);
+        }
+        Expr::ForLoop(ef) => {
+            scan_expr_nested_blocks(&ef.expr, skip_cfg_test, tracked, findings);
+            scan_block_scoped(&ef.body, skip_cfg_test, tracked, findings);
+        }
+        Expr::If(ei) => {
+            scan_expr_nested_blocks(&ei.cond, skip_cfg_test, tracked, findings);
+            scan_block_scoped(&ei.then_branch, skip_cfg_test, tracked, findings);
+            if let Some((_, else_e)) = &ei.else_branch {
+                scan_expr_nested_blocks(else_e, skip_cfg_test, tracked, findings);
             }
-            AstEvent::Stmt(Stmt::Expr(expr, semi)) => {
-                if let Some(form) = expr_discards_audit_log_stmt(expr, semi.is_some()) {
+        }
+        Expr::Match(em) => {
+            scan_expr_nested_blocks(&em.expr, skip_cfg_test, tracked, findings);
+            for arm in &em.arms {
+                if let Some((_, g)) = &arm.guard {
+                    scan_expr_nested_blocks(g, skip_cfg_test, tracked, findings);
+                }
+                scan_expr_nested_blocks(&arm.body, skip_cfg_test, tracked, findings);
+            }
+        }
+        Expr::Closure(ec) => scan_expr_nested_blocks(&ec.body, skip_cfg_test, tracked, findings),
+        _ => {}
+    }
+}
+
+fn scan_block_scoped(
+    block: &Block,
+    skip_cfg_test: bool,
+    tracked: &mut Vec<HashSet<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    tracked.push(HashSet::new());
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(loc) => {
+                if skip_cfg_test && attrs_is_skipped_in_prod(&loc.attrs) {
+                    continue;
+                }
+                if let Some(init) = &loc.init {
+                    scan_expr_nested_blocks(&init.expr, skip_cfg_test, tracked, findings);
+                    if let Some((_, diverge)) = &init.diverge {
+                        scan_expr_nested_blocks(diverge, skip_cfg_test, tracked, findings);
+                    }
+                    if expr_is_audit_log_or_var(&init.expr, tracked) {
+                        if pat_is_discard_wildcard(&loc.pat) {
+                            findings.push(SecurityAuditFinding {
+                                audit: "discarded_audit_log",
+                                kind: "discarded_audit_log",
+                                line: line_of(loc.let_token.span()),
+                                item_name: "append_audit_log".to_owned(),
+                                detail: "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `let _ = ...` swallows audit write failures; propagate or handle the error explicitly".to_owned(),
+                            });
+                        } else {
+                            let mut idents = Vec::new();
+                            collect_pat_idents(&loc.pat, &mut idents);
+                            if let Some(frame) = tracked.last_mut() {
+                                frame.extend(idents);
+                            }
+                        }
+                    } else {
+                        let mut idents = Vec::new();
+                        collect_pat_idents(&loc.pat, &mut idents);
+                        if let Some(frame) = tracked.last_mut() {
+                            for id in idents {
+                                frame.remove(&id);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::Expr(expr, semi) => {
+                if let Some(form) = expr_discards_audit_log_stmt(expr, semi.is_some(), tracked) {
                     findings.push(SecurityAuditFinding {
                         audit: "discarded_audit_log",
                         kind: "discarded_audit_log",
@@ -117,12 +249,26 @@ fn scan_block_discarded_audit_log(
                             "audit-log-discard lint: silently discarding `append_audit_log(...)` result with `{form}` swallows audit write failures; propagate or handle the error explicitly"
                         ),
                     });
+                } else {
+                    scan_expr_nested_blocks(expr, skip_cfg_test, tracked, findings);
                 }
             }
-            _ => {}
+            Stmt::Item(item) => {
+                walk_items_discarded_audit_log(std::slice::from_ref(item), skip_cfg_test, findings);
+            }
+            Stmt::Macro(_) => {}
         }
-        WalkAction::Continue
-    });
+    }
+    tracked.pop();
+}
+
+fn scan_block_discarded_audit_log(
+    block: &Block,
+    skip_cfg_test: bool,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let mut tracked = Vec::new();
+    scan_block_scoped(block, skip_cfg_test, &mut tracked, findings);
 }
 
 fn walk_items_discarded_audit_log(

@@ -301,11 +301,109 @@ fn test_rust2024_boolean_cfg_attr_test_spans() {
     );
 }
 
+fn test_hardened_ast_security_rules() {
+    use ex_guard_audit::{
+        AuditContext, audit_app_state_and_order_by, audit_discarded_audit_log,
+        audit_from_request_parts_raw_headers, audit_session_auth_drift,
+    };
+
+    // 1) raw_headers: concat! literal folding, module-level static header names, and unverified .issuer().
+    let rh_bad = r#"
+        static HDR_ROLE: &str = "x-role";
+        impl FromRequestParts<S> for BadExtractor {
+            async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
+                let _ = parts.headers.get(concat!("x-", "user-id"));
+                let _ = parts.headers.get(HDR_ROLE);
+                let _ = unverified.issuer();
+                Ok(Self)
+            }
+        }
+    "#;
+    let rh_parsed = ParsedSource::parse(rh_bad).expect("parse raw_headers adversarial");
+    let rh_findings = audit_from_request_parts_raw_headers(
+        &AuditContext::new(&rh_parsed).with_skip_cfg_test(true),
+    );
+    assert_eq!(
+        rh_findings.len(),
+        1,
+        "expected 1 finding, got: {rh_findings:?}"
+    );
+    assert!(
+        rh_findings[0].detail.contains("x-role") && rh_findings[0].detail.contains("x-user-id"),
+        "expected both x-role and x-user-id in finding detail, got: {rh_findings:?}"
+    );
+
+    // 2) audit_log_rule: local bindings -> drop(r) / _ = r, .is_ok();, .is_err();, empty wildcard match.
+    let al_bad = r#"
+        pub fn discards() {
+            let r1 = append_audit_log("e1");
+            drop(r1);
+            let r2 = append_audit_log("e2");
+            _ = r2;
+            append_audit_log("e3").is_ok();
+            append_audit_log("e4").is_err();
+            match append_audit_log("e5") { _ => {} }
+        }
+    "#;
+    let al_parsed = ParsedSource::parse(al_bad).expect("parse audit_log adversarial");
+    let al_findings =
+        audit_discarded_audit_log(&AuditContext::new(&al_parsed).with_skip_cfg_test(true));
+    assert_eq!(
+        al_findings.len(),
+        5,
+        "expected 5 audit_log discard findings, got: {al_findings:?}"
+    );
+
+    // 3) order_by: format!("{base}{col}"), [base, col].concat(), insert_str, unverified multi-segment const path.
+    let ob_bad = r#"
+        pub fn ob_bypasses(col: &str) -> Vec<String> {
+            let base = "SELECT * FROM items ORDER BY ";
+            let q1 = format!("{base}{col}");
+            let q2 = [base, col].concat();
+            let mut q3 = String::from("SELECT * FROM items ORDER BY ");
+            q3.insert_str(q3.len(), col);
+            let mut q4 = String::from("SELECT * FROM items ORDER BY ");
+            q4.push_str(other_mod::USER_COL);
+            vec![q1, q2, q3, q4]
+        }
+    "#;
+    let ob_parsed = ParsedSource::parse(ob_bad).expect("parse order_by adversarial");
+    let ob_findings =
+        audit_app_state_and_order_by(&AuditContext::new(&ob_parsed).with_skip_cfg_test(true));
+    assert!(
+        ob_findings.len() >= 4,
+        "expected >= 4 order_by findings, got: {ob_findings:?}"
+    );
+
+    // 4) session_and_provenance: tuple-destructured params and Fields::Unnamed RefCell<Vec<String>>.
+    let sp_bad = r#"
+        use std::cell::RefCell;
+        pub struct TupleSession(RefCell<Vec<String>>);
+        pub fn authenticate_session((_req, mfa_ok): (Request, bool)) -> Session {
+            let _ = mfa_ok;
+            todo!()
+        }
+    "#;
+    let sp_parsed = ParsedSource::parse(sp_bad).expect("parse session_and_provenance adversarial");
+    let sp_findings =
+        audit_session_auth_drift(&AuditContext::new(&sp_parsed).with_skip_cfg_test(true));
+    assert!(
+        sp_findings
+            .iter()
+            .any(|f| f.kind == "session_refcell_audit_log")
+            && sp_findings
+                .iter()
+                .any(|f| f.item_name == "authenticate_session"),
+        "expected both tuple RefCell<Vec<String>> and tuple-destructured bool findings, got: {sp_findings:?}"
+    );
+}
+
 fn main() {
     guard_audit::run_all();
     test_wave38a_order_by_lexical_bindings();
     test_wave38a_mac_verifier_bool_then();
     test_transport_typestate_ast_guards();
     test_rust2024_boolean_cfg_attr_test_spans();
+    test_hardened_ast_security_rules();
     println!("ex-guard-audit self-tests: all groups passed.");
 }

@@ -199,13 +199,11 @@ def _run_exercises_phase(
 
 
 from .scoped_level_phase import (
-    _matching_example_crate_dirs,
-    _matching_exercise_crate_dirs,
-    _run_scoped_drill_stub_rejection,
-    _run_scoped_exercise_drills,
-    _run_scoped_exercise_static_guards,
-    _run_scoped_level06_parity_guards,
-    _run_scoped_lockfile_freshness,
+    _matching_example_crate_dirs, _matching_exercise_crate_dirs,
+    _run_scoped_drill_stub_rejection, _run_scoped_exercise_drills,
+    _run_scoped_exercise_parity_checks, _run_scoped_exercise_static_guards,
+    _run_scoped_level06_parity_guards, _run_scoped_lockfile_freshness,
+    _run_scoped_markdown_repo_rules,
 )
 
 
@@ -251,6 +249,8 @@ def run_scoped_level_phase(
         verify_exercise_compile_fail_probe_parity(repo_root, errors, scoped_crates=scoped_crates)
         verify_untested_public_todo_starter_apis(repo_root, errors, scoped_crates=scoped_crates)
         verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
+        _run_scoped_exercise_parity_checks(repo_root, norm_levels, scoped_crates, errors)
+    _run_scoped_markdown_repo_rules(repo_root, lesson_files, norm_levels, scoped_crates, errors)
     try:
         _run_scoped_level06_parity_guards(
             repo_root, lesson_files, norm_levels, scoped_crates, errors,
@@ -274,6 +274,7 @@ def run_scoped_level_phase(
             verify_starter_tests_fail(repo_root, stats, errors, verbose=args.verbose, only_levels=norm_levels or only_levels)
         if getattr(args, "check_exercises_clippy_matrix", False) and matching_crates:
             verify_exercises_clippy_matrix(repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates)
+        verify_live_cargo_test_inventory(repo_root, errors, verbose=args.verbose, scoped_crates=scoped_crates)
         verify_workspace_formatting(repo_root, errors, scoped_crates=scoped_crates, only_levels=norm_levels or only_levels)
     else:
         verify_compile_fail_doctest_pins(repo_root, errors, only_levels=norm_levels or only_levels)
