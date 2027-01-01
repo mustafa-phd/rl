@@ -172,7 +172,11 @@ println!("qos0={qos0_packets} qos1={qos1_packets} qos2={qos2_packets}");
 **لماذا نُقصر `QoS 2` على الأوامر الحرجة فقط؟**
 يرتفع عدد الحزم من حزمة واحدة (`PUBLISH`) في `QoS 0` إلى حزمتين (`PUBLISH` + `PUBACK`) في `QoS 1` ثم إلى `4` حزم في `QoS 2` مع الاحتفاظ بحالة الجلسة حتى اكتمال `PUBCOMP`.
 
-ولذلك يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) لحماية ذاكرة الوسيط، ويفحص مهلة الصلاحية بعلامة مائية مرحلية عبر `self.clock.stage(now_secs).try_deadline(ttl_secs)` قبل تثبيت الساعة الرتيبة؛ فإذا فاضت المهلة فوق `u64::MAX` أو كانت صفرًا يرفض العملية بفشل مغلق عبر `RpcMqttError::ClockOverflow` دون تقديم الساعة أو إسقاط الرسائل النشطة.
+ولذلك يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) ويحمي `MonotonicWatermark` من إفساد الحالة بفيضان `u64::MAX`.
+
+فعند النشر يفحص `self.clock.stage(now_secs).try_deadline(ttl_secs)` قبل التثبيت، وفي انتقالات الإقرار (`on_puback` و`on_pubrec` و`on_pubcomp`) يتحقّق من `staged.try_deadline(1)` ليرفض الفيضان بفشل مغلق عبر `RpcMqttError::ClockOverflow`.
+
+أما دالة التقليم `prune_expired` فتستدعي `clock.try_observe_with_horizon(now_secs, 1)` حتى لا يتقدم `MonotonicWatermark` بطابعٍ خصومي قريب من `u64::MAX` يعطّل حساب المهل اللاحقة أو يسقط الرسائل النشطة.
 
 ---
 
