@@ -181,12 +181,26 @@ pub struct AppendEntriesReply {
     pub match_index: usize,
 }
 
-/// عقدة Raft كاملة الحالة (دائمة + متطايرة) تعمل بحتمية كاملة باستخدام `BTreeMap` و `BTreeSet`.
+/// السقف الافتراضي لعدد القيود المحفوظة في سجل [`RaftNode`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_LOG_ENTRIES: usize = 10_000;
+
+/// أخطاء اقتراح أوامر جديدة على [`RaftNode`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RaftError {
+    /// العقدة ليست في حالة [`Role::Leader`] حاليًا فلا يمكنها قبول اقتراحات العملاء.
+    NotLeader,
+    /// بلغ سجل العقدة السقف الأقصى (`max_log_entries`) ففشل الاقتراح مغلقًا.
+    LogCapacityExceeded { max: usize },
+}
+
+/// عقدة Raft كاملة الحالة (دائمة + متطايرة) تعمل بحتمية كاملة وبسقف سجل صارم (`max_log_entries`).
 #[derive(Debug)]
 pub struct RaftNode<S: RaftStorage> {
     id: NodeId,
     cluster_size: usize,
     storage: S,
+    max_log_entries: usize,
     // الحالة الدائمة
     current_term: u64,
     voted_for: Option<NodeId>,
@@ -201,13 +215,28 @@ pub struct RaftNode<S: RaftStorage> {
 }
 
 impl<S: RaftStorage> RaftNode<S> {
-    /// أقلع العقدة أو استعِدها بعد تعطّل من مخزنها الدائم `storage`.
+    /// أقلع العقدة أو استعِدها بعد تعطّل من مخزنها الدائم `storage` بالسقف الافتراضي [`DEFAULT_MAX_LOG_ENTRIES`].
+    pub fn recover(id: NodeId, cluster_size: usize, storage: S) -> Self {
+        Self::recover_with_max_log(id, cluster_size, storage, DEFAULT_MAX_LOG_ENTRIES)
+    }
+
+    /// أقلع العقدة أو استعِدها من `storage` بسقف صريح (`max_log_entries`) لعدد قيود السجل.
     ///
     /// - حمّل `PersistentState` من `storage.load_state()` (أو القيم الافتراضية `term = 0`,
     ///   `voted_for = None`, `log = []` عند الإقلاع الأول).
     /// - هيّئ الحالة المتطايرة: `role = Role::Follower`، `commit_index = 0`، ومجموعات فارغة.
-    pub fn recover(_id: NodeId, _cluster_size: usize, _storage: S) -> Self {
-        todo!("حمّل الحالة الدائمة من storage وهيّئ الحالة المتطايرة لعقدة Raft")
+    pub fn recover_with_max_log(
+        _id: NodeId,
+        _cluster_size: usize,
+        _storage: S,
+        _max_log_entries: usize,
+    ) -> Self {
+        todo!("حمّل الحالة الدائمة من storage وهيّئ الحالة المتطايرة مع حفظ max_log_entries")
+    }
+
+    /// السقف الأقصى لعدد القيود المسموح بحفظها في سجل العقدة.
+    pub const fn max_log_entries(&self) -> usize {
+        self.max_log_entries
     }
 
     /// أسقط الحالة المتطايرة للعقدة وأعد مخزنها الدائم لمحاكاة تعطّل العقدة وإعادة إقلاعها لاحقًا.
@@ -349,14 +378,17 @@ impl<S: RaftStorage> RaftNode<S> {
 
     /// اقترح أمرًا جديدًا على هذه العقدة:
     ///
-    /// - إذا لم تكن العقدة `Role::Leader`، أعد `None`.
+    /// - إذا لم تكن العقدة `Role::Leader`، أعد `Err(RaftError::NotLeader)`.
+    /// - إذا بلغ `self.log.len() >= self.max_log_entries`، أعد `Err(RaftError::LogCapacityExceeded { max: self.max_log_entries })`
+    ///   بفشل مغلق دون تعديل السجل.
     /// - وإلا ألحق `LogEntry { term: self.current_term, command }` بالسجل، احفظ الحالة الدائمة،
     ///   وحدّث `match_index[self.id]` و `next_index[self.id]`.
     /// - إذا كان القائد وحده يحقّق نصاب الأغلبية (`self.majority() == 1`): يجب رفع `commit_index`
     ///   فورًا إلى `new_index` (دون انتظار ردود `AppendEntriesReply` من أقران غير موجودين).
-    /// - أعد `Some(new_index)`.
-    pub fn propose(&mut self, _command: u64) -> Option<usize> {
-        todo!("ألحق الأمر بسجل القائد واحفظ الحالة الدائمة وأعد الفهرس الجديد")
+    /// - أعد `Ok(new_index)`.
+    pub fn propose(&mut self, _command: u64) -> Result<usize, RaftError> {
+        let _ = self.max_log_entries;
+        todo!("تحقق من القيادة وسقف max_log_entries ثم ألحق الأمر واحفظ الحالة الدائمة")
     }
 
     /// ابنِ رسالة `AppendEntriesArgs` للتابع `peer` بناءً على `next_index[peer]`.
@@ -373,7 +405,9 @@ impl<S: RaftStorage> RaftNode<S> {
     /// - إذا كان `args.term == self.current_term` وكانت العقدة `Candidate`: تنحَّ إلى `Follower`.
     /// - تحقق من تطابق السجل عند `args.prev_log_index` مع `args.prev_log_term`؛ إن لم يطابق
     ///   أعد `success = false`.
-    /// - عند التطابق: مرّ على `args.entries` — إن وجد قيد قائم بنفس الفهرس ودورة مختلفة فاقتطع
+    /// - عند التطابق: إذا كان طول السجل الناتج بعد إلحاق القيود الجديدة سيتجاوز `self.max_log_entries`،
+    ///   ارفض الطلب بفشل مغلق (`success = false`) دون تعديل السجل.
+    /// - وإلا مرّ على `args.entries` — إن وجد قيد قائم بنفس الفهرس ودورة مختلفة فاقتطع
     ///   منه وما بعده، وألحق القيود الجديدة غير الموجودة فقط (لحماية السجل من الرسائل المتأخرة أو المكررة)،
     ///   واحفظ الحالة الدائمة عند تعديل السجل.
     /// - حدّث `commit_index`: إذا كان `args.leader_commit > self.commit_index` فارفعه إلى

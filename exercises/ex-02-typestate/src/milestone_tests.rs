@@ -183,3 +183,56 @@ fn milestone_ledger_lazy_pipeline_and_range_summary() {
         (0, 0)
     );
 }
+
+#[test]
+fn milestone_ledger_enforces_record_and_env_capacity_bounds() {
+    let sink = MemoryAuditSink::new();
+    let mut ledger = ReleaseLedger::with_capacity(2, 1);
+    assert_eq!(ledger.max_records(), 2);
+    assert_eq!(ledger.max_envs(), 1);
+
+    let prod_1 = DeployTicket::new(ReleaseId::new(101).unwrap(), "api", "prod", 10)
+        .unwrap()
+        .approve("eng_a", &sink)
+        .unwrap()
+        .deploy(&sink);
+    let staging_1 = DeployTicket::new(ReleaseId::new(102).unwrap(), "worker", "staging", 15)
+        .unwrap()
+        .approve("eng_a", &sink)
+        .unwrap()
+        .deploy(&sink);
+    let prod_2 = DeployTicket::new(ReleaseId::new(103).unwrap(), "gateway", "prod", 20)
+        .unwrap()
+        .approve("eng_b", &sink)
+        .unwrap()
+        .deploy(&sink);
+    let prod_3 = DeployTicket::new(ReleaseId::new(104).unwrap(), "billing", "prod", 25)
+        .unwrap()
+        .approve("eng_b", &sink)
+        .unwrap()
+        .deploy(&sink);
+
+    assert_eq!(ledger.record_deployed(&prod_1), Ok(()));
+    assert_eq!(
+        ledger.record_deployed(&staging_1),
+        Err(DeployError::CapacityExceeded {
+            resource: "envs",
+            max: 1
+        })
+    );
+    assert_eq!(ledger.env_count("staging"), 0);
+
+    // نفس البيئة الموجودة لا تستهلك مقعدًا جديدًا في counts_by_env
+    assert_eq!(ledger.record_deployed(&prod_2), Ok(()));
+    assert_eq!(ledger.env_count("prod"), 2);
+
+    // تجاوز سقف السجلّات يُرفض بفشل مغلق
+    assert_eq!(
+        ledger.record_deployed(&prod_3),
+        Err(DeployError::CapacityExceeded {
+            resource: "records",
+            max: 2
+        })
+    );
+    assert_eq!(ledger.env_count("prod"), 2);
+}

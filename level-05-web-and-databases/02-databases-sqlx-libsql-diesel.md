@@ -413,7 +413,11 @@ assert_eq!(committed_rows, vec!["order-101".to_string()]);
 
 لاحظ كيف تتكامل الحراس الثلاثة بملكية Rust وحدها: أخذ `mut self` في `finalize_commit` يمنع استخدام `AcidWriteTx` بعد تثبيته، بينما يعيد `LockGuard::drop` و`PoolGuard::drop` قفل الكتابة وفتحة الاتصال تلقائيًا عند أي خروج مبكر بـ `?`.
 
-> **مختبر بداية عملي:** طبّق تنفيذ `Drop` الكامل لكل من `AcidWriteTx` و`LockGuard` في [`exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) وحارس `PoolGuard` في [`exercises/ex-05-web-db/src/sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs).
+ومع ذلك، لا يكفي تحرير الموارد عند الإسقاط إذا كانت الجداول الداخلية للمنسّق أو المخزن تقبل نموًا بلا سقف تحت الضغط:
+- **سقوف منسّق الأقفال:** نفرض سقفًا للمعاملات النشطة (`max_active_txs`) وسقفًا لطابور الكُتّاب المنتظرين (`max_waiting_writers`) **قبل** حجز أي قفل أو إدراج في طابور `FIFO`، فيرتدّ الضغط العكسي فورًا بدل تضخم الجداول الداخلية.
+- **سقف مخزن المفاتيح الذرّي:** نفرض سقفًا لعدد المفاتيح المخزّنة (`max_entries`)؛ فعند اعتماد دفعة كتابات نحسب صافي المفاتيح **الجديدة** فقط (تحديث مفتاح قائم لا يزيد الحجم)، وإذا تجاوز `entries.len() + net_new_keys > max_entries` تُرفض الدفعة بأكملها قبل تعديل أي مفتاح، فتحافظ المعاملة على ذرّية **الكل أو لا شيء**.
+
+> **مختبر بداية عملي:** طبّق تنفيذ `Drop` وسقوف السعة المغلقة لكل من `LockCoordinator` و`LockGuard` و`AcidWriteTx` و`AcidKvLog` في [`exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) وحارس `PoolGuard` في [`exercises/ex-05-web-db/src/sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs).
 
 ---
 

@@ -19,6 +19,15 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
+/// السقف الافتراضي لعدد المعاملات النشطة في جدول أقفال [`LockCoordinator`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_ACTIVE_TXS: usize = 1_024;
+
+/// السقف الافتراضي لعدد الكُتّاب المنتظرين في طابور FIFO داخل [`LockCoordinator`].
+pub const DEFAULT_MAX_WAITING_WRITERS: usize = 256;
+
+/// السقف الافتراضي لعدد المفاتيح المعتمدة داخل [`AcidKvLog`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_KV_ENTRIES: usize = 10_000;
+
 /// أخطاء ربط الاستعلامات وتهيئة `PRAGMA` والأقفال ومعاملات `ACID`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +51,12 @@ pub enum DbTxError {
     UnknownTransaction(u64),
     /// خرق قيد التفرد (`UNIQUE`) على المفتاح المذكور.
     DuplicateKey(String),
+    /// تجاوز عدد المعاملات النشطة في جدول أقفال [`LockCoordinator`] السقف المسموح (فشل مغلق).
+    TxCapacityExceeded { max: usize },
+    /// امتلاء طابور انتظار الكُتّاب FIFO في [`LockCoordinator`] (فشل مغلق).
+    WriterQueueFull { max: usize },
+    /// تجاوز عدد المفاتيح داخل [`AcidKvLog`] السقف المسموح (فشل مغلق مع تراجع المعاملة).
+    KvCapacityExceeded { max: usize },
 }
 
 // ============================================================================
@@ -242,9 +257,11 @@ struct LockCoordinatorState {
     tx_locks: BTreeMap<u64, TxLockState>,
     writer_queue: VecDeque<u64>,
     reserved_writer: Option<u64>,
+    max_active_txs: usize,
+    max_waiting_writers: usize,
 }
 
-/// نموذج حتمي لأقفال القراءة/الكتابة في SQLite / `libsql` يتتبّع حالة كل معاملة في جدول أقفال
+/// نموذج حتمي محدود السعة لأقفال القراءة/الكتابة في SQLite / `libsql` يتتبّع حالة كل معاملة في جدول أقفال
 /// (`BTreeMap<u64, TxLockState>`) وطابور انتظار FIFO لكُتّاب `BEGIN IMMEDIATE` (`VecDeque<u64>`)
 /// بتعديل داخلي آمن (`RefCell`) وحراس `RAII` ([`LockGuard`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,16 +271,42 @@ pub struct LockCoordinator {
 }
 
 impl LockCoordinator {
-    /// أنشئ منسّق أقفال بمهلة انتظار `busy_timeout_ms` (بالمللي ثانية).
+    /// أنشئ منسّق أقفال بمهلة انتظار `busy_timeout_ms` وبالسقوف الافتراضية
+    /// ([`DEFAULT_MAX_ACTIVE_TXS`] و [`DEFAULT_MAX_WAITING_WRITERS`]).
     pub fn new(busy_timeout_ms: u64) -> Self {
+        Self::with_limits(
+            busy_timeout_ms,
+            DEFAULT_MAX_ACTIVE_TXS,
+            DEFAULT_MAX_WAITING_WRITERS,
+        )
+    }
+
+    /// أنشئ منسّق أقفال بمهلة انتظار وسقوف صريحة للمعاملات النشطة (`max_active_txs`) وطابور الكُتّاب (`max_waiting_writers`).
+    pub fn with_limits(
+        busy_timeout_ms: u64,
+        max_active_txs: usize,
+        max_waiting_writers: usize,
+    ) -> Self {
         Self {
             state: RefCell::new(LockCoordinatorState {
                 tx_locks: BTreeMap::new(),
                 writer_queue: VecDeque::new(),
                 reserved_writer: None,
+                max_active_txs,
+                max_waiting_writers,
             }),
             busy_timeout_ms,
         }
+    }
+
+    /// السقف الأقصى لعدد المعاملات النشطة في جدول الأقفال.
+    pub fn max_active_txs(&self) -> usize {
+        self.state.borrow().max_active_txs
+    }
+
+    /// السقف الأقصى لعدد الكُتّاب المصطفّين في طابور FIFO.
+    pub fn max_waiting_writers(&self) -> usize {
+        self.state.borrow().max_waiting_writers
     }
 
     /// عدد المعاملات التي تحمل قفل القراءة المشترك (`SHARED`) حاليًا
@@ -295,11 +338,14 @@ impl LockCoordinator {
     /// ابدأ معاملة جديدة بالمعرّف `_tx_id` والسلوك `_behavior` وأعد حارس [`LockGuard`] ضمن [`WriterLockOutcome`]:
     ///
     /// - إذا كان المعرّف نشطًا بالفعل أو منتظرًا في طابور الكُتّاب، أعد `TransactionAlreadyActive`.
-    /// - في حالة `TxBehavior::Deferred`: سجّل المعاملة بحالة قراءة مشتركة `Shared` وأعد `Acquired(guard)`.
+    /// - في حالة `TxBehavior::Deferred`: إذا بلغ `tx_locks.len() >= max_active_txs` أعد `TxCapacityExceeded { max }` بفشل مغلق؛
+    ///   وإلا سجّل المعاملة بحالة قراءة مشتركة `Shared` وأعد `Acquired(guard)`.
     /// - في حالة `TxBehavior::Immediate`:
-    ///   - إذا لم يوجد كاتب محجوز حاليًا: احجز قفل الكتابة للمعاملة بحالة `ImmediateReserved` وأعد `Acquired(guard)`.
+    ///   - إذا لم يوجد كاتب محجوز حاليًا: إذا بلغ `tx_locks.len() >= max_active_txs` أعد `TxCapacityExceeded { max }`؛
+    ///     وإلا احجز قفل الكتابة للمعاملة بحالة `ImmediateReserved` وأعد `Acquired(guard)`.
     ///   - إذا كان قفل الكتابة محجوزًا لمعاملة أخرى:
-    ///     - عند `busy_timeout_ms > 0`: أضف المعاملة إلى نهاية طابور الانتظار (FIFO) وأعد `Queued(guard)`.
+    ///     - عند `busy_timeout_ms > 0`: إذا بلغ `writer_queue.len() >= max_waiting_writers` أعد `WriterQueueFull { max }`؛
+    ///       وإلا أضف المعاملة إلى نهاية طابور الانتظار (FIFO) وأعد `Queued(guard)`.
     ///     - عند `busy_timeout_ms == 0`: ارفض فورًا بـ `WriteLockBusy`.
     pub fn begin(
         &self,
@@ -308,7 +354,7 @@ impl LockCoordinator {
     ) -> Result<WriterLockOutcome<'_>, DbTxError> {
         let _ = (&self.state, self.busy_timeout_ms);
         todo!(
-            "ابدأ المعاملة في `LockCoordinator::begin` وفق `Deferred` أو `Immediate` وطابور الانتظار FIFO"
+            "ابدأ المعاملة في `LockCoordinator::begin` وفق `Deferred` أو `Immediate` مع فرض سقفي `max_active_txs` و`max_waiting_writers`"
         )
     }
 }
@@ -317,19 +363,40 @@ impl LockCoordinator {
 // القسم ج: سجل معاملات `ACID` في الذاكرة (اعتماد ذرّي + تراجع عند الخطأ و `Drop`)
 // ============================================================================
 
-/// سجل مفتاح/قيمة في الذاكرة يطبّق ذرّية `ACID` عبر معاملات كتابة مؤقتة (`AcidWriteTx`):
+/// سجل مفتاح/قيمة محدود السعة في الذاكرة يطبّق ذرّية `ACID` عبر معاملات كتابة مؤقتة (`AcidWriteTx`):
 /// لا تصبح أي كتابة مرئية في `committed` إلا عند استدعاء `commit()`، وتتراجع تلقائيًا عند الخطأ
 /// أو عند إسقاط (`Drop`) المعاملة قبل الاعتماد (بأسلوب `redb` في `examples/level-05-web-db/src/kv_store.rs`).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AcidKvLog {
     committed: BTreeMap<String, String>,
     rolled_back_txs: usize,
+    max_entries: usize,
+}
+
+impl Default for AcidKvLog {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_KV_ENTRIES)
+    }
 }
 
 impl AcidKvLog {
-    /// أنشئ سجل معاملات فارغًا.
+    /// أنشئ سجل معاملات فارغًا بالسقف الافتراضي ([`DEFAULT_MAX_KV_ENTRIES`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// أنشئ سجل معاملات فارغًا بسقف صريح (`max_entries`) لعدد المفاتيح المعتمدة.
+    pub fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            committed: BTreeMap::new(),
+            rolled_back_txs: 0,
+            max_entries,
+        }
+    }
+
+    /// السقف الأقصى لعدد المفاتيح المعتمدة في السجل.
+    pub const fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     /// اقرأ قيمة مفتاح معتمد (`committed`) فقط؛ الكتابات غير المعتمدة غير مرئية هنا.
@@ -381,14 +448,17 @@ pub struct AcidWriteTx<'a> {
 }
 
 impl AcidWriteTx<'_> {
-    /// سجّل زوجًا جديدًا في منطقة التجهيز (`self.staged`) مع فرض قيد التفرد (`UNIQUE`):
+    /// سجّل زوجًا جديدًا في منطقة التجهيز (`self.staged`) مع فرض قيد التفرد (`UNIQUE`) وسقف السعة:
     ///
     /// - إذا كان `_key` موجودًا في `self.log.committed` أو في `self.staged`،
     ///   أعد `Err(DbTxError::DuplicateKey(key.to_string()))` دون تعديل الحالة.
+    /// - إذا بلغ `self.log.committed.len() + self.staged.len() >= self.log.max_entries`،
+    ///   أعد `Err(DbTxError::KvCapacityExceeded { max: self.log.max_entries })` بفشل مغلق.
     /// - وإلا جهّز الزوج داخل المعاملة وأعد `Ok(())`.
     pub fn insert_unique(&mut self, _key: &str, _value: &str) -> Result<(), DbTxError> {
+        let _ = self.log.max_entries;
         todo!(
-            "جهّز الزوج الفريد في `AcidWriteTx::insert_unique` مع رفض التكرار في المعتمد أو المجهَّز"
+            "جهّز الزوج الفريد في `AcidWriteTx::insert_unique` مع رفض التكرار وتجاوز سقف `max_entries`"
         )
     }
 

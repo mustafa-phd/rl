@@ -58,6 +58,38 @@ _INCIDENT_CEILING_CHECK_RE = re.compile(
 )
 
 
+_ASSOCIATIVE_OR_QUEUE_TYPES = (
+    "HashMap",
+    "BTreeMap",
+    "HashSet",
+    "BTreeSet",
+    "VecDeque",
+    "BinaryHeap",
+    "IndexMap",
+    "IndexSet",
+    "FxHashMap",
+    "FxHashSet",
+    "AHashMap",
+    "AHashSet",
+)
+_STRUCT_FIELD_SKIP_CRATES = frozenset({"ex-ast-core", "ex-guard-audit", "ex-guard-kit"})
+_STRUCT_FIELD_EXEMPT_FIXTURES = frozenset(
+    {
+        # Pre-existing deterministic simulation testing (DST) harnesses in examples/
+        ("examples/level-04-tokio/src/bft_dst/replica.rs", "BftReplica"),
+        ("examples/level-04-tokio/src/bft_dst/types.rs", "EquivocationDetector"),
+        ("examples/level-04-tokio/src/raft_dst/cluster.rs", "SimCluster"),
+        ("examples/level-04-tokio/src/raft_dst/node.rs", "RaftNode"),
+        # Pre-existing startup/admin policy & topology builders in examples/
+        ("examples/graphql-guard-primitives/src/authz.rs", "FieldAuthzPolicy"),
+        ("examples/level-20-network-edge/src/http_edge.rs", "L7LoadBalancer"),
+        ("examples/level-20-network-edge/src/zero_trust_security/gateway.rs", "OutboundGateway"),
+        # Deterministic in-memory mock stream fixture used to feed test chunks
+        ("exercises/ex-04-atomics/src/async_locks.rs", "ChunkedStream"),
+    }
+)
+
+
 def _is_test_file_name(name: str) -> bool:
     return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
 
@@ -70,6 +102,14 @@ def _rs_path_matches_scoped_crates(
         return True
     parts = pathlib.PurePosixPath(rel_posix).parts
     return any(part in scoped_crates for part in parts)
+
+
+def _needs_unbounded_capacity_ast_check(raw_text: str) -> bool:
+    if "with_capacity" in raw_text:
+        return True
+    return "struct " in raw_text and any(
+        col_ty in raw_text for col_ty in _ASSOCIATIVE_OR_QUEUE_TYPES
+    )
 
 
 def _check_unbounded_with_capacity_ast(
@@ -91,10 +131,11 @@ def _check_unbounded_with_capacity_ast(
                 continue
             if not _rs_path_matches_scoped_crates(rel_posix, scoped_crates):
                 continue
-            if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_path, repo_root)):
+            crate_id = crate_id_for_rs_path(rs_path, repo_root)
+            if is_structural_only_rs_file(rel_posix, crate_id):
                 continue
             raw_text = snapshot_read_text(rs_path)
-            if "with_capacity" not in raw_text:
+            if not _needs_unbounded_capacity_ast_check(raw_text):
                 continue
             findings = audit_ast_checks_via_audit(
                 raw_text,
@@ -103,7 +144,13 @@ def _check_unbounded_with_capacity_ast(
                 repo_root=repo_root,
             )
             for finding in findings:
-                if finding.get("kind") == "unbounded_with_capacity":
+                kind = finding.get("kind")
+                item_name = str(finding.get("item_name", ""))
+                if kind == "unbounded_with_capacity" or (
+                    kind == "unbounded_struct_collection"
+                    and crate_id not in _STRUCT_FIELD_SKIP_CRATES
+                    and (rel_posix, item_name) not in _STRUCT_FIELD_EXEMPT_FIXTURES
+                ):
                     line_no = int(finding.get("line", 1))
                     detail = str(finding.get("detail", ""))
                     errors.append(f"{rel_posix}:{line_no}: {detail}")

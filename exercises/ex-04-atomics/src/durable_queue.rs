@@ -19,6 +19,19 @@ use std::collections::HashMap;
 use std::future::Future;
 use tokio::sync::{mpsc, watch};
 
+/// السقف الافتراضي لعدد المهام المتتبَّعة داخل [`FencedLeaseTracker`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_LEASES: usize = 10_000;
+
+/// أخطاء سحب أو تجديد عقد إيجار مسيَّج عبر [`FencedLeaseTracker::claim_lease`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseClaimError {
+    /// المهمة اكتملت وثُبّتت بالفعل فلا يجوز إعادة تأجيرها.
+    AlreadyCompleted,
+    /// بلغ متتبّع العقود السقف الأقصى لعدد المهام المميّزة (فشل مغلق ضد استنزاف الذاكرة).
+    CapacityExceeded { max: usize },
+}
+
 /// أخطاء تأكيد عقد الإيجار المسيَّج (`Fenced Lease Acknowledgement`).
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,17 +81,38 @@ impl FencedLease {
     }
 }
 
-/// متتبّع عقود الإيجار المسيَّجة للمهام برقم تسييج رتيب (`lease_token`).
-#[derive(Debug, Default)]
+/// متتبّع عقود الإيجار المسيَّجة للمهام برقم تسييج رتيب (`lease_token`) وبسقف سعة صارم.
+#[derive(Debug)]
 pub struct FencedLeaseTracker {
     next_token: u64,
     slots: HashMap<u64, LeaseSlot>,
+    max_leases: usize,
+}
+
+impl Default for FencedLeaseTracker {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_LEASES)
+    }
 }
 
 impl FencedLeaseTracker {
-    /// أنشئ متتبّعًا فارغًا لعقود الإيجار.
+    /// أنشئ متتبّعًا فارغًا لعقود الإيجار بالسقف الافتراضي ([`DEFAULT_MAX_LEASES`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// أنشئ متتبّعًا فارغًا لعقود الإيجار بسقف صريح (`max_leases`) يرفض المهام الجديدة بفشل مغلق عند الامتلاء.
+    pub fn with_capacity(max_leases: usize) -> Self {
+        Self {
+            next_token: 0,
+            slots: HashMap::new(),
+            max_leases,
+        }
+    }
+
+    /// السقف الأقصى لعدد المهام المميّزة المسموح بتتبعها في هذا المتتبّع.
+    pub const fn max_leases(&self) -> usize {
+        self.max_leases
     }
 
     /// يعيد `true` إذا كانت المهمة `job_id` قد أُكملت وثُبّتت بالفعل.
@@ -88,20 +122,23 @@ impl FencedLeaseTracker {
 
     /// اسحب (أو جدّد) عقد إيجار للمهمة `job_id` برقم تسييج جديد متزايد بصرامة (`>= 1`).
     ///
-    /// - إذا كانت المهمة مكتملة بالفعل، أعد `None` دون إصدار عقد إيجار جديد.
+    /// - إذا كانت المهمة مكتملة بالفعل، أعد `Err(LeaseClaimError::AlreadyCompleted)` دون إصدار عقد إيجار جديد.
+    /// - إذا كانت `job_id` مهمة جديدة غير موجودة في `slots` وبلغ `self.slots.len() >= self.max_leases`،
+    ///   أعد `Err(LeaseClaimError::CapacityExceeded { max: self.max_leases })` بفشل مغلق دون تعديل الحالة.
     /// - وإلا أصدر رقم تسييج جديدًا أعلى من كل الأرقام السابقة، حدّث `active_token` للمهمة،
-    ///   وأعد `Some(FencedLease { job_id, token })`.
-    pub fn claim_lease(&mut self, _job_id: u64) -> Option<FencedLease> {
+    ///   وأعد `Ok(FencedLease { job_id, token })`.
+    pub fn claim_lease(&mut self, _job_id: u64) -> Result<FencedLease, LeaseClaimError> {
         let _ = (
             self.next_token,
             &self.slots,
+            self.max_leases,
             FencedLease {
                 job_id: 0,
                 token: 0,
             },
         );
         todo!(
-            "أصدر مقبض FencedLease برقم تسييج متزايد للمهمة غير المكتملة أو أعد None إذا كانت مكتملة"
+            "تحقق من سقف max_leases وحالة الاكتمال ثم أصدر مقبض FencedLease برقم تسييج متزايد"
         )
     }
 

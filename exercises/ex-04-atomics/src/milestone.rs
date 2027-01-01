@@ -141,6 +141,9 @@ pub enum CommitOutcome {
     Duplicate,
 }
 
+/// السقف الافتراضي لعدد المفاتيح المُلتزَم بها داخل [`FencedTaskCoordinator`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_COMMITTED_TASKS: usize = 10_000;
+
 /// أخطاء التسييج والإجماع في المنسّق.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,25 +152,40 @@ pub enum CoordinatorError {
     StaleTerm { current_term: u64, got_term: u64 },
     /// عدد الأصوات أقل من نصاب الأغلبية المطلوب لعنقود Raft.
     InsufficientQuorum { votes: usize, required: usize },
+    /// بلغ سجلّ المهام المُلتزَم بها السقف الأقصى (`max_committed`) ففشل الإدراج مغلقًا.
+    CapacityExceeded { max: usize },
 }
 
-/// منسّق مهام حتمي مسيَّج بالدورة (`term`) وبنصاب أغلبية Raft مع عدم تكرار المفاتيح.
+/// منسّق مهام حتمي مسيَّج بالدورة (`term`) وبنصاب أغلبية Raft مع عدم تكرار المفاتيح وسقف سعة صارم.
 #[derive(Debug)]
 pub struct FencedTaskCoordinator {
     cluster_nodes: usize,
     current_term: u64,
     committed: BTreeMap<String, (u64, u16)>,
+    max_committed: usize,
 }
 
 impl FencedTaskCoordinator {
-    /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة (يجب أن يكون `cluster_nodes >= 1`).
+    /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة (يجب أن يكون `cluster_nodes >= 1`)
+    /// بالسقف الافتراضي [`DEFAULT_MAX_COMMITTED_TASKS`].
     pub fn new(cluster_nodes: usize) -> Self {
+        Self::with_capacity(cluster_nodes, DEFAULT_MAX_COMMITTED_TASKS)
+    }
+
+    /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة بسقف صريح (`max_committed`) لعدد المفاتيح المُلتزَم بها.
+    pub fn with_capacity(cluster_nodes: usize, max_committed: usize) -> Self {
         assert!(cluster_nodes >= 1, "cluster_nodes must be at least 1");
         Self {
             cluster_nodes,
             current_term: 0,
             committed: BTreeMap::new(),
+            max_committed,
         }
+    }
+
+    /// السقف الأقصى لعدد المفاتيح المُلتزَم بها في المنسّق.
+    pub const fn max_committed(&self) -> usize {
+        self.max_committed
     }
 
     pub fn current_term(&self) -> u64 {
@@ -186,6 +204,8 @@ impl FencedTaskCoordinator {
     ///   أعد `Err(CoordinatorError::InsufficientQuorum { votes, required })` دون تعديل الحالة.
     /// - حدّث `self.current_term = term`.
     /// - إذا كان `idempotency_key` مُلتزَمًا به مسبقًا: أعد `Ok(CommitOutcome::Duplicate)` دون استبدال القيمة.
+    /// - إذا كان `idempotency_key` جديدًا وبلغ `self.committed.len() >= self.max_committed`:
+    ///   أعد `Err(CoordinatorError::CapacityExceeded { max: self.max_committed })` بفشل مغلق دون تعديل الحالة.
     /// - وإلا خزّن `(term, task_id)` في `self.committed` وأعد `Ok(CommitOutcome::Committed)`.
     pub fn commit_fenced(
         &mut self,
@@ -194,8 +214,13 @@ impl FencedTaskCoordinator {
         _idempotency_key: &str,
         _task_id: u16,
     ) -> Result<CommitOutcome, CoordinatorError> {
-        let _ = (self.cluster_nodes, self.current_term, &self.committed);
-        todo!("تحقق من التسييج بالدورة ونصاب الأغلبية وعدم التكرار في السجل الحتمي")
+        let _ = (
+            self.cluster_nodes,
+            self.current_term,
+            &self.committed,
+            self.max_committed,
+        );
+        todo!("تحقق من التسييج بالدورة ونصاب الأغلبية وعدم التكرار وسقف max_committed في السجل الحتمي")
     }
 }
 

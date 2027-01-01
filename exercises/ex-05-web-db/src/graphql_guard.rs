@@ -288,9 +288,22 @@ pub fn require_field_scope(
     todo!("افرض تفويض النطاق على مستوى الحقل في `require_field_scope` عبر `ActorContext`")
 }
 
-/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + ذاكرة تخزين مؤقت إيجابي وسلبي لمنع `N+1`).
+/// السقف الافتراضي لعدد المفاتيح الفريدة المخزَّنة في ذاكرة تخزين مؤقت الطلب الواحد
+/// (مطابق للمرجع في `examples/level-05-web-db/src/graphql_guard.rs`) لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_CACHE_ENTRIES: usize = 4_096;
+
+/// أخطاء محمّل الدفعات المقيَّد على نطاق الطلب الواحد ([`RequestBatchLoader`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchLoaderError {
+    /// تجاوزت المفاتيح الفريدة المطلوب تخزينها مؤقتًا سقف `max_cache_entries` (فشل مغلق).
+    CacheCapacityExceeded,
+}
+
+/// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + ذاكرة تخزين مؤقت إيجابي وسلبي محدودة السعة لمنع `N+1` و `OOM`).
 pub struct RequestBatchLoader<K, V, F> {
     cache: HashMap<K, Option<V>>,
+    max_cache_entries: usize,
     batch_fn: F,
     batch_calls: usize,
 }
@@ -301,23 +314,47 @@ where
     V: Clone,
     F: FnMut(&[K]) -> HashMap<K, V>,
 {
-    /// ينشئ `DataLoader` معزولًا لطلب واحد فقط (لا يُشارَك بين المستخدمين).
+    /// ينشئ `DataLoader` معزولًا لطلب واحد فقط بالسقف الافتراضي [`DEFAULT_MAX_CACHE_ENTRIES`] (لا يُشارَك بين المستخدمين).
     pub fn new(batch_fn: F) -> Self {
+        Self::with_max_cache_entries(batch_fn, DEFAULT_MAX_CACHE_ENTRIES)
+    }
+
+    /// ينشئ `DataLoader` معزولًا بسقف صريح (`max_cache_entries`) لعدد المفاتيح الفريدة المخزَّنة في ذاكرة التخزين المؤقت.
+    pub fn with_max_cache_entries(batch_fn: F, max_cache_entries: usize) -> Self {
         Self {
             cache: HashMap::new(),
+            max_cache_entries,
             batch_fn,
             batch_calls: 0,
         }
     }
 
-    /// يجلب دفعة مفاتيح بترتيب `keys` وطولها مع إزالة التكرار والتخزين المؤقت الداخلي الإيجابي والسلبي.
+    /// السقف الأقصى لعدد المفاتيح الفريدة المسموح بتخزينها في ذاكرة تخزين مؤقت الطلب.
+    pub const fn max_cache_entries(&self) -> usize {
+        self.max_cache_entries
+    }
+
+    /// عدد المفاتيح الفريدة المخزَّنة حاليًا في ذاكرة التخزين المؤقت (بما فيها نتائج التخزين السلبي `None`).
+    pub fn cached_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// يجلب دفعة مفاتيح بترتيب `keys` وطولها مع إزالة التكرار والتخزين المؤقت الداخلي الإيجابي والسلبي وسقف السعة:
     ///
-    /// **العقد:** تُستدعى `batch_fn` مرة واحدة على الأكثر لكل نداء `load_many` بالمفاتيح الغائبة عن ذاكرة التخزين المؤقت فقط
-    /// (بترتيب أول ظهور ودون تكرار)، ويُخزَّن الغياب (`None`) في ذاكرة التخزين المؤقت لمنع إعادة الاستعلام عنه.
-    pub fn load_many(&mut self, _keys: &[K]) -> Vec<Option<V>> {
-        let _ = (&self.cache, &self.batch_fn, self.batch_calls);
+    /// **العقد:**
+    /// - تُستدعى `batch_fn` مرة واحدة على الأكثر لكل نداء `load_many` بالمفاتيح الغائبة عن ذاكرة التخزين المؤقت فقط
+    ///   (بترتيب أول ظهور ودون تكرار)، ويُخزَّن الغياب (`None`) في ذاكرة التخزين المؤقت لمنع إعادة الاستعلام عنه.
+    /// - إذا كان عدد المفاتيح الغائبة الفريدة سيتجاوز السعة المتبقية (`self.cache.len() + missing.len() > self.max_cache_entries`)،
+    ///   ارفض الدفعة بفشل مغلق (`Err(BatchLoaderError::CacheCapacityExceeded)`) قبل استدعاء `batch_fn` ودون تعديل `self.cache`.
+    pub fn load_many(&mut self, _keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
+        let _ = (
+            &self.cache,
+            self.max_cache_entries,
+            &self.batch_fn,
+            self.batch_calls,
+        );
         todo!(
-            "نفّذ `RequestBatchLoader::load_many` بتجميع المفاتيح الغائبة دون تكرار والتخزين المؤقت الإيجابي والسلبي"
+            "نفّذ `RequestBatchLoader::load_many` مع فحص سقف max_cache_entries بفشل مغلق قبل استدعاء batch_fn"
         )
     }
 
