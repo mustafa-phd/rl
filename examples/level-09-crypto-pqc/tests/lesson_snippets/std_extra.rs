@@ -87,8 +87,12 @@ fn l92b_l93_l94_l95_additional_std_snippets_enforce_security_invariants() {
     assert_eq!(l94_parse_tlv::parse_tlv(&[0x0A, 5, 0xCA]), None);
 
     use l95_arith_err::{ArithErr, checked_vm_div};
-    let mut fuel = 2;
+    let mut fuel = 3;
     assert_eq!(checked_vm_div(&mut fuel, 10, 2), Ok(5));
+    assert_eq!(
+        checked_vm_div(&mut fuel, i64::MIN, -1),
+        Err(ArithErr::IntOverflow)
+    );
     assert_eq!(
         checked_vm_div(&mut fuel, 10, 0),
         Err(ArithErr::DivisionByZero)

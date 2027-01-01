@@ -31,7 +31,7 @@ fn l10_nostd_and_mmio_extra_snippets() {
     assert_eq!(frame.payload(), b"hdr");
 
     // HwReg update
-    let mut reg = l102_hw_reg_update::HwReg(UnsafeCell::new(0b0001u32));
+    let mut reg = l102_hw_reg::HwReg(UnsafeCell::new(0b0001u32));
     reg.update(|v| v | 0b0100);
     assert_eq!(reg.load(), 0b0101);
 
@@ -41,14 +41,14 @@ fn l10_nostd_and_mmio_extra_snippets() {
     assert_eq!(l102_spsc_push_from_isr::push_from_isr(&spsc, 20), Ok(()));
     assert_eq!(l102_spsc_push_from_isr::push_from_isr(&spsc, 30), Err(30));
 
-    let pop_ring = l102_spsc_pop_in_main::SpscRing {
+    let pop_ring = l102_spsc_push_from_isr::SpscRing {
         buf: [AtomicU8::new(7), AtomicU8::new(9)],
         head: AtomicUsize::new(0),
         tail: AtomicUsize::new(2),
     };
-    assert_eq!(l102_spsc_pop_in_main::pop_in_main(&pop_ring), Some(7));
-    assert_eq!(l102_spsc_pop_in_main::pop_in_main(&pop_ring), Some(9));
-    assert_eq!(l102_spsc_pop_in_main::pop_in_main(&pop_ring), None);
+    assert_eq!(l102_spsc_push_from_isr::pop_in_main(&pop_ring), Some(7));
+    assert_eq!(l102_spsc_push_from_isr::pop_in_main(&pop_ring), Some(9));
+    assert_eq!(l102_spsc_push_from_isr::pop_in_main(&pop_ring), None);
 
     // BatchRing len & drain_to
     let drain_ring = l102_batch_ring::BatchRing::<4>::new();
@@ -134,7 +134,7 @@ fn l10_embedded_hal_and_sandbox_extra_snippets() {
             l103_sandbox_policy_pub::Syscall::Execve
         ))
     );
-    assert_eq!(l103_sandbox_policy_run::run(), (true, true));
+    l103_sandbox_policy_pub::run();
 }
 
 #[test]

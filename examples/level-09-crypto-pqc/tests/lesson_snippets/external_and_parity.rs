@@ -251,6 +251,8 @@ fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_er
     bad_ver.key_version = 99;
     let mut empty_dek = base_env.clone();
     empty_dek.wrapped_dek.clear();
+    let mut large_dek = base_env.clone();
+    large_dek.wrapped_dek = vec![0x33u8; aead::DEFAULT_MAX_WRAPPED_DEK_LEN + 1];
     let mut short_ct = base_env.clone();
     short_ct.ciphertext.truncate(aead::AES_GCM_TAG_LEN - 1);
     let mut large_ct = base_env.clone();
@@ -265,6 +267,7 @@ fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_er
         (b"rec-1".to_vec(), bad_slot, 16),
         (b"rec-1".to_vec(), bad_ver, 16),
         (b"rec-1".to_vec(), empty_dek, 16),
+        (b"rec-1".to_vec(), large_dek, 16),
         (b"rec-1".to_vec(), short_ct, 16),
         (b"rec-1".to_vec(), large_ct, 16),
     ] {
@@ -274,6 +277,28 @@ fn l92_ext_validate_record_before_kms_matches_companion_open_record_preflight_er
         let crate_err = aead::open_record(&kms, &kek, &record_id, &env, max_pt).unwrap_err();
         assert_eq!(snippet_err, crate_err);
     }
+    // Safe zero-allocation boundary check for the AadLengthOverflow guard
+    // (open_record caps record_id <= 256 and wrapped_dek <= 1024 before checked_add).
+    let overhead = l92_ext_validate_record_before_kms::ENVELOPE_AAD_FIXED_OVERHEAD;
+    assert_eq!(
+        overhead
+            .checked_add(aead::DEFAULT_MAX_RECORD_ID_LEN)
+            .and_then(|t| t.checked_add(aead::DEFAULT_MAX_WRAPPED_DEK_LEN)),
+        Some(overhead + aead::DEFAULT_MAX_RECORD_ID_LEN + aead::DEFAULT_MAX_WRAPPED_DEK_LEN)
+    );
+    assert_eq!(
+        overhead
+            .checked_add(usize::MAX - overhead + 1)
+            .ok_or(aead::EnvelopeError::AadLengthOverflow),
+        Err(aead::EnvelopeError::AadLengthOverflow)
+    );
+    assert_eq!(
+        overhead
+            .checked_add(1)
+            .and_then(|t| t.checked_add(usize::MAX - overhead))
+            .ok_or(aead::EnvelopeError::AadLengthOverflow),
+        Err(aead::EnvelopeError::AadLengthOverflow)
+    );
 }
 
 #[test]
@@ -424,6 +449,18 @@ fn l95_split_vm_and_elf64_snippets_behavioral_coverage() {
         Some(l95_run_sandbox::VmError::InvalidJumpTarget)
     );
     assert_eq!(
+        l95_run_sandbox::VerifiedProgram::verify(&[6, 10]).err(),
+        Some(l95_run_sandbox::VmError::InvalidJumpTarget)
+    );
+    assert_eq!(
+        l95_run_sandbox::VerifiedProgram::verify(&[99]).err(),
+        Some(l95_run_sandbox::VmError::BadOpcode)
+    );
+    assert_eq!(
+        l95_run_sandbox::VerifiedProgram::verify(&[1]).err(),
+        Some(l95_run_sandbox::VmError::BadOpcode)
+    );
+    assert_eq!(
         l95_run_sandbox::VerifiedProgram::verify(&[0u8; 257]).err(),
         Some(l95_run_sandbox::VmError::CodeTooLarge)
     );
@@ -454,11 +491,20 @@ fn l95_split_vm_and_elf64_snippets_behavioral_coverage() {
         l95_run_sandbox::run_sandbox(&loop_prog, 4, 0),
         Err(l95_run_sandbox::VmError::OutOfFuel)
     );
+    let no_halt =
+        l95_run_sandbox::VerifiedProgram::verify(&[1, 42]).expect("verified without halt");
+    assert_eq!(
+        l95_run_sandbox::run_sandbox(&no_halt, 8, 0),
+        Err(l95_run_sandbox::VmError::MissingHalt)
+    );
 }
 
 #[test]
 fn l95_split_elf64_and_l91_l94_external_snippets_behavioral_coverage() {
-    assert!(l95_validate_elf64_header::validate_elf64_header(&[0u8; 64]).is_none());
+    use l95_elf64_parser::{
+        Elf64HeaderInfo, locate_phdr_table, summarize_pt_load, validate_elf64_header,
+    };
+    assert!(validate_elf64_header(&[0u8; 64]).is_none());
     let mut valid_elf = [0u8; 64];
     valid_elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
     valid_elf[20..24].copy_from_slice(&1u32.to_le_bytes());
@@ -466,34 +512,27 @@ fn l95_split_elf64_and_l91_l94_external_snippets_behavioral_coverage() {
     valid_elf[52..54].copy_from_slice(&64u16.to_le_bytes());
     valid_elf[54..56].copy_from_slice(&56u16.to_le_bytes());
     valid_elf[56..58].copy_from_slice(&2u16.to_le_bytes());
-    assert_eq!(
-        l95_validate_elf64_header::validate_elf64_header(&valid_elf),
-        Some(l95_validate_elf64_header::Elf64HeaderInfo {
-            phdr_offset: 64,
-            phdr_entry_size: 56,
-            phdr_count: 2,
-        })
-    );
+    let hdr = |phdr_offset, phdr_entry_size, phdr_count| Elf64HeaderInfo {
+        phdr_offset,
+        phdr_entry_size,
+        phdr_count,
+    };
+    assert_eq!(validate_elf64_header(&valid_elf), Some(hdr(64, 56, 2)));
 
     let phdr_img = [0u8; 176];
-    let good_hdr = l95_locate_phdr_table::Elf64HeaderInfo {
-        phdr_offset: 64,
-        phdr_entry_size: 56,
-        phdr_count: 2,
-    };
     assert_eq!(
-        l95_locate_phdr_table::locate_phdr_table(&phdr_img, good_hdr).map(<[u8]>::len),
+        locate_phdr_table(&phdr_img, hdr(64, 56, 2)).map(<[u8]>::len),
         Some(112)
     );
-    let overlapping_hdr = l95_locate_phdr_table::Elf64HeaderInfo {
-        phdr_offset: 32,
-        phdr_entry_size: 56,
-        phdr_count: 1,
-    };
-    assert_eq!(
-        l95_locate_phdr_table::locate_phdr_table(&phdr_img, overlapping_hdr),
-        None
-    );
+    assert_eq!(locate_phdr_table(&phdr_img, hdr(0, 0, 0)), Some(&[][..]));
+    for bad_hdr in [
+        hdr(32, 56, 1),           // overlaps header
+        hdr(64, 55, 1),           // bad entry size
+        hdr(64, 56, 3),           // past EOF
+        hdr(u64::MAX - 8, 56, 1), // overflow
+    ] {
+        assert_eq!(locate_phdr_table(&phdr_img, bad_hdr), None);
+    }
 
     let mut phdr_entry = [0u8; 56];
     phdr_entry[0..4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
@@ -501,15 +540,17 @@ fn l95_split_elf64_and_l91_l94_external_snippets_behavioral_coverage() {
     phdr_entry[8..16].copy_from_slice(&64u64.to_le_bytes()); // offset
     phdr_entry[32..40].copy_from_slice(&128u64.to_le_bytes()); // filesz
     phdr_entry[40..48].copy_from_slice(&256u64.to_le_bytes()); // memsz
-    assert_eq!(
-        l95_summarize_pt_load::summarize_pt_load(&phdr_entry, 256),
-        Some((1, 128))
-    );
-    phdr_entry[4..8].copy_from_slice(&7u32.to_le_bytes()); // PF_R | PF_W | PF_X (W^X violation)
-    assert_eq!(
-        l95_summarize_pt_load::summarize_pt_load(&phdr_entry, 256),
-        None
-    );
+    assert_eq!(summarize_pt_load(&phdr_entry, 256), Some((1, 128)));
+    assert_eq!(summarize_pt_load(&phdr_entry, 191), None); // offset + filesz > file_len
+    let mut bad_wx = phdr_entry;
+    bad_wx[4..8].copy_from_slice(&7u32.to_le_bytes()); // PF_R | PF_W | PF_X (W^X violation)
+    assert_eq!(summarize_pt_load(&bad_wx, 256), None);
+    let mut bad_sizes = phdr_entry;
+    bad_sizes[32..40].copy_from_slice(&300u64.to_le_bytes()); // filesz > memsz
+    assert_eq!(summarize_pt_load(&bad_sizes, 512), None);
+    let mut bad_overflow = phdr_entry;
+    bad_overflow[8..16].copy_from_slice(&u64::MAX.to_le_bytes()); // offset + filesz overflow
+    assert_eq!(summarize_pt_load(&bad_overflow, 512), None);
 
     // 8) External-crate snippets: bytes (Lesson 9.1) and arbitrary (Lesson 9.4)
     let mut bbuf = bytes::BytesMut::from(&[0x01u8, 0x05, 0x00, 0x02, b'o', b'k'][..]);

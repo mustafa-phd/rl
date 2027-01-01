@@ -296,19 +296,13 @@ needles = ["pub fn run_sandbox("]
 auto_pub_crate = true
 
 [[snippet]]
-module = "l95_validate_elf64_header"
+module = "l95_elf64_parser"
 lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["pub fn validate_elf64_header("]
-
-[[snippet]]
-module = "l95_locate_phdr_table"
-lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["pub fn locate_phdr_table("]
-
-[[snippet]]
-module = "l95_summarize_pt_load"
-lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["pub fn summarize_pt_load("]
+needles = [
+  "pub fn validate_elf64_header(",
+  "pub fn locate_phdr_table(",
+  "pub fn summarize_pt_load(",
+]
 
 [[snippet]]
 module = "l92_ext_aes_gcm_demo"
@@ -355,6 +349,7 @@ needles = ["pub trait KekProvider: Send + Sync {"]
 module = "l92_ext_validate_record_before_kms"
 lesson = "02-classical-crypto-constant-time-and-zeroize.md"
 needles = ["pub fn open_record("]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l92b_ext_paseto_v4_local_demo"
