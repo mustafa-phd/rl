@@ -260,7 +260,7 @@ runner = [
 رابعًا، اكتب برنامج البداية في `src/main.rs` ليطبع `"boot: cpu=0"` من قلب المحاكي ثم يُنهي `QEMU` بنجاح:
 
 ```rust
-// [no_std: يتطلب هدف thumbv7m-none-eabi وحزم cortex-m-rt و cortex-m-semihosting]
+// [خارجي: يتطلب هدف thumbv7m-none-eabi وحزم cortex-m-rt و cortex-m-semihosting و panic-halt]
 #![no_std]
 #![no_main]
 use cortex_m_rt::entry;

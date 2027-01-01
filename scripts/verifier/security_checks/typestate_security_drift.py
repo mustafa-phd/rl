@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import sys
-from typing import FrozenSet, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
+
+_EXTERNAL_HEADER_PREFIXES: Tuple[str, ...] = ("// [خارجي:", "// [أداة:")
+
+_BUILTIN_CRATE_ROOTS: FrozenSet[str] = frozenset(
+    {"std", "core", "alloc", "self", "super", "crate", "proc_macro", "test"}
+)
+
+_PLACEHOLDER_CRATE_ROOTS: FrozenSet[str] = frozenset({"my_crate"})
+
+_TOOL_BUNDLED_CRATE_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "vstd": ("verus",),
+}
 
 _JWT_SCOPE_KINDS: FrozenSet[str] = frozenset(
     {
@@ -104,6 +116,112 @@ def _verify_webhook_nonce_mac_binding(
                 errors.append(f"{loc}: {detail}")
 
 
+def _collect_external_use_crate_roots(tree_str: str) -> Set[str]:
+    """Extract top-level crate-root identifiers from a `syn`-formatted `use` tree without regexes."""
+    roots: Set[str] = set()
+    stripped = tree_str.strip()
+    if stripped.startswith("::"):
+        stripped = stripped[2:].lstrip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        inner = stripped[1:-1]
+        depth = 0
+        start = 0
+        for idx, ch in enumerate(inner):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                roots.update(_collect_external_use_crate_roots(inner[start:idx]))
+                start = idx + 1
+        roots.update(_collect_external_use_crate_roots(inner[start:]))
+        return roots
+    ident_chars: List[str] = []
+    for ch in stripped:
+        if ch.isalnum() or ch == "_":
+            ident_chars.append(ch)
+        else:
+            break
+    ident = "".join(ident_chars)
+    if ident and (ident[0].isalpha() or ident[0] == "_"):
+        roots.add(ident)
+    return roots
+
+
+def _header_declares_crate(header_norm: str, crate_root: str) -> bool:
+    """Return True if a hyphen-normalized external header declares `crate_root` (or a tool-bundled alias)."""
+    norm_crate = crate_root.lower().replace("_", "-")
+    if norm_crate in header_norm:
+        return True
+    for alias in _TOOL_BUNDLED_CRATE_ALIASES.get(crate_root, ()):
+        if alias in header_norm:
+            return True
+    return False
+
+
+def _verify_external_header_imports(
+    raw_text: str,
+    src_for_ast: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Verify `// [خارجي:` and `// [أداة:` headers declare imported crate roots and `serde`/`ZeroizeOnDrop` derives."""
+    first_nonempty = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
+    if not first_nonempty.startswith(_EXTERNAL_HEADER_PREFIXES):
+        return
+
+    header_tag = "// [أداة: ...]" if first_nonempty.startswith("// [أداة:") else "// [خارجي: ...]"
+    header_norm = first_nonempty.lower().replace("_", "-")
+    sym_idx = symbol_index_via_audit(src_for_ast)
+
+    if "serde" not in header_norm:
+        has_serde_derive = any(
+            d.rsplit("::", 1)[-1] in ("Serialize", "Deserialize")
+            for st in sym_idx.structs
+            for d in st.derives
+        ) or (
+            "#[derive(" in src_for_ast
+            and ("Serialize" in src_for_ast or "Deserialize" in src_for_ast)
+        )
+        if has_serde_derive:
+            errors.append(
+                f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
+                f"`serde::Serialize` but omits `serde` from its `{header_tag}` crate header"
+            )
+
+    if "zeroize" not in header_norm:
+        has_zeroize_derive = any(
+            d.rsplit("::", 1)[-1] == "ZeroizeOnDrop"
+            for st in sym_idx.structs
+            for d in st.derives
+        ) or (
+            "#[derive(" in src_for_ast and "ZeroizeOnDrop" in src_for_ast
+        )
+        if has_zeroize_derive:
+            errors.append(
+                f"{loc}: security-drift lint: skipped external block derives `zeroize::ZeroizeOnDrop` "
+                f"but omits `zeroize` from its `{header_tag}` crate header"
+            )
+
+    if not sym_idx.parse_ok:
+        return
+
+    local_mods = frozenset(m.name for m in sym_idx.mods)
+    use_roots: Set[str] = set()
+    for use_sym in sym_idx.uses:
+        use_roots.update(_collect_external_use_crate_roots(use_sym.tree))
+
+    for root in sorted(use_roots):
+        if root in _BUILTIN_CRATE_ROOTS or root in _PLACEHOLDER_CRATE_ROOTS or root in local_mods:
+            continue
+        if not _header_declares_crate(header_norm, root):
+            crate_label = root.replace("_", "-")
+            errors.append(
+                f"{loc}: security-drift lint: external block imports `{root}` "
+                f"but omits `{crate_label}` from its `{header_tag}` crate header"
+            )
+
+
 def _verify_security_drift_code(
     raw_text: str, code: str, loc: str, errors: List[str], *,
     check_external_serde: bool = False, ast_raw: Optional[str] = None, crate_id: Optional[str] = None,
@@ -120,22 +238,7 @@ def _verify_security_drift_code(
             errors.append(f"{loc}: {detail}")
 
     if check_external_serde:
-        first_nonempty = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
-        if first_nonempty.startswith("// [خارجي:") and "serde" not in first_nonempty.lower():
-            sym_idx = symbol_index_via_audit(src_for_ast)
-            has_serde_derive = any(
-                d.rsplit("::", 1)[-1] in ("Serialize", "Deserialize")
-                for st in sym_idx.structs
-                for d in st.derives
-            ) or (
-                "#[derive(" in src_for_ast
-                and ("Serialize" in src_for_ast or "Deserialize" in src_for_ast)
-            )
-            if has_serde_derive:
-                errors.append(
-                    f"{loc}: security-drift lint: skipped external block derives `serde::Deserialize`/"
-                    "`serde::Serialize` but omits `serde` from its `// [خارجي: ...]` crate header"
-                )
+        _verify_external_header_imports(raw_text, src_for_ast, loc, errors)
 
     sys.modules["verifier.security_checks"].verify_jwt_claims_guardrails(
         src_for_ast,

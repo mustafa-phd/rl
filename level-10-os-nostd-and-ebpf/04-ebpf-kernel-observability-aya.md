@@ -478,7 +478,7 @@ assert_eq!(xdp_allow_or_drop(&valid_frame, 1500), XdpAction::Pass);
 عند توسيع حزمة `xdp-fw-ebpf` لتحليل الطبقات بدقة إنتاجية، لا نعيد كتابة دوال فحص الحدود أو تعدادات الأخطاء؛ بل تستورد وحدتا `l2_l3.rs` و`l4.rs` مباشرةً من `crate::packet_core` فتتشارك الحزمة كلها عقد `XdpParseError` نفسه و`ptr_at` المضمّنة (`#[inline(always)]`). تبدأ وحدة `l2_l3.rs` بتحليل `Ethernet` و`IPv4` وفحص الشظايا:
 
 ```rust
-// [خارجي: تنفيذ parse_l2_l3 في xdp-fw-ebpf/src/l2_l3.rs]
+// [خارجي: يتطلب aya-ebpf و #![no_std] لهدف bpfel-unknown-none (xdp-fw-ebpf/src/l2_l3.rs)]
 use aya_ebpf::programs::XdpContext;
 use crate::packet_core::{XdpParseError, ptr_at, read_be_u16};
 
@@ -532,7 +532,7 @@ pub fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<Ipv4Meta>, XdpParseError> 
 بعد استخراج `Ipv4Meta` من الطبقة الثالثة، تبني وحدة `l4.rs` فوق `crate::packet_core::{XdpParseError, ptr_at}` لتدقيق حدود ترويسة `TCP` (`data_offset` ضمن `20..=rem`) أو `UDP` وفق `RFC 768` وإرجاع `Ok(None)` للبروتوكولات غير المفحوصة مثل `ICMP`:
 
 ```rust
-// [خارجي: تنفيذ parse_udp_port و parse_l4_port في xdp-fw-ebpf/src/l4.rs]
+// [خارجي: يتطلب aya-ebpf و #![no_std] لهدف bpfel-unknown-none (xdp-fw-ebpf/src/l4.rs)]
 use aya_ebpf::programs::XdpContext;
 use crate::packet_core::{XdpParseError, ptr_at};
 
