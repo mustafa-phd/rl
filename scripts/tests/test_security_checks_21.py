@@ -76,7 +76,7 @@ class TestWave8BLevel06SecurityAndRedTeamParity(unittest.TestCase):
             errors,
         )
 
-    def test_level06_all_seven_bypass_guards_catch_regressions_and_accept_hardened(self) -> None:
+    def test_level06_bypass_guards_6_1c_to_6_4_catch_regressions_and_accept_hardened(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l6 = root / "level-06-web-and-application-security"
@@ -193,6 +193,12 @@ class TestWave8BLevel06SecurityAndRedTeamParity(unittest.TestCase):
             e4_ok: list[str] = []
             verify_level06_snippet_security_guardrails(p4, good_4, root, e4_ok)
             self.assertEqual(e4_ok, [])
+
+    def test_level06_bypass_guards_6_5_to_6_5c_catch_regressions_and_accept_hardened(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l6 = root / "level-06-web-and-application-security"
+            l6.mkdir()
 
             # 5) 6.5: HTTP/1.1 framing RFC 9110 tchar validation
             p5 = l6 / "05-protocol-ssrf-and-request-smuggling.md"

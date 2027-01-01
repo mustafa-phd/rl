@@ -5,6 +5,7 @@ from __future__ import annotations
 import pathlib
 from typing import List
 
+from verifier.core.path_helpers import is_test_file_name
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     crate_id_for_rs_path,
@@ -36,10 +37,6 @@ _CSP_PREFILTER_MARKERS = (
 )
 
 
-def _is_test_file_name(name: str) -> bool:
-    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
-
-
 def verify_csp_policy_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -50,7 +47,7 @@ def verify_csp_policy_guard(
         if not snapshot_is_dir(root_dir):
             continue
         for rs_path in snapshot_iter_rs_files(root_dir):
-            if _is_test_file_name(rs_path.name):
+            if is_test_file_name(rs_path.name):
                 continue
             rel_posix = snapshot_rel_posix(rs_path, repo_root)
             if "/tests/" in f"/{rel_posix}" or "/benches/" in f"/{rel_posix}":

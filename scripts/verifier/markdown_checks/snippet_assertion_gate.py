@@ -7,6 +7,7 @@ import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import ASSERT_MACRO_RE, skip_balanced_delims, split_top_level_commas_paired
+from verifier.core.rust_text_helpers import scan_to_top_level_semi
 from verifier.core.shared_patterns import RUST_IDENT_WORD_RE as _IDENT_RE
 from verifier.rust_audit import (
     extract_fn_decl_and_body_spans,
@@ -208,21 +209,6 @@ def _strip_bare_run_stmts(masked_body: str, mod_name: str) -> str:
     )
 
 
-def _scan_to_top_level_semi(masked: str, start: int) -> int:
-    dp = db = dc = 0
-    for idx in range(start, len(masked)):
-        ch = masked[idx]
-        if ch == "(": dp += 1
-        elif ch == ")" and dp > 0: dp -= 1
-        elif ch == "[": db += 1
-        elif ch == "]" and db > 0: db -= 1
-        elif ch == "{": dc += 1
-        elif ch == "}" and dc > 0: dc -= 1
-        elif ch == ";" and dp == 0 and db == 0 and dc == 0:
-            return idx
-    return len(masked)
-
-
 def _propagate_tainted(
     without_bare_run: str,
     mod_name: str,
@@ -232,7 +218,7 @@ def _propagate_tainted(
     for lm in _LET_HEAD_RE.finditer(without_bare_run):
         lhs_idents = {t for t in _IDENT_RE.findall(lm.group(1)) if t != "_" and t not in _RUST_KEYWORDS}
         if lhs_idents:
-            semi_idx = _scan_to_top_level_semi(without_bare_run, lm.end())
+            semi_idx = scan_to_top_level_semi(without_bare_run, lm.end())
             rhs = f"{lm.group(2) or ''} {without_bare_run[lm.end() : semi_idx]}"
             bindings.append((lhs_idents, _has_mod_qualified(rhs, mod_name), set(_IDENT_RE.findall(rhs))))
     for fm in _FOR_LOOP_RE.finditer(without_bare_run):

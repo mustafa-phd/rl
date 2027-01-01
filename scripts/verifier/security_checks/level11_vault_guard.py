@@ -19,6 +19,7 @@ import pathlib
 import re
 from typing import List, Tuple
 
+from verifier.core.rust_text_helpers import preceding_attr_block
 from verifier.rust_audit import extract_brace_body
 from verifier.snapshot import snapshot_is_file, snapshot_read_text
 
@@ -56,33 +57,6 @@ def _iter_impl_bodies(prod_code: str, type_name: str) -> List[Tuple[int, str]]:
 def _find_struct_match(prod_code: str, struct_name: str) -> re.Match[str] | None:
     pattern = re.compile(rf"\bpub\s+struct\s+{re.escape(struct_name)}\b\s*\{{")
     return pattern.search(prod_code)
-
-
-def _preceding_attr_block(prod_code: str, item_start: int) -> str:
-    """Return contiguous `#[...]` attribute text immediately preceding `item_start`."""
-    prefix = prod_code[:item_start]
-    lines = prefix.splitlines()
-    attr_lines: List[str] = []
-    in_attr = False
-    for raw_line in reversed(lines):
-        stripped = raw_line.strip()
-        if not stripped:
-            if attr_lines:
-                continue
-            continue
-        if stripped.startswith("#[") or in_attr:
-            attr_lines.append(stripped)
-            if stripped.startswith("#["):
-                in_attr = False
-            else:
-                in_attr = True
-            continue
-        if stripped.endswith("]") and "#[" in stripped:
-            attr_lines.append(stripped)
-            continue
-        break
-    attr_lines.reverse()
-    return "\n".join(attr_lines)
 
 
 def _check_unforgeable_handle(
@@ -131,7 +105,7 @@ def _check_derives_zeroize_on_drop(
     struct_match = _find_struct_match(prod_code, struct_name)
     if struct_match is None:
         return None
-    attrs = _preceding_attr_block(prod_code, struct_match.start())
+    attrs = preceding_attr_block(prod_code, struct_match.start())
     if not _DERIVE_ZEROIZE_ON_DROP_RE.search(attrs):
         line_no = line_number_at(prod_code, struct_match.start())
         errors.append(

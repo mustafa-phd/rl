@@ -4,6 +4,7 @@ mod ast_bypasses;
 mod behavioral_bypasses;
 pub(crate) mod fixtures;
 mod probe_checks;
+pub(crate) mod probes;
 
 use std::borrow::Cow;
 

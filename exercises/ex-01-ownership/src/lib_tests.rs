@@ -215,8 +215,7 @@ mod cases {
         assert_eq!(arabic, "");
     }
 
-    #[test]
-    fn redact_secret_into_hardened_and_reports_clean_lines() {
+    fn assert_redact_clean_kv_and_bearer_lines() {
         assert_eq!(run_redact(""), (false, String::new()));
         assert_eq!(
             run_redact("user=alice action=login key=plain_id"),
@@ -274,7 +273,9 @@ mod cases {
             run_redact("retry Bearer tok_9988 ok=1").1,
             "retry Bearer [REDACTED] ok=1"
         );
+    }
 
+    fn assert_redact_json_and_quoted_secrets() {
         let (jc_redacted, json_compact) = run_redact(r#"{"secret":"abc"}"#);
         assert!(jc_redacted);
         assert_eq!(json_compact, r#"{"secret":"[REDACTED]"}"#);
@@ -309,6 +310,12 @@ mod cases {
             run_redact(r#"Basic "dXNlcjpwYXNz" retry=1"#).1,
             r#"Basic "[REDACTED]" retry=1"#
         );
+    }
+
+    #[test]
+    fn redact_secret_into_hardened_and_reports_clean_lines() {
+        assert_redact_clean_kv_and_bearer_lines();
+        assert_redact_json_and_quoted_secrets();
     }
 
     #[test]

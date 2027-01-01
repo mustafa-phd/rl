@@ -32,6 +32,7 @@ from verifier.meta_lint_cache import (
     extract_re_compile_literals, is_re_compile_call, load_meta_lint_cache,
     make_meta_lint_cache_key, save_meta_lint_cache,
 )
+from verifier.meta_lint_hygiene import run_meta_lint_hygiene_checks
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_read_text, get_active_snapshot, snapshot_rel_posix
 
 _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
@@ -49,7 +50,7 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
     "snapshot": 0, "snapshot_helpers": 0, "concept_manifest": 0, "facade_map": 0, "lazy_facade": 0,
     "parsers": 1, "core": 2, "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
-    "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "meta_lint_cache": 5, "cli": 6,
+    "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "meta_lint_cache": 5, "meta_lint_hygiene": 5, "cli": 6,
 }
 _PARSE_FENCE_OPEN_ALLOWED_FILES: frozenset[str] = frozenset({
     "scripts/verifier/core/code_block.py",
@@ -593,5 +594,6 @@ def verify_verifier_meta_lint(
     check_markdown_rule_registry_completeness(verifier_dir, repo_root, errors)
     check_repo_markdown_dispatcher_wired(verifier_dir, repo_root, errors)
     check_security_guards_wired_in_cli(verifier_dir, repo_root, errors)
+    run_meta_lint_hygiene_checks(verifier_dir, repo_root, errors)
     for rel_posix, bindings in verifier_bindings:
         check_cached_bindings_against_prod_refs(rel_posix, bindings, prod_refs, frozenset(), errors)

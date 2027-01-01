@@ -19,6 +19,7 @@ import re
 from typing import List, Optional, Set
 
 from verifier.core import split_top_level_commas
+from verifier.core.rust_text_helpers import has_copy_or_clone, has_public_fields
 from verifier.core.shared_patterns import MOD_SEALED_RE
 from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import get_active_snapshot, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
@@ -28,10 +29,6 @@ from .rust_scan_utils import strip_comments_and_cfg_test
 __all__ = ["verify_level20_exercise_security_parity"]
 
 _FN_SIG_RE_CACHE: dict[str, re.Pattern[str]] = {}
-_COPY_CLONE_DERIVE_RE = re.compile(
-    r"(?:#\s*\[\s*|,\s*)derive\s*\([^)]*\b(?:Copy|Clone)\b[^)]*\)",
-    re.S,
-)
 _BOOL_TYPE_RE = re.compile(r"(?:^|[^A-Za-z0-9_])bool(?:$|[^A-Za-z0-9_])")
 _MILESTONE_BOOL_TLS_RE = re.compile(r"\bnegotiated_tls13\s*:\s*bool\b")
 
@@ -59,30 +56,6 @@ def _has_bool_param(params: str) -> bool:
         if _BOOL_TYPE_RE.search(ty):
             return True
     return False
-
-
-def _has_copy_or_clone(masked: str, sym_idx: object, type_name: str) -> bool:
-    if any(
-        not imp.in_cfg_test
-        and imp.trait_name in ("Copy", "Clone")
-        and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == type_name
-        for imp in sym_idx.impls
-    ):
-        return True
-    attr_pat = re.compile(
-        rf"((?:#\s*\[[^\]]*\]\s*)+)(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+{re.escape(type_name)}\b",
-        re.S,
-    )
-    return any(_COPY_CLONE_DERIVE_RE.search(m.group(1)) for m in attr_pat.finditer(masked))
-
-
-def _has_public_fields(sym_idx: object, type_name: str) -> bool:
-    return any(
-        f.visibility != "private"
-        for st in sym_idx.structs
-        if not st.in_cfg_test and st.name == type_name
-        for f in st.fields
-    )
 
 
 def _check_zero_trust_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -142,11 +115,11 @@ def _check_tls_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, errors: Li
             f"{rel}: level20-security-parity lint: `tls_pqc_tunnels.rs` must reference "
             "`secret_primitives::constant_time_eq` for downgrade sentinel comparison"
         )
-    if _has_public_fields(sym_idx, "TlsHandshakeWitness"):
+    if has_public_fields(sym_idx, "TlsHandshakeWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: `TlsHandshakeWitness` must keep all fields private"
         )
-    if _has_copy_or_clone(prod, sym_idx, "TlsHandshakeWitness"):
+    if has_copy_or_clone(prod, sym_idx, "TlsHandshakeWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: affine `TlsHandshakeWitness` must not derive/impl `Copy` or `Clone`"
         )
@@ -192,11 +165,11 @@ def _check_cloud_s3_drill(ex20_src: pathlib.Path, repo_root: pathlib.Path, error
         errors.append(
             f"{rel}: level20-security-parity lint: missing sealed `S3PresignedState` trait (`mod sealed`)"
         )
-    if _has_public_fields(sym_idx, "S3PresignedWitness"):
+    if has_public_fields(sym_idx, "S3PresignedWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: `S3PresignedWitness` must keep all fields private"
         )
-    if _has_copy_or_clone(prod, sym_idx, "S3PresignedWitness"):
+    if has_copy_or_clone(prod, sym_idx, "S3PresignedWitness"):
         errors.append(
             f"{rel}: level20-security-parity lint: affine `S3PresignedWitness` must not derive/impl `Copy` or `Clone`"
         )

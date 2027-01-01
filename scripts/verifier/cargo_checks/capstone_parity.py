@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Set
 
+from verifier.core.path_helpers import is_test_only_rs_path
 from verifier.rust_audit import (
     extract_fn_body_spans,
     lex_rust2024_via_audit,
@@ -219,15 +220,6 @@ def verify_mini_cms_starter_parity(
     verify_minicms_projection_and_credential_guards(repo_root, errors)
 
 
-def _is_test_only_rs_path(rel_posix: str) -> bool:
-    """Return True for standalone integration/unit test files outside production crate sources."""
-    parts = rel_posix.split("/")
-    if "tests" in parts or "mini-cms-tests" in parts:
-        return True
-    filename = parts[-1]
-    return filename.endswith("_tests.rs") or filename == "tests.rs"
-
-
 def verify_borrowed_semaphore_spawn_blocking_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -239,7 +231,7 @@ def verify_borrowed_semaphore_spawn_blocking_guard(
             continue
         for rs_path in snapshot_iter_rs_files(tree_root):
             rel_posix = snapshot_rel_posix(rs_path, repo_root)
-            if _is_test_only_rs_path(rel_posix):
+            if is_test_only_rs_path(rel_posix, include_test_dirs=True):
                 continue
             source = snapshot_read_text(rs_path)
             if "spawn_blocking" not in source or "acquire(" not in source:
@@ -270,7 +262,7 @@ def verify_minicms_projection_and_credential_guards(
 
     for rs_path in snapshot_iter_rs_files(ref_src):
         rel_posix = snapshot_rel_posix(rs_path, repo_root)
-        if _is_test_only_rs_path(rel_posix):
+        if is_test_only_rs_path(rel_posix, include_test_dirs=True):
             continue
         source = snapshot_read_text(rs_path)
         if "password_hash" not in source:

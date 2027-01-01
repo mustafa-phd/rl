@@ -6,6 +6,7 @@ import pathlib
 import re
 from typing import Dict, List, Optional
 from verifier.core import (CodeBlock, FN_OPEN_RECORD_RE, UNWRAP_DEK_CALL_RE, skip_balanced_delims)
+from verifier.core.path_helpers import is_test_only_rs_path
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     extract_brace_body,
@@ -269,15 +270,6 @@ def _is_const_item_initializer(raw: str, line_no: int) -> bool:
     return bool(_CONST_ITEM_DECL_RE.match(stmt))
 
 
-def _is_test_only_rs_path(rel_posix: str) -> bool:
-    """Return True for dedicated test modules (`tests.rs`, `*_tests.rs`, `tests_*.rs`, `*_tests/`)."""
-    parts = rel_posix.split("/")
-    base = parts[-1]
-    if base == "tests.rs" or base.endswith("_tests.rs") or base.startswith("tests_"):
-        return True
-    return any(part.endswith("_tests") for part in parts[:-1])
-
-
 def verify_canonical_encoder_no_panics(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -325,7 +317,7 @@ def verify_canonical_encoder_no_panics(
             continue
         for rs_file in rs_files:
             rel_posix = snapshot_rel_posix(rs_file, repo_root)
-            if rel_posix in seen or _is_test_only_rs_path(rel_posix):
+            if rel_posix in seen or is_test_only_rs_path(rel_posix):
                 continue
             seen.add(rel_posix)
             files_to_check.append((rel_posix, rs_file))
