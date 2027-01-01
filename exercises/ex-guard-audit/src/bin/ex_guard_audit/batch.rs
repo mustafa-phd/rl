@@ -1,15 +1,123 @@
 //! تنفيذ فحوصات AST وأخطاء التحليل لكل عنصر في وضع الدُفعة (`--batch-stdin`).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ex_guard_audit::{
-    AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, SymbolIndex,
-    extract_symbol_index, inspect_exercise_ast,
+    AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, RustLexExport, SymbolIndex,
+    extract_symbol_index, inspect_exercise_ast, lex_rust2024_for_export,
 };
 
+use super::prepare::parse_lenient_for_ast;
 use super::registry::{AuditDescriptor, AuditKind, AuditRunContext, find_audit};
 use super::{CrateAuditContexts, JsonFinding, PreparedRequest, push_security_findings};
+
+pub(super) struct DrillPrewarmItem {
+    pub(super) id: String,
+    pub(super) lex: RustLexExport,
+    pub(super) exercise_inspect: Option<ExerciseInspection>,
+    pub(super) symbol_index: Option<SymbolIndex>,
+}
+
+fn has_drill_rust_hint(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        let b = bytes[i];
+        if b == b'#'
+            && ((i + 1 < n && bytes[i + 1] == b'[')
+                || (i + 2 < n && bytes[i + 1] == b'!' && bytes[i + 2] == b'['))
+        {
+            return true;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &s[start..i];
+            if matches!(word, "fn" | "struct" | "enum" | "trait" | "impl" | "mod") {
+                return true;
+            }
+            if let Some(rest) = word.strip_prefix("drill_")
+                && !rest.is_empty()
+                && rest.bytes().all(|c| c.is_ascii_digit())
+                && i + 1 < n
+                && bytes[i] == b':'
+                && bytes[i + 1] == b':'
+            {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn inspect_and_adjust_exercise(
+    effective_src: &str,
+    parsed: &ParsedSource,
+    line_offset: usize,
+) -> ExerciseInspection {
+    let mut insp = inspect_exercise_ast(effective_src, parsed);
+    if line_offset > 0 {
+        const WRAP_PREFIX_CHARS: usize = 32;
+        insp.free_fns.retain(|n| n != "__ex_guard_audit_snippet");
+        insp.top_level_symbols
+            .retain(|n| n != "__ex_guard_audit_snippet");
+        for (_, line) in &mut insp.ct_eq_defs {
+            *line = line.saturating_sub(line_offset).max(1);
+        }
+        for cand in &mut insp.string_candidates {
+            cand.line = cand.line.saturating_sub(line_offset).max(1);
+        }
+        for (s, e) in &mut insp.cfg_test_spans {
+            *s = s.saturating_sub(WRAP_PREFIX_CHARS);
+            *e = e.saturating_sub(WRAP_PREFIX_CHARS);
+        }
+    }
+    insp
+}
+
+pub(super) fn collect_drill_prewarm_items(
+    parent_id: &str,
+    insp: &ExerciseInspection,
+    seen_canons: &mut HashSet<String>,
+    out: &mut Vec<DrillPrewarmItem>,
+) {
+    for (cand_idx, cand) in insp.string_candidates.iter().enumerate() {
+        if !has_drill_rust_hint(&cand.value) {
+            continue;
+        }
+        let canon = cand.value.trim_end_matches(['\r', '\n']);
+        if canon.is_empty() || !seen_canons.insert(canon.to_owned()) {
+            continue;
+        }
+        let lex = lex_rust2024_for_export(&cand.value);
+        let raw_src: Arc<str> = Arc::from(cand.value.as_str());
+        let (exercise_inspect, symbol_index) = match parse_lenient_for_ast(raw_src, None) {
+            Ok((eff_src, line_offset, parsed)) => (
+                Some(inspect_and_adjust_exercise(&eff_src, &parsed, line_offset)),
+                Some(extract_symbol_index(&parsed, line_offset)),
+            ),
+            Err(_) => (
+                Some(ExerciseInspection::default()),
+                Some(SymbolIndex::default()),
+            ),
+        };
+        out.push(DrillPrewarmItem {
+            id: format!("drill:{parent_id}:{cand_idx}"),
+            lex,
+            exercise_inspect,
+            symbol_index,
+        });
+    }
+}
 
 fn resolve_requested_audits(checks: &[&str]) -> Vec<&'static AuditDescriptor> {
     let mut matched: Vec<&'static AuditDescriptor> =
@@ -42,11 +150,18 @@ pub(super) fn run_parsed_batch_checks<'a>(
     for desc in resolve_requested_audits(&item.checks) {
         match desc.kind {
             AuditKind::Rule(rule) => {
-                let skip_cfg_test = if item.skip_cfg_test_explicit {
-                    item.skip_cfg_test
-                } else {
-                    desc.default_skip_cfg_test
-                };
+                let skip_cfg_test = item
+                    .check_skip_cfg_test
+                    .iter()
+                    .find(|&&(name, _)| name == desc.name)
+                    .map(|&(_, val)| val)
+                    .unwrap_or_else(|| {
+                        if item.skip_cfg_test_explicit {
+                            item.skip_cfg_test
+                        } else {
+                            desc.default_skip_cfg_test
+                        }
+                    });
                 let mut audit_ctx = AuditContext::new(parsed)
                     .with_skip_cfg_test(skip_cfg_test)
                     .with_raw_src(effective_src)
@@ -68,24 +183,11 @@ pub(super) fn run_parsed_batch_checks<'a>(
             }
             AuditKind::CustomFindings(run_fn) => run_fn(&ctx, findings),
             AuditKind::ExerciseInspect => {
-                let mut insp = inspect_exercise_ast(effective_src, parsed);
-                if line_offset > 0 {
-                    const WRAP_PREFIX_CHARS: usize = 32;
-                    insp.free_fns.retain(|n| n != "__ex_guard_audit_snippet");
-                    insp.top_level_symbols
-                        .retain(|n| n != "__ex_guard_audit_snippet");
-                    for (_, line) in &mut insp.ct_eq_defs {
-                        *line = line.saturating_sub(line_offset).max(1);
-                    }
-                    for cand in &mut insp.string_candidates {
-                        cand.line = cand.line.saturating_sub(line_offset).max(1);
-                    }
-                    for (s, e) in &mut insp.cfg_test_spans {
-                        *s = s.saturating_sub(WRAP_PREFIX_CHARS);
-                        *e = e.saturating_sub(WRAP_PREFIX_CHARS);
-                    }
-                }
-                *exercise_out = Some(insp);
+                *exercise_out = Some(inspect_and_adjust_exercise(
+                    effective_src,
+                    parsed,
+                    line_offset,
+                ));
             }
             AuditKind::SymbolIndex => {
                 *symbol_index_out = Some(extract_symbol_index(parsed, line_offset));

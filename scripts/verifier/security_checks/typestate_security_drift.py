@@ -42,7 +42,14 @@ from verifier.rust_audit import (
 )
 
 
-def _check_jwt_validation_scope(scope_code: str, loc: str, errors: List[str], fn_name: Optional[str] = None) -> None:
+def _check_jwt_validation_scope(
+    scope_code: str,
+    loc: str,
+    errors: List[str],
+    fn_name: Optional[str] = None,
+    *,
+    masked_scope: Optional[str] = None,
+) -> None:
     """Validate JWT `Validation::new` guardrails within a single function or top-level scope."""
     scope_suffix = f" (in `fn {fn_name}`)" if fn_name else ""
     leeway_matches = list(JWT_LEEWAY_ASSIGN_RE.finditer(scope_code))
@@ -59,7 +66,8 @@ def _check_jwt_validation_scope(scope_code: str, loc: str, errors: List[str], fn
                     f"{loc}: security-drift lint{scope_suffix}: Validation::new(...) sets "
                     f"`.leeway = {leeway_val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
                 )
-    masked_scope = lex_rust2024_via_audit(scope_code).masked_code
+    if masked_scope is None:
+        masked_scope = lex_rust2024_via_audit(scope_code).masked_code
     has_deterministic_clock_checks = (
         re.search(r"\.\s*validate_exp\s*=\s*false\b", masked_scope) is not None
         and re.search(r"\.\s*validate_nbf\s*=\s*false\b", masked_scope) is not None
@@ -207,6 +215,7 @@ def _verify_security_drift_code(
     """Shared security-drift guardrail checks for Markdown Rust blocks and `.rs` files."""
     val_matches = list(JWT_VALIDATION_NEW_RE.finditer(code)) if "Validation" in code else []
     if val_matches:
+        masked_parent = lex_rust2024_via_audit(code).masked_code
         fn_spans = extract_fn_body_spans(code)
         checked_fn_spans: Set[Tuple[int, int]] = set()
         has_top_level_validation = False
@@ -222,13 +231,26 @@ def _verify_security_drift_code(
                         for _, c_start, c_end in fn_spans
                         if f_start < c_start and c_end <= f_end
                     ]
-                    _check_jwt_validation_scope(mask_spans(code[f_start:f_end], child_spans), loc, errors, fn_name=f_name)
+                    _check_jwt_validation_scope(
+                        mask_spans(code[f_start:f_end], child_spans),
+                        loc,
+                        errors,
+                        fn_name=f_name,
+                        masked_scope=mask_spans(masked_parent[f_start:f_end], child_spans),
+                    )
             else:
                 has_top_level_validation = True
 
         if has_top_level_validation:
-            top_level_code = mask_spans(code, [(start, end) for _, start, end in fn_spans])
-            _check_jwt_validation_scope(top_level_code, loc, errors, fn_name=None)
+            fn_only_spans = [(start, end) for _, start, end in fn_spans]
+            top_level_code = mask_spans(code, fn_only_spans)
+            _check_jwt_validation_scope(
+                top_level_code,
+                loc,
+                errors,
+                fn_name=None,
+                masked_scope=mask_spans(masked_parent, fn_only_spans),
+            )
 
     if ("jwt" in raw_text or "JWT" in raw_text or "Jwt" in raw_text) and '"at+jwt"' in raw_text.lower() and JWT_CASE_SENSITIVE_TYP_RE.search(strip_line_comments(raw_text)):
         errors.append(

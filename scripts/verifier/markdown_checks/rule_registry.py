@@ -584,9 +584,16 @@ def dispatch_repo_markdown_rules(
     *,
     all_files: Optional[List[pathlib.Path]] = None,
     lesson_files: Optional[List[pathlib.Path]] = None,
+    rule_id: Optional[str] = None,
 ) -> None:
-    """Execute all declarative repository-wide Markdown verification rules."""
+    """Execute all (or a single `rule_id`) declarative repository-wide Markdown verification rules."""
     nav_files = lesson_files if lesson_files is not None else all_files
     for rule in MARKDOWN_REPO_RULE_REGISTRY:
+        if rule_id is not None and rule.rule_id != rule_id:
+            continue
         files_arg = nav_files if rule.rule_id == "lesson_nav_chain" else all_files
         rule.runner(repo_root, errors, files_arg)
+        if rule_id is not None:
+            return
+    if rule_id is not None:
+        raise KeyError(f"Unknown repo markdown rule_id: {rule_id!r}")

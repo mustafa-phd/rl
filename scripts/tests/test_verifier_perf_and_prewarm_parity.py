@@ -331,12 +331,13 @@ class UnifiedAstPrewarmBatchTests(unittest.TestCase):
                 self.assertIn("newtype_privacy", clean_reqs[0]["checks"])  # type: ignore[operator]
                 self.assertIn("generic_zeroize_on_drop", clean_reqs[0]["checks"])  # type: ignore[operator]
 
-                # File with #[cfg(test)] preserves skip_cfg_test=False in an exast: request inside the same batch.
-                cfg_exast = [
-                    r for r in batch if r["source"] == cfg_test_src and str(r["id"]).startswith("exast:")
-                ]
-                self.assertEqual(len(cfg_exast), 1, cfg_exast)
-                self.assertEqual(cfg_exast[0]["options"]["skip_cfg_test"], False)  # type: ignore[index]
+                # File with #[cfg(test)] merges into the single primary rs: request via options.check_skip_cfg_test (0 exast: duplicates).
+                cfg_reqs = [r for r in batch if r["source"] == cfg_test_src]
+                self.assertEqual(len(cfg_reqs), 1, cfg_reqs)
+                self.assertTrue(str(cfg_reqs[0]["id"]).startswith("rs:"), cfg_reqs[0]["id"])
+                cfg_overrides = cfg_reqs[0]["options"].get("check_skip_cfg_test", {})  # type: ignore[union-attr]
+                self.assertEqual(cfg_overrides.get("newtype_privacy"), False)
+                self.assertEqual(cfg_overrides.get("api_guard_calls"), False)
 
                 # Querying all prewarmed checks must result in 0 standalone AST cache misses.
                 with mock.patch.object(
@@ -353,6 +354,67 @@ class UnifiedAstPrewarmBatchTests(unittest.TestCase):
                     lex_rust2024_via.audit_ast_checks_via_audit(
                         cfg_test_src, ("newtype_privacy", "api_guard_calls"), skip_cfg_test=False
                     )
+
+    def test_l06_upload_and_jwt_scope_reuse_parent_masked_code_with_zero_lex_fallbacks(self) -> None:
+        from verifier.markdown_checks.level06_appendix_guards import verify_l06_04_upload_anti_regressions
+        from verifier.security_checks.typestate_security_drift import _check_jwt_validation_scope
+
+        upload_code = "fn upload(body: &[u8]) { let _ = body.len(); }"
+        errors: list[str] = []
+        with mock.patch(
+            "verifier.markdown_checks.level06_appendix_guards.lex_rust2024_via_audit",
+            side_effect=AssertionError("Unexpected lex fallback in verify_l06_04_upload_anti_regressions"),
+        ):
+            verify_l06_04_upload_anti_regressions(
+                pathlib.Path("level-06/04-test.md"),
+                1,
+                upload_code,
+                errors,
+                masked_code=upload_code,
+            )
+
+        jwt_scope = "let mut v = Validation::new(Algorithm::EdDSA); v.set_audience(&[\"api\"]); v.set_issuer(&[\"auth\"]);"
+        jwt_errors: list[str] = []
+        with mock.patch(
+            "verifier.security_checks.typestate_security_drift.lex_rust2024_via_audit",
+            side_effect=AssertionError("Unexpected lex fallback in _check_jwt_validation_scope"),
+        ):
+            _check_jwt_validation_scope(
+                jwt_scope,
+                "test.rs",
+                jwt_errors,
+                masked_scope=jwt_scope,
+            )
+        self.assertTrue(any("leeway" in e for e in jwt_errors), jwt_errors)
+
+    def test_repo_markdown_rules_split_by_rule_id_matches_full_dispatch(self) -> None:
+        import dataclasses
+        from verifier.markdown_checks.rule_registry import (
+            MARKDOWN_REPO_RULE_REGISTRY,
+            dispatch_repo_markdown_rules,
+        )
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        self.assertEqual(len(MARKDOWN_REPO_RULE_REGISTRY), 11)
+        fake_rule_specs = []
+        for spec in MARKDOWN_REPO_RULE_REGISTRY:
+            rid = spec.rule_id
+            fake_rule_specs.append(
+                dataclasses.replace(
+                    spec,
+                    runner=lambda _root, errs, *_a, _r=rid, **_kw: errs.append(f"err:{_r}"),
+                )
+            )
+        with mock.patch(
+            "verifier.markdown_checks.rule_registry.MARKDOWN_REPO_RULE_REGISTRY",
+            tuple(fake_rule_specs),
+        ):
+            full_errors: list[str] = []
+            dispatch_repo_markdown_rules(repo_root, full_errors)
+            split_errors: list[str] = []
+            for spec in fake_rule_specs:
+                dispatch_repo_markdown_rules(repo_root, split_errors, rule_id=spec.rule_id)
+            self.assertEqual(split_errors, full_errors)
 
 
 if __name__ == "__main__":

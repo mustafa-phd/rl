@@ -15,7 +15,9 @@ mod prepare;
 mod registry;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
-use batch::{push_batch_parse_errors, run_parsed_batch_checks};
+use batch::{
+    DrillPrewarmItem, collect_drill_prewarm_items, push_batch_parse_errors, run_parsed_batch_checks,
+};
 use prepare::{PreparedRequest, prepare_batch_requests};
 use registry::{CrateContextKind, find_audit};
 use render::{BatchItemOutput, JsonFinding, render_batch_json};
@@ -127,21 +129,12 @@ struct CrateAuditContexts<'a> {
     string_aliases: HashMap<&'a str, CrateStringAliasContext<'a>>,
 }
 
-fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String> {
-    let parse_calls_before = ParsedSource::__parse_call_count();
-    let root_val = parse_json(raw_manifest)?;
-    let request_id = root_val
-        .get("request_id")
-        .filter(|v| matches!(v, JsonValue::Number(_) | JsonValue::Str(_)));
-    let requests = root_val
-        .get("requests")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| "batch manifest missing `requests` array".to_owned())?;
-
-    // Phase 1: determine which crate_ids need cross-file context (`typestate` / `token_issuer_secret`).
-    let mut crates_needing_ctx: HashSet<&str> = HashSet::new();
-    let mut crates_needing_typestate: HashSet<&str> = HashSet::new();
-    let mut crates_needing_aliases: HashSet<&str> = HashSet::new();
+fn collect_crates_needing_ctx<'a>(
+    requests: &'a [JsonValue<'a>],
+) -> (HashSet<&'a str>, HashSet<&'a str>, HashSet<&'a str>) {
+    let mut crates_needing_ctx: HashSet<&'a str> = HashSet::new();
+    let mut crates_needing_typestate: HashSet<&'a str> = HashSet::new();
+    let mut crates_needing_aliases: HashSet<&'a str> = HashSet::new();
     for req in requests {
         let opts = req.get("options");
         let crate_id = req
@@ -172,6 +165,27 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
             }
         }
     }
+    (
+        crates_needing_ctx,
+        crates_needing_typestate,
+        crates_needing_aliases,
+    )
+}
+
+fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String> {
+    let parse_calls_before = ParsedSource::__parse_call_count();
+    let root_val = parse_json(raw_manifest)?;
+    let request_id = root_val
+        .get("request_id")
+        .filter(|v| matches!(v, JsonValue::Number(_) | JsonValue::Str(_)));
+    let requests = root_val
+        .get("requests")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| "batch manifest missing `requests` array".to_owned())?;
+
+    // Phase 1: determine which crate_ids need cross-file context (`typestate` / `token_issuer_secret`).
+    let (crates_needing_ctx, crates_needing_typestate, crates_needing_aliases) =
+        collect_crates_needing_ctx(requests);
 
     // Phase 2: read source, run lex if requested, and parse AST at most once per request.
     let prepared = prepare_batch_requests(requests, &crates_needing_ctx)?;
@@ -210,6 +224,8 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
 
     // Phase 4: run requested audits.
     let mut outputs = Vec::with_capacity(prepared.len());
+    let mut drill_items: Vec<DrillPrewarmItem> = Vec::new();
+    let mut seen_drill_canons: HashSet<String> = HashSet::new();
     for item in &prepared {
         let id = item.id;
         if let Some(err_detail) = &item.io_error {
@@ -258,6 +274,12 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
             }
         }
 
+        if item.prewarm_drill_literals
+            && let Some(ref insp) = exercise_out
+        {
+            collect_drill_prewarm_items(id, insp, &mut seen_drill_canons, &mut drill_items);
+        }
+
         sort_findings(&mut findings);
         outputs.push(BatchItemOutput {
             id,
@@ -265,6 +287,20 @@ fn run_batch_manifest(raw_manifest: &str, out: &mut String) -> Result<(), String
             exercise_inspect: exercise_out,
             lex: item.lex_out.as_ref(),
             symbol_index: symbol_index_out,
+        });
+    }
+
+    let drill_taken: Vec<_> = drill_items
+        .iter_mut()
+        .map(|d| (d.exercise_inspect.take(), d.symbol_index.take()))
+        .collect();
+    for (d, (insp, sym)) in drill_items.iter().zip(drill_taken) {
+        outputs.push(BatchItemOutput {
+            id: d.id.as_str(),
+            findings: Vec::new(),
+            exercise_inspect: insp,
+            lex: Some(&d.lex),
+            symbol_index: sym,
         });
     }
 
