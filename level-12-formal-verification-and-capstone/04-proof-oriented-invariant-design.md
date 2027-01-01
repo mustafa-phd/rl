@@ -344,7 +344,7 @@ cargo asm --release my_crate::load_register
 - الحل الإنتاجي في `examples/level-12-verification/src/tx.rs` و `exercises/ex-12-invariants/src/lib.rs` هو **`DomainHmacVerifier`** (من `examples/secret-primitives`): مفتاح 32 بايت، وسم `HMAC-SHA256` (`CtDigest32`) مع فصل النطاق (`b"tx-v1"` مقابل `b"transfer-v1"`)، مقارنة ثابتة الزمن، وتصفير متطاير عبر `ZeroizeOnDrop` (لا `black_box` التي قد يحذفها المحسّن):
 
 ```rust
-// [خارجي: يتطلب secret-primitives بميزة hmac-framing (انظر examples/level-12-verification)]
+// [خارجي: يتطلب secret-primitives بميزة hmac-framing وحزمة zeroize بميزة derive]
 use secret_primitives::{CtDigest32, hmac_framing::DomainHmacVerifier};
 use zeroize::ZeroizeOnDrop;
 pub const TX_MAC_DOMAIN: &[u8] = b"tx-v1";

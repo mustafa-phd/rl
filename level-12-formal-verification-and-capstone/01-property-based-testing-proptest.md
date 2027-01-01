@@ -83,7 +83,7 @@ println!("roundtrip & idempotence properties verified");
 **انتبه لخرافة شائعة:** عند سحب 256 عينة عشوائية منتظمة بـ `any::<u32>()` من $2^{32}$ قيمة، احتمال ظهور `0` أو `u32::MAX` هو عمليًا **صفر** ($6 \times 10^{-8}$)! لذا نوزّن القيم الحدية صراحةً عبر **`prop_oneof!`**:
 
 ```rust
-// [خارجي: يتطلب حزمة proptest في dev-dependencies]
+// [خارجي: يتطلب حزمة proptest في dev-dependencies وحزمة level_12_verification]
 use proptest::prelude::*;
 pub fn boundary_u32() -> impl Strategy<Value = u32> {
     prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]

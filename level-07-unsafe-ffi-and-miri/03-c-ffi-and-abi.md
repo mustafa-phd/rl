@@ -71,7 +71,7 @@ int32_t c_frame_header_checksum(const CFrameHeader *hdr) {
 ثم نترجمه ونربطه تلقائيًا داخل [`build.rs`](../examples/level-07-unsafe-miri/build.rs) عبر حزمة البناء (cc):
 
 ```rust
-// [أداة: ملف build.rs في examples/level-07-unsafe-miri/build.rs — يُنفّذه Cargo تلقائيًا]
+// [أداة: ملف build.rs (examples/level-07-unsafe-miri/build.rs) — يتطلب cc في [build-dependencies]]
 fn main() {
     println!("cargo::rerun-if-changed=csrc/ffi_demo.c");
     println!("cargo::rerun-if-changed=csrc/ffi_demo.h");

@@ -47,7 +47,7 @@ fn main() {
 - **القواميس (`-dict=`) و `cmin`/`tmin`:** تحقن القواميس رموز البروتوكول (`"\x7fELF"`، `"GET "`)؛ ويقلّص `cmin` مجموعة المدخلات (**`Corpus`**) بينما يقلّص `tmin` ملف عطل واحد لأصغر مدخل يُحوَّل إلى اختبار تراجع دائم.
 
 ```rust
-// [أداة: يتطلب cargo-fuzz (libFuzzer) على nightly — هدف بايتات خام &[u8]]
+// [أداة: يتطلب cargo-fuzz وحزمة libfuzzer-sys على nightly — هدف بايتات خام &[u8]]
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
