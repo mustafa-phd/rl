@@ -155,7 +155,9 @@ println!(
 **لماذا يبدأ التجديد عند نصف مدة الإيجار، ولماذا نختم عقد الإيجار؟**
 انطلاق مؤقت التجديد الأول (`T1`) عند `lease_secs / 2` يمنح العميل هامشًا زمنيًا واسعًا لتجديد العقد قبل انتهائه، ما يمنع سحب العنوان فجأة عند انقطاع مؤقت للخادم.
 
-ولحماية عقود التخصيص من التزوير في التطبيق المرجعي ([`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs))، تُخفى حقول `DhcpLease` خلف دوال قراءة فقط مع منع `Clone`، ويستهلك `DhcpLeaseTable::release` المقبض بالملكية مع تفويض التقليم إلى `ttl_store::BoundedTtlStore::prune_expired_with`.
+ولحماية عقود التخصيص من التزوير وتفادي المسح الخطي في التطبيق المرجعي ([`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs))، تُخفى حقول `DhcpLease` خلف دوال قراءة فقط مع منع `Clone` ويستهلك `DhcpLeaseTable::release` المقبض بالملكية.
+
+وفي الملف المرجعي نفسه ([`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs))، يقسّم `DhcpLeaseTable` الموارد حسب عائلة العنوان إلى طابورَي عناوين متاحة (`free_v4` و`free_v6`) ومخزنَي عقود (`leases_v4` و`leases_v6`) من نوع `BoundedTtlStore`؛ فيتحقق البحث بزمن `O(1)` ويعود العنوان المنتهي إلى مسبح عائلته عبر `prune_expired_with` دون تداخل بين `IPv4` و`IPv6`.
 
 ---
 
@@ -206,12 +208,14 @@ println!("active_nat_sessions={active_count}");
 // active_nat_sessions=2
 ```
 
-**لماذا نستخدم مقارنة صارمة (`expiry_secs > now_secs`) ونوحّد التقليم عبر `ttl-store`؟**
-الجلسة التي بلغت لحظة انتهائها (`60`) أو تجاوزتها (`45`) لم تعد صالحة ويجب إسقاطها فورًا كي لا تستهلك فتحات الجدول المحدودة؛ وتُنجز هذه التصفية على الشريحة مباشرةً بزمن خطي محصور وصفر تخصيص على الكومة.
+**لماذا نستخدم مقارنة صارمة (`expiry_secs > now_secs`) ونفصل الجداول في `ttl-store` بدل مسح جدول موحّد؟**
+الجلسة التي بلغت لحظة انتهائها (`60`) أو تجاوزتها (`45`) لم تعد صالحة ويجب إسقاطها فورًا كي لا تستهلك فتحات الجدول المحدودة. في المثال المصغّر أعلاه نفحص شريحةً صغيرةً لتوضيح شرط الصلاحية، لكن بوابة `NAT` الإنتاجية لا تمسح الجدول كاملًا عند كل حزمة.
 
-وفي التطبيق المرجعي داخل [`examples/level-20-network-edge/src/ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) و[`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs)، يُفوَّض تقليم السجلات المنتهية وإرجاع المنافذ والعناوين إلى `BoundedTtlStore::prune_expired_with` مع `MonotonicWatermark` دون تكرار كومات انتهاء يدوية.
+بدلًا من ذلك، يقسّم `NatTable` في [`examples/level-20-network-edge/src/ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) الارتباطات الصادرة إلى مخزنَين منفصلَين حسب البروتوكول (`by_internal_tcp` و`by_internal_udp`) من نوع `BoundedTtlStore` مع خريطة `by_external` للمسار الوارد.
 
-وتفصل هذه الجداول التخزين حسب البروتوكول وعائلة العنوان (`by_internal_tcp` و`by_internal_udp` في `NatTable`، و`leases_v4` و`leases_v6` في `DhcpLeaseTable`) داخل [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) لتحقيق بحث `O(1)` وتقليم `O(log N)` مطفّأ وتخصيص كومة محصور عند الإدراج الجديد.
+وبالمنهج نفسه يفصل `DhcpLeaseTable` في [`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) العقود والمسبح إلى `leases_v4` و`leases_v6` و`free_v4` و`free_v6` لمنع أي مسح خطي شامل.
+
+بهذا التقسيم تتحقّق عمليات البحث الصادر والوارد بزمن ثابت `O(1)`، ويُفوَّض تقليم السجلات المنتهية وإرجاع المنافذ والعناوين إلى `BoundedTtlStore::prune_expired_with` مع `MonotonicWatermark` بزمن `O(log N)` مطفّأ وبسقف سعة محصور دون كومات انتهاء يدوية.
 
 أما فحص الموعد النهائي قبل تثبيت الساعة الرتيبة فيختلف بدقة حسب الدور: وحده `NeighborCache::upsert_dynamic` في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) يستدعي `FutureDeadline::after` ليرفض المهلة الصفرية أو فيضان `u64::MAX` بالخطأ `IpLinkError::ClockOverflow`.
 
@@ -236,7 +240,7 @@ let _mask = !0u32 << (32 - prefix);
 
 تعمل عمليات الأقنعة الثنائية (`CIDR`) وفحص `PMTUD` بزمن ثابت `O(1)` وصفر تخصيص على الكومة.
 
-أما جداول الجيران و`DHCP` (`leases_v4`/`leases_v6`) و`NAT` (`by_internal_tcp`/`by_internal_udp`) المبنية فوق `BoundedTtlStore` فتوفّر بحثًا بزمن `O(1)` وتقليمًا بزمن `O(log N)` مطفّأ مع تخصيص كومة محصور عند الإدراج الجديد.
+أما جداول الجيران و`DHCP` (`free_v4`/`free_v6` و`leases_v4`/`leases_v6`) و`NAT` (`by_internal_tcp`/`by_internal_udp`) المبنية فوق `BoundedTtlStore` فتوفّر بحثًا بزمن `O(1)` وتقليمًا بزمن `O(log N)` مطفّأ مع تخصيص كومة محصور عند الإدراج الجديد.
 
 لكن هذه الآليات المحلية تتوقف عن كفايتها وحدها عندما تتغير طوبولوجيا المسار ديناميكيًا عبر الإنترنت؛ عندها تحتاج إلى **بروتوكول البوابة الحدودية (`BGP`)** للتوجيه العالمي في الدرس التالي (`20.2`).
 

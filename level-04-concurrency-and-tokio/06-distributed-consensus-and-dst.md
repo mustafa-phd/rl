@@ -95,7 +95,8 @@ pub fn on_append_req(
 ومع طول عمر العنقود، لا تكفي قواعد السلامة المنطقية وحدها إذا ظلّت خرائط السجل أو الأصوات تنمو في الذاكرة بلا سقف تحت طوفان رسائل خصومي:
 - **سقف سجلّ العقدة (`max_log_entries`):** قبل قبول اقتراح جديد أو إلحاق مدخلات جديدة، تُفحص السعة المتاحة بعد أي اقتطاع للمدخلات المتعارضة؛ فإن تجاوز الطول الجديد السقف (قبل تفريغ السجل بضغط اللقطات)، تُرفض العملية مغلقًا دون تعديل السجل.
 - **سقف جدول الدورات (`max_terms`):** عند تسجيل قائد دورة في `BTreeMap`، تبقى الدورات المسجّلة مسبقًا خاضعةً لفحص تعارض القادة دائمًا، بينما يُرفض إدراج دورة جديدة بعد بلوغ السقف حتى لا يستهلك طوفان الانتخابات الذاكرة.
-- **تقييد كاشف الازدواجية في `BFT` وتقليم الجولات القديمة:** في بيئة بيزنطية يمكن لعقدة خبيثة إرسال آلاف الأصوات بأرقام جولات (`View`) مختلقة لإغراق الذاكرة. لذلك يفرض [`EquivocationDetector`](../examples/level-04-tokio/src/bft_dst/types.rs) سقفَين صريحَين (`max_seen_votes` و`max_evidences`) ويجعل `flagged_byzantine` محصورًا بـ `SignerSet::MAX_NODES`، فيرفض مغلقًا بخطأ `BftError` مكتوب قبل أي إدراج جديد، مع إتاحة `prune_before_view` لحذف الأصوات الأقدم من أفق الجولة الملتزَم بها.
+- **تقييد كاشف الازدواجية في `BFT` وتقليم `O(log N + K)`:** يفرض [`EquivocationDetector`](../examples/level-04-tokio/src/bft_dst/types.rs) سقفَين صريحَين (`max_seen_votes` و`max_evidences`) مع حصر `flagged_byzantine` بـ `SignerSet::MAX_NODES` لرفض الفيضان مغلقًا.
+  - **مفتاح `View` أولًا:** يرتّب `seen_votes` مفتاحه في `BTreeMap` على هيئة `(View, ReplicaId, Phase)` فتتجمع الجولات القديمة في بادئة متصلة تقتطعها `prune_before_view` عبر `BTreeMap::split_off` بزمن `O(log N + K)` بدل مسح `O(N)`.
 
 > **مختبر بداية عملي:** طبّق سقف السجل (`RaftError::LogCapacityExceeded`) في [`exercises/ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs) وسقف الدورات (`ElectionSafetyError::CapacityExceeded`) في [`exercises/ex-04-atomics/src/consensus.rs`](../exercises/ex-04-atomics/src/consensus.rs).
 
@@ -169,7 +170,7 @@ assert_eq!(run_schedule(42), run_schedule(42));
   - **الانتخاب والنسخ:** يدير [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) `start_pre_vote` و`begin_read_fence`، ويتولى [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) `on_tick` و`handle_rpc`.
 - **الإجماع البيزنطي (`bft_dst`):** يدير [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عنقود `BftCluster` وحدّ `MIN_NODES` وتمرير سقوف الكاشف عبر `try_new` و`try_new_with_detector_limits`.
 - **أنواع رسائل الإجماع البيزنطي:** تفصل [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) أنواع `ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate`.
-  - **كاشف الازدواجية محدود السعة:** يعرّف [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) `EquivocationDetector` بسقفَيه `DEFAULT_MAX_SEEN_VOTES` و`DEFAULT_MAX_EVIDENCES` ودالة `prune_before_view` و`EquivocationEvidence`.
+  - **كاشف الازدواجية:** يعرّف [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) `EquivocationDetector` (`DEFAULT_MAX_SEEN_VOTES` و`DEFAULT_MAX_EVIDENCES` و`EquivocationEvidence`) ومفتاح `seen_votes` `(View, ReplicaId, Phase)` لتقليم `prune_before_view` بـ `split_off` (`O(log N + K)`).
   - **حالة النسخة (`replica.rs`):** يعرّف [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) `BftReplica` و`ReplicaBehavior` و`ViewOutcome` و`InlineQcs` و`InlineQcsIntoIter`.
 
 ---

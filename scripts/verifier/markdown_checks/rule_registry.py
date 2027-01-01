@@ -51,6 +51,7 @@ from .curriculum_pedagogy import (
 from .details_spacing import verify_details_spacing
 from .index_and_manifest import verify_bibliography_parity, verify_index_and_manifest_parity
 from .lesson_code_block import verify_external_snippet_hygiene, verify_lesson_code_block_governance
+from .lesson_code_invariants import verify_lesson_code_invariants
 from .lesson_nav_chain import verify_lesson_nav_chain
 from .lesson_readme_backlink import (
     verify_lesson_readme_backlink, verify_upper_lesson_intra_duplication_and_guards,
@@ -399,6 +400,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("lesson_backtick_token_density", "lesson", _std_doc(verify_lesson_backtick_token_density)),
     MarkdownRule("l5_l6_l11_analogy_and_walkthrough", "lesson", lambda c: verify_l5_l6_l11_analogy_and_walkthrough_guards(c.md_file, c.text, c.repo_root, c.errors, doc=c.doc)),
     MarkdownRule("main_body_table_lead_ins", "lesson", _std_doc(verify_main_body_table_lead_ins)),
+    MarkdownRule("lesson_code_invariants", "lesson", _std_doc(verify_lesson_code_invariants)),
     # --- Non-lesson rules (READMEs & auxiliary docs) ---
     MarkdownRule("concept_first_opening", "non_lesson", _std_doc(verify_concept_first_opening)),
     MarkdownRule("non_lesson_first_use_term_glossing", "non_lesson", _std_doc(verify_first_use_term_glossing)),

@@ -62,6 +62,11 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_bibliography_parity', 'verify_index_and_manifest_parity',
     ),
     '.lesson_nav_chain': ('verify_lesson_nav_chain',),
+    '.lesson_code_invariants': (
+        'LESSON_CODE_INVARIANTS',
+        'LessonCodeInvariant',
+        'verify_lesson_code_invariants',
+    ),
     '.snippet_harness_coverage': (
         'CURRICULUM_SNIPPET_HARNESS_MAP',
         'verify_curriculum_snippet_harness_coverage',

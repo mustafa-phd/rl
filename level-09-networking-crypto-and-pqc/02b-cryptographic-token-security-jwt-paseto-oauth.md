@@ -362,7 +362,7 @@ println!("frame_aad_envelope len={}", m1.len());
 
 نثبّت هنا `Algorithm::EdDSA` مع فحص `token_data.header` لرفض `jku`/`jwk`/`x5u` و**سلسلة شهادات `X.509` المضمّنة (`x5c` — *X.509 Certificate Chain*)**، وتطبيع `typ` إلى `at+jwt` (`RFC 9068`)، وفحص أمان `kid` وبوابات الزمن الحتمية مقابل الساعة المحقونة `now_unix`.
 
-أما ترويسة `crit` فلا تعرضها بنية الترويسة في المكتبة أصلًا؛ لذا تفكّ [`examples/token-primitives/src/jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدةً عبر `ValidatedJwtHeader::validate_eddsa` لرفض `crit` بفشل مغلق قبل `verify_eddsa_signature_and_claims`:
+وتوحّد [`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) فحص `crit` وسقف `MAX_VALIDATED_TYP_LEN` (`64`) وتثبيت `validate_pinned_kid` لـ HS256 وEdDSA عبر `validate_jwt_header_for_policy`، وتستدعيها [`jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) داخل `ValidatedJwtHeader::validate_eddsa`:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+) و serde (derive)]
@@ -429,11 +429,11 @@ pub fn verify_eddsa_jwt(token: &str, ed_der_key: &[u8], now_unix: u64) -> Result
 
 **لماذا نُعطّل فحص ساعة النظام داخل `Validation` ونوحّد بوابات الزمن حول `now_unix`؟** لأن `jsonwebtoken::decode` يفحص `exp` و`nbf` بساعة النظام الحية إن بقيا مفعَّلين، فنعطّل `validate_exp` و`validate_nbf` مع إبقائهما في `required_spec_claims` لتقيّم `verify_eddsa_jwt` جميع حدود `exp` و`nbf` و`iat` وهامش `15` ثانية وسقف `900` ثانية مقابل `now_unix`.
 
-أما رفض ترويسات `crit` غير المدعومة فيُفرض بفشل مغلق داخل `token-primitives` عبر `ValidatedJwtHeader::validate_eddsa`.
+أما رفض ترويسات `crit` غير المدعومة وتقييد طول `typ` بـ `MAX_VALIDATED_TYP_LEN` (`64` بايتًا) وتثبيت معرّف المفتاح عبر `validate_pinned_kid` فيُفرض بفشل مغلق في مسارَي HS256 وEdDSA عبر `validate_jwt_header_for_policy` داخل [`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs).
 
-### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` أحادي التحليل
+### 2. الترويسة الآمنة `SafeJwtHeader::eddsa()` والسياسة الموحّدة في `jwt/policy.rs`
 
-ينشئ **`SafeJwtHeader::eddsa()`** في [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) ترويسةً مثبّتة بلا وسائط وتُضبط `kid` عبر `.with_kid(...)`، بينما تفكّ **`ValidatedJwtHeader::validate_eddsa(header_b64, policy)`** في [`jwt/eddsa.rs`](../examples/token-primitives/src/jwt/eddsa.rs) الترويسة مرةً واحدة:
+ينشئ **`SafeJwtHeader::eddsa()`** في [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) ترويسةً مثبّتة وتُضبط `kid` عبر `.with_kid(...)`، بينما يمرّ `verify_jwt_hs256` و`ValidatedJwtHeader::validate_eddsa` عبر **`validate_jwt_header_for_policy`** في [`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs):
 
 ```rust
 struct SafeJwtHeader {
@@ -482,7 +482,7 @@ assert_eq!(proof.header_b64, "hdr.eddsa");
 assert_eq!(proof.kid, Some("ed-2026"));
 ```
 
-**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader`؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط، بينما تربط `validate_eddsa(header_b64, policy)` نص الترويسة (`header_b64`) ومعرّف المفتاح المثبّت (`kid`) في إثبات وحيد يمنع إعادة تحليل `JSON`.
+**لماذا نفصل `SafeJwtHeader::eddsa()` عن إثبات `ValidatedJwtHeader` والسياسة الموحّدة؟** يثبّت المنشئ الخوارزمية وقت البناء بصفر وسائط، وتوحّد `validate_jwt_header_for_policy` قواعد `HS256` و`EdDSA` (`MAX_VALIDATED_TYP_LEN` و`validate_pinned_kid`)، بينما تربط `validate_eddsa` نص الترويسة (`header_b64`) ومعرّف المفتاح المثبّت (`kid`) في إثبات وحيد يمنع إعادة تحليل `JSON`.
 
 ### 3. داخليات `serde_json`، فشل `crit` المغلق، وبوابات الزمن الخمس (`LeaseWindow<'a>`)
 
@@ -490,7 +490,7 @@ assert_eq!(proof.kid, Some("ed-2026"));
 - **فشل `crit` المغلق وتطبيع `typ`:** ارفض `null` الصريحة و`crit: []` وأي امتداد غير مدعوم بفشل مغلق (`RFC 7515 §4.1.11`)، وطبّع `header.typ` بإزالة `application/` (`RFC 9068`).
 - **سقوف `PASETO` والمخزن الهجين (*PasetoScratchBuf*):** تفحص [`paseto/mod.rs`](../examples/token-primitives/src/paseto/mod.rs) (مع [`local.rs`](../examples/token-primitives/src/paseto/local.rs) و[`public.rs`](../examples/token-primitives/src/paseto/public.rs)) سقفي `DEFAULT_MAX_PASETO_BODY_BYTES` (`64 KiB`) و`DEFAULT_MAX_PASETO_FOOTER_BYTES` (`4 KiB`) عبر مسار مكدس (`StackScratch`) وتراجع محدود إلى `Zeroizing<Vec<u8>>`.
 - **عزل المفاتيح والترميز:** يحمل `JwtError` تسميات `InlineLabel` في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs)، وتعزل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey`، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و`!is_weak()`، مع [`error.rs`](../examples/token-primitives/src/error.rs) و[`encoding.rs`](../examples/token-primitives/src/encoding.rs).
-- **التحقق والمطالبات (`jwt/`):** تفصل [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) و[`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) و[`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) و[`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) الترويسة والسياسة والمطالبات.
+- **التحقق والسياسة الموحّدة (`jwt/`):** تفصل [`jwt/header.rs`](../examples/token-primitives/src/jwt/header.rs) و[`jwt/policy.rs`](../examples/token-primitives/src/jwt/policy.rs) (`MAX_VALIDATED_TYP_LEN` و`validate_pinned_kid` و`validate_jwt_header_for_policy`) و[`jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs) و[`jwt/claims.rs`](../examples/token-primitives/src/jwt/claims.rs) و[`jwt/claims_ref.rs`](../examples/token-primitives/src/jwt/claims_ref.rs) الترويسة والسياسة والمطالبات.
 
 نجمع تمثيل نافذة العقد الزمني `LeaseWindow<'a>` (بدالة `is_inverted`) مع دالة `validate_lease` لفحص البوابات الخمس الكاملة بحساب مشبَع بصفر تخصيص:
 
