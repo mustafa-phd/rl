@@ -833,6 +833,19 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             verify_arabic_terminology_hygiene(lesson, good_calque, root, good_errs)
             self.assertEqual(good_errs, [])
 
+    def test_level06_seven_acronyms_tracked_and_ihdr_not_exempted(self) -> None:
+        self.assertNotIn("IHDR", PROSE_ACRONYM_EXEMPTIONS)
+        self.assertIn("EOI", PROSE_ACRONYM_EXEMPTIONS)
+        self.assertIn("SOS", PROSE_ACRONYM_EXEMPTIONS)
+
+        tracked = {entry.term for entry in TRACKED_GLOSSARY_TERMS}
+        for term in ("PHC", "BOM", "ZWSP", "IHDR", "IIS", "CNAME", "IMDS"):
+            self.assertIn(
+                term,
+                tracked,
+                f"Missing required Level 6 acronym `{term}` in TRACKED_GLOSSARY_TERMS",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
