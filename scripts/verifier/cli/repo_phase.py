@@ -221,6 +221,7 @@ def run_scoped_level_phase(
     policy_extra_files: Optional[List[pathlib.Path]] = None,
     exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
     example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    pool: Optional[object] = None,
 ) -> None:
     """Run level-scoped challenge parity, nav chain, walkthrough, duplicate-block, security, and exercise checks."""
     _run_scoped_lockfile_freshness(repo_root, errors)
@@ -253,7 +254,7 @@ def run_scoped_level_phase(
     try:
         _run_scoped_level06_parity_guards(
             repo_root, lesson_files, norm_levels, scoped_crates, errors,
-            exercise_symbol_cache=exercise_symbol_cache, example_symbol_cache=example_symbol_cache,
+            exercise_symbol_cache=exercise_symbol_cache, example_symbol_cache=example_symbol_cache, pool=pool,
         )
     except TypeError:
         _run_scoped_level06_parity_guards(repo_root, lesson_files, norm_levels, scoped_crates, errors)

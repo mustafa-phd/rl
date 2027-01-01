@@ -261,11 +261,10 @@ def _run_verification_phases(
     cpu_workers = max(1, os.cpu_count() or 1)
     use_shared_pool = (
         run_standard
-        and not only_levels
         and not run_miri
         and os.name == "posix"
         and cpu_workers > 1
-        and len(all_files) >= 8
+        and (len(all_files) >= 8 or bool(only_levels))
     )
     prebuilt_repo_state = None
     pool_cm: contextlib.AbstractContextManager[object] = contextlib.nullcontext(None)
@@ -279,6 +278,10 @@ def _run_verification_phases(
             clear_fork_repo_context,
             prepare_fork_repo_context,
         )
+        from verifier.cli.scoped_level_phase import (
+            clear_fork_scoped_guards_context,
+            prepare_fork_scoped_guards_context,
+        )
 
         _prepopulate_pre_fork_caches(
             snapshot, repo_root, heading_cache, exercise_symbol_cache, example_symbol_cache,
@@ -287,10 +290,15 @@ def _run_verification_phases(
             lesson_set, repo_root, args, run_standard, source_url_levels, ws_cargo_catalog,
             crate_features_map, heading_cache, exercise_symbol_cache, example_symbol_cache, snapshot,
         )
-        prebuilt_repo_state = prepare_fork_repo_context(
-            policy_extra_files, lesson_files, repo_root, tmp_dir, args,
-            exercise_symbol_cache, example_symbol_cache, snapshot, all_files=all_files,
-        )
+        if not only_levels:
+            prebuilt_repo_state = prepare_fork_repo_context(
+                policy_extra_files, lesson_files, repo_root, tmp_dir, args,
+                exercise_symbol_cache, example_symbol_cache, snapshot, all_files=all_files,
+            )
+        else:
+            prepare_fork_scoped_guards_context(
+                repo_root, only_levels, exercise_symbol_cache, example_symbol_cache,
+            )
         pool_cm = multiprocessing.get_context("fork").Pool(
             processes=cpu_workers, initializer=detach_inherited_audit_workers,
         )
@@ -346,13 +354,24 @@ def _run_verification_phases(
                             lesson_files, repo_root, args, errors, tmp_dir=tmp_dir, stats=stats,
                             only_levels=only_levels, policy_extra_files=policy_extra_files,
                             exercise_symbol_cache=exercise_symbol_cache, example_symbol_cache=example_symbol_cache,
+                            pool=shared_pool,
                         )
                     except TypeError:
-                        cli_mod.run_scoped_level_phase(  # type: ignore[attr-defined]
-                            lesson_files, repo_root, args, errors,
-                            tmp_dir=tmp_dir, stats=stats, only_levels=only_levels,
-                        )
+                        try:
+                            cli_mod.run_scoped_level_phase(  # type: ignore[attr-defined]
+                                lesson_files, repo_root, args, errors, tmp_dir=tmp_dir, stats=stats,
+                                only_levels=only_levels, policy_extra_files=policy_extra_files,
+                                exercise_symbol_cache=exercise_symbol_cache, example_symbol_cache=example_symbol_cache,
+                            )
+                        except TypeError:
+                            cli_mod.run_scoped_level_phase(  # type: ignore[attr-defined]
+                                lesson_files, repo_root, args, errors,
+                                tmp_dir=tmp_dir, stats=stats, only_levels=only_levels,
+                            )
     finally:
         if use_shared_pool:
             clear_fork_markdown_context()
-            clear_fork_repo_context()
+            if not only_levels:
+                clear_fork_repo_context()
+            else:
+                clear_fork_scoped_guards_context()

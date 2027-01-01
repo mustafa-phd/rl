@@ -183,6 +183,52 @@ class HorizonPruneGuardTests(unittest.TestCase):
             self.assertTrue(any("on_pubrec" in e for e in errors), errors)
             self.assertFalse(any("on_pubcomp" in e for e in errors), errors)
 
+    def test_rejects_second_mqtt_ack_handler_body_violating_commit_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            duplicate_bad = (
+                _VALID_RPC_MQTT_RS
+                + """
+pub struct SecondMqttTracker {
+    inflight: BoundedTtlStore<u16, MqttQosStage>,
+    clock: MonotonicWatermark,
+}
+impl SecondMqttTracker {
+    pub fn on_puback(&mut self, packet_id: u16, now_secs: u64) -> Result<(), ()> {
+        if packet_id == 0 { return Err(()); }
+        let staged = self.clock.stage(now_secs);
+        if self.inflight.get_live(&packet_id, staged.effective_now()).is_none() { return Err(()); }
+        let _ = staged.commit();
+        Ok(())
+    }
+    pub fn on_pubrec(&mut self, packet_id: u16, now_secs: u64) -> Result<(), ()> {
+        if packet_id == 0 { return Err(()); }
+        let staged = self.clock.stage(now_secs);
+        staged.try_deadline(1).map_err(|_| ())?;
+        if self.inflight.get_live(&packet_id, staged.effective_now()).is_none() { return Err(()); }
+        let _ = staged.commit();
+        Ok(())
+    }
+    pub fn on_pubcomp(&mut self, packet_id: u16, now_secs: u64) -> Result<(), ()> {
+        if packet_id == 0 { return Err(()); }
+        let staged = self.clock.stage(now_secs);
+        if self.inflight.get_live(&packet_id, staged.effective_now()).is_none() { return Err(()); }
+        let _ = staged.commit();
+        staged.try_deadline(1).map_err(|_| ())?;
+        Ok(())
+    }
+}
+"""
+            )
+            _write_file(root, "examples/level-20-network-edge/src/rpc_mqtt.rs", duplicate_bad)
+            errors: list[str] = []
+            verify_horizon_guarded_pruning_and_mqtt_ack_commits(
+                root, _REQUIRED_MONOTONIC_CONSUMERS, errors
+            )
+            self.assertTrue(any("on_puback" in e for e in errors), errors)
+            self.assertTrue(any("on_pubrec" in e for e in errors), errors)
+            self.assertTrue(any("on_pubcomp" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

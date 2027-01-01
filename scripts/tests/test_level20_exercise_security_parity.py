@@ -199,6 +199,84 @@ class TestLevel20ExerciseSecurityParity(unittest.TestCase):
                     f"expected {expected!r} in {errs}",
                 )
 
+    def test_rejects_renamed_bool_fields_on_egress_rule_and_edge_ingress_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = self._write_clean_ex20(root)
+            (src / "zero_trust_security.rs").write_text(
+                _CLEAN_ZERO_TRUST.replace(
+                    "pub struct EgressRule { pub action: FirewallAction }",
+                    "pub struct EgressRule { pub action: FirewallAction, pub is_allowed: bool }",
+                ),
+                encoding="utf-8",
+            )
+            (src / "milestone.rs").write_text(
+                "pub struct EdgeIngressRequest { pub negotiated_tls: TlsVersion, pub use_tls13: bool }\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_level20_exercise_security_parity(root, errs)
+            self.assertTrue(any("is_allowed: bool" in e for e in errs), errs)
+            self.assertTrue(any("use_tls13: bool" in e for e in errs), errs)
+
+    def test_rejects_unsealed_tls_and_s3_state_traits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = self._write_clean_ex20(root)
+            (src / "tls_pqc_tunnels.rs").write_text(
+                _CLEAN_TLS.replace(
+                    "pub trait TlsHandshakeState: sealed::Sealed {}",
+                    "pub trait TlsHandshakeState {}",
+                ),
+                encoding="utf-8",
+            )
+            (src / "cloud_primitives.rs").write_text(
+                _CLEAN_CLOUD.replace(
+                    "pub trait S3PresignedState: sealed::Sealed {}",
+                    "pub trait S3PresignedState {}",
+                ),
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_level20_exercise_security_parity(root, errs)
+            self.assertTrue(any("TlsHandshakeState: sealed::Sealed" in e for e in errs), errs)
+            self.assertTrue(any("S3PresignedState: sealed::Sealed" in e for e in errs), errs)
+
+    def test_rejects_string_literal_decoys_in_tls_and_s3(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = self._write_clean_ex20(root)
+            (src / "tls_pqc_tunnels.rs").write_text(
+                "pub enum TlsVersion { Tls11OrOlder, Tls12, Tls13 }\n"
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait TlsHandshakeState: sealed::Sealed {}\n"
+                "pub struct DowngradeCheckedHandshake(());\n"
+                "pub struct TlsHandshakeWitness<S: TlsHandshakeState> { negotiated: TlsVersion, _s: core::marker::PhantomData<S> }\n"
+                "pub fn check_tls13_downgrade_sentinel(_negotiated: TlsVersion, _r: &[u8; 32]) -> Result<TlsHandshakeWitness<DowngradeCheckedHandshake>, ()> {\n"
+                '    let _decoy = "constant_time_eq";\n'
+                "    todo!()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "cloud_primitives.rs").write_text(
+                "mod sealed { pub trait Sealed {} }\n"
+                "pub trait S3PresignedState: sealed::Sealed {}\n"
+                "pub struct VerifiedS3Scope(());\n"
+                "pub struct S3PresignedWitness<'a, S: S3PresignedState> { _s: core::marker::PhantomData<&'a S> }\n"
+                "pub struct S3PresignSigner { key: [u8; 32] }\n"
+                "pub fn check_s3_presigned_scope<'a>(_signer: &S3PresignSigner) -> Result<S3PresignedWitness<'a, VerifiedS3Scope>, ()> {\n"
+                '    let _decoy = "MAX_SIGV4_EXPIRES_SECS DomainHmacVerifier content_sha256";\n'
+                "    todo!()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs: list[str] = []
+            verify_level20_exercise_security_parity(root, errs)
+            self.assertTrue(any("constant_time_eq" in e for e in errs), errs)
+            self.assertTrue(any("MAX_SIGV4_EXPIRES_SECS" in e for e in errs), errs)
+            self.assertTrue(any("DomainHmacVerifier" in e for e in errs), errs)
+            self.assertTrue(any("content_sha256" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

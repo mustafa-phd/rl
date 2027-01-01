@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import pathlib
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.cargo_checks import (
     CrateSymbolIndex,
@@ -52,7 +52,63 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
-from .guard_registry import REPO_GUARD_BY_NAME, run_scoped_registered_guards
+from .guard_registry import (
+    REPO_GUARD_BY_NAME,
+    RepoGuardSpec,
+    _invoke_guard,
+    iter_guards_for_levels,
+    run_scoped_registered_guards,
+)
+
+_FORK_SCOPED_GUARD_SPECS: Optional[Tuple[RepoGuardSpec, ...]] = None
+_FORK_SCOPED_GUARD_CTX: Optional[
+    Tuple[pathlib.Path, Optional[Dict[str, CrateSymbolIndex]], Optional[Dict[str, CrateSymbolIndex]]]
+] = None
+
+
+def prepare_fork_scoped_guards_context(
+    repo_root: pathlib.Path,
+    only_levels: Set[str],
+    exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+) -> Tuple[RepoGuardSpec, ...]:
+    """Install scoped registered-guard specs before forking the shared worker pool."""
+    global _FORK_SCOPED_GUARD_SPECS, _FORK_SCOPED_GUARD_CTX
+    norm_levels = normalize_level_prefixes(only_levels)
+    matching_examples = _matching_example_crate_dirs(repo_root, only_levels)
+    matching_crates = _matching_exercise_crate_dirs(repo_root, only_levels)
+    scoped_crates = {p.name for p in (*matching_examples, *matching_crates)}
+    specs = tuple(
+        spec
+        for spec in iter_guards_for_levels(norm_levels, scoped_crates)
+        if (spec.requires_dir is None or snapshot_is_dir(repo_root / spec.requires_dir))
+        and (spec.requires_file is None or snapshot_is_file(repo_root / spec.requires_file))
+    )
+    _FORK_SCOPED_GUARD_SPECS = specs
+    _FORK_SCOPED_GUARD_CTX = (repo_root, exercise_symbol_cache, example_symbol_cache)
+    return specs
+
+
+def clear_fork_scoped_guards_context() -> None:
+    """Clear module-global scoped guard fork worker context."""
+    global _FORK_SCOPED_GUARD_SPECS, _FORK_SCOPED_GUARD_CTX
+    _FORK_SCOPED_GUARD_SPECS = None
+    _FORK_SCOPED_GUARD_CTX = None
+
+
+def _fork_run_scoped_guard(idx: int) -> Tuple[int, List[str]]:
+    assert _FORK_SCOPED_GUARD_SPECS is not None and _FORK_SCOPED_GUARD_CTX is not None
+    repo_root, exercise_symbol_cache, example_symbol_cache = _FORK_SCOPED_GUARD_CTX
+    local_errors: List[str] = []
+    _invoke_guard(
+        _FORK_SCOPED_GUARD_SPECS[idx],
+        repo_root,
+        local_errors,
+        exercise_symbol_cache=exercise_symbol_cache,
+        example_symbol_cache=example_symbol_cache,
+        override_ns=globals(),
+    )
+    return idx, local_errors
 
 
 def __getattr__(name: str) -> object:
@@ -238,6 +294,7 @@ def _run_scoped_level06_parity_guards(
     *,
     exercise_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
     example_symbol_cache: Optional[Dict[str, CrateSymbolIndex]] = None,
+    pool: Optional[object] = None,
 ) -> None:
     """Run registered repo-wide guards scoped to `norm_levels`/`scoped_crates`."""
     verify_no_option_unwrap_or_default_in_typestate_builders(
@@ -246,15 +303,25 @@ def _run_scoped_level06_parity_guards(
     raw_errors: List[str] = []
     # Registered scoped guards (including verify_fail_closed_clock_and_instant_guard(repo_root, raw_errors))
     # are dispatched via `guard_registry.py`.
-    run_scoped_registered_guards(
-        repo_root,
-        norm_levels,
-        scoped_crates,
-        raw_errors,
-        exercise_symbol_cache=exercise_symbol_cache,
-        example_symbol_cache=example_symbol_cache,
-        override_ns=globals(),
-    )
+    if pool is not None and _FORK_SCOPED_GUARD_SPECS is not None:
+        guard_count = len(_FORK_SCOPED_GUARD_SPECS)
+        ordered_results: List[List[str]] = [[] for _ in range(guard_count)]
+        for idx, local_errors in pool.imap_unordered(  # type: ignore[attr-defined]
+            _fork_run_scoped_guard, range(guard_count), chunksize=1
+        ):
+            ordered_results[idx] = local_errors
+        for local_errors in ordered_results:
+            raw_errors.extend(local_errors)
+    else:
+        run_scoped_registered_guards(
+            repo_root,
+            norm_levels,
+            scoped_crates,
+            raw_errors,
+            exercise_symbol_cache=exercise_symbol_cache,
+            example_symbol_cache=example_symbol_cache,
+            override_ns=globals(),
+        )
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
             errors.append(err)

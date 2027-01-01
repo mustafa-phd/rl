@@ -109,6 +109,7 @@ def verify_starter_tests_fail(
     if scoped_packages is None:
         for helper_pkg, _helper_manifest in helper_crates:
             cmd.extend(["--exclude", helper_pkg])
+    cmd.extend(["--", "--skip", "drill_harness_self_checks"])
 
     try:
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)

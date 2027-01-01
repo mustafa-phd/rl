@@ -143,8 +143,11 @@ fn dns_name_decoder_handles_compression_and_blocks_loops() {
         decode_dns_name_bounded(&[0xC0, 0x3F], 0, 4),
         Err(EdgeProtocolError::TruncatedName)
     );
-    // Invalid UTF-8 bytes inside a label must be rejected cleanly without panicking
-    assert!(decode_dns_name_bounded(&[2, 0xFF, 0xFE, 0], 0, 4).is_err());
+    // Invalid UTF-8 bytes inside a label must be rejected cleanly with InvalidLabel
+    assert_eq!(
+        decode_dns_name_bounded(&[2, 0xFF, 0xFE, 0], 0, 4),
+        Err(EdgeProtocolError::InvalidLabel)
+    );
 
     // Label length 64 (> 63) or reserved label bits (0x40 / 0x80) rejected
     let mut too_long_label = vec![64u8];
@@ -276,6 +279,15 @@ fn assert_dns_name_decoder_forward_ptrs_reserved_bits_and_bad_labels() {
         decode_dns_name_bounded(&embedded_nul, 0, 4),
         Err(EdgeProtocolError::InvalidLabel)
     );
+    // ASCII control bytes (0x01..=0x1F and 0x7F) inside a DNS label must be rejected
+    for ctrl in (0x01u8..=0x1F).chain(core::iter::once(0x7F)) {
+        let embedded_ctrl = [3, b'a', ctrl, b'b', 0];
+        assert_eq!(
+            decode_dns_name_bounded(&embedded_ctrl, 0, 4),
+            Err(EdgeProtocolError::InvalidLabel),
+            "DNS label containing ASCII control byte 0x{ctrl:02X} must fail with InvalidLabel"
+        );
+    }
 }
 
 #[test]
