@@ -4,7 +4,7 @@
 
 لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة سياق المصدر (`Sec-Fetch-Site`) بقائمة سماح مغلقة + مطابقة ترويسة الأصل (`Origin`) + رمز `CSRF` مربوط بالجلسة وموقّع بوسم مصادقة الرسالة `HMAC` + سمة `SameSite` + سياسة مشاركة الموارد عبر الأصول (**`CORS`**) صارمة + حظر التأطير (**`Clickjacking`**).
 
-**خريطة الدرس:** هجوم `CSRF` عمليًا لسحب رصيد الضحية على خادم `Axum` وإغلاقه ← بوابة ترويسات بيانات الجلب الوصفية (`Fetch Metadata`) وحدود `Origin` أمام `Evilginx` ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم (أنماط `CSRF` واختطاف `WebSocket` عبر المواقع `CSWSH`).
+**خريطة الدرس:** هجوم `CSRF` عمليًا لسحب رصيد الضحية على خادم `Axum` وإغلاقه ← بوابة ترويسات بيانات الجلب الوصفية (`Fetch Metadata`) وحدود `Origin` أمام `Evilginx` ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول والتوقيع بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم واختطاف `WebSocket` عبر المواقع (`CSWSH`).
 
 - **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy` بأخطاء `CsrfError` المطبّعة بدل النصوص الفضفاضة) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -399,7 +399,8 @@ println!("CorsCredentialsMode policy verified");
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نجمع بين رمز `CSRF` و`SameSite` و`Fetch Metadata`؟** لأن لكل طبقة فجوة: `SameSite=Lax` لا يحمي النطاقات الفرعية ولا طلبات `GET` المعدِّلة للحالة، و`Fetch Metadata` لا تغطي العملاء القدامى، بينما الجمع بينها يغلق كل المتجهات.
-- **متى تنهار دفاعات `Origin` و`CSRF`؟** في حالتين أساسيتين: (1) عند وجود ثغرة **`XSS`** على نفس الأصل (`same-origin`) لأن الشيفرة الخبيثة تقرأ رمز `CSRF` وتُرسل `Sec-Fetch-Site: same-origin`؛ (2) أمام وكيل تصيّد عكسي **`Evilginx`** الذي يستطيع إعادة كتابة ترويسة `Origin` في `HTTP`، ولذا يحتاج تسجيل الدخول الحساس إلى ربط تشفيري عبر **`WebAuthn`** (`clientDataJSON.origin` + `rpIdHash`) أو **`mTLS`**.
+- **انهيار `Origin` و`CSRF` عند `XSS` على نفس الأصل:** في حال وجود ثغرة `XSS` على نفس الأصل (`same-origin`)، تستطيع الشيفرة الخبيثة قراءة رمز `CSRF` وإرسال ترويسة `Sec-Fetch-Site: same-origin` كأنها المستخدم الشرعي.
+- **انهيارهما أمام وكيل التصيّد العكسي (`Evilginx`):** يستطيع الوكيل إعادة كتابة ترويسة `Origin` في `HTTP`؛ لذا يحتاج تسجيل الدخول الحساس إلى ربط تشفيري عبر `WebAuthn` (`clientDataJSON.origin` و`rpIdHash`) أو المصادقة المتبادلة `mTLS`.
 
 ## خطأ شائع
 
@@ -500,7 +501,7 @@ pub fn validate_request(
 | **3. `Login CSRF`** | إجبار الضحية على الدخول بحساب المهاجم لتتبّع نشاطه أو التقاط بطاقته | حماية `/login` برمز `CSRF` قبل المصادقة وتدويره فور الدخول |
 | **4. `Clickjacking`** | تضمين الصفحة داخل `<iframe>` شفاف فوق زر خادع فيضغط الضحية زرًا يحمل رمز `CSRF` صالحًا | `Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY` |
 | **5. `Stored XSS via CSRF`** | إجبار المشرف عبر `CSRF` على حفظ سيرة ذاتية تحوي `<script>` | دمج حماية `CSRF` مع ترميز `HTML` السياقي وسياسة أمن المحتوى (`CSP`) الصارمة |
-| **6. `CSRF → ATO`** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للاستيلاء على الحساب | رمز `CSRF` + إعادة مصادقة (`Password`/مصادقة الويب `WebAuthn`) للعمليات الحساسة |
+| **6. `CSRF` إلى الاستيلاء على الحساب (`ATO`)** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للاستيلاء على الحساب | رمز `CSRF` + إعادة مصادقة (`Password`/مصادقة الويب `WebAuthn`) للعمليات الحساسة |
 | **7. `CSWSH` (`WebSocket`)** | تفتح `evil.com` اتصال `wss://app.example.com/ws` فيرفق المتصفح ملفات تعريف الارتباط مع `Upgrade` | فحص `Origin` بصرامة قبل `Upgrade` + تذكرة مصادقة لمرة واحدة (`One-Time Ticket`) |
 
 ### 2. مفاضلات تخزين الرموز وتفاصيل `SameSite`

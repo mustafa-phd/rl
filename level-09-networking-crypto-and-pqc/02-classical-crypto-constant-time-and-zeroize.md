@@ -54,7 +54,7 @@ fn main() -> Result<(), AeadDemoError> {
 
 **التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه.
 
-ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI` (**تعليمات تسريع `AES` العتادية**) أو `ARMv8` (**تعليمات التشفير في معمارية `ARM`**) أو `ChaCha20` القائمة على **عمليات الجمع والتدوير و`XOR` (`ARX` — Add-Rotate-XOR)**.
+ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI` (**تعليمات تسريع `AES` العتادية**) أو `ARMv8` (**تعليمات التشفير في معمارية `ARM`**) أو `ChaCha20` القائمة على **عمليات الجمع والتدوير والبوابة المنطقية الحصرية `XOR` (`ARX` — Add-Rotate-XOR)**.
 
 ```rust
 // [خارجي: يتطلب حزمة subtle]
@@ -215,7 +215,9 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 // aad_len=18 distinct_dir=true
 ```
 
-**كيف يمنع هذا التأطير هجوم الانعكاس وفيضان الطول؟** تتحقّق `u32::try_from` و`checked_add` من عدم فيضان طول `tenant` وتُعيدان `AadError::LengthOverflow` بفشل مغلق، بينما يجعل إدراج `ver` و`dir` و`seq` بترتيب `Big-Endian` مع تسبيق `tenant` بطوله `u32` أي سجلّ معكوس الاتجاه (`s2c` بدل `c2s`) ينتج `AAD` مختلفًا فينهار الوسم فورًا.
+**كيف يمنع هذا التأطير هجوم الانعكاس وفيضان الطول؟** تتحقّق `u32::try_from` و`checked_add` من عدم فيضان طول `tenant` وتُعيدان `AadError::LengthOverflow` بفشل مغلق.
+
+كما يجعل إدراج `ver` و`dir` و`seq` بترتيب `Big-Endian` مع تسبيق طول `tenant` كـ `u32` أي سجلّ معكوس الاتجاه (`s2c` بدل `c2s`) ينتج `AAD` مختلفًا فينهار الوسم فورًا.
 
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` ([`oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs))، و `SecretKey`/`SecretBuffer` ([`primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs))، و `AeadSealer`/`AeadOpener` ([`session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
@@ -300,7 +302,9 @@ pub fn derive_c2s_key(
 }
 ```
 
-**لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`. ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519`، ومع **`AES-GCM`** دوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) فوق بروتوكول حزم البيانات الخفيف (`UDP`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
+**لماذا نفصل النطاق ونحقّق السرية الأمامية؟** تنفّذ `hkdf 0.13` (المتوافقة مع `sha2 0.11` و`hmac 0.13`) مرحلتَي `Extract`/`Expand` داخل `Zeroizing<[u8; 32]>` مع فصل نطاق `info`.
+
+ولتحقيق **السرية الأمامية التامة (`PFS` — Perfect Forward Secrecy)**، افصل `Ed25519` عن `X25519`، ومع **`AES-GCM`** دوّر المفتاح قبل $2^{23}$ حزمة في بروتوكول النقل السريع المشفّر (`QUIC`) فوق بروتوكول حزم البيانات الخفيف (`UDP`) أو $2^{24.5}$ سجلًا في `TLS 1.3`.
 
 راجع التنفيذ المرجعي لاشتقاق المفاتيح في [`src/hkdf.rs`](../examples/level-09-crypto-pqc/src/hkdf.rs).
 

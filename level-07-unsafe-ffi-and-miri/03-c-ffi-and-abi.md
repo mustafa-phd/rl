@@ -2,7 +2,7 @@
 
 للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** لأن تفريغ الذعر عبر `extern "C"` يجهض العملية (وتفريغ C الأجنبي يسبّب **سلوكًا غير معرّفًا (`UB`)**).
 
-**خريطة الدرس:** برنامج عملي قصير يمرّر هيكل `#[repr(C)]` ونص `CStr` ← الفروق الثنائية بين Rust وC ← ترجمة وربط ملف C حقيقي عبر `build.rs` ومقارنة `#[repr(C)]` ← `CString`/`CStr` و`unsafe extern "C"` ← مثال عملي مع فحص `null` و`catch_unwind` ← ملحق التحصين (`#[repr(transparent)]` و`for<'a>` و`bindgen`/`cbindgen` والأفخاخ الخمسة).
+**خريطة الدرس:** برنامج قصير يمرّر هيكل `#[repr(C)]` ونص `CStr` ← الفروق الثنائية بين Rust وC ← ترجمة ملف C حقيقي وربطه عبر `build.rs` ← التعامل الآمن مع `CString` وكتل `unsafe extern "C"` ← مثال عملي مع فحص `null` وحاجز `catch_unwind` ← ملحق التحصين (`#[repr(transparent)]`، والروابط `for<'a>`، وأداتَي `bindgen` و`cbindgen`، والأفخاخ الخمسة).
 
 ## برنامجك الأول: هيكل `#[repr(C)]` ورحلة ذهاب وإياب مع `CStr`
 
@@ -289,7 +289,7 @@ pub unsafe extern "C" fn guarded_add(lhs: c_int, rhs: c_int, out: *mut c_int) ->
 
 لماذا يُعدّ هذا الترتيب حاسمًا؟
 - **رفض `is_null()` قبل `is_aligned()`:** لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا لكل محاذاة، يجب استبعاد `NULL` أولًا ثم رفض `!out.is_aligned()` بـ `FFI_ERR_UNALIGNED` (`-4`).
-- **الجمع المفحوص `a.checked_add(b)` قبل `out.write(sum)`:** لو كتبنا `out.write(a + b)` لانقلب الفيضان في بناء التطوير إلى ذعر (`FFI_ERR_PANIC`) والتفّ بصمت في بناء الإطلاق مُعيدًا `0` مع قيمة مخرجات تالفة؛ بينما يعيد `checked_add` الرمز `FFI_ERR_OVERFLOW` (`-3`) بحتمية تامة دون تعديل `*out`، مع استخدام `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة مخرج غير مهيّأة — تمامًا كما في `ffi_add_checked` داخل [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs).
+- **الجمع المفحوص `a.checked_add(b)` قبل `out.write(sum)`:** لو كتبنا `out.write(a + b)` لانقلب الفيضان في بناء التطوير إلى ذعر (`FFI_ERR_PANIC`) والتفّ بصمت في بناء الإطلاق مُعيدًا صفرًا مع مخرجات تالفة؛ بينما يعيد الجمع المفحوص الرمز `FFI_ERR_OVERFLOW` (-3) بحتمية تامة دون تعديل `*out`، ويمنع `out.write` تشغيل `Drop` على ذاكرة غير مهيّأة — تمامًا كما في `ffi_add_checked` داخل [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs).
 
 ولاختبار كشف المؤشّر غير المحاذى بأمان تحت مُفسّر **Miri**، نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` فتعطّل `is_aligned()` الكتابة قبل وقوعها:
 
@@ -308,7 +308,8 @@ println!("aligned={}", unaligned.is_aligned());
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
-- **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
+- **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs).
+- **اختبار الشرائح والمقابض والاستدعاءات الراجعة:** تغطّي الحزمة أيضًا `is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
 - **مثال حدود C FFI المعزول (`libc::abs` وجسر C المُترجَم `csrc/ffi_demo.c` و`src/c_bridge.rs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` (ولردود النداء الإنتاجية استخدم `checked_mul` أو `wrapping_mul` لتجنّب الذعر حتى مع `extern "C-unwind"` تحسّبًا لملفات `panic = "abort"`).
 
 ### خطأ قريب (Near-Miss): استدعاء دالة `extern "C"` بلا `unsafe`

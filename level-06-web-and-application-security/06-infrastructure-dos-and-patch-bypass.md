@@ -2,7 +2,7 @@
 
 حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب **سجل تفويض سلطة الشهادات (`DNS CAA`)** أو تعداد **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
-**خريطة الدرس:** مختبر تسريب `/metrics` عبر `Patch Bypass` في `Axum` ← `Subdomain Takeover` و`IIS Tilde (~1)` و`DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس `Zip Bomb` الموحّد (`StreamingInflationGuard`) ← هزيمة `Patch Bypass` بفكّ الترميز وتطبيع المقاطع قبل تصنيف المسار ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر تسريب `/metrics` عبر تجاوز الرقعة (`Patch Bypass`) في `Axum` ← الاستيلاء على النطاق الفرعي (`Subdomain Takeover`) و`DNS CAA` (RFC 8659) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس قنابل الضغط الموحّد (`StreamingInflationGuard`) ← هزيمة تجاوز الرقعة بتطبيع المقاطع قبل التصنيف ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم.
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز وتصنيف المسار بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs) و[`src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، `detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs).
@@ -405,7 +405,10 @@ assert_eq!(classify_route("/health/../metrics"), Err(RouteError::TraversalSegmen
 assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
 ```
 
-لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `Ok(RouteClass::Internal)` حتمًا، بينما يُرفض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)` أو `Err(RouteError::TraversalSegment)`.
+لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، تُحسم جميع الحالات بدقة:
+
+- يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `Ok(RouteClass::Internal)` حتمًا.
+- يُرفَض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)` أو `Err(RouteError::TraversalSegment)`.
 
 في التطبيق الإنتاجي الصفر-تخصيص في [`examples/level-06-web-security/src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs)، تنقل الدالة `classify_route` هذا النموذج الذهني إلى مسحة واحدة بلا أي تخصيص على الكومة: تفرض حدّ الطول `DEFAULT_MAX_ROUTE_PATH_BYTES` (2 KiB)، وتهيّئ مخزنًا كسولًا على المكدس بسعة 2 KiB فقط عند ظهور `%`.
 

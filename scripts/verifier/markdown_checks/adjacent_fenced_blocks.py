@@ -7,8 +7,9 @@ from typing import List, Optional, Tuple
 from verifier.core import (
     CodeBlock, DEFAULT_MAX_LESSON_BULLET_CHARS, DEFAULT_MAX_LESSON_PROSE_CHARS,
     DEFAULT_MAX_LESSON_TABLE_ROW_CHARS, DEFAULT_MAX_LIST_BLOCK_CHARS,
-    DEFAULT_MAX_LIST_BLOCK_ITEMS, DEFAULT_MAX_README_TABLE_ROW_CHARS, HTML_WRAPPER_LINE_RE,
-    MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
+    DEFAULT_MAX_LIST_BLOCK_ITEMS, DEFAULT_MAX_README_TABLE_ROW_CHARS,
+    HARDENING_APPENDIX_HEADING_RE, HTML_WRAPPER_LINE_RE,
+    INLINE_BACKTICK_SPAN_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE,
     README_TABLE_ROW_GUARDRAIL_PATHS, flush_block_buffer,
     strip_fenced_blocks_for_links,
 )
@@ -23,6 +24,8 @@ from verifier.snapshot import (
 )
 
 from .rust_block_length import _count_adjacent_block_separator_lines
+
+DEFAULT_MAX_LESSON_BACKTICK_TOKENS = 12
 
 
 def verify_adjacent_fenced_blocks(
@@ -351,3 +354,55 @@ def verify_lesson_prose_length(
         para_lines.append((line_no, raw_line))
         prev_line_no = line_no
     _flush_paragraph()
+
+
+def verify_lesson_backtick_token_density(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_tokens: int = DEFAULT_MAX_LESSON_BACKTICK_TOKENS,
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Enforce the backticked-token density ceiling on main-body prose lines in lessons.
+
+    Exempts fenced code blocks, headings, GFM tables, optional appendices, horizontal
+    rules, HTML wrapper lines, and `**المصادر:**` citation lines.
+    """
+    if max_tokens <= 0:
+        return
+    rel = pathlib.PurePosixPath((rel_posix or snapshot_rel_posix(file_path, repo_root)))
+    if not is_course_lesson_path(rel):
+        return
+    rel_str = rel.as_posix()
+
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    in_appendix = False
+    for line_no, raw_line in prose_lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if MARKDOWN_HEADING_RE.match(stripped):
+            if HARDENING_APPENDIX_HEADING_RE.match(stripped):
+                in_appendix = True
+            elif stripped.startswith("## "):
+                in_appendix = False
+            continue
+        if in_appendix:
+            continue
+        if (
+            "**المصادر:**" in raw_line
+            or stripped.startswith("|")
+            or MARKDOWN_HR_RE.match(stripped)
+            or HTML_WRAPPER_LINE_RE.match(raw_line)
+        ):
+            continue
+        token_count = len(INLINE_BACKTICK_SPAN_RE.findall(raw_line))
+        if token_count > max_tokens:
+            errors.append(
+                f"{rel_str}:{line_no}: lesson prose line has {token_count} backticked tokens "
+                f"(exceeds jargon-density limit of {max_tokens} tokens); rewrite into a clear "
+                "Arabic mental-model lead-in followed by short structured bullets"
+            )

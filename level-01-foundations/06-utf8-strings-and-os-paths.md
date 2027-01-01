@@ -105,7 +105,9 @@ println!("cut={cut}, prefix='{}', bad_overlong={bad_overlong}", &text[..cut]);
 // cut=3, prefix='Aع', bad_overlong=true
 ```
 
-البايت `2` هو بايت تكملة (`10xxxxxx` أي `0x80`) فتعطي `is_char_boundary(2)` القيمة `false` بزمن `O(1)`، وتتراجع `floor_char_boundary(5)` إلى الفهرس `3` قبل منتصف `'€'` فيكون القطع `&text[..3]` آمنًا دائمًا (`"Aع"`). وكما رأينا، رفضت `std::str::from_utf8` الترميز الفاسد `[0xC0, 0xAF]` فأعادت `.is_err()` القيمة `true`.
+البايت `2` هو بايت تكملة (`10xxxxxx` أي `0x80`)؛ لذلك تعيد `is_char_boundary(2)` القيمة `false` بزمن `O(1)`. وعند البحث عن أقرب حدّ آمن، تتراجع `floor_char_boundary(5)` إلى الفهرس `3` قبل منتصف `'€'` فيبقى القطع `&text[..3]` سليمًا (`"Aع"`).
+
+وكما رأينا في التشغيل، رفضت `std::str::from_utf8` الترميز الفاسد `[0xC0, 0xAF]` وأعادت `.is_err()` القيمة `true`.
 
 ---
 

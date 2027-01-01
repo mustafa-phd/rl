@@ -1320,6 +1320,21 @@
           "display": "**`Pre-Hijacking`** (الاستيلاء الاستباقي على الحساب)",
           "definition_ar": "هجوم يسجّل فيه المهاجم حسابًا ببريد الضحية مسبقًا قبل أن تنشئ الضحية حسابها عبر مزوّد `OAuth`/`OIDC`، فيرث المهاجم الجلسة عند الدمج غير المتحقق منه.",
           "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**seccomp** (`seccomp-bpf`)",
+          "definition_ar": "مرشّح نواة Linux يقيّد استدعاءات النظام المسموحة للعملية عبر قائمة بيضاء صارمة.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**Landlock**",
+          "definition_ar": "آلية عزل داخل نواة Linux تقيّد المسارات والصلاحيات المتاحة للعملية على نظام الملفات دون صلاحيات الجذر.",
+          "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)"
+        },
+        {
+          "display": "**Kani**",
+          "definition_ar": "أداة فحص نماذج محدود (`Bounded Model Checking`) من AWS تُثبت رياضيًا خلوّ دوال Rust من الذعر والفيضان على جميع المدخلات الممكنة.",
+          "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
         }
       ]
     },
@@ -2054,6 +2069,7 @@
       "level_link": "[المستوى 5](level-05-web-and-databases/README.md)",
       "canonical_gloss": "رمز الويب بصيغة JSON (`JWT`)",
       "gloss_stems": [
+        "رمز الويب",
         "رمز ويب",
         "رموز الويب",
         "رمز JSON",
@@ -3411,7 +3427,8 @@
         "وسم مصادقة",
         "رمز المصادقة",
         "رمز التحقق التشفيري",
-        "توقيع متماثل"
+        "توقيع متماثل",
+        "التحكم في الوصول للوسائط"
       ]
     },
     {
@@ -5529,6 +5546,64 @@
         "المسافات الاختيارية",
         "مسافات اختيارية"
       ]
+    },
+    {
+      "term": "seccomp",
+      "section": "security_verification",
+      "pattern": "[Ss]eccomp(?:-bpf)?",
+      "definition_ar": "مرشّح نواة Linux يقيّد استدعاءات النظام المسموحة للعملية عبر قائمة بيضاء صارمة.",
+      "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)",
+      "canonical_gloss": "مرشّح تقييد استدعاءات النظام في النواة (`seccomp`)",
+      "gloss_stems": [
+        "مرشّح",
+        "مرشح",
+        "تقييد استدعاءات",
+        "يقيّد استدعاءات",
+        "استدعاءات النظام",
+        "عزل الاستدعاءات",
+        "قائمة بيضاء لاستدعاءات",
+        "ترشيح استدعاءات"
+      ],
+      "exclude_context": "^\\|\\s*\\*\\*`(?:level-|ex-)"
+    },
+    {
+      "term": "Landlock",
+      "section": "security_verification",
+      "pattern": "Landlock",
+      "definition_ar": "آلية عزل داخل نواة Linux تقيّد المسارات والصلاحيات المتاحة للعملية على نظام الملفات دون صلاحيات الجذر.",
+      "level_link": "[المستوى 10](level-10-os-nostd-and-ebpf/README.md)",
+      "canonical_gloss": "آلية تقييد الوصول إلى نظام الملفات (`Landlock`)",
+      "gloss_stems": [
+        "تقييد المسارات",
+        "تقييد الوصول إلى نظام الملفات",
+        "عزل نظام الملفات",
+        "يقيّد المسارات",
+        "يقيد المسارات",
+        "عزل الملفات",
+        "صلاحيات المسارات",
+        "تقييد نظام الملفات",
+        "يقيّد نظام الملفات",
+        "عزل الوصول إلى الملفات"
+      ],
+      "exclude_context": "^\\|\\s*\\*\\*`(?:level-|ex-)"
+    },
+    {
+      "term": "Kani",
+      "section": "security_verification",
+      "pattern": "Kani",
+      "definition_ar": "أداة فحص نماذج محدود (`Bounded Model Checking`) من AWS تُثبت رياضيًا خلوّ دوال Rust من الذعر والفيضان على جميع المدخلات الممكنة.",
+      "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)",
+      "canonical_gloss": "أداة فحص النماذج المحدود (`Kani`)",
+      "gloss_stems": [
+        "فحص النماذج",
+        "فاحص النماذج",
+        "التحقق الصوري",
+        "فحص رياضي",
+        "أداة فحص",
+        "محرّك فحص",
+        "التنفيذ الرمزي"
+      ],
+      "exclude_context": "^\\|\\s*\\*\\*`(?:level-|ex-)|verify_formal\\.sh"
     }
   ]
 }

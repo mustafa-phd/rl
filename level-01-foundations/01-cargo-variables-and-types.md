@@ -393,7 +393,7 @@ fn main() {
 
 - ابدأ بالطباعة عبر `println!` (مع `{x}` للقيم و `{x:?}` للمصفوفات والصفوف)، وشغّل مشاريعك محليًا عبر `cargo new` و `cargo run` داخل `fn main()`.
 - كل متغير ثابت افتراضيًا (`let`)؛ أضف `mut` لتعديل القيمة مع بقاء النوع ثابتًا، واستخدم النطاق `{ ... }` والتظليل (`let` مجددًا) لربط جديد أو تغيير النوع.
-- اضبط الأنواع البدائية (`i8`..`i128`/`isize`، `u8`..`u128`/`usize`، `300u16`، `4_096`، `0xFF`، `f32`/`f64`، `bool`، `char` بحجم 4 بايت، `&str`)، وميّز بين `const` و `static`، ثم المصفوفات `[T; N]` والصفوف `(A, B)`، وتذكّر أن `String`/`Vec` تحمل ترويستها على المكدّس ومخزنها على الكومة.
-- حوّل صراحةً بـ `as` عند التوسعة المضمونة وتجنّبه في التضييق غير المفحوص؛ وتدرّب عمليًا في [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) ثم قارن لاحقًا مع [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
+- اضبط الأنواع البدائية بدقة: الأعداد الصحيحة الموقّعة (`i8..i128` و`isize`) وغير الموقّعة (`u8..u128` و`usize`) مع الفواصل واللواحق (`300u16`, `4_096`, `0xFF`)، والأعداد العشرية (`f32/f64`)، والمنطقي `bool`، والحرف `char` (4 بايت)، والشريحة `&str`.
+- ميّز بين الثوابت `const` والمتغيّرات الساكنة `static` والمصفوفات `[T; N]` والصفوف `(A, B)`، وحوّل صراحةً بـ `as` عند التوسعة المضمونة فقط؛ وتدرّب عمليًا في [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) ثم قارن لاحقًا مع [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
 
 **المصادر:** [The Rust Programming Language (Ch. 1–3)](https://doc.rust-lang.org/book/)، [The Rust Reference (Items & Type Casts)](https://doc.rust-lang.org/reference/) | **التالي:** [1.2 الدوال، التعبيرات، والتحكم في المسار](02-functions-and-control-flow.md) | **الدليل:** [دليل المستوى](./README.md)

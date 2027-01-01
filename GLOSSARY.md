@@ -296,6 +296,9 @@
 | **`CAA`** (سجل تفويض سلطة الشهادات) | سجل `DNS` (*Certification Authority Authorization* — `RFC 8659`) يحدّد سلطات الشهادات المصرَّح لها بإصدار شهادات `TLS` للنطاق لمنع الإصدار غير المصرَّح به. | [المستوى 6](level-06-web-and-application-security/README.md) |
 | **`MCP`** (بروتوكول سياق النموذج) | بروتوكول قياسي (*Model Context Protocol*) يربط وكلاء النماذج اللغوية بخوادم الأدوات ومصادر البيانات، ويتطلب تثبيت بصمات `SHA-256` وقائمة بيضاء مغلقة. | [المستوى 6](level-06-web-and-application-security/README.md) |
 | **`Pre-Hijacking`** (الاستيلاء الاستباقي على الحساب) | هجوم يسجّل فيه المهاجم حسابًا ببريد الضحية مسبقًا قبل أن تنشئ الضحية حسابها عبر مزوّد `OAuth`/`OIDC`، فيرث المهاجم الجلسة عند الدمج غير المتحقق منه. | [المستوى 6](level-06-web-and-application-security/README.md) |
+| **seccomp** (`seccomp-bpf`) | مرشّح نواة Linux يقيّد استدعاءات النظام المسموحة للعملية عبر قائمة بيضاء صارمة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
+| **Landlock** | آلية عزل داخل نواة Linux تقيّد المسارات والصلاحيات المتاحة للعملية على نظام الملفات دون صلاحيات الجذر. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
+| **Kani** | أداة فحص نماذج محدود (`Bounded Model Checking`) من AWS تُثبت رياضيًا خلوّ دوال Rust من الذعر والفيضان على جميع المدخلات الممكنة. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
 
 ---
 

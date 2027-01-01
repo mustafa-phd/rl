@@ -352,7 +352,9 @@ println!("ipv4_mss=1460 ipv6_mss=1440");
 // ipv4_mss=1460 ipv6_mss=1440
 ```
 
-**لماذا نستخدم `checked_sub` لحساب `MSS`؟** طرح ترويستَي `IP` (`20` أو `40`) و`TCP` (`20`) عبر `checked_sub` يعيد `None` بدل الالتفاف إذا كان `MTU` أصغر من الترويسات. ويبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` أو `QUIC` مع **بتّ منع التجزئة `DF` — *Don't Fragment*** لمنع تقطيع الحزم على المسار) كما نفصّله في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+**لماذا نستخدم `checked_sub` لحساب `MSS`؟** طرح ترويستَي `IP` (20 أو 40 بايت) و`TCP` (20 بايت) عبر `checked_sub` يعيد `None` بدل الالتفاف إذا كان `MTU` أصغر من الترويسات.
+
+ويبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` أو `QUIC` مع **بتّ منع التجزئة `DF` — *Don't Fragment*** لمنع تقطيع الحزم على المسار) كما نفصّله في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ---
 

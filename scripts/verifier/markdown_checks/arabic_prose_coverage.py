@@ -58,11 +58,13 @@ _CODE_SPAN_NUMERIC_LITERAL_RE = re.compile(
 )
 
 
-def is_code_backtick_span(span: str) -> bool:
+def is_code_backtick_span(span: str, *, tracked_terms: Set[str] | None = None) -> bool:
     """Return True if an inline backtick span looks like code/CLI/path rather than prose jargon."""
     token = span.strip("`").strip()
     if not token:
         return True
+    if tracked_terms and token in tracked_terms:
+        return False
     if _CODE_SPAN_OPERATOR_RE.search(token) or _CODE_SPAN_SNAKE_OR_PATH_RE.search(token):
         return True
     if _CODE_SPAN_ALL_LOWER_RE.fullmatch(token) or _CODE_SPAN_NUMERIC_LITERAL_RE.fullmatch(token):

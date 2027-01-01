@@ -105,11 +105,13 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_rust_block_line_length',
     ),
     '.adjacent_fenced_blocks': (
+        'DEFAULT_MAX_LESSON_BACKTICK_TOKENS',
         '_check_table_row_lengths', '_course_doc_label', '_is_lesson_file',
         '_is_readme_table_row_target', '_iter_logical_list_blocks',
-        'verify_adjacent_fenced_blocks', 'verify_lesson_bullet_length',
-        'verify_lesson_prose_length', 'verify_lesson_table_row_length',
-        'verify_list_block_limits', 'verify_readme_table_row_length',
+        'verify_adjacent_fenced_blocks', 'verify_lesson_backtick_token_density',
+        'verify_lesson_bullet_length', 'verify_lesson_prose_length',
+        'verify_lesson_table_row_length', 'verify_list_block_limits',
+        'verify_readme_table_row_length',
     ),
     '.blockquote_length': (
         '_is_commonmark_punctuation', '_is_commonmark_whitespace', '_tokenize_for_overlap',

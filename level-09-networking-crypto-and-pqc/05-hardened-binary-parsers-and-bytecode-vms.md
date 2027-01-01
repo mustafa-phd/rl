@@ -39,7 +39,9 @@ fn main() {
 }
 ```
 
-**لماذا نفحص `raw.get(..64)?` قبل أي قراءة؟** تقتطع `raw.get(..64)?` شريحة `header` كاملةً وتعيد `None` بأمان على `&elf[..16]`، ثم تتحقّق من `\x7fELF` و`EI_CLASS=2` و`EI_DATA=1` و`EI_VERSION=1` و`e_version == 1` قبل قراءة `e_machine` (`0x3E` لـ `x86_64`) بصفر نسخ وبدون `unsafe`.
+**لماذا نفحص `raw.get(..64)?` قبل أي قراءة؟** تقتطع هذه الدالة شريحة `header` كاملةً وتعيد `None` بأمان على `&elf[..16]`.
+
+بعدها تتحقّق من `\x7fELF` وثوابت الصيغة (`EI_CLASS=2` و`EI_DATA=1` و`EI_VERSION=1` و`e_version == 1`) قبل قراءة `e_machine` (`0x3E` لـ `x86_64`) بصفر نسخ وبدون `unsafe`.
 
 ---
 
@@ -69,7 +71,8 @@ ELF64 File (&'a [u8]):
 | `32..40` | `e_phoff` | `u64` | إزاحة **جدول ترويسات البرنامج (`Program Headers`)** |
 | `52..58` | `e_ehsize`/`e_phentsize`/`e_phnum` | `u16`×3 | حجم الترويسة (`64`)، حجم المدخل (`56`)، وعدد شرائح التحميل |
 
-- **ثوابت كل شريحة `Elf64_Phdr` (`56` بايت):** تحدّد **`PT_LOAD`** (`1`) الشرائح المحمَّلة، و **`PT_GNU_STACK`** مكدسًا غير قابل للتنفيذ (**`NX` — No-Execute**)، و **`PT_GNU_RELRO`** قفل **جدول الإزاحات العام (`GOT` — Global Offset Table)** للقراءة فقط؛ ونفرض سياسة **`W^X` (`Write XOR Execute` — الكتابة أو التنفيذ حصريًا بالبوابة المنطقية الحصرية `XOR`)** برفض أي شريحة تجمع الكتابة والتنفيذ (`PF_W | PF_X`)، مع اشتراط `p_filesz <= p_memsz`.
+- **ثوابت كل شريحة `Elf64_Phdr` (56 بايت):** تحدّد **`PT_LOAD`** (1) الشرائح المحمَّلة، و **`PT_GNU_STACK`** مكدسًا غير قابل للتنفيذ (**`NX` — No-Execute**)، و **`PT_GNU_RELRO`** قفل **جدول الإزاحات العام (`GOT` — Global Offset Table)** للقراءة فقط.
+- **سياسة العزل `W^X` (`Write XOR Execute` — الكتابة أو التنفيذ حصريًا بالبوابة المنطقية الحصرية `XOR`):** نرفض أي شريحة تجمع الكتابة والتنفيذ (`PF_W | PF_X`)، مع اشتراط `p_filesz <= p_memsz`.
 
 ```rust
 #![forbid(unsafe_code)]
@@ -119,7 +122,9 @@ assert!([(64, 64), (u64::MAX, 56)]
     .all(|&(offset, desc_size)| slice_phdrs(&img, offset, desc_size, 2).is_none()));
 ```
 
-**كيف يُمنع فيضان الحساب وتداخل الترويسة؟** نرفض تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو `desc_size != 56`، ثم نحسب النهاية `end` عبر `checked_mul`/`checked_add` ونحوّل `off` و`end` بـ `usize::try_from` قبل استدعاء `raw.get(...)` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
+**كيف يُمنع فيضان الحساب وتداخل الترويسة؟** نرفض تداخل **جدول ترويسات البرنامج (`Program Headers`)** مع ترويسة `ELF64` (`off < 64`) أو `desc_size != 56`.
+
+ثم نحسب النهاية `end` عبر `checked_mul` و`checked_add` ونحوّل `off` و`end` بـ `usize::try_from` قبل استدعاء `raw.get(...)` (طابق `program_table` في [`examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)).
 
 ### خطأ قريب (Near-Miss): الفهرسة المباشرة بـ `u64` بدل `usize::try_from`
 
@@ -143,7 +148,7 @@ fn read_section(file: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
 
 **التشبيه:** **آلة الشيفرة الوسيطة (`Bytecode VM`)** المحصَّنة تشبه **بيئة معزولة (`Sandbox`) محكومة برصيد وقود محدود وتصريح خروج صريح**: فكل خطوة تستهلك وحدة وقود (`fuel.checked_sub(1)`)، والمكدس والذاكرة مقيدان بسقف ثابت على المكدس، ولا يمكن للبرنامج طباعة أو إرسال أي قيمة إلا بتصريح صريح (`CAP_EMIT`).
 
-ويتوقف التشبيه أمام قنوات العتاد الجانبية — مثل `Spectre` مع **الترجمة الفورية وقت التشغيل (`JIT` — Just-In-Time Compilation)** — التي تتطلب عزل نظام تشغيل عبر **مرشّح استدعاءات النظام (`seccomp-bpf` — Secure Computing Mode with BPF)**.
+ويتوقف التشبيه أمام قنوات العتاد الجانبية — مثل `Spectre` مع **الترجمة الفورية وقت التشغيل (`JIT` — Just-In-Time Compilation)** — التي تتطلب عزل نظام تشغيل عبر **مرشّح استدعاءات النظام (`seccomp`) بمرشّح الحزم (`BPF` — `seccomp-bpf`)**.
 
 1. **سقف الوقود الحتمي (`Deterministic Fuel`):** خصم وحدة وقود قبل كل تعليمة عبر `fuel.checked_sub(1)` لمنع الحلقات اللانهائية.
 2. **مكدس وذاكرة خطية محدودة السقف:** مصفوفات ثابتة الحجم مع `get`/`get_mut` بصفر تخصيصات كومة (`AllocDelta::ZERO`).

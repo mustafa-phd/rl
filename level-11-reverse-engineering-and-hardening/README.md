@@ -11,7 +11,7 @@
 - قراءة وتفكيك ثنائيات Rust المجرَّدة (`objdump`/`cargo-show-asm`/Ghidra)، وفهم اتفاقيات الاستدعاء (`System V AMD64`/`AAPCS64`) وإطارات المكدس وتخطيط `vtable`.
 - تفعيل والتحقق من دفاعات الاستغلال (`ASLR`، `PIE`، منع التنفيذ `NX`، `Stack Canaries`، وبنية المترجم `LLVM CFI`، و`Shadow Stack`/مصادقة المؤشرات `PAC`/`BTI`) ومقاومة قنوات التوقيت و `Spectre` عبر `array_index_mask_nospec`.
 - تصميم قنوات نقل مشفّرة (`rustls` لـ `TLS 1.3`، `quinn` لـ `QUIC`، `snow` لـ `Noise_XX`) وعزل المفاتيح الخاصة داخل عتاد `HSM`/`TPM`/`PKCS#11` عبر مقابض توقيع معتمة.
-- تسخير داخليات Linux الحديثة: حلقات `io_uring` (`SQ`/`CQ`) فائقة الإنتاجية، وبناء عزل حاويات صارم بـ `Namespaces` و `Cgroups v2` مقترنًا بـ `seccomp`/`Landlock`.
+- تسخير داخليات Linux الحديثة: حلقات `io_uring` (`SQ`/`CQ`) فائقة الإنتاجية، وبناء عزل حاويات صارم بـ `Namespaces` و `Cgroups v2` مقترنًا بمرشّح استدعاءات النظام `seccomp` وآلية تقييد نظام الملفات `Landlock`.
 - فرض حوكمة سلسلة التوريد (`cargo-auditable`، `CycloneDX`/`SPDX SBOM`، إثبات مصدر `SLSA`/Sigstore بآلة حالة مختومة) وربط تتبّع الإنتاج عبر `W3C traceparent` و `OpenTelemetry (OTLP)`.
 
 ---

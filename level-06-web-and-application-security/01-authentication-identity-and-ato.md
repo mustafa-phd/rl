@@ -2,7 +2,7 @@
 
 المصادقة الآمنة ليست مجرّد مقارنة لكلمة مرور، بل **آلة حالة حتمية (`Deterministic State Machine`)** تثبت هوية المستخدم عبر حدود الثقة. أي ثغرة تسمح بتجاوز خطوة واحدة — مثل قبول توقيع فارغ في **`JWT` (رمز مصادقة موقّع — `JSON Web Token`)** أو تخطّي **المصادقة متعددة العوامل (`MFA` — Multi-Factor Authentication)** أو خلط الهويات — تفتح باب **الاستيلاء الكامل على الحساب (`ATO` — Account Takeover)**.
 
-**خريطة الدرس:** هجوم تجاوز `MFA` على `Axum` وإغلاقه ← تطبيع الهوية ومطابقة المُصدِر الحرفية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`constant_time_eq_demo` و`subtle::ConstantTimeEq`) ← حجب الأسرار (`Redacted<T>`) ← السمة المختومة (`mod sealed`) ← آلة `Typestate` مع `Session<Primary>` و`Session<StepUp>` ← تجاوز التسجيل ← تسريب `OAuth/OIDC` ← تخمين رمز لمرة واحدة (`OTP`) ← ملحق التحصين الإنتاجي ومصفوفة `JWT`.
+**خريطة الدرس:** هجوم تجاوز `MFA` على `Axum` وإغلاقه ← تطبيع الهوية ومطابقة المُصدِر الحرفية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) ← حجب الأسرار (`Redacted<T>`) ← السمة المختومة وآلة `Typestate` (`Session<Primary>` إلى `Session<StepUp>`) ← تجاوز التسجيل ← تسريب بروتوكولَي التفويض والهوية (`OAuth`/`OIDC`) ← تخمين رمز لمرة واحدة (`OTP`) ← ملحق التحصين الإنتاجي ومصفوفة `JWT`.
 
 - **الدروس المرتبطة:** [الدرس 6.1ب: `WebAuthn` (مصادقة الويب بالمفاتيح المشفّرة) و`Argon2id` (خوارزمية تجزئة كلمات المرور المقاومة للذاكرة) ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **حدود الملكية (`6.1`):** يمتلك هذا الدرس **هجمات الاستيلاء على الحسابات (`ATO`)** ومصفوفة هجمات `JWT` و`SAML` (لغة تأكيد ترميز الأمن) و`OAuth` (بروتوكول التفويض المفتوح) و`MFA`.
@@ -268,7 +268,7 @@ println!("logged token={api_token}");
 
 إخفاء الحقل الداخلي وإلغاء التنسيق الصريح يحوّلان تسريب الأسرار في السجلات إلى أمر شبه مستحيل عرضيًا، بينما تبقى كل عملية كشف صريحة (`reveal()`) سهلة الرصد في مراجعة الشيفرة.
 
-> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و`CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` تحت `#![forbid(unsafe_code)]`)، ونتجنّب اشتقاق `Debug`/`Clone`/`PartialEq`/`Eq` على أي هيكل أو `enum` يحوي أسرارًا.
+> **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) ومختبر [`ex-06-web-security`](../exercises/ex-06-web-security/src/auth_access.rs) نُقرن حجب `Debug` بأغلفة `SecretString` و`CtDigest32` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (مع `ZeroizeOnDrop` و`#![forbid(unsafe_code)]`)، ونتجنّب اشتقاق `Debug` و`Clone` و`PartialEq` على أنواع الأسرار.
 
 ## 4. نمط السمة المختومة (`mod sealed`) ومستويات الثقة
 

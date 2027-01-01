@@ -219,7 +219,9 @@ fn slsa_rejects_forged_and_nul_injected_fields() {
 
 **التشبيه:** ترويسة **`W3C traceparent`** تشبه **رقم تتبّع شحنة ثابتًا (`trace-id`) يرافق الطرد عبر كل محطة، مع رقم وصل محلي جديد (`parent-id`) في كل مستودع**؛ ويتوقف التشبيه لأن المراقبة الإنتاجية تتطلب أيضًا حجب الأسرار من المنبع عبر `#[instrument(skip(secret))]`.
 
-تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`<version>-<trace-id>-<parent-id>-<trace-flags>`، مثل `00-...-00` أو `00-...-01`) وترويسة `tracestate` (حتى 32 زوج `vendor=value`): وفق معيار W3C، يُسمح أن يكون الإصدار `version` صفريًا (`00`) ورايات التتبّع `trace-flags` صفرية (`00` لغير المُعيَّن)، بينما يجب **فقط** ألّا يكون `trace-id` (`32` محرفًا ست عشريًا صغيرًا) أو `parent-id` (`16` محرفًا) صفريًا بالكامل:
+تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`<version>-<trace-id>-<parent-id>-<trace-flags>`، مثل `00-...-00` أو `00-...-01`) وترويسة `tracestate` (حتى 32 زوج `vendor=value`).
+
+ووفق معيار W3C يُسمح أن يكون الإصدار `version` صفريًا (00) ورايات التتبّع `trace-flags` صفرية (00 لغير المُعيَّن)، بينما يجب **فقط** ألّا يكون `trace-id` (32 محرفًا ست عشريًا صغيرًا) أو `parent-id` (16 محرفًا) صفريًا بالكامل:
 
 ```rust
 struct OtelSpan {

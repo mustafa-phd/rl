@@ -13,7 +13,7 @@ from verifier.core import (
     snapshot_read_text,
     strip_fenced_blocks_for_links,
 )
-from verifier.snapshot import ParsedMarkdownDoc, snapshot_is_file, snapshot_rel_posix
+from verifier.snapshot import ParsedMarkdownDoc, is_course_lesson_path, snapshot_is_file, snapshot_rel_posix
 
 from .arabic_glossary_registry import (
     BANNED_GENERIC_GLOSS_STEMS,
@@ -38,11 +38,15 @@ from .arabic_prose_coverage import (
 )
 
 _GLOSS_PROXIMITY_RADIUS = 150
+_LESSON_GLOSS_PROXIMITY_RADIUS = 60
 _CODE_LIKE_SPAN_RE = re.compile(
     r"[/:;()_=<>\\]|(?:^|\s)(?:cargo|rustup|rustc|git|curl)\s"
 )
+_SLASH_TERM_PAIR_RE = re.compile(
+    r"^[A-Za-z][A-Za-z0-9-]*(?:/[A-Za-z][A-Za-z0-9-]*)+$"
+)
 _GLOSSARY_ACRONYM_RE = re.compile(
-    r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519)\b"
+    r"\b(?:[A-Z]{2,}(?:-[A-Z0-9]+)?|eBPF|mTLS|DPoP|SoA|AoS|gRPC|OAuth|WebAuthn|Argon2id|Miri|Ed25519|seccomp|Seccomp|Landlock|Kani)\b"
 )
 # Ubiquitous protocol/standard prefixes appearing inside multi-word glossary headings
 # (e.g., `HTTP Request Smuggling`, `DNS Rebinding`, `DPoP (RFC 9449)`).
@@ -211,7 +215,7 @@ def _mask_non_term_prose(line: str) -> str:
         inner = match.group(1).strip()
         if not inner:
             return " "
-        if SLASH_ACRONYM_RE.fullmatch(inner):
+        if SLASH_ACRONYM_RE.fullmatch(inner) or _SLASH_TERM_PAIR_RE.fullmatch(inner):
             return f" {inner.replace('/', ' ')} "
         if _CODE_LIKE_SPAN_RE.search(inner):
             return " "
@@ -308,6 +312,9 @@ def verify_first_use_term_glossing(
         return
 
     rel_posix = rel.as_posix()
+    proximity_radius = (
+        _LESSON_GLOSS_PROXIMITY_RADIUS if is_course_lesson_path(rel) else _GLOSS_PROXIMITY_RADIUS
+    )
     prose_lines = list(doc.non_fenced_lines) if doc is not None else list(strip_fenced_blocks_for_links(text))
     searchable_lines: List[Tuple[int, int, str, str]] = []
     for idx, (line_no, raw_line) in enumerate(prose_lines):
@@ -340,6 +347,7 @@ def verify_first_use_term_glossing(
                     spec.gloss_stems,
                     term_pattern=spec.pattern,
                     searchable_line=searchable,
+                    proximity_radius=proximity_radius,
                 ):
                     pending_errors.append(
                         (
