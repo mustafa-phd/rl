@@ -128,108 +128,117 @@ fn line_col_to_char_offset(
     base.saturating_add(col_0based).min(total_chars)
 }
 
+struct CfgTestSpanCollector<'a> {
+    char_line_starts: &'a [usize],
+    total_chars: usize,
+    spans: Vec<(usize, usize)>,
+    lines: BTreeSet<usize>,
+    has_test_attr: bool,
+}
+
+impl CfgTestSpanCollector<'_> {
+    fn record_span(&mut self, sp: proc_macro2::Span, record_lines: bool) {
+        let start = sp.start();
+        let end = sp.end();
+        let s_off = line_col_to_char_offset(
+            start.line,
+            start.column,
+            self.char_line_starts,
+            self.total_chars,
+        );
+        let e_off = line_col_to_char_offset(
+            end.line,
+            end.column,
+            self.char_line_starts,
+            self.total_chars,
+        );
+        if e_off > s_off {
+            self.spans.push((s_off, e_off));
+        }
+        if record_lines {
+            for ln in start.line..=end.line {
+                self.lines.insert(ln);
+            }
+        }
+    }
+
+    fn check_and_record_attrs(&mut self, attrs: &[Attribute], span: proc_macro2::Span) -> bool {
+        let is_test = attrs_is_test_only(attrs) || attrs_is_unconditional_cfg_attr_test(attrs);
+        if attrs_have_any_test_or_cfg_test(attrs) {
+            self.has_test_attr = true;
+        }
+        if is_test || attrs_has_cfg_ident(attrs, "kani") {
+            self.record_span(span, is_test);
+            return true;
+        }
+        false
+    }
+}
+
+impl<'ast> Visit<'ast> for CfgTestSpanCollector<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if self.check_and_record_attrs(item_attrs_slice(item), item.span()) {
+            return;
+        }
+        match item {
+            Item::Mod(m) => visit::visit_item_mod(self, m),
+            Item::Impl(imp) => visit::visit_item_impl(self, imp),
+            Item::Trait(tr) => visit::visit_item_trait(self, tr),
+            Item::Fn(f) => visit::visit_block(self, &f.block),
+            Item::Const(c) => visit::visit_expr(self, &c.expr),
+            Item::Static(s) => visit::visit_expr(self, &s.expr),
+            _ => {}
+        }
+    }
+
+    fn visit_impl_item(&mut self, ii: &'ast ImplItem) {
+        let ii_attrs: &[Attribute] = match ii {
+            ImplItem::Const(c) => &c.attrs,
+            ImplItem::Fn(f) => &f.attrs,
+            ImplItem::Type(t) => &t.attrs,
+            ImplItem::Macro(m) => &m.attrs,
+            _ => &[],
+        };
+        if !self.check_and_record_attrs(ii_attrs, ii.span()) {
+            visit::visit_impl_item(self, ii);
+        }
+    }
+
+    fn visit_trait_item(&mut self, ti: &'ast TraitItem) {
+        let ti_attrs: &[Attribute] = match ti {
+            TraitItem::Const(c) => &c.attrs,
+            TraitItem::Fn(f) => &f.attrs,
+            TraitItem::Type(t) => &t.attrs,
+            TraitItem::Macro(m) => &m.attrs,
+            _ => &[],
+        };
+        if !self.check_and_record_attrs(ti_attrs, ti.span()) {
+            visit::visit_trait_item(self, ti);
+        }
+    }
+}
+
+fn merge_spans(mut raw_spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    raw_spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw_spans.len());
+    for (s, e) in raw_spans {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1
+        {
+            if e > last.1 {
+                last.1 = e;
+            }
+        } else {
+            merged.push((s, e));
+        }
+    }
+    merged
+}
+
 pub(crate) fn collect_cfg_test_spans_and_lines(
     raw_src: &str,
     file: &File,
 ) -> (Vec<(usize, usize)>, usize, bool) {
-    struct CfgTestSpanCollector<'a> {
-        char_line_starts: &'a [usize],
-        total_chars: usize,
-        spans: Vec<(usize, usize)>,
-        lines: BTreeSet<usize>,
-        has_test_attr: bool,
-    }
-
-    impl CfgTestSpanCollector<'_> {
-        fn record_span(&mut self, sp: proc_macro2::Span, record_lines: bool) {
-            let start = sp.start();
-            let end = sp.end();
-            let s_off = line_col_to_char_offset(
-                start.line,
-                start.column,
-                self.char_line_starts,
-                self.total_chars,
-            );
-            let e_off = line_col_to_char_offset(
-                end.line,
-                end.column,
-                self.char_line_starts,
-                self.total_chars,
-            );
-            if e_off > s_off {
-                self.spans.push((s_off, e_off));
-            }
-            if record_lines {
-                for ln in start.line..=end.line {
-                    self.lines.insert(ln);
-                }
-            }
-        }
-    }
-
-    impl<'ast> Visit<'ast> for CfgTestSpanCollector<'_> {
-        fn visit_item(&mut self, item: &'ast Item) {
-            let attrs = item_attrs_slice(item);
-            let is_test = attrs_is_test_only(attrs) || attrs_is_unconditional_cfg_attr_test(attrs);
-            if attrs_have_any_test_or_cfg_test(attrs) {
-                self.has_test_attr = true;
-            }
-            if is_test || attrs_has_cfg_ident(attrs, "kani") {
-                self.record_span(item.span(), is_test);
-                return;
-            }
-            match item {
-                Item::Mod(m) => visit::visit_item_mod(self, m),
-                Item::Impl(imp) => visit::visit_item_impl(self, imp),
-                Item::Trait(tr) => visit::visit_item_trait(self, tr),
-                Item::Fn(f) => visit::visit_block(self, &f.block),
-                Item::Const(c) => visit::visit_expr(self, &c.expr),
-                Item::Static(s) => visit::visit_expr(self, &s.expr),
-                _ => {}
-            }
-        }
-
-        fn visit_impl_item(&mut self, ii: &'ast ImplItem) {
-            let ii_attrs: &[syn::Attribute] = match ii {
-                ImplItem::Const(c) => &c.attrs,
-                ImplItem::Fn(f) => &f.attrs,
-                ImplItem::Type(t) => &t.attrs,
-                ImplItem::Macro(m) => &m.attrs,
-                _ => &[],
-            };
-            let is_test =
-                attrs_is_test_only(ii_attrs) || attrs_is_unconditional_cfg_attr_test(ii_attrs);
-            if attrs_have_any_test_or_cfg_test(ii_attrs) {
-                self.has_test_attr = true;
-            }
-            if is_test || attrs_has_cfg_ident(ii_attrs, "kani") {
-                self.record_span(ii.span(), is_test);
-                return;
-            }
-            visit::visit_impl_item(self, ii);
-        }
-
-        fn visit_trait_item(&mut self, ti: &'ast TraitItem) {
-            let ti_attrs: &[syn::Attribute] = match ti {
-                TraitItem::Const(c) => &c.attrs,
-                TraitItem::Fn(f) => &f.attrs,
-                TraitItem::Type(t) => &t.attrs,
-                TraitItem::Macro(m) => &m.attrs,
-                _ => &[],
-            };
-            let is_test =
-                attrs_is_test_only(ti_attrs) || attrs_is_unconditional_cfg_attr_test(ti_attrs);
-            if attrs_have_any_test_or_cfg_test(ti_attrs) {
-                self.has_test_attr = true;
-            }
-            if is_test || attrs_has_cfg_ident(ti_attrs, "kani") {
-                self.record_span(ti.span(), is_test);
-                return;
-            }
-            visit::visit_trait_item(self, ti);
-        }
-    }
-
     let char_line_starts = compute_char_line_starts(raw_src);
     let total_chars = raw_src.chars().count();
     let file_is_test =
@@ -259,20 +268,9 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
     for item in &file.items {
         collector.visit_item(item);
     }
-    let mut raw_spans = collector.spans;
-    let covered_lines = collector.lines;
-    raw_spans.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw_spans.len());
-    for (s, e) in raw_spans {
-        if let Some(last) = merged.last_mut()
-            && s <= last.1
-        {
-            if e > last.1 {
-                last.1 = e;
-            }
-        } else {
-            merged.push((s, e));
-        }
-    }
-    (merged, covered_lines.len(), collector.has_test_attr)
+    (
+        merge_spans(collector.spans),
+        collector.lines.len(),
+        collector.has_test_attr,
+    )
 }

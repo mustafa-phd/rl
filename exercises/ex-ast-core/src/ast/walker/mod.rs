@@ -1,10 +1,12 @@
 //! المشّاء الموحّد بوعي السياق (`AstWalker`) لأحداث شجرة الصياغة المجردة (`syn` 2).
 
+mod kernel;
 mod macro_expand;
 mod queries;
 mod scoped;
 mod visit_impl;
 
+pub use kernel::AstTraversalKernel;
 pub use macro_expand::{MacroExpandConfig, MacroExpandingWalker, expand_macro_into_walker};
 pub use scoped::ScopedAstWalker;
 

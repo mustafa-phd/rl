@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 #[path = "../../../ex-ast-core/tests/common/hygiene_support.rs"]
 mod hygiene_support;
 
+use ex_guard_audit::self_audit::{
+    audit_no_duplicate_ast_walkers, audit_no_parallel_cfg_shadowing_evaluators,
+};
 use ex_guard_audit::{
     AuditContext, AuditRule, FnAuditRule, ParsedSource, audit_ast_core_pure_kernel,
     audit_no_with_cfg_wrappers,
@@ -94,6 +97,112 @@ fn assert_self_audit_anti_regression(src_dir: &Path, ast_core_dir: &Path) {
         bad_kernel_findings
             .iter()
             .all(|f| f.kind == "forbidden_ast_core_audit_module")
+    );
+
+    assert_self_audit_duplication_gates(ast_core_dir);
+}
+
+fn assert_self_audit_duplication_gates(ast_core_dir: &Path) {
+    let mut ast_core_files = Vec::new();
+    collect_rs_files(ast_core_dir, &mut ast_core_files);
+    ast_core_files.sort();
+
+    let mut owned_parsed: Vec<(String, ParsedSource)> = Vec::with_capacity(ast_core_files.len());
+    for path in &ast_core_files {
+        let rel = path
+            .strip_prefix(ast_core_dir)
+            .expect("strip ast_core_dir prefix")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let raw = fs::read_to_string(path).expect("read ast-core file for duplication gate");
+        let parsed = ParsedSource::parse_preserving_tests(&raw)
+            .unwrap_or_else(|e| panic!("parse {} failed: {e}", path.display()));
+        owned_parsed.push((rel, parsed));
+    }
+    let refs: Vec<(&str, &ParsedSource)> = owned_parsed
+        .iter()
+        .map(|(rel, parsed)| (rel.as_str(), parsed))
+        .collect();
+
+    let walker_findings = audit_no_duplicate_ast_walkers(&refs);
+    assert!(
+        walker_findings.is_empty(),
+        "ex-ast-core must have at most one canonical `walk_expr_default` dispatcher: {walker_findings:?}"
+    );
+
+    let cfg_findings = audit_no_parallel_cfg_shadowing_evaluators(&refs);
+    assert!(
+        cfg_findings.is_empty(),
+        "ex-ast-core must have at most one canonical `#[cfg]` shadowing evaluator: {cfg_findings:?}"
+    );
+
+    // Synthetic regression test: duplicate `walk_expr_default` dispatchers must be rejected.
+    let dup_walker_a = ParsedSource::parse_preserving_tests(
+        r#"
+        trait KernelA {
+            fn walk_expr_default(&mut self, expr: &syn::Expr) {
+                match expr {
+                    syn::Expr::Block(_) => {}
+                    _ => {}
+                }
+            }
+        }
+        "#,
+    )
+    .expect("parse synthetic walker A");
+    let dup_walker_b = ParsedSource::parse_preserving_tests(
+        r#"
+        trait KernelB {
+            fn walk_expr_default(&mut self, expr: &syn::Expr) {
+                match expr {
+                    syn::Expr::If(_) => {}
+                    _ => {}
+                }
+            }
+        }
+        "#,
+    )
+    .expect("parse synthetic walker B");
+    let synth_walker_findings = audit_no_duplicate_ast_walkers(&[
+        ("ast/walker/a.rs", &dup_walker_a),
+        ("ast/walker/b.rs", &dup_walker_b),
+    ]);
+    assert_eq!(
+        synth_walker_findings.len(),
+        1,
+        "duplicate `walk_expr_default` must be caught: {synth_walker_findings:?}"
+    );
+    assert_eq!(synth_walker_findings[0].kind, "duplicate_walk_expr_default");
+
+    // Synthetic regression test: parallel `#[cfg]` shadowing evaluators must be rejected.
+    let dup_cfg_a = ParsedSource::parse_preserving_tests(
+        r#"
+        fn eval_a() {
+            let _ = check_item_slice_shadowing(&[], &[]);
+        }
+        "#,
+    )
+    .expect("parse synthetic cfg A");
+    let dup_cfg_b = ParsedSource::parse_preserving_tests(
+        r#"
+        fn eval_b() {
+            let _ = collect_prod_impl_methods(&[], &[]);
+        }
+        "#,
+    )
+    .expect("parse synthetic cfg B");
+    let synth_cfg_findings = audit_no_parallel_cfg_shadowing_evaluators(&[
+        ("ast/cfg/normalizer.rs", &dup_cfg_a),
+        ("ast/cfg/validator.rs", &dup_cfg_b),
+    ]);
+    assert_eq!(
+        synth_cfg_findings.len(),
+        1,
+        "parallel `#[cfg]` shadowing evaluators must be caught: {synth_cfg_findings:?}"
+    );
+    assert_eq!(
+        synth_cfg_findings[0].kind,
+        "parallel_cfg_shadowing_evaluator"
     );
 }
 
