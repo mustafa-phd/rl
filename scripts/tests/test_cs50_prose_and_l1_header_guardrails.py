@@ -11,6 +11,9 @@ _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from verifier.markdown_checks import (  # noqa: E402
+    prose_hygiene_and_h2_guards as prose_hygiene_mod,
+)
 from verifier.markdown_checks.pedagogical_ordering import (  # noqa: E402
     verify_pedagogical_ordering,
 )
@@ -24,7 +27,17 @@ _L1_1_REL = "level-01-foundations/01-cargo-variables-and-types.md"
 class TestCs50ProseAndL1HeaderGuardrails(unittest.TestCase):
     """Verify permanent anti-regression guards for worksheet labels, step headings, and L1.1."""
 
-    def test_rejects_pattern_worksheet_variants_on_enforced_tracks_and_respects_allowlist(self) -> None:
+    def test_no_legacy_worksheet_track_allowlist_remains(self) -> None:
+        self.assertFalse(
+            hasattr(prose_hygiene_mod, "_LEGACY_WORKSHEET_TRACK_ALLOWLIST"),
+            "_LEGACY_WORKSHEET_TRACK_ALLOWLIST must be deleted so all tracks enforce zero exemptions",
+        )
+        self.assertFalse(
+            hasattr(prose_hygiene_mod, "_LEGACY_WORKSHEET_LABELS"),
+            "_LEGACY_WORKSHEET_LABELS fallback must be deleted in favor of _WORKSHEET_PROMPT_RE",
+        )
+
+    def test_rejects_pattern_worksheet_variants_across_all_tracks_with_zero_exemptions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             l20_lesson = root / "level-20-network-edge-and-protocols" / "01-demo.md"
@@ -73,19 +86,33 @@ class TestCs50ProseAndL1HeaderGuardrails(unittest.TestCase):
             verify_no_legacy_worksheet_scaffolding(l10_lesson, l10_good_md, root, l10_good_errors)
             self.assertEqual(l10_good_errors, [])
 
-            # Wave 2/3 allowlisted track still rejects the original 3 legacy labels, while deferring new variants.
-            l05_lesson = root / "level-05-web-and-databases" / "01-demo.md"
-            l05_lesson.parent.mkdir(parents=True, exist_ok=True)
-            l05_md = (
-                "# 5.1 درس\n\n"
-                "## 1. القسم الأول\n\n"
-                "**المشكلة:** وصف مؤقت.\n\n"
-                "**المشكلة في جملة:** وسم قديم مرفوض دائمًا.\n"
+            # Previously allowlisted Wave 2/3 tracks now reject all worksheet prompt variants with 0 exemptions.
+            previously_allowlisted_tracks = (
+                "level-01-foundations",
+                "level-05-web-and-databases",
+                "level-09-networking-crypto-and-pqc",
+                "principal-judgment",
             )
-            l05_errors: list[str] = []
-            verify_no_legacy_worksheet_scaffolding(l05_lesson, l05_md, root, l05_errors)
-            self.assertEqual(len(l05_errors), 1, l05_errors)
-            self.assertIn("**المشكلة في جملة:**", l05_errors[0])
+            for track in previously_allowlisted_tracks:
+                lesson = root / track / "01-demo.md"
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                bad_md = (
+                    "# درس تجريبي\n\n"
+                    "## 1. القسم الأول\n\n"
+                    "**المشكلة:** وصف ميكانيكي يجب رفضه الآن.\n\n"
+                    "**التشبيه:** تشبيه ميكانيكي يجب رفضه الآن.\n\n"
+                    "**المشكلة في جملة:** وسم قديم مرفوض دائمًا.\n"
+                )
+                track_errors: list[str] = []
+                verify_no_legacy_worksheet_scaffolding(lesson, bad_md, root, track_errors)
+                self.assertEqual(len(track_errors), 3, (track, track_errors))
+                self.assertTrue(
+                    all("legacy-worksheet-scaffolding lint" in e for e in track_errors),
+                    (track, track_errors),
+                )
+                self.assertIn("**المشكلة:**", track_errors[0])
+                self.assertIn("**التشبيه:**", track_errors[1])
+                self.assertIn("**المشكلة في جملة:**", track_errors[2])
 
     def test_rejects_rigid_step_headings_and_accepts_concept_headings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
