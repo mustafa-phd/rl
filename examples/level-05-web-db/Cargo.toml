@@ -11,6 +11,7 @@ authority-primitives = { workspace = true }
 axum = { workspace = true }
 ed25519-dalek = { workspace = true }
 graphql-guard-primitives = { workspace = true }
+hashbrown = { workspace = true }
 idempotency-primitives = { workspace = true }
 libsql = { workspace = true }
 media-primitives = { workspace = true }

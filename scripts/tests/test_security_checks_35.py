@@ -527,6 +527,13 @@ class Wave21VerifierHardeningTests(unittest.TestCase):
                 "    if v == 0 || (m).contains_key(&k.to_string()) { return; }\n"
                 "    m.insert(k.to_owned(), v);\n"
                 "}\n"
+                "pub fn get_dup(m: &HashMap<String, u8>, k: &str) -> Option<u8> {\n"
+                "    if m.contains_key(k) { return m.get(k).copied(); }\n"
+                "    None\n"
+                "}\n"
+                "pub fn bad_ws(s: &str) -> String {\n"
+                "    s.split_whitespace().collect::<Vec<_>>().join(\" \")\n"
+                "}\n"
                 "#[cfg(test)]\n"
                 "mod tests {\n"
                 "    use std::collections::HashMap;\n"
@@ -538,8 +545,10 @@ class Wave21VerifierHardeningTests(unittest.TestCase):
             )
             errors: list[str] = []
             verify_no_contains_key_before_insert(root, errors)
-            self.assertEqual(len(errors), 1, f"expected 1 prod error, got: {errors}")
-            self.assertIn("map-entry-lookup lint", errors[0])
+            self.assertEqual(len(errors), 3, f"expected 3 prod errors, got: {errors}")
+            joined = "\n".join(errors)
+            self.assertIn("map-entry-lookup lint", joined)
+            self.assertIn("hot-path allocation lint", joined)
 
     def test_api_guard_coverage_passes_real_repo_and_flags_unguarded_temp_types(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

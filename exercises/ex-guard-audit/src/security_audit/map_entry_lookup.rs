@@ -22,6 +22,20 @@ use crate::security_audit::SecurityAuditFinding;
 enum MapMethod {
     ContainsKey,
     Insert,
+    Get(&'static str),
+}
+
+fn is_split_whitespace_collect_chain(expr: &Expr) -> bool {
+    let Expr::MethodCall(collect_mc) = unwrap_expr(expr) else {
+        return false;
+    };
+    if !collect_mc.args.is_empty() || !ident_eq_raw(&collect_mc.method, "collect") {
+        return false;
+    }
+    let Expr::MethodCall(split_mc) = unwrap_expr(&collect_mc.receiver) else {
+        return false;
+    };
+    split_mc.args.is_empty() && ident_eq_raw(&split_mc.method, "split_whitespace")
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
@@ -118,6 +132,12 @@ impl<'a> FnProbeState<'a> {
             MapMethod::ContainsKey
         } else if ident_eq_raw(last, "insert") {
             MapMethod::Insert
+        } else if ident_eq_raw(last, "get") {
+            MapMethod::Get("get")
+        } else if ident_eq_raw(last, "get_mut") {
+            MapMethod::Get("get_mut")
+        } else if ident_eq_raw(last, "get_key_value") {
+            MapMethod::Get("get_key_value")
         } else {
             return None;
         };
@@ -272,6 +292,38 @@ impl<'a> FnProbeState<'a> {
         }
     }
 
+    fn record_get(&mut self, recv_expr: &Expr, key_expr: &Expr, method: &str) {
+        let Some(recv) = normalize_receiver(recv_expr) else {
+            return;
+        };
+        let pair = (recv, normalize_key(key_expr));
+        if let Some(&id) = self.key_to_id.get(&pair)
+            && let Some(seen_line) = self.remove_seen_key(id)
+        {
+            let (recv, key) = pair;
+            let detail = format!(
+                "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.{method}(...)` on the same key `{key}`; resolve the lookup in a single probe"
+            );
+            self.findings.push(SecurityAuditFinding {
+                audit: "contains_key_before_insert",
+                kind: "contains_key_before_get",
+                line: seen_line,
+                item_name: recv,
+                detail,
+            });
+        }
+    }
+
+    fn record_split_whitespace_collect_join(&mut self, line: usize) {
+        self.findings.push(SecurityAuditFinding {
+            audit: "contains_key_before_insert",
+            kind: "split_whitespace_collect_join",
+            line,
+            item_name: "split_whitespace_collect_join".to_owned(),
+            detail: "hot-path allocation lint: `split_whitespace().collect::<Vec<_>>().join(...)` allocates a temporary `Vec`; use a streaming whitespace-insensitive matcher instead".to_owned(),
+        });
+    }
+
     fn visit_macro(&mut self, mac: &syn::Macro) {
         let _ = walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
             match item {
@@ -332,20 +384,61 @@ impl<'a> FnProbeState<'a> {
         self.local_map_aliases.truncate(alias_mark);
     }
 
+    fn visit_method_call(&mut self, mc: &syn::ExprMethodCall) {
+        self.visit_expr(&mc.receiver);
+        for arg in &mc.args {
+            self.visit_expr(arg);
+        }
+        if mc.args.len() == 1 && ident_eq_raw(&mc.method, "contains_key") {
+            let line = mc.method.span().start().line.max(1);
+            self.record_contains_key(&mc.receiver, &mc.args[0], line);
+        } else if mc.args.len() == 2 && ident_eq_raw(&mc.method, "insert") {
+            self.record_insert(&mc.receiver, &mc.args[0]);
+        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get") {
+            self.record_get(&mc.receiver, &mc.args[0], "get");
+        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_ref") {
+            self.record_get(&mc.receiver, &mc.args[0], "get_ref");
+        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_mut") {
+            self.record_get(&mc.receiver, &mc.args[0], "get_mut");
+        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_key_value") {
+            self.record_get(&mc.receiver, &mc.args[0], "get_key_value");
+        } else if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "join")
+            && is_split_whitespace_collect_chain(&mc.receiver)
+        {
+            let line = mc.method.span().start().line.max(1);
+            self.record_split_whitespace_collect_join(line);
+        }
+    }
+
+    fn visit_call(&mut self, ec: &syn::ExprCall) {
+        self.visit_expr(&ec.func);
+        for arg in &ec.args {
+            self.visit_expr(arg);
+        }
+        if let Expr::Path(ep) = unwrap_expr(&ec.func)
+            && let Some(method) = self.ufcs_map_method(ep)
+        {
+            if method == MapMethod::ContainsKey && ec.args.len() == 2 {
+                let line = ep
+                    .path
+                    .segments
+                    .last()
+                    .map_or(1, |s| s.ident.span().start().line.max(1));
+                self.record_contains_key(&ec.args[0], &ec.args[1], line);
+            } else if method == MapMethod::Insert && ec.args.len() == 3 {
+                self.record_insert(&ec.args[0], &ec.args[1]);
+            } else if let MapMethod::Get(name) = method
+                && ec.args.len() == 2
+            {
+                self.record_get(&ec.args[0], &ec.args[1], name);
+            }
+        }
+    }
+
     fn visit_expr(&mut self, expr: &Expr) {
         match expr {
-            Expr::MethodCall(mc) => {
-                self.visit_expr(&mc.receiver);
-                for arg in &mc.args {
-                    self.visit_expr(arg);
-                }
-                if mc.args.len() == 1 && ident_eq_raw(&mc.method, "contains_key") {
-                    let line = mc.method.span().start().line.max(1);
-                    self.record_contains_key(&mc.receiver, &mc.args[0], line);
-                } else if mc.args.len() == 2 && ident_eq_raw(&mc.method, "insert") {
-                    self.record_insert(&mc.receiver, &mc.args[0]);
-                }
-            }
+            Expr::MethodCall(mc) => self.visit_method_call(mc),
             Expr::Block(syn::ExprBlock { block, .. })
             | Expr::Unsafe(syn::ExprUnsafe { block, .. })
             | Expr::Async(syn::ExprAsync { block, .. })
@@ -400,26 +493,7 @@ impl<'a> FnProbeState<'a> {
                 self.visit_expr(e);
                 self.visit_block(body);
             }
-            Expr::Call(ec) => {
-                self.visit_expr(&ec.func);
-                for arg in &ec.args {
-                    self.visit_expr(arg);
-                }
-                if let Expr::Path(ep) = unwrap_expr(&ec.func)
-                    && let Some(method) = self.ufcs_map_method(ep)
-                {
-                    if method == MapMethod::ContainsKey && ec.args.len() == 2 {
-                        let line = ep
-                            .path
-                            .segments
-                            .last()
-                            .map_or(1, |s| s.ident.span().start().line.max(1));
-                        self.record_contains_key(&ec.args[0], &ec.args[1], line);
-                    } else if method == MapMethod::Insert && ec.args.len() == 3 {
-                        self.record_insert(&ec.args[0], &ec.args[1]);
-                    }
-                }
-            }
+            Expr::Call(ec) => self.visit_call(ec),
             Expr::Macro(em) => self.visit_macro(&em.mac),
             Expr::Paren(syn::ExprParen { expr: e, .. })
             | Expr::Group(syn::ExprGroup { expr: e, .. })

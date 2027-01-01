@@ -163,18 +163,68 @@ pub(super) fn macro_is_stub(mac: &Macro) -> bool {
     })
 }
 
+fn contains_arabic_phrase_streaming(text: &str, phrase: &str) -> bool {
+    let mut needle_chars = phrase.chars();
+    let Some(first_needle) = needle_chars.next() else {
+        return true;
+    };
+    let mut prev_ws = false;
+    let mut iter = text
+        .chars()
+        .filter(|&c| !('\u{064B}'..='\u{065F}').contains(&c));
+    while let Some(c) = iter.next() {
+        let norm = if c.is_whitespace() {
+            if prev_ws {
+                continue;
+            }
+            prev_ws = true;
+            ' '
+        } else {
+            prev_ws = false;
+            c
+        };
+        if norm != first_needle {
+            continue;
+        }
+        let mut probe = iter.clone();
+        let mut probe_ws = prev_ws;
+        let mut matched = true;
+        for want in needle_chars.clone() {
+            let next_norm = loop {
+                match probe.next() {
+                    Some(pc) if pc.is_whitespace() => {
+                        if probe_ws {
+                            continue;
+                        }
+                        probe_ws = true;
+                        break Some(' ');
+                    }
+                    Some(pc) => {
+                        probe_ws = false;
+                        break Some(pc);
+                    }
+                    None => break None,
+                }
+            };
+            if next_norm != Some(want) {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn text_has_panic_stub_phrase(text: &str) -> bool {
     let lower = text.to_lowercase();
     if lower.contains("not yet implemented") || contains_word(&lower, "unimplemented") {
         return true;
     }
     // Arabic: `غير منفذ بعد` (with optional diacritics)
-    let stripped: String = text
-        .chars()
-        .filter(|&c| !('\u{064B}'..='\u{065F}').contains(&c))
-        .collect();
-    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.contains("غير منفذ بعد")
+    contains_arabic_phrase_streaming(text, "غير منفذ بعد")
 }
 
 pub(super) fn slice_has_broken_stub_comment(slice: &str) -> bool {
@@ -222,12 +272,8 @@ pub(super) fn comment_has_broken_stub_phrase(comment: &str) -> bool {
     if lower.contains("intentionally broken") || lower.contains("broken stub") {
         return true;
     }
-    let stripped: String = comment
-        .chars()
-        .filter(|&c| !('\u{064B}'..='\u{065F}').contains(&c))
-        .collect();
-    let collapsed: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.contains("مكسور عمدا") || collapsed.contains("مكسورة عمدا")
+    contains_arabic_phrase_streaming(comment, "مكسور عمدا")
+        || contains_arabic_phrase_streaming(comment, "مكسورة عمدا")
 }
 
 pub(super) fn contains_word(haystack: &str, word: &str) -> bool {

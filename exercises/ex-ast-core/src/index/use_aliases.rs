@@ -172,17 +172,23 @@ impl UseAliasTable {
         table
     }
 
-    /// يدمج استيرادات `use` من `tree` في الجدول.
+    /// يدمج استيرادات `use` من `tree` في الجدول دون استنساخ خرائط العقدة الأب عند المشاركة.
     pub fn record_use_tree(&mut self, tree: &UseTree) {
         let mut mutated = false;
         walk_use_tree_entries(tree, &mut |path, leaf| {
             if path.is_empty() {
                 return;
             }
-            let target = Rc::make_mut(
-                self.node
-                    .get_or_insert_with(|| Rc::new(UseAliasNode::default())),
-            );
+            let rc = self
+                .node
+                .get_or_insert_with(|| Rc::new(UseAliasNode::default()));
+            if Rc::strong_count(rc) > 1 {
+                let parent = Rc::clone(rc);
+                *rc = Rc::new(UseAliasNode::with_parent(Some(parent)));
+            }
+            let Some(target) = Rc::get_mut(rc) else {
+                return;
+            };
             mutated = true;
             match leaf {
                 UseLeaf::Name { local } => target.record_import(path, local),
@@ -190,8 +196,11 @@ impl UseAliasTable {
                 UseLeaf::Glob => target.record_glob(path),
             }
         });
-        if mutated && let Some(rc) = self.node.as_mut() {
-            Rc::make_mut(rc).clear_merged_caches();
+        if mutated
+            && let Some(rc) = self.node.as_mut()
+            && let Some(target) = Rc::get_mut(rc)
+        {
+            target.clear_merged_caches();
         }
     }
 

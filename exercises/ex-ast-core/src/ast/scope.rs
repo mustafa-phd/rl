@@ -4,6 +4,25 @@ use std::ops::{Deref, DerefMut};
 
 use crate::shared::strip_raw_ident_str;
 
+enum SinglePatKind<'a> {
+    Wild,
+    Ident(&'a syn::Ident),
+    Complex,
+}
+
+fn unwrap_single_pat_ident(mut pat: &syn::Pat) -> SinglePatKind<'_> {
+    loop {
+        match pat {
+            syn::Pat::Wild(_) => return SinglePatKind::Wild,
+            syn::Pat::Ident(pi) if pi.subpat.is_none() => return SinglePatKind::Ident(&pi.ident),
+            syn::Pat::Type(pt) => pat = &pt.pat,
+            syn::Pat::Reference(pr) => pat = &pr.pat,
+            syn::Pat::Paren(pp) => pat = &pp.pat,
+            _ => return SinglePatKind::Complex,
+        }
+    }
+}
+
 /// مكدس نطاقات معجمي بإضافة فقط (append-only) لتتبّع الارتباطات النشطة أو المظلَّلة `(name, value)`
 /// دون أي نسخ للـ `Vec` عند دخول الكتل المتداخلة.
 #[derive(Clone)]
@@ -93,6 +112,18 @@ impl<T> LexicalScopeStack<T> {
     where
         F: FnMut(&str) -> T,
     {
+        match unwrap_single_pat_ident(pat) {
+            SinglePatKind::Wild => return,
+            SinglePatKind::Ident(ident) => {
+                if ident != "_" {
+                    let name = super::ident_name(ident);
+                    let value = make_value(&name);
+                    self.bind(name, value);
+                }
+                return;
+            }
+            SinglePatKind::Complex => {}
+        }
         let mut names = Vec::new();
         super::collect_pat_idents(pat, &mut names);
         for name in names {
@@ -108,6 +139,16 @@ impl<T> LexicalScopeStack<T> {
         T: Clone,
     {
         let value = resolve(self, local);
+        match unwrap_single_pat_ident(&local.pat) {
+            SinglePatKind::Wild => return,
+            SinglePatKind::Ident(ident) => {
+                if ident != "_" {
+                    self.bind(super::ident_name(ident), value);
+                }
+                return;
+            }
+            SinglePatKind::Complex => {}
+        }
         self.bind_pat_with(&local.pat, |_| value.clone());
     }
 

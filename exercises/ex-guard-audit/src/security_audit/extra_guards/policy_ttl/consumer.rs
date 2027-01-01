@@ -244,32 +244,37 @@ fn resolve_alias_root_name<'a>(
     type_name: &'a str,
     type_aliases: &'a HashMap<String, LocalTypeAlias<'a>>,
 ) -> &'a str {
-    if !type_aliases.contains_key(type_name) {
-        return type_name;
-    }
     let mut current = type_name;
+    let Some(first_alias) = type_aliases.get(current) else {
+        return current;
+    };
+    let Some(next) = first_alias.root_ident.as_deref() else {
+        return current;
+    };
     let mut visited: HashSet<&'a str> = HashSet::new();
+    visited.insert(current);
+    current = next;
     while visited.insert(current) {
         let Some(alias) = type_aliases.get(current) else {
             break;
         };
-        let Some(next) = alias.root_ident.as_deref() else {
+        let Some(rhs) = alias.root_ident.as_deref() else {
             break;
         };
-        current = next;
+        current = rhs;
     }
     current
 }
 
-fn struct_or_enum_stores_param_inner(
-    parsed: &ParsedSource,
-    type_aliases: &HashMap<String, LocalTypeAlias<'_>>,
-    type_name: &str,
+fn struct_or_enum_stores_param_inner<'a>(
+    parsed: &'a ParsedSource,
+    type_aliases: &'a HashMap<String, LocalTypeAlias<'a>>,
+    type_name: &'a str,
     self_ty: &syn::Type,
     impl_param_name: &str,
-    visited: &mut HashSet<String>,
+    visited: &mut HashSet<&'a str>,
 ) -> bool {
-    if !visited.insert(type_name.to_owned()) {
+    if !visited.insert(type_name) {
         return false;
     }
     let has_self_ty_args = !self_ty_non_lifetime_generic_args(self_ty).is_empty();
@@ -344,14 +349,14 @@ fn struct_or_enum_stores_param_inner(
     stores
 }
 
-fn struct_or_enum_stores_param(
-    parsed: &ParsedSource,
-    type_aliases: &HashMap<String, LocalTypeAlias<'_>>,
-    type_name: &str,
+fn struct_or_enum_stores_param<'a>(
+    parsed: &'a ParsedSource,
+    type_aliases: &'a HashMap<String, LocalTypeAlias<'a>>,
+    type_name: &'a str,
     self_ty: &syn::Type,
     impl_param_name: &str,
 ) -> bool {
-    let mut visited = HashSet::new();
+    let mut visited: HashSet<&'a str> = HashSet::new();
     struct_or_enum_stores_param_inner(
         parsed,
         type_aliases,

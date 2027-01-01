@@ -45,22 +45,6 @@ pub(super) struct UseAliasNode {
     pub(super) merged_globs: OnceCell<Vec<Vec<String>>>,
 }
 
-impl Clone for UseAliasNode {
-    fn clone(&self) -> Self {
-        Self {
-            parent: self.parent.as_ref().map(Rc::clone),
-            renames: self.renames.clone(),
-            full_paths: self.full_paths.clone(),
-            imports: self.imports.clone(),
-            globs: self.globs.clone(),
-            merged_renames: OnceCell::new(),
-            merged_full_paths: OnceCell::new(),
-            merged_imports: OnceCell::new(),
-            merged_globs: OnceCell::new(),
-        }
-    }
-}
-
 impl UseAliasNode {
     pub(super) fn with_parent(parent: Option<Rc<Self>>) -> Self {
         Self {

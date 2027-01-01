@@ -283,6 +283,62 @@ fn map_entry_lookup_isolates_branches_and_catches_ufcs_and_nested() {
 }
 
 #[test]
+fn contains_key_before_get_and_split_whitespace_collect_join_are_caught() {
+    let double_probe_get = r#"
+        use std::collections::HashMap;
+        pub fn read_cached(map: &HashMap<String, u32>, k: &str) -> Option<u32> {
+            if map.contains_key(k) {
+                return map.get(k).copied();
+            }
+            None
+        }
+        pub fn read_cached_ref(cache: &HashMap<String, u32>, k: &str) -> Option<&u32> {
+            if cache.contains_key(k) {
+                return cache.get_ref(k);
+            }
+            None
+        }
+        pub fn collapse_alloc(text: &str) -> bool {
+            let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            collapsed.contains("hello world")
+        }
+    "#;
+    let parsed = ParsedSource::parse(double_probe_get).expect("parse");
+    let findings = audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed));
+    assert!(
+        findings.iter().any(|f| f.kind == "contains_key_before_get"),
+        "expected contains_key_before_get finding, got: {findings:?}"
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.kind == "contains_key_before_get")
+            .count(),
+        2,
+        "expected both .get and .get_ref double probes to be caught: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.kind == "split_whitespace_collect_join"),
+        "expected split_whitespace_collect_join finding, got: {findings:?}"
+    );
+
+    let clean = r#"
+        use std::collections::HashMap;
+        pub fn read_single_probe(map: &HashMap<String, u32>, k: &str) -> Option<u32> {
+            map.get(k).copied()
+        }
+    "#;
+    let parsed_clean = ParsedSource::parse(clean).expect("parse clean");
+    assert!(
+        audit_contains_key_before_insert(&ex_guard_audit::AuditContext::new(&parsed_clean))
+            .is_empty(),
+        "single-probe map.get must not trigger findings"
+    );
+}
+
+#[test]
 fn api_guard_calls_respects_boolean_polarity_and_pat_type() {
     // A test that only asserts `is_valid(...) == false` or `assert_eq!(is_valid(...), false)`
     // must NOT be treated as a passing positive call for `api_guard_calls` when a positive

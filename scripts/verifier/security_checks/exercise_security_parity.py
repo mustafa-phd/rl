@@ -509,7 +509,8 @@ def verify_no_contains_key_before_insert(
             if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
                 continue
             text = snapshot_read_text(rs_file)
-            if "contains_key" not in text or ".insert(" not in text:
+            has_probe = "contains_key" in text and any(m in text for m in (".insert(", ".get(", ".get_ref(", ".get_mut(", ".get_key_value(", "::insert(", "::get(", "::get_mut("))
+            if not has_probe and not ("split_whitespace" in text and ".join(" in text):
                 continue
             reqs.append({"id": rel_posix, "source": text, "checks": ["contains_key_before_insert"]})
     if not reqs:

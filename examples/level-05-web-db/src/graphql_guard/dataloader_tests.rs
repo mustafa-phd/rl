@@ -342,12 +342,26 @@ fn load_one_ref_and_load_one_avoid_duplicate_cache_probes_and_pre_clones() {
         1,
         "load_one_ref must clone key only once at cache insertion"
     );
-    // Hashes on miss with empty batch_fn result: 1 (cache.contains_key) + 0 (empty loaded.remove)
-    // + 1 (cache.insert_and_get_ref) = 2 total; old code did 3 (extra trailing cache.get_ref).
+    // Cold 0-capacity miss: 1 (entry_ref lookup) + 1 (initial bucket-table allocation in insert) = 2.
     assert_eq!(
         key_hashes.load(Ordering::Relaxed),
         2,
         "load_one_ref must not perform a trailing cache.get_ref hash"
+    );
+
+    // Warm cache hit via load_one_ref: single hash probe and zero key clones.
+    key_hashes.store(0, Ordering::Relaxed);
+    key_clones.store(0, Ordering::Relaxed);
+    assert!(ref_loader.load_one_ref(&k1).unwrap().is_none());
+    assert_eq!(
+        key_hashes.load(Ordering::Relaxed),
+        1,
+        "load_one_ref must resolve warm cache hit in a single hash probe"
+    );
+    assert_eq!(
+        key_clones.load(Ordering::Relaxed),
+        0,
+        "load_one_ref must not clone key on warm cache hit"
     );
 
     let k2 = mk_key(2);
