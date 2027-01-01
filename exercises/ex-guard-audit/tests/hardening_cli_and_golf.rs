@@ -263,3 +263,94 @@ pub fn golfed_discard_ufcs_then(cond: bool) {
         );
     }
 }
+
+#[test]
+fn batch_stdin_supports_per_check_skip_cfg_test_drill_prewarm_and_ident_tokens() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let src = r#"
+fn prod_ok() -> usize { 1 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    fn t() -> u64 {
+        let drill = "pub fn answer() -> usize { 42 }";
+        let _ = drill.len();
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+}
+"#;
+    let escaped = src
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let manifest = format!(
+        r#"{{"requests":[{{"id":"rs:0","source":"{escaped}","checks":["lex","exercise_inspect","symbol_index","prod_panics","security_drift"],"options":{{"skip_cfg_test":true,"check_skip_cfg_test":{{"prod_panics":false}},"prewarm_drill_literals":true}}}}]}}"#
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ex-guard-audit"))
+        .arg("--batch-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ex-guard-audit");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(manifest.as_bytes())
+        .expect("write manifest");
+    let output = child.wait_with_output().expect("wait");
+    assert!(
+        output.status.success(),
+        "batch-stdin failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let parsed = ex_guard_audit::json_mini::parse_json(&stdout).expect("valid json");
+    let results = parsed
+        .get("results")
+        .and_then(|v| v.as_array())
+        .expect("results array");
+    let rs_item = results
+        .iter()
+        .find(|v| v.get("id").and_then(|i| i.as_str()) == Some("rs:0"))
+        .expect("rs:0 result");
+    let findings = rs_item
+        .get("findings")
+        .and_then(|v| v.as_array())
+        .expect("findings array");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.get("audit").and_then(|a| a.as_str()) == Some("prod_panics")),
+        "prod_panics with check_skip_cfg_test=false must inspect #[cfg(test)]"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.get("audit").and_then(|a| a.as_str()) == Some("security_drift")),
+        "security_drift with default skip_cfg_test=true must skip #[cfg(test)]"
+    );
+    let ident_tokens = rs_item
+        .get("lex")
+        .and_then(|l| l.get("ident_tokens"))
+        .and_then(|v| v.as_array())
+        .expect("lex.ident_tokens array");
+    assert!(
+        ident_tokens.iter().any(|t| t.as_str() == Some("prod_ok")),
+        "ident_tokens must include prod_ok"
+    );
+    let drill_item = results
+        .iter()
+        .find(|v| {
+            v.get("id")
+                .and_then(|i| i.as_str())
+                .is_some_and(|s| s.starts_with("drill:rs:0:"))
+        })
+        .expect("inline drill prewarm result");
+    assert!(drill_item.get("lex").is_some());
+    assert!(drill_item.get("symbol_index").is_some());
+}

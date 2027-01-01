@@ -398,7 +398,7 @@ def _verify_l06_04_jpeg_sof_markers(
                 )
         if "fn validate_upload(" in code:
             found_validate_upload = True
-            verify_l06_04_upload_anti_regressions(rel_posix, block.line_no, raw, errors)
+            verify_l06_04_upload_anti_regressions(rel_posix, block.line_no, raw, errors, masked_code=code)
             if not validate_upload_uses_sof_result(block.body):
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "

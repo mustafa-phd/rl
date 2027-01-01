@@ -19,12 +19,14 @@ pub(super) struct PreparedRequest<'a> {
     pub(super) check_sealed_unit_markers: bool,
     pub(super) skip_cfg_test: bool,
     pub(super) skip_cfg_test_explicit: bool,
+    pub(super) check_skip_cfg_test: Vec<(&'a str, bool)>,
+    pub(super) prewarm_drill_literals: bool,
     pub(super) io_error: Option<String>,
     pub(super) lex_out: Option<RustLexExport>,
     pub(super) parsed: Option<Result<ParsedEntry, String>>,
 }
 
-fn parse_lenient_for_ast(
+pub(super) fn parse_lenient_for_ast(
     raw_src: Arc<str>,
     source_path: Option<&str>,
 ) -> Result<(Arc<str>, usize, ParsedSource), String> {
@@ -82,6 +84,23 @@ pub(super) fn prepare_batch_requests<'a>(
             .and_then(JsonValue::as_bool);
         let skip_cfg_test = skip_cfg_test_opt.unwrap_or(false);
         let skip_cfg_test_explicit = skip_cfg_test_opt.is_some();
+        let check_skip_cfg_test: Vec<(&'a str, bool)> = opts
+            .and_then(|o| o.get("check_skip_cfg_test"))
+            .and_then(|v| match v {
+                JsonValue::Object(entries) => Some(entries),
+                _ => None,
+            })
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.as_ref(), b)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let prewarm_drill_literals = opts
+            .and_then(|o| o.get("prewarm_drill_literals"))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
 
         let source_path = req.get("path").and_then(JsonValue::as_str);
         let raw_src: Arc<str> = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
@@ -98,6 +117,8 @@ pub(super) fn prepare_batch_requests<'a>(
                         check_sealed_unit_markers,
                         skip_cfg_test,
                         skip_cfg_test_explicit,
+                        check_skip_cfg_test,
+                        prewarm_drill_literals,
                         io_error: Some(format!("failed to read file: {err}")),
                         lex_out: None,
                         parsed: None,
@@ -132,6 +153,8 @@ pub(super) fn prepare_batch_requests<'a>(
             check_sealed_unit_markers,
             skip_cfg_test,
             skip_cfg_test_explicit,
+            check_skip_cfg_test,
+            prewarm_drill_literals,
             io_error: None,
             lex_out,
             parsed,

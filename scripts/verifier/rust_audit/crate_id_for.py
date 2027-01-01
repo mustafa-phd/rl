@@ -7,7 +7,7 @@ import pathlib
 import sys
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
-from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot, snapshot_is_file, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, RepoSnapshot, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_rel_posix, snapshot_resolve
 
 from .rust_comment_span import (
     RustCommentSpan, RustLexResult, RustSymbolIndex, compute_line_ranges,
@@ -205,9 +205,29 @@ def _materialize_snapshot_lazy_variant(snap: RepoSnapshot, canon: str) -> bool:
     )
 
 
+def _should_prewarm_drill_literals(
+    snap: RepoSnapshot,
+    rel_posix: Optional[str],
+    skip_compile: bool,
+) -> bool:
+    if not rel_posix:
+        return False
+    parts = rel_posix.split("/")
+    if len(parts) < 4 or parts[0] != "exercises" or not parts[1].startswith("ex-"):
+        return False
+    if parts[2] not in ("src", "tests"):
+        return False
+    has_drills = snapshot_is_dir(snap.resolved_root / "exercises" / parts[1] / "drills")
+    if skip_compile:
+        return has_drills and parts[2] == "tests"
+    return parts[2] == "tests" or has_drills
+
+
 def _build_rs_batch_requests(
     snap: RepoSnapshot,
     crate_ids: Optional[Sequence[str]] = None,
+    *,
+    prewarm_drill_literals_skip_compile: Optional[bool] = None,
 ) -> Tuple[List[Dict[str, object]], Dict[Tuple[str, Optional[str]], Tuple[str, str]]]:
     requests: List[Dict[str, object]] = []
     seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
@@ -220,7 +240,12 @@ def _build_rs_batch_requests(
         text = snap.read_text(rs_path)
         canon = _canonical_cache_key(text)
         entry_key = (canon, cid)
-        rs_checks = resolve_rs_batch_checks(snap.rel_posix(rs_path), cid, text, _RS_BATCH_CHECKS)
+        rel_posix = snap.rel_posix(rs_path)
+        rs_checks = resolve_rs_batch_checks(rel_posix, cid, text, _RS_BATCH_CHECKS)
+        want_drills = (
+            prewarm_drill_literals_skip_compile is not None
+            and _should_prewarm_drill_literals(snap, rel_posix, prewarm_drill_literals_skip_compile)
+        )
         if entry_key in seen_entries:
             existing_req = req_by_id[seen_entries[entry_key][0]]
             existing_checks = existing_req["checks"]
@@ -230,13 +255,17 @@ def _build_rs_batch_requests(
                     if chk not in existing_set:
                         existing_checks.append(chk)
                         existing_set.add(chk)
+            if want_drills and isinstance(existing_req.get("options"), dict):
+                existing_req["options"]["prewarm_drill_literals"] = True  # type: ignore[index]
         else:
             req_id = f"rs:{len(requests)}"
             seen_entries[entry_key] = (req_id, text)
-            req: Dict[str, object] = {
-                "id": req_id, "source": text, "checks": list(rs_checks),
-                "options": {"require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": True},
+            opts: Dict[str, object] = {
+                "require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": True,
             }
+            if want_drills:
+                opts["prewarm_drill_literals"] = True
+            req: Dict[str, object] = {"id": req_id, "source": text, "checks": list(rs_checks), "options": opts}
             if cid is not None:
                 req["crate_id"] = cid
             requests.append(req)
@@ -278,6 +307,11 @@ def _store_rs_batch_results(
         str(r["id"]): list(r.get("checks", ()))  # type: ignore[arg-type]
         for r in (requests or ()) if isinstance(r.get("checks"), list)
     }
+    check_skip_by_id: Dict[str, Dict[str, bool]] = {
+        str(r["id"]): dict(ov)
+        for r in (requests or ())
+        if isinstance(r.get("options"), dict) and isinstance((ov := r["options"].get("check_skip_cfg_test")), dict)  # type: ignore[union-attr]
+    }
     for (canon, cid), (req_id, orig_text) in seen_entries.items():
         item = results.get(req_id)
         if not item:
@@ -295,33 +329,46 @@ def _store_rs_batch_results(
             insp_by_text.setdefault(canon, raw_insp)
             if raw_masked_code is not None:
                 insp_by_text.setdefault(_canonical_cache_key(raw_masked_code), raw_insp)
-        raw_sym = item.get("symbol_index")
-        if isinstance(raw_sym, dict):
+            if isinstance(raw_cands := raw_insp.get("string_candidates"), list):
+                for cand_idx, cand in enumerate(raw_cands):
+                    drill_item = results.get(f"drill:{req_id}:{cand_idx}")
+                    lit_val = cand.get("value") if isinstance(cand, dict) else None
+                    if not drill_item or not isinstance(lit_val, str) or not lit_val:
+                        continue
+                    lit_canon = _canonical_cache_key(lit_val)
+                    if isinstance(d_lex := drill_item.get("lex"), dict):
+                        lex_by_text.setdefault(lit_canon, (lit_val, d_lex))  # type: ignore[arg-type]
+                        if isinstance(d_mc := d_lex.get("masked_code"), str):
+                            lex_by_text.setdefault(_canonical_cache_key(d_mc), ("masked", lit_val, d_lex))  # type: ignore[arg-type]
+                    if isinstance(d_insp := drill_item.get("exercise_inspect"), dict):
+                        insp_by_text.setdefault(lit_canon, d_insp)
+                    if isinstance(d_sym := drill_item.get("symbol_index"), dict):
+                        sym_by_text.setdefault(lit_canon, d_sym)  # type: ignore[arg-type]
+        if isinstance(raw_sym := item.get("symbol_index"), dict):
             sym_by_text.setdefault(canon, raw_sym)  # type: ignore[arg-type]
-        raw_findings = item.get("findings", [])
-        findings_list = [f for f in raw_findings if isinstance(f, dict)]
+        findings_list = [f for f in item.get("findings", []) if isinstance(f, dict)]
         req_checks = checks_by_id.get(req_id)
-        exec_checks = (
-            _executed_ast_checks_for_request(req_checks, orig_text)
-            if req_checks is not None
-            else _AST_CHECK_SET
-        )
-        store_ast_findings_by_check(
-            sec_by_key, canon, findings_list, exec_checks,
-            require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=cid,
-        )
-        raw_meta_by_canon.setdefault(canon, (cid, findings_list, exec_checks))
+        exec_checks = _executed_ast_checks_for_request(req_checks, orig_text) if req_checks is not None else _AST_CHECK_SET
+        overrides = check_skip_by_id.get(req_id)
+        skip_true_checks = frozenset(c for c in exec_checks if overrides.get(c, True)) if overrides else exec_checks
+        skip_false_checks = frozenset(c for c in exec_checks if not overrides.get(c, True)) if overrides else frozenset()
+        if skip_true_checks:
+            store_ast_findings_by_check(
+                sec_by_key, canon, findings_list, skip_true_checks,
+                require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=cid,
+            )
+        if skip_false_checks:
+            store_ast_findings_by_check(
+                sec_by_key, canon, findings_list, skip_false_checks,
+                require_inline_mod=False, check_sealed_unit_markers=True, skip_cfg_test=False, crate_id=cid,
+            )
+        raw_meta_by_canon.setdefault(canon, (cid, findings_list, skip_true_checks))
         if isinstance(raw_lex, dict) and ("compile_fail" in orig_text or "// ❌" in orig_text):
             decoded_lex = _resolve_cached_lex(lex_by_text, canon)  # type: ignore[arg-type]
-            if decoded_lex is not None:
-                doc_entry = _strip_doc_only_exemptions(orig_text, decoded_lex)
-                if doc_entry is not None:
-                    doc_text, doc_lex, _ = doc_entry
-                    doc_canon = _canonical_cache_key(doc_text)
-                    lex_by_text.setdefault(doc_canon, doc_lex)
-                    lex_by_text.setdefault(
-                        _canonical_cache_key(doc_lex.masked_code), _make_masked_self_lex(doc_lex)
-                    )
+            if decoded_lex is not None and (doc_entry := _strip_doc_only_exemptions(orig_text, decoded_lex)) is not None:
+                doc_text, doc_lex, _ = doc_entry
+                lex_by_text.setdefault(_canonical_cache_key(doc_text), doc_lex)
+                lex_by_text.setdefault(_canonical_cache_key(doc_lex.masked_code), _make_masked_self_lex(doc_lex))
     if mark_full_done:
         _SNAPSHOT_RS_BATCH_DONE.add(snap)
 
@@ -331,13 +378,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
     if snap in _SNAPSHOT_RS_BATCH_DONE:
         return
     requests, seen_entries = _build_rs_batch_requests(snap)
-    results = (
-        sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(
-            requests, repo_root=snap.resolved_root
-        )
-        if requests
-        else {}
-    )
+    results = sys.modules["verifier.rust_audit"].run_ex_guard_audit_batch(requests, repo_root=snap.resolved_root) if requests else {}
     _store_rs_batch_results(snap, results, seen_entries, requests)
 
 
@@ -354,15 +395,20 @@ def predecode_snapshot_symbol_indexes(snap: RepoSnapshot) -> int:
     return decoded_count
 
 
-def _is_text_cfg_test_free(canon: str) -> bool:
-    """Return True if `canon` contains no `#[cfg(...)]` or `#[test]` attribute syntax."""
-    return (
-        "#[cfg(" not in canon
-        and "#[test" not in canon
-        and "::test]" not in canon
-        and "cfg_attr(" not in canon
-        and "# [" not in canon
-    )
+def get_cached_rust_ident_tokens(code: str, repo_root: Optional[pathlib.Path] = None) -> Optional[Tuple[str, ...]]:
+    """Return prewarmed Rust identifier tokens for `code` if cached in the active snapshot."""
+    snap = get_active_snapshot(repo_root)
+    if snap is None:
+        return None
+    lex_cache = _SNAPSHOT_LEX_CACHE.get(snap)
+    if not lex_cache:
+        return None
+    raw_entry = lex_cache.get(_canonical_cache_key(code))
+    if isinstance(raw_entry, tuple) and len(raw_entry) >= 2 and isinstance(raw_entry[-1], dict):
+        raw_idents = raw_entry[-1].get("ident_tokens")
+        if isinstance(raw_idents, list):
+            return tuple(raw_idents)
+    return None
 
 
 def _merge_extra_ast_requests(
@@ -370,10 +416,7 @@ def _merge_extra_ast_requests(
     rs_requests: List[Dict[str, object]],
     rs_seen: Mapping[Tuple[str, Optional[str]], Tuple[str, str]],
     sec_cache: Mapping[Tuple[str, bool, bool, bool, Optional[str]], _AstFindingsCacheEntry],
-) -> Tuple[
-    List[Dict[str, object]],
-    Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]],
-]:
+) -> Tuple[List[Dict[str, object]], Dict[str, Tuple[str, Tuple[str, ...], bool, Optional[str]]]]:
     """Merge `extra_ast_requests` into primary `rs_requests` where sound, returning residual batch items."""
     if not extra_ast_requests:
         return [], {}
@@ -390,26 +433,26 @@ def _merge_extra_ast_requests(
             continue
         canon = _canonical_cache_key(code)
         candidates = rs_req_by_canon.get(canon)
-        matched_rs = [
-            r for r in candidates
-            if crate_id is None or r.get("crate_id") == crate_id
-        ] if candidates else []
-        if matched_rs and (skip_cfg_test or _is_text_cfg_test_free(canon)):
+        matched_rs = [r for r in candidates if crate_id is None or r.get("crate_id") == crate_id] if candidates else []
+        if matched_rs:
             for rs_req in matched_rs:
-                existing = rs_req["checks"]
-                if isinstance(existing, list):
+                if isinstance(existing := rs_req["checks"], list):
                     existing_set = set(existing)
                     for chk in checks:
                         if chk not in existing_set:
                             existing.append(chk)
                             existing_set.add(chk)
+                if not skip_cfg_test and isinstance(rs_req.get("options"), dict):
+                    ov = rs_req["options"].setdefault("check_skip_cfg_test", {})  # type: ignore[union-attr]
+                    if isinstance(ov, dict):
+                        for chk in checks:
+                            ov[chk] = False
             continue
-        missing: List[str] = []
-        for chk in checks:
-            ckey = canonical_ast_cache_key_for_check(canon, chk, False, True, skip_cfg_test, crate_id)
-            entry = sec_cache.get(ckey)
-            if entry is None or chk not in entry.executed_checks:
-                missing.append(chk)
+        missing = [
+            chk for chk in checks
+            if (e := sec_cache.get(canonical_ast_cache_key_for_check(canon, chk, False, True, skip_cfg_test, crate_id))) is None
+            or chk not in e.executed_checks
+        ]
         if not missing:
             continue
         bucket = grouped.setdefault((canon, skip_cfg_test, crate_id), (code, []))[1]
@@ -423,14 +466,8 @@ def _merge_extra_ast_requests(
         req_id = f"exast:{len(extra_reqs)}"
         extra_meta[req_id] = (canon, tuple(checks_list), skip_cfg_test, crate_id)
         req: Dict[str, object] = {
-            "id": req_id,
-            "source": code,
-            "checks": checks_list,
-            "options": {
-                "require_inline_mod": False,
-                "check_sealed_unit_markers": True,
-                "skip_cfg_test": skip_cfg_test,
-            },
+            "id": req_id, "source": code, "checks": checks_list,
+            "options": {"require_inline_mod": False, "check_sealed_unit_markers": True, "skip_cfg_test": skip_cfg_test},
         }
         if crate_id is not None:
             req["crate_id"] = crate_id
@@ -447,11 +484,18 @@ def prewarm_snapshot_snippets(
     structural_only_snippets: Sequence[str] = (),
     rs_crate_ids: Optional[Sequence[str]] = None,
     extra_ast_requests: Sequence[Tuple[str, Tuple[str, ...], bool, Optional[str]]] = (),
+    prewarm_drill_literals_skip_compile: Optional[bool] = None,
 ) -> None:
     """Batch-audit and batch-lex workspace `.rs` files (optional) and Markdown Rust snippets."""
     need_rs = include_rs_files and snap not in _SNAPSHOT_RS_BATCH_DONE
     rs_requests, rs_seen = (
-        _build_rs_batch_requests(snap, crate_ids=rs_crate_ids) if need_rs else ([], {})
+        _build_rs_batch_requests(
+            snap,
+            crate_ids=rs_crate_ids,
+            prewarm_drill_literals_skip_compile=prewarm_drill_literals_skip_compile,
+        )
+        if need_rs
+        else ([], {})
     )
     lex_cache = _SNAPSHOT_LEX_CACHE.setdefault(snap, {})
     insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import multiprocessing
 import os
 import pathlib
@@ -189,6 +190,13 @@ def _verify_single_markdown_file(
 _FORK_MD_CTX: Optional[Tuple[object, ...]] = None
 
 
+def _parse_md_and_headings(
+    active_snap: RepoSnapshot, md_path: pathlib.Path
+) -> Tuple[pathlib.Path, Set[str]]:
+    doc = active_snap.get_parsed_markdown(md_path)
+    return md_path, extract_markdown_heading_slugs(doc.text)
+
+
 def _prepopulate_pre_fork_caches(
     active_snap: RepoSnapshot,
     repo_root: pathlib.Path,
@@ -196,11 +204,20 @@ def _prepopulate_pre_fork_caches(
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
 ) -> None:
-    """Populate Markdown docs, heading slugs, crate symbol caches, and decoded symbol indexes before fork()."""
-    for md_path in active_snap.md_files:
-        doc = active_snap.get_parsed_markdown(md_path)
-        if md_path not in heading_cache:
-            heading_cache[md_path] = extract_markdown_heading_slugs(doc.text)
+    """Populate Markdown docs, heading slugs (in parallel), crate symbol caches, and decoded symbol indexes before fork()."""
+    md_to_compute = [p for p in active_snap.md_files if p not in heading_cache]
+    workers = min(max(1, os.cpu_count() or 1), max(1, len(md_to_compute)))
+    if workers > 1 and len(md_to_compute) >= 8:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            for md_path, slugs in executor.map(
+                lambda p: _parse_md_and_headings(active_snap, p), md_to_compute
+            ):
+                heading_cache[md_path] = slugs
+    else:
+        for md_path in active_snap.md_files:
+            doc = active_snap.get_parsed_markdown(md_path)
+            if md_path not in heading_cache:
+                heading_cache[md_path] = extract_markdown_heading_slugs(doc.text)
 
     examples_dir = repo_root / "examples"
     if snapshot_is_dir(examples_dir):
@@ -220,6 +237,50 @@ def _prepopulate_pre_fork_caches(
                 get_exercise_crate_symbols(repo_root, entry.name, exercise_symbol_cache)
 
     predecode_snapshot_symbol_indexes(active_snap)
+
+
+def prepare_fork_markdown_context(
+    lesson_set: Set[pathlib.Path],
+    repo_root: pathlib.Path,
+    args: argparse.Namespace,
+    run_standard: bool,
+    source_url_levels: Set[str],
+    ws_cargo_catalog: WorkspaceCargoCatalog,
+    crate_features_map: Dict[str, Set[str]],
+    heading_cache: Mapping[pathlib.Path, Set[str]],
+    exercise_symbol_cache: Mapping[str, CrateSymbolIndex],
+    example_symbol_cache: Mapping[str, CrateSymbolIndex],
+    active_snap: RepoSnapshot,
+) -> None:
+    """Install read-only Markdown worker context before creating a shared fork pool."""
+    global _FORK_MD_CTX
+    _FORK_MD_CTX = (
+        lesson_set,
+        repo_root,
+        args,
+        run_standard,
+        source_url_levels,
+        ws_cargo_catalog,
+        crate_features_map,
+        MappingProxyType(heading_cache),
+        MappingProxyType(exercise_symbol_cache),
+        MappingProxyType(example_symbol_cache),
+        active_snap,
+    )
+
+
+def clear_fork_markdown_context() -> None:
+    """Clear the module-global fork Markdown worker context."""
+    global _FORK_MD_CTX
+    _FORK_MD_CTX = None
+
+
+def _fork_verify_markdown_file_indexed(
+    item: Tuple[int, pathlib.Path],
+) -> Tuple[int, Stats, List[str], List[CodeBlock]]:
+    idx, md_file = item
+    local_stats, local_errors, local_pending = _fork_verify_markdown_file(md_file)
+    return idx, local_stats, local_errors, local_pending
 
 
 def _fork_verify_markdown_file(
@@ -278,13 +339,33 @@ def run_markdown_files_phase(
     crate_features_map: Dict[str, Set[str]],
     exercise_symbol_cache: Dict[str, CrateSymbolIndex],
     example_symbol_cache: Dict[str, CrateSymbolIndex],
+    *,
+    pool: Optional[object] = None,
 ) -> List[CodeBlock]:
-    global _FORK_MD_CTX
     pending_rust_blocks: List[CodeBlock] = []
     if run_standard:
         verify_glossary_registry_parity(repo_root, errors)
 
     active_snap = get_active_snapshot(repo_root)
+    if pool is not None and active_snap is not None:
+        lpt_items = sorted(
+            enumerate(all_files),
+            key=lambda pair: len(snapshot_read_text(pair[1])),
+            reverse=True,
+        )
+        ordered: List[Optional[Tuple[Stats, List[str], List[CodeBlock]]]] = [None] * len(all_files)
+        for idx, local_stats, local_errors, local_pending in pool.imap_unordered(  # type: ignore[attr-defined]
+            _fork_verify_markdown_file_indexed, lpt_items, chunksize=1
+        ):
+            ordered[idx] = (local_stats, local_errors, local_pending)
+        for slot in ordered:
+            if slot is not None:
+                local_stats, local_errors, local_pending = slot
+                stats.merge(local_stats)
+                errors.extend(local_errors)
+                pending_rust_blocks.extend(local_pending)
+        return pending_rust_blocks
+
     workers = min(max(1, os.cpu_count() or 1), len(all_files))
     use_fork = (
         os.name == "posix"
@@ -303,7 +384,7 @@ def run_markdown_files_phase(
                 exercise_symbol_cache,
                 example_symbol_cache,
             )
-        _FORK_MD_CTX = (
+        prepare_fork_markdown_context(
             lesson_set,
             repo_root,
             args,
@@ -311,9 +392,9 @@ def run_markdown_files_phase(
             source_url_levels,
             ws_cargo_catalog,
             crate_features_map,
-            MappingProxyType(heading_cache),
-            MappingProxyType(exercise_symbol_cache),
-            MappingProxyType(example_symbol_cache),
+            heading_cache,
+            exercise_symbol_cache,
+            example_symbol_cache,
             active_snap,
         )
         try:
@@ -321,15 +402,15 @@ def run_markdown_files_phase(
             with ctx.Pool(
                 processes=workers,
                 initializer=detach_inherited_audit_workers,
-            ) as pool:
-                for local_stats, local_errors, local_pending in pool.map(
+            ) as local_pool:
+                for local_stats, local_errors, local_pending in local_pool.map(
                     _fork_verify_markdown_file, all_files
                 ):
                     stats.merge(local_stats)
                     errors.extend(local_errors)
                     pending_rust_blocks.extend(local_pending)
         finally:
-            _FORK_MD_CTX = None
+            clear_fork_markdown_context()
         return pending_rust_blocks
 
     for md_file in all_files:

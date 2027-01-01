@@ -336,6 +336,28 @@ def _collect_exercise_drill_file_checks(
     return pending_file_checks
 
 
+def collect_ex10_doc_prewarm_snippets(repo_root: pathlib.Path) -> List[str]:
+    """Collect fenced Rust doc snippets from `examples/level-10-nostd/src/lib.rs` without IPC."""
+    ex10_lib = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
+    if not snapshot_is_file(ex10_lib):
+        return []
+    doc_lines = [
+        (st[4:] if st[3:].startswith(" ") else st[3:])
+        for raw_ln in snapshot_read_text(ex10_lib).splitlines()
+        for st in (raw_ln.lstrip(),)
+        if st.startswith(("///", "//!"))
+    ]
+    return [
+        blk.body
+        for blk in extract_fenced_blocks(ex10_lib, "\n".join(doc_lines))
+        if blk.body
+        and (
+            not blk.info_tokens
+            or blk.info_tokens[0].lower() in ("rust", "no_run", "ignore", "should_panic")
+        )
+    ]
+
+
 def collect_exercise_drill_prewarm_literals(
     repo_root: pathlib.Path,
     *,
@@ -368,20 +390,7 @@ def collect_exercise_drill_prewarm_literals(
                 ):
                     if _DRILL_RUST_HINT_RE.search(lit_body):
                         literals.append(lit_body)
-    ex10_lib = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
-    if snapshot_is_file(ex10_lib):
-        doc_lines = [
-            (st[4:] if st[3:].startswith(" ") else st[3:])
-            for raw_ln in snapshot_read_text(ex10_lib).splitlines()
-            for st in (raw_ln.lstrip(),)
-            if st.startswith(("///", "//!"))
-        ]
-        for blk in extract_fenced_blocks(ex10_lib, "\n".join(doc_lines)):
-            if blk.body and (
-                not blk.info_tokens
-                or blk.info_tokens[0].lower() in ("rust", "no_run", "ignore", "should_panic")
-            ):
-                literals.append(blk.body)
+    literals.extend(collect_ex10_doc_prewarm_snippets(repo_root))
     return literals
 
 

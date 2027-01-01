@@ -3,6 +3,7 @@
 mod symbol_index;
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -201,7 +202,13 @@ pub fn render_batch_json(
                 }
                 let _ = write!(out, "[{s},{e}]");
             }
-            out.push_str("]}");
+            out.push(']');
+            if item.symbol_index.is_some() {
+                let tokens = collect_ident_tokens(&lex.masked_code);
+                out.push_str(",\"ident_tokens\":");
+                push_str_array(out, &tokens);
+            }
+            out.push('}');
         }
         if let Some(sym) = &item.symbol_index {
             symbol_index::push_symbol_index_json(out, sym);
@@ -209,4 +216,25 @@ pub fn render_batch_json(
         out.push('}');
     }
     out.push_str("]}");
+}
+
+fn collect_ident_tokens(masked: &str) -> Vec<&str> {
+    let bytes = masked.as_bytes();
+    let n = bytes.len();
+    let mut set: BTreeSet<&str> = BTreeSet::new();
+    let mut i = 0;
+    while i < n {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            set.insert(&masked[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+    set.into_iter().collect()
 }

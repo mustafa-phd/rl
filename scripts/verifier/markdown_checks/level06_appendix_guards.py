@@ -147,10 +147,10 @@ def validate_upload_uses_sof_result(code: str) -> bool:
 
 
 def verify_l06_04_upload_anti_regressions(
-    rel_posix: str, line_no: int, code: str, errors: List[str],
+    rel_posix: str, line_no: int, code: str, errors: List[str], *, masked_code: str | None = None,
 ) -> None:
     """Reject local `jpeg_sof_dims` closure/fn shadowing and 4-byte PNG prefix checks in Lesson 6.4."""
-    masked = lex_rust2024_via_audit(code).masked_code
+    masked = masked_code if masked_code is not None else lex_rust2024_via_audit(code).masked_code
     if _JPEG_SOF_CLOSURE_SHADOW_RE.search(masked) or any(_JPEG_SOF_FN_SHADOW_RE.search(b) for b in extract_all_fn_bodies(masked, "validate_upload")):
         errors.append(f"{rel_posix}:{line_no}: level06-snippet-security lint: `validate_upload` must not shadow `jpeg_sof_dims`/`parse_jpeg_sof`/`scan_jpeg_sof` with a local closure or nested function")
     if _PNG_4BYTE_PREFIX_RE.search(code):

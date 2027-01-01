@@ -325,8 +325,14 @@ def _index_rust_source_into(
     track_visibility: bool,
 ) -> None:
     """Populate `CrateSymbolIndex` from Rust source via `ex-guard-audit` lexer and AST `symbol_index`."""
-    lexed = lex_rust2024_via_audit(source)
-    index.all_tokens.update(RUST_IDENT_WORD_RE.findall(lexed.masked_code))
+    from verifier.rust_audit.crate_id_for import get_cached_rust_ident_tokens
+
+    ident_tokens = get_cached_rust_ident_tokens(source)
+    if ident_tokens is not None:
+        index.all_tokens.update(ident_tokens)
+    else:
+        lexed = lex_rust2024_via_audit(source)
+        index.all_tokens.update(RUST_IDENT_WORD_RE.findall(lexed.masked_code))
 
     sym_idx = symbol_index_via_audit(source)
     for mac in sym_idx.macros:
