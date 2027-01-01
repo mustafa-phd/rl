@@ -38,13 +38,13 @@ fn l1_extra_snippets_behavior() {
 
 #[test]
 fn l1_foundations_01_to_04_full_coverage() {
-    assert_eq!(l11_hello_rust::run(), "Hello, Rust!");
-    assert_eq!(l11_let_count::run(), (5, String::from("count = 5")));
+    assert_eq!(l11_hello_rust::run_captured(), vec!["Hello, Rust!"]);
+    assert_eq!(l11_let_count::run_captured(), vec!["count = 5"]);
     assert_eq!(
         l11_scope_shadow_narrow_cast::run(),
         (10, (10, 260), 4, 65_535)
     );
-    assert_eq!(l11_hello_main::run_main(), "Hello, Rust!");
+    assert_eq!(l11_hello_main::run_captured(), vec!["Hello, Rust!"]);
 
     l12_never_continue_sum::run();
     let panic_res = std::panic::catch_unwind(|| l12_never_continue_sum::abort_invalid(7));

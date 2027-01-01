@@ -281,10 +281,7 @@ return_ty = "usize"
 module = "l72_unsafe_cell_interior"
 lesson = "02-aliasing-and-stacked-borrows.md"
 needles = ["let cell = UnsafeCell::new(10i32);"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (i32, i32)"],
-  ["println!(\"before={before}, after={after}\");", "println!(\"before={before}, after={after}\");\n    (before, after)"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l72_aligned_node_strict_provenance"
@@ -306,9 +303,6 @@ return_ty = "(i32, i32)"
 module = "l73_rust_count_digits_ffi"
 lesson = "03-c-ffi-and-abi.md"
 needles = ["pub unsafe extern \"C\" fn rust_count_digits("]
-replacements = [
-  ["#[unsafe(no_mangle)]\n", ""],
-]
 
 [[snippet]]
 module = "l73_guarded_add_ffi"
@@ -327,9 +321,6 @@ return_ty = "bool"
 module = "l73_rust_add_checked_ffi"
 lesson = "03-c-ffi-and-abi.md"
 needles = ["pub unsafe extern \"C\" fn rust_add_checked("]
-replacements = [
-  ["#[unsafe(no_mangle)]\n", ""],
-]
 
 [[snippet]]
 module = "l73_with_c_u16_samples"
@@ -340,11 +331,7 @@ needles = ["pub enum SliceBoundaryError {", "pub unsafe fn with_c_u16_samples<"]
 module = "l74_alloc_dealloc_layout"
 lesson = "04-custom-allocators-and-miri.md"
 needles = ["let mut slot = MaybeUninit::<u32>::uninit();", "ptr.write(0x1337);"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (u32, u64)"],
-  ["println!(\"stack={stack_val}, heap={:#X}\", ptr.read());", "let heap_val = ptr.read();\n        println!(\"stack={stack_val}, heap={heap_val:#X}\");"],
-  ["dealloc(ptr.as_ptr().cast(), layout);\n    }", "dealloc(ptr.as_ptr().cast(), layout);\n        (stack_val, heap_val)\n    }"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l74_stage_guard_uninit_drop"
@@ -421,10 +408,7 @@ module = "l73_packet_meta_main"
 lesson = "03-c-ffi-and-abi.md"
 needles = ["struct PacketMeta {", "println!(\"status={}, text={text}\", meta.status);"]
 auto_pub_crate = true
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (c_int, String)"],
-  ["println!(\"status={}, text={text}\", meta.status);", "println!(\"status={}, text={text}\", meta.status);\n    (meta.status, text.to_owned())"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l73_extern_libc_abs"
@@ -441,9 +425,6 @@ needles = ["pub extern \"C\" fn ffi_invoke_callback(", "extern \"C-unwind\" fn p
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let ok = ffi_invoke_callback("
-replacements = [
-  ["#[unsafe(no_mangle)]\n", ""],
-]
 
 [[snippet]]
 module = "l73_opaque_timer_guard"
@@ -466,10 +447,7 @@ module = "l76_export_name_clamp_pct"
 lesson = "06-rust-2024-edition-features.md"
 needles = ["#[unsafe(export_name = \"rl_clamp_pct\")]", "safe fn rl_clamp_pct("]
 auto_pub_crate = true
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (c_int, c_int)"],
-  ["println!(\"input={raw_input}, clamped={clamped}\");", "println!(\"input={raw_input}, clamped={clamped}\");\n    (raw_input, clamped)"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l76_link_name_add_saturating"

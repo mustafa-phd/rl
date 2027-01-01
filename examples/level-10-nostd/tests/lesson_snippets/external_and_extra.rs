@@ -78,8 +78,16 @@ fn l10_embedded_hal_and_sandbox_extra_snippets() {
     assert_eq!(gauge.sample_and_flag(70), Ok(85));
     assert!(gauge.valve.is_open);
 
-    assert!(l102b_ext_opens_valve_above_limit::opens_valve_only_above_limit());
-    assert!(l102b_ext_isolates_spi_and_pin_faults::isolates_spi_and_pin_faults());
+    assert!(
+        std::panic::catch_unwind(l102b_ext_opens_valve_above_limit::opens_valve_only_above_limit)
+            .is_ok()
+    );
+    assert!(
+        std::panic::catch_unwind(
+            l102b_ext_isolates_spi_and_pin_faults::isolates_spi_and_pin_faults
+        )
+        .is_ok()
+    );
     let mut tag_buf = String::new();
     assert!(l101_write_tag::write_tag(&mut tag_buf, "ok").is_ok());
     assert_eq!(tag_buf, "ok");
@@ -119,7 +127,7 @@ fn l10_embedded_hal_and_sandbox_extra_snippets() {
     assert_eq!(d.0, 2_500_000 + 1_500_000_000);
 
     // strobe_latch
-    assert_eq!(l102b_strobe_latch::run(), vec![true, false, true]);
+    assert!(std::panic::catch_unwind(l102b_strobe_latch::strobe_latch_emits_high_low_high).is_ok());
 
     // SandboxPolicy
     assert_eq!(

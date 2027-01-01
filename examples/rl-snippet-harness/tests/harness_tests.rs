@@ -172,9 +172,11 @@ auto_pub_crate = true
 first_match = true
 wrapper = "module_and_run_from"
 run_from = "let out ="
+entrypoint = "run"
+capture_stdout = true
+standalone = false
 replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ['fn main()', 'pub(crate) fn run()'],
+  ["#[cfg(feature = \"alloc\")]\n", ""],
 ]
 
 [[snippet]]
@@ -210,12 +212,12 @@ wrapper = "raw_only"
         first.wrapper(),
         &ManifestWrapper::ModuleAndRunFrom("let out =".to_owned())
     );
+    assert_eq!(first.entrypoint(), Some("run"));
+    assert!(first.capture_stdout());
+    assert_eq!(first.standalone(), Some(false));
     assert_eq!(
         first.replacements(),
-        &[
-            ("#![forbid(unsafe_code)]\n".to_owned(), String::new()),
-            ("fn main()".to_owned(), "pub(crate) fn run()".to_owned()),
-        ]
+        &[("#[cfg(feature = \"alloc\")]\n".to_owned(), String::new())]
     );
 
     assert_eq!(

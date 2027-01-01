@@ -382,24 +382,17 @@ run_from = "let shared = Mutex::new(TimerState {"
 module = "l44_lazy_async_work"
 lesson = "04-async-internals-pin-and-executors.md"
 needles = ["async fn work()", "println!(\"انتهى التشغيل\");"]
-wrapper = "run_fn_return"
-return_expr = "super::external_and_extra::take_l4_lines()"
-return_ty = "Vec<String>"
-replacements = [
-  ["println!(\"بدأ التنفيذ\");", "super::external_and_extra::record_l4_line(String::from(\"بدأ التنفيذ\"));"],
-  ["println!(\"انتهى التشغيل\");", "super::external_and_extra::record_l4_line(String::from(\"انتهى التشغيل\"));"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l45_scoped_mutex_guard_send_future"
 lesson = "05-tokio-runtime-patterns-and-pitfalls.md"
 needles = ["fn assert_send<F: std::future::Future + Send>(fut: F)", "println!(\"Send future verified\");"]
 wrapper = "run_fn_return"
-return_expr = "(out, *counter.lock().unwrap())"
-return_ty = "(String, u32)"
-replacements = [
-  ["println!(\"Send future verified\");", "let out = String::from(\"Send future verified\");"],
-]
+return_expr = "*counter.lock().unwrap()"
+return_ty = "u32"
+capture_stdout = true
 
 [[snippet]]
 module = "l45b_lease_types_demo"

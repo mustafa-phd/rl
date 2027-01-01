@@ -215,9 +215,6 @@ needles = ["fn parse_tlv_fast(", "fn parse_tlv_oracle("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "for sample in ["
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l94_parse_frame_safe"
@@ -226,19 +223,13 @@ needles = ["fn parse_frame_safe("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!(parse_frame_safe("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l95_parse_elf64_arch"
 lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
 needles = ["fn parse_elf64_arch("]
 auto_pub_crate = true
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ["fn main() {", "pub(crate) fn run() {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l95_phdr_wx_and_nx_ok"
@@ -247,9 +238,6 @@ needles = ["fn phdr_wx_and_nx_ok("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut load_rx ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l95_slice_phdrs"
@@ -258,9 +246,6 @@ needles = ["fn slice_phdrs("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let img = [0u8; 176];"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l95_host_emit"
@@ -269,9 +254,6 @@ needles = ["fn host_emit("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut output = [0i64; 2];"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l95_check_pt_load"
@@ -280,9 +262,6 @@ needles = ["fn check_pt_load("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert!(check_pt_load("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l95_ext_run_verified_demo"
@@ -309,9 +288,7 @@ module = "l92_ext_aes_gcm_demo"
 lesson = "02-classical-crypto-constant-time-and-zeroize.md"
 needles = ["enum AeadDemoError {"]
 auto_pub_crate = true
-replacements = [
-  ["fn main() -> Result<(), AeadDemoError> {", "pub(crate) fn run() -> Result<(), AeadDemoError> {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l92_ext_verify_mac_ct"
@@ -355,9 +332,7 @@ auto_pub_crate = true
 module = "l92b_ext_paseto_v4_local_demo"
 lesson = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
 needles = ["let local_key = PasetoLocalKey::new([0x42u8; 32]);"]
-replacements = [
-  ["fn main() -> Result<(), Box<dyn std::error::Error>> {", "pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l92b_ext_verify_pkce_s256"
@@ -370,9 +345,7 @@ module = "l93_ext_mlkem768_demo"
 lesson = "03-quantum-threats-and-post-quantum-crypto.md"
 needles = ["enum KemRoundError {"]
 auto_pub_crate = true
-replacements = [
-  ["fn main() -> Result<(), KemRoundError> {", "pub(crate) fn run() -> Result<(), KemRoundError> {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l93_ext_assemble_hybrid_ikm"
@@ -404,9 +377,7 @@ module = "l91_parse_wire"
 lesson = "01-binary-protocols-and-zero-copy.md"
 needles = ["fn parse_wire("]
 auto_pub_crate = true
-replacements = [
-  ["fn main() {", "pub(crate) fn run() {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l91_check_flags"
@@ -463,10 +434,7 @@ module = "l94_parse_tlv"
 lesson = "04-fuzzing-and-supply-chain-hardening.md"
 needles = ["fn parse_tlv(input: &[u8])"]
 auto_pub_crate = true
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ["fn main() {", "pub(crate) fn run() {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l95_arith_err"

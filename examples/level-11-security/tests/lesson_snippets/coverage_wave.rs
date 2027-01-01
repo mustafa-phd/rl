@@ -24,17 +24,21 @@ fn l111_abi_packet_pointer_sizes_and_bswap_rotr64_verify_contracts() {
 
 #[test]
 fn l112_l114_l115_index_mask_uring_sim_and_release_bundle_invariants() {
-    let (ok_mask, bad_mask, safe_idx) = l112_index_mask::run();
-    assert_eq!(ok_mask, usize::MAX);
-    assert_eq!(bad_mask, 0);
-    assert_eq!(safe_idx, 0);
+    assert_eq!(
+        l112_index_mask::run_captured(),
+        vec![format!(
+            "ok_mask=0x{:x} | bad_mask=0x0 | safe_idx=0",
+            usize::MAX
+        )]
+    );
     assert_eq!(l112_index_mask::index_mask(0, 5), usize::MAX);
     assert_eq!(l112_index_mask::index_mask(4, 5), usize::MAX);
     assert_eq!(l112_index_mask::index_mask(usize::MAX, 5), 0);
 
-    let (count, text) = l114_simulate_read_at::run();
-    assert_eq!(count, 5);
-    assert_eq!(text, "uring");
+    assert_eq!(
+        l114_simulate_read_at::run_captured(),
+        vec!["read=5 bytes | data=\"uring\""]
+    );
     let (trunc_count, trunc_buf) = l114_simulate_read_at::simulate_read_at(vec![0u8; 3], b"uring");
     assert_eq!(trunc_count, 3);
     assert_eq!(&trunc_buf, b"uri");

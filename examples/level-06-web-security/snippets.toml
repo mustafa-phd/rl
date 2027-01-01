@@ -6,36 +6,24 @@ module = "l61_rotate_signing_key"
 lesson = "01-authentication-identity-and-ato.md"
 needles = ["async fn rotate_signing_key(", "Some(\"stepup-9f2a\")"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61b_finish_login"
 lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
 needles = ["async fn finish_login(", "pending_challenges.remove("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61c_redeem_recovery"
 lesson = "01c-account-recovery-and-enterprise-identity.md"
 needles = ["async fn confirm_recovery_page(", "async fn redeem_recovery_token("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l62_get_invoice"
 lesson = "02-authorization-idor-and-data-exposure.md"
 needles = ["async fn get_invoice(", "owner == tenant_id"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l62_authenticated_user"
@@ -60,9 +48,6 @@ module = "l62b_delete_deployment_safe"
 lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
 needles = ["struct VerifiedPrincipal", "async fn delete_deployment_safe("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61_sealed_verifier"
@@ -214,9 +199,6 @@ module = "l63_transfer_funds"
 lesson = "03-csrf-clickjacking-cors-and-cswsh.md"
 needles = ["const ALLOWED_ORIGIN", "async fn transfer_funds("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l63_sign_csrf_token"
@@ -258,9 +240,6 @@ module = "l64_items_and_upload"
 lesson = "04-injection-xss-file-upload-and-parsing.md"
 needles = ["const PNG_SIGNATURE", "async fn list_items(", "async fn upload_avatar("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l64_find_role_by_email"
@@ -305,9 +284,6 @@ module = "l61_ext_vuln_rotate_key"
 lesson = "01-authentication-identity-and-ato.md"
 needles = ["async fn rotate_signing_key(", "token.starts_with(\"primary-\")"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61_ext_verify_otp_ct"
@@ -332,9 +308,6 @@ module = "l61b_ext_vuln_finish_login"
 lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
 needles = ["async fn finish_login(", "pending_challenges.contains("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61b_ext_register_hardware_passkey"
@@ -355,27 +328,18 @@ module = "l61c_ext_vuln_recover"
 lesson = "01c-account-recovery-and-enterprise-identity.md"
 needles = ["async fn vulnerable_recover(", "password reset unlocked"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l61c_ext_remember_me_test"
 lesson = "01c-account-recovery-and-enterprise-identity.md"
 needles = ["fn remember_me_rotates_and_revokes_on_theft()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l62_ext_vuln_get_invoice"
 lesson = "02-authorization-idor-and-data-exposure.md"
 needles = ["async fn get_invoice(", "INVOICES.iter().find(", "ثغرة IDOR"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l62_ext_fetch_invoice"
@@ -394,18 +358,12 @@ module = "l62b_ext_vuln_delete_deployment"
 lesson = "02b-rbac-abac-rebac-and-policy-engines.md"
 needles = ["async fn delete_deployment(", "deleted deployment {deploy_id}"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l63_ext_vuln_transfer_funds"
 lesson = "03-csrf-clickjacking-cors-and-cswsh.md"
 needles = ["async fn transfer_funds(", "remaining balance=$", "ثغرة CSRF"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l63_ext_strict_cors_layer"
@@ -418,9 +376,6 @@ module = "l64_ext_vuln_list_and_upload"
 lesson = "04-injection-xss-file-upload-and-parsing.md"
 needles = ["async fn list_items(", "async fn upload_avatar(", "ثغرة SQLi"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l64_ext_linear_regex"
@@ -433,81 +388,54 @@ module = "l65_ext_vuln_webhook_preview"
 lesson = "05-protocol-ssrf-and-request-smuggling.md"
 needles = ["async fn vulnerable_webhook_preview(", "169.254.169.254"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65_ext_webhook_target_test"
 lesson = "05-protocol-ssrf-and-request-smuggling.md"
 needles = ["fn webhook_target_rejects_legacy_ip_and_localhost()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l65_ext_protocol_smuggling_test"
 lesson = "05-protocol-ssrf-and-request-smuggling.md"
 needles = ["fn protocol_smuggling_guards_reject_h1_and_h2_desync()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l65b_ext_vuln_account_page"
 lesson = "05b-cache-poisoning-and-race-conditions.md"
 needles = ["async fn vulnerable_account_page(", "x-forwarded-host"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65b_ext_cache_key_test"
 lesson = "05b-cache-poisoning-and-race-conditions.md"
 needles = ["fn cache_key_rejects_deception_and_double_encoding()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l65c_ext_vuln_login_redirect"
 lesson = "05c-routing-webhooks-and-graphql-security.md"
 needles = ["async fn vulnerable_login_redirect(", "x-next-path"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65c_ext_webhook_verifier_test"
 lesson = "05c-routing-webhooks-and-graphql-security.md"
 needles = ["fn webhook_verifier_enforces_internal_hmac_and_replay()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l65c_ext_graphql_budget_test"
 lesson = "05c-routing-webhooks-and-graphql-security.md"
 needles = ["fn graphql_budget_rejects_depth_31_aliases_and_introspection()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]", ""],
-]
 
 [[snippet]]
 module = "l66_ext_vuln_route_gate"
 lesson = "06-infrastructure-dos-and-patch-bypass.md"
 needles = ["async fn vulnerable_route_gate(", "LEAKED INTERNAL /metrics"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l66_ext_bounded_blocking_executor"
@@ -520,18 +448,12 @@ module = "l67_ext_vuln_tenant_gate"
 lesson = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
 needles = ["async fn vulnerable_tenant_gate(", "LEAKED tenant="]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65_safe_webhook_preview"
 lesson = "05-protocol-ssrf-and-request-smuggling.md"
 needles = ["async fn safe_webhook_preview("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65_is_safe_h2_pair"
@@ -563,9 +485,7 @@ module = "l65_pinned_public_endpoint"
 lesson = "05-protocol-ssrf-and-request-smuggling.md"
 needles = ["mod ssrf_pin", "pub struct PinnedPublicEndpoint {"]
 auto_pub_crate = true
-replacements = [
-  ["fn main() {", "pub(crate) fn run() {"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l65_chunked_body_iter"
@@ -602,9 +522,6 @@ module = "l65b_safe_account_page"
 lesson = "05b-cache-poisoning-and-race-conditions.md"
 needles = ["async fn safe_account_page("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65b_canonicalize_query_full"
@@ -695,9 +612,6 @@ module = "l65c_safe_login_redirect"
 lesson = "05c-routing-webhooks-and-graphql-security.md"
 needles = ["async fn safe_login_redirect("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l65c_webhook_guard"
@@ -753,9 +667,6 @@ module = "l66_safe_route_gate"
 lesson = "06-infrastructure-dos-and-patch-bypass.md"
 needles = ["async fn safe_route_gate("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l66_hardened_upload_router"
@@ -800,9 +711,6 @@ module = "l67_safe_tenant_gate"
 lesson = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
 needles = ["async fn safe_tenant_gate("]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l67_release_proofs"

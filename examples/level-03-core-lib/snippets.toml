@@ -60,10 +60,7 @@ run_from = "let reader ="
 module = "l35_ext_bounded_io_primitives"
 lesson = "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md"
 needles = ["fn bounded_io_primitives_demo()"]
-replacements = [
-  ["#[test]\nfn bounded_io_primitives_demo()", "pub(crate) fn bounded_io_primitives_demo() -> usize"],
-  ["assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());", "assert!(read_to_end_bounded(&b\"123456\"[..], 4).is_err());\n    lines.len()"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l35_filter_zero_alloc"
@@ -427,18 +424,12 @@ module = "l33_fake_clock_boundary"
 lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
 needles = ["struct FakeClock(u64);", "fn token_valid_before_boundary()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\n", ""],
-]
 
 [[snippet]]
 module = "l33_mem_store_trait"
 lesson = "level-03-tooling-errors-testing-macros/03-testing-and-documentation.md"
 needles = ["trait Store {", "fn get_or_zero("]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\n", ""],
-]
 
 [[snippet]]
 module = "l34_flag_spec_muncher"
@@ -493,9 +484,6 @@ module = "pj03_ext_subtle_rejects_cross_tenant_idor"
 lesson = "principal-judgment/03-principal-code-review.md"
 needles = ["enum TenantDocError {", "fn rejects_cross_tenant_idor()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\n", ""],
-]
 
 [[snippet]]
 module = "pj06_bounded_cap"
@@ -510,9 +498,6 @@ module = "pj06_circuit_breaker"
 lesson = "principal-judgment/06-load-balancing-and-traffic-management.md"
 needles = ["enum CircuitBreaker {", "fn transition_breaker("]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\n", ""],
-]
 
 [[snippet]]
 module = "pj07_little_mm1"

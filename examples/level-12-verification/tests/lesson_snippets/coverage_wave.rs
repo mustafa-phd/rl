@@ -2,11 +2,9 @@ use super::*;
 
 #[test]
 fn l121_l124_l125_shrinker_ring_model_session_and_capstone_snippets() {
-    let (minimal, output) = l121_endian_shrinker::run();
-    assert_eq!(minimal, 1);
     assert_eq!(
-        output,
-        "pass=0, fail=1000 -> shrunk minimal counterexample=1"
+        l121_endian_shrinker::run_captured(),
+        vec!["pass=0, fail=1000 -> shrunk minimal counterexample=1"]
     );
 
     let (ring_len, model_len, next_val) = l121_ring_model_check::run();

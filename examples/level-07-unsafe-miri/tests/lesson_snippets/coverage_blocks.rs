@@ -24,7 +24,10 @@ fn l71_and_l72_newly_wired_snippets_verify_nonnull_pin_and_send_sync() {
 
 #[test]
 fn l73_l74_and_l76_newly_wired_snippets_verify_ffi_alloc_and_rust2024() {
-    assert_eq!(l73_packet_meta_main::main(), (0, "rust-ffi".to_string()));
+    assert_eq!(
+        l73_packet_meta_main::run_captured(),
+        vec!["status=0, text=rust-ffi"]
+    );
     assert_eq!(l73_extern_libc_abs::run(), 7);
 
     l73_ffi_invoke_callback_demo::run();
@@ -66,7 +69,10 @@ fn l73_l74_and_l76_newly_wired_snippets_verify_ffi_alloc_and_rust2024() {
     // SAFETY: `ptr` was allocated by `alloc_aligned64::<u64>()` with matching `layout`.
     unsafe { dealloc(ptr.as_ptr().cast::<u8>(), layout) };
 
-    assert_eq!(l76_export_name_clamp_pct::main(), (140, 100));
+    assert_eq!(
+        l76_export_name_clamp_pct::run_captured(),
+        vec!["input=140, clamped=100"]
+    );
     assert_eq!(l76_export_name_clamp_pct::clamp_impl(-5), 0);
     assert_eq!(l76_export_name_clamp_pct::clamp_impl(55), 55);
 

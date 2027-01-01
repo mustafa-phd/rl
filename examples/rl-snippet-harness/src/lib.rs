@@ -12,16 +12,32 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod attributes;
+mod extract;
 mod lexer;
 mod manifest;
+mod standalone;
 mod visibility;
 
+pub use attributes::{
+    ExtractedAttributes, detect_and_strip_no_mangle_for_in_process, extract_inner_attributes,
+    is_forbidden_attr_strip_target, rewrite_main_entrypoint, strip_entry_attributes,
+};
+use extract::extract_first_rust_block_str;
+pub use extract::{
+    extract_first_rust_block_by_needle, extract_first_rust_block_by_needle_str, extract_rust_block,
+    extract_rust_block_by_needle, extract_rust_block_by_needle_str, extract_rust_block_str,
+    read_lesson, read_lesson_with_rerun,
+};
 pub use manifest::{
     ManifestSnippetSpec, ManifestWrapper, SnippetManifest, emit_snippet_modules_from_manifest,
     parse_snippet_manifest,
+};
+pub use standalone::{
+    assert_std_snippet_compile_fails, capture_stdout, record_stdout_line, verify_standalone_crate,
+    verify_standalone_crate_result,
 };
 pub use visibility::{hoist_macro_exports_for_include, promote_pub_crate};
 
@@ -45,128 +61,6 @@ fn unique_temp_dir(prefix: &str, tag: &str) -> PathBuf {
 /// يصدر توجيه `cargo::rerun-if-changed=` بصيغة Cargo الحديثة لمسار معطى.
 pub fn emit_rerun_if_changed(path: impl AsRef<Path>) {
     println!("cargo::rerun-if-changed={}", path.as_ref().display());
-}
-
-/// يقرأ ملف درس من `lessons_dir` ويصدر `cargo::rerun-if-changed=` تلقائيًا.
-pub fn read_lesson_with_rerun(lessons_dir: &Path, file_name: &str) -> String {
-    let path = lessons_dir.join(file_name);
-    emit_rerun_if_changed(&path);
-    fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "rl-snippet-harness: failed to read {}: {err}",
-            path.display()
-        )
-    })
-}
-
-/// يقرأ ملف درس أثناء الاختبارات دون إصدار توجيهات `cargo::`.
-pub fn read_lesson(lessons_dir: &Path, file_name: &str) -> String {
-    let path = lessons_dir.join(file_name);
-    fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "rl-snippet-harness: failed to read {}: {err}",
-            path.display()
-        )
-    })
-}
-
-/// يمسح كتل ` ```rust ` و` ```rust,lib ` داخل `md` عبر إزاحات بايت صفرية التخصيص
-/// ويستدعي `on_block` لكل كتلة مغلقة بشريحة `&'a str` مستعارة مباشرةً من `md`.
-fn visit_rust_blocks<'a>(md: &'a str, mut on_block: impl FnMut(&'a str) -> bool) {
-    let bytes = md.as_bytes();
-    let mut cursor = 0usize;
-    let mut block_start: Option<usize> = None;
-
-    while cursor < bytes.len() {
-        let line_start = cursor;
-        let next_nl = bytes[cursor..].iter().position(|&b| b == b'\n');
-        let (line_end, next_cursor) = match next_nl {
-            Some(rel) => (cursor + rel, cursor + rel + 1),
-            None => (bytes.len(), bytes.len()),
-        };
-        let trimmed = md[line_start..line_end].trim();
-        if let Some(start) = block_start {
-            if trimmed == "```" {
-                let block = &md[start..line_start];
-                block_start = None;
-                if !on_block(block) {
-                    return;
-                }
-            }
-        } else if matches!(trimmed, "```rust" | "```rust,lib") {
-            block_start = Some(next_cursor);
-        }
-        cursor = next_cursor;
-    }
-}
-
-/// يستخرج شريحة `&'a str` صفرية التخصيص لكتلة ` ```rust ` أو ` ```rust,lib ` وحيدة تحتوي على
-/// جميع `required_needles` مباشرةً من `md`.
-///
-/// يفشل صراحةً (`panic!`) إذا لم تطابق أي كتلة، أو إذا طابقت أكثر من كتلة (غموض).
-pub fn extract_rust_block_str<'a>(md: &'a str, required_needles: &[&str], label: &str) -> &'a str {
-    assert!(
-        !required_needles.is_empty(),
-        "rl-snippet-harness: required_needles must not be empty for `{label}`"
-    );
-
-    let mut matched: Option<&'a str> = None;
-    let mut match_count = 0usize;
-    visit_rust_blocks(md, |block| {
-        if required_needles.iter().all(|needle| block.contains(needle)) {
-            match_count += 1;
-            if matched.is_none() {
-                matched = Some(block);
-            }
-        }
-        true
-    });
-
-    match match_count {
-        0 => panic!("rl-snippet-harness: missing ```rust block for `{label}`"),
-        1 => matched.expect("matched block present when match_count == 1"),
-        n => {
-            panic!("rl-snippet-harness: ambiguous ```rust block for `{label}`: matched {n} blocks")
-        }
-    }
-}
-
-/// اختصار صفري التخصيص لاستخراج كتلة وحيدة بإبرة بحث واحدة (يرفض الغموض إذا طابقت أكثر من كتلة).
-pub fn extract_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a str {
-    extract_rust_block_str(md, &[needle], needle)
-}
-
-/// يستخرج شريحة `&'a str` صفرية التخصيص لأول كتلة ` ```rust ` أو ` ```rust,lib ` تحتوي على `needle`.
-pub fn extract_first_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a str {
-    let mut found: Option<&'a str> = None;
-    visit_rust_blocks(md, |block| {
-        if block.contains(needle) {
-            found = Some(block);
-            return false;
-        }
-        true
-    });
-    found.unwrap_or_else(|| {
-        panic!("rl-snippet-harness: missing ```rust block containing `{needle}`")
-    })
-}
-
-/// يستخرج كتلة ` ```rust ` أو ` ```rust,lib ` وحيدة تحتوي على جميع `required_needles`.
-///
-/// يفشل صراحةً (`panic!`) إذا لم تطابق أي كتلة، أو إذا طابقت أكثر من كتلة (غموض).
-pub fn extract_rust_block(md: &str, required_needles: &[&str], label: &str) -> String {
-    extract_rust_block_str(md, required_needles, label).to_owned()
-}
-
-/// اختصار لاستخراج كتلة وحيدة بإبرة بحث واحدة (يرفض الغموض إذا طابقت أكثر من كتلة).
-pub fn extract_rust_block_by_needle(md: &str, needle: &str) -> String {
-    extract_rust_block_by_needle_str(md, needle).to_owned()
-}
-
-/// يستخرج أول كتلة ` ```rust ` أو ` ```rust,lib ` تحتوي على `needle` (لتوافق المستدعين الذين
-/// يتوقعون أول ظهور عند وجود كتلة قابلة للاختراق تليها كتلة محصّنة في الدرس نفسه).
-pub fn extract_first_rust_block_by_needle(md: &str, needle: &str) -> String {
-    extract_first_rust_block_by_needle_str(md, needle).to_owned()
 }
 
 /// يقتطع ذيل `#[tokio::main]` وما بعده إن وُجد لتحويل مقتطف تنفيذي إلى وحدة قابلة للاختبار.
@@ -238,27 +132,6 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn extract_first_rust_block_str<'a>(
-    md: &'a str,
-    required_needles: &[&str],
-    label: &str,
-) -> &'a str {
-    assert!(
-        !required_needles.is_empty(),
-        "rl-snippet-harness: required_needles must not be empty for `{label}`"
-    );
-
-    let mut found: Option<&'a str> = None;
-    visit_rust_blocks(md, |block| {
-        if required_needles.iter().all(|needle| block.contains(needle)) {
-            found = Some(block);
-            return false;
-        }
-        true
-    });
-    found.unwrap_or_else(|| panic!("rl-snippet-harness: missing ```rust block for `{label}`"))
-}
-
 fn apply_wrapper_with_promotion(
     source: String,
     wrapper: SnippetWrapper<'_>,
@@ -309,6 +182,9 @@ pub struct SnippetSpec<'a> {
     pub replacements: &'a [(&'a str, &'a str)],
     pub wrapper: SnippetWrapper<'a>,
     pub first_match: bool,
+    pub entrypoint: Option<&'a str>,
+    pub capture_stdout: bool,
+    pub standalone: Option<bool>,
 }
 
 impl<'a> SnippetSpec<'a> {
@@ -327,6 +203,9 @@ impl<'a> SnippetSpec<'a> {
             replacements: &[],
             wrapper: SnippetWrapper::Module,
             first_match: false,
+            entrypoint: None,
+            capture_stdout: false,
+            standalone: None,
         }
     }
 
@@ -386,6 +265,24 @@ impl<'a> SnippetSpec<'a> {
         self.first_match = true;
         self
     }
+
+    /// يعيد تسمية دالة `fn main` العليا إلى `name` برؤية `pub(crate)` دون استبدال نصي هش.
+    pub const fn with_entrypoint(mut self, name: &'a str) -> Self {
+        self.entrypoint = Some(name);
+        self
+    }
+
+    /// يفعّل التقاط مخرجات `println!` داخل الوحدة عبر ماكرو محلي وتوليد دالة `run_captured()`.
+    pub const fn with_capture_stdout(mut self) -> Self {
+        self.capture_stdout = true;
+        self
+    }
+
+    /// يحدّد صراحةً ما إذا كان المقتطف سيُتحقّق منه كحزمة Rust 2024 مستقلة عبر `rustc`.
+    pub const fn with_standalone(mut self, enabled: bool) -> Self {
+        self.standalone = Some(enabled);
+        self
+    }
 }
 
 /// يكتب ملف وحدة واحدًا داخل `out_dir`.
@@ -408,6 +305,14 @@ fn emit_single_snippet(
     idx: usize,
     spec: SnippetSpec<'_>,
 ) {
+    for &(from, to) in spec.replacements {
+        if let Some(reason) = is_forbidden_attr_strip_target(from, to) {
+            panic!(
+                "rl-snippet-harness: forbidden replacement in `{}` ({reason}): `{from}` -> `{to}`",
+                spec.module_name
+            );
+        }
+    }
     let md = lesson_cache
         .entry(spec.lesson_file.to_owned())
         .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file));
@@ -423,30 +328,81 @@ fn emit_single_snippet(
         raw.to_owned()
     };
     let transformed = apply_replacements(body, spec.replacements);
-    let wrapped = apply_wrapper_with_promotion(
-        transformed,
-        spec.wrapper,
-        spec.auto_pub_crate,
-        spec.module_name,
-    );
-    let (final_source, hoisted_macros) = if matches!(
-        spec.wrapper,
-        SnippetWrapper::Module | SnippetWrapper::ModuleAndRunFrom(_)
-    ) {
-        hoist_macro_exports_for_include(&wrapped)
+    let extracted = extract_inner_attributes(&transformed);
+    let (in_proc_no_mangle, has_no_mangle) =
+        detect_and_strip_no_mangle_for_in_process(&extracted.body);
+    let run_standalone = spec.wrapper != SnippetWrapper::RawOnly
+        && spec.standalone.unwrap_or(
+            (extracted.has_no_std || has_no_mangle) && !attributes::is_external_crate_snippet(raw),
+        );
+    if run_standalone {
+        let standalone_src =
+            standalone::build_standalone_source(raw, spec.wrapper, spec.module_name);
+        let standalone_file = format!("{}.standalone.rs", spec.module_name);
+        write_module(out_dir, &standalone_file, &standalone_src);
+    }
+
+    let (final_source, hoisted_macros) = if spec.wrapper == SnippetWrapper::RawOnly {
+        (transformed, Vec::new())
     } else {
-        (wrapped, Vec::new())
+        let stripped_entry = strip_entry_attributes(&in_proc_no_mangle, true, true);
+        let (after_entry, has_main, main_is_async) =
+            rewrite_main_entrypoint(&stripped_entry, spec.entrypoint, spec.capture_stdout);
+        let wrapped = apply_wrapper_with_promotion(
+            after_entry,
+            spec.wrapper,
+            spec.auto_pub_crate,
+            spec.module_name,
+        );
+        let (hoisted_src, macros) = if matches!(
+            spec.wrapper,
+            SnippetWrapper::Module | SnippetWrapper::ModuleAndRunFrom(_)
+        ) {
+            hoist_macro_exports_for_include(&wrapped)
+        } else {
+            (wrapped, Vec::new())
+        };
+        let captured_src = if spec.capture_stdout {
+            standalone::inject_stdout_capture(
+                &hoisted_src,
+                spec.wrapper,
+                spec.entrypoint,
+                has_main,
+                main_is_async,
+            )
+        } else {
+            hoisted_src
+        };
+        (captured_src, macros)
     };
     let file_name = format!("{}.rs", spec.module_name);
     write_module(out_dir, &file_name, &final_source);
 
     if spec.wrapper != SnippetWrapper::RawOnly {
-        index_file.push_str("#[allow(dead_code, unused_imports, unused_variables, clippy::all)]\n");
+        index_file.push_str(
+            "#[allow(dead_code, unused_imports, unused_variables, unexpected_cfgs, clippy::all)]\n",
+        );
         index_file.push_str("mod ");
         index_file.push_str(spec.module_name);
-        index_file.push_str(" {\n    include!(concat!(env!(\"OUT_DIR\"), \"/");
+        index_file.push_str(" {\n");
+        for attr in &extracted.hoisted_module_attrs {
+            index_file.push_str("    ");
+            index_file.push_str(attr);
+            index_file.push('\n');
+        }
+        index_file.push_str("    include!(concat!(env!(\"OUT_DIR\"), \"/");
         index_file.push_str(&file_name);
-        index_file.push_str("\"));\n}\n");
+        index_file.push_str("\"));\n");
+        if run_standalone {
+            index_file.push_str("    #[test]\n");
+            index_file.push_str("    fn __rl_verify_standalone_crate() {\n");
+            index_file.push_str("        ::rl_snippet_harness::verify_standalone_crate(\"");
+            index_file.push_str(spec.module_name);
+            index_file.push_str("\", include_str!(concat!(env!(\"OUT_DIR\"), \"/");
+            index_file.push_str(spec.module_name);
+            index_file.push_str(".standalone.rs\")), &[]);\n    }\n");
+        }
+        index_file.push_str("}\n");
         for macro_name in &hoisted_macros {
             index_file.push_str("#[allow(unused_imports)]\npub(crate) use ");
             index_file.push_str(spec.module_name);
@@ -538,6 +494,9 @@ pub(crate) fn emit_manifest_specs(
             replacements: &repl_refs,
             wrapper,
             first_match: spec.first_match(),
+            entrypoint: spec.entrypoint(),
+            capture_stdout: spec.capture_stdout(),
+            standalone: spec.standalone(),
         };
         emit_single_snippet(
             lessons_dir,
@@ -553,40 +512,4 @@ pub(crate) fn emit_manifest_specs(
     manifest.push_str("\n  ]\n}\n");
     write_module(out_dir, "lesson_snippets_gen.rs", &index_file);
     write_module(out_dir, "lesson_snippets_manifest.json", &manifest);
-}
-
-/// يتحقق من فشل ترجمة مقتطف `std` (مثل محاولة تجاوز نوع خاص) مع فحص رمز الخطأ الاختياري.
-pub fn assert_std_snippet_compile_fails(
-    tag: &str,
-    snippet: &str,
-    extra_forged: &str,
-    expected_code: Option<&str>,
-) {
-    let dir = unique_temp_dir("rl_snip_cf", tag);
-    fs::create_dir_all(&dir).expect("create compile-fail temp dir");
-    let src = dir.join("main.rs");
-    let bin = dir.join("runner");
-    let wrapped = format!("fn main() {{\n{snippet}\n{extra_forged}\n}}\n");
-    fs::write(&src, wrapped).expect("write compile-fail main.rs");
-
-    let compile = Command::new("rustc")
-        .args(["--edition=2024"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .expect("rustc must run");
-    let _ = fs::remove_dir_all(&dir);
-    let stderr = String::from_utf8_lossy(&compile.stderr);
-    assert!(
-        !compile.status.success(),
-        "snippet `{tag}` unexpectedly compiled forged bypass!"
-    );
-    if let Some(code) = expected_code {
-        let needle = format!("error[{code}]");
-        assert!(
-            stderr.contains(&needle),
-            "snippet `{tag}` failed to compile, but stderr did not contain `{needle}`:\n{stderr}"
-        );
-    }
 }

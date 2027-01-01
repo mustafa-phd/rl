@@ -611,12 +611,8 @@ return_ty = "String"
 module = "l22_log_if_present"
 lesson = "02-generics-and-trait-bounds.md"
 needles = ["fn log_if_present<T, U>(first: &T, second: Option<U>)"]
-wrapper = "run_fn_return"
-return_expr = "super::extra::take_l2_lines()"
-return_ty = "Vec<String>"
-replacements = [
-  ["println!(\"first={first} | second={second:?}\");", "super::extra::record_l2_line(format!(\"first={first} | second={second:?}\"));"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l22_config_error_from"
@@ -681,9 +677,7 @@ needles = ["struct Guard(&'static str);", "drop(first);"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let first = Guard(\"first\");"
-replacements = [
-  ["println!(\"drop {}\", self.0);", "super::extra::record_l2_line(format!(\"drop {}\", self.0));"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l24_tree_weak_parent_node"
@@ -697,14 +691,8 @@ return_ty = "&'static str"
 module = "l24_rc_strong_count_scope"
 lesson = "04-smart-pointers-and-interior-mutability.md"
 needles = ["let shared = std::rc::Rc::new(10);", "std::rc::Rc::strong_count(&shared)"]
-wrapper = "run_fn_return"
-return_expr = "super::extra::take_l2_lines()"
-return_ty = "Vec<String>"
-replacements = [
-  ["println!(\"1) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"1) {}\", std::rc::Rc::strong_count(&shared)));"],
-  ["println!(\"2) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"2) {}\", std::rc::Rc::strong_count(&shared)));"],
-  ["println!(\"3) {}\", std::rc::Rc::strong_count(&shared));", "super::extra::record_l2_line(format!(\"3) {}\", std::rc::Rc::strong_count(&shared)));"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l25_vecn_array_from_fn"
@@ -718,12 +706,8 @@ return_ty = "[f64; 2]"
 module = "l25_disjoint_closure_capture"
 lesson = "05-iterators-and-closures.md"
 needles = ["let read_port = || cfg.port;", "let mut inc_copy = move ||"]
-wrapper = "run_fn_return"
-return_expr = "out"
-return_ty = "String"
-replacements = [
-  ["println!(\"inc={} | orig_count={count} | host={} port={}\", inc_copy(), cfg.host, read_port());", "let out = format!(\"inc={} | orig_count={count} | host={} port={}\", inc_copy(), cfg.host, read_port());"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l25_hrtb_transform_local"

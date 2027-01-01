@@ -146,8 +146,8 @@ fn l53_and_l53b_newly_wired_snippets_enforce_auth_and_api_key_rules() {
     assert!(!pol.verify_callback("s", "n", "iss", "aud", 400));
 
     assert_eq!(
-        l53_refresh_token_rotation::run(),
-        "invalid_token | rotated | reuse_detected_revoked_all"
+        l53_refresh_token_rotation::run_captured(),
+        vec!["invalid_token | rotated | reuse_detected_revoked_all"]
     );
 
     l53b_parse_key_env_prefix::run();

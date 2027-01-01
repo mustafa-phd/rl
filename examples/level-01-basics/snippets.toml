@@ -422,23 +422,15 @@ module = "l11_hello_rust"
 lesson = "01-cargo-variables-and-types.md"
 needles = ["println!(\"Hello, Rust!\");"]
 first_match = true
-wrapper = "run_fn_return"
-return_expr = "out"
-return_ty = "String"
-replacements = [
-  ["println!(\"Hello, Rust!\");", "let out = format!(\"Hello, Rust!\");"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l11_let_count"
 lesson = "01-cargo-variables-and-types.md"
 needles = ["let count = 5;", "println!(\"count = {count}\");"]
-wrapper = "run_fn_return"
-return_expr = "(count, out)"
-return_ty = "(i32, String)"
-replacements = [
-  ["println!(\"count = {count}\");", "let out = format!(\"count = {count}\");"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l11_scope_shadow_narrow_cast"
@@ -453,10 +445,7 @@ module = "l11_hello_main"
 lesson = "01-cargo-variables-and-types.md"
 needles = ["fn main() {", "println!(\"Hello, Rust!\");"]
 wrapper = "module"
-replacements = [
-  ["fn main() {", "pub(crate) fn run_main() -> String {"],
-  ["println!(\"Hello, Rust!\");", "format!(\"Hello, Rust!\")"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l12_never_continue_sum"

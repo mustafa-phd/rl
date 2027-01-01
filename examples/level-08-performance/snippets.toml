@@ -8,9 +8,6 @@ needles = ["fn unique_sets_touched("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!(unique_sets_touched("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l81_transpose_tiled"
@@ -19,9 +16,6 @@ needles = ["fn transpose_tiled("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let src: Vec<u32> ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l81_aligned_ring_desc"
@@ -30,9 +24,6 @@ needles = ["struct AlignedRingDesc"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let desc = AlignedRingDesc"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l82_median_ns"
@@ -41,9 +32,6 @@ needles = ["fn median_ns<"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let data: Vec<u64> ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l82_p99_latency_ns"
@@ -65,9 +53,6 @@ needles = ["fn push_str(&mut self, text: &str)"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut key = StackBuf"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l83_sum_u64_ilp4"
@@ -76,9 +61,6 @@ needles = ["fn sum_u64_ilp4("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let data: Vec<u64> ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l83_next_aligned_range"
@@ -87,9 +69,6 @@ needles = ["fn next_aligned_range<T>("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let buf = [0u8; 64];"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l83_ext_demo_bump_arena"
@@ -104,9 +83,6 @@ needles = ["fn dot_product_auto_simd("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let dot = dot_product_auto_simd("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l84_xor_slices_fast"
@@ -115,9 +91,6 @@ needles = ["fn xor_slices_fast("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut buf = [0xAAu8; 19];"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l84_add_chunks8"
@@ -126,9 +99,6 @@ needles = ["fn add_chunks8("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut out = [-1i32; 16];"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_byte_lane_mask_u64"
@@ -137,9 +107,6 @@ needles = ["fn byte_lane_mask_u64("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut prev_cr = 0u8;"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_compute_escaped_mask_u64"
@@ -148,9 +115,6 @@ needles = ["fn compute_escaped_mask_u64("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut carry = 0u64;"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_prefix_xor_u64"
@@ -159,9 +123,6 @@ needles = ["fn prefix_xor_u64("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let quotes ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_cdata_end_mask"
@@ -170,9 +131,6 @@ needles = ["fn cdata_end_mask("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut carry = 0u64;"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_crlf_positions"
@@ -232,18 +190,12 @@ module = "l85_ext_scanner_forbid_unsafe"
 lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
 needles = ["fn scanner_runs_under_forbid_unsafe()"]
 auto_pub_crate = true
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l81_padded_vs_compact_header"
 lesson = "01-memory-layout-and-cache-locality.md"
 needles = ["struct PaddedHeader {", "struct CompactHeader {"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (usize, usize)"],
-  ["println!(\"C={}B, Rust={}B\", size_of::<PaddedHeader>(), size_of::<CompactHeader>());", "(size_of::<PaddedHeader>(), size_of::<CompactHeader>())"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l81_loose_vs_auto_ring_desc"
@@ -252,19 +204,12 @@ needles = ["struct LooseRingDesc {", "struct AutoRingDesc {"]
 wrapper = "run_fn_return"
 return_expr = "(size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>(), queue_id.0)"
 return_ty = "(usize, usize, u32)"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l82_black_box_wrapping_sum"
 lesson = "02-profiling-and-benchmarking.md"
 needles = ["let total = black_box(&data)", "let elapsed = start.elapsed();"]
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ["fn main()", "pub(crate) fn main() -> u64"],
-  ["println!(\"result={result}, elapsed={elapsed:?}\");", "println!(\"result={result}, elapsed={elapsed:?}\");\n    result"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l82_ext_criterion_sum_squares"
@@ -276,11 +221,7 @@ auto_pub_crate = true
 module = "l83_scratch_buffer_reuse"
 lesson = "03-zero-allocation-and-hot-paths.md"
 needles = ["let mut scratch = String::with_capacity(32);", "for id in [7u32, 42, 108]"]
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ["fn main()", "pub(crate) fn main() -> (usize, usize)"],
-  ["println!(\"total_bytes={total_bytes}, cap={}\", scratch.capacity());", "(total_bytes, scratch.capacity())"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l83_check_line_len"
@@ -319,19 +260,12 @@ needles = ["fn append_csv(buf: &mut String, items: &[u32])"]
 wrapper = "run_fn_return"
 return_expr = "(buf.capacity() == initial_cap, buf)"
 return_ty = "(bool, String)"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l84_as_chunks_autovec"
 lesson = "04-simd-vectorization-and-intrinsics.md"
 needles = ["let (lhs_chunks, lhs_tail) = lhs.as_chunks::<8>();"]
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-  ["fn main()", "pub(crate) fn main() -> [i32; 10]"],
-  ["println!(\"first4={:?}, tail={:?}\", &out[..4], &out[8..]);", "out"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l84_as_chunks_4"
@@ -345,10 +279,7 @@ return_ty = "(usize, Vec<u32>)"
 module = "l85_swar_commas_in_word"
 lesson = "05-simd-parsers-bitmasks-and-branchless-scanners.md"
 needles = ["let word = u64::from_le_bytes(*b\"[1,-2,3]\");"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> Vec<u32>"],
-  ["println!(\"commas_at={hits:?}\");", "hits"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l85_crlf_mask_lines"
@@ -357,9 +288,6 @@ needles = ["let hdrs = b\"Host: a\\r\\nOk: 1\\r\\n\";"]
 wrapper = "run_fn_return"
 return_expr = "lines.len()"
 return_ty = "usize"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_classify_struct_64_portable"
@@ -368,9 +296,6 @@ needles = ["fn classify_struct_64_portable(block: &[u8; 64]) -> u64"]
 wrapper = "run_fn_return"
 return_expr = "classify_struct_64_portable(&block)"
 return_ty = "u64"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_utf8_word_boundaries"
@@ -379,9 +304,6 @@ needles = ["let input = \"مرحبا 2026!\".as_bytes();"]
 wrapper = "run_fn_return"
 return_expr = "cuts"
 return_ty = "Vec<usize>"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l85_first_colon_before_cr"
@@ -390,9 +312,6 @@ needles = ["fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize>"]
 wrapper = "run_fn_return"
 return_expr = "(first_colon_before_cr(*b\"Host:a\\r\\n\"), first_colon_before_cr(*b\"OK\\r\\nK:v \"))"
 return_ty = "(Option<usize>, Option<usize>)"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l81_audit_footer_packed"
@@ -409,9 +328,6 @@ needles = ["struct DmaDescRaw {", "struct DmaDescCompact {"]
 wrapper = "run_fn_return"
 return_expr = "(size_of::<DmaDescRaw>(), size_of::<DmaDescCompact>())"
 return_ty = "(usize, usize)"
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l82_ext_dhat_profile_heap"
@@ -426,9 +342,6 @@ needles = ["fn format_batch(ids: &[u32]) -> usize"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert_eq!(format_batch("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l83_secure_zeroize_volatile"
@@ -494,15 +407,9 @@ needles = ["const B1H: [u8; 16]", "fn validate_utf8_3lut(input: &[u8]) -> bool"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert!(validate_utf8_3lut("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l83_ext_compact_str_zero_copy"
 lesson = "03-zero-allocation-and-hot-paths.md"
 needles = ["use compact_str::CompactString;", "fn demo_zero_copy_ecosystem()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\n", ""],
-]

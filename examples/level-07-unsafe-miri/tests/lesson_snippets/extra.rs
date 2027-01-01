@@ -13,7 +13,10 @@ fn l7_extra_unsafe_ffi_and_miri_snippets() {
     assert_eq!(l71_dangling_empty_and_zst::run(), 0);
 
     // 02: aliasing & strict provenance
-    assert_eq!(l72_unsafe_cell_interior::main(), (10, 15));
+    assert_eq!(
+        l72_unsafe_cell_interior::run_captured(),
+        vec!["before=10, after=15"]
+    );
     assert_eq!(l72_aligned_node_strict_provenance::run(), (0b101, 0xCAFE));
     assert_eq!(l72_raw_pair_swap_fields::run(), (9, 1));
 
@@ -67,7 +70,10 @@ fn l7_extra_unsafe_ffi_and_miri_snippets() {
     );
 
     // 04: allocators & unwind safety
-    assert_eq!(l74_alloc_dealloc_layout::main(), (42, 0x1337));
+    assert_eq!(
+        l74_alloc_dealloc_layout::run_captured(),
+        vec!["stack=42, heap=0x1337"]
+    );
     assert_eq!(l74_stage_guard_uninit_drop::run(), (String::from("ok"), 7));
     assert_eq!(l74_cleanup_flag_unwind::run(), (true, 1));
 

@@ -66,18 +66,6 @@ fn l2_extra_snippets_behavior() {
     assert_eq!(l27_borrow_str_lookup::run(), Some(8443));
 }
 
-thread_local! {
-    static L2_CAPTURED_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub(super) fn record_l2_line(line: String) {
-    L2_CAPTURED_LINES.with(|buf| buf.borrow_mut().push(line));
-}
-
-pub(super) fn take_l2_lines() -> Vec<String> {
-    L2_CAPTURED_LINES.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
-}
-
 #[test]
 fn l2_domain_01_to_03_full_coverage() {
     assert_eq!(l21_endpoint_describe::run(), "127.0.0.1:443");
@@ -95,9 +83,8 @@ fn l2_domain_01_to_03_full_coverage() {
     );
     assert_eq!(l21_packet_ref_mut_match::run(), "not-found!");
 
-    let _ = take_l2_lines();
     assert_eq!(
-        l22_log_if_present::run(),
+        l22_log_if_present::run_captured(),
         vec![String::from("first=node-1 | second=Some(404)")]
     );
 
@@ -134,21 +121,20 @@ fn l2_domain_01_to_03_full_coverage() {
 fn l2_domain_04_to_07_full_coverage() {
     assert_eq!(l24_box_dyn_rule_vec::run(), ("allow", "deny-root"));
 
-    let _ = take_l2_lines();
-    l24_guard_drop_order::run();
     assert_eq!(
-        take_l2_lines(),
+        l24_guard_drop_order::run_captured(),
         vec![String::from("drop first"), String::from("drop second")]
     );
-    let extra_guard = l24_guard_drop_order::Guard("extra");
-    assert_eq!(extra_guard.0, "extra");
-    drop(extra_guard);
-    assert_eq!(take_l2_lines(), vec![String::from("drop extra")]);
+    let (_, extra_drop_lines) = rl_snippet_harness::capture_stdout(|| {
+        let extra_guard = l24_guard_drop_order::Guard("extra");
+        assert_eq!(extra_guard.0, "extra");
+        drop(extra_guard);
+    });
+    assert_eq!(extra_drop_lines, vec![String::from("drop extra")]);
 
     assert_eq!(l24_tree_weak_parent_node::run(), "root");
-    let _ = take_l2_lines();
     assert_eq!(
-        l24_rc_strong_count_scope::run(),
+        l24_rc_strong_count_scope::run_captured(),
         vec![
             String::from("1) 1"),
             String::from("2) 2"),
@@ -158,8 +144,10 @@ fn l2_domain_04_to_07_full_coverage() {
 
     assert_eq!(l25_vecn_array_from_fn::run(), [4.0, 6.0]);
     assert_eq!(
-        l25_disjoint_closure_capture::run(),
-        "inc=1 | orig_count=0 | host=127.0.0.1:tls port=8080"
+        l25_disjoint_closure_capture::run_captured(),
+        vec![String::from(
+            "inc=1 | orig_count=0 | host=127.0.0.1:tls port=8080"
+        )]
     );
 
     l25_hrtb_transform_local::run();
