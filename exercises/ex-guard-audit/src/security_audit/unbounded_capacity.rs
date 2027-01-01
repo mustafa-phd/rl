@@ -4,12 +4,14 @@
 use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{ident_to_owned_stripped, unwrap_expr_parens_groups};
+use ex_ast_core::shared::{
+    ident_to_owned_stripped, unwrap_expr_parens_groups, unwrap_type_parens_groups,
+};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     BinOp, Block, Expr, ExprAsync, ExprBlock, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop,
-    ExprMacro, ExprMatch, ExprWhile, ImplItem, Item, Stmt, TraitItem, Type,
+    ExprMacro, ExprMatch, ExprMethodCall, ExprWhile, ImplItem, Item, Stmt, TraitItem, Type,
 };
 
 use super::SecurityAuditFinding;
@@ -18,10 +20,10 @@ mod bounds;
 mod struct_fields;
 
 use bounds::{
-    ScopedBoundedSet, block_always_exits, cond_is_upper_bound_acceptance,
+    CapacityArg, ScopedBoundedSet, block_always_exits, cond_is_upper_bound_acceptance,
     cond_is_upper_bound_rejection, expr_is_exit, expr_looks_like_bound_const_or_param,
-    extract_len_receiver_ident, extract_unclamped_len_ident, record_assert_upper_bound,
-    record_try_validated_len_args,
+    extract_bare_ident, extract_capacity_subject_ident, extract_local_alias_source,
+    extract_unclamped_capacity_arg, record_assert_upper_bound, record_try_validated_len_args,
 };
 
 fn match_collection_type(name: &str) -> Option<&'static str> {
@@ -44,7 +46,7 @@ fn match_collection_type(name: &str) -> Option<&'static str> {
     ALL.iter().copied().find(|&c| c == name)
 }
 
-fn is_collection_with_capacity_call(ec: &ExprCall) -> Option<(&'static str, String, usize)> {
+fn is_collection_with_capacity_call(ec: &ExprCall) -> Option<(&'static str, CapacityArg, usize)> {
     let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
         return None;
     };
@@ -61,8 +63,22 @@ fn is_collection_with_capacity_call(ec: &ExprCall) -> Option<(&'static str, Stri
         return None;
     }
     let matched_ty = match_collection_type(&segs[segs.len() - 2])?;
-    let ident = extract_unclamped_len_ident(&ec.args[0])?;
-    Some((matched_ty, ident, ec.func.span().start().line.max(1)))
+    let cap_arg = extract_unclamped_capacity_arg(&ec.args[0])?;
+    Some((matched_ty, cap_arg, ec.func.span().start().line.max(1)))
+}
+
+fn is_collection_reserve_call(mc: &ExprMethodCall) -> Option<(&'static str, CapacityArg, usize)> {
+    let method = ident_to_owned_stripped(&mc.method);
+    let sink = match method.as_str() {
+        "reserve" => "reserve",
+        "reserve_exact" => "reserve_exact",
+        _ => return None,
+    };
+    if mc.args.len() != 1 {
+        return None;
+    }
+    let cap_arg = extract_unclamped_capacity_arg(&mc.args[0])?;
+    Some((sink, cap_arg, mc.method.span().start().line.max(1)))
 }
 
 fn fn_returns_fallible(sig: &syn::Signature) -> bool {
@@ -73,20 +89,101 @@ fn fn_returns_fallible(sig: &syn::Signature) -> bool {
     )
 }
 
-fn classify_param(sig: &syn::Signature, ident: &str) -> Option<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    OwnedVecOrString,
+    GenericSlice,
+    BorrowedOrOther,
+    UnsignedInt,
+}
+
+fn type_is_generic_slice(sig: &syn::Signature, ty: &Type) -> bool {
+    let mut inner = unwrap_type_parens_groups(ty);
+    while let Type::Reference(tr) = inner {
+        inner = unwrap_type_parens_groups(&tr.elem);
+    }
+    let Type::Slice(ts) = inner else {
+        return false;
+    };
+    let Type::Path(tp) = unwrap_type_parens_groups(&ts.elem) else {
+        return false;
+    };
+    if tp.qself.is_some() {
+        return false;
+    }
+    let Some(elem_ident) = tp.path.get_ident() else {
+        return false;
+    };
+    let elem_name = ident_to_owned_stripped(elem_ident);
+    sig.generics
+        .type_params()
+        .any(|p| ident_to_owned_stripped(&p.ident) == elem_name)
+}
+
+fn classify_param(sig: &syn::Signature, ident: &str) -> Option<ParamKind> {
     for arg in &sig.inputs {
         if let syn::FnArg::Typed(pt) = arg
             && let syn::Pat::Ident(pi) = pt.pat.as_ref()
             && ident_to_owned_stripped(&pi.ident) == ident
         {
-            let is_owned_vec_str = matches!(
-                pt.ty.as_ref(),
-                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Vec" || s.ident == "String")
-            );
-            return Some(!is_owned_vec_str);
+            let ty = unwrap_type_parens_groups(pt.ty.as_ref());
+            if let Type::Path(tp) = ty
+                && let Some(last) = tp.path.segments.last()
+            {
+                let name = ident_to_owned_stripped(&last.ident);
+                if matches!(name.as_str(), "Vec" | "String") {
+                    return Some(ParamKind::OwnedVecOrString);
+                }
+                if tp.qself.is_none()
+                    && matches!(name.as_str(), "usize" | "u16" | "u32" | "u64" | "u128")
+                {
+                    return Some(ParamKind::UnsignedInt);
+                }
+            }
+            if type_is_generic_slice(sig, ty) {
+                return Some(ParamKind::GenericSlice);
+            }
+            return Some(ParamKind::BorrowedOrOther);
         }
     }
     None
+}
+
+fn receiver_is_non_collection_param(sig: &syn::Signature, receiver: &Expr) -> bool {
+    let mut recv = unwrap_expr_parens_groups(receiver);
+    loop {
+        match recv {
+            Expr::Reference(er) => recv = unwrap_expr_parens_groups(&er.expr),
+            Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Deref(_)) => {
+                recv = unwrap_expr_parens_groups(&eu.expr);
+            }
+            _ => break,
+        }
+    }
+    let Some(ident) = extract_bare_ident(recv) else {
+        return false;
+    };
+    if ident == "self" {
+        return true;
+    }
+    for arg in &sig.inputs {
+        if let syn::FnArg::Typed(pt) = arg
+            && let syn::Pat::Ident(pi) = pt.pat.as_ref()
+            && ident_to_owned_stripped(&pi.ident) == ident
+        {
+            let mut ty = unwrap_type_parens_groups(pt.ty.as_ref());
+            while let Type::Reference(tr) = ty {
+                ty = unwrap_type_parens_groups(&tr.elem);
+            }
+            if let Type::Path(tp) = ty
+                && let Some(last) = tp.path.segments.last()
+            {
+                let name = ident_to_owned_stripped(&last.ident);
+                return match_collection_type(&name).is_none();
+            }
+        }
+    }
+    false
 }
 
 fn sig_has_max_bound_param(sig: &syn::Signature) -> bool {
@@ -104,12 +201,130 @@ struct ScanCtx<'a> {
     returns_fallible: bool,
     len_cmp_idents: HashSet<String>,
     is_private_helper: bool,
+    is_restricted_vis: bool,
 }
 
 struct UnboundedCapacityVisitor<'a> {
     sctx: &'a ScanCtx<'a>,
     bounded: ScopedBoundedSet,
+    aliases: Vec<(String, String, bool)>,
     findings: &'a mut Vec<SecurityAuditFinding>,
+}
+
+impl UnboundedCapacityVisitor<'_> {
+    fn checkpoint(&self) -> (usize, usize) {
+        (self.bounded.checkpoint(), self.aliases.len())
+    }
+
+    fn restore(&mut self, cp: (usize, usize)) {
+        self.bounded.restore(cp.0);
+        self.aliases.truncate(cp.1);
+    }
+
+    fn resolve_alias<'a>(&'a self, mut name: &'a str) -> (&'a str, bool) {
+        let mut is_len_derived = false;
+        for _ in 0..4 {
+            if let Some((_, target, via_len)) =
+                self.aliases.iter().rev().find(|(k, _, _)| k == name)
+            {
+                is_len_derived |= *via_len;
+                name = target.as_str();
+            } else {
+                break;
+            }
+        }
+        (name, is_len_derived)
+    }
+
+    fn record_local_alias(&mut self, local: &syn::Local) {
+        let Some(init) = &local.init else {
+            return;
+        };
+        let syn::Pat::Ident(pi) = &local.pat else {
+            return;
+        };
+        if let Some((src, is_len)) = extract_local_alias_source(&init.expr) {
+            let binding = ident_to_owned_stripped(&pi.ident);
+            if binding != src {
+                self.aliases.push((binding, src, is_len));
+            }
+        }
+    }
+
+    fn check_capacity_sink(
+        &mut self,
+        sink_desc: &str,
+        cap_arg: &CapacityArg,
+        is_assoc_with_capacity: bool,
+        is_reserve_method: bool,
+        line: usize,
+    ) {
+        let raw_ident = cap_arg.ident();
+        let (resolved, is_len_derived) = self.resolve_alias(raw_ident);
+        if self.bounded.contains(raw_ident) || self.bounded.contains(resolved) {
+            return;
+        }
+        let Some(param_kind) = classify_param(self.sctx.sig, resolved) else {
+            return;
+        };
+        let has_cmp = self.sctx.len_cmp_idents.contains(raw_ident)
+            || self.sctx.len_cmp_idents.contains(resolved);
+        let is_delegating_cap_fn = matches!(
+            self.sctx.fn_name,
+            "with_capacity" | "reserve" | "reserve_exact"
+        );
+        let is_sample_fixture =
+            self.sctx.fn_name.starts_with("sample_") && !self.sctx.returns_fallible;
+        let allow_infallible_exposed = !self.sctx.is_private_helper
+            && (!self.sctx.is_restricted_vis
+                || self.sctx.returns_fallible
+                || sig_has_max_bound_param(self.sctx.sig));
+        let (should_flag, arg_display) = match cap_arg {
+            CapacityArg::DirectIdent(_) if param_kind == ParamKind::UnsignedInt => (
+                has_cmp
+                    || (allow_infallible_exposed && !is_delegating_cap_fn && !is_sample_fixture),
+                raw_ident.to_owned(),
+            ),
+            CapacityArg::LenReceiver(_) | CapacityArg::DirectIdent(_)
+                if matches!(cap_arg, CapacityArg::LenReceiver(_)) || is_len_derived =>
+            {
+                let is_non_vec_str_param = param_kind != ParamKind::OwnedVecOrString;
+                let flag = if is_reserve_method {
+                    param_kind != ParamKind::GenericSlice
+                        && (has_cmp
+                            || (allow_infallible_exposed
+                                && !is_delegating_cap_fn
+                                && is_non_vec_str_param))
+                } else {
+                    has_cmp
+                        || (!self.sctx.is_private_helper
+                            && (sig_has_max_bound_param(self.sctx.sig)
+                                || (is_assoc_with_capacity
+                                    && self.sctx.returns_fallible
+                                    && is_non_vec_str_param)))
+                };
+                let display = if matches!(cap_arg, CapacityArg::LenReceiver(_)) {
+                    format!("{raw_ident}.len()")
+                } else {
+                    raw_ident.to_owned()
+                };
+                (flag, display)
+            }
+            _ => return,
+        };
+        if should_flag {
+            self.findings.push(SecurityAuditFinding {
+                audit: "unbounded_capacity",
+                kind: "unbounded_with_capacity",
+                line,
+                item_name: self.sctx.fn_name.to_owned(),
+                detail: format!(
+                    "bounded-security-maps lint: untrusted `{sink_desc}({arg_display})` in `{}` must be preceded by an upper-bound ceiling check (e.g. `if {arg_display} > max {{ return Err(...); }}`) or `.min(MAX)` clamp",
+                    self.sctx.fn_name
+                ),
+            });
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for UnboundedCapacityVisitor<'_> {
@@ -120,10 +335,11 @@ impl<'ast> Visit<'ast> for UnboundedCapacityVisitor<'_> {
                     if let Some(init) = &local.init {
                         self.visit_expr(&init.expr);
                         record_try_validated_len_args(&init.expr, &mut self.bounded);
+                        self.record_local_alias(local);
                         if let Some((_, diverge)) = &init.diverge {
-                            let cp = self.bounded.checkpoint();
+                            let cp = self.checkpoint();
                             self.visit_expr(diverge);
-                            self.bounded.restore(cp);
+                            self.restore(cp);
                         }
                     }
                 }
@@ -138,43 +354,36 @@ impl<'ast> Visit<'ast> for UnboundedCapacityVisitor<'_> {
     }
 
     fn visit_expr_call(&mut self, ec: &'ast ExprCall) {
-        if let Some((coll_ty, ident, line)) = is_collection_with_capacity_call(ec)
-            && !self.bounded.contains(&ident)
-            && let Some(is_non_vec_str_param) = classify_param(self.sctx.sig, &ident)
-        {
+        if let Some((coll_ty, cap_arg, line)) = is_collection_with_capacity_call(ec) {
             let is_assoc = !matches!(coll_ty, "Vec" | "VecDeque" | "BinaryHeap" | "String");
-            let should_flag = self.sctx.len_cmp_idents.contains(&ident)
-                || (!self.sctx.is_private_helper
-                    && (sig_has_max_bound_param(self.sctx.sig)
-                        || (is_assoc && self.sctx.returns_fallible && is_non_vec_str_param)));
-            if should_flag {
-                self.findings.push(SecurityAuditFinding {
-                    audit: "unbounded_capacity",
-                    kind: "unbounded_with_capacity",
-                    line,
-                    item_name: self.sctx.fn_name.to_owned(),
-                    detail: format!(
-                        "bounded-security-maps lint: untrusted `{coll_ty}::with_capacity({ident}.len())` in `{}` must be preceded by an upper-bound ceiling check (e.g. `if {ident}.len() > max {{ return Err(...); }}`) or `.min(MAX)` clamp",
-                        self.sctx.fn_name
-                    ),
-                });
-            }
+            let sink_desc = format!("{coll_ty}::with_capacity");
+            self.check_capacity_sink(&sink_desc, &cap_arg, is_assoc, false, line);
         }
         visit::visit_expr_call(self, ec);
     }
 
+    fn visit_expr_method_call(&mut self, mc: &'ast ExprMethodCall) {
+        if let Some((sink, cap_arg, line)) = is_collection_reserve_call(mc)
+            && !receiver_is_non_collection_param(self.sctx.sig, &mc.receiver)
+        {
+            let sink_desc = format!(".{sink}");
+            self.check_capacity_sink(&sink_desc, &cap_arg, false, true, line);
+        }
+        visit::visit_expr_method_call(self, mc);
+    }
+
     fn visit_expr_if(&mut self, eif: &'ast ExprIf) {
         self.visit_expr(&eif.cond);
-        let then_cp = self.bounded.checkpoint();
+        let then_cp = self.checkpoint();
         cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
         self.visit_block(&eif.then_branch);
-        self.bounded.restore(then_cp);
+        self.restore(then_cp);
 
         if let Some((_, else_expr)) = &eif.else_branch {
-            let else_cp = self.bounded.checkpoint();
+            let else_cp = self.checkpoint();
             cond_is_upper_bound_rejection(&eif.cond, &mut self.bounded);
             self.visit_expr(else_expr);
-            self.bounded.restore(else_cp);
+            self.restore(else_cp);
             if expr_is_exit(else_expr) {
                 cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
             }
@@ -185,54 +394,54 @@ impl<'ast> Visit<'ast> for UnboundedCapacityVisitor<'_> {
     }
 
     fn visit_expr_block(&mut self, eb: &'ast ExprBlock) {
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         self.visit_block(&eb.block);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_match(&mut self, em: &'ast ExprMatch) {
         self.visit_expr(&em.expr);
         for arm in &em.arms {
-            let cp = self.bounded.checkpoint();
+            let cp = self.checkpoint();
             if let Some((_, guard)) = &arm.guard {
                 self.visit_expr(guard);
             }
             self.visit_expr(&arm.body);
-            self.bounded.restore(cp);
+            self.restore(cp);
         }
     }
 
     fn visit_expr_closure(&mut self, ec: &'ast ExprClosure) {
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         self.visit_expr(&ec.body);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_async(&mut self, ea: &'ast ExprAsync) {
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         self.visit_block(&ea.block);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_for_loop(&mut self, ef: &'ast ExprForLoop) {
         self.visit_expr(&ef.expr);
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         self.visit_block(&ef.body);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_while(&mut self, ew: &'ast ExprWhile) {
         self.visit_expr(&ew.cond);
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         cond_is_upper_bound_acceptance(&ew.cond, &mut self.bounded);
         self.visit_block(&ew.body);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_loop(&mut self, el: &'ast ExprLoop) {
-        let cp = self.bounded.checkpoint();
+        let cp = self.checkpoint();
         self.visit_block(&el.body);
-        self.bounded.restore(cp);
+        self.restore(cp);
     }
 
     fn visit_expr_macro(&mut self, em: &'ast ExprMacro) {
@@ -250,7 +459,7 @@ fn collect_len_cmp_idents(block: &Block) -> HashSet<String> {
                 BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_)
             ) {
                 for (a, b) in [(&n.left, &n.right), (&n.right, &n.left)] {
-                    if let Some(id) = extract_len_receiver_ident(a)
+                    if let Some(id) = extract_capacity_subject_ident(a)
                         && expr_looks_like_bound_const_or_param(b)
                     {
                         self.0.insert(id);
@@ -269,6 +478,7 @@ fn audit_fn_block(
     sig: &syn::Signature,
     block: &Block,
     is_private_helper: bool,
+    is_restricted_vis: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let fn_name = ident_to_owned_stripped(&sig.ident);
@@ -278,10 +488,12 @@ fn audit_fn_block(
         returns_fallible: fn_returns_fallible(sig),
         len_cmp_idents: collect_len_cmp_idents(block),
         is_private_helper,
+        is_restricted_vis,
     };
     let mut visitor = UnboundedCapacityVisitor {
         sctx: &sctx,
         bounded: ScopedBoundedSet::default(),
+        aliases: Vec::new(),
         findings,
     };
     visitor.visit_block(block);
@@ -305,6 +517,7 @@ pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                 &f.sig,
                 &f.block,
                 matches!(f.vis, syn::Visibility::Inherited) && has_pub_fn,
+                matches!(f.vis, syn::Visibility::Restricted(_)),
                 &mut findings,
             );
         }
@@ -317,6 +530,7 @@ pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                         &m.sig,
                         &m.block,
                         matches!(m.vis, syn::Visibility::Inherited) && imp.trait_.is_none(),
+                        matches!(m.vis, syn::Visibility::Restricted(_)),
                         &mut findings,
                     );
                 }
@@ -328,7 +542,7 @@ pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                     && let Some(default_block) = &m.default
                     && !(ctx.skip_cfg_test() && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    audit_fn_block(&m.sig, default_block, false, &mut findings);
+                    audit_fn_block(&m.sig, default_block, false, false, &mut findings);
                 }
             }
         }

@@ -467,3 +467,25 @@ pub fn is_token_issuer_method_name(name: &str) -> bool {
         .chain(["sign", "seal"])
         .any(|verb| matches_ident_or_prefix(name, verb))
 }
+
+/// لاحقات أدوار السمات الأمنية التي يجب ختمها بوحدة خاصة (`mod sealed`) لمنع التزوير الخارجي.
+pub const SECURITY_TRAIT_ROLE_SUFFIXES: &[&str] = &[
+    "Verifier",
+    "Signer",
+    "Authenticator",
+    "TokenIssuer",
+    "Authorizer",
+    "KeyStore",
+    "Guard",
+];
+
+/// يصنّف اسم سمة أمنية تتطلب ختمًا بوحدة خاصة (`*Verifier`, `*Signer`, `*Authenticator`,
+/// `*TokenIssuer`, `*Authorizer`, `*KeyStore`, `*Guard`) دون أي تخصيص على الكومة،
+/// مع استبعاد السمات القابلة للتمديد عمدًا مثل `ContentHook` أو `KekProvider`.
+#[must_use]
+pub fn is_sealed_security_trait_name(name: &str) -> bool {
+    let ident = strip_raw_ident_str(name);
+    SECURITY_TRAIT_ROLE_SUFFIXES
+        .iter()
+        .any(|suffix| ident.ends_with(suffix))
+}
