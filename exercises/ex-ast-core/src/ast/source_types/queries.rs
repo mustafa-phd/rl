@@ -10,14 +10,14 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             let target_field = match &node.fields {
                 syn::Fields::Named(fields) => fields
                     .named
                     .iter()
-                    .find(|f| f.ident.as_ref().is_some_and(|id| id == field_name)),
+                    .find(|f| f.ident.as_ref().is_some_and(|id| ident_eq(id, field_name))),
                 syn::Fields::Unnamed(fields) => field_name
                     .parse::<usize>()
                     .ok()
@@ -51,7 +51,7 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
@@ -74,7 +74,7 @@ impl ParsedSource {
                     syn::Fields::Named(fields) => fields
                         .named
                         .iter()
-                        .find(|f| f.ident.as_ref().is_some_and(|id| id == req)),
+                        .find(|f| f.ident.as_ref().is_some_and(|id| ident_eq(id, req))),
                     syn::Fields::Unnamed(fields) => req
                         .parse::<usize>()
                         .ok()
@@ -88,13 +88,13 @@ impl ParsedSource {
                     return false;
                 };
                 let lifetime_ok = tr.lifetime.as_ref().is_some_and(|lt| {
-                    lt.ident != "static"
-                        && lt.ident != "_"
+                    !ident_eq(&lt.ident, "static")
+                        && !ident_eq(&lt.ident, "_")
                         && declared_lifetimes.contains(&&lt.ident)
                 });
                 let target_ok = matches!(
                     unwrap_transparent_type(&tr.elem),
-                    Type::Path(tp) if tp.path.segments.last().is_some_and(|seg| seg.ident == target_type)
+                    Type::Path(tp) if tp.path.segments.last().is_some_and(|seg| ident_eq(&seg.ident, target_type))
                 );
                 lifetime_ok && target_ok
             });
@@ -112,14 +112,14 @@ impl ParsedSource {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
-            if node.ident != struct_name {
+            if !ident_eq(&node.ident, struct_name) {
                 return false;
             }
             found_any = true;
             let field_ty_matches = |ty: &Type| {
                 any_in_type(
                     ty,
-                    |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if id == ident),
+                    |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if ident_eq(id, ident)),
                 )
             };
             let has_field = match &node.fields {
@@ -191,7 +191,7 @@ impl ParsedSource {
                     false
                 }
                 syn::TypeParamBound::Lifetime(lt) => {
-                    expected_lifetime.is_some_and(|want| lt.ident == want)
+                    expected_lifetime.is_some_and(|want| ident_eq(&lt.ident, want))
                 }
                 _ => false,
             });
@@ -304,11 +304,11 @@ impl ParsedSource {
                 let ImplItem::Fn(m) = item else {
                     return false;
                 };
-                if m.sig.ident != method_name {
+                if !ident_eq(&m.sig.ident, method_name) {
                     return false;
                 }
                 any_in_block(&m.block, |body_ev| match body_ev {
-                    AstEvent::Ident(id) => id == "self",
+                    AstEvent::Ident(id) => ident_eq(id, "self"),
                     AstEvent::Macro(mac) => token_stream_contains_sequence(mac, &["self"]),
                     _ => false,
                 })
@@ -323,12 +323,12 @@ impl ParsedSource {
             let AstEvent::ItemEnum(node) = ev else {
                 return false;
             };
-            if node.ident != enum_name {
+            if !ident_eq(&node.ident, enum_name) {
                 return false;
             }
             required_variants
                 .iter()
-                .all(|want| node.variants.iter().any(|v| v.ident == want))
+                .all(|want| node.variants.iter().any(|v| ident_eq(&v.ident, want)))
         })
     }
 

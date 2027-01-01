@@ -259,10 +259,53 @@ fn test_transport_typestate_ast_guards() {
     }
 }
 
+fn test_rust2024_boolean_cfg_attr_test_spans() {
+    for (label, src) in [
+        (
+            "cfg_attr(true, test)",
+            "#[cfg_attr(true, test)]\nfn hidden_test() {\n    assert_eq!(1, 1);\n}\n",
+        ),
+        (
+            "cfg_attr(not(false), test)",
+            "#[cfg_attr(not(false), test)]\nfn hidden_test() {\n    assert_eq!(1, 1);\n}\n",
+        ),
+        (
+            "cfg_attr(all(true, not(false)), test)",
+            "#[cfg_attr(all(true, not(false)), test)]\nfn hidden_test() {\n    assert_eq!(1, 1);\n}\n",
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse boolean cfg_attr sample");
+        let insp = ex_guard_audit::inspect_exercise_ast(src, &parsed);
+        assert!(
+            !insp.cfg_test_spans.is_empty(),
+            "{label}: expected non-empty cfg_test_spans"
+        );
+        assert!(
+            insp.inline_cfg_test_lines >= 3,
+            "{label}: expected >= 3 inline_cfg_test_lines, got {}",
+            insp.inline_cfg_test_lines
+        );
+        assert!(insp.has_test_attr, "{label}: expected has_test_attr=true");
+    }
+
+    let disabled_src = "#[cfg_attr(false, test)]\nfn not_a_test() {\n    let _ = 1;\n}\n";
+    let disabled_parsed = ParsedSource::parse(disabled_src).expect("parse cfg_attr(false)");
+    let disabled_insp = ex_guard_audit::inspect_exercise_ast(disabled_src, &disabled_parsed);
+    assert!(
+        disabled_insp.cfg_test_spans.is_empty(),
+        "cfg_attr(false, test) must not be counted as active test span"
+    );
+    assert_eq!(
+        disabled_insp.inline_cfg_test_lines, 0,
+        "cfg_attr(false, test) must count 0 inline_cfg_test_lines"
+    );
+}
+
 fn main() {
     guard_audit::run_all();
     test_wave38a_order_by_lexical_bindings();
     test_wave38a_mac_verifier_bool_then();
     test_transport_typestate_ast_guards();
+    test_rust2024_boolean_cfg_attr_test_spans();
     println!("ex-guard-audit self-tests: all groups passed.");
 }

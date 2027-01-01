@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
-from typing import List, Set
+from typing import List, Optional, Set
 
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iter_files, snapshot_iter_rs_files, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
@@ -64,6 +64,15 @@ def _collect_extern_c_fn_decls(src_dir: pathlib.Path) -> Set[str]:
     return decls
 
 
+def _has_real_extern_c(raw: str, masked: Optional[str] = None) -> bool:
+    """Return True if `raw` contains an `extern "C"` item outside comments and string literals."""
+    code = masked if masked is not None else lex_rust2024_via_audit(raw).masked_code
+    for m in _EXTERN_C_ANY_RE.finditer(raw):
+        if code[m.start() : m.start() + len("extern")] == "extern":
+            return True
+    return False
+
+
 def _verify_ex07_ffi_coverage(repo_root: pathlib.Path, errors: List[str]) -> None:
     """Verify `exercises/ex-07-unsafe-ffi/` retains real `#[repr(C)]` and `extern "C"` FFI coverage."""
     ex07_dir = repo_root / "exercises" / "ex-07-unsafe-ffi"
@@ -78,7 +87,7 @@ def _verify_ex07_ffi_coverage(repo_root: pathlib.Path, errors: List[str]) -> Non
     else:
         raw = snapshot_read_text(ffi_rs)
         masked = lex_rust2024_via_audit(raw).masked_code
-        if not _REPR_C_RE.search(masked) or not _EXTERN_C_ANY_RE.search(raw):
+        if not _REPR_C_RE.search(masked) or not _has_real_extern_c(raw, masked):
             errors.append(
                 "exercises/ex-07-unsafe-ffi/src/ffi.rs: ffi-c-interop lint: `src/ffi.rs` must "
                 'retain `#[repr(C)]` and `extern "C"` FFI boundary coverage'
@@ -88,7 +97,7 @@ def _verify_ex07_ffi_coverage(repo_root: pathlib.Path, errors: List[str]) -> Non
     has_ffi_drill = False
     if snapshot_is_dir(drills_dir):
         for rs_file in snapshot_iter_rs_files(drills_dir):
-            if snapshot_is_file(rs_file) and _EXTERN_C_ANY_RE.search(snapshot_read_text(rs_file)):
+            if snapshot_is_file(rs_file) and _has_real_extern_c(snapshot_read_text(rs_file)):
                 has_ffi_drill = True
                 break
     if not has_ffi_drill:
