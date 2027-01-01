@@ -490,51 +490,57 @@ assert_eq!(bad_curr, Err(LineError::CurrencyMismatch));
 كما نفرض سقف `50%` الموحّد داخل `apply_discount` على **كلا** المتغيّرَين — سواء كان الخصم نسبة مئوية (`Percent`) أو رصيد ولاء (`LoyaltyCents`) — حتى لا يمرّر المهاجم `LoyaltyCents(10_000)` على فاتورة قيمتها `10_000` ويسقط السعر إلى الصفر:
 
 ```rust
-#[derive(Debug, Clone, Copy)]
-enum AppliedDiscount {
-    Percent(u8),
-    LoyaltyCents(u64),
-}
-#[derive(Debug, PartialEq, Eq)]
-enum DiscountError {
-    CouponStacking,
-    DiscountCapExceeded,
-}
-struct Checkout {
-    subtotal_cents: u64,
-    discount: Option<AppliedDiscount>,
-}
-impl Checkout {
-    fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), DiscountError> {
-        if self.discount.is_some() {
-            return Err(DiscountError::CouponStacking);
-        }
-        let exceeds_cap = match discount {
-            AppliedDiscount::Percent(pct) => pct > 50,
-            AppliedDiscount::LoyaltyCents(offset) => {
-                u128::from(offset) * 2 > u128::from(self.subtotal_cents)
-            }
-        };
-        if exceeds_cap {
-            return Err(DiscountError::DiscountCapExceeded);
-        }
-        self.discount = Some(discount);
-        Ok(())
+mod billing {
+    #[derive(Debug, Clone, Copy)]
+    pub enum AppliedDiscount {
+        Percent(u8),
+        LoyaltyCents(u64),
     }
-    fn payable_cents(&self) -> u64 {
-        match self.discount {
-            None => self.subtotal_cents,
-            Some(AppliedDiscount::Percent(pct)) => {
-                let off = ((u128::from(self.subtotal_cents) * u128::from(pct)) / 100) as u64;
-                self.subtotal_cents - off
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum DiscountError {
+        CouponStacking,
+        DiscountCapExceeded,
+    }
+    pub struct Checkout {
+        subtotal_cents: u64,
+        discount: Option<AppliedDiscount>,
+    }
+    impl Checkout {
+        pub const fn new(subtotal_cents: u64) -> Self {
+            Self { subtotal_cents, discount: None }
+        }
+        pub fn apply_discount(&mut self, discount: AppliedDiscount) -> Result<(), DiscountError> {
+            if self.discount.is_some() {
+                return Err(DiscountError::CouponStacking);
             }
-            Some(AppliedDiscount::LoyaltyCents(offset)) => {
-                self.subtotal_cents.saturating_sub(offset)
+            let exceeds_cap = match discount {
+                AppliedDiscount::Percent(pct) => pct > 50,
+                AppliedDiscount::LoyaltyCents(offset) => {
+                    u128::from(offset) * 2 > u128::from(self.subtotal_cents)
+                }
+            };
+            if exceeds_cap {
+                return Err(DiscountError::DiscountCapExceeded);
+            }
+            self.discount = Some(discount);
+            Ok(())
+        }
+        pub fn payable_cents(&self) -> u64 {
+            match self.discount {
+                None => self.subtotal_cents,
+                Some(AppliedDiscount::Percent(pct)) => {
+                    let off = ((u128::from(self.subtotal_cents) * u128::from(pct)) / 100) as u64;
+                    self.subtotal_cents.checked_sub(off).unwrap_or(0)
+                }
+                Some(AppliedDiscount::LoyaltyCents(offset)) => {
+                    self.subtotal_cents.checked_sub(offset).unwrap_or(0)
+                }
             }
         }
     }
 }
-let mut checkout = Checkout { subtotal_cents: 10_000, discount: None };
+use billing::{AppliedDiscount, Checkout, DiscountError};
+let mut checkout = Checkout::new(10_000);
 assert_eq!(
     checkout.apply_discount(AppliedDiscount::LoyaltyCents(10_000)),
     Err(DiscountError::DiscountCapExceeded)
@@ -545,7 +551,7 @@ assert_eq!(stacked, Err(DiscountError::CouponStacking));
 assert_eq!(checkout.payable_cents(), 8_000);
 ```
 
-بذلك يُفرَض سقف `50%` على متغيّرَي `AppliedDiscount` معًا دون ثغرة جانبية عبر نقاط الولاء، ويمنع التوسيع إلى `u128` أي فيضان في `u64` على المبالغ الكبيرة، بينما يجعل `Option<AppliedDiscount>` تكديس أكثر من قسيمة مستحيلًا بنيويًا.
+بذلك يُغلق حصر `Checkout` داخل وحدة `billing` بحقول خاصة وباني `Checkout::new` أي تزوير مباشر للخصم عبر حرفي بنية، ويُفرَض سقف `50%` على متغيّرَي `AppliedDiscount` معًا مع طرحٍ مُتحقَّق (`checked_sub`) وتوسيع إلى `u128` يمنع الفيضان، بينما يجعل `Option<AppliedDiscount>` تكديس أكثر من قسيمة مستحيلًا بنيويًا.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

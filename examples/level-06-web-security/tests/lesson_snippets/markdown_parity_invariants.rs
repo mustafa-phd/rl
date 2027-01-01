@@ -58,11 +58,17 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
         !L61B_MD.contains("record_totp_slot")
             && !L61B_MD.contains("OtpWindowTracker")
             && !L61B_MD.contains("record_slot")
+            && !L61B_MD.contains("now_slot ± skew")
+            && L61B_MD.contains("candidate_slot.abs_diff(now_slot) <= clock_skew")
     );
 
     assert!(!L61C_MD.contains("rust,ignore") && !L61C_MD.contains("format!(\"sha256:"));
     assert!(!L61C_MD.contains("CorsCredentialsMode") && !L61C_MD.contains("split_jwt_parts"));
-    assert!(L61C_MD.contains("CVE-2026-55075") && L61C_MD.contains("email_verified"));
+    assert!(
+        L61C_MD.contains("CVE-2026-55075")
+            && L61C_MD.contains("https://nvd.nist.gov/vuln/detail/CVE-2026-55075")
+            && L61C_MD.contains("email_verified")
+    );
     assert!(L61C_MD.contains("حرفيًا وبحساسية لحالة الأحرف (`==`)"));
     assert!(
         L61C_MD.contains("RememberMeStore")
@@ -76,6 +82,7 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
     );
 
     assert!(!L62_MD.contains("rust,ignore"));
+    assert!(!L62_MD.contains("نزيف المستأجر") && L62_MD.contains("تسرّب بيانات المستأجر"));
     assert!(L62_MD.contains("E0451") && L62_MD.contains("TenantScoped"));
     assert!(
         L62_MD.contains("pub enum Role")
@@ -158,6 +165,8 @@ fn l65_to_l67_markdown_parity_invariants() {
     assert!(
         L65B_MD.contains("canonicalize_cache_key")
             && L65B_MD.contains("level_06_web_security::protocol")
+            && L65B_MD.contains("mod billing")
+            && L65B_MD.contains("checked_sub(off)")
     );
 
     assert!(!L65C_MD.contains("rust,ignore"));
@@ -196,6 +205,10 @@ fn l65_to_l67_markdown_parity_invariants() {
     assert!(!L67_MD.contains("fn verify(uid: u32, ro_fs: bool)"));
     assert!(!L67_MD.contains("؟\n---") && !L67_MD.contains("---\n\n---"));
     assert!(L67_MD.contains("36") && L67_MD.contains("31") && L67_MD.contains("67"));
+    assert!(
+        L67_MD.contains("struct VerifiedTenant")
+            && L67_MD.contains("impl FromRequestParts<Arc<AuthState>> for VerifiedTenant")
+    );
 }
 
 #[path = "omitted_auth_and_access.rs"]

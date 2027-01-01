@@ -151,6 +151,7 @@ _CONTEXT_CALQUE_RULE_STEMS: dict[str, tuple[str, ...]] = {
     "closure-shutdown-calque": ("إغلاق", "اغلاق"),
     "pepper-seasoning-calque": ("تتبيل",),
     "vlan-peeling-calque": ("تقشير",),
+    "tenant-bleed-calque": ("نزيف",),
     "tatweel-backtick-hybrid": ("ـ",),
 }
 _CONTEXT_CALQUE_ALL_STEMS: tuple[str, ...] = tuple(

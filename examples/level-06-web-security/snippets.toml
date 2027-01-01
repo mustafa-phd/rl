@@ -671,10 +671,16 @@ run_from = "let qty = NonZeroU32::new(4).unwrap();"
 [[snippet]]
 module = "l65b_checkout"
 lesson = "05b-cache-poisoning-and-race-conditions.md"
-needles = ["struct Checkout"]
+needles = ["mod billing", "struct Checkout"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let mut checkout = Checkout"
+run_from = "use billing::{AppliedDiscount, Checkout, DiscountError};"
+
+[[snippet]]
+module = "l65b_checkout_raw"
+lesson = "05b-cache-poisoning-and-race-conditions.md"
+needles = ["mod billing", "struct Checkout"]
+wrapper = "raw_only"
 
 [[snippet]]
 module = "l65b_coupon_ledger"
