@@ -12,14 +12,14 @@ use ex_ast_core::shared::{
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Expr, ExprLit, GenericArgument, ImplItem, Lit, Pat, Path, PathArguments, Stmt, Type, UseTree,
-    Visibility,
+    Expr, ExprLit, ImplItem, Lit, Pat, Path, PathArguments, Stmt, Type, UseTree, Visibility,
 };
 
 use super::SecurityAuditFinding;
 use super::level_hygiene_helpers::{
     check_enqueue_wait_deadline, check_sig_u8_8, check_type_u8_8, collect_usize_consts, has_derive,
-    is_allow_unsafe_code_attr, push_finding,
+    is_allow_unsafe_code_attr, is_webauthn_creds_ctor_expr, path_is_webauthn_creds_args,
+    push_finding,
 };
 
 const UNBOUNDED_STD_COLLECTIONS: &[&str] = &["HashMap", "HashSet", "BTreeMap", "BTreeSet"];
@@ -107,53 +107,6 @@ fn use_tree_renames_keyed_ttl(tree: &UseTree, findings: &mut Vec<SecurityAuditFi
     }
 }
 
-fn path_is_webauthn_creds_args(args: &PathArguments) -> bool {
-    let PathArguments::AngleBracketed(ab) = args else {
-        return false;
-    };
-    let tys: Vec<String> = ab
-        .args
-        .iter()
-        .filter_map(|a| {
-            if let GenericArgument::Type(Type::Path(tp)) = a {
-                tp.path
-                    .segments
-                    .last()
-                    .map(|s| ident_to_owned_stripped(&s.ident))
-            } else {
-                None
-            }
-        })
-        .collect();
-    tys.len() == 2 && tys[0] == "WebAuthnCredentialDomain" && tys[1] == "StoredPasskey"
-}
-
-fn is_webauthn_creds_ctor_expr(mut expr: &Expr) -> bool {
-    loop {
-        match expr {
-            Expr::Try(t) => expr = &t.expr,
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            Expr::MethodCall(mc) => expr = &mc.receiver,
-            _ => break,
-        }
-    }
-    let Expr::Call(call) = expr else {
-        return false;
-    };
-    let Expr::Path(ep) = call.func.as_ref() else {
-        return false;
-    };
-    let mut rev = ep.path.segments.iter().rev();
-    let (Some(last), Some(prev)) = (rev.next(), rev.next()) else {
-        return false;
-    };
-    if !ident_eq_raw(&last.ident, "try_new") || !ident_eq_raw(&prev.ident, "KeyedTtlStore") {
-        return false;
-    }
-    matches!(prev.arguments, PathArguments::None) || path_is_webauthn_creds_args(&prev.arguments)
-}
-
 fn check_doc_attr_jwt_strict(attr: &syn::Attribute, findings: &mut Vec<SecurityAuditFinding>) {
     if !attr.path().is_ident("doc") {
         return;
@@ -185,6 +138,7 @@ fn inspect_struct_hygiene(
     st: &syn::ItemStruct,
     usize_consts: &HashMap<String, usize>,
     exempt_keyed_ttl_locs: &mut HashSet<(usize, usize)>,
+    webauthn_cred_structs: &mut HashSet<String>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     with_stripped_ident(&st.ident, |st_name| {
@@ -243,6 +197,7 @@ fn inspect_struct_hygiene(
                 {
                     let sp = seg.ident.span().start();
                     exempt_keyed_ttl_locs.insert((sp.line, sp.column));
+                    webauthn_cred_structs.insert(st_name.to_owned());
                 }
             };
             if let Some(fi) = &f.ident {
@@ -266,6 +221,8 @@ fn inspect_struct_hygiene(
 fn inspect_impl_hygiene(
     imp: &syn::ItemImpl,
     skip_cfg_test: bool,
+    exempt_keyed_ttl_locs: &mut HashSet<(usize, usize)>,
+    pending_struct_exempts: &mut Vec<(String, (usize, usize))>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let self_ident = match imp.self_ty.as_ref() {
@@ -324,6 +281,32 @@ fn inspect_impl_hygiene(
                 }
             }
         } else if imp.trait_.is_none() {
+            for item in &imp.items {
+                if let ImplItem::Fn(f) = item
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs))
+                {
+                    let _ = walk_block_prod_prunable(&f.block, skip_cfg_test, |bev, _| {
+                        if let AstEvent::Expr(Expr::Struct(es)) = bev
+                            && es.path.is_ident("Self")
+                        {
+                            for fv in &es.fields {
+                                if let syn::Member::Named(id) = &fv.member
+                                    && ident_eq_raw(id, "credentials")
+                                    && let Some((explicit, loc)) =
+                                        is_webauthn_creds_ctor_expr(&fv.expr)
+                                {
+                                    if explicit {
+                                        exempt_keyed_ttl_locs.insert(loc);
+                                    } else {
+                                        pending_struct_exempts.push((self_ty.to_owned(), loc));
+                                    }
+                                }
+                            }
+                        }
+                        WalkAction::Continue
+                    });
+                }
+            }
             if self_ty == "VaultKeyRef" || self_ty == "HsmKeyHandle" {
                 for item in &imp.items {
                     if let ImplItem::Fn(f) = item
@@ -391,7 +374,9 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
     let col_aliases = collect_collection_aliases(file, skip_cfg_test);
     let mut findings = Vec::new();
     let mut exempt_keyed_ttl_locs: HashSet<(usize, usize)> = HashSet::new();
-    let mut keyed_ttl_locs: Vec<(usize, usize)> = Vec::new();
+    let mut webauthn_cred_structs: HashSet<String> = HashSet::new();
+    let mut pending_struct_exempts: Vec<(String, (usize, usize))> = Vec::new();
+    let mut keyed_ttl_finding_locs: Vec<(usize, (usize, usize))> = Vec::new();
 
     for attr in &file.attrs {
         check_doc_attr_jwt_strict(attr, &mut findings);
@@ -413,10 +398,20 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
                 return WalkAction::SkipChildren;
             }
             AstEvent::ItemUse(u) => use_tree_renames_keyed_ttl(&u.tree, &mut findings),
-            AstEvent::ItemStruct(st) => {
-                inspect_struct_hygiene(st, &usize_consts, &mut exempt_keyed_ttl_locs, &mut findings)
-            }
-            AstEvent::ItemImpl(imp) => inspect_impl_hygiene(imp, skip_cfg_test, &mut findings),
+            AstEvent::ItemStruct(st) => inspect_struct_hygiene(
+                st,
+                &usize_consts,
+                &mut exempt_keyed_ttl_locs,
+                &mut webauthn_cred_structs,
+                &mut findings,
+            ),
+            AstEvent::ItemImpl(imp) => inspect_impl_hygiene(
+                imp,
+                skip_cfg_test,
+                &mut exempt_keyed_ttl_locs,
+                &mut pending_struct_exempts,
+                &mut findings,
+            ),
             AstEvent::ItemFn(f) => inspect_fn_hygiene(
                 &f.sig,
                 &f.block,
@@ -444,19 +439,27 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
                     check_type_u8_8(&pt.ty, &usize_consts, &mut findings);
                 }
             }
-            AstEvent::Expr(Expr::Struct(es)) => {
+            AstEvent::Expr(Expr::Struct(es)) if !es.path.is_ident("Self") => {
+                let target_struct = es
+                    .path
+                    .segments
+                    .last()
+                    .map(|s| ident_to_owned_stripped(&s.ident));
                 for fv in &es.fields {
                     if let syn::Member::Named(id) = &fv.member
                         && ident_eq_raw(id, "credentials")
-                        && is_webauthn_creds_ctor_expr(&fv.expr)
+                        && let Some((explicit, loc)) = is_webauthn_creds_ctor_expr(&fv.expr)
                     {
-                        let sp = fv.expr.span().start();
-                        exempt_keyed_ttl_locs.insert((sp.line, sp.column));
+                        if explicit {
+                            exempt_keyed_ttl_locs.insert(loc);
+                        } else if let Some(ref st_name) = target_struct {
+                            pending_struct_exempts.push((st_name.to_owned(), loc));
+                        }
                     }
                 }
             }
             AstEvent::Path(p) => {
-                check_path_hygiene(p, &col_aliases, &mut findings, &mut keyed_ttl_locs)
+                check_path_hygiene(p, &col_aliases, &mut findings, &mut keyed_ttl_finding_locs)
             }
             AstEvent::Ident(id) => {
                 with_stripped_ident(id, |name| {
@@ -476,16 +479,14 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
         WalkAction::Continue
     });
 
-    let mut k_idx = 0usize;
-    for f in &mut findings {
-        if f.kind == "plain_keyed_ttl_store"
-            && f.detail.is_empty()
-            && let Some(loc) = keyed_ttl_locs.get(k_idx)
-        {
-            if exempt_keyed_ttl_locs.contains(loc) {
-                f.detail = "webauthn_creds_exempt".to_owned();
-            }
-            k_idx += 1;
+    for (struct_name, loc) in pending_struct_exempts {
+        if webauthn_cred_structs.contains(&struct_name) {
+            exempt_keyed_ttl_locs.insert(loc);
+        }
+    }
+    for (idx, loc) in keyed_ttl_finding_locs {
+        if exempt_keyed_ttl_locs.contains(&loc) {
+            findings[idx].detail = "webauthn_creds_exempt".to_owned();
         }
     }
     findings
@@ -495,7 +496,7 @@ fn check_path_hygiene(
     p: &Path,
     col_aliases: &HashSet<String>,
     findings: &mut Vec<SecurityAuditFinding>,
-    keyed_ttl_locs: &mut Vec<(usize, usize)>,
+    keyed_ttl_finding_locs: &mut Vec<(usize, (usize, usize))>,
 ) {
     let mut segs = p.segments.iter().peekable();
     while let Some(seg) = segs.next() {
@@ -508,7 +509,7 @@ fn check_path_hygiene(
                 });
                 if has_generics || next_is_ctor {
                     let sp = seg.ident.span().start();
-                    keyed_ttl_locs.push((sp.line, sp.column));
+                    let finding_idx = findings.len();
                     push_finding(
                         findings,
                         "plain_keyed_ttl_store",
@@ -516,6 +517,7 @@ fn check_path_hygiene(
                         name,
                         "",
                     );
+                    keyed_ttl_finding_locs.push((finding_idx, (sp.line, sp.column)));
                 }
             }
             let is_std_col = UNBOUNDED_STD_COLLECTIONS.contains(&name);

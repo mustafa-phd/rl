@@ -49,6 +49,7 @@ from verifier.security_checks import (
 from verifier.snapshot import (
     RUST_POLICY_WORKSPACE_ROOTS,
     TOMLDecodeError,
+    get_active_snapshot,
     load_manifest,
     snapshot_glob_files,
     snapshot_is_dir,
@@ -317,20 +318,65 @@ def _error_matches_scope(
     return "/" not in prefix and not prefix.endswith((".rs", ".md", ".toml"))
 
 
+def _collect_scoped_doc_files(
+    repo_root: pathlib.Path,
+    lesson_files: List[pathlib.Path],
+    norm_levels: Set[str],
+) -> List[pathlib.Path]:
+    """Return scoped documentation Markdown files (such as `<level-dir>/README.md`) for `--only-level`."""
+    docs: List[pathlib.Path] = []
+    seen: Set[pathlib.Path] = set()
+
+    def _add(path: pathlib.Path) -> None:
+        if path not in seen and snapshot_is_file(path):
+            seen.add(path)
+            docs.append(path)
+
+    active_snap = get_active_snapshot(repo_root)
+    if active_snap is not None:
+        for doc_path in active_snap.doc_files:
+            rel_posix = snapshot_rel_posix(doc_path, repo_root)
+            if any(rel_posix.startswith(f"{lvl}-") for lvl in norm_levels):
+                _add(doc_path)
+
+    for lesson_path in lesson_files:
+        _add(lesson_path.parent / "README.md")
+
+    if norm_levels and snapshot_is_dir(repo_root):
+        for entry in sorted(snapshot_iterdir(repo_root)):
+            if snapshot_is_dir(entry) and any(entry.name.startswith(f"{lvl}-") for lvl in norm_levels):
+                _add(entry / "README.md")
+
+    return docs
+
+
 def _run_scoped_markdown_repo_rules(
     repo_root: pathlib.Path,
     lesson_files: List[pathlib.Path],
     norm_levels: Set[str],
     scoped_crates: Set[str],
     errors: List[str],
+    *,
+    doc_files: Optional[List[pathlib.Path]] = None,
 ) -> None:
     """Dispatch all registered repo-level Markdown rules during `--only-level` with scoped filtering."""
+    scoped_docs = (
+        list(doc_files)
+        if doc_files is not None
+        else _collect_scoped_doc_files(repo_root, lesson_files, norm_levels)
+    )
+    all_files: List[pathlib.Path] = []
+    seen_all: Set[pathlib.Path] = set()
+    for path in (*scoped_docs, *lesson_files):
+        if path not in seen_all:
+            seen_all.add(path)
+            all_files.append(path)
     raw_errors: List[str] = []
     for rule in MARKDOWN_REPO_RULE_REGISTRY:
         dispatch_repo_markdown_rules(
             repo_root,
             raw_errors,
-            all_files=lesson_files,
+            all_files=all_files,
             lesson_files=lesson_files,
             rule_id=rule.rule_id,
         )

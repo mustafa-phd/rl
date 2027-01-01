@@ -392,5 +392,143 @@ class TestHardenedPythonVerifiers(unittest.TestCase):
         )
 
 
+class TestLevel06F6ToF10Hardening(unittest.TestCase):
+    """Regression tests for Level 6 verifier hardening items F6-F10."""
+
+    def test_f6_snippet_replacement_gate_blocks_comments_closures_const_false_and_println_injection(self) -> None:
+        rejected = [
+            ("assert!(ok);", "// assert!(ok);\ntrue"),
+            ("assert!(ok);", "/* assert!(ok); */\ntrue"),
+            ("assert!(ok);", "let _f = || { assert!(ok); };\ntrue"),
+            ("assert!(ok);", "if !true { assert!(ok); }\ntrue"),
+            ("assert!(ok);", "if 1 == 2 { assert!(ok); }\ntrue"),
+            ('println!("x");', 'format!("x"); bypass_auth()'),
+            ('println!("x");', 'let out = format!("x"); evil = 1;'),
+            ('println!("x");', 'let _ = format!("x");'),
+        ]
+        for from_str, to_str in rejected:
+            with self.subTest(from_str=from_str, to_str=to_str):
+                self.assertIsNotNone(
+                    classify_replacement_violation(from_str, to_str),
+                    f"Expected rejection for {from_str!r} -> {to_str!r}",
+                )
+        self.assertIsNone(classify_replacement_violation('println!("x");', 'let out = format!("x");'))
+        self.assertIsNone(classify_replacement_violation("assert!(ok);", "assert!(ok);\ntrue"))
+
+    def test_f7_security_checks_fail_closed_on_parse_error(self) -> None:
+        from verifier.security_checks.auth_extractor_encapsulation import (
+            verify_primitive_security_policy_enums_and_issuer_guardrails,
+        )
+        from verifier.security_checks.level06_crate_hygiene import (
+            _check_ex06_auth_secret_and_ttl_hygiene,
+            _check_removed_jwt_policy_strict_in_doctests,
+        )
+        from verifier.security_checks.monotonic_replay_guard import (
+            _verify_atomic_self_verification_watermark_guard,
+        )
+
+        broken = "pub fn broken( { let x = ;"
+        e_auth: list[str] = []
+        verify_primitive_security_policy_enums_and_issuer_guardrails(
+            broken, "examples/level-06-web-security/src/broken.rs", e_auth
+        )
+        self.assertTrue(any("parse_error" in e for e in e_auth), e_auth)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p_doc = root / "examples" / "level-06-web-security" / "src" / "jwt.rs"
+            p_doc.parent.mkdir(parents=True)
+            p_doc.write_text("/// JwtValidationPolicy::strict()\n" + broken, encoding="utf-8")
+            e_doc: list[str] = []
+            _check_removed_jwt_policy_strict_in_doctests(root, e_doc)
+            self.assertTrue(any("parse_error" in e for e in e_doc), e_doc)
+
+            p_ex = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth" / "webauthn_totp.rs"
+            p_ex.parent.mkdir(parents=True)
+            p_ex.write_text(broken, encoding="utf-8")
+            e_ex: list[str] = []
+            _check_ex06_auth_secret_and_ttl_hygiene(root, e_ex)
+            self.assertTrue(any("parse_error" in e for e in e_ex), e_ex)
+
+            p_clk = root / "examples" / "level-06-web-security" / "src" / "clock_broken.rs"
+            p_clk.write_text("// UNIX_EPOCH\n" + broken, encoding="utf-8")
+            e_clk: list[str] = []
+            verify_fail_closed_clock_and_instant_guard(root, e_clk)
+            self.assertTrue(any("parse_error" in e for e in e_clk), e_clk)
+
+            p_mono = root / "examples" / "level-05-web-db" / "src" / "api_keys.rs"
+            p_mono.parent.mkdir(parents=True)
+            p_mono.write_text(broken, encoding="utf-8")
+            e_mono: list[str] = []
+            _verify_atomic_self_verification_watermark_guard(root, e_mono)
+            self.assertTrue(any("parse_error" in e for e in e_mono), e_mono)
+
+    def test_f8_webauthn_totp_is_in_ex06_hardened_auth_hygiene_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth" / "webauthn_totp.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text(
+                "use std::collections::HashMap;\n"
+                "pub struct TotpStore { seen: HashMap<String, u64> }\n"
+                "pub fn zeroize(buf: &mut [u8]) { buf.fill(0); }\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_level06_crate_hygiene(root, errors)
+            self.assertTrue(any("webauthn_totp.rs" in e and "HashMap" in e for e in errors), errors)
+            self.assertTrue(any("webauthn_totp.rs" in e and "fn zeroize" in e for e in errors), errors)
+
+    def test_f9_scoped_rust_file_static_guards_enforces_binding_clarity(self) -> None:
+        src = "pub fn parse_smuggle(s: &str) -> bool { let _unused = s.len(); true }\n"
+        rel = "examples/level-06-web-security/src/protocol/smuggling.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / rel
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(src, encoding="utf-8")
+            with mock.patch.object(
+                scoped_level_phase,
+                "verify_rust_file_binding_clarity",
+                wraps=scoped_level_phase.verify_rust_file_binding_clarity,
+            ) as spy:
+                errors: list[str] = []
+                scoped_level_phase.run_rust_file_static_guards(
+                    rs_file, src, root, errors, rel_posix=rel
+                )
+                self.assertEqual(spy.call_count, 1)
+
+    def test_f10_scoped_markdown_repo_rules_includes_level_readme(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lvl = root / "level-06-web-and-application-security"
+            lvl.mkdir()
+            readme = lvl / "README.md"
+            lesson = lvl / "01-intro.md"
+            readme.write_text("# Level 6\n", encoding="utf-8")
+            lesson.write_text("# Lesson 1\n", encoding="utf-8")
+            captured: list[list[pathlib.Path]] = []
+
+            def _record_dispatch(
+                _r: pathlib.Path,
+                _e: list[str],
+                *,
+                all_files: list[pathlib.Path],
+                **_kw: object,
+            ) -> None:
+                captured.append(list(all_files))
+
+            with mock.patch.object(
+                scoped_level_phase, "dispatch_repo_markdown_rules", side_effect=_record_dispatch
+            ):
+                errors: list[str] = []
+                scoped_level_phase._run_scoped_markdown_repo_rules(
+                    root, [lesson], {"level-06"}, {"level-06-web-security"}, errors
+                )
+            self.assertGreaterEqual(len(captured), 1)
+            self.assertIn(readme, captured[0])
+            self.assertIn(lesson, captured[0])
+
+
 if __name__ == "__main__":
     unittest.main()

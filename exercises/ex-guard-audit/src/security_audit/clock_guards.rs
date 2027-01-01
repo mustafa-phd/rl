@@ -1,14 +1,17 @@
 //! AST-backed fail-closed clock and checked `Instant` arithmetic audit (`fail_closed_clock`).
 
+use std::collections::HashMap;
+
+use ex_ast_core::ast::collect_pat_idents;
 use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
+    AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable, walk_file_prunable,
 };
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
     line_of,
 };
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, ExprCall, ExprMethodCall, Pat};
+use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, ImplItem, Item, Pat, Stmt, TraitItem};
 
 use crate::security_audit::SecurityAuditFinding;
 
@@ -22,6 +25,18 @@ const DURATION_IDENT_NAMES: &[&str] = &[
 ];
 
 const ZERO_DURATION_CTORS: &[&str] = &["from_secs", "from_millis", "from_micros", "from_nanos"];
+
+const ZERO_DURATION_ACCESSORS: &[&str] = &[
+    "as_secs",
+    "as_millis",
+    "as_micros",
+    "as_nanos",
+    "as_secs_f64",
+    "as_secs_f32",
+    "subsec_millis",
+    "subsec_micros",
+    "subsec_nanos",
+];
 
 const FAIL_OPEN_METHODS: &[&str] = &[
     "unwrap_or_default",
@@ -67,6 +82,12 @@ pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
         return true;
     }
     match inner {
+        Expr::Cast(ec) => expr_is_zero_fallback(&ec.expr),
+        Expr::MethodCall(mc) => {
+            mc.args.is_empty()
+                && ident_in_raw(&mc.method, ZERO_DURATION_ACCESSORS)
+                && expr_is_zero_fallback(&mc.receiver)
+        }
         Expr::Path(ep) => {
             let segs = &ep.path.segments;
             segs.len() >= 2
@@ -284,33 +305,66 @@ fn check_wal_fn(
     }
 }
 
-/// Audits fail-closed `duration_since(UNIX_EPOCH)`, unchecked `Instant + Duration`, and WAL helpers.
-#[must_use]
-pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let _ = walk_file_prunable(ctx.parsed.file(), false, |ev, _| {
+fn pat_is_ok_or_some(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(pts) => {
+            path_last_ident_eq(&pts.path, "Ok") || path_last_ident_eq(&pts.path, "Some")
+        }
+        Pat::Or(po) => po.cases.iter().any(pat_is_ok_or_some),
+        Pat::Paren(pp) => pat_is_ok_or_some(&pp.pat),
+        Pat::Reference(pr) => pat_is_ok_or_some(&pr.pat),
+        _ => false,
+    }
+}
+
+fn block_is_zero_fallback(block: &Block) -> bool {
+    matches!(
+        block.stmts.as_slice(),
+        [Stmt::Expr(e, None)] if expr_is_zero_fallback(e)
+    )
+}
+
+fn lookup_tracked_clock(tracked: &[HashMap<String, usize>], name: &str) -> Option<usize> {
+    tracked
+        .iter()
+        .rev()
+        .find_map(|frame| frame.get(name).copied())
+}
+
+fn clock_source_line(expr: &Expr, tracked: &[HashMap<String, usize>]) -> Option<usize> {
+    if let Some(line) = clock_unix_epoch_call_line(expr) {
+        return Some(line);
+    }
+    let mut cur = strip_parens(expr);
+    loop {
+        match cur {
+            Expr::MethodCall(mc) if ident_in_raw(&mc.method, &["ok", "map", "and_then"]) => {
+                cur = strip_parens(&mc.receiver);
+            }
+            Expr::Reference(er) => cur = strip_parens(&er.expr),
+            Expr::Path(ep) if ep.qself.is_none() => {
+                let id = ep.path.get_ident()?;
+                let name = ident_to_owned_stripped(id);
+                return lookup_tracked_clock(tracked, &name);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn check_clock_expr(
+    expr: &Expr,
+    skip_cfg_test: bool,
+    tracked: &mut Vec<HashMap<String, usize>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let _ = walk_expr_prod_prunable(expr, skip_cfg_test, |ev, _| {
         match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::ItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
-                }
-                check_wal_fn(&f.sig.ident, &f.block, skip_cfg_test, &mut findings);
-            }
-            AstEvent::ImplItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
-                }
-                check_wal_fn(&f.sig.ident, &f.block, skip_cfg_test, &mut findings);
-            }
             AstEvent::Expr(Expr::MethodCall(node)) => {
                 let method = ident_to_owned_stripped(&node.method);
                 let is_fail_open = FAIL_OPEN_METHODS.contains(&method.as_str())
                     || is_zero_fallback_method_call(&method, &node.args);
-                if is_fail_open && let Some(line) = clock_unix_epoch_call_line(&node.receiver) {
+                if is_fail_open && let Some(line) = clock_source_line(&node.receiver, tracked) {
                     findings.push(SecurityAuditFinding {
                         audit: "fail_closed_clock",
                         kind: "fail_open_duration_since",
@@ -321,7 +375,7 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                 }
             }
             AstEvent::Expr(Expr::Match(node)) => {
-                if let Some(line) = clock_unix_epoch_call_line(&node.expr) {
+                if let Some(line) = clock_source_line(&node.expr, tracked) {
                     let has_zero_err_arm = node.arms.iter().any(|arm| {
                         pat_is_err_or_wildcard(&arm.pat) && expr_is_zero_fallback(&arm.body)
                     });
@@ -335,6 +389,34 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                         });
                     }
                 }
+            }
+            AstEvent::Expr(Expr::If(node)) => {
+                if let Expr::Let(el) = strip_parens(&node.cond)
+                    && let Some(line) = clock_source_line(&el.expr, tracked)
+                {
+                    let ok_with_zero_else = pat_is_ok_or_some(&el.pat)
+                        && node
+                            .else_branch
+                            .as_ref()
+                            .is_some_and(|(_, eb)| expr_is_zero_fallback(eb));
+                    let err_with_zero_then = pat_is_err_or_wildcard(&el.pat)
+                        && block_is_zero_fallback(&node.then_branch);
+                    if ok_with_zero_else || err_with_zero_then {
+                        findings.push(SecurityAuditFinding {
+                            audit: "fail_closed_clock",
+                            kind: "fail_open_duration_since",
+                            line,
+                            item_name: "if_let".to_owned(),
+                            detail: String::new(),
+                        });
+                    }
+                }
+                check_clock_expr(&node.cond, skip_cfg_test, tracked, findings);
+                scan_clock_block(&node.then_branch, skip_cfg_test, tracked, findings);
+                if let Some((_, eb)) = &node.else_branch {
+                    check_clock_expr(eb, skip_cfg_test, tracked, findings);
+                }
+                return WalkAction::SkipChildren;
             }
             AstEvent::Expr(Expr::Binary(node))
                 if matches!(node.op, BinOp::Add(_) | BinOp::AddAssign(_)) =>
@@ -358,7 +440,139 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                     });
                 }
             }
+            AstEvent::Expr(Expr::Block(eb)) => {
+                scan_clock_block(&eb.block, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::Async(ea)) => {
+                scan_clock_block(&ea.block, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::Unsafe(eu)) => {
+                scan_clock_block(&eu.block, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::Loop(el)) => {
+                scan_clock_block(&el.body, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::While(ew)) => {
+                check_clock_expr(&ew.cond, skip_cfg_test, tracked, findings);
+                scan_clock_block(&ew.body, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::ForLoop(ef)) => {
+                check_clock_expr(&ef.expr, skip_cfg_test, tracked, findings);
+                scan_clock_block(&ef.body, skip_cfg_test, tracked, findings);
+                return WalkAction::SkipChildren;
+            }
             _ => {}
+        }
+        WalkAction::Continue
+    });
+}
+
+fn scan_clock_block(
+    block: &Block,
+    skip_cfg_test: bool,
+    tracked: &mut Vec<HashMap<String, usize>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    tracked.push(HashMap::new());
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(loc) => {
+                if skip_cfg_test && attrs_is_skipped_in_prod(&loc.attrs) {
+                    continue;
+                }
+                if let Some(init) = &loc.init {
+                    check_clock_expr(&init.expr, skip_cfg_test, tracked, findings);
+                    if let Some((_, div)) = &init.diverge {
+                        check_clock_expr(div, skip_cfg_test, tracked, findings);
+                    }
+                    let mut idents = Vec::new();
+                    collect_pat_idents(&loc.pat, &mut idents);
+                    if let Some(line) = clock_source_line(&init.expr, tracked) {
+                        if let Some(frame) = tracked.last_mut() {
+                            for id in idents {
+                                frame.insert(id, line);
+                            }
+                        }
+                    } else if let Some(frame) = tracked.last_mut() {
+                        for id in idents {
+                            frame.remove(&id);
+                        }
+                    }
+                }
+            }
+            Stmt::Expr(expr, _) => check_clock_expr(expr, skip_cfg_test, tracked, findings),
+            Stmt::Item(item) => scan_clock_item(item, skip_cfg_test, findings),
+            Stmt::Macro(_) => {}
+        }
+    }
+    tracked.pop();
+}
+
+fn scan_clock_item(item: &Item, skip_cfg_test: bool, findings: &mut Vec<SecurityAuditFinding>) {
+    if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
+        return;
+    }
+    match item {
+        Item::Fn(f) => {
+            check_wal_fn(&f.sig.ident, &f.block, skip_cfg_test, findings);
+            let mut tracked = Vec::new();
+            scan_clock_block(&f.block, skip_cfg_test, &mut tracked, findings);
+        }
+        Item::Impl(imp) => {
+            for member in &imp.items {
+                if let ImplItem::Fn(f) = member
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs))
+                {
+                    check_wal_fn(&f.sig.ident, &f.block, skip_cfg_test, findings);
+                    let mut tracked = Vec::new();
+                    scan_clock_block(&f.block, skip_cfg_test, &mut tracked, findings);
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            for member in &tr.items {
+                if let TraitItem::Fn(f) = member
+                    && let Some(blk) = &f.default
+                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs))
+                {
+                    let mut tracked = Vec::new();
+                    scan_clock_block(blk, skip_cfg_test, &mut tracked, findings);
+                }
+            }
+        }
+        Item::Mod(m) => {
+            if let Some((_, items)) = &m.content {
+                for sub in items {
+                    scan_clock_item(sub, skip_cfg_test, findings);
+                }
+            }
+        }
+        Item::Const(c) => {
+            let mut tracked = Vec::new();
+            check_clock_expr(&c.expr, skip_cfg_test, &mut tracked, findings);
+        }
+        Item::Static(s) => {
+            let mut tracked = Vec::new();
+            check_clock_expr(&s.expr, skip_cfg_test, &mut tracked, findings);
+        }
+        _ => {}
+    }
+}
+
+/// Audits fail-closed `duration_since(UNIX_EPOCH)`, unchecked `Instant + Duration`, and WAL helpers.
+#[must_use]
+pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let skip_cfg_test = ctx.skip_cfg_test();
+    let mut findings = Vec::new();
+    let _ = walk_file_prunable(ctx.parsed.file(), false, |ev, _| {
+        if let AstEvent::Item(it) = ev {
+            scan_clock_item(it, skip_cfg_test, &mut findings);
+            return WalkAction::SkipChildren;
         }
         WalkAction::Continue
     });

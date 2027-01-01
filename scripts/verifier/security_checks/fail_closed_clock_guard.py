@@ -67,7 +67,12 @@ def _check_level04_wal_invariants(repo_root: pathlib.Path, errors: List[str]) ->
         kind = str(f.get("kind", ""))
         item = str(f.get("item_name", ""))
         line_no = int(f.get("line", 1) or 1)
-        if kind == "wal_legacy_fn":
+        if kind == "parse_error":
+            detail = str(f.get("detail", "")).strip() or "failed to parse Rust source"
+            errors.append(
+                f"{_L4_WAL_RS_REL}:{line_no}: fail-closed-clock-guard lint (parse_error): {detail}"
+            )
+        elif kind == "wal_legacy_fn":
             new_name = "try_now_epoch_ms" if item == "now_epoch_ms" else "try_epoch_ms_to_instant"
             errors.append(
                 f"{_L4_WAL_RS_REL}:{line_no}: fail-closed-clock-guard lint: "
@@ -133,7 +138,12 @@ def verify_fail_closed_clock_and_instant_guard(
             for f in findings:
                 kind = str(f.get("kind", ""))
                 line_no = int(f.get("line", 1) or 1)
-                if kind == "fail_open_duration_since" and has_clock_hint:
+                if kind == "parse_error":
+                    detail = str(f.get("detail", "")).strip() or "failed to parse Rust source"
+                    errors.append(
+                        f"{rel_posix}:{line_no}: fail-closed-clock-guard lint (parse_error): {detail}"
+                    )
+                elif kind == "fail_open_duration_since" and has_clock_hint:
                     errors.append(
                         f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
                         "fail-open `duration_since(UNIX_EPOCH)` fallback is forbidden in production code; "

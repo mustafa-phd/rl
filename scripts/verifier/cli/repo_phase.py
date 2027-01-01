@@ -189,7 +189,7 @@ def _run_exercises_phase(
 
 
 from .scoped_level_phase import (
-    _matching_example_crate_dirs, _matching_exercise_crate_dirs,
+    _collect_scoped_doc_files, _matching_example_crate_dirs, _matching_exercise_crate_dirs,
     _run_scoped_drill_stub_rejection, _run_scoped_exercise_drills,
     _run_scoped_exercise_parity_checks, _run_scoped_exercise_static_guards,
     _run_scoped_level06_parity_guards, _run_scoped_lockfile_freshness,
@@ -239,7 +239,10 @@ def run_scoped_level_phase(
         verify_untested_public_todo_starter_apis(repo_root, errors, scoped_crates=scoped_crates)
         verify_no_exercise_test_fallback_engines(repo_root, errors, scoped_crates=scoped_crates)
         _run_scoped_exercise_parity_checks(repo_root, norm_levels, scoped_crates, errors)
-    _run_scoped_markdown_repo_rules(repo_root, lesson_files, norm_levels, scoped_crates, errors)
+    scoped_doc_files = _collect_scoped_doc_files(repo_root, lesson_files, norm_levels)
+    _run_scoped_markdown_repo_rules(
+        repo_root, lesson_files, norm_levels, scoped_crates, errors, doc_files=scoped_doc_files
+    )
     try:
         _run_scoped_level06_parity_guards(
             repo_root, lesson_files, norm_levels, scoped_crates, errors,

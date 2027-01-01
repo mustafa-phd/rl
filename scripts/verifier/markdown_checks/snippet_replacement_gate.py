@@ -42,6 +42,16 @@ _PRINTLN_CAPTURE_RE = re.compile(
 _FORBIDDEN_PRINTLN_REPL_RE = re.compile(
     r"\b(?:unsafe|panic!|todo!|unimplemented!|unreachable!|return|std::process|exit)\b"
 )
+_ASSIGN_OP_RE = re.compile(r"(?<![=!<>])=(?![=>])")
+_LET_CAPTURE_STMT_RE = re.compile(r"^let\s+([A-Za-z][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$", re.S)
+_RECORD_LINE_STMT_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*::)*record_[A-Za-z0-9_]*line\s*\(.+\)$", re.S)
+_PRINTLN_STMT_RE = re.compile(r"^println!\s*\(.+\)$", re.S)
+_IF_OR_WHILE_RE = re.compile(r"\b(?:if|while)\b")
+_LET_CLOSURE_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:move\s+)?\|[^|]*\|"
+)
+_BARE_CLOSURE_RE = re.compile(r"(?:^|[;\n])\s*(?:async\s+)?(?:move\s+)?\|[^|]*\|\s*\{")
+_CONST_INT_RE = re.compile(r"^[+-]?\d[\d_]*$")
 _IMPORT_RE = re.compile(r"(?:\buse\s+[A-Za-z0-9_:{}*,\s]+|::\s*\{)")
 _RETURN_ADAPTER_PREFIXES = ("println!(", "assert!(", "assert_eq!(", "assert_ne!(", "dealloc(")
 
@@ -264,36 +274,205 @@ def _is_allowed_entrypoint_rename(from_str: str, to_str: str) -> bool:
     return True
 
 
+_CMP_OPS = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b, "<": lambda a, b: a < b, ">": lambda a, b: a > b}
+
+
+def _scan_rust_lex(src: str, *, strip_comments: bool = False, mask_strings: bool = False) -> str:
+    """Scan Rust source, optionally blanking comments (`//`, nested `/* */`) and/or string interiors."""
+    out: List[str] = []
+    i, n = 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"' or (ch == "r" and i + 1 < n and src[i + 1] in ('"', "#")):
+            lit, nxt = parse_rust_string_literal(src, i)
+            if lit is not None:
+                out.append(('"' + " " * max(0, nxt - i - 2) + '"') if mask_strings else src[i:nxt])
+                i = nxt
+                continue
+        if strip_comments and src[i : i + 2] == "//":
+            j = src.find("\n", i + 2)
+            j = n if j == -1 else j
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if strip_comments and src[i : i + 2] == "/*":
+            depth, j = 1, i + 2
+            while j < n and depth > 0:
+                if src[j : j + 2] == "/*":
+                    depth, j = depth + 1, j + 2
+                elif src[j : j + 2] == "*/":
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append("".join("\n" if c == "\n" else " " for c in src[i:j]))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_outer_parens(expr: str) -> str:
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")") and _find_matching_paren_end(s, 0) == len(s) - 1:
+        s = s[1:-1].strip()
+    return s
+
+
+def _split_top_level_op(expr: str, op: str) -> Optional[Tuple[str, str]]:
+    depth, i, n, k = 0, 0, len(expr), len(op)
+    while i <= n - k:
+        ch = expr[i]
+        depth += 1 if ch in "([{" else (-1 if ch in ")]}" and depth > 0 else 0)
+        if depth == 0 and expr[i : i + k] == op:
+            if op in ("<", ">") and i + 1 < n and expr[i + 1] == "=":
+                i += 2
+                continue
+            return expr[:i].strip(), expr[i + k :].strip()
+        i += 1
+    return None
+
+
+def _eval_const_bool_cond(cond: str) -> Optional[bool]:
+    s = _strip_outer_parens(cond)
+    if s in ("true", "false"):
+        return s == "true"
+    for op in ("||", "&&"):
+        parts = _split_top_level_op(s, op)
+        if parts is not None:
+            lhs, rhs = _eval_const_bool_cond(parts[0]), _eval_const_bool_cond(parts[1])
+            if op == "||":
+                return True if (lhs is True or rhs is True) else (False if lhs is False and rhs is False else None)
+            return False if (lhs is False or rhs is False) else (True if lhs is True and rhs is True else None)
+    if s.startswith("!") and not s.startswith("!="):
+        inner = _eval_const_bool_cond(s[1:])
+        return None if inner is None else (not inner)
+    for op, fn in _CMP_OPS.items():
+        parts = _split_top_level_op(s, op)
+        if parts is not None:
+            l_str, r_str = _strip_outer_parens(parts[0]), _strip_outer_parens(parts[1])
+            if _CONST_INT_RE.match(l_str) and _CONST_INT_RE.match(r_str):
+                return fn(int(l_str.replace("_", "")), int(r_str.replace("_", "")))
+            lb, rb = _eval_const_bool_cond(l_str), _eval_const_bool_cond(r_str)
+            return fn(lb, rb) if (lb is not None and rb is not None) else None
+    return None
+
+
 def _strip_dead_false_wrappers(src: str) -> str:
-    """Blank out `if false { ... }` / `while false { ... }` blocks so dead wrappers cannot satisfy preservation."""
     cur = src
     while True:
-        m = _DEAD_FALSE_WRAPPER_RE.search(cur)
-        if m is None:
+        m0 = _DEAD_FALSE_WRAPPER_RE.search(cur)
+        if m0 is not None and (end0 := skip_balanced_delims(cur, m0.end() - 1, "{", "}")) is not None:
+            cur = cur[: m0.start()] + (" " * (end0 - m0.start())) + cur[end0:]
+            continue
+        masked = _scan_rust_lex(cur, mask_strings=True)
+        for m in _IF_OR_WHILE_RE.finditer(masked):
+            bp = masked.find("{", m.end())
+            if bp == -1:
+                continue
+            cond = cur[m.end() : bp].strip()
+            if cond.startswith(("let ", "let\t", "let\n")) or _eval_const_bool_cond(cond) is not False:
+                continue
+            if (end_after := skip_balanced_delims(cur, bp, "{", "}")) is not None:
+                cur = cur[: m.start()] + (" " * (end_after - m.start())) + cur[end_after:]
+                break
+        else:
             return cur
-        end_after = skip_balanced_delims(cur, m.end() - 1, "{", "}")
-        if end_after is None:
+
+
+def _split_top_level_semicolons(src: str) -> Tuple[List[str], str]:
+    stmts: List[str] = []
+    start, depth, i, n = 0, 0, 0, len(src)
+    while i < n:
+        ch = src[i]
+        if ch == '"' or (ch == "r" and i + 1 < n and src[i + 1] in ('"', "#")):
+            lit, nxt = parse_rust_string_literal(src, i)
+            if lit is not None:
+                i = nxt
+                continue
+        depth += 1 if ch in "([{" else (-1 if ch in ")]}" and depth > 0 else 0)
+        if ch == ";" and depth == 0:
+            stmts.append(src[start:i].strip())
+            start = i + 1
+        i += 1
+    return stmts, src[start:].strip()
+
+
+def _strip_uncalled_closures(src: str) -> str:
+    cur = src
+    while True:
+        masked = _scan_rust_lex(cur, mask_strings=True)
+        replaced = False
+        for m in _LET_CLOSURE_RE.finditer(masked):
+            name = m.group("name")
+            body_start = m.end() + (len(cur[m.end() :]) - len(cur[m.end() :].lstrip()))
+            if body_start < len(cur) and cur[body_start] == "{":
+                end_after = skip_balanced_delims(cur, body_start, "{", "}")
+                if end_after is None:
+                    continue
+                tw = end_after + (len(cur[end_after:]) - len(cur[end_after:].lstrip()))
+                end_after = tw + 1 if tw < len(cur) and cur[tw] == ";" else end_after
+            else:
+                stmts, _ = _split_top_level_semicolons(cur[body_start:])
+                end_after = body_start + len(stmts[0]) + 1 if stmts else len(cur)
+            if name.startswith("_") or re.search(rf"\b{re.escape(name)}\s*\(", masked[end_after:]) is None:
+                cur = cur[: m.start()] + (" " * (end_after - m.start())) + cur[end_after:]
+                replaced = True
+                break
+        if replaced:
+            continue
+        for m in _BARE_CLOSURE_RE.finditer(masked):
+            end_after = skip_balanced_delims(cur, m.end() - 1, "{", "}")
+            if end_after is None:
+                continue
+            j = end_after + (len(cur[end_after:]) - len(cur[end_after:].lstrip()))
+            if j < len(cur) and cur[j] == "(":
+                continue
+            end_pos = j + 1 if j < len(cur) and cur[j] == ";" else end_after
+            s0 = m.start() + (1 if cur[m.start()] in ";\n" else 0)
+            cur = cur[:s0] + (" " * (end_pos - s0)) + cur[end_pos:]
+            replaced = True
+            break
+        if not replaced:
             return cur
-        cur = cur[: m.start()] + (" " * (end_after - m.start())) + cur[end_after:]
+
+
+def _sanitize_live_rust_adapter(src: str) -> str:
+    return _strip_uncalled_closures(_strip_dead_false_wrappers(_scan_rust_lex(src, strip_comments=True)))
+
+
+def _is_allowed_println_stmt(raw_stmt: str) -> bool:
+    if not raw_stmt:
+        return False
+    masked = _scan_rust_lex(raw_stmt, mask_strings=True)
+    if "{" in masked or "}" in masked:
+        return False
+    ml = _LET_CAPTURE_STMT_RE.match(raw_stmt)
+    if ml is not None:
+        return _ASSIGN_OP_RE.search(_scan_rust_lex(ml.group(2), mask_strings=True)) is None
+    return bool(
+        (_RECORD_LINE_STMT_RE.match(raw_stmt) or _PRINTLN_STMT_RE.match(raw_stmt))
+        and _ASSIGN_OP_RE.search(masked) is None
+    )
 
 
 def _is_allowed_println_replacement(stripped_to: str, core_stmt: str) -> bool:
     """Validate that a `println!(...);` replacement is a capture/return adapter rather than arbitrary code."""
-    live_to = _strip_dead_false_wrappers(stripped_to).strip()
-    if not live_to or live_to in _NOOP_ADAPTER_TARGETS:
-        return False
-    if _FORBIDDEN_PRINTLN_REPL_RE.search(live_to):
+    live_to = _sanitize_live_rust_adapter(stripped_to).strip()
+    if not live_to or live_to in _NOOP_ADAPTER_TARGETS or _FORBIDDEN_PRINTLN_REPL_RE.search(live_to):
         return False
     if core_stmt in live_to:
         after = live_to[live_to.find(core_stmt) + len(core_stmt) :].strip()
         return bool(after) and after not in _NOOP_ADAPTER_TARGETS
-    if _PRINTLN_CAPTURE_RE.search(live_to):
-        return True
-    # Pure return-expression adapter (e.g. `println!("x={x}");` -> `x` or `activate_alarm(false)`):
-    # reject multi-statement blocks, assignments, or arbitrary statements.
-    if ";" in live_to or "{" in live_to or "}" in live_to or "=" in live_to:
+    masked_to = _scan_rust_lex(live_to, mask_strings=True)
+    if "{" in masked_to or "}" in masked_to:
         return False
-    return True
+    stmts, tail = _split_top_level_semicolons(live_to)
+    if not stmts:
+        return _ASSIGN_OP_RE.search(masked_to) is None
+    if not _PRINTLN_CAPTURE_RE.search(live_to) or not all(_is_allowed_println_stmt(st) for st in stmts):
+        return False
+    return not tail or _ASSIGN_OP_RE.search(_scan_rust_lex(tail, mask_strings=True)) is None
 
 
 _NOOP_ADAPTER_TARGETS = frozenset({"()", "();", "{}", "{ }", "{()}", "{ () }", ";"})
@@ -325,18 +504,13 @@ def _find_matching_paren_end(src: str, open_idx: int) -> Optional[int]:
 
 
 def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
-    stripped_from = from_str.strip()
-    stripped_to = to_str.strip()
+    stripped_from, stripped_to = from_str.strip(), to_str.strip()
     if not stripped_to or stripped_to in _NOOP_ADAPTER_TARGETS:
         return False
-    matched_prefix = next(
-        (p for p in _RETURN_ADAPTER_PREFIXES if stripped_from.startswith(p)),
-        None,
-    )
+    matched_prefix = next((p for p in _RETURN_ADAPTER_PREFIXES if stripped_from.startswith(p)), None)
     if matched_prefix is None:
         return False
-    open_paren = len(matched_prefix) - 1
-    close_paren = _find_matching_paren_end(stripped_from, open_paren)
+    close_paren = _find_matching_paren_end(stripped_from, len(matched_prefix) - 1)
     if close_paren is None:
         return False
     tail = stripped_from[close_paren + 1 :].strip()
@@ -349,15 +523,13 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
     if matched_prefix == "println!(":
         return _is_allowed_println_replacement(stripped_to, core_stmt)
     if matched_prefix in _PRESERVE_VERBATIM_PREFIXES:
-        live_to = _strip_dead_false_wrappers(stripped_to)
-        idx = live_to.find(core_stmt)
-        if idx == -1:
+        live_to = _sanitize_live_rust_adapter(stripped_to)
+        if (idx := live_to.find(core_stmt)) == -1:
             return False
         after = live_to[idx + len(core_stmt) :].strip()
         if matched_prefix == "dealloc(" and after.endswith("}"):
             after = after[:-1].strip()
-        if not after or after in _NOOP_ADAPTER_TARGETS:
-            return False
+        return bool(after) and after not in _NOOP_ADAPTER_TARGETS
     return True
 
 
@@ -365,28 +537,16 @@ def classify_replacement_violation(from_str: str, to_str: str) -> Optional[str]:
     """Return a violation reason if `(from_str, to_str)` is forbidden, else `None`."""
     if _is_pure_visibility_upgrade(from_str, to_str):
         return "manual `pub(crate)` visibility-only replacement (use `auto_pub_crate = true` instead)"
-    if _is_allowed_attr_strip(from_str, to_str):
+    if _is_allowed_attr_strip(from_str, to_str) or _is_allowed_entrypoint_rename(from_str, to_str) or _is_allowed_return_adapter(from_str, to_str):
         return None
-    if _is_allowed_entrypoint_rename(from_str, to_str):
-        return None
-    if _is_allowed_return_adapter(from_str, to_str):
-        return None
-    if _IMPORT_RE.search(from_str):
-        return "import deletion or mutation"
-    return "semantic expression or code mutation"
+    return "import deletion or mutation" if _IMPORT_RE.search(from_str) else "semantic expression or code mutation"
 
 
-def verify_build_rs_function_lengths(
-    crate_rel: str,
-    build_rs_raw: str,
-    errors: List[str],
-) -> None:
+def verify_build_rs_function_lengths(crate_rel: str, build_rs_raw: str, errors: List[str]) -> None:
     """Reject any function exceeding `MAX_BUILD_RS_FN_LINES` in `examples/*/build.rs`."""
     if not build_rs_raw:
         return
-    for fn_name, start_line, line_count in find_overlong_build_rs_functions(
-        build_rs_raw, max_lines=MAX_BUILD_RS_FN_LINES
-    ):
+    for fn_name, start_line, line_count in find_overlong_build_rs_functions(build_rs_raw, max_lines=MAX_BUILD_RS_FN_LINES):
         errors.append(
             f"{crate_rel}/build.rs:{start_line}: snippet-harness-coverage lint: function "
             f"`{fn_name}` spans {line_count} lines (limit {MAX_BUILD_RS_FN_LINES}); "
@@ -395,10 +555,7 @@ def verify_build_rs_function_lengths(
 
 
 def verify_manifest_replacements(
-    crate_rel: str,
-    test_rel: str,
-    manifest_specs: Sequence[ParsedSnippetSpec],
-    errors: List[str],
+    crate_rel: str, test_rel: str, manifest_specs: Sequence[ParsedSnippetSpec], errors: List[str],
 ) -> None:
     """Reject forbidden replacements and `strip_tokio_main = true` in `snippets.toml`."""
     strip_specs = [sp for sp in manifest_specs if sp.strip_tokio_main]
@@ -408,11 +565,9 @@ def verify_manifest_replacements(
             f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_specs)} occurrence(s)); "
             "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
         )
-
     for sp in manifest_specs:
         for from_str, to_str in sp.replacements:
-            violation = classify_replacement_violation(from_str, to_str)
-            if violation is not None:
+            if (violation := classify_replacement_violation(from_str, to_str)) is not None:
                 errors.append(
                     f"{crate_rel}/snippets.toml:{sp.line_no}: snippet-harness-coverage lint: "
                     f"forbidden replacement in `{sp.name}` ({violation}): `{from_str!r}` -> `{to_str!r}` "
@@ -421,12 +576,7 @@ def verify_manifest_replacements(
                 )
 
 
-def verify_snippet_replacements(
-    crate_rel: str,
-    test_rel: str,
-    build_masked: str,
-    errors: List[str],
-) -> None:
+def verify_snippet_replacements(crate_rel: str, test_rel: str, build_masked: str, errors: List[str]) -> None:
     """Reject forbidden `.with_replacements()` rewrites and `.with_strip_tokio_main()` wiring drops."""
     strip_hits = list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked))
     if strip_hits:
@@ -435,10 +585,8 @@ def verify_snippet_replacements(
             f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_hits)} occurrence(s)); "
             "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
         )
-
     for line_no, from_str, to_str in _extract_replacement_pairs(build_masked):
-        violation = classify_replacement_violation(from_str, to_str)
-        if violation is not None:
+        if (violation := classify_replacement_violation(from_str, to_str)) is not None:
             errors.append(
                 f"{crate_rel}/build.rs:{line_no}: snippet-harness-coverage lint: forbidden "
                 f"`.with_replacements()` {violation}: `{from_str!r}` -> `{to_str!r}` "

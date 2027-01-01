@@ -124,12 +124,24 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
             let name = ident_to_owned_stripped(&ep.path.segments[0].ident);
             resolved.get(&name).copied()
         }
+        Expr::Unary(u) => match u.op {
+            syn::UnOp::Not(_) => Some(!eval_usize_expr(&u.expr, resolved)?),
+            _ => None,
+        },
         Expr::Binary(b) => {
             let lhs = eval_usize_expr(&b.left, resolved)?;
             let rhs = eval_usize_expr(&b.right, resolved)?;
             match b.op {
                 BinOp::Add(_) => lhs.checked_add(rhs),
+                BinOp::Sub(_) => lhs.checked_sub(rhs),
                 BinOp::Mul(_) => lhs.checked_mul(rhs),
+                BinOp::Div(_) => lhs.checked_div(rhs),
+                BinOp::Rem(_) => lhs.checked_rem(rhs),
+                BinOp::Shl(_) => u32::try_from(rhs).ok().and_then(|s| lhs.checked_shl(s)),
+                BinOp::Shr(_) => u32::try_from(rhs).ok().and_then(|s| lhs.checked_shr(s)),
+                BinOp::BitOr(_) => Some(lhs | rhs),
+                BinOp::BitAnd(_) => Some(lhs & rhs),
+                BinOp::BitXor(_) => Some(lhs ^ rhs),
                 _ => None,
             }
         }
@@ -274,5 +286,143 @@ pub(super) fn check_enqueue_wait_deadline(
             "enqueue_wait_with_timeout".to_owned(),
             String::new(),
         );
+    }
+}
+
+pub(super) fn path_is_webauthn_creds_args(args: &PathArguments) -> bool {
+    let PathArguments::AngleBracketed(ab) = args else {
+        return false;
+    };
+    let tys: Vec<String> = ab
+        .args
+        .iter()
+        .filter_map(|a| {
+            if let GenericArgument::Type(Type::Path(tp)) = a {
+                tp.path
+                    .segments
+                    .last()
+                    .map(|s| ident_to_owned_stripped(&s.ident))
+            } else {
+                None
+            }
+        })
+        .collect();
+    tys.len() == 2 && tys[0] == "WebAuthnCredentialDomain" && tys[1] == "StoredPasskey"
+}
+
+pub(super) fn is_webauthn_creds_ctor_expr(mut expr: &Expr) -> Option<(bool, (usize, usize))> {
+    loop {
+        match expr {
+            Expr::Try(t) => expr = &t.expr,
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            Expr::MethodCall(mc) => expr = &mc.receiver,
+            _ => break,
+        }
+    }
+    let Expr::Call(call) = expr else {
+        return None;
+    };
+    let Expr::Path(ep) = call.func.as_ref() else {
+        return None;
+    };
+    let mut rev = ep.path.segments.iter().rev();
+    let (Some(last), Some(prev)) = (rev.next(), rev.next()) else {
+        return None;
+    };
+    if !ident_eq_raw(&last.ident, "try_new") || !ident_eq_raw(&prev.ident, "KeyedTtlStore") {
+        return None;
+    }
+    let explicit = path_is_webauthn_creds_args(&prev.arguments);
+    if explicit || matches!(prev.arguments, PathArguments::None) {
+        let sp = prev.ident.span().start();
+        Some((explicit, (sp.line, sp.column)))
+    } else {
+        None
+    }
+}
+
+fn eval_const_i128(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Paren(p) => eval_const_i128(&p.expr),
+        Expr::Group(g) => eval_const_i128(&g.expr),
+        Expr::Lit(el) => match &el.lit {
+            Lit::Int(li) => li.base10_parse::<i128>().ok(),
+            _ => None,
+        },
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Neg(_)) => {
+            eval_const_i128(&u.expr)?.checked_neg()
+        }
+        Expr::Binary(b) => {
+            let (l, r) = (eval_const_i128(&b.left)?, eval_const_i128(&b.right)?);
+            match b.op {
+                BinOp::Add(_) => l.checked_add(r),
+                BinOp::Sub(_) => l.checked_sub(r),
+                BinOp::Mul(_) => l.checked_mul(r),
+                BinOp::Div(_) => l.checked_div(r),
+                BinOp::Rem(_) => l.checked_rem(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn eval_const_bool(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Paren(p) => eval_const_bool(&p.expr),
+        Expr::Group(g) => eval_const_bool(&g.expr),
+        Expr::Lit(el) => match &el.lit {
+            Lit::Bool(lb) => Some(lb.value),
+            _ => None,
+        },
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => Some(!eval_const_bool(&u.expr)?),
+        Expr::Binary(b) => match b.op {
+            BinOp::And(_) => match eval_const_bool(&b.left) {
+                Some(false) => Some(false),
+                Some(true) => eval_const_bool(&b.right),
+                None => None,
+            },
+            BinOp::Or(_) => match eval_const_bool(&b.left) {
+                Some(true) => Some(true),
+                Some(false) => eval_const_bool(&b.right),
+                None => None,
+            },
+            BinOp::BitAnd(_) => Some(eval_const_bool(&b.left)? & eval_const_bool(&b.right)?),
+            BinOp::BitOr(_) => Some(eval_const_bool(&b.left)? | eval_const_bool(&b.right)?),
+            BinOp::BitXor(_) => Some(eval_const_bool(&b.left)? ^ eval_const_bool(&b.right)?),
+            BinOp::Eq(_)
+            | BinOp::Ne(_)
+            | BinOp::Lt(_)
+            | BinOp::Le(_)
+            | BinOp::Gt(_)
+            | BinOp::Ge(_) => {
+                if let (Some(l), Some(r)) = (eval_const_i128(&b.left), eval_const_i128(&b.right)) {
+                    Some(match b.op {
+                        BinOp::Eq(_) => l == r,
+                        BinOp::Ne(_) => l != r,
+                        BinOp::Lt(_) => l < r,
+                        BinOp::Le(_) => l <= r,
+                        BinOp::Gt(_) => l > r,
+                        _ => l >= r,
+                    })
+                } else if let (Some(l), Some(r)) =
+                    (eval_const_bool(&b.left), eval_const_bool(&b.right))
+                {
+                    Some(match b.op {
+                        BinOp::Eq(_) => l == r,
+                        BinOp::Ne(_) => l != r,
+                        BinOp::Lt(_) => !l && r,
+                        BinOp::Le(_) => l <= r,
+                        BinOp::Gt(_) => l && !r,
+                        _ => l >= r,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
