@@ -459,9 +459,9 @@ wrapper = "module_and_run_from"
 run_from = "assert!(accept_sig_coeffs("
 
 [[snippet]]
-module = "l93_hybrid_policy"
+module = "l93_pqc_chain_budget"
 lesson = "03-quantum-threats-and-post-quantum-crypto.md"
-needles = ["pub enum HybridPolicyError {"]
+needles = ["pub enum ChainBudgetError {"]
 
 [[snippet]]
 module = "l94_parse_tlv"

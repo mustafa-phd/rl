@@ -137,16 +137,16 @@ fn l91_l92b_companion_host_invariants_for_external_zerocopy_and_jwt_blocks() {
     assert!(l91_ext_zerocopy_wire_header::parse_header_zerocopy(&wire[..3]).is_none());
 
     // Companion host-side behavioral check for 02b-cryptographic-token-security blk#12 (jsonwebtoken).
-    let bad_kid = "../etc/passwd";
-    let kid_valid = |kid: &str| {
-        (1..=128).contains(&kid.len())
-            && kid != "."
-            && !kid.contains("..")
-            && kid
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
-    };
-    assert!(!kid_valid(bad_kid));
-    assert!(!kid_valid("."));
-    assert!(kid_valid("ed25519-key-2026_01.v2"));
+    assert_eq!(
+        token_primitives::validate_safe_kid("../etc/passwd"),
+        Err(token_primitives::JwtError::UnsafeKid)
+    );
+    assert_eq!(
+        token_primitives::validate_safe_kid("."),
+        Err(token_primitives::JwtError::UnsafeKid)
+    );
+    assert_eq!(
+        token_primitives::validate_safe_kid("ed25519-key-2026_01.v2"),
+        Ok(())
+    );
 }

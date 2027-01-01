@@ -419,39 +419,40 @@ fn l95_split_vm_and_elf64_snippets_behavioral_coverage() {
     );
     assert_eq!(l95_run_sandbox::decode_instruction(&[99], 0), None);
 
-    assert!(l95_run_sandbox::verify_program(&[6, 3, 1, 9, 0]).is_none());
-    assert!(l95_run_sandbox::verify_program(&[0u8; 257]).is_none());
-    let verified = l95_run_sandbox::verify_program(&[1, 7, 11, 0, 0]).expect("valid Jnz");
+    assert_eq!(
+        l95_run_sandbox::VerifiedProgram::verify(&[6, 3, 1, 9, 0]).err(),
+        Some(l95_run_sandbox::VmError::InvalidJumpTarget)
+    );
+    assert_eq!(
+        l95_run_sandbox::VerifiedProgram::verify(&[0u8; 257]).err(),
+        Some(l95_run_sandbox::VmError::CodeTooLarge)
+    );
+    let verified = l95_run_sandbox::VerifiedProgram::verify(&[1, 7, 11, 0, 0]).expect("valid Jnz");
     assert_eq!(verified.as_bytes().len(), 5);
 
     let mut stack = l95_run_sandbox::VmStack::new();
-    assert_eq!(
-        stack.pop(),
-        Err(l95_run_sandbox::SandboxError::StackUnderflow)
-    );
+    assert_eq!(stack.pop(), Err(l95_run_sandbox::VmError::StackUnderflow));
     for val in 1..=4 {
         assert_eq!(stack.push(val), Ok(()));
     }
-    assert_eq!(
-        stack.push(5),
-        Err(l95_run_sandbox::SandboxError::StackOverflow)
-    );
+    assert_eq!(stack.push(5), Err(l95_run_sandbox::VmError::StackOverflow));
     assert_eq!(stack.pop(), Ok(4));
 
-    let sandbox_prog = l95_run_sandbox::verify_program(&[1, 42, 1, 1, 11, 8, 1, 99, 1, 7, 9, 0])
-        .expect("valid sandbox program with Jnz and Emit");
+    let sandbox_prog =
+        l95_run_sandbox::VerifiedProgram::verify(&[1, 42, 1, 1, 11, 8, 1, 99, 1, 7, 9, 0])
+            .expect("valid sandbox program with Jnz and Emit");
     assert_eq!(
         l95_run_sandbox::run_sandbox(&sandbox_prog, 16, l95_run_sandbox::CAP_EMIT),
         Ok((42, 1))
     );
     assert_eq!(
         l95_run_sandbox::run_sandbox(&sandbox_prog, 16, 0),
-        Err(l95_run_sandbox::SandboxError::CapabilityDenied)
+        Err(l95_run_sandbox::VmError::CapabilityDenied)
     );
-    let loop_prog = l95_run_sandbox::verify_program(&[6, 0]).expect("valid self-loop Jmp");
+    let loop_prog = l95_run_sandbox::VerifiedProgram::verify(&[6, 0]).expect("valid self-loop Jmp");
     assert_eq!(
         l95_run_sandbox::run_sandbox(&loop_prog, 4, 0),
-        Err(l95_run_sandbox::SandboxError::OutOfFuel)
+        Err(l95_run_sandbox::VmError::OutOfFuel)
     );
 }
 

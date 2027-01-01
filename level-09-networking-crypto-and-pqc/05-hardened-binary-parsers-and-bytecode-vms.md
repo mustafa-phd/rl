@@ -148,7 +148,7 @@ fn read_section(file: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
 
 **التشبيه:** **آلة الشيفرة الوسيطة (`Bytecode VM`)** المحصَّنة تشبه **بيئة معزولة (`Sandbox`) محكومة برصيد وقود محدود وتصريح خروج صريح**: فكل خطوة تستهلك وحدة وقود (`fuel.checked_sub(1)`)، والمكدس والذاكرة مقيدان بسقف ثابت على المكدس، ولا يمكن للبرنامج طباعة أو إرسال أي قيمة إلا بتصريح صريح (`CAP_EMIT`).
 
-ويتوقف التشبيه أمام قنوات العتاد الجانبية — مثل `Spectre` مع **الترجمة الفورية وقت التشغيل (`JIT` — Just-In-Time Compilation)** — التي تتطلب عزل نظام تشغيل عبر **مرشّح استدعاءات النظام (`seccomp`) بمرشّح الحزم (`BPF` — `seccomp-bpf`)**.
+ويتوقف التشبيه أمام قنوات العتاد الجانبية — مثل `Spectre` مع **الترجمة الفورية وقت التشغيل (`JIT` — Just-In-Time Compilation)** — التي تتطلب عزل نظام تشغيل عبر **مرشّح استدعاءات النظام (`seccomp-bpf`)**.
 
 1. **سقف الوقود الحتمي (`Deterministic Fuel`):** خصم وحدة وقود قبل كل تعليمة عبر `fuel.checked_sub(1)` لمنع الحلقات اللانهائية.
 2. **مكدس وذاكرة خطية محدودة السقف:** مصفوفات ثابتة الحجم مع `get`/`get_mut` بصفر تخصيصات كومة (`AllocDelta::ZERO`).
@@ -313,7 +313,7 @@ println!("PT_LOAD W^X & bounds check ok");
 
 ### 1. برهان التحقق السكوني صفري النسخ (`VerifiedProgram<'a>`)، المحلّل الموحَّد، وحلقة `run_sandbox`
 
-نبني هذا التصميم المحصَّن في وحدة قانونية واحدة متماسكة تجمع أربع طبقات مترابطة دون تكرار: **دالة فكّ ترميز وحيدة (`decode_instruction`)**، و**المدقّق السكوني صفريّ النسخ (`verify_program`)** بخريطتي بتّات `[u64; 4]`، و**المكدس المحدود (`VmStack`)**، و**حلقة التنفيذ (`run_sandbox`)** التي تستدعي `VmStack::push` و`VmStack::pop` مباشرةً وتفرض سقف الوقود وقناع الصلاحيات `CAP_EMIT`.
+نبني هذا التصميم المحصَّن في وحدة قانونية واحدة متماسكة تجمع أربع طبقات مترابطة دون تكرار: **دالة فكّ ترميز وحيدة (`decode_instruction`)**، و**المدقّق السكوني صفريّ النسخ (`VerifiedProgram::verify`)** بخريطتي بتّات `[u64; 4]`، و**المكدس المحدود (`VmStack`)**، و**حلقة التنفيذ (`run_sandbox`)** التي تستدعي `VmStack::push` و`VmStack::pop` مباشرةً وتفرض سقف الوقود وقناع الصلاحيات `CAP_EMIT`.
 
 تجد التنفيذ الإنتاجي الموسَّع للآلة الافتراضية في [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs)، بينما يجمع القسم المطوي التالي الوحدة التعليمية الكاملة دون أي تكرار:
 
@@ -345,7 +345,10 @@ pub fn decode_instruction(code: &[u8], ip: usize) -> Option<(DecodedInstr, usize
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SandboxError {
+pub enum VmError {
+    CodeTooLarge,
+    BadOpcode,
+    InvalidJumpTarget,
     StackUnderflow,
     StackOverflow,
     MissingHalt,
@@ -356,47 +359,38 @@ pub enum SandboxError {
 pub struct VerifiedProgram<'a>(&'a [u8]);
 
 impl<'a> VerifiedProgram<'a> {
-    pub fn as_bytes(&self) -> &'a [u8] {
-        self.0
-    }
+    pub fn verify(code: &'a [u8]) -> Result<Self, VmError> {
+        if code.len() > MAX_CODE_LEN {
+            return Err(VmError::CodeTooLarge);
+        }
+        let mut valid_starts = [0u64; 4];
+        let mut jump_targets = [0u64; 4];
+        let mut ip = 0usize;
 
-    pub(crate) fn from_verified(code: &'a [u8]) -> Self {
-        Self(code)
-    }
-
-    pub fn from_checked_bytecode(code: &'a [u8]) -> Result<Self, SandboxError> {
-        let mut ip = 0;
         while ip < code.len() {
-            let (_, next_ip) = decode_instruction(code, ip).ok_or(SandboxError::MissingHalt)?;
+            valid_starts[ip / 64] |= 1u64 << (ip % 64);
+            let (instr, next_ip) = decode_instruction(code, ip).ok_or(VmError::BadOpcode)?;
+            if let DecodedInstr::Jmp(target) | DecodedInstr::Jnz(target) = instr {
+                let target_idx = usize::from(target);
+                if target_idx >= code.len() {
+                    return Err(VmError::InvalidJumpTarget);
+                }
+                jump_targets[target_idx / 64] |= 1u64 << (target_idx % 64);
+            }
             ip = next_ip;
         }
-        Ok(Self::from_verified(code))
-    }
-}
 
-pub fn verify_program(code: &[u8]) -> Option<VerifiedProgram<'_>> {
-    if code.len() > MAX_CODE_LEN {
-        return None;
-    }
-    let mut valid_starts = [0u64; 4];
-    let mut jump_targets = [0u64; 4];
-    let mut ip = 0usize;
-
-    while ip < code.len() {
-        valid_starts[ip / 64] |= 1u64 << (ip % 64);
-        let (instr, next_ip) = decode_instruction(code, ip)?;
-        if let DecodedInstr::Jmp(target) | DecodedInstr::Jnz(target) = instr {
-            let target_idx = usize::from(target);
-            if target_idx >= code.len() {
-                return None;
-            }
-            jump_targets[target_idx / 64] |= 1u64 << (target_idx % 64);
+        let all_targets_valid =
+            (0..4).all(|word| (jump_targets[word] & !valid_starts[word]) == 0);
+        if !all_targets_valid {
+            return Err(VmError::InvalidJumpTarget);
         }
-        ip = next_ip;
+        Ok(Self(code))
     }
 
-    let all_targets_valid = (0..4).all(|word| (jump_targets[word] & !valid_starts[word]) == 0);
-    all_targets_valid.then_some(VerifiedProgram(code))
+    pub const fn as_bytes(&self) -> &'a [u8] {
+        self.0
+    }
 }
 
 pub struct VmStack {
@@ -409,15 +403,15 @@ impl VmStack {
         Self { slots: [0; 4], sp: 0 }
     }
 
-    pub fn push(&mut self, value: i64) -> Result<(), SandboxError> {
-        *self.slots.get_mut(self.sp).ok_or(SandboxError::StackOverflow)? = value;
+    pub fn push(&mut self, value: i64) -> Result<(), VmError> {
+        *self.slots.get_mut(self.sp).ok_or(VmError::StackOverflow)? = value;
         self.sp += 1;
         Ok(())
     }
 
-    pub fn pop(&mut self) -> Result<i64, SandboxError> {
-        self.sp = self.sp.checked_sub(1).ok_or(SandboxError::StackUnderflow)?;
-        self.slots.get(self.sp).copied().ok_or(SandboxError::StackUnderflow)
+    pub fn pop(&mut self) -> Result<i64, VmError> {
+        self.sp = self.sp.checked_sub(1).ok_or(VmError::StackUnderflow)?;
+        self.slots.get(self.sp).copied().ok_or(VmError::StackUnderflow)
     }
 }
 
@@ -425,8 +419,8 @@ pub fn run_sandbox(
     program: &VerifiedProgram<'_>,
     fuel: u32,
     caps: u32,
-) -> Result<(i64, usize), SandboxError> {
-    use {DecodedInstr::*, SandboxError::*};
+) -> Result<(i64, usize), VmError> {
+    use {DecodedInstr::*, VmError::*};
     let mut stack = VmStack::new();
     let mut ip = 0usize;
     let mut out = 0usize;
@@ -456,25 +450,29 @@ pub fn run_sandbox(
 fn vm_verifier_stack_and_sandbox_invariants() {
     assert_eq!(decode_instruction(&[1, 42, 0], 0), Some((DecodedInstr::Push(42), 2)));
     assert_eq!(decode_instruction(&[1], 0), None);
-    // رفض القفز إلى منتصف معامل Push (الفهرس 3 داخل معامل التعليمة عند 2)
-    assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());
+    // رفض القفز إلى منتصف معامل Push ورفض البرامج فوق MAX_CODE_LEN
+    assert_eq!(VerifiedProgram::verify(&[6, 3, 1, 9, 0]).err(), Some(VmError::InvalidJumpTarget));
+    assert_eq!(
+        VerifiedProgram::verify(&[0u8; MAX_CODE_LEN + 1]).err(),
+        Some(VmError::CodeTooLarge)
+    );
 
     let mut stack = VmStack::new();
-    assert_eq!(stack.pop(), Err(SandboxError::StackUnderflow));
+    assert_eq!(stack.pop(), Err(VmError::StackUnderflow));
     assert_eq!(stack.push(42), Ok(()));
     assert_eq!(stack.pop(), Ok(42));
 
-    let verified = verify_program(&[1, 42, 1, 7, 9, 0]).expect("valid program");
+    let verified = VerifiedProgram::verify(&[1, 42, 1, 7, 9, 0]).expect("valid program");
     assert_eq!(run_sandbox(&verified, 50, CAP_EMIT), Ok((42, 1)));
-    assert_eq!(run_sandbox(&verified, 50, 0), Err(SandboxError::CapabilityDenied));
+    assert_eq!(run_sandbox(&verified, 50, 0), Err(VmError::CapabilityDenied));
 }
 ```
 
 </details>
 
 **لماذا يغلق هذا التصميم الموحَّد ثغرات تهريب التعليمات وتجاوز الصلاحيات؟**
-- **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `verify_program` و`run_sandbox` (وكذلك `VerifiedProgram::execute(&self, fuel, caps)` في الحزمة المرافقة) البايتات عبر `decode_instruction` نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا، وترفض الدالة أي تعليمة مبتورة مثل `[1]` مع حماية `checked_add`.
-- **حاجز نوعي محكم (`&VerifiedProgram<'_>`) وخريطتا `[u64; 4]` بصفر تخصيص كومة:** تسجّل `verify_program` بداية كل تعليمة في `valid_starts` وكل هدف قفز في `jump_targets`؛ والشرط `(jump_targets[word] & !valid_starts[word]) == 0` يرفض `[6, 3, 1, 9, 0]` لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب تعليمة `Emit` (`9`)، ويمنع تقييد `from_verified` بـ `pub(crate)` تزوير البرنامج من خارج الحزمة.
+- **فكّ ترميز وحيد مشترك (`decode_instruction`):** يقرأ كل من `VerifiedProgram::verify` و`run_sandbox` (وكذلك `VerifiedProgram::execute(&self, fuel, caps)` في الحزمة المرافقة) البايتات عبر `decode_instruction` نفسه، فتستحيل فجوة التباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا، وترفض الدالة أي تعليمة مبتورة مثل `[1]` مع حماية `checked_add`.
+- **باني تحقق وحيد (`VerifiedProgram::verify`) وخريطتا `[u64; 4]`:** الحقل الداخلي خاص ولا يوجد أي باني بديل، فتفرض `VerifiedProgram::verify` سقف `MAX_CODE_LEN` (`CodeTooLarge`) وتسجّل بدايات التعليمات وأهداف القفز؛ ويرفض الشرط `(jump_targets[word] & !valid_starts[word]) == 0` الشيفرة `[6, 3, 1, 9, 0]` (`InvalidJumpTarget`) لأن الفهرس `3` يقع داخل معامل `Push` فيمنع تهريب `Emit`.
 - **مكدس معزول (`VmStack`) وفحص الصلاحية قبل تعديله:** تستدعي `run_sandbox` دوال `VmStack::push` و`VmStack::pop` مباشرةً بلا فهرسة خام، وعند تعليمة `Emit` تفحص القناع `(caps & CAP_EMIT) == 0` **قبل** استدعاء `stack.pop()` فتُرفض التعليمة فورًا بـ `CapabilityDenied` دون إفساد حالة المكدس، مع فرض سقف `fuel` (`OutOfFuel`) وإنهاء صريح بـ `Halt` (`MissingHalt`).
 
 وفي الحزمة المرافقة [`examples/level-09-crypto-pqc/src/binary_vm/vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) (`cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`)، تتحقّق `VerifiedProgram::verify` قبل `execute` مباشرةً:
