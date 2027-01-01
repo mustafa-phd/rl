@@ -31,6 +31,9 @@ pub trait ScopedAstWalker<'ast> {
         self.walk_expr_default(expr, ctx);
     }
 
+    /// يُستدعى عند كل استدعاء ماكرو (`Stmt::Macro` أو `Expr::Macro`).
+    fn visit_macro(&mut self, _mac: &'ast syn::Macro, _ctx: Self::Ctx) {}
+
     /// التنفيذ الافتراضي لاجتياز جمل الكتلة بالترتيب مع تمرير `is_tail` والتحقق من `should_stop`.
     fn walk_block_default(&mut self, block: &'ast Block, ctx: Self::Ctx) {
         let last_idx = block.stmts.len().saturating_sub(1);
@@ -60,7 +63,8 @@ pub trait ScopedAstWalker<'ast> {
                 }
             }
             Stmt::Expr(expr, _) => self.visit_expr(expr, ctx),
-            Stmt::Macro(_) | Stmt::Item(_) => {}
+            Stmt::Macro(sm) => self.visit_macro(&sm.mac, ctx),
+            Stmt::Item(_) => {}
         }
     }
 
@@ -115,6 +119,7 @@ pub trait ScopedAstWalker<'ast> {
             }
             Expr::Closure(ec) => self.visit_expr(&ec.body, ctx),
             Expr::Let(el) => self.visit_expr(&el.expr, ctx),
+            Expr::Macro(em) => self.visit_macro(&em.mac, ctx),
             Expr::Call(ec) => {
                 self.visit_expr(&ec.func, ctx);
                 for pair in ec.args.pairs() {

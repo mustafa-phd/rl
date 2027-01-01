@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
-use ex_ast_core::ast::{LexicalScopeStack, walk_macro_cursor_tokens};
+use ex_ast_core::ast::{LexicalScopeStack, ScopedAstWalker, walk_macro_cursor_tokens};
 use ex_ast_core::shared::{
     ident_eq_raw, ident_in_raw, ident_to_owned, ident_to_owned_stripped, is_compound_assign_op,
     pat_single_ident, unwrap_expr, unwrap_expr_parens_groups, with_stripped_ident,
@@ -47,7 +47,7 @@ pub(super) fn analyze_quic_body(
     for &(pat, kind) in initial_pats {
         bind_quic_pat(pat, kind, &mut analyzer.aliases);
     }
-    analyzer.scan_block(block);
+    analyzer.walk_block(block, ());
     (analyzer.direct_mutates, analyzer.callees)
 }
 
@@ -55,40 +55,42 @@ impl<'a> BodyAnalyzer<'a> {
     fn in_scope(&mut self, f: impl FnOnce(&mut Self)) {
         ex_ast_core::ast::with_dual_owner_scope(self, |s| &mut s.aliases, |s| &mut s.fn_aliases, f);
     }
+}
 
-    fn scan_block(&mut self, block: &'a Block) {
-        self.in_scope(|this| {
-            for stmt in &block.stmts {
-                match stmt {
-                    Stmt::Local(local) => {
-                        if let Some(init) = &local.init {
-                            this.scan_expr(&init.expr);
-                            if let Some((_, div)) = &init.diverge {
-                                this.in_scope(|sub| sub.scan_expr(div));
-                            }
-                            if let Some(callee) = quic_associated_callee(&init.expr)
-                                && let Some((id, _)) = pat_single_ident(&local.pat)
-                            {
-                                this.fn_aliases.bind(ident_to_owned_stripped(id), callee);
-                                this.aliases
-                                    .bind(ident_to_owned_stripped(id), QuicAliasKind::Other);
-                            } else {
-                                let kind = expr_alias_kind(&init.expr, &this.aliases);
-                                bind_quic_pat(&local.pat, kind, &mut this.aliases);
-                            }
-                        } else {
-                            this.aliases.bind_pat(&local.pat, QuicAliasKind::Other);
-                        }
-                    }
-                    Stmt::Expr(expr, _) => this.scan_expr(expr),
-                    Stmt::Macro(sm) => this.scan_macro(&sm.mac),
-                    Stmt::Item(_) => {}
-                }
-            }
-        });
+impl<'a> ScopedAstWalker<'a> for BodyAnalyzer<'a> {
+    type Ctx = ();
+
+    fn visit_block(&mut self, block: &'a Block, (): ()) {
+        self.in_scope(|this| this.walk_block_default(block, ()));
     }
 
-    fn scan_macro(&mut self, mac: &syn::Macro) {
+    fn visit_stmt(&mut self, stmt: &'a Stmt, (): (), is_tail: bool) {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    self.visit_expr(&init.expr, ());
+                    if let Some((_, div)) = &init.diverge {
+                        self.in_scope(|sub| sub.visit_expr(div, ()));
+                    }
+                    if let Some(callee) = quic_associated_callee(&init.expr)
+                        && let Some((id, _)) = pat_single_ident(&local.pat)
+                    {
+                        self.fn_aliases.bind(ident_to_owned_stripped(id), callee);
+                        self.aliases
+                            .bind(ident_to_owned_stripped(id), QuicAliasKind::Other);
+                    } else {
+                        let kind = expr_alias_kind(&init.expr, &self.aliases);
+                        bind_quic_pat(&local.pat, kind, &mut self.aliases);
+                    }
+                } else {
+                    self.aliases.bind_pat(&local.pat, QuicAliasKind::Other);
+                }
+            }
+            _ => self.walk_stmt_default(stmt, (), is_tail),
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'a syn::Macro, (): ()) {
         if mac
             .path
             .segments
@@ -100,14 +102,14 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    fn scan_expr(&mut self, expr: &'a Expr) {
+    fn visit_expr(&mut self, expr: &'a Expr, (): ()) {
         match expr {
             Expr::Assign(ea) => {
                 if is_peer_addr_target(&ea.left, &self.aliases) {
                     self.direct_mutates = true;
                 }
-                self.scan_expr(&ea.right);
-                self.scan_expr(&ea.left);
+                self.visit_expr(&ea.right, ());
+                self.visit_expr(&ea.left, ());
                 if let Expr::Path(ep) = unwrap_expr_parens_groups(&ea.left)
                     && ep.qself.is_none()
                     && ep.path.segments.len() == 1
@@ -123,14 +125,13 @@ impl<'a> BodyAnalyzer<'a> {
                 if is_compound_assign_op(&eb.op) && is_peer_addr_target(&eb.left, &self.aliases) {
                     self.direct_mutates = true;
                 }
-                self.scan_expr(&eb.left);
-                self.scan_expr(&eb.right);
+                self.walk_expr_default(expr, ());
             }
             Expr::Reference(er) => {
                 if er.mutability.is_some() && is_peer_addr_target(&er.expr, &self.aliases) {
                     self.direct_mutates = true;
                 }
-                self.scan_expr(&er.expr);
+                self.walk_expr_default(expr, ());
             }
             Expr::RawAddr(er) => {
                 if matches!(er.mutability, PointerMutability::Mut(_))
@@ -138,7 +139,7 @@ impl<'a> BodyAnalyzer<'a> {
                 {
                     self.direct_mutates = true;
                 }
-                self.scan_expr(&er.expr);
+                self.walk_expr_default(expr, ());
             }
             Expr::MethodCall(mc) => {
                 if is_peer_addr_target(&mc.receiver, &self.aliases)
@@ -149,10 +150,7 @@ impl<'a> BodyAnalyzer<'a> {
                 if is_conn_receiver(&mc.receiver, &self.aliases) {
                     self.callees.insert(ident_to_owned(&mc.method));
                 }
-                self.scan_expr(&mc.receiver);
-                for arg in &mc.args {
-                    self.scan_expr(arg);
-                }
+                self.walk_expr_default(expr, ());
             }
             Expr::Call(ec) => {
                 if let Some(callee) = quic_associated_callee(&ec.func) {
@@ -183,50 +181,42 @@ impl<'a> BodyAnalyzer<'a> {
                 {
                     self.direct_mutates = true;
                 }
-                self.scan_expr(&ec.func);
-                for arg in &ec.args {
-                    self.scan_expr(arg);
-                }
+                self.walk_expr_default(expr, ());
             }
-            Expr::Macro(em) => self.scan_macro(&em.mac),
-            Expr::Block(eb) => self.scan_block(&eb.block),
-            Expr::Unsafe(eu) => self.scan_block(&eu.block),
-            Expr::Async(ea) => self.scan_block(&ea.block),
             Expr::If(ei) => {
-                self.scan_expr(&ei.cond);
+                self.visit_expr(&ei.cond, ());
                 self.in_scope(|sub| {
                     bind_cond_let_quic(&ei.cond, &mut sub.aliases);
-                    sub.scan_block(&ei.then_branch);
+                    sub.visit_block(&ei.then_branch, ());
                 });
                 if let Some((_, else_expr)) = &ei.else_branch {
-                    self.in_scope(|sub| sub.scan_expr(else_expr));
+                    self.in_scope(|sub| sub.visit_expr(else_expr, ()));
                 }
             }
             Expr::While(ew) => {
-                self.scan_expr(&ew.cond);
+                self.visit_expr(&ew.cond, ());
                 self.in_scope(|sub| {
                     bind_cond_let_quic(&ew.cond, &mut sub.aliases);
-                    sub.scan_block(&ew.body);
+                    sub.visit_block(&ew.body, ());
                 });
             }
-            Expr::Loop(el) => self.scan_block(&el.body),
             Expr::ForLoop(ef) => {
-                self.scan_expr(&ef.expr);
+                self.visit_expr(&ef.expr, ());
                 self.in_scope(|sub| {
                     sub.aliases.bind_pat(&ef.pat, QuicAliasKind::Other);
-                    sub.scan_block(&ef.body);
+                    sub.visit_block(&ef.body, ());
                 });
             }
             Expr::Match(em) => {
-                self.scan_expr(&em.expr);
+                self.visit_expr(&em.expr, ());
                 let scrutinee_kind = expr_alias_kind(&em.expr, &self.aliases);
                 for arm in &em.arms {
                     self.in_scope(|sub| {
                         bind_quic_pat(&arm.pat, scrutinee_kind, &mut sub.aliases);
                         if let Some((_, g)) = &arm.guard {
-                            sub.scan_expr(g);
+                            sub.visit_expr(g, ());
                         }
-                        sub.scan_expr(&arm.body);
+                        sub.visit_expr(&arm.body, ());
                     });
                 }
             }
@@ -235,68 +225,10 @@ impl<'a> BodyAnalyzer<'a> {
                     for pat in &ec.inputs {
                         sub.aliases.bind_pat(pat, QuicAliasKind::Other);
                     }
-                    sub.scan_expr(&ec.body);
+                    sub.visit_expr(&ec.body, ());
                 });
             }
-            other => self.scan_expr_children(other),
-        }
-    }
-
-    fn scan_expr_children(&mut self, expr: &'a Expr) {
-        match expr {
-            Expr::Tuple(et) => {
-                for elem in &et.elems {
-                    self.scan_expr(elem);
-                }
-            }
-            Expr::Array(ea) => {
-                for elem in &ea.elems {
-                    self.scan_expr(elem);
-                }
-            }
-            Expr::Struct(es) => {
-                for f in &es.fields {
-                    self.scan_expr(&f.expr);
-                }
-                if let Some(rest) = &es.rest {
-                    self.scan_expr(rest);
-                }
-            }
-            Expr::Field(ef) => self.scan_expr(&ef.base),
-            Expr::Index(ei) => {
-                self.scan_expr(&ei.expr);
-                self.scan_expr(&ei.index);
-            }
-            Expr::Cast(ec) => self.scan_expr(&ec.expr),
-            Expr::Unary(eu) => self.scan_expr(&eu.expr),
-            Expr::Paren(ep) => self.scan_expr(&ep.expr),
-            Expr::Group(eg) => self.scan_expr(&eg.expr),
-            Expr::Try(et) => self.scan_expr(&et.expr),
-            Expr::Await(ea) => self.scan_expr(&ea.base),
-            Expr::Let(el) => self.scan_expr(&el.expr),
-            Expr::Return(er) => {
-                if let Some(e) = &er.expr {
-                    self.scan_expr(e);
-                }
-            }
-            Expr::Break(eb) => {
-                if let Some(e) = &eb.expr {
-                    self.scan_expr(e);
-                }
-            }
-            Expr::Range(er) => {
-                if let Some(s) = &er.start {
-                    self.scan_expr(s);
-                }
-                if let Some(e) = &er.end {
-                    self.scan_expr(e);
-                }
-            }
-            Expr::Repeat(er) => {
-                self.scan_expr(&er.expr);
-                self.scan_expr(&er.len);
-            }
-            _ => {}
+            _ => self.walk_expr_default(expr, ()),
         }
     }
 }

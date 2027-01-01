@@ -11,6 +11,7 @@ pub fn run() {
     test_compound_cfg_kani_detection();
     test_async_blocking_scans_async_closures_and_nested_items();
     test_newtype_privacy_audit();
+    test_ct_closures_unwrap_ref_cast_and_wrapper_callees();
 }
 
 fn test_ct_helpers_reject_cfg_false_and_cfg_test_bypasses() {
@@ -287,4 +288,83 @@ fn test_newtype_privacy_audit() {
         good_findings.is_empty(),
         "private newtypes, private structs, multi-field tuples, multi-field named structs, and #[cfg(test)] structs must pass: {good_findings:?}"
     );
+}
+
+fn test_ct_closures_unwrap_ref_cast_and_wrapper_callees() {
+    let cases = [
+        (
+            "reference-wrapped closure",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp = &|x: &[u8], y: &[u8]| {
+                    let mut acc = 0u8;
+                    for (&l, &r) in x.iter().zip(y.iter()) { acc |= l ^ r; }
+                    acc == 0
+                };
+                cmp(a, b)
+            }
+            "#,
+        ),
+        (
+            "cast-wrapped closure",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp = (|x: &[u8], y: &[u8]| {
+                    let mut acc = 0u8;
+                    for (&l, &r) in x.iter().zip(y.iter()) { acc |= l ^ r; }
+                    acc == 0
+                }) as fn(&[u8], &[u8]) -> bool;
+                cmp(a, b)
+            }
+            "#,
+        ),
+        (
+            "Some-wrapped closure",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp = Some(|x: &[u8], y: &[u8]| {
+                    let mut acc = 0u8;
+                    for (&l, &r) in x.iter().zip(y.iter()) { acc |= l ^ r; }
+                    acc == 0
+                });
+                cmp.unwrap()(a, b)
+            }
+            "#,
+        ),
+        (
+            "Ok-wrapped closure",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp: Result<_, ()> = Ok(|x: &[u8], y: &[u8]| {
+                    let mut acc = 0u8;
+                    for (&l, &r) in x.iter().zip(y.iter()) { acc |= l ^ r; }
+                    acc == 0
+                });
+                cmp.unwrap()(a, b)
+            }
+            "#,
+        ),
+        (
+            "Box::new-wrapped closure",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let cmp = Box::new(|x: &[u8], y: &[u8]| {
+                    let mut acc = 0u8;
+                    for (&l, &r) in x.iter().zip(y.iter()) { acc |= l ^ r; }
+                    acc == 0
+                });
+                cmp(a, b)
+            }
+            "#,
+        ),
+    ];
+
+    for (label, src) in cases {
+        let parsed = ParsedSource::parse(src).expect("parse wrapped ct closure");
+        let findings = audit_constant_time_helpers(&ex_guard_audit::AuditContext::new(&parsed));
+        assert!(
+            findings.iter().any(|f| f.kind == "ct_eq_unhardened"),
+            "{label} must be unwrapped and flagged as ct_eq_unhardened: {findings:?}"
+        );
+    }
 }

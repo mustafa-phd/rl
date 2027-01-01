@@ -10,9 +10,35 @@ use ex_guard_audit::{
 };
 
 fn test_batch_parse_error_fail_closed_all_audits() {
-    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
-    let manifest = r#"{"requests":[{"id":"broken.rs","source":"fn broken( { invalid syntax","checks":["safety","verifier","typestate","jwt","ct_helpers","auth_extractor","session_auth","provenance","from_request_parts","typestate_builder_option","token_issuer_secret","app_state_and_order_by","primitive_policy_enums","ttl_store_hygiene","prod_panics","stack_buf_zeroize","blocking_in_async","invariant_zeroize_guard"]}]}"#;
-    let mut child = Command::new(bin)
+    const EXPECTED_MATRIX: &[(&str, &str)] = &[
+        ("safety", "parse_error"),
+        ("verifier", "parse_error"),
+        ("typestate", "parse_error"),
+        ("jwt", "parse_error"),
+        ("ct_helpers", "parse_error"),
+        ("auth_extractor", "parse_error"),
+        ("session_auth", "parse_error"),
+        ("provenance", "parse_error"),
+        ("from_request_parts", "parse_error"),
+        ("typestate_builder_option", "parse_error"),
+        ("token_issuer_secret", "parse_error"),
+        ("app_state_and_order_by", "parse_error"),
+        ("primitive_policy_enums", "parse_error"),
+        ("ttl_store_hygiene", "parse_error"),
+        ("prod_panics", "parse_error"),
+        ("stack_buf_zeroize", "parse_error"),
+        ("blocking_in_async", "parse_error"),
+        ("invariant_zeroize_guard", "parse_error"),
+    ];
+    let checks_json: Vec<String> = EXPECTED_MATRIX
+        .iter()
+        .map(|(audit, _)| format!("\"{audit}\""))
+        .collect();
+    let manifest = format!(
+        r#"{{"requests":[{{"id":"broken.rs","source":"fn broken( {{ invalid syntax","checks":[{}]}}]}}"#,
+        checks_json.join(",")
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ex-guard-audit"))
         .arg("--batch-stdin")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -41,43 +67,21 @@ fn test_batch_parse_error_fail_closed_all_audits() {
         .and_then(JsonValue::as_array)
         .expect("findings");
 
-    let audits: Vec<&str> = findings
+    let pairs: Vec<(&str, &str)> = findings
         .iter()
         .map(|f| {
-            assert_eq!(
-                f.get("kind").and_then(JsonValue::as_str),
-                Some("parse_error"),
-                "expected parse_error finding: {f:?}"
-            );
-            f.get("audit")
+            let audit = f
+                .get("audit")
                 .and_then(JsonValue::as_str)
-                .expect("audit tag")
+                .expect("audit tag");
+            let kind = f.get("kind").and_then(JsonValue::as_str).expect("kind tag");
+            (audit, kind)
         })
         .collect();
-
-    for expected in [
-        "safety",
-        "verifier",
-        "typestate",
-        "jwt",
-        "ct_helpers",
-        "auth_extractor",
-        "session_auth",
-        "provenance",
-        "from_request_parts",
-        "typestate_builder_option",
-        "token_issuer_secret",
-        "app_state_and_order_by",
-        "primitive_policy_enums",
-        "ttl_store_hygiene",
-        "prod_panics",
-        "stack_buf_zeroize",
-        "blocking_in_async",
-        "invariant_zeroize_guard",
-    ] {
+    for &(audit, expected_kind) in EXPECTED_MATRIX {
         assert!(
-            audits.contains(&expected),
-            "batch parse_error must be emitted for requested audit `{expected}`; got {audits:?}"
+            pairs.contains(&(audit, expected_kind)),
+            "batch {expected_kind} must be emitted for `{audit}`; got {pairs:?}"
         );
     }
 }

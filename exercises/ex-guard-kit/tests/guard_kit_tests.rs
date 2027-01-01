@@ -484,7 +484,9 @@ fn check_bound_closure_and_spectre_mask_dataflow_hardening() {
 
 #[cfg(feature = "taint")]
 fn check_nested_macro_and_wrapped_closure_reachability() {
-    use ex_guard_kit::{ParsedSource, count_reachable_calls_in_source};
+    use ex_guard_kit::{
+        ParsedSource, count_reachable_calls_in_source, reachable_private_helper_bodies,
+    };
 
     let nested_macro_src = r#"
     pub fn entry() {
@@ -515,6 +517,33 @@ fn check_nested_macro_and_wrapped_closure_reachability() {
         2,
         "invoked local and wrapped closures must be counted while uncalled closures are skipped"
     );
+
+    let wrapped_hof_src = r#"
+    fn h_ref() {}
+    fn h_cast() {}
+    fn h_some() {}
+    fn h_ok() {}
+    fn h_box() {}
+    pub fn entry() {
+        unknown_hof(&|| h_ref());
+        unknown_hof((|| h_cast()) as fn());
+        unknown_hof(Some(|| h_some()));
+        unknown_hof(Ok::<_, ()>(|| h_ok()));
+        unknown_hof(Box::new(|| h_box()));
+    }
+    "#;
+    let parsed_hof = ParsedSource::parse(wrapped_hof_src).expect("parse wrapped HOF sample");
+    let entry_hof = parsed_hof.fn_body("entry").expect("entry body");
+    let names: Vec<String> = reachable_private_helper_bodies(&parsed_hof, &entry_hof)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for expected in ["h_ref", "h_cast", "h_some", "h_ok", "h_box"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "wrapped closure helper `{expected}` must be reachable via unwrap_closure_expr: {names:?}"
+        );
+    }
 }
 
 #[cfg(feature = "taint")]

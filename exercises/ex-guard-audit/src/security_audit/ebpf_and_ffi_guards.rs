@@ -8,12 +8,11 @@ mod taint;
 pub use ffi_unwind::audit_extern_c_requires_catch_unwind;
 
 use std::collections::HashSet;
-use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use ex_ast_core::ast::{
-    ItemWalkOptions, LexicalScopeStack, MacroIndex, MacroTokenItem, attrs_is_false_in_prod,
-    attrs_is_test_only, walk_expanded_items,
+    ItemWalkOptions, LexicalScopeStack, MacroExpandConfig, MacroExpandingWalker, MacroIndex,
+    attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items, with_owner_scope,
 };
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, ident_eq_raw, unwrap_expr_parens_groups, with_stripped_ident,
@@ -157,70 +156,135 @@ pub(super) fn call_is_add_assign_trait_method(func: &Expr) -> bool {
 
 struct EbpfScanCtx<'a> {
     macro_index: &'a MacroIndex,
-    macro_depth: usize,
-    branch_depth: usize,
     seen_lines: &'a mut HashSet<usize>,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
 impl EbpfScanCtx<'_> {
-    fn record(&mut self, line: usize, op_str: &str, item_name: &str) {
+    fn audit_block(&mut self, block: &Block, item: &str) {
+        let mut walker = EbpfItemWalker {
+            macro_index: self.macro_index,
+            tainted: LexicalScopeStack::new(),
+            macro_depth: 0,
+            branch_depth: 0,
+            item,
+            seen_lines: self.seen_lines,
+            findings: self.findings,
+        };
+        walker.walk_block(block, ());
+    }
+
+    fn audit_root_expr(&mut self, expr: &Expr, item: &str) {
+        let mut walker = EbpfItemWalker {
+            macro_index: self.macro_index,
+            tainted: LexicalScopeStack::new(),
+            macro_depth: 0,
+            branch_depth: 0,
+            item,
+            seen_lines: self.seen_lines,
+            findings: self.findings,
+        };
+        walker.walk_expr(expr, ());
+    }
+}
+
+struct EbpfItemWalker<'idx, 'a> {
+    macro_index: &'idx MacroIndex,
+    tainted: LexicalScopeStack<EbpfTaint>,
+    macro_depth: usize,
+    branch_depth: usize,
+    item: &'a str,
+    seen_lines: &'a mut HashSet<usize>,
+    findings: &'a mut Vec<SecurityAuditFinding>,
+}
+
+impl EbpfItemWalker<'_, '_> {
+    fn record(&mut self, line: usize, op_str: &str) {
         if self.seen_lines.insert(line) {
             self.findings.push(SecurityAuditFinding {
                 audit: "ebpf_unchecked_data_add",
                 kind: "ebpf_unchecked_data_add",
                 line,
-                item_name: item_name.to_owned(),
+                item_name: self.item.to_owned(),
                 detail: format!(
                     "ebpf-bounds lint: unchecked `{op_str}` arithmetic on `ctx.data()` can overflow; use `checked_add(...)` before comparing against `ctx.data_end()`"
                 ),
             });
         }
     }
+}
 
-    fn scan_expr(&mut self, expr: &Expr, tainted: &mut LexicalScopeStack<EbpfTaint>, item: &str) {
+impl<'idx> MacroExpandingWalker<'idx> for EbpfItemWalker<'idx, '_> {
+    type Ctx = ();
+
+    fn macro_index(&self) -> Option<&'idx MacroIndex> {
+        Some(self.macro_index)
+    }
+
+    fn macro_expand_config(&self) -> MacroExpandConfig {
+        MacroExpandConfig::new(1)
+    }
+
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn with_lexical_scope(&mut self, f: impl FnOnce(&mut Self)) {
+        with_owner_scope(self, |s| &mut s.tainted, f);
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    self.visit_expr(&init.expr, ());
+                    if let Some((_, div)) = &init.diverge {
+                        self.with_lexical_scope(|sub| sub.visit_expr(div, ()));
+                    }
+                    bind_ebpf_pat(&local.pat, &init.expr, &mut self.tainted, self.macro_index);
+                } else {
+                    bind_pat_clean(&local.pat, &mut self.tainted);
+                }
+            }
+            _ => self.walk_stmt_default(stmt, (), is_tail),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr, (): ()) {
         match expr {
             Expr::Binary(eb) => {
                 if matches!(eb.op, BinOp::Add(_))
-                    && (expr_is_data_tainted(&eb.left, tainted, self.macro_index)
-                        || expr_is_data_tainted(&eb.right, tainted, self.macro_index))
+                    && (expr_is_data_tainted(&eb.left, &mut self.tainted, self.macro_index)
+                        || expr_is_data_tainted(&eb.right, &mut self.tainted, self.macro_index))
                 {
-                    self.record(eb.op.span().start().line.max(1), "+", item);
+                    self.record(eb.op.span().start().line.max(1), "+");
                 } else if matches!(eb.op, BinOp::AddAssign(_))
-                    && expr_is_data_tainted(&eb.left, tainted, self.macro_index)
+                    && expr_is_data_tainted(&eb.left, &mut self.tainted, self.macro_index)
                 {
-                    self.record(eb.op.span().start().line.max(1), "+=", item);
+                    self.record(eb.op.span().start().line.max(1), "+=");
                 }
-                self.scan_expr(&eb.left, tainted, item);
-                self.scan_expr(&eb.right, tainted, item);
+                self.walk_expr_default(expr, ());
             }
             Expr::Call(ec) => {
                 if call_is_add_trait_method(&ec.func)
                     && ec.args.len() == 2
-                    && (expr_is_data_tainted(&ec.args[0], tainted, self.macro_index)
-                        || expr_is_data_tainted(&ec.args[1], tainted, self.macro_index))
+                    && (expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
+                        || expr_is_data_tainted(&ec.args[1], &mut self.tainted, self.macro_index))
                 {
-                    self.record(ec.func.span().start().line.max(1), "Add::add", item);
+                    self.record(ec.func.span().start().line.max(1), "Add::add");
                 } else if let Some(op_name) = call_is_unchecked_add_op(&ec.func)
                     && ec.args.len() == 2
-                    && (expr_is_data_tainted(&ec.args[0], tainted, self.macro_index)
-                        || expr_is_data_tainted(&ec.args[1], tainted, self.macro_index))
+                    && (expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
+                        || expr_is_data_tainted(&ec.args[1], &mut self.tainted, self.macro_index))
                 {
-                    self.record(ec.func.span().start().line.max(1), op_name, item);
+                    self.record(ec.func.span().start().line.max(1), op_name);
                 } else if call_is_add_assign_trait_method(&ec.func)
                     && ec.args.len() == 2
-                    && expr_is_data_tainted(&ec.args[0], tainted, self.macro_index)
+                    && expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
                 {
-                    self.record(
-                        ec.func.span().start().line.max(1),
-                        "AddAssign::add_assign",
-                        item,
-                    );
+                    self.record(ec.func.span().start().line.max(1), "AddAssign::add_assign");
                 }
-                self.scan_expr(&ec.func, tainted, item);
-                for arg in &ec.args {
-                    self.scan_expr(arg, tainted, item);
-                }
+                self.walk_expr_default(expr, ());
             }
             Expr::MethodCall(mc) => {
                 let unchecked_method = if ident_eq_raw(&mc.method, "add") {
@@ -234,224 +298,88 @@ impl EbpfScanCtx<'_> {
                 };
                 if mc.args.len() == 1
                     && let Some(op_name) = unchecked_method
-                    && (expr_is_data_tainted(&mc.receiver, tainted, self.macro_index)
-                        || expr_is_data_tainted(&mc.args[0], tainted, self.macro_index))
+                    && (expr_is_data_tainted(&mc.receiver, &mut self.tainted, self.macro_index)
+                        || expr_is_data_tainted(&mc.args[0], &mut self.tainted, self.macro_index))
                 {
-                    self.record(mc.method.span().start().line.max(1), op_name, item);
+                    self.record(mc.method.span().start().line.max(1), op_name);
                 } else if mc.args.len() == 1
                     && ident_eq_raw(&mc.method, "add_assign")
-                    && expr_is_data_tainted(&mc.receiver, tainted, self.macro_index)
+                    && expr_is_data_tainted(&mc.receiver, &mut self.tainted, self.macro_index)
                 {
-                    self.record(mc.method.span().start().line.max(1), "add_assign", item);
+                    self.record(mc.method.span().start().line.max(1), "add_assign");
                 }
-                self.scan_expr(&mc.receiver, tainted, item);
-                for arg in &mc.args {
-                    self.scan_expr(arg, tainted, item);
-                }
+                self.walk_expr_default(expr, ());
             }
-            Expr::Macro(em) => self.scan_macro(&em.mac, tainted, item),
             Expr::Assign(ea) => {
-                self.scan_expr(&ea.right, tainted, item);
-                self.scan_expr(&ea.left, tainted, item);
+                self.visit_expr(&ea.right, ());
+                self.visit_expr(&ea.left, ());
                 apply_ebpf_assign(
                     &ea.left,
                     &ea.right,
-                    tainted,
+                    &mut self.tainted,
                     self.macro_index,
                     self.branch_depth > 0,
                 );
             }
-            Expr::Block(eb) => self.scan_block_scoped(&eb.block, tainted, item),
-            Expr::Unsafe(eu) => self.scan_block_scoped(&eu.block, tainted, item),
-            Expr::Async(ea) => self.scan_block_scoped(&ea.block, tainted, item),
             Expr::If(ei) => {
-                self.scan_expr(&ei.cond, tainted, item);
+                self.visit_expr(&ei.cond, ());
                 self.branch_depth += 1;
-                tainted.in_scope(|sub| {
-                    bind_cond_let_ebpf(&ei.cond, sub, self.macro_index);
-                    self.scan_block_scoped(&ei.then_branch, sub, item);
+                self.with_lexical_scope(|sub| {
+                    bind_cond_let_ebpf(&ei.cond, &mut sub.tainted, sub.macro_index);
+                    sub.visit_block(&ei.then_branch, ());
                 });
                 if let Some((_, else_expr)) = &ei.else_branch {
-                    tainted.in_scope(|sub| self.scan_expr(else_expr, sub, item));
+                    self.with_lexical_scope(|sub| sub.visit_expr(else_expr, ()));
                 }
                 self.branch_depth -= 1;
             }
             Expr::While(ew) => {
-                self.scan_expr(&ew.cond, tainted, item);
+                self.visit_expr(&ew.cond, ());
                 self.branch_depth += 1;
-                tainted.in_scope(|sub| {
-                    bind_cond_let_ebpf(&ew.cond, sub, self.macro_index);
-                    self.scan_block_scoped(&ew.body, sub, item);
+                self.with_lexical_scope(|sub| {
+                    bind_cond_let_ebpf(&ew.cond, &mut sub.tainted, sub.macro_index);
+                    sub.visit_block(&ew.body, ());
                 });
                 self.branch_depth -= 1;
             }
             Expr::Loop(el) => {
                 self.branch_depth += 1;
-                self.scan_block_scoped(&el.body, tainted, item);
+                self.visit_block(&el.body, ());
                 self.branch_depth -= 1;
             }
             Expr::ForLoop(ef) => {
-                self.scan_expr(&ef.expr, tainted, item);
+                self.visit_expr(&ef.expr, ());
                 self.branch_depth += 1;
-                tainted.in_scope(|sub| {
-                    bind_pat_clean(&ef.pat, sub);
-                    self.scan_block_scoped(&ef.body, sub, item);
+                self.with_lexical_scope(|sub| {
+                    bind_pat_clean(&ef.pat, &mut sub.tainted);
+                    sub.visit_block(&ef.body, ());
                 });
                 self.branch_depth -= 1;
             }
             Expr::Match(em) => {
-                self.scan_expr(&em.expr, tainted, item);
+                self.visit_expr(&em.expr, ());
                 self.branch_depth += 1;
                 for arm in &em.arms {
-                    tainted.in_scope(|sub| {
-                        bind_ebpf_pat(&arm.pat, &em.expr, sub, self.macro_index);
+                    self.with_lexical_scope(|sub| {
+                        bind_ebpf_pat(&arm.pat, &em.expr, &mut sub.tainted, sub.macro_index);
                         if let Some((_, g)) = &arm.guard {
-                            self.scan_expr(g, sub, item);
+                            sub.visit_expr(g, ());
                         }
-                        self.scan_expr(&arm.body, sub, item);
+                        sub.visit_expr(&arm.body, ());
                     });
                 }
                 self.branch_depth -= 1;
             }
             Expr::Closure(ec) => {
-                tainted.in_scope(|sub| {
+                self.with_lexical_scope(|sub| {
                     for pat in &ec.inputs {
-                        bind_pat_clean(pat, sub);
+                        bind_pat_clean(pat, &mut sub.tainted);
                     }
-                    self.scan_expr(&ec.body, sub, item);
+                    sub.visit_expr(&ec.body, ());
                 });
             }
-            other => self.scan_expr_children(other, tainted, item),
+            _ => self.walk_expr_default(expr, ()),
         }
-    }
-
-    fn scan_expr_children(
-        &mut self,
-        expr: &Expr,
-        tainted: &mut LexicalScopeStack<EbpfTaint>,
-        item: &str,
-    ) {
-        match expr {
-            Expr::Tuple(et) => et
-                .elems
-                .iter()
-                .for_each(|e| self.scan_expr(e, tainted, item)),
-            Expr::Array(ea) => ea
-                .elems
-                .iter()
-                .for_each(|e| self.scan_expr(e, tainted, item)),
-            Expr::Struct(es) => {
-                es.fields
-                    .iter()
-                    .for_each(|f| self.scan_expr(&f.expr, tainted, item));
-                if let Some(rest) = &es.rest {
-                    self.scan_expr(rest, tainted, item);
-                }
-            }
-            Expr::Field(ef) => self.scan_expr(&ef.base, tainted, item),
-            Expr::Index(ei) => {
-                self.scan_expr(&ei.expr, tainted, item);
-                self.scan_expr(&ei.index, tainted, item);
-            }
-            Expr::Cast(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Reference(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Unary(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Paren(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Group(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Try(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Await(e) => self.scan_expr(&e.base, tainted, item),
-            Expr::Let(e) => self.scan_expr(&e.expr, tainted, item),
-            Expr::Return(e) => {
-                if let Some(inner) = &e.expr {
-                    self.scan_expr(inner, tainted, item);
-                }
-            }
-            Expr::Break(e) => {
-                if let Some(inner) = &e.expr {
-                    self.scan_expr(inner, tainted, item);
-                }
-            }
-            Expr::Range(e) => {
-                if let Some(s) = &e.start {
-                    self.scan_expr(s, tainted, item);
-                }
-                if let Some(end) = &e.end {
-                    self.scan_expr(end, tainted, item);
-                }
-            }
-            Expr::Repeat(e) => {
-                self.scan_expr(&e.expr, tainted, item);
-                self.scan_expr(&e.len, tainted, item);
-            }
-            Expr::RawAddr(e) => self.scan_expr(&e.expr, tainted, item),
-            _ => {}
-        }
-    }
-
-    fn scan_stmt(&mut self, stmt: &Stmt, sub: &mut LexicalScopeStack<EbpfTaint>, item: &str) {
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    self.scan_expr(&init.expr, sub, item);
-                    if let Some((_, div)) = &init.diverge {
-                        sub.in_scope(|div_sub| self.scan_expr(div, div_sub, item));
-                    }
-                    bind_ebpf_pat(&local.pat, &init.expr, sub, self.macro_index);
-                } else {
-                    bind_pat_clean(&local.pat, sub);
-                }
-            }
-            Stmt::Expr(expr, _) => self.scan_expr(expr, sub, item),
-            Stmt::Macro(sm) => self.scan_macro(&sm.mac, sub, item),
-            Stmt::Item(_) => {}
-        }
-    }
-
-    fn scan_macro(
-        &mut self,
-        mac: &syn::Macro,
-        tainted: &mut LexicalScopeStack<EbpfTaint>,
-        item: &str,
-    ) {
-        if self.macro_depth > 0 {
-            return;
-        }
-        self.macro_depth += 1;
-        let _ = self
-            .macro_index
-            .walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
-                match tok {
-                    MacroTokenItem::Expr(expr) => self.scan_expr(expr, tainted, item),
-                    MacroTokenItem::Block(block) => self.scan_block_scoped(&block, tainted, item),
-                    MacroTokenItem::Stmt(stmt) => self.scan_stmt(&stmt, tainted, item),
-                    _ => {}
-                }
-                ControlFlow::Continue(())
-            });
-        self.macro_depth -= 1;
-    }
-
-    fn scan_block_scoped(
-        &mut self,
-        block: &Block,
-        tainted: &mut LexicalScopeStack<EbpfTaint>,
-        item: &str,
-    ) {
-        tainted.in_scope(|sub| {
-            for stmt in &block.stmts {
-                self.scan_stmt(stmt, sub, item);
-            }
-        });
-    }
-
-    fn scan_block(&mut self, block: &Block, item: &str) {
-        let mut tainted = LexicalScopeStack::new();
-        self.scan_block_scoped(block, &mut tainted, item);
-    }
-
-    fn scan_root_expr(&mut self, expr: &Expr, item: &str) {
-        let mut tainted = LexicalScopeStack::new();
-        self.scan_expr(expr, &mut tainted, item);
     }
 }
 
@@ -464,8 +392,6 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
     let mut seen_lines = HashSet::new();
     let mut scan = EbpfScanCtx {
         macro_index: parsed.macro_index(),
-        macro_depth: 0,
-        branch_depth: 0,
         seen_lines: &mut seen_lines,
         findings: &mut findings,
     };
@@ -479,19 +405,19 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
         };
         match item {
             Item::Fn(f) if !is_skipped(&f.attrs) => {
-                with_stripped_ident(&f.sig.ident, |name| scan.scan_block(&f.block, name));
+                with_stripped_ident(&f.sig.ident, |name| scan.audit_block(&f.block, name));
             }
             Item::Impl(imp) if !is_skipped(&imp.attrs) => {
                 for ii in &imp.items {
                     match ii {
                         ImplItem::Fn(m) if !is_skipped(&m.attrs) => {
                             with_stripped_ident(&m.sig.ident, |name| {
-                                scan.scan_block(&m.block, name);
+                                scan.audit_block(&m.block, name);
                             });
                         }
                         ImplItem::Const(c) if !is_skipped(&c.attrs) => {
                             with_stripped_ident(&c.ident, |name| {
-                                scan.scan_root_expr(&c.expr, name);
+                                scan.audit_root_expr(&c.expr, name);
                             });
                         }
                         _ => {}
@@ -504,15 +430,15 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                         && !is_skipped(&m.attrs)
                         && let Some(blk) = &m.default
                     {
-                        with_stripped_ident(&m.sig.ident, |name| scan.scan_block(blk, name));
+                        with_stripped_ident(&m.sig.ident, |name| scan.audit_block(blk, name));
                     }
                 }
             }
             Item::Const(c) if !is_skipped(&c.attrs) => {
-                with_stripped_ident(&c.ident, |name| scan.scan_root_expr(&c.expr, name));
+                with_stripped_ident(&c.ident, |name| scan.audit_root_expr(&c.expr, name));
             }
             Item::Static(s) if !is_skipped(&s.attrs) => {
-                with_stripped_ident(&s.ident, |name| scan.scan_root_expr(&s.expr, name));
+                with_stripped_ident(&s.ident, |name| scan.audit_root_expr(&s.expr, name));
             }
             _ => {}
         }
