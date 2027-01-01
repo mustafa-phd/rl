@@ -109,9 +109,9 @@ from .structure_rules import verify_shared_primitive_crates_parity, verify_works
 from .walkthrough_extra_checks import verify_no_lines_map_while_result_ok
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
 from .prose_hygiene_and_h2_guards import (
-    verify_h2_numbering_continuity, verify_no_primitive_parse_in_prose,
-    verify_no_zwnj_in_glossary_json, verify_no_zwnj_in_markdown,
-    verify_owasp_matrix_bilingual_titles,
+    verify_h2_numbering_continuity, verify_no_legacy_worksheet_scaffolding,
+    verify_no_primitive_parse_in_prose, verify_no_zwnj_in_glossary_json,
+    verify_no_zwnj_in_markdown, verify_owasp_matrix_bilingual_titles,
 )
 from .web_and_level09_guards import (
     verify_axum_curl_response_parity, verify_level09_pedagogy_and_parity_guards,
@@ -319,6 +319,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("level06_snippet_security", "lesson", _std_doc(verify_level06_snippet_security_guards)),
     MarkdownRule("owasp_matrix_bilingual_titles", "lesson", _std_doc(verify_owasp_matrix_bilingual_titles)),
     MarkdownRule("h2_numbering_continuity", "lesson", _std_doc(verify_h2_numbering_continuity)),
+    MarkdownRule("no_legacy_worksheet_scaffolding", "lesson", _std_doc(verify_no_legacy_worksheet_scaffolding)),
     MarkdownRule("level05_03_refresh_token_rotation", "lesson", _std_doc(verify_level05_03_refresh_token_rotation_guard)),
     MarkdownRule("level05_tower_middleware_ordering", "lesson", _std_doc(verify_level05_tower_middleware_ordering)),
     MarkdownRule("level07_regression_guards", "lesson", _std_doc(verify_level07_regression_guards)),
