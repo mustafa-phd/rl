@@ -424,8 +424,9 @@ impl ApiKeyStore {
     }
 
     /// يقلّم جميع المفاتيح النشطة التي انتهت صلاحيتها (`expires_at_unix <= effective_now`)
-    /// بعد رصد `now_unix` عبر العلامة المائية الرتيبة (`self.clock_watermark.observe(now_unix)`)
-    /// ويعيد عدد السجلات المُزالة (دون حذف السجلات الدائمة أو غير المنتهية).
+    /// بعد رصد `now_unix` بأفق أمان قدره ثانية واحدة عبر
+    /// `self.clock_watermark.try_observe_with_horizon(now_unix, 1)` (وإعادة `0` دون تعديل العلامة المائية
+    /// عند الفيضان مثل `u64::MAX`)، ويعيد عدد السجلات المُزالة دون حذف السجلات الدائمة أو غير المنتهية.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         let _ = (&self.records, self.max_entries, &self.clock_watermark);
         todo!(
@@ -488,9 +489,12 @@ impl ApiKeyStore {
     /// - غياب `key_id` أو اختلاف `env_prefix` أو فشل مقارنة MAC ثابتة الزمن (`ct_digest_eq`) تُعيد جميعها
     ///   الخطأ المعتم `InvalidKey` دون كشف وجود السجل أو إلغائه أو انتهائه أو نطاقاته ودون تعديل
     ///   العلامة المائية الرتيبة (مع مقارنة وهمية عند غياب السجل).
-    /// - بعد ثبوت صحة البصمة والبادئة فقط: يُرصَد `now_unix` عبر `self.clock_watermark.observe(now_unix)`
-    ///   لمنع إحياء المفاتيح المنتهية عند تراجع الساعة، ثم تُفحَص الحالة بالترتيب
-    ///   `Revoked` -> `Expired` (`effective_now >= exp`) -> `MissingScope`، وعند النجاح يُعاد `VerifiedApiKey`.
+    /// - بعد ثبوت صحة البصمة والبادئة فقط: يُجهَّز الطابع الفعّال عبر `self.clock_watermark.stage(now_unix)`
+    ///   دون تعديل العلامة المائية، وتُفحَص الحالة ضد `effective_now` بالترتيب
+    ///   `Revoked` -> `Expired` (`effective_now >= exp`) -> `MissingScope`.
+    /// - عند اجتياز جميع الفحوصات فقط: تُثبَّت العلامة المائية بأفق أمان قدره ثانية واحدة عبر
+    ///   `staged.try_commit_with_horizon(1)` (بإرجاع [`ApiKeyError::ClockOverflow`] عند الفيضان مثل `u64::MAX`
+    ///   دون تلويث العلامة المائية)، ثم يُعاد `VerifiedApiKey`.
     pub fn verify(
         &self,
         _raw_key: &str,
@@ -518,7 +522,8 @@ impl ApiKeyStore {
     /// - يرفض `old_key_id` غير الموجود (`UnknownKeyId`) أو الملغى (`Revoked`) أو المنتهي أصلًا (`Expired`).
     /// - يجب التحقق مسبقًا من صلاحية `new_key_id` (`MalformedFormat`/`DuplicateKeyId`) وقوة `new_secret`
     ///   (`WeakSecret`) وتوفر السعة (`CapacityExceeded`) قبل تعديل تاريخ انتهاء المفتاح القديم.
-    /// - عند النجاح يُقصَّر انتهاء المفتاح القديم إلى `min(old_exp, grace_exp)`، وتُثبَّت العلامة المائية،
+    /// - عند النجاح يُقصَّر انتهاء المفتاح القديم إلى `min(old_exp, grace_exp)`، وتُثبَّت العلامة المائية
+    ///   بأفق أمان عبر `staged.try_commit_with_horizon(1)`،
     ///   ويُصدَر المفتاح الجديد داخل [`IssuedApiKey`] بنفس البيئة والمالك والنطاقات وبلا تاريخ انتهاء.
     pub fn rotate_with_grace(
         &mut self,

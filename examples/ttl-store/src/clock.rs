@@ -263,6 +263,24 @@ impl MonotonicWatermark {
             effective_now,
         }
     }
+
+    /// يجهّز حارس تثبيت مرحليًا فقط إذا أمكن تمثيل أفق زمني قدره `min_ttl_horizon.max(1)`
+    /// انطلاقًا من الطابع الفعّال دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_stage_with_horizon(
+        &mut self,
+        raw_now_unix: u64,
+        min_ttl_horizon: u64,
+    ) -> Result<PendingWatermarkGuard<'_>, ClockError> {
+        let effective_now = self.effective_now(raw_now_unix);
+        let _ = FutureDeadline::after(effective_now, min_ttl_horizon.max(1))
+            .ok_or(ClockError::ClockOverflow)?;
+        Ok(PendingWatermarkGuard {
+            watermark: self,
+            effective_now,
+        })
+    }
 }
 
 /// حارس تثبيت مرحلي لـ [`MonotonicWatermark`] يحسب `effective_now` عند الإنشاء ولا يقدّم العلامة المائية
@@ -291,6 +309,15 @@ impl PendingWatermarkGuard<'_> {
     #[inline]
     pub fn commit(self) -> u64 {
         self.watermark.observe(self.effective_now)
+    }
+
+    /// يثبّت الطابع الفعّال في العلامة المائية الرتيبة فقط إذا أمكن تمثيل أفق زمني قدره
+    /// `min_ttl_horizon.max(1)` دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_commit_with_horizon(self, min_ttl_horizon: u64) -> Result<u64, ClockError> {
+        self.watermark
+            .try_observe_with_horizon(self.effective_now, min_ttl_horizon)
     }
 }
 
@@ -409,6 +436,24 @@ impl AtomicMonotonicWatermark {
             effective_now,
         }
     }
+
+    /// يجهّز حارس تثبيت مرحليًا ذرّيًا فقط إذا أمكن تمثيل أفق زمني قدره `min_ttl_horizon.max(1)`
+    /// انطلاقًا من الطابع الفعّال دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_stage_with_horizon(
+        &self,
+        raw_now_unix: u64,
+        min_ttl_horizon: u64,
+    ) -> Result<PendingAtomicWatermarkGuard<'_>, ClockError> {
+        let effective_now = self.effective_now(raw_now_unix);
+        let _ = FutureDeadline::after(effective_now, min_ttl_horizon.max(1))
+            .ok_or(ClockError::ClockOverflow)?;
+        Ok(PendingAtomicWatermarkGuard {
+            watermark: self,
+            effective_now,
+        })
+    }
 }
 
 /// حارس تثبيت مرحلي لـ [`AtomicMonotonicWatermark`] لا يقدّم العلامة المائية الذرّية إلا عند [`Self::commit`].
@@ -437,142 +482,43 @@ impl PendingAtomicWatermarkGuard<'_> {
     pub fn commit(self) -> u64 {
         self.watermark.observe(self.effective_now)
     }
+
+    /// يثبّت الطابع الفعّال ذرّيًا في العلامة المائية الرتيبة فقط إذا أمكن تمثيل أفق زمني قدره
+    /// `min_ttl_horizon.max(1)` دون فيضان `u64::MAX`، وإلا يفشل مغلقًا بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العلامة المائية.
+    #[inline]
+    pub fn try_commit_with_horizon(self, min_ttl_horizon: u64) -> Result<u64, ClockError> {
+        self.watermark
+            .try_observe_with_horizon(self.effective_now, min_ttl_horizon)
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
+/// عدّاد رتيب مُتحقَّق منه (`CheckedMonotonicCounter`) يتقدّم عبر `checked_add(1)` فقط
+/// ويفشل مغلقًا بـ [`ClockError::ClockOverflow`] عند بلوغ `u64::MAX` دون التفاف أو `panic!`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CheckedMonotonicCounter {
+    next: u64,
+}
 
-    use super::*;
-
-    #[test]
-    fn system_time_to_unix_secs_handles_epoch_post_epoch_and_pre_epoch() {
-        assert_eq!(system_time_to_unix_secs(UNIX_EPOCH), Ok(0));
-
-        let post_epoch = UNIX_EPOCH + Duration::from_secs(1_700_000_123);
-        assert_eq!(system_time_to_unix_secs(post_epoch), Ok(1_700_000_123));
-
-        if let Some(pre_epoch) = UNIX_EPOCH.checked_sub(Duration::from_secs(1)) {
-            assert_eq!(
-                system_time_to_unix_secs(pre_epoch),
-                Err(ClockError::BeforeUnixEpoch)
-            );
-        }
+impl CheckedMonotonicCounter {
+    /// ينشئ عدّادًا رتيبًا يبدأ من القيمة `initial`.
+    #[inline]
+    pub const fn new(initial: u64) -> Self {
+        Self { next: initial }
     }
 
-    #[test]
-    fn current_unix_secs_and_system_clock_return_positive_timestamp() {
-        let now = current_unix_secs().expect("system wall clock must be available");
-        assert!(now > 0);
-        let sys_now = SystemClock
-            .now_unix_secs()
-            .expect("SystemClock must return current timestamp");
-        assert!(sys_now >= now);
+    /// يعيد القيمة التالية الحالية للعدّاد دون تعديلها.
+    #[inline]
+    pub const fn current(&self) -> u64 {
+        self.next
     }
 
-    #[test]
-    fn fixed_clock_sets_advances_and_saturates_without_wrapping() {
-        let clock = FixedClock::new(1_000);
-        assert_eq!(clock.now_unix_secs(), Ok(1_000));
-
-        clock.set(2_500);
-        assert_eq!(clock.now_unix_secs(), Ok(2_500));
-
-        assert_eq!(clock.advance(60), 2_560);
-        assert_eq!(clock.now(), 2_560);
-
-        clock.set(u64::MAX - 5);
-        assert_eq!(clock.advance(10), u64::MAX);
-        assert_eq!(clock.now_unix_secs(), Ok(u64::MAX));
-    }
-
-    #[test]
-    fn failing_clock_returns_configured_error_and_displays_message() {
-        let pre = FailingClock::before_unix_epoch();
-        assert_eq!(pre.now_unix_secs(), Err(ClockError::BeforeUnixEpoch));
-        assert!(
-            ClockError::BeforeUnixEpoch
-                .to_string()
-                .contains("Unix epoch")
-        );
-
-        let unavailable = FailingClock::unavailable();
-        assert_eq!(unavailable.now_unix_secs(), Err(ClockError::Unavailable));
-        assert!(ClockError::Unavailable.to_string().contains("unavailable"));
-    }
-
-    #[test]
-    fn tick_clock_supports_infallible_monotonic_reads_and_references() {
-        struct SimpleTickClock(u64);
-
-        impl TickClock for SimpleTickClock {
-            fn now(&self) -> u64 {
-                self.0
-            }
-        }
-
-        fn read_ticks(clock: &impl TickClock) -> u64 {
-            clock.now()
-        }
-
-        let clock = SimpleTickClock(42);
-        assert_eq!(clock.now(), 42);
-        assert_eq!(read_ticks(&clock), 42);
-        let clock_ref = &clock;
-        assert_eq!(read_ticks(&clock_ref), 42);
-    }
-
-    #[test]
-    fn monotonic_watermark_try_observe_with_ttl_does_not_poison_on_overflow() {
-        let mut fresh = MonotonicWatermark::new();
-        assert_eq!(
-            fresh.try_observe_with_ttl(u64::MAX, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(fresh.current(), None);
-
-        let mut wm = MonotonicWatermark::with_initial(1_000);
-        assert_eq!(
-            wm.try_observe_with_ttl(u64::MAX, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(wm.current(), Some(1_000));
-        assert_eq!(
-            wm.try_observe_with_ttl(u64::MAX - 9, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(wm.current(), Some(1_000));
-
-        let (obs, deadline) = wm.try_observe_with_ttl(1_050, 10).unwrap();
-        assert_eq!(obs, 1_050);
-        assert_eq!(deadline.as_unix(), 1_060);
-        assert_eq!(wm.current(), Some(1_050));
-    }
-
-    #[test]
-    fn atomic_monotonic_watermark_try_observe_with_ttl_does_not_poison_on_overflow() {
-        let fresh = AtomicMonotonicWatermark::new();
-        assert_eq!(
-            fresh.try_observe_with_ttl(u64::MAX, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(fresh.current(), None);
-
-        let wm = AtomicMonotonicWatermark::with_initial(2_000);
-        assert_eq!(
-            wm.try_observe_with_ttl(u64::MAX, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(wm.current(), Some(2_000));
-        assert_eq!(
-            wm.try_observe_with_ttl(u64::MAX - 9, 10),
-            Err(ClockError::ClockOverflow)
-        );
-        assert_eq!(wm.current(), Some(2_000));
-
-        let (obs, deadline) = wm.try_observe_with_ttl(1_500, 10).unwrap();
-        assert_eq!(obs, 2_000);
-        assert_eq!(deadline.as_unix(), 2_010);
-        assert_eq!(wm.current(), Some(2_000));
+    /// يعيد القيمة الحالية ويتقدّم بمقدار `1` عبر `checked_add(1)`، أو يفشل بـ [`ClockError::ClockOverflow`]
+    /// دون تعديل العدّاد عند بلوغ `u64::MAX`.
+    #[inline]
+    pub fn try_next(&mut self) -> Result<u64, ClockError> {
+        let current = self.next;
+        self.next = current.checked_add(1).ok_or(ClockError::ClockOverflow)?;
+        Ok(current)
     }
 }

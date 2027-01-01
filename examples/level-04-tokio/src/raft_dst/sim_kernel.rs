@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 use std::fmt;
 
 use crate::dst_primitives::{NodeSet, NodeSetError, SplitMix64};
+use ttl_store::CheckedMonotonicCounter;
 pub use ttl_store::TickClock;
 
 use super::node::Rpc;
@@ -192,7 +193,7 @@ pub struct NetworkStats {
 #[derive(Debug, Clone)]
 pub struct SimNetwork {
     queue: BinaryHeap<Reverse<ScheduledEvent>>,
-    next_seq: u64,
+    next_seq: CheckedMonotonicCounter,
     now: u64,
     rng: SimRng,
     faults: FaultConfig,
@@ -215,7 +216,7 @@ impl SimNetwork {
         }
         Ok(Self {
             queue: BinaryHeap::new(),
-            next_seq: 0,
+            next_seq: CheckedMonotonicCounter::new(0),
             now: 0,
             rng: SimRng::new(seed ^ 0xD1B5_4A32_D192_ED03),
             faults,
@@ -257,9 +258,10 @@ impl SimNetwork {
             if ev.deliver_at <= now {
                 if let Some(Reverse(popped)) = self.queue.pop() {
                     if self.is_blocked(popped.from, popped.to) {
-                        self.stats.dropped_partition += 1;
+                        self.stats.dropped_partition =
+                            self.stats.dropped_partition.saturating_add(1);
                     } else {
-                        self.stats.delivered += 1;
+                        self.stats.delivered = self.stats.delivered.saturating_add(1);
                         out.push(popped);
                     }
                 }
@@ -272,13 +274,13 @@ impl SimNetwork {
 
 impl Network for SimNetwork {
     fn send(&mut self, from: NodeId, to: NodeId, rpc: Rpc) {
-        self.stats.sent += 1;
+        self.stats.sent = self.stats.sent.saturating_add(1);
         if self.is_blocked(from, to) {
-            self.stats.dropped_partition += 1;
+            self.stats.dropped_partition = self.stats.dropped_partition.saturating_add(1);
             return;
         }
         if self.faults.drop_percent > 0 && self.rng.chance(self.faults.drop_percent) {
-            self.stats.dropped_fault += 1;
+            self.stats.dropped_fault = self.stats.dropped_fault.saturating_add(1);
             return;
         }
         let delay = if self.faults.min_delay == self.faults.max_delay {
@@ -287,8 +289,10 @@ impl Network for SimNetwork {
             self.rng
                 .gen_range_inclusive(self.faults.min_delay, self.faults.max_delay)
         };
-        let seq = self.next_seq;
-        self.next_seq += 1;
+        let Ok(seq) = self.next_seq.try_next() else {
+            self.stats.dropped_fault = self.stats.dropped_fault.saturating_add(1);
+            return;
+        };
         self.queue.push(Reverse(ScheduledEvent {
             deliver_at: self.now.saturating_add(delay),
             seq,
@@ -396,5 +400,33 @@ mod tests {
             .unwrap_err(),
             SimConfigError::InvalidDropPercent { drop_percent: 101 }
         );
+    }
+
+    #[test]
+    fn sim_network_send_drops_deterministically_when_seq_counter_exhausted() {
+        let mut net = SimNetwork::try_new(
+            9,
+            FaultConfig {
+                drop_percent: 0,
+                min_delay: 1,
+                max_delay: 1,
+            },
+        )
+        .expect("valid fault config");
+        net.next_seq = CheckedMonotonicCounter::new(u64::MAX);
+        net.send(
+            NodeId::new(0),
+            NodeId::new(1),
+            Rpc::RequestVoteReply {
+                term: 1,
+                vote_granted: true,
+            },
+        );
+        assert_eq!(net.next_seq.current(), u64::MAX);
+        assert_eq!(net.stats().sent, 1);
+        assert_eq!(net.stats().dropped_fault, 1);
+        let mut delivered = Vec::new();
+        net.drain_ready_into(u64::MAX, &mut delivered);
+        assert!(delivered.is_empty());
     }
 }

@@ -12,7 +12,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU16;
 use std::sync::Arc;
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, CheckedMonotonicCounter, OverflowPolicy};
 
 /// نسخة محفوظة من كائن داخل مخزن `S3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,8 +40,8 @@ struct MultipartUpload {
 pub struct S3BucketStore {
     bucket_name: InlineBucketName,
     public_access_blocked: bool,
-    next_version: u64,
-    next_upload_id: u64,
+    next_version: CheckedMonotonicCounter,
+    next_upload_id: CheckedMonotonicCounter,
     max_versions_per_key: usize,
     max_parts_per_upload: usize,
     max_part_bytes: usize,
@@ -126,8 +126,8 @@ impl S3BucketStore {
         Self {
             bucket_name: InlineBucketName::from_str_truncated(bucket_name),
             public_access_blocked,
-            next_version: 1,
-            next_upload_id: 1,
+            next_version: CheckedMonotonicCounter::new(1),
+            next_upload_id: CheckedMonotonicCounter::new(1),
             max_versions_per_key: max_versions_per_key.max(1),
             max_parts_per_upload: max_parts_per_upload.max(1),
             max_part_bytes: max_part_bytes.max(1),
@@ -362,11 +362,15 @@ impl S3BucketStore {
         {
             return Err(CloudPrimitivesError::ContentDigestMismatch);
         }
+        let version_id = self
+            .next_version
+            .try_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         let digest = std::str::from_utf8(&digest_bytes)
             .unwrap_or_default()
             .to_owned();
         let version = S3ObjectVersion {
-            version_id: self.next_version,
+            version_id,
             sha256_hex: digest,
             bytes,
         };
@@ -387,7 +391,6 @@ impl S3BucketStore {
                 .stored_total_bytes
                 .saturating_sub(removed_bytes)
                 .saturating_add(payload_len);
-            self.next_version += 1;
             return entry
                 .versions
                 .back()
@@ -402,7 +405,6 @@ impl S3BucketStore {
             .insert_permanent(key.into_owned(), entry)
             .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
         self.stored_total_bytes = self.stored_total_bytes.saturating_add(payload_len);
-        self.next_version += 1;
         self.objects
             .get(lookup_key.as_ref())
             .and_then(|e| e.versions.back())
@@ -434,7 +436,10 @@ impl S3BucketStore {
         if self.multipart.len() >= max_entries {
             return Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries });
         }
-        let id = self.next_upload_id;
+        let id = self
+            .next_upload_id
+            .try_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         self.multipart
             .insert_permanent(
                 id,
@@ -445,10 +450,52 @@ impl S3BucketStore {
                 },
             )
             .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
-        self.next_upload_id += 1;
         Ok(MultipartUploadGuard {
             store: Some(self),
             upload_id: id,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_primitives::EdgeQueue;
+
+    #[test]
+    fn edge_queue_and_s3_bucket_checked_counters_fail_closed_at_u64_max() {
+        let mut queue = EdgeQueue::new(4, 2, 10);
+        assert_eq!(
+            queue.enqueue("max-ts", b"payload".to_vec(), u64::MAX),
+            Err(CloudPrimitivesError::ClockOverflow)
+        );
+        assert!(queue.is_empty());
+        assert_eq!(queue.next_id.current(), 1);
+
+        queue.next_id = CheckedMonotonicCounter::new(u64::MAX);
+        assert_eq!(
+            queue.enqueue("overflow-id", b"payload".to_vec(), 100),
+            Err(CloudPrimitivesError::ClockOverflow)
+        );
+        assert!(queue.is_empty());
+        assert_eq!(queue.next_id.current(), u64::MAX);
+
+        let mut bucket = S3BucketStore::new("assets", true);
+        bucket.next_version = CheckedMonotonicCounter::new(u64::MAX);
+        assert_eq!(
+            bucket.put_object("k1", b"data".to_vec(), None, false),
+            Err(CloudPrimitivesError::ClockOverflow)
+        );
+        assert_eq!(bucket.object_count(), 0);
+        assert_eq!(bucket.stored_total_bytes(), 0);
+        assert_eq!(bucket.next_version.current(), u64::MAX);
+
+        bucket.next_upload_id = CheckedMonotonicCounter::new(u64::MAX);
+        assert_eq!(
+            bucket.begin_multipart("k2").unwrap_err(),
+            CloudPrimitivesError::ClockOverflow
+        );
+        assert_eq!(bucket.multipart_count(), 0);
+        assert_eq!(bucket.next_upload_id.current(), u64::MAX);
     }
 }

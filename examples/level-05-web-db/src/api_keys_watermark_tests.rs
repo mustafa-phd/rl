@@ -18,12 +18,19 @@ fn verify_advances_atomic_watermark_after_mac_and_blocks_rollback_resurrection()
         Err(ApiKeyError::InvalidKey)
     );
     assert!(store.verify(active.expose_once(), "r", 1_050).is_ok());
+    assert_eq!(store.watermark(), Some(1_050));
 
-    // Authenticated verify at t=1200 rejects the expired key and advances the atomic watermark.
+    // Rejected expired verify at t=1200 must NOT advance the atomic watermark.
     assert_eq!(
         store.verify(expiring.expose_once(), "r", 1_200),
         Err(ApiKeyError::Expired)
     );
+    assert_eq!(store.watermark(), Some(1_050));
+
+    // Valid verify of active key at t=1200 legitimately advances the atomic watermark.
+    assert!(store.verify(active.expose_once(), "r", 1_200).is_ok());
+    assert_eq!(store.watermark(), Some(1_200));
+
     // Backward clock jump to t=1050 must NOT resurrect the expired key.
     assert_eq!(
         store.verify(expiring.expose_once(), "r", 1_050),
@@ -179,4 +186,62 @@ fn rotate_with_grace_rejects_clock_overflow_without_poisoning_watermark_or_expir
         Err(ApiKeyError::Expired)
     );
     assert!(store.verify(new_key.expose_once(), "r", 1_800).is_ok());
+}
+
+#[test]
+fn verify_prune_and_issue_at_with_u64_max_never_poison_watermark_or_break_rotation() {
+    let mut store = ApiKeyStore::try_new(ApiKeyPepper::new([0xE5; 32])).unwrap();
+    let active = issue_live(&mut store, "k-act", "svc", &[0x61; 32], "r", Some(2_000)).unwrap();
+    let permanent = issue_live(&mut store, "k-perm", "svc", &[0x62; 32], "r", None).unwrap();
+    let revoked = issue_live(&mut store, "k-rev", "svc", &[0x63; 32], "r", Some(2_000)).unwrap();
+    store.revoke("k-rev").unwrap();
+
+    assert!(store.verify(active.expose_once(), "r", 1_000).is_ok());
+    assert_eq!(store.watermark(), Some(1_000));
+
+    // Rejected verify calls at u64::MAX must return exact domain errors without advancing watermark.
+    assert_eq!(
+        store.verify(revoked.expose_once(), "r", u64::MAX),
+        Err(ApiKeyError::Revoked)
+    );
+    assert_eq!(
+        store.verify(active.expose_once(), "r", u64::MAX),
+        Err(ApiKeyError::Expired)
+    );
+    assert_eq!(
+        store.verify(permanent.expose_once(), "admin", u64::MAX),
+        Err(ApiKeyError::MissingScope)
+    );
+    assert_eq!(
+        store.verify(permanent.expose_once(), "r", u64::MAX),
+        Err(ApiKeyError::ClockOverflow)
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+
+    // prune_expired(u64::MAX) and issue_at(..., None, u64::MAX) must fail closed without poisoning watermark.
+    assert_eq!(store.prune_expired(u64::MAX), 0);
+    assert_eq!(store.watermark(), Some(1_000));
+    assert_eq!(
+        store
+            .issue_at(
+                EnvPrefix::Live,
+                &kid("k-max"),
+                &owner("svc"),
+                &[0x64; 32],
+                &[scope("r")],
+                None,
+                u64::MAX,
+            )
+            .unwrap_err(),
+        ApiKeyError::ClockOverflow
+    );
+    assert_eq!(store.watermark(), Some(1_000));
+    assert!(!store.records.contains_key("k-max"));
+
+    // Active key remains valid and rotate_with_grace continues working cleanly.
+    assert!(store.verify(active.expose_once(), "r", 1_500).is_ok());
+    let rotated = store
+        .rotate_with_grace("k-act", "k-act-2", &[0x65; 32], 1_500, 300, Some(5_000))
+        .unwrap();
+    assert!(store.verify(rotated.expose_once(), "r", 1_600).is_ok());
 }

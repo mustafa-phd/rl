@@ -313,6 +313,9 @@ impl MqttQosTracker {
 
     pub fn publish(&mut self, packet_id: u16, qos: MqttQos) -> Result<MqttQosStage, RpcMqttError> {
         let stage = match qos {
+            MqttQos::AtMostOnce0 if packet_id != 0 => {
+                return Err(RpcMqttError::InvalidQosTransition { packet_id });
+            }
             MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
@@ -343,6 +346,9 @@ impl MqttQosTracker {
             .try_deadline(ttl_secs)
             .map_err(|_| RpcMqttError::ClockOverflow)?;
         let stage = match qos {
+            MqttQos::AtMostOnce0 if packet_id != 0 => {
+                return Err(RpcMqttError::InvalidQosTransition { packet_id });
+            }
             MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
@@ -543,6 +549,15 @@ mod tests {
         assert_eq!(
             tracker.on_puback(99, 115),
             Err(RpcMqttError::InvalidQosTransition { packet_id: 99 })
+        );
+        // QoS 0 with non-zero packet_id must be rejected without advancing watermark.
+        assert_eq!(
+            tracker.publish(7, MqttQos::AtMostOnce0),
+            Err(RpcMqttError::InvalidQosTransition { packet_id: 7 })
+        );
+        assert_eq!(
+            tracker.publish_with_ttl(7, MqttQos::AtMostOnce0, 120, 10),
+            Err(RpcMqttError::InvalidQosTransition { packet_id: 7 })
         );
         // QoS 0 fire-and-forget at u64::MAX - 1 must NOT advance watermark or expire live packets.
         assert_eq!(

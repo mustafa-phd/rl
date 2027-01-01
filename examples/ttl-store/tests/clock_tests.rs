@@ -3,8 +3,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use rl_test_utils::assert_send_sync;
 use ttl_store::{
-    AtomicMonotonicWatermark, Clock, ClockError, FailingClock, FixedClock, FutureDeadline,
-    MonotonicWatermark, SystemClock, current_unix_secs, system_time_to_unix_secs,
+    AtomicMonotonicWatermark, CheckedMonotonicCounter, Clock, ClockError, FailingClock, FixedClock,
+    FutureDeadline, MonotonicWatermark, SystemClock, TickClock, current_unix_secs,
+    system_time_to_unix_secs,
 };
 
 fn read_from_clock(clock: &dyn Clock) -> Result<u64, ClockError> {
@@ -197,4 +198,92 @@ fn try_observe_with_horizon_guards_monotonic_and_atomic_watermarks() {
         Ok(u64::MAX - 30)
     );
     assert_eq!(atomic.current(), Some(u64::MAX - 30));
+}
+
+#[test]
+fn tick_clock_supports_infallible_monotonic_reads_and_references() {
+    struct SimpleTickClock(u64);
+
+    impl TickClock for SimpleTickClock {
+        fn now(&self) -> u64 {
+            self.0
+        }
+    }
+
+    fn read_ticks(clock: &impl TickClock) -> u64 {
+        clock.now()
+    }
+
+    let clock = SimpleTickClock(42);
+    assert_eq!(clock.now(), 42);
+    assert_eq!(read_ticks(&clock), 42);
+    let clock_ref = &clock;
+    assert_eq!(read_ticks(&clock_ref), 42);
+}
+
+#[test]
+fn horizon_validated_staging_and_commit_prevent_watermark_poisoning() {
+    let mut wm = MonotonicWatermark::with_initial(1_000);
+    assert_eq!(
+        wm.try_stage_with_horizon(u64::MAX, 1).unwrap_err(),
+        ClockError::ClockOverflow
+    );
+    assert_eq!(
+        wm.try_stage_with_horizon(u64::MAX - 59, 60).unwrap_err(),
+        ClockError::ClockOverflow
+    );
+    assert_eq!(wm.current(), Some(1_000));
+
+    let guard = wm.try_stage_with_horizon(1_200, 1).unwrap();
+    assert_eq!(guard.effective_now(), 1_200);
+    drop(guard);
+    assert_eq!(wm.current(), Some(1_000));
+
+    assert_eq!(
+        wm.stage(u64::MAX).try_commit_with_horizon(1),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(wm.current(), Some(1_000));
+    assert_eq!(wm.stage(1_250).try_commit_with_horizon(1), Ok(1_250));
+    assert_eq!(wm.current(), Some(1_250));
+
+    let atomic = AtomicMonotonicWatermark::with_initial(2_000);
+    assert_eq!(
+        atomic.try_stage_with_horizon(u64::MAX, 0).unwrap_err(),
+        ClockError::ClockOverflow
+    );
+    assert_eq!(
+        atomic
+            .try_stage_with_horizon(u64::MAX - 29, 30)
+            .unwrap_err(),
+        ClockError::ClockOverflow
+    );
+    assert_eq!(atomic.current(), Some(2_000));
+
+    assert_eq!(
+        atomic.stage(u64::MAX).try_commit_with_horizon(1),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(atomic.current(), Some(2_000));
+    assert_eq!(
+        atomic.try_stage_with_horizon(2_500, 60).unwrap().commit(),
+        2_500
+    );
+    assert_eq!(atomic.current(), Some(2_500));
+}
+
+#[test]
+fn checked_monotonic_counter_advances_and_fails_closed_at_u64_max() {
+    let mut counter = CheckedMonotonicCounter::new(1);
+    assert_eq!(counter.current(), 1);
+    assert_eq!(counter.try_next(), Ok(1));
+    assert_eq!(counter.try_next(), Ok(2));
+    assert_eq!(counter.current(), 3);
+
+    let mut near_max = CheckedMonotonicCounter::new(u64::MAX - 1);
+    assert_eq!(near_max.try_next(), Ok(u64::MAX - 1));
+    assert_eq!(near_max.current(), u64::MAX);
+    assert_eq!(near_max.try_next(), Err(ClockError::ClockOverflow));
+    assert_eq!(near_max.current(), u64::MAX);
+    assert_eq!(near_max.try_next(), Err(ClockError::ClockOverflow));
 }

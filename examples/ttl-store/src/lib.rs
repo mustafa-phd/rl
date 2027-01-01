@@ -25,9 +25,9 @@ mod store;
 mod store_ops;
 
 pub use crate::clock::{
-    AtomicMonotonicWatermark, Clock, ClockError, FailingClock, FixedClock, MonotonicWatermark,
-    PendingAtomicWatermarkGuard, PendingWatermarkGuard, SystemClock, TickClock, current_unix_secs,
-    system_time_to_unix_secs,
+    AtomicMonotonicWatermark, CheckedMonotonicCounter, Clock, ClockError, FailingClock, FixedClock,
+    MonotonicWatermark, PendingAtomicWatermarkGuard, PendingWatermarkGuard, SystemClock, TickClock,
+    current_unix_secs, system_time_to_unix_secs,
 };
 pub use crate::entry::{
     CapacityError, FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry,
