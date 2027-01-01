@@ -55,7 +55,8 @@ impl RaftNode {
                     Arc::clone(cached)
                 } else {
                     let start = next_idx - self.snapshot_index - 1;
-                    let suffix: Arc<[LogEntry]> = self.log.range(start..).cloned().collect();
+                    let suffix: Arc<[LogEntry]> =
+                        self.log.range(start..).map(LogEntry::share).collect();
                     if suffix_cache_len < suffix_cache.len() {
                         suffix_cache[suffix_cache_len] = Some((next_idx, Arc::clone(&suffix)));
                         suffix_cache_len += 1;
@@ -84,12 +85,13 @@ impl RaftNode {
     pub(super) fn apply_committed(&mut self, clock: &impl TickClock, trace: &mut Vec<TraceEvent>) {
         while self.last_applied < self.commit_index {
             let next_index = self.last_applied + 1;
-            let Some(entry) = self.entry_at(next_index).cloned() else {
+            let Some(entry) = self.entry_at(next_index) else {
                 break;
             };
-            self.last_applied = next_index;
             let term = entry.term;
-            self.applied.push(entry);
+            let shared = entry.share();
+            self.last_applied = next_index;
+            self.applied.push(shared);
             trace.push(TraceEvent::Committed {
                 tick: clock.now(),
                 node: self.id,
@@ -346,7 +348,9 @@ impl RaftNode {
                 }
                 self.log.truncate(local_idx);
             }
-            self.log.extend(entries[offset..].iter().cloned());
+            let tail = &entries[offset..];
+            self.log.reserve(tail.len());
+            self.log.extend(tail.iter().map(LogEntry::share));
             break;
         }
 
@@ -433,7 +437,7 @@ impl RaftNode {
         self.snapshot_term = last_included_term;
         self.commit_index = self.commit_index.max(last_included_index);
         self.last_applied = last_included_index;
-        self.applied = snapshot_data.to_vec();
+        self.applied = snapshot_data.iter().map(LogEntry::share).collect();
         self.snapshot_data = snapshot_data;
 
         ctx.trace.push(TraceEvent::SnapshotInstalled {

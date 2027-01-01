@@ -8,6 +8,7 @@
 mod builder;
 mod builder_expand;
 mod builder_expr;
+mod use_alias_node;
 mod use_aliases;
 
 pub use use_aliases::{

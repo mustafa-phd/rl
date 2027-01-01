@@ -46,6 +46,18 @@ impl LogEntry {
             LogPayload::NoOp => None,
         }
     }
+
+    /// ينشئ مقبضًا مشتركًا بـ O(1) لمدخل السجل (ينسخ `term` ويزيد عدّاد `Arc<str>` دون نسخ بايتات الأمر).
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            term: self.term,
+            payload: match &self.payload {
+                LogPayload::NoOp => LogPayload::NoOp,
+                LogPayload::Command(cmd) => LogPayload::Command(Arc::clone(cmd)),
+            },
+        }
+    }
 }
 
 /// دور العقدة في آلة حالات Raft.

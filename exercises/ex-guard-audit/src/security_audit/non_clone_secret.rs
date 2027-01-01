@@ -1,7 +1,7 @@
 //! قاعدة تدقيق AST ضد اشتقاق أو تطبيق `Clone` على الأنواع الحاملة للأسرار التي تطبّق
 //! `ZeroizeOnDrop` أو تصفّر حقولها يدويًا داخل `impl Drop`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident};
@@ -167,13 +167,11 @@ fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
 pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let opts = ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
     let mut info_by_type: BTreeMap<String, TypeCloneSecretInfo> = BTreeMap::new();
-    let mut struct_arc_only: HashMap<String, bool> = HashMap::new();
 
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Struct(st) => {
             let name = ident_to_owned_stripped(&st.ident);
             let arc_only = fields_all_arc_or_scalar(&st.fields);
-            struct_arc_only.insert(name.clone(), arc_only);
             let entry = info_by_type.entry(name).or_default();
             entry.all_fields_arc_or_scalar = Some(arc_only);
             for (trait_name, line) in collect_attr_derives(&st.attrs) {
@@ -231,7 +229,7 @@ pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
         let mut violating_line = info.clone_line;
         if violating_line.is_none() && !AUDITED_BLINDED_DIGEST_CLONE_TYPES.contains(&name.as_str())
         {
-            let arc_only_fields = struct_arc_only.get(&name).copied();
+            let arc_only_fields = info.all_fields_arc_or_scalar;
             for (line, uses_arc_clone) in &info.manual_clone_impls {
                 let is_safe_arc_wrapper = *uses_arc_clone && arc_only_fields.unwrap_or(true);
                 if !is_safe_arc_wrapper {

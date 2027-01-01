@@ -201,9 +201,14 @@ fn target_declared_type_param_at(generics: &syn::Generics, pos: usize) -> Option
         })
 }
 
+struct LocalTypeAlias<'a> {
+    item: &'a syn::ItemType,
+    root_ident: Option<String>,
+}
+
 fn collect_local_type_aliases_in_items<'a>(
     items: &'a [Item],
-    aliases: &mut HashMap<String, &'a syn::ItemType>,
+    aliases: &mut HashMap<String, LocalTypeAlias<'a>>,
 ) {
     for item in items {
         if is_skipped_attrs_cfg(ex_ast_core::shared::item_attrs(item), true) {
@@ -211,7 +216,13 @@ fn collect_local_type_aliases_in_items<'a>(
         }
         match item {
             Item::Type(ty_alias) => {
-                aliases.insert(ident_to_owned_stripped(&ty_alias.ident), ty_alias);
+                aliases.insert(
+                    ident_to_owned_stripped(&ty_alias.ident),
+                    LocalTypeAlias {
+                        item: ty_alias,
+                        root_ident: type_root_ident_str(&ty_alias.ty),
+                    },
+                );
             }
             Item::Mod(m) => {
                 if let Some((_, sub)) = &m.content {
@@ -223,23 +234,26 @@ fn collect_local_type_aliases_in_items<'a>(
     }
 }
 
-fn collect_local_type_aliases(parsed: &ParsedSource) -> HashMap<String, &syn::ItemType> {
+fn collect_local_type_aliases(parsed: &ParsedSource) -> HashMap<String, LocalTypeAlias<'_>> {
     let mut aliases = HashMap::new();
     collect_local_type_aliases_in_items(&parsed.file().items, &mut aliases);
     aliases
 }
 
-fn resolve_alias_root_name(
-    type_name: &str,
-    type_aliases: &HashMap<String, &syn::ItemType>,
-) -> String {
-    let mut current = type_name.to_owned();
-    let mut visited = HashSet::new();
-    while visited.insert(current.clone()) {
-        let Some(alias) = type_aliases.get(&current) else {
+fn resolve_alias_root_name<'a>(
+    type_name: &'a str,
+    type_aliases: &'a HashMap<String, LocalTypeAlias<'a>>,
+) -> &'a str {
+    if !type_aliases.contains_key(type_name) {
+        return type_name;
+    }
+    let mut current = type_name;
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    while visited.insert(current) {
+        let Some(alias) = type_aliases.get(current) else {
             break;
         };
-        let Some(next) = type_root_ident_str(&alias.ty) else {
+        let Some(next) = alias.root_ident.as_deref() else {
             break;
         };
         current = next;
@@ -249,7 +263,7 @@ fn resolve_alias_root_name(
 
 fn struct_or_enum_stores_param_inner(
     parsed: &ParsedSource,
-    type_aliases: &HashMap<String, &syn::ItemType>,
+    type_aliases: &HashMap<String, LocalTypeAlias<'_>>,
     type_name: &str,
     self_ty: &syn::Type,
     impl_param_name: &str,
@@ -267,22 +281,22 @@ fn struct_or_enum_stores_param_inner(
         } else {
             arg_positions
                 .iter()
-                .filter_map(|&pos| target_declared_type_param_at(&alias.generics, pos))
+                .filter_map(|&pos| target_declared_type_param_at(&alias.item.generics, pos))
                 .collect()
         };
         for declared_param in &mapped_params {
-            if let Some(rhs_name) = type_root_ident_str(&alias.ty) {
+            if let Some(rhs_name) = alias.root_ident.as_deref() {
                 if struct_or_enum_stores_param_inner(
                     parsed,
                     type_aliases,
-                    &rhs_name,
-                    &alias.ty,
+                    rhs_name,
+                    &alias.item.ty,
                     declared_param,
                     visited,
                 ) {
                     return true;
                 }
-            } else if type_uses_param_outside_phantom(&alias.ty, declared_param) {
+            } else if type_uses_param_outside_phantom(&alias.item.ty, declared_param) {
                 return true;
             }
         }
@@ -332,7 +346,7 @@ fn struct_or_enum_stores_param_inner(
 
 fn struct_or_enum_stores_param(
     parsed: &ParsedSource,
-    type_aliases: &HashMap<String, &syn::ItemType>,
+    type_aliases: &HashMap<String, LocalTypeAlias<'_>>,
     type_name: &str,
     self_ty: &syn::Type,
     impl_param_name: &str,
@@ -418,11 +432,11 @@ pub(in crate::security_audit::extra_guards) fn scan_empty_zeroize_on_drop_withou
     for (tname, line) in empty_impls {
         let resolved_name = resolve_alias_root_name(&tname, &type_aliases);
         let has_manual_drop =
-            manual_drop_types.contains(&tname) || manual_drop_types.contains(&resolved_name);
-        let has_unscrubbed_drop = unscrubbed_drop_types.contains(&tname)
-            || unscrubbed_drop_types.contains(&resolved_name);
+            manual_drop_types.contains(&tname) || manual_drop_types.contains(resolved_name);
+        let has_unscrubbed_drop =
+            unscrubbed_drop_types.contains(&tname) || unscrubbed_drop_types.contains(resolved_name);
         let is_pure_wrapper =
-            pure_wrappers.contains(&tname) || pure_wrappers.contains(&resolved_name);
+            pure_wrappers.contains(&tname) || pure_wrappers.contains(resolved_name);
         if (!has_manual_drop || has_unscrubbed_drop) && (is_ttl_consumer || !is_pure_wrapper) {
             let detail = if has_manual_drop {
                 format!(
