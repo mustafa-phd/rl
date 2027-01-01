@@ -10,6 +10,8 @@ use ttl_store::{BoundedTtlStore, FutureDeadline, MonotonicWatermark, OverflowPol
 
 const DEFAULT_DLQ_CAPACITY: usize = 256;
 const DEFAULT_ACKED_KEYS_CAPACITY: usize = 4_096;
+const DEFAULT_QUEUE_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const DEFAULT_QUEUE_MAX_KEY_BYTES: usize = 256;
 const DEFAULT_WORKFLOW_MAX_STEPS: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_COMPENSATED: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -65,6 +67,10 @@ pub enum CloudPrimitivesError {
     InvalidLease { msg_id: u64 },
     #[error("queue capacity ({capacity}) reached (backpressure)")]
     QueueFull { capacity: usize },
+    #[error("queue payload ({size} B) exceeds limit ({max_bytes} B)")]
+    QueuePayloadTooLarge { size: usize, max_bytes: usize },
+    #[error("queue idempotency key ({size} B) exceeds limit ({max_bytes} B)")]
+    QueueIdempotencyKeyTooLarge { size: usize, max_bytes: usize },
     #[error("workflow step limit ({max_steps}) exceeded")]
     WorkflowStepLimitExceeded { max_steps: usize },
     #[error("workflow step payload ({size} B) exceeds limit ({max_bytes} B)")]
@@ -149,6 +155,8 @@ pub struct EdgeQueue {
     max_attempts: u32,
     visibility_timeout: u64,
     dlq_capacity: usize,
+    max_payload_bytes: usize,
+    max_idempotency_key_bytes: usize,
     next_id: u64,
     next_lease_token: u64,
     ack_seq: u64,
@@ -183,6 +191,8 @@ impl EdgeQueue {
             max_attempts: max_attempts.max(1),
             visibility_timeout: visibility_timeout.max(1),
             dlq_capacity: dlq_capacity.max(1),
+            max_payload_bytes: DEFAULT_QUEUE_MAX_PAYLOAD_BYTES,
+            max_idempotency_key_bytes: DEFAULT_QUEUE_MAX_KEY_BYTES,
             next_id: 1,
             next_lease_token: 0,
             ack_seq: 0,
@@ -193,6 +203,24 @@ impl EdgeQueue {
             idempotency_index: HashSet::new(),
             acked_keys: BoundedTtlStore::new(max_acked_keys.max(1), OverflowPolicy::EvictSoonest),
         }
+    }
+
+    pub fn with_max_payload_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_payload_bytes = max_bytes.max(1);
+        self
+    }
+
+    pub fn with_max_idempotency_key_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_idempotency_key_bytes = max_bytes.max(1);
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
     }
 
     fn push_dlq(&mut self, msg: QueueMessage) {
@@ -211,6 +239,21 @@ impl EdgeQueue {
         payload: Vec<u8>,
         now: u64,
     ) -> Result<Option<u64>, CloudPrimitivesError> {
+        if idempotency_key.len() > self.max_idempotency_key_bytes {
+            return Err(CloudPrimitivesError::QueueIdempotencyKeyTooLarge {
+                size: idempotency_key.len(),
+                max_bytes: self.max_idempotency_key_bytes,
+            });
+        }
+        if payload.len() > self.max_payload_bytes {
+            return Err(CloudPrimitivesError::QueuePayloadTooLarge {
+                size: payload.len(),
+                max_bytes: self.max_payload_bytes,
+            });
+        }
+        let visible_at = self.clock.effective_now(now);
+        FutureDeadline::after(visible_at, self.visibility_timeout)
+            .ok_or(CloudPrimitivesError::ClockOverflow)?;
         if self.acked_keys.get(idempotency_key).is_some()
             || self.idempotency_index.contains(idempotency_key)
         {
@@ -221,7 +264,6 @@ impl EdgeQueue {
                 capacity: self.capacity,
             });
         }
-        let visible_at = self.clock.current().map_or(now, |wm| wm.max(now));
         let id = self.next_id;
         self.next_id += 1;
         let shared_key: Arc<str> = Arc::from(idempotency_key);

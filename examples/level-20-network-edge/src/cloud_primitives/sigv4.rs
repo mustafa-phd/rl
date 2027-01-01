@@ -262,6 +262,21 @@ fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
         .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
+fn is_sigv4_header_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+}
+
+fn validate_sigv4_header_name(header: &str) -> Result<&str, CloudPrimitivesError> {
+    if has_forbidden_sigv4_bytes(header) {
+        return Err(CloudPrimitivesError::InvalidSigV4Input);
+    }
+    let trimmed = header.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(is_sigv4_header_tchar) {
+        return Err(CloudPrimitivesError::InvalidSigV4Input);
+    }
+    Ok(trimmed)
+}
+
 fn validate_and_dedup_header_slices<'a>(
     raw: &[&'a str],
     buf: &mut [&'a str],
@@ -270,14 +285,7 @@ fn validate_and_dedup_header_slices<'a>(
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
     for (slot, &header) in buf.iter_mut().zip(raw.iter()) {
-        if has_forbidden_sigv4_bytes(header) {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
-        }
-        let trimmed = header.trim();
-        if trimmed.is_empty() || trimmed.contains(';') {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
-        }
-        *slot = trimmed;
+        *slot = validate_sigv4_header_name(header)?;
     }
     let slice = &mut buf[..raw.len()];
     slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
@@ -342,13 +350,7 @@ fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitiv
     }
 
     for &header in headers {
-        if has_forbidden_sigv4_bytes(header) {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
-        }
-        let trimmed = header.trim();
-        if trimmed.is_empty() || trimmed.contains(';') {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
-        }
+        let _ = validate_sigv4_header_name(header)?;
     }
     let mut slices: Vec<&str> = Vec::with_capacity(headers.len());
     for &header in headers {
@@ -550,6 +552,9 @@ pub fn verify_presigned_s3_request<'a>(
     )?;
     if req.signature != expected {
         return Err(CloudPrimitivesError::InvalidPresignedSignature);
+    }
+    if !req.signed_headers.split(';').any(|h| h == "host") {
+        return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
     if req.method != target_method
         || req.bucket != target_bucket

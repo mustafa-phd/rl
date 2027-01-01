@@ -343,10 +343,7 @@ impl MqttQosTracker {
             .try_deadline(ttl_secs)
             .map_err(|_| RpcMqttError::ClockOverflow)?;
         let stage = match qos {
-            MqttQos::AtMostOnce0 => {
-                let _ = staged.commit();
-                return Ok(MqttQosStage::Delivered);
-            }
+            MqttQos::AtMostOnce0 => return Ok(MqttQosStage::Delivered),
             MqttQos::AtLeastOnce1 => MqttQosStage::AwaitingPubAck,
             MqttQos::ExactlyOnce2 => MqttQosStage::AwaitingPubRec,
         };
@@ -547,11 +544,15 @@ mod tests {
             tracker.on_puback(99, 115),
             Err(RpcMqttError::InvalidQosTransition { packet_id: 99 })
         );
-        // Advance watermark legitimately to 115 via a valid QoS 0 publish without pruning packet 1.
+        // QoS 0 fire-and-forget at u64::MAX - 1 must NOT advance watermark or expire live packets.
         assert_eq!(
-            tracker.publish_with_ttl(0, MqttQos::AtMostOnce0, 115, 10),
+            tracker.publish_with_ttl(0, MqttQos::AtMostOnce0, u64::MAX - 1, 1),
             Ok(MqttQosStage::Delivered)
         );
+        assert_eq!(tracker.watermark(), Some(100));
+        assert_eq!(tracker.inflight_count(), 1);
+        // Advance watermark legitimately to 115 via prune_expired.
+        assert_eq!(tracker.prune_expired(115), 1);
         // Roll clock back to 105: packet 1 expired at 110 <= watermark 115 and must NOT resurrect.
         assert_eq!(
             tracker.on_puback(1, 105),

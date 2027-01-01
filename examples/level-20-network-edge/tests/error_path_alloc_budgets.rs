@@ -3,18 +3,22 @@
 //! Zero-allocation error-path tests for Level 20 bounded cloud primitives.
 
 use level_20_network_edge::cloud_primitives::{
-    CloudPrimitivesError, S3BucketStore, SigV4Signer, WorkflowEngine, WorkflowLimits,
-    sign_presigned_s3_request,
+    CloudPrimitivesError, EdgeQueue, S3BucketStore, SigV4Signer, WorkflowEngine, WorkflowLimits,
+    sign_presigned_s3_request, verify_presigned_s3_request,
 };
 use level_20_network_edge::ip_link::{
-    DhcpLeaseTable, DhcpMode, IpLinkError, MacAddr, NeighborCache,
+    DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, MacAddr, NatMode, NatTable, NeighborCache,
+    TransportProto,
 };
-use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosTracker, RpcMqttError};
+use level_20_network_edge::routing_dns_edge::{CacheDecision, EdgeCache};
+use level_20_network_edge::rpc_mqtt::{
+    MqttQos, MqttQosTracker, RpcMqttError, extract_tag_inner, parse_xmlrpc_bounded,
+};
 use level_20_network_edge::zero_trust_security::{
     AuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway, ZeroTrustError,
     canonicalize_waf_input,
 };
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 
 struct NoopAuditSink;
@@ -271,6 +275,186 @@ fn assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc() {
     assert_eq!(sigv4_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 
     assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(&signer);
+    assert_edge_bounds_reject_paths_are_zero_alloc();
+    assert_protocol_reject_paths_are_zero_alloc(&signer);
+}
+
+fn assert_edge_bounds_reject_paths_are_zero_alloc() {
+    // 1) NatTable::translate_outbound(PortExhausted)
+    let mut nat = NatTable::new(
+        Ipv4Addr::new(198, 51, 100, 1),
+        NatMode::Pat,
+        40_000,
+        40_000,
+        60,
+    )
+    .unwrap();
+    let flow1 = FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, 0, 1),
+        src_port: 10_000,
+        dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+        dst_port: 443,
+        proto: TransportProto::Tcp,
+    };
+    let flow2 = FiveTuple {
+        src_ip: Ipv4Addr::new(10, 0, 0, 2),
+        src_port: 10_001,
+        ..flow1
+    };
+    nat.translate_outbound(flow1, 1_000).unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("NatTable::translate_outbound(port_exhausted)", || {
+            nat.translate_outbound(flow2, 1_010)
+        }),
+        Err(IpLinkError::PortExhausted)
+    );
+
+    // 2) DhcpLeaseTable::allocate(DhcpAddressFamilyMismatch) on expired cross-family pool
+    //    must report the actually expired lease IP (v6_early), NOT the still-live lease IP (v6_late).
+    let v6_late = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1));
+    let v6_early = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2));
+    let mut mixed_dhcp = DhcpLeaseTable::new(vec![v6_late, v6_early]);
+    let _live_v6 = mixed_dhcp
+        .allocate("client-late", DhcpMode::Ipv6SarrStateful, 1_000, 300)
+        .unwrap();
+    let _expiring_v6 = mixed_dhcp
+        .allocate("client-early", DhcpMode::Ipv6SarrStateful, 1_000, 20)
+        .unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs(
+            "DhcpLeaseTable::allocate(expired_cross_family_mismatch)",
+            || mixed_dhcp.allocate("client-v4", DhcpMode::Ipv4Dora, 1_050, 60)
+        ),
+        Err(IpLinkError::DhcpAddressFamilyMismatch {
+            ip: v6_early,
+            mode: DhcpMode::Ipv4Dora,
+        })
+    );
+
+    // 3) EdgeCache::lookup when in_flight capacity is full or zero
+    let mut zero_cache = EdgeCache::with_limits(4, 0, 30);
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeCache::lookup(in_flight_cap_zero)", || {
+            zero_cache.lookup("zero-cap-key", 1_000)
+        }),
+        CacheDecision::MissFetchOrigin
+    );
+    let mut full_cache = EdgeCache::with_limits(4, 1, 30);
+    assert_eq!(
+        full_cache.lookup("occupied-key", 1_000),
+        CacheDecision::MissFetchOrigin
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeCache::lookup(in_flight_cap_full)", || {
+            full_cache.lookup("overflow-key", 1_005)
+        }),
+        CacheDecision::MissFetchOrigin
+    );
+    assert_eq!(full_cache.in_flight_len(), 1);
+}
+
+fn assert_protocol_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
+    // 4) EdgeQueue::enqueue ClockOverflow and payload/key byte caps
+    let mut queue = EdgeQueue::new(4, 2, 30)
+        .with_max_payload_bytes(8)
+        .with_max_idempotency_key_bytes(8);
+    let empty_payload = Vec::new();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(clock_overflow)", || {
+            queue.enqueue("k1", empty_payload, u64::MAX - 10)
+        }),
+        Err(CloudPrimitivesError::ClockOverflow)
+    );
+    assert_eq!(queue.len(), 0);
+    let big_payload = vec![0xABu8; 9];
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(payload_too_large)", || {
+            queue.enqueue("k1", big_payload, 1_000)
+        }),
+        Err(CloudPrimitivesError::QueuePayloadTooLarge {
+            size: 9,
+            max_bytes: 8,
+        })
+    );
+    let empty_payload2 = Vec::new();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("EdgeQueue::enqueue(key_too_large)", || {
+            queue.enqueue("oversized-key", empty_payload2, 1_000)
+        }),
+        Err(CloudPrimitivesError::QueueIdempotencyKeyTooLarge {
+            size: 13,
+            max_bytes: 8,
+        })
+    );
+    assert_eq!(queue.len(), 0);
+
+    // 5) SigV4 RFC 9110 non-tchar header rejection & missing host verification
+    for (label, bad_hdr) in [
+        ("sigv4_non_tchar_space", "x-bad header"),
+        ("sigv4_non_tchar_colon", "x-bad:hdr"),
+        ("sigv4_non_tchar_slash", "x-bad/hdr"),
+    ] {
+        let err = ALLOC.assert_zero_allocs(label, || {
+            sign_presigned_s3_request(
+                signer,
+                "20261227",
+                "eu-central-1",
+                "GET",
+                "edge-artifacts",
+                "releases/v1.bin",
+                "UNSIGNED-PAYLOAD",
+                &[bad_hdr],
+                1_000,
+                1_600,
+            )
+        });
+        assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));
+    }
+    let no_host_req = sign_presigned_s3_request(
+        signer,
+        "20261227",
+        "eu-central-1",
+        "GET",
+        "edge-artifacts",
+        "releases/v1.bin",
+        "UNSIGNED-PAYLOAD",
+        &["x-amz-date"],
+        1_000,
+        1_600,
+    )
+    .unwrap();
+    assert_eq!(
+        ALLOC.assert_zero_allocs("verify_presigned_s3_request(missing_host)", || {
+            verify_presigned_s3_request(
+                signer,
+                "20261227",
+                "eu-central-1",
+                &no_host_req,
+                "GET",
+                "edge-artifacts",
+                "releases/v1.bin",
+                "UNSIGNED-PAYLOAD",
+                1_200,
+            )
+        }),
+        Err(CloudPrimitivesError::InvalidSigV4Input)
+    );
+
+    // 6) XML-RPC processing instruction and malformed entity rejection
+    assert_eq!(
+        ALLOC.assert_zero_allocs("extract_tag_inner(pi_before)", || {
+            extract_tag_inner("<?pi?><methodName>x</methodName>", "methodName")
+        }),
+        None
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(pi_rejected)", || {
+            parse_xmlrpc_bounded("<?xml version=\"1.0\"?><methodCall/>", 256)
+        }),
+        Err(RpcMqttError::MalformedXmlRpc {
+            detail: "XML processing instructions are forbidden",
+        })
+    );
 }
 
 fn assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(signer: &SigV4Signer) {

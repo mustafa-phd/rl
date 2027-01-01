@@ -182,6 +182,46 @@ fn contains_disallowed_entity(text: &str) -> bool {
     false
 }
 
+fn unescape_xml_entities(raw: &str) -> String {
+    let Some(first_amp) = raw.find('&') else {
+        return raw.to_string();
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    let mut amp_pos = first_amp;
+    loop {
+        out.push_str(&rest[..amp_pos]);
+        let after = &rest[amp_pos..];
+        if let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+        match rest.find('&') {
+            Some(pos) => amp_pos = pos,
+            None => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out
+}
+
 enum ParsedValue<'a> {
     Int(i64),
     Bool(bool),
@@ -203,7 +243,7 @@ pub fn parse_xmlrpc_bounded(xml: &str, max_bytes: usize) -> Result<XmlRpcCall, R
             params.push(match val {
                 ParsedValue::Int(n) => XmlRpcValue::Int(n),
                 ParsedValue::Bool(b) => XmlRpcValue::Bool(b),
-                ParsedValue::String(s) => XmlRpcValue::String(s.to_string()),
+                ParsedValue::String(s) => XmlRpcValue::String(unescape_xml_entities(s)),
             });
         })?;
     }
@@ -306,7 +346,7 @@ pub fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let start = loop {
         let lt = xml[search..].find('<')? + search;
         let after_lt = &xml[lt + 1..];
-        if after_lt.starts_with('!') {
+        if after_lt.starts_with('!') || after_lt.starts_with('?') {
             return None;
         }
         if let Some(rest) = after_lt.strip_prefix(tag)
@@ -328,8 +368,45 @@ pub fn extract_tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
         close_search = lt + 2;
     };
     let inner = &xml[start..end];
-    if inner.contains("<!") {
+    if inner.contains("<!") || inner.contains("<?") {
         return None;
     }
     Some(inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_tag_inner_rejects_processing_instructions() {
+        assert_eq!(
+            extract_tag_inner(
+                "<?xml version=\"1.0\"?><methodName>ping</methodName>",
+                "methodName"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_tag_inner("<methodName>ping<?pi x?></methodName>", "methodName"),
+            None
+        );
+        assert_eq!(
+            extract_tag_inner("<methodName>ping</methodName>", "methodName"),
+            Some("ping")
+        );
+    }
+
+    #[test]
+    fn parse_xmlrpc_bounded_decodes_standard_entities_in_strings() {
+        let xml = "<methodCall><methodName>echo</methodName><params>\
+            <param><value><string>&lt;a&gt; &amp; &apos;b&apos; &quot;c&quot; &amp;lt;</string></value></param>\
+            </params></methodCall>";
+        let call = parse_xmlrpc_bounded(xml, 1024).unwrap();
+        assert_eq!(call.method_name, "echo");
+        assert_eq!(
+            call.params,
+            vec![XmlRpcValue::String("<a> & 'b' \"c\" &lt;".to_string())]
+        );
+    }
 }

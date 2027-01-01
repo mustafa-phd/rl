@@ -523,10 +523,8 @@ impl DhcpLeaseTable {
         if !has_reusable {
             let other = other_free.or_else(|| {
                 other_leases
-                    .earliest_live_expiry()
-                    .is_some_and(|exp| exp <= effective_now)
-                    .then(|| other_leases.values().next().map(|l| l.ip))
-                    .flatten()
+                    .earliest_live_value()
+                    .and_then(|(exp, lease)| (exp <= effective_now).then_some(lease.ip))
             });
             return Err(other.map_or(IpLinkError::DhcpPoolExhausted, |ip| {
                 IpLinkError::DhcpAddressFamilyMismatch { ip, mode }
