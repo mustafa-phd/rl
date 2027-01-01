@@ -156,7 +156,7 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
         if let Some(miss_idx) = first_miss {
             load_and_insert_missing(self, &keys[miss_idx..], load_missing)?;
         }
-        out.reserve(keys.len());
+        out.reserve(keys.len().min(self.max_entries));
         let hit_slots = if use_stack { &stack_slots[..hit_len] } else { &heap_slots[..] };
         out.extend(hit_slots.iter().map(|&slot| self.values[slot].as_ref()));
         if let Some(miss_idx) = first_miss {

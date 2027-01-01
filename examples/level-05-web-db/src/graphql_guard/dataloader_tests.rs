@@ -213,6 +213,18 @@ fn dataloader_borrowed_views_reject_nocache_and_respect_capacity() {
         Err(BatchLoaderError::CacheCapacityExceeded)
     );
     assert!(cap_out.is_empty());
+
+    // Duplicate-heavy batch whose length exceeds max_entries still succeeds when unique keys fit.
+    let mut dup_out = Vec::new();
+    capped
+        .load_many_refs_into(&[1, 2, 1, 2, 1], &mut dup_out)
+        .unwrap();
+    assert_eq!(
+        dup_out,
+        vec![Some(&10), Some(&20), Some(&10), Some(&20), Some(&10)]
+    );
+    drop(dup_out);
+    assert_eq!(capped.batch_calls(), 1);
 }
 
 #[derive(Debug)]
