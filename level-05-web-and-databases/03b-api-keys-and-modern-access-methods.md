@@ -543,8 +543,20 @@ assert!(leases.is_usable("k03", 1300));
 
 هكذا تتكامل البوابتان دون تضخيم وحدة واحدة: تحرس `MiniVault` سقف السعة وشواهد الإلغاء، وتُعيد `prune_expired` السعة من المفاتيح المنتهية فقط (`now >= exp`) دون المساس بالمفاتيح الدائمة أو الملغاة.
 
+#### حماية الأفق الزمني والعدّاد الرتيب المُتحقَّق منه (`CheckedMonotonicCounter`)
+
+عندما يعتمد مخزن المفاتيح على طوابع زمنية أو أرقام تسلسلية متزايدة، فإن السماح لأي عملية جمع بالالتفاف الصامت قرب `u64::MAX` قد يُفسد أفق الصلاحية أو يُعيد إصدار رقم تسلسلي سبق استخدامه. لذلك تجمع وحدة [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) بين حراسة الأفق الزمني والعدّاد الرتيب المُتحقَّق منه بفشل مغلق (`ClockError::ClockOverflow`) دون أي التفاف أو ذعر (`panic!`).
+
+في مسارات الإصدار والتدوير، تفحص دالتا `try_stage_with_horizon` و`try_commit_with_horizon` إمكانية تمثيل الأفق الزمني المستقبلي عبر `checked_add` قبل تثبيت العلامة المائية، فتُبقيان الحالة دون تعديل إذا اقترب الطابع الزمني من `u64::MAX`.
+
+وبالمنطق نفسه، يعمل `CheckedMonotonicCounter` كدفتر ترقيم أحادي الاتجاه لا يرجع إلى الوراء ولا يلتف عند الحد الأعلى، ويوفر واجهة متكاملة تفصل بين المعاينة الخالية من الآثار الجانبية وبين التثبيت الذرّي:
+- **المعاينة والتقدّم بخطوة واحدة (`try_peek_next` و`try_increment`):** تعاين `try_peek_next` القيمة التالية (`current + 1`) دون تعديل العدّاد، بينما تتقدّم `try_increment` بمقدار `1` عبر `checked_add(1)` وتعيد القيمة الجديدة، وتفشل كلتاهما مغلقًا بـ `ClockError::ClockOverflow` عند بلوغ `u64::MAX` دون مساس بقيمة العدّاد.
+- **المزامنة الرتيبة مع علامة مائية (`advance_past`):** ترفع قيمة العدّاد لتُساوي على الأقل علامة مائية خارجية (`watermark`) دون التراجع أبدًا إذا كانت القيمة الواردة أصغر من الحالية.
+- **حجز الدُفعات المتتالية ذرّيًا (`try_peek_batch` و`try_reserve_batch`):** تعاين `try_peek_batch` نطاقًا شموليًا (`RangeInclusive<u64>`) يضم `count` من القيم المتتالية تلي القيمة الحالية دون تعديل العدّاد، ثم تحجز `try_reserve_batch` الدُفعة كاملةً وتقدّم العدّاد إلى نهايتها دفعةً واحدةً — أو تفشل مغلقًا بـ `ClockError::ClockOverflow` دون أي تعديل جزئي إذا تجاوزت آخر قيمة `u64::MAX`.
+
+#### مراجع التنفيذ والاختبار في مساحة العمل
+
 - **التنفيذ الإنتاجي (`api_keys.rs`):** راجع [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) حيث يُبنى `ApiKeyStore` عبر `ApiKeyStore::try_new` (مع `ParsedApiKey` و`ApiKeyRecord` بـ `!Clone` و`ZeroizeOnDrop` و`VerifiedApiKey<'a>` وثوابت `DEFAULT_MAX_API_KEYS` و`MIN_API_KEY_SECRET_BYTES`) فوق `KeyedTtlStore`.
-- **حماية أفق الصلاحية (`clock.rs`):** يعتمد المخزن على `CheckedMonotonicCounter` من [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs)، وتفحص مسارات الإصدار والتدوير `try_stage_with_horizon` و`try_commit_with_horizon` طفح الأفق الزمني مغلقًا عبر `checked_add` لمنع إفساد أفق الصلاحية بقيمة قريبة من `u64::MAX`.
 - **مختبر التمرين والبدائيات التشفيرية:** يتكامل [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) مع وحدة [`exercises/ex-05-web-db/src/api_keys/crypto.rs`](../exercises/ex-05-web-db/src/api_keys/crypto.rs) (`EnvPrefix`، وبصمة `PAE` المفتاحية `educational_keyed_digest`، والمقارنة ثابتة الزمن `ct_digest_eq`) داخل المختبر، بينما يعتمد الإنتاج على `HMAC-SHA256` و`subtle::ConstantTimeEq`.
 
 - **أنواع مفاتيح API المرجعية:** يعرّف [`examples/level-05-web-db/src/api_keys/types.rs`](../examples/level-05-web-db/src/api_keys/types.rs) الأنواع المقيَّدة (`ApiKeyError` مع `ApiKeyError::DuplicateKeyId` و`ApiKeyId` و`OwnerId` و`ApiKeyScope` و`IssuedApiKey`).
