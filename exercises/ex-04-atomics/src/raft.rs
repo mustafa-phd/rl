@@ -71,6 +71,17 @@ pub struct PersistentState {
     pub log: Vec<LogEntry>,
 }
 
+impl PersistentState {
+    /// يعيد عرضًا مستعارًا ([`PersistentStateRef`]) للحالة الدائمة دون استنساخ السجل.
+    pub fn as_ref(&self) -> PersistentStateRef<'_> {
+        PersistentStateRef {
+            current_term: self.current_term,
+            voted_for: self.voted_for,
+            log: &self.log,
+        }
+    }
+}
+
 /// مرجع مستعار للحالة الدائمة يُمرَّر إلى [`RaftStorage::save_state`] دون تخصيص مؤقت لسجل `Vec<LogEntry>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PersistentStateRef<'a> {
@@ -94,6 +105,10 @@ impl PersistentStateRef<'_> {
 pub trait RaftStorage {
     /// حمّل آخر حالة دائمة محفوظة (أو `None` عند أول إقلاع لعقدة جديدة).
     fn load_state(&self) -> Option<PersistentState>;
+    /// أعِر آخر حالة دائمة محفوظة كعرضٍ صفري النسخ ([`PersistentStateRef`]) متى احتفظ المخزن بنسخة في الذاكرة.
+    fn state_ref(&self) -> Option<PersistentStateRef<'_>> {
+        None
+    }
     /// احفظ الحالة الدائمة الحالية على نحو ذرّي قبل إرسال أي رد RPC دون نسخ مؤقت من المتصل.
     fn save_state(&mut self, state: PersistentStateRef<'_>);
 }
@@ -119,7 +134,11 @@ impl InMemoryStorage {
 
 impl RaftStorage for InMemoryStorage {
     fn load_state(&self) -> Option<PersistentState> {
-        self.state.clone()
+        self.state_ref().map(|state| state.to_owned_state())
+    }
+
+    fn state_ref(&self) -> Option<PersistentStateRef<'_>> {
+        self.state.as_ref().map(PersistentState::as_ref)
     }
 
     fn save_state(&mut self, state: PersistentStateRef<'_>) {

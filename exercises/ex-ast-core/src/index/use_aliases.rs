@@ -1,10 +1,11 @@
 //! جدول الأسماء المستعارة الموحّد (`UseAliasTable`) ومشّاء `syn::UseTree` الوحيد عبر جميع حزم التدقيق.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use syn::{Item, UseTree};
 
-use crate::ast::aliases::alias_resolves_to;
+use super::use_alias_node::{EMPTY_ALIAS_MAP, UseAliasNode, insert_unique_sorted_owned};
 use crate::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_ident};
 
 /// نوع الورقة المستخلصة أثناء اجتياز شجرة `syn::UseTree`.
@@ -131,26 +132,6 @@ pub fn use_tree_shadows_ident(
     shadowed
 }
 
-fn insert_unique_sorted(map: &mut HashMap<String, Vec<String>>, key: &str, value: &str) {
-    if let Some(entry) = map.get_mut(key) {
-        if let Err(idx) = entry.binary_search_by(|s| s.as_str().cmp(value)) {
-            entry.insert(idx, value.to_owned());
-        }
-    } else {
-        map.insert(key.to_owned(), vec![value.to_owned()]);
-    }
-}
-
-fn insert_unique_sorted_owned(map: &mut HashMap<String, Vec<String>>, key: &str, value: String) {
-    if let Some(entry) = map.get_mut(key) {
-        if let Err(idx) = entry.binary_search(&value) {
-            entry.insert(idx, value);
-        }
-    } else {
-        map.insert(key.to_owned(), vec![value]);
-    }
-}
-
 /// يجمع تعيينات الأسماء المستعارة بالمسار الكامل (`alias -> ["a::b::Target"]`) من شجرة `use`.
 pub fn collect_full_path_use_aliases(
     tree: &UseTree,
@@ -167,13 +148,10 @@ pub fn collect_full_path_use_aliases(
 }
 
 /// جدول الأسماء المستعارة والاستيرادات النطاقي (`use ...`, `use ... as Alias`, `use ...::*`)
-/// المبني عبر المشّاء الموحّد لـ `UseTree`.
+/// المبني عبر المشّاء الموحّد لـ `UseTree` مع ربط النطاقات المتداخلة بالأب دون استنساخ خرائطه.
 #[derive(Clone, Debug, Default)]
 pub struct UseAliasTable {
-    renames: HashMap<String, Vec<String>>,
-    full_paths: HashMap<String, Vec<String>>,
-    imports: HashMap<String, Vec<String>>,
-    globs: Vec<Vec<String>>,
+    node: Option<Rc<UseAliasNode>>,
 }
 
 impl UseAliasTable {
@@ -194,55 +172,45 @@ impl UseAliasTable {
         table
     }
 
-    fn record_import(&mut self, path: &[String], local: &str) {
-        if path.is_empty() {
-            return;
-        }
-        insert_unique_sorted_owned(&mut self.imports, local, path.join("::"));
-    }
-
-    fn record_rename(&mut self, path: &[String], local: &str) {
-        let Some(target_leaf) = path.last() else {
-            return;
-        };
-        if local != target_leaf {
-            insert_unique_sorted(&mut self.renames, local, target_leaf);
-        }
-        let full = path.join("::");
-        insert_unique_sorted(&mut self.full_paths, local, &full);
-        insert_unique_sorted_owned(&mut self.imports, local, full);
-    }
-
-    fn record_glob(&mut self, path: &[String]) {
-        if !path.is_empty()
-            && let Err(idx) = self.globs.binary_search_by(|g| g.as_slice().cmp(path))
-        {
-            self.globs.insert(idx, path.to_vec());
-        }
-    }
-
     /// يدمج استيرادات `use` من `tree` في الجدول.
     pub fn record_use_tree(&mut self, tree: &UseTree) {
-        walk_use_tree_entries(tree, &mut |path, leaf| match leaf {
-            UseLeaf::Name { local } => self.record_import(path, local),
-            UseLeaf::Rename { local } => self.record_rename(path, local),
-            UseLeaf::Glob => self.record_glob(path),
+        let mut mutated = false;
+        walk_use_tree_entries(tree, &mut |path, leaf| {
+            if path.is_empty() {
+                return;
+            }
+            let target = Rc::make_mut(
+                self.node
+                    .get_or_insert_with(|| Rc::new(UseAliasNode::default())),
+            );
+            mutated = true;
+            match leaf {
+                UseLeaf::Name { local } => target.record_import(path, local),
+                UseLeaf::Rename { local } => target.record_rename(path, local),
+                UseLeaf::Glob => target.record_glob(path),
+            }
         });
+        if mutated && let Some(rc) = self.node.as_mut() {
+            Rc::make_mut(rc).clear_merged_caches();
+        }
     }
 
-    /// ينشئ نسخة فرعية ممتدة بعناصر `use` إضافية لنطاق داخلي (أو `None` إن لم تُضف أسماء جديدة).
+    /// ينشئ نطاقًا فرعيًا مرتبطًا بمرجع غير قابل للتعديل نحو النطاق الأب دون استنساخ خرائط الأب
+    /// (أو `None` إن لم تُضف أسماء جديدة).
     #[must_use]
     pub fn extend_from_trees<'a>(
         &self,
         trees: impl IntoIterator<Item = &'a UseTree>,
     ) -> Option<Self> {
-        let mut child: Option<Self> = None;
+        let mut child: Option<UseAliasNode> = None;
         for tree in trees {
             walk_use_tree_entries(tree, &mut |path, leaf| {
                 if path.is_empty() {
                     return;
                 }
-                let target = child.get_or_insert_with(|| self.clone());
+                let target = child.get_or_insert_with(|| {
+                    UseAliasNode::with_parent(self.node.as_ref().map(Rc::clone))
+                });
                 match leaf {
                     UseLeaf::Name { local } => target.record_import(path, local),
                     UseLeaf::Rename { local } => target.record_rename(path, local),
@@ -250,58 +218,123 @@ impl UseAliasTable {
                 }
             });
         }
-        child
+        child.map(|node| Self {
+            node: Some(Rc::new(node)),
+        })
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.renames.is_empty()
-            && self.full_paths.is_empty()
-            && self.imports.is_empty()
-            && self.globs.is_empty()
+        let mut cur = self.node.as_deref();
+        while let Some(node) = cur {
+            if !node.is_empty_local() {
+                return false;
+            }
+            cur = node.parent.as_deref();
+        }
+        true
+    }
+
+    fn has_any_renames(&self) -> bool {
+        let mut cur = self.node.as_deref();
+        while let Some(node) = cur {
+            if !node.renames.is_empty() {
+                return true;
+            }
+            cur = node.parent.as_deref();
+        }
+        false
     }
 
     /// يعيد خريطة إعادة التسمية الورقية (`alias -> [target_ident]`).
     #[must_use]
     pub fn renames(&self) -> &HashMap<String, Vec<String>> {
-        &self.renames
+        self.node.as_deref().map_or(&EMPTY_ALIAS_MAP, |node| {
+            node.merged_map(&node.merged_renames, |n| &n.renames)
+        })
     }
 
     /// يعيد خريطة إعادة التسمية بالمسار الكامل (`alias -> ["std::fmt::format_args"]`).
     #[must_use]
     pub fn full_path_aliases(&self) -> &HashMap<String, Vec<String>> {
-        &self.full_paths
+        self.node.as_deref().map_or(&EMPTY_ALIAS_MAP, |node| {
+            node.merged_map(&node.merged_full_paths, |n| &n.full_paths)
+        })
     }
 
     /// يعيد خريطة جميع الاستيرادات المباشرة والمعاد تسميتها (`local -> ["a::b::Target"]`).
     #[must_use]
     pub fn imports(&self) -> &HashMap<String, Vec<String>> {
-        &self.imports
+        self.node.as_deref().map_or(&EMPTY_ALIAS_MAP, |node| {
+            node.merged_map(&node.merged_imports, |n| &n.imports)
+        })
     }
 
     /// يعيد قائمة البادئات المستوردة شموليًا (`use a::b::*;` -> `["a", "b"]`).
     #[must_use]
     pub fn globs(&self) -> &[Vec<String>] {
-        &self.globs
+        self.node.as_deref().map_or(&[], UseAliasNode::merged_globs)
     }
 
     /// يتحقق مما إذا كان هناك استيراد شمولي ينتهي باللاحقة المحددة (`use ...::parent::*;`).
     #[must_use]
     pub fn glob_imports_suffix(&self, suffix: &[&str]) -> bool {
-        !suffix.is_empty()
-            && self.globs.iter().any(|g| {
+        if suffix.is_empty() {
+            return false;
+        }
+        let mut cur = self.node.as_deref();
+        while let Some(node) = cur {
+            if node.globs.iter().any(|g| {
                 g.len() >= suffix.len()
                     && g[g.len() - suffix.len()..]
                         .iter()
                         .zip(suffix.iter())
                         .all(|(seg, want)| seg == want)
-            })
+            }) {
+                return true;
+            }
+            cur = node.parent.as_deref();
+        }
+        false
     }
 
     /// يتحقق مما إذا كان `start` يؤول إلى `target` مباشرةً أو عبر سلسلة `use ... as Alias`.
     #[must_use]
     pub fn resolves_to(&self, start: &str, target: &str) -> bool {
-        alias_resolves_to(start, target, &self.renames)
+        if start == target {
+            return true;
+        }
+        if !self.has_any_renames() {
+            return false;
+        }
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&str> = vec![start];
+        let mut steps = 0usize;
+        while let Some(cur) = stack.pop() {
+            if steps >= 32 {
+                break;
+            }
+            steps += 1;
+            if !visited.insert(cur) {
+                continue;
+            }
+            let mut node = self.node.as_deref();
+            while let Some(scope) = node {
+                if let Some(targets) = scope.renames.get(cur) {
+                    for next in targets {
+                        let next_str = next.as_str();
+                        if next_str == target {
+                            return true;
+                        }
+                        if !visited.contains(next_str) {
+                            stack.push(next_str);
+                        }
+                    }
+                }
+                node = scope.parent.as_deref();
+            }
+        }
+        false
     }
 
     /// يتحقق مما إذا كان المعرّف `ident` يطابق `target` مباشرةً أو عبر سلسلة `use ... as Alias`.
@@ -310,12 +343,10 @@ impl UseAliasTable {
         if ident_eq_raw(ident, target) {
             return true;
         }
-        if self.renames.is_empty() {
+        if !self.has_any_renames() {
             return false;
         }
-        with_stripped_ident(ident, |start| {
-            alias_resolves_to(start, target, &self.renames)
-        })
+        with_stripped_ident(ident, |start| self.resolves_to(start, target))
     }
 
     /// يعيد أول هدف من `targets` يطابقه المعرّف `ident` مباشرةً أو عبر `use ... as Alias`.
@@ -331,14 +362,44 @@ impl UseAliasTable {
             .find(|&t| self.ident_matches(ident, t))
     }
 
+    fn any_import_for(&self, local: &str, mut pred: impl FnMut(&str) -> bool) -> bool {
+        let mut cur = self.node.as_deref();
+        while let Some(node) = cur {
+            if let Some(paths) = node.imports.get(local)
+                && paths.iter().any(|p| pred(p.as_str()))
+            {
+                return true;
+            }
+            cur = node.parent.as_deref();
+        }
+        false
+    }
+
+    fn find_map_import_for<T>(
+        &self,
+        local: &str,
+        mut f: impl FnMut(&str) -> Option<T>,
+    ) -> Option<T> {
+        let mut cur = self.node.as_deref();
+        while let Some(node) = cur {
+            if let Some(paths) = node.imports.get(local) {
+                for full in paths {
+                    if let Some(found) = f(full.as_str()) {
+                        return Some(found);
+                    }
+                }
+            }
+            cur = node.parent.as_deref();
+        }
+        None
+    }
+
     fn segment_resolves_to_name(&self, seg: &str, target: &str) -> bool {
         if seg == target || self.resolves_to(seg, target) {
             return true;
         }
-        self.imports.get(seg).is_some_and(|paths| {
-            paths
-                .iter()
-                .any(|p| p == target || p.rsplit("::").next() == Some(target))
+        self.any_import_for(seg, |p| {
+            p == target || p.rsplit("::").next() == Some(target)
         })
     }
 
@@ -357,18 +418,16 @@ impl UseAliasTable {
                 });
         }
         with_stripped_ident(&path.segments[0].ident, |single| {
-            if let Some(paths) = self.imports.get(single)
-                && paths.iter().any(|full| {
-                    let mut parts = full.rsplit("::");
-                    let Some(last) = parts.next() else {
-                        return false;
-                    };
-                    let Some(prev) = parts.next() else {
-                        return false;
-                    };
-                    last == leaf && self.segment_resolves_to_name(prev, parent)
-                })
-            {
+            if self.any_import_for(single, |full| {
+                let mut parts = full.rsplit("::");
+                let Some(last) = parts.next() else {
+                    return false;
+                };
+                let Some(prev) = parts.next() else {
+                    return false;
+                };
+                last == leaf && self.segment_resolves_to_name(prev, parent)
+            }) {
                 return true;
             }
             single == leaf && self.glob_imports_suffix(&[parent])
@@ -393,15 +452,15 @@ impl UseAliasTable {
             return None;
         }
         with_stripped_ident(&path.segments[0].ident, |single| {
-            if let Some(paths) = self.imports.get(single) {
-                for full in paths {
-                    let mut parts = full.rsplit("::");
-                    if let (Some(var), Some(prev)) = (parts.next(), parts.next())
-                        && self.segment_resolves_to_name(prev, enum_name)
-                    {
-                        return Some(var.to_owned());
-                    }
-                }
+            if let Some(found) = self.find_map_import_for(single, |full| {
+                let mut parts = full.rsplit("::");
+                let (Some(var), Some(prev)) = (parts.next(), parts.next()) else {
+                    return None;
+                };
+                self.segment_resolves_to_name(prev, enum_name)
+                    .then(|| var.to_owned())
+            }) {
+                return Some(found);
             }
             if self.glob_imports_suffix(&[enum_name])
                 && single

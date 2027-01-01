@@ -38,6 +38,7 @@ from verifier.snapshot import (
 )
 
 from .guard_walker_boundaries import verify_guard_walker_boundaries
+from .hot_clone_guard import verify_hot_clone_guard
 from .rust_scan_utils import line_number_at
 
 _EX_GUARD_AUDIT_SRC_PREFIX = "exercises/ex-guard-audit/src/"
@@ -90,6 +91,7 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
         return
 
     verify_guard_walker_boundaries(repo_root, errors)
+    verify_hot_clone_guard(repo_root, errors)
 
     lib_tests_disabled, bin_tests_disabled = _ex_guard_audit_harnesses_disabled(repo_root)
 

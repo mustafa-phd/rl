@@ -171,6 +171,11 @@ impl MemoryAuditSink {
         Self::default()
     }
 
+    /// يعيد عرضًا مستعارًا (`Ref<'_, [String]>`) للأحداث المسجّلة دون استنساخ `Vec<String>`.
+    pub fn events(&self) -> std::cell::Ref<'_, [String]> {
+        std::cell::Ref::map(self.events.borrow(), Vec::as_slice)
+    }
+
     pub fn snapshot(&self) -> Vec<String> {
         self.events.borrow().clone()
     }

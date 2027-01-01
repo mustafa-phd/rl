@@ -119,7 +119,43 @@ fn expr_looks_like_lower_bound(expr: &Expr) -> bool {
     )
 }
 
-fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut HashSet<String>) {
+#[derive(Default)]
+struct ScopedBoundedSet {
+    names: Vec<String>,
+}
+
+struct BoundedScopeGuard<'a> {
+    set: &'a mut ScopedBoundedSet,
+    checkpoint: usize,
+}
+
+impl Drop for BoundedScopeGuard<'_> {
+    fn drop(&mut self) {
+        self.set.names.truncate(self.checkpoint);
+    }
+}
+
+impl ScopedBoundedSet {
+    fn insert(&mut self, name: String) {
+        if !self.contains(&name) {
+            self.names.push(name);
+        }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|existing| existing == name)
+    }
+
+    fn with_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let guard = BoundedScopeGuard {
+            checkpoint: self.names.len(),
+            set: self,
+        };
+        f(guard.set)
+    }
+}
+
+fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut ScopedBoundedSet) {
     match unwrap_expr_parens_groups(cond) {
         Expr::Binary(eb) if matches!(eb.op, BinOp::Or(_)) => {
             cond_is_upper_bound_rejection(&eb.left, out);
@@ -145,7 +181,7 @@ fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut HashSet<String>) {
     }
 }
 
-fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut HashSet<String>) {
+fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut ScopedBoundedSet) {
     match unwrap_expr_parens_groups(cond) {
         Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
             cond_is_upper_bound_acceptance(&eb.left, out);
@@ -244,7 +280,7 @@ fn sig_has_max_bound_param(sig: &syn::Signature) -> bool {
     })
 }
 
-fn record_try_validated_len_args(expr: &Expr, bounded: &mut HashSet<String>) {
+fn record_try_validated_len_args(expr: &Expr, bounded: &mut ScopedBoundedSet) {
     let Expr::Try(et) = unwrap_expr_parens_groups(expr) else {
         return;
     };
@@ -271,7 +307,7 @@ struct ScanCtx<'a> {
 fn scan_block_for_unbounded_capacity(
     block: &Block,
     sctx: &ScanCtx<'_>,
-    bounded: &mut HashSet<String>,
+    bounded: &mut ScopedBoundedSet,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     for stmt in &block.stmts {
@@ -296,7 +332,7 @@ fn scan_block_for_unbounded_capacity(
     }
 }
 
-fn record_assert_upper_bound(mac: &syn::Macro, bounded: &mut HashSet<String>) {
+fn record_assert_upper_bound(mac: &syn::Macro, bounded: &mut ScopedBoundedSet) {
     if mac
         .path
         .segments
@@ -311,29 +347,31 @@ fn record_assert_upper_bound(mac: &syn::Macro, bounded: &mut HashSet<String>) {
 fn handle_if_expr(
     eif: &ExprIf,
     sctx: &ScanCtx<'_>,
-    bounded: &mut HashSet<String>,
+    bounded: &mut ScopedBoundedSet,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     if block_always_exits(&eif.then_branch) {
         cond_is_upper_bound_rejection(&eif.cond, bounded);
     }
-    let mut then_bounded = bounded.clone();
-    cond_is_upper_bound_acceptance(&eif.cond, &mut then_bounded);
-    scan_block_for_unbounded_capacity(&eif.then_branch, sctx, &mut then_bounded, findings);
+    bounded.with_scope(|then_bounded| {
+        cond_is_upper_bound_acceptance(&eif.cond, then_bounded);
+        scan_block_for_unbounded_capacity(&eif.then_branch, sctx, then_bounded, findings);
+    });
     if let Some((_, else_expr)) = &eif.else_branch {
-        let mut else_bounded = bounded.clone();
+        bounded.with_scope(|else_bounded| {
+            cond_is_upper_bound_rejection(&eif.cond, else_bounded);
+            scan_expr_for_unbounded_capacity(else_expr, sctx, else_bounded, findings);
+        });
         if expr_is_exit(else_expr) {
             cond_is_upper_bound_acceptance(&eif.cond, bounded);
         }
-        cond_is_upper_bound_rejection(&eif.cond, &mut else_bounded);
-        scan_expr_for_unbounded_capacity(else_expr, sctx, &mut else_bounded, findings);
     }
 }
 
 fn scan_expr_for_unbounded_capacity(
     expr: &Expr,
     sctx: &ScanCtx<'_>,
-    bounded: &mut HashSet<String>,
+    bounded: &mut ScopedBoundedSet,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     match unwrap_expr_parens_groups(expr) {
@@ -372,14 +410,16 @@ fn scan_expr_for_unbounded_capacity(
         }
         Expr::If(eif) => handle_if_expr(eif, sctx, bounded, findings),
         Expr::Block(eb) => {
-            let mut inner = bounded.clone();
-            scan_block_for_unbounded_capacity(&eb.block, sctx, &mut inner, findings);
+            bounded.with_scope(|inner| {
+                scan_block_for_unbounded_capacity(&eb.block, sctx, inner, findings);
+            });
         }
         Expr::Macro(ExprMacro { mac, .. }) => record_assert_upper_bound(mac, bounded),
         Expr::Match(em) => {
             for arm in &em.arms {
-                let mut arm_bounded = bounded.clone();
-                scan_expr_for_unbounded_capacity(&arm.body, sctx, &mut arm_bounded, findings);
+                bounded.with_scope(|arm_bounded| {
+                    scan_expr_for_unbounded_capacity(&arm.body, sctx, arm_bounded, findings);
+                });
             }
         }
         _ => {}
@@ -424,7 +464,7 @@ fn audit_fn_block(
         len_cmp_idents: collect_len_cmp_idents(block),
         is_private_helper,
     };
-    scan_block_for_unbounded_capacity(block, &sctx, &mut HashSet::new(), findings);
+    scan_block_for_unbounded_capacity(block, &sctx, &mut ScopedBoundedSet::default(), findings);
 }
 
 /// يدقّق الدوال والهياكل الإنتاجية بحثًا عن `with_capacity(<ident>.len())` غير المقيّد
