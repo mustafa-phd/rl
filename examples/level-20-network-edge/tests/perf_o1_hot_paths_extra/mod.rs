@@ -88,7 +88,7 @@ fn warp_encapsulation_policy_o1_cidr_scaling_and_edge_cases() {
     let host_32 = Ipv4Cidr::new(Ipv4Addr::new(203, 0, 113, 9), 32).unwrap();
 
     // /0 edge case: matches everything except edge_pop_ip (no shift overflow)
-    let catch_all = WarpEncapsulationPolicy::new(pop, false, vec![], vec![all_v4]);
+    let catch_all = WarpEncapsulationPolicy::try_new(pop, false, vec![], vec![all_v4]).unwrap();
     assert_eq!(catch_all.decide(pop), TunnelRouteDecision::BypassDirect);
     assert_eq!(
         catch_all.decide(Ipv4Addr::new(1, 1, 1, 1)),
@@ -96,7 +96,7 @@ fn warp_encapsulation_policy_o1_cidr_scaling_and_edge_cases() {
     );
 
     // /32 edge case: exact host match only
-    let exact = WarpEncapsulationPolicy::new(pop, false, vec![], vec![host_32]);
+    let exact = WarpEncapsulationPolicy::try_new(pop, false, vec![], vec![host_32]).unwrap();
     assert_eq!(
         exact.decide(Ipv4Addr::new(203, 0, 113, 9)),
         TunnelRouteDecision::EncapsulateInTunnel
@@ -122,8 +122,8 @@ fn warp_encapsulation_policy_o1_cidr_scaling_and_edge_cases() {
         }
         rules
     };
-    let full = WarpEncapsulationPolicy::new(pop, true, build_rules(), vec![]);
-    let split = WarpEncapsulationPolicy::new(pop, false, vec![], build_rules());
+    let full = WarpEncapsulationPolicy::try_new(pop, true, build_rules(), vec![]).unwrap();
+    let split = WarpEncapsulationPolicy::try_new(pop, false, vec![], build_rules()).unwrap();
 
     let hit_24 = Ipv4Addr::new(10, 31, 63, 42);
     let hit_32 = Ipv4Addr::new(172, 16, 7, 207);

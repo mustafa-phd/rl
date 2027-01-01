@@ -416,3 +416,155 @@ fn inline_qcs_and_multi_view_honest_sequence_store_qcs_without_vec_churn() {
     assert!(!qcs.try_push(qc1));
     assert_eq!(qcs.into_iter().count(), 2);
 }
+
+#[test]
+fn equivocation_detector_enforces_capacity_ceilings_and_view_pruning() {
+    assert_eq!(
+        EquivocationDetector::try_new(0, 4).unwrap_err(),
+        BftConfigError::InvalidDetectorLimit {
+            field: "max_seen_votes",
+        }
+    );
+    assert_eq!(
+        EquivocationDetector::try_new(4, 0).unwrap_err(),
+        BftConfigError::InvalidDetectorLimit {
+            field: "max_evidences",
+        }
+    );
+
+    let mut detector = EquivocationDetector::try_new(2, 1).expect("valid limits");
+    let vote_v1 = Vote {
+        view: v(1),
+        phase: Phase::Prepare,
+        block_id: b(10),
+        voter: r(0),
+    };
+    let vote_v2 = Vote {
+        view: v(2),
+        phase: Phase::Prepare,
+        block_id: b(20),
+        voter: r(1),
+    };
+    let vote_v3 = Vote {
+        view: v(3),
+        phase: Phase::Prepare,
+        block_id: b(30),
+        voter: r(2),
+    };
+    assert_eq!(detector.observe(&vote_v1), Ok(None));
+    assert_eq!(detector.observe(&vote_v2), Ok(None));
+    assert_eq!(detector.seen_votes_len(), 2);
+
+    // Duplicate identical vote does not consume extra capacity
+    assert_eq!(detector.observe(&vote_v1), Ok(None));
+    assert_eq!(detector.seen_votes_len(), 2);
+
+    // Distinct new vote beyond max_seen_votes fails closed without growing map
+    assert_eq!(
+        detector.observe(&vote_v3),
+        Err(BftError::DetectorSeenVotesFull { limit: 2 })
+    );
+    assert_eq!(detector.seen_votes_len(), 2);
+
+    // First equivocation succeeds within max_evidences = 1; second fails closed
+    let equiv_v1 = Vote {
+        block_id: b(11),
+        ..vote_v1
+    };
+    assert!(detector.observe(&equiv_v1).unwrap().is_some());
+    assert_eq!(detector.evidences().len(), 1);
+    assert!(detector.flagged_byzantine().contains(&r(0)));
+
+    let equiv_v2 = Vote {
+        block_id: b(21),
+        ..vote_v2
+    };
+    assert_eq!(
+        detector.observe(&equiv_v2),
+        Err(BftError::DetectorEvidencesFull { limit: 1 })
+    );
+    assert_eq!(detector.evidences().len(), 1);
+    assert!(!detector.flagged_byzantine().contains(&r(1)));
+
+    // Pruning strictly older than view 2 removes view 1, preserves view 2, and frees capacity
+    assert_eq!(detector.prune_before_view(v(2)), 1);
+    assert_eq!(detector.seen_votes_len(), 1);
+    assert_eq!(detector.observe(&vote_v3), Ok(None));
+    assert_eq!(detector.seen_votes_len(), 2);
+}
+
+#[test]
+fn equivocation_detector_bounds_flagged_byzantine_and_cluster_wires_limits() {
+    let mut detector =
+        EquivocationDetector::try_new(SignerSet::MAX_NODES + 4, SignerSet::MAX_NODES + 4)
+            .expect("valid limits");
+    for raw in 0..SignerSet::MAX_NODES {
+        let first = Vote {
+            view: v(1),
+            phase: Phase::Prepare,
+            block_id: b(1),
+            voter: r(raw),
+        };
+        let second = Vote {
+            block_id: b(2),
+            ..first
+        };
+        assert_eq!(detector.observe(&first), Ok(None));
+        assert!(detector.observe(&second).unwrap().is_some());
+    }
+    assert_eq!(detector.flagged_byzantine().len(), SignerSet::MAX_NODES);
+
+    // One more distinct Byzantine replica beyond SignerSet::MAX_NODES must fail closed
+    let overflow_first = Vote {
+        view: v(1),
+        phase: Phase::Prepare,
+        block_id: b(1),
+        voter: r(SignerSet::MAX_NODES),
+    };
+    let overflow_second = Vote {
+        block_id: b(2),
+        ..overflow_first
+    };
+    assert_eq!(detector.observe(&overflow_first), Ok(None));
+    assert_eq!(
+        detector.observe(&overflow_second),
+        Err(BftError::DetectorFlaggedFull {
+            limit: SignerSet::MAX_NODES,
+        })
+    );
+    assert_eq!(detector.flagged_byzantine().len(), SignerSet::MAX_NODES);
+
+    // BftCluster::try_new_with_detector_limits propagates detector overflow and supports pruning
+    let mut cluster = BftCluster::try_new_with_detector_limits(4, BTreeSet::from([r(3)]), 3, 6, 1)
+        .expect("valid bounded cluster");
+    assert_eq!(cluster.detector().max_seen_votes(), 6);
+    assert_eq!(cluster.detector().max_evidences(), 1);
+    let out_v1 = cluster
+        .run_honest_view(&Proposal {
+            view: v(1),
+            block_id: b(100),
+            payload: Arc::from("tx:v1"),
+            justify_qc: None,
+        })
+        .expect("v1 uses 6 votes (3 prepare + 3 commit)");
+    assert_eq!(out_v1.commit_qcs.len(), 1);
+
+    // Next view fails closed before pruning because seen_votes is at ceiling (6)
+    let p2 = Proposal {
+        view: v(2),
+        block_id: b(100),
+        payload: Arc::from("tx:v2"),
+        justify_qc: Some(out_v1.prepare_qcs[0]),
+    };
+    assert_eq!(
+        cluster.run_honest_view(&p2),
+        Err(BftError::DetectorSeenVotesFull { limit: 6 })
+    );
+
+    // After pruning view < 2, view 2 succeeds
+    assert_eq!(cluster.prune_detector_before_view(v(2)), 6);
+    let out_v2 = cluster
+        .run_honest_view(&p2)
+        .expect("v2 succeeds after prune");
+    assert_eq!(out_v2.commit_qcs.len(), 1);
+}

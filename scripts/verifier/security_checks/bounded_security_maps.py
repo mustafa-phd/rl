@@ -41,6 +41,8 @@ _EX05_JWKS_TESTS_REL = "exercises/ex-05-web-db/src/auth_tokens_jwks_tests.rs"
 _L2_AUTH_REL = "examples/level-02-auth-fsm/src/auth.rs"
 _L2_DOMAIN_REL = "examples/level-02-auth-fsm/src/domain.rs"
 _L2_INCIDENT_REL = "examples/level-02-auth-fsm/src/incident.rs"
+_L4_BFT_TYPES_REL = "examples/level-04-tokio/src/bft_dst/types.rs"
+_L20_WARP_REL = "examples/level-20-network-edge/src/tls_pqc_tunnels.rs"
 
 _UNTRUSTED_WITH_CAPACITY_RE = re.compile(
     r"\bHashMap::with_capacity\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\.len\s*\(\s*\)\s*\)"
@@ -48,6 +50,8 @@ _UNTRUSTED_WITH_CAPACITY_RE = re.compile(
 _MAX_KEYS_FIELD_RE = re.compile(r"\bmax_keys\s*:\s*usize\b")
 _MAX_IDENTITIES_FIELD_RE = re.compile(r"\bmax_identities\s*:\s*usize\b")
 _MAX_INCIDENTS_FIELD_RE = re.compile(r"\bmax_incidents\s*:\s*usize\b")
+_MAX_SEEN_VOTES_FIELD_RE = re.compile(r"\bmax_seen_votes\s*:\s*usize\b")
+_MAX_EVIDENCES_FIELD_RE = re.compile(r"\bmax_evidences\s*:\s*usize\b")
 _CAPACITY_VARIANT_RE = re.compile(r"\b(?:CapacityExceeded|TooManyKeys)\b")
 _JWKS_CEILING_CHECK_RE = re.compile(r"\bentries\.len\s*\(\s*\)\s*>\s*(?:max_keys|MAX_JWKS_KEYS)\b")
 _AUTH_CEILING_CHECK_RE = re.compile(
@@ -56,6 +60,13 @@ _AUTH_CEILING_CHECK_RE = re.compile(
 _INCIDENT_CEILING_CHECK_RE = re.compile(
     r"\bself\.rows\.len\s*\(\s*\)\s*>=\s*self\.max_incidents\b"
 )
+_BFT_SEEN_CEILING_RE = re.compile(
+    r"\bself\.seen_votes\.len\s*\(\s*\)\s*>=\s*self\.max_seen_votes\b"
+)
+_BFT_EVID_CEILING_RE = re.compile(
+    r"\bself\.evidences\.len\s*\(\s*\)\s*>=\s*self\.max_evidences\b"
+)
+_WARP_CIDR_CEILING_RE = re.compile(r"\bcidrs\.len\s*\(\s*\)\s*>\s*(?:max_cidrs|MAX_SPLIT_CIDRS)\b")
 
 
 _ASSOCIATIVE_OR_QUEUE_TYPES = (
@@ -77,7 +88,6 @@ _STRUCT_FIELD_EXEMPT_FIXTURES = frozenset(
     {
         # Pre-existing deterministic simulation testing (DST) harnesses in examples/
         ("examples/level-04-tokio/src/bft_dst/replica.rs", "BftReplica"),
-        ("examples/level-04-tokio/src/bft_dst/types.rs", "EquivocationDetector"),
         ("examples/level-04-tokio/src/raft_dst/cluster.rs", "SimCluster"),
         ("examples/level-04-tokio/src/raft_dst/node.rs", "RaftNode"),
         # Pre-existing startup/admin policy & topology builders in examples/
@@ -264,6 +274,82 @@ def _check_level02_auth_and_incident_bounds(repo_root: pathlib.Path, errors: Lis
                 )
 
 
+def _check_level04_bft_detector_bounds(repo_root: pathlib.Path, errors: List[str]) -> None:
+    bft_path = repo_root / _L4_BFT_TYPES_REL
+    if not snapshot_is_file(bft_path):
+        return
+    bft_code = strip_comments_and_cfg_test(snapshot_read_text(bft_path))
+    if _MAX_SEEN_VOTES_FIELD_RE.search(bft_code) is None:
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_seen_votes: usize`"
+        )
+    if _MAX_EVIDENCES_FIELD_RE.search(bft_code) is None:
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_evidences: usize`"
+        )
+    if "fn prune_before_view" not in bft_code:
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `prune_before_view`"
+        )
+    obs_body = extract_fn_body(bft_code, "observe", already_masked=True)
+    if obs_body is None:
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: missing `EquivocationDetector::observe`"
+        )
+        return
+    seen_m = _BFT_SEEN_CEILING_RE.search(obs_body)
+    seen_ins = obs_body.find("self.seen_votes.insert(")
+    if seen_m is None or (seen_ins != -1 and seen_m.start() > seen_ins):
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
+            "`self.seen_votes.len() >= self.max_seen_votes` before inserting"
+        )
+    evid_m = _BFT_EVID_CEILING_RE.search(obs_body)
+    evid_push = obs_body.find("self.evidences.push(")
+    if evid_m is None or (evid_push != -1 and evid_m.start() > evid_push):
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
+            "`self.evidences.len() >= self.max_evidences` before pushing evidence"
+        )
+    if "SignerSet::MAX_NODES" not in obs_body:
+        errors.append(
+            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must bound "
+            "`flagged_byzantine` against `SignerSet::MAX_NODES`"
+        )
+
+
+def _check_level20_warp_policy_bounds(repo_root: pathlib.Path, errors: List[str]) -> None:
+    warp_path = repo_root / _L20_WARP_REL
+    if not snapshot_is_file(warp_path):
+        return
+    warp_code = strip_comments_and_cfg_test(snapshot_read_text(warp_path))
+    if "MAX_SPLIT_CIDRS" not in warp_code:
+        errors.append(
+            f"{_L20_WARP_REL}:1: bounded-security-maps lint: missing `MAX_SPLIT_CIDRS` ceiling constant"
+        )
+    if "TooManySplitCidrs" not in warp_code:
+        errors.append(
+            f"{_L20_WARP_REL}:1: bounded-security-maps lint: missing `TlsTunnelError::TooManySplitCidrs` variant"
+        )
+    if "fn try_new(" not in warp_code:
+        errors.append(
+            f"{_L20_WARP_REL}:1: bounded-security-maps lint: `WarpEncapsulationPolicy` must provide fallible `try_new`"
+        )
+    cidr_body = extract_fn_body(warp_code, "try_from_cidrs", already_masked=True)
+    if cidr_body is None:
+        errors.append(
+            f"{_L20_WARP_REL}:1: bounded-security-maps lint: `Ipv4CidrSet` must define fallible `try_from_cidrs`"
+        )
+        return
+    ceil_m = _WARP_CIDR_CEILING_RE.search(cidr_body)
+    alloc_idx = cidr_body.find("HashSet::new()")
+    if ceil_m is None or (alloc_idx != -1 and ceil_m.start() > alloc_idx):
+        errors.append(
+            f"{_L20_WARP_REL}:1: bounded-security-maps lint: `Ipv4CidrSet::try_from_cidrs` must check "
+            "`cidrs.len() > max_cidrs` before allocating `HashSet` buckets"
+        )
+
+
 def verify_bounded_security_maps_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -278,3 +364,7 @@ def verify_bounded_security_maps_guard(
         _check_ex05_jwks_cache_bounds(repo_root, errors)
     if scoped_crates is None or "level-02-auth-fsm" in scoped_crates:
         _check_level02_auth_and_incident_bounds(repo_root, errors)
+    if scoped_crates is None or "level-04-tokio" in scoped_crates:
+        _check_level04_bft_detector_bounds(repo_root, errors)
+    if scoped_crates is None or "level-20-network-edge" in scoped_crates:
+        _check_level20_warp_policy_bounds(repo_root, errors)

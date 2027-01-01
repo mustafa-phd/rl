@@ -114,6 +114,8 @@ pub enum BftConfigError {
         quorum_size: usize,
         node_count: usize,
     },
+    #[error("detector limit `{field}` must be at least 1, got 0")]
+    InvalidDetectorLimit { field: &'static str },
 }
 
 /// أخطاء تهيئة وبناء شهادات النصاب وتشغيل جولات الازدواجية في محاكي BFT الحتمي.
@@ -139,6 +141,12 @@ pub enum BftError {
         existing_block: BlockId,
         conflicting_block: BlockId,
     },
+    #[error("equivocation detector seen_votes capacity ({limit}) exceeded")]
+    DetectorSeenVotesFull { limit: usize },
+    #[error("equivocation detector evidences capacity ({limit}) exceeded")]
+    DetectorEvidencesFull { limit: usize },
+    #[error("equivocation detector flagged_byzantine capacity ({limit}) exceeded")]
+    DetectorFlaggedFull { limit: usize },
 }
 
 /// يحسب `(quorum, max_byzantine_faults)` وفق معادلة BFT العامة (`f = (n - 1) / 3` و `quorum = n - f`).
@@ -275,24 +283,78 @@ pub struct EquivocationEvidence {
     pub second_block: BlockId,
 }
 
-/// كاشف ازدواجية حتمي يرصد كل نسخة تصوّت لكتلتين متعارضتين في نفس `(view, phase)`.
-#[derive(Debug, Clone, Default)]
+/// كاشف ازدواجية حتمي محدود السعة يرصد كل نسخة تصوّت لكتلتين متعارضتين في نفس `(view, phase)`
+/// مع إخلاء الجولات القديمة (`prune_before_view`) ورفض مغلق عند امتلاء السقف.
+#[derive(Debug, Clone)]
 pub struct EquivocationDetector {
     seen_votes: BTreeMap<(ReplicaId, View, Phase), BlockId>,
     evidences: Vec<EquivocationEvidence>,
     flagged_byzantine: BTreeSet<ReplicaId>,
+    max_seen_votes: usize,
+    max_evidences: usize,
+}
+
+impl Default for EquivocationDetector {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EquivocationDetector {
+    /// السقف الافتراضي لعدد الأصوات المتتبَّعة قبل الحاجة لتقليم الجولات القديمة.
+    pub const DEFAULT_MAX_SEEN_VOTES: usize = 4_096;
+    /// السقف الافتراضي لعدد أدلة الازدواجية المخزَّنة.
+    pub const DEFAULT_MAX_EVIDENCES: usize = 512;
+
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            seen_votes: BTreeMap::new(),
+            evidences: Vec::new(),
+            flagged_byzantine: BTreeSet::new(),
+            max_seen_votes: Self::DEFAULT_MAX_SEEN_VOTES,
+            max_evidences: Self::DEFAULT_MAX_EVIDENCES,
+        }
     }
 
-    /// يفحص صوتًا واردًا ويعيد `Some(EquivocationEvidence)` فور رصد تصويت متعارض.
-    pub fn observe(&mut self, vote: &Vote) -> Option<EquivocationEvidence> {
+    /// ينشئ كاشف ازدواجية بحدود سعة صريحة غير صفرية (`max_seen_votes`, `max_evidences`).
+    pub fn try_new(max_seen_votes: usize, max_evidences: usize) -> Result<Self, BftConfigError> {
+        if max_seen_votes == 0 {
+            return Err(BftConfigError::InvalidDetectorLimit {
+                field: "max_seen_votes",
+            });
+        }
+        if max_evidences == 0 {
+            return Err(BftConfigError::InvalidDetectorLimit {
+                field: "max_evidences",
+            });
+        }
+        Ok(Self {
+            seen_votes: BTreeMap::new(),
+            evidences: Vec::new(),
+            flagged_byzantine: BTreeSet::new(),
+            max_seen_votes,
+            max_evidences,
+        })
+    }
+
+    /// يفحص صوتًا واردًا ويعيد `Ok(Some(EquivocationEvidence))` فور رصد تصويت متعارض،
+    /// أو يرفض مغلقًا بخطأ سعة مكتوب دون توسيع الذاكرة عند بلوغ أي سقف.
+    pub fn observe(&mut self, vote: &Vote) -> Result<Option<EquivocationEvidence>, BftError> {
         let key = (vote.voter, vote.view, vote.phase);
         if let Some(&first_block) = self.seen_votes.get(&key) {
             if first_block != vote.block_id {
+                if self.evidences.len() >= self.max_evidences {
+                    return Err(BftError::DetectorEvidencesFull {
+                        limit: self.max_evidences,
+                    });
+                }
+                if !self.flagged_byzantine.contains(&vote.voter)
+                    && self.flagged_byzantine.len() >= SignerSet::MAX_NODES
+                {
+                    return Err(BftError::DetectorFlaggedFull {
+                        limit: SignerSet::MAX_NODES,
+                    });
+                }
                 let evidence = EquivocationEvidence {
                     replica: vote.voter,
                     view: vote.view,
@@ -302,12 +364,36 @@ impl EquivocationDetector {
                 };
                 self.flagged_byzantine.insert(vote.voter);
                 self.evidences.push(evidence);
-                return Some(evidence);
+                return Ok(Some(evidence));
             }
-            return None;
+            return Ok(None);
+        }
+        if self.seen_votes.len() >= self.max_seen_votes {
+            return Err(BftError::DetectorSeenVotesFull {
+                limit: self.max_seen_votes,
+            });
         }
         self.seen_votes.insert(key, vote.block_id);
-        None
+        Ok(None)
+    }
+
+    /// يزيل جميع الأصوات المسجّلة في جولات أقدم تمامًا من `min_view` ويعيد عدد المدخلات المحذوفة.
+    pub fn prune_before_view(&mut self, min_view: View) -> usize {
+        let before = self.seen_votes.len();
+        self.seen_votes.retain(|&(_, view, _), _| view >= min_view);
+        before - self.seen_votes.len()
+    }
+
+    pub const fn max_seen_votes(&self) -> usize {
+        self.max_seen_votes
+    }
+
+    pub const fn max_evidences(&self) -> usize {
+        self.max_evidences
+    }
+
+    pub fn seen_votes_len(&self) -> usize {
+        self.seen_votes.len()
     }
 
     pub fn evidences(&self) -> &[EquivocationEvidence] {

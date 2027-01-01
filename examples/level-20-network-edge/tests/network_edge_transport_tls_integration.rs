@@ -276,12 +276,13 @@ fn tls_pqc_wireguard_ipsec_and_warp_work() {
     assert_eq!(wg_mtu.inner_mtu, 1440);
 
     let pop_ip = Ipv4Addr::new(162, 159, 192, 1);
-    let warp = WarpEncapsulationPolicy::new(
+    let warp = WarpEncapsulationPolicy::try_new(
         pop_ip,
         true,
         vec![Ipv4Cidr::new(Ipv4Addr::new(192, 168, 0, 0), 16).unwrap()],
         vec![],
-    );
+    )
+    .unwrap();
     // Edge PoP endpoint must always bypass tunnel to avoid routing loop!
     assert_eq!(warp.decide(pop_ip), TunnelRouteDecision::BypassDirect);
     assert_eq!(
@@ -291,5 +292,67 @@ fn tls_pqc_wireguard_ipsec_and_warp_work() {
     assert_eq!(
         warp.decide(Ipv4Addr::new(93, 184, 216, 34)),
         TunnelRouteDecision::EncapsulateInTunnel
+    );
+}
+
+#[test]
+fn warp_policy_try_new_rejects_cidr_overflow_before_bucket_allocation() {
+    use level_20_network_edge::tls_pqc_tunnels::{
+        MAX_SPLIT_CIDRS, TlsTunnelError, WarpEncapsulationPolicy,
+    };
+
+    let pop_ip = Ipv4Addr::new(162, 159, 192, 1);
+    let sample_cidr = Ipv4Cidr::new(Ipv4Addr::new(10, 0, 0, 0), 24).unwrap();
+
+    // Exact ceiling is accepted
+    let at_limit =
+        WarpEncapsulationPolicy::try_new(pop_ip, true, vec![sample_cidr; MAX_SPLIT_CIDRS], vec![])
+            .expect("exact MAX_SPLIT_CIDRS must be accepted");
+    assert_eq!(at_limit.max_split_cidrs(), MAX_SPLIT_CIDRS);
+
+    // Exclusions overflow rejected fail-closed
+    let over_exclusions = WarpEncapsulationPolicy::try_new(
+        pop_ip,
+        true,
+        vec![sample_cidr; MAX_SPLIT_CIDRS + 1],
+        vec![],
+    );
+    assert_eq!(
+        over_exclusions.unwrap_err(),
+        TlsTunnelError::TooManySplitCidrs {
+            actual: MAX_SPLIT_CIDRS + 1,
+            max: MAX_SPLIT_CIDRS,
+        }
+    );
+
+    // Inclusions overflow rejected fail-closed
+    let over_inclusions = WarpEncapsulationPolicy::try_new(
+        pop_ip,
+        false,
+        vec![],
+        vec![sample_cidr; MAX_SPLIT_CIDRS + 1],
+    );
+    assert_eq!(
+        over_inclusions.unwrap_err(),
+        TlsTunnelError::TooManySplitCidrs {
+            actual: MAX_SPLIT_CIDRS + 1,
+            max: MAX_SPLIT_CIDRS,
+        }
+    );
+
+    // Combined exclusions + inclusions exceeding MAX_SPLIT_CIDRS rejected before bucket allocation
+    let half = MAX_SPLIT_CIDRS / 2 + 1;
+    let over_combined = WarpEncapsulationPolicy::try_new(
+        pop_ip,
+        true,
+        vec![sample_cidr; half],
+        vec![sample_cidr; half],
+    );
+    assert_eq!(
+        over_combined.unwrap_err(),
+        TlsTunnelError::TooManySplitCidrs {
+            actual: half * 2,
+            max: MAX_SPLIT_CIDRS,
+        }
     );
 }

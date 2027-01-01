@@ -28,11 +28,29 @@ pub struct BftCluster {
 impl BftCluster {
     pub const MIN_NODES: usize = 4;
 
-    /// ينشئ عنقودًا من `node_count` عقدة بتحديد مجموعة العقد البيزنطية وحجم النصاب المطلوب.
+    /// ينشئ عنقودًا من `node_count` عقدة بتحديد مجموعة العقد البيزنطية وحجم النصاب المطلوب
+    /// مع تمرير السقوف الافتراضية الصريحة لكاشف الازدواجية.
     pub fn try_new(
         node_count: usize,
         byzantine_nodes: BTreeSet<ReplicaId>,
         quorum_size: usize,
+    ) -> Result<Self, BftConfigError> {
+        Self::try_new_with_detector_limits(
+            node_count,
+            byzantine_nodes,
+            quorum_size,
+            EquivocationDetector::DEFAULT_MAX_SEEN_VOTES,
+            EquivocationDetector::DEFAULT_MAX_EVIDENCES,
+        )
+    }
+
+    /// ينشئ عنقودًا بحدود سعة صريحة لكاشف الازدواجية (`max_seen_votes` و`max_evidences`).
+    pub fn try_new_with_detector_limits(
+        node_count: usize,
+        byzantine_nodes: BTreeSet<ReplicaId>,
+        quorum_size: usize,
+        max_seen_votes: usize,
+        max_evidences: usize,
     ) -> Result<Self, BftConfigError> {
         if !(Self::MIN_NODES..=SignerSet::MAX_NODES).contains(&node_count) {
             return Err(BftConfigError::InvalidNodeCount {
@@ -53,6 +71,7 @@ impl BftCluster {
                 node_count,
             });
         }
+        let detector = EquivocationDetector::try_new(max_seen_votes, max_evidences)?;
         let mut replicas = Vec::with_capacity(node_count);
         for raw_id in 0..node_count {
             let id = ReplicaId::new(raw_id);
@@ -66,7 +85,7 @@ impl BftCluster {
         Ok(Self {
             replicas,
             quorum_size,
-            detector: EquivocationDetector::new(),
+            detector,
         })
     }
 
@@ -99,6 +118,11 @@ impl BftCluster {
 
     pub fn detector(&self) -> &EquivocationDetector {
         &self.detector
+    }
+
+    /// يُقلم الأصوات المتقادمة في كاشف الازدواجية قبل أفق الجولة `min_view`.
+    pub fn prune_detector_before_view(&mut self, min_view: View) -> usize {
+        self.detector.prune_before_view(min_view)
     }
 
     /// يتحقّق من ثوابت أمان BFT فعليًا عبر جميع الجولات والنسخ الصادقة وشهادات الالتزام:
@@ -167,11 +191,12 @@ impl BftCluster {
         signers: &mut SignerSet,
         equivocations: &mut Vec<EquivocationEvidence>,
         vote: &Vote,
-    ) {
-        if let Some(ev) = detector.observe(vote) {
+    ) -> Result<(), BftError> {
+        if let Some(ev) = detector.observe(vote)? {
             equivocations.push(ev);
         }
         signers.insert(vote.voter.get());
+        Ok(())
     }
 
     /// يُشغّل جولة صادقة يقترح فيها القائد كتلة واحدة لجميع النسخ الصادقة
@@ -193,7 +218,7 @@ impl BftCluster {
                     &mut prepare_signers,
                     &mut new_equivocations,
                     &vote,
-                );
+                )?;
             }
         }
 
@@ -220,7 +245,7 @@ impl BftCluster {
                         &mut commit_signers,
                         &mut new_equivocations,
                         &vote,
-                    );
+                    )?;
                 }
             }
             prepare_qcs.try_push(prepare_qc);
@@ -310,7 +335,7 @@ impl BftCluster {
                         &mut prepare_votes[slot],
                         new_equivocations,
                         &vote,
-                    );
+                    )?;
                 }
             }
         }
@@ -326,7 +351,7 @@ impl BftCluster {
                             &mut prepare_votes[slot],
                             new_equivocations,
                             &vote,
-                        );
+                        )?;
                     }
                 }
             }
@@ -372,7 +397,7 @@ impl BftCluster {
                         &mut commit_votes[slot],
                         new_equivocations,
                         &vote,
-                    );
+                    )?;
                 }
             }
             for replica in &mut self.replicas {
@@ -384,7 +409,7 @@ impl BftCluster {
                         &mut commit_votes[slot],
                         new_equivocations,
                         &vote,
-                    );
+                    )?;
                 }
             }
         }
