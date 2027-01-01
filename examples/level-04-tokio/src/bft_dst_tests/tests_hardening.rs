@@ -568,3 +568,31 @@ fn equivocation_detector_bounds_flagged_byzantine_and_cluster_wires_limits() {
         .expect("v2 succeeds after prune");
     assert_eq!(out_v2.commit_qcs.len(), 1);
 }
+
+#[test]
+fn equivocation_detector_prune_before_view_scales_via_split_off() {
+    let mut detector = EquivocationDetector::try_new(16_384, 16).expect("valid limits");
+    let vote = |view, voter, block| Vote {
+        view: v(view),
+        phase: Phase::Prepare,
+        block_id: b(block),
+        voter: r(voter),
+    };
+    for view in (1..=10u64).chain(100..1_100u64) {
+        for voter in 0..10usize {
+            assert_eq!(detector.observe(&vote(view, voter, view)), Ok(None));
+        }
+    }
+    assert_eq!(detector.seen_votes_len(), 10_100);
+    let t0 = std::time::Instant::now();
+    assert_eq!(detector.prune_before_view(v(50)), 100);
+    for _ in 0..1_000 {
+        assert_eq!(detector.prune_before_view(v(50)), 0);
+    }
+    let elapsed = t0.elapsed();
+    eprintln!("BFT_PRUNE_SPLIT_OFF_TIMING: prune_1k_over_10k_surviving={elapsed:?}");
+    assert!(elapsed.as_millis() < 500);
+    assert_eq!(detector.seen_votes_len(), 10_000);
+    assert!(detector.observe(&vote(500, 3, 9_999)).unwrap().is_some());
+    assert_eq!(detector.observe(&vote(1, 0, 9_999)), Ok(None));
+}

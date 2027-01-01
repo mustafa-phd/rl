@@ -29,16 +29,10 @@ pub enum NatMode {
     CgnatRfc6598,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct InternalEndpoint {
-    ip: Ipv4Addr,
-    port: u16,
-    proto: TransportProto,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NatBinding {
-    internal: InternalEndpoint,
+    internal_ip: Ipv4Addr,
+    internal_port: u16,
     external_port: u16,
     expires_at: u64,
 }
@@ -74,7 +68,8 @@ pub struct NatTable {
     idle_ttl_secs: u64,
     ports: [PortPool; 2],
     clock: MonotonicWatermark,
-    by_internal: BoundedTtlStore<InternalEndpoint, NatBinding>,
+    by_internal_tcp: BoundedTtlStore<(Ipv4Addr, u16), NatBinding>,
+    by_internal_udp: BoundedTtlStore<(Ipv4Addr, u16), NatBinding>,
     by_external: HashMap<(TransportProto, u16), NatBinding>,
 }
 
@@ -92,7 +87,7 @@ impl NatTable {
                 end: port_end,
             });
         }
-        let max_entries = (usize::from(port_end - port_start) + 1).saturating_mul(2);
+        let per_proto_cap = usize::from(port_end - port_start) + 1;
         Ok(Self {
             public_ip,
             mode,
@@ -103,7 +98,8 @@ impl NatTable {
                 recycled: VecDeque::new(),
             }),
             clock: MonotonicWatermark::new(),
-            by_internal: BoundedTtlStore::new(max_entries, OverflowPolicy::RejectOnFull),
+            by_internal_tcp: BoundedTtlStore::new(per_proto_cap, OverflowPolicy::RejectOnFull),
+            by_internal_udp: BoundedTtlStore::new(per_proto_cap, OverflowPolicy::RejectOnFull),
             by_external: HashMap::new(),
         })
     }
@@ -124,30 +120,33 @@ impl NatTable {
         let deadline = pending
             .try_deadline(self.idle_ttl_secs.max(1))
             .map_err(|_| IpLinkError::ClockOverflow)?;
-        let key = InternalEndpoint {
-            ip: tuple.src_ip,
-            port: tuple.src_port,
-            proto: tuple.proto,
+        let proto_idx = tuple.proto as usize;
+        let key = (tuple.src_ip, tuple.src_port);
+        let store = match tuple.proto {
+            TransportProto::Tcp => &self.by_internal_tcp,
+            TransportProto::Udp => &self.by_internal_udp,
         };
-        if self.by_internal.get_live(&key, effective_now).is_none()
-            && !self.ports[tuple.proto as usize].has_available()
-        {
-            let has_reusable_expired = self
-                .by_internal
+        if store.get_live(&key, effective_now).is_none()
+            && !self.ports[proto_idx].has_available()
+            && !store
                 .earliest_live_expiry()
                 .is_some_and(|exp| exp <= effective_now)
-                && self.by_internal.values().any(|binding| {
-                    binding.internal.proto == tuple.proto && binding.expires_at <= effective_now
-                });
-            if !has_reusable_expired {
-                return Err(IpLinkError::PortExhausted);
-            }
+        {
+            return Err(IpLinkError::PortExhausted);
         }
         let now = pending.commit();
         self.evict_expired(now);
         let expires_at = deadline.as_unix();
 
-        let external_port = match self.by_internal.entry(key) {
+        let (ports, by_external, internal) = (
+            &mut self.ports[proto_idx],
+            &mut self.by_external,
+            match tuple.proto {
+                TransportProto::Tcp => &mut self.by_internal_tcp,
+                TransportProto::Udp => &mut self.by_internal_udp,
+            },
+        );
+        let external_port = match internal.entry(key) {
             TtlEntry::Occupied(mut occ) => {
                 if occ.get().expires_at == expires_at {
                     return Ok(FiveTuple {
@@ -159,22 +158,22 @@ impl NatTable {
                 occ.get_mut().expires_at = expires_at;
                 let updated = *occ.get();
                 let _ = occ.update_expiry(Some(expires_at));
-                self.by_external
-                    .insert((tuple.proto, updated.external_port), updated);
+                by_external.insert((tuple.proto, updated.external_port), updated);
                 updated.external_port
             }
             TtlEntry::Vacant(vac) => {
-                let port = self.ports[tuple.proto as usize].allocate()?;
+                let port = ports.allocate()?;
                 let binding = NatBinding {
-                    internal: key,
+                    internal_ip: tuple.src_ip,
+                    internal_port: tuple.src_port,
                     external_port: port,
                     expires_at,
                 };
                 if vac.insert_deadline(binding, deadline).is_err() {
-                    self.ports[tuple.proto as usize].recycled.push_back(port);
+                    ports.recycled.push_back(port);
                     return Err(IpLinkError::PortExhausted);
                 }
-                self.by_external.insert((tuple.proto, port), binding);
+                by_external.insert((tuple.proto, port), binding);
                 port
             }
         };
@@ -191,21 +190,25 @@ impl NatTable {
         let binding = self.by_external.get(&(tuple.proto, tuple.dst_port))?;
         let effective_now = self.clock.current().map_or(now_secs, |wm| wm.max(now_secs));
         (effective_now < binding.expires_at).then_some(FiveTuple {
-            dst_ip: binding.internal.ip,
-            dst_port: binding.internal.port,
+            dst_ip: binding.internal_ip,
+            dst_port: binding.internal_port,
             ..tuple
         })
     }
 
     fn evict_expired(&mut self, now_secs: u64) {
         let by_external = &mut self.by_external;
-        let ports = &mut self.ports;
-        self.by_internal.prune_expired_with(now_secs, |_, binding| {
-            by_external.remove(&(binding.internal.proto, binding.external_port));
-            ports[binding.internal.proto as usize]
-                .recycled
-                .push_back(binding.external_port);
-        });
+        let [tcp_ports, udp_ports] = &mut self.ports;
+        self.by_internal_tcp
+            .prune_expired_with(now_secs, |_, binding| {
+                by_external.remove(&(TransportProto::Tcp, binding.external_port));
+                tcp_ports.recycled.push_back(binding.external_port);
+            });
+        self.by_internal_udp
+            .prune_expired_with(now_secs, |_, binding| {
+                by_external.remove(&(TransportProto::Udp, binding.external_port));
+                udp_ports.recycled.push_back(binding.external_port);
+            });
     }
 }
 
@@ -232,21 +235,21 @@ mod tests {
         };
 
         let first = nat.translate_outbound(flow, 1_000).expect("first packet");
-        assert_eq!(nat.by_internal.len(), 1);
-        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(1_060));
+        assert_eq!(nat.by_internal_tcp.len(), 1);
+        assert_eq!(nat.by_internal_tcp.earliest_live_expiry(), Some(1_060));
         for _ in 0..1_000 {
             let out = nat.translate_outbound(flow, 1_000).expect("same second");
             assert_eq!(out.src_port, first.src_port);
         }
-        assert_eq!(nat.by_internal.len(), 1);
-        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(1_060));
+        assert_eq!(nat.by_internal_tcp.len(), 1);
+        assert_eq!(nat.by_internal_tcp.earliest_live_expiry(), Some(1_060));
         for t in 1_001..=101_000u64 {
             let out = nat.translate_outbound(flow, t).expect("advancing time");
             assert_eq!(out.src_port, first.src_port);
         }
-        assert_eq!(nat.by_internal.len(), 1);
+        assert_eq!(nat.by_internal_tcp.len(), 1);
         assert_eq!(nat.by_external.len(), 1);
-        assert_eq!(nat.by_internal.earliest_live_expiry(), Some(101_060));
+        assert_eq!(nat.by_internal_tcp.earliest_live_expiry(), Some(101_060));
     }
 
     #[test]
@@ -285,8 +288,9 @@ mod tests {
             60,
         )
         .expect("valid nat table");
+        let tcp_idx = TransportProto::Tcp as usize;
         // Force `vac.insert_deadline` to fail with `CapacityExceeded`.
-        nat.by_internal = BoundedTtlStore::new(0, OverflowPolicy::RejectOnFull);
+        nat.by_internal_tcp = BoundedTtlStore::new(0, OverflowPolicy::RejectOnFull);
         let flow = FiveTuple {
             src_ip: Ipv4Addr::new(10, 0, 0, 2),
             src_port: 40_000,
@@ -299,14 +303,11 @@ mod tests {
             nat.translate_outbound(flow, 1_000),
             Err(IpLinkError::PortExhausted)
         );
-        assert_eq!(
-            nat.ports[TransportProto::Tcp as usize].recycled.front(),
-            Some(&10_000)
-        );
+        assert_eq!(nat.ports[tcp_idx].recycled.front(), Some(&10_000));
         assert!(nat.by_external.is_empty());
 
         // Restoring capacity reuses the rolled-back port with zero port loss.
-        nat.by_internal = BoundedTtlStore::new(2, OverflowPolicy::RejectOnFull);
+        nat.by_internal_tcp = BoundedTtlStore::new(2, OverflowPolicy::RejectOnFull);
         let translated = nat
             .translate_outbound(flow, 1_001)
             .expect("rolled-back port must be reusable");
