@@ -290,33 +290,10 @@ lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
 needles = ["pub fn run_verified_demo()"]
 
 [[snippet]]
-module = "l95_decode_instruction"
-lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["fn decode_instruction(", "assert_eq!(decode_instruction("]
-auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "assert_eq!(decode_instruction("
-
-[[snippet]]
-module = "l95_verify_program"
-lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["fn verify_program("]
-auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "assert!(verify_program(&[6, 3, 1, 9, 0]).is_none());"
-
-[[snippet]]
-module = "l95_vm_stack"
-lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
-needles = ["struct VmStack {", "assert_eq!(stack.pop(), Err(SandboxError::StackUnderflow));"]
-auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "let mut stack = VmStack::new();"
-
-[[snippet]]
 module = "l95_run_sandbox"
 lesson = "05-hardened-binary-parsers-and-bytecode-vms.md"
 needles = ["pub fn run_sandbox("]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l95_validate_elf64_header"

@@ -10,37 +10,16 @@
 
 **التشبيه:** قاعدة `Verify-Before-Parse` تشبه **فحص وزن الظرف وختم الشمع الرسمي عند البوابة قبل فتحه وقراءة ما بداخله**: أي ظرف مكسور الختم يُرفض مغلقًا فورًا؛ ويتوقف التشبيه لأن التوقيع السليم يثبت هوية المُصدِر فقط ولا يغني عن فحص حدود الحقول بعد فكّ الترميز.
 
-أولًا، نبني دالة **ترميز ما قبل المصادقة (`DSSE PAE`)** التي تسبق نوع الحمولة والحمولة نفسها بأطوالهما الدقيقة لمنع أي لبس في الحدود قبل التوقيع أو التحقق:
-
-```rust
-fn encode_dsse_pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"DSSEv1 ");
-    out.extend_from_slice(payload_type.len().to_string().as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload_type.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload.len().to_string().as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(payload);
-    out
-}
-
-fn main() {
-    let pae = encode_dsse_pae("application/vnd.in-toto+json", b"artifact=edge-gw;slsa=v1");
-    println!("pae_bytes={}", pae.len());
-    // pae_bytes=66
-}
-```
-
-ثانيًا، تفرض `verify_and_decode` تسلسل قاعدة «التحقق قبل التحليل»: فحص سقف الحجم الكلي أولًا، ثم بناء **ترميز ما قبل المصادقة (`DSSE PAE`)** داخليًا من `DSSE_PAYLOAD_TYPE` والحمولة `payload` نفسها قبل التحقق الصارم من توقيع `Ed25519` بالمفتاح العام المحقون، وبعدها فقط فكّ ترميز `UTF-8` وفحص سقف طول الحقل:
+تفرض الدالتان `encode_dsse_pae` و`verify_and_decode` تسلسل قاعدة «التحقق قبل التحليل» في وحدة متكاملة: فحص سقف الحجم الكلي أولًا، ثم بناء **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بأطوال نوع الحمولة والحمولة نفسها قبل التحقق الصارم من توقيع `Ed25519` بالمفتاح العام المحقون، وبعدها فقط فكّ ترميز `UTF-8` وفحص سقف طول الحقل:
 
 ```rust
 // [خارجي: يتطلب حزمة ed25519-dalek]
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_FIELD_BYTES: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProvenanceError {
     PayloadTooLarge,
@@ -75,26 +54,22 @@ fn verify_and_decode<'a>(
     Ok(text)
 }
 
-#[test]
-fn demo_verify_before_parse() {
+fn main() {
     let signing_key = SigningKey::from_bytes(&[0x42u8; 32]);
-    let verifying_key = signing_key.verifying_key();
+    let vk = signing_key.verifying_key();
     let payload = b"artifact=edge-gw;slsa=v1";
     let pae = encode_dsse_pae(DSSE_PAYLOAD_TYPE, payload);
-    let valid_sig = signing_key.sign(&pae);
-
-    let verified = verify_and_decode(&verifying_key, payload, &valid_sig).expect("valid sig");
+    assert_eq!(pae.len(), 66);
+    let sig = signing_key.sign(&pae);
+    let verified = verify_and_decode(&vk, payload, &sig).expect("valid sig");
     assert_eq!(verified, "artifact=edge-gw;slsa=v1");
-
-    // رفض استبدال الحمولة حتى مع تمرير التوقيع السليم نفسه
     assert_eq!(
-        verify_and_decode(&verifying_key, b"artifact=backdoor;slsa=v1", &valid_sig),
-        Err(ProvenanceError::InvalidSignature),
+        verify_and_decode(&vk, b"artifact=backdoor;slsa=v1", &sig),
+        Err(ProvenanceError::InvalidSignature)
     );
-    assert_eq!(
-        verify_and_decode(&verifying_key, &[0xff, 0xfe], &valid_sig),
-        Err(ProvenanceError::InvalidSignature),
-    );
+    assert_eq!(verify_and_decode(&vk, &[0xff, 0xfe], &sig), Err(ProvenanceError::InvalidSignature));
+    println!("verified={verified} pae_bytes={}", pae.len());
+    // verified=artifact=edge-gw;slsa=v1 pae_bytes=66
 }
 ```
 
@@ -171,37 +146,7 @@ fn demo_verify_before_parse() {
 
 هنا نركّز على **ثوابت سلسلة التوريد**: ربط اسم الحزمة والبصمة والمُصدِر بتوقيع غير متماثل **`Ed25519`** فوق **ترميز ما قبل المصادقة (`DSSE PAE`)** المسبوق بالطول بدل الفواصل النصية (`\0`) لأن سلاسل `&str` في Rust تسمح ببايتات `NUL` مضمّنة قد تصطدم حدودها؛ ويحمل `SlsaVerifier` مفتاح التحقق العام `VerifyingKey` المحقون فقط (دون أي سرّ مضمّن) لرفض الحزمة المزوّرة ومحاولات حقن `NUL`:
 
-نبدأ أولًا بدالة `encode_canonical_fields` التي تسبق كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) داخل ظرف `DSSE PAE` بحيث يستحيل تصادم حدود حقلين يحويان بايت `NUL`:
-
-```rust
-const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
-
-fn encode_canonical_fields(fields: &[&str]) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&(fields.len() as u64).to_be_bytes());
-    for field in fields {
-        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
-        payload.extend_from_slice(field.as_bytes());
-    }
-    let mut pae = Vec::new();
-    pae.extend_from_slice(b"DSSEv1 ");
-    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.len().to_string().as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(payload.len().to_string().as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(&payload);
-    pae
-}
-
-assert_ne!(
-    encode_canonical_fields(&["edge-gw\0e3b0", "gha", ""]),
-    encode_canonical_fields(&["edge-gw", "e3b0\0gha", ""]),
-);
-```
-
-ثم نربط هذا الترميز القانوني ببنية `SlsaVerifier` التي تحقن مفتاح التحقق العام `VerifyingKey` فقط لرفض الحزم المزوّرة ومحاولات حقن `NUL` في الاختبار:
+تسبق الدالة `encode_canonical_fields` كل حقل بعدد الحقول وطوله (`u64` بترتيب `Big-Endian`) داخل ظرف `DSSE PAE` بحيث يستحيل تصادم حدود حقلين يحويان بايت `NUL`، ثم تربطه ببنية `SlsaVerifier` التي تحقن مفتاح التحقق العام `VerifyingKey` فقط لرفض الحزم المزوّرة ومحاولات حقن `NUL`:
 
 ```rust
 // [خارجي: يتطلب حزمة ed25519-dalek]
@@ -210,7 +155,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProvenanceError {
+enum SlsaError {
     InvalidSignature,
 }
 
@@ -234,12 +179,9 @@ impl SlsaVerifier {
     fn new(verifying_key: VerifyingKey) -> Self {
         Self { verifying_key }
     }
-
-    fn verify_fields(&self, fields: &[&str], signature: &Signature) -> Result<(), ProvenanceError> {
+    fn verify_fields(&self, fields: &[&str], signature: &Signature) -> Result<(), SlsaError> {
         let pae = encode_canonical_fields(fields);
-        self.verifying_key
-            .verify_strict(&pae, signature)
-            .map_err(|_| ProvenanceError::InvalidSignature)
+        self.verifying_key.verify_strict(&pae, signature).map_err(|_| SlsaError::InvalidSignature)
     }
 }
 
@@ -247,21 +189,18 @@ impl SlsaVerifier {
 fn slsa_rejects_forged_and_nul_injected_fields() {
     let signing_key = SigningKey::from_bytes(&[0x5Au8; 32]);
     let verifier = SlsaVerifier::new(signing_key.verifying_key());
-
     let valid_pae = encode_canonical_fields(&["edge-gw", "e3b0", "gha"]);
     let valid_sig = signing_key.sign(&valid_pae);
     assert_eq!(verifier.verify_fields(&["edge-gw", "e3b0", "gha"], &valid_sig), Ok(()));
     assert_eq!(
         verifier.verify_fields(&["backdoor", "e3b0", "gha"], &valid_sig),
-        Err(ProvenanceError::InvalidSignature),
+        Err(SlsaError::InvalidSignature)
     );
-
-    // منع تصادم حقن NUL: الحقول المختلفة لا تنتج ترميز PAE نفسه أبدًا
     let injected_pae = encode_canonical_fields(&["edge-gw\0e3b0", "gha", ""]);
     let injected_sig = signing_key.sign(&injected_pae);
     assert_eq!(
         verifier.verify_fields(&["edge-gw", "e3b0\0gha", ""], &injected_sig),
-        Err(ProvenanceError::InvalidSignature),
+        Err(SlsaError::InvalidSignature)
     );
 }
 ```
@@ -569,37 +508,7 @@ pub mod rel {
 
 **لماذا نختم `BundleState` داخل `mod sealed`؟** يحصر الختم حالات الإصدار داخل الوحدة، ويحمل `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`) فتستحيل صناعتهما من الخارج قبل فحص `BuildPolicy` في الخطوة التالية.
 
-ثانيًا، نؤطّر حقول الإثبات حتميًا داخل ظرف `DSSE PAE` قبل أي توقيع أو تحقق عبر `encode_policy_pae`: فكتابة عدد الحقول ثم طول كل حقل بـ `u64` تمنع تمامًا تصادم حقن `\0` بين اسم الحزمة والمُصدِر (`["edge-gw\0gha", ""]` مقابل `["edge-gw", "gha"]`):
-
-```rust
-const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
-
-fn encode_policy_pae(fields: &[&str]) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&(fields.len() as u64).to_be_bytes());
-    for field in fields {
-        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
-        payload.extend_from_slice(field.as_bytes());
-    }
-    let mut pae = Vec::new();
-    pae.extend_from_slice(b"DSSEv1 ");
-    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.len().to_string().as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(DSSE_PAYLOAD_TYPE.as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(payload.len().to_string().as_bytes());
-    pae.push(b' ');
-    pae.extend_from_slice(&payload);
-    pae
-}
-
-assert_ne!(
-    encode_policy_pae(&["edge-gw", "gha"]),
-    encode_policy_pae(&["edge-gw\0gha", ""]),
-);
-```
-
-ثالثًا، ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق البايتات المؤطَّرة لرفض أي مُصدِر غير موثوق (`UntrustedIssuer`) أو حزمة مزوّرة مثل `"backdoor"` (`ForgedAttestation`).
+ثانيًا، يُعيد التطبيق الإنتاجي تأطير حقول الإثبات عبر الترميز القانوني نفسه (`encode_canonical_fields` من القسم 3 داخل `DSSE PAE` المسبوق بالطول لمنع تصادم حقن `\0`)، ثم ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق البايتات المؤطَّرة لرفض أي مُصدِر غير موثوق (`UntrustedIssuer`) أو حزمة مزوّرة مثل `"backdoor"` (`ForgedAttestation`).
 
 للاطلاع على التنفيذ المختوم الكامل لـ `Artifact` و`TrustedRootPolicy` بتوقيع Ed25519، راجع [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) و[`verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs):
 

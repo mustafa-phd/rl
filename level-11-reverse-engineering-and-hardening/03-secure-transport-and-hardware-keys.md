@@ -327,54 +327,25 @@ println!("pattern={NOISE_XX_PATTERN} bytes={}", frame.len());
 
 **التشبيه:** نبني أولًا **نسخة تدريب من الخزنة (`MockVault`)** ترفض التصدير وتعيد التوقيع فقط، ثم نصل **مقبض `rustls`** مباشرةً بجلسة `cryptoki` الحقيقية.
 
-في الشريحة الأولى، ننفّذ حدّ العزل بوسم مصادقة الرسالة **`HMAC-SHA256`** والتحقق منه فعليًا داخل `HmacVault` بلا أي دالة `export_key()`:
+في الشريحة الأولى، نستخدم `HmacVault` المعرَّف في حزمة الأمثلة (`examples/level-11-security/src/vault.rs`) لتوقيع الرسالة بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) والتحقق منها بزمن ثابت دون أي دالة `export_key()`:
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
-use hmac::{digest::KeyInit, Hmac, Mac};
+// [خارجي: يتطلب حزمة level_11_security]
+use level_11_security::vault::{HmacVault, VaultError};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VaultError {
-    UnknownSlot,
-    InvalidKeyLength,
+fn sign_and_verify_demo(message: &[u8]) -> Result<bool, VaultError> {
+    let (vault, handle) = HmacVault::provision(1, "tls-hmac-root", [0x11u8; 32])?;
+    let tag = vault.sign(&handle, message)?;
+    vault.verify(&handle, message, tag.as_bytes())
 }
 
-struct VaultKeyRef {
-    slot_id: u32,
-    label: &'static str,
-}
-
-struct HmacVault {
-    key: [u8; 32],
-}
-
-impl HmacVault {
-    fn compute_mac(
-        &self,
-        key_ref: &VaultKeyRef,
-        message: &[u8],
-    ) -> Result<Hmac<sha2::Sha256>, VaultError> {
-        if key_ref.slot_id != 1 || key_ref.label.is_empty() {
-            return Err(VaultError::UnknownSlot);
-        }
-        Hmac::<sha2::Sha256>::new_from_slice(&self.key)
-            .map(|mac| mac.chain_update(message))
-            .map_err(|_| VaultError::InvalidKeyLength)
-    }
-
-    fn verify(
-        &self,
-        handle: &VaultKeyRef,
-        message: &[u8],
-        tag: &[u8; 32],
-    ) -> Result<bool, VaultError> {
-        let mac = self.compute_mac(handle, message)?;
-        Ok(mac.verify_slice(tag).is_ok())
-    }
+#[test]
+fn hmac_vault_signs_and_verifies_without_exporting_key() {
+    assert_eq!(sign_and_verify_demo(b"handshake-transcript"), Ok(true));
 }
 ```
 
-**لماذا يحفظ `HmacVault` حدّ العزل؟** ترفض `compute_mac` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل تهيئة `Hmac<Sha256>` بالمفتاح الخاص `self.key`، وتتحقّق `verify` من الوسم عبر `verify_slice` بزمن ثابت دون إتاحة أي طريقة لتصدير المفتاح (والتطبيق الكامل مع `sign` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
+**لماذا يحفظ `HmacVault` حدّ العزل؟** ترفض `provision` أي تسمية فارغة ولا تصدّر بايتات المفتاح أبدًا، بينما تتحقّق `verify` من الوسم بزمن ثابت (`constant_time_eq`) مع تصفير المفتاح تلقائيًا عند الهدم عبر `ZeroizeOnDrop` ([`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 وفي الشريحة الثانية، نربط `rustls::sign::Signer` بجلسة `PKCS#11` عبر `cryptoki` (وتجد تطبيق `SigningKey` الكامل في الملحق):
 
@@ -472,18 +443,21 @@ println!("{ok} | {bad}");
 <details><summary>الحل المقترح</summary>
 
 ```rust
-// [خارجي: يتطلب حزمتي hmac و sha2]
+// [خارجي: يتطلب حزم hmac و sha2 و zeroize]
 use hmac::{digest::KeyInit, Hmac, Mac};
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HsmError {
     RateLimitExceeded,
-    InvalidKeyLength,
 }
 
+#[derive(ZeroizeOnDrop)]
 struct RateLimitedHsm {
     key: [u8; 32],
+    #[zeroize(skip)]
     ops: u32,
+    #[zeroize(skip)]
     max_ops: u32,
 }
 
@@ -493,8 +467,9 @@ impl RateLimitedHsm {
             return Err(HsmError::RateLimitExceeded);
         }
         self.ops += 1;
-        let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
-            .map_err(|_| HsmError::InvalidKeyLength)?;
+        let mut key_block = Zeroizing::new([0u8; 64]);
+        key_block[..32].copy_from_slice(&self.key);
+        let mac = Hmac::<sha2::Sha256>::new((&*key_block).into());
         Ok(mac.chain_update(msg).finalize().into_bytes().into())
     }
 }
@@ -509,7 +484,9 @@ fn enforces_signing_rate_limit() {
 ```
 
 **لماذا يمنع هذا القيد هجوم Signing Oracle؟**
-تفحص `RateLimitedHsm::sign` السقف `self.ops >= self.max_ops` قبل أي عملية توقيع وتعيد `Err(HsmError::RateLimitExceeded)` فور تجاوزه، ثم ترفع العداد وتحسب وسم `HMAC-SHA256` دون كشف المفتاح. ويثبت اختبار الوحدة `enforces_signing_rate_limit` نجاح أول توقيعين ورفض التوقيع الثالث فور بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
+تفحص `RateLimitedHsm::sign` السقف `self.ops >= self.max_ops` قبل أي عملية توقيع وتعيد `Err(HsmError::RateLimitExceeded)` فور تجاوزه، بينما يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `key` وتُهيّئ كتلة `Zeroizing<[u8; 64]>` وسم `HMAC-SHA256` وفق RFC 2104 بلا فرع `InvalidKeyLength`.
+
+ويثبت اختبار الوحدة `enforces_signing_rate_limit` نجاح أول توقيعين ورفض التوقيع الثالث فور بلوغ السقف (انظر التطبيق الإنتاجي بـ `SecretKeyBytes<32>` في [`vault.rs`](../examples/level-11-security/src/vault.rs)).
 
 </details>
 

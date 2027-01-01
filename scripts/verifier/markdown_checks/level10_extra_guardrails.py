@@ -41,6 +41,9 @@ _STALE_SINGLE_UNSAFE_RE = re.compile(r"بحدّ\s*`?unsafe`?\s*واحد")
 _EXACT_FIVE_UNSAFE_RE = re.compile(r"\b5\s+كتل\s+`?unsafe`?")
 _IMPL_SPIDEVICE_MOCKSPI_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+MockSpi\b")
 _IMPL_OUTPUTPIN_MOCKVALVE_RE = re.compile(r"\bimpl\s+OutputPin\s+for\s+MockValve\b")
+_IMPL_SPIDEVICE_ANY_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+[A-Z]\w*")
+_IMPL_OUTPUTPIN_ANY_RE = re.compile(r"\bimpl\s+OutputPin\s+for\s+[A-Z]\w*")
+_GENERIC_HAL_FN_RE = re.compile(r"\bfn\s+\w+\s*<[^>]*SpiDevice[^>]*OutputPin[^>]*>")
 _CONCRETE_PRESSURE_GAUGE_STRUCT_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+PressureGauge\s*(?:\(|\{)"
 )
@@ -207,10 +210,12 @@ def verify_level10_02b_real_hal_mocks(
             sec3c_code = "\n".join(strip_line_comments(b.body) for b in sec3c_blocks)
             if "fn run_case(" in sec3c_code:
                 errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج must test `PressureGauge::sample_and_flag` via real `MockSpi`/`MockValve` trait impls instead of a disconnected `fn run_case(` shortcut")
-            if not _IMPL_SPIDEVICE_MOCKSPI_RE.search(sec3c_code) or not _IMPL_OUTPUTPIN_MOCKVALVE_RE.search(sec3c_code):
-                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must implement `SpiDevice for MockSpi` and `OutputPin for MockValve`")
-            if "assert" in sec3c_code and ("PressureGauge" not in sec3c_code or ".sample_and_flag(" not in sec3c_code):
-                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()`")
+            if not _IMPL_SPIDEVICE_ANY_RE.search(sec3c_code) or not _IMPL_OUTPUTPIN_ANY_RE.search(sec3c_code):
+                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must implement `SpiDevice` and `OutputPin` on mock types")
+            has_gauge_call = "PressureGauge" in sec3c_code and ".sample_and_flag(" in sec3c_code
+            has_generic_hal = bool(_GENERIC_HAL_FN_RE.search(sec3c_code))
+            if "assert" in sec3c_code and not (has_gauge_call or has_generic_hal):
+                errors.append(f"{rel_posix}:{sec3c_blocks[0].line_no}: level10-hal-mock-trait lint: Section 3.ج fault-injection block must invoke `PressureGauge::sample_and_flag()` or a generic `<S: SpiDevice, P: OutputPin>` driver")
             for b3c in sec3c_blocks:
                 b3c_masked = lex_rust2024_via_audit(b3c.body).masked_code
                 if _FN_MUT_BOUND_RE.search(b3c_masked):

@@ -100,13 +100,9 @@ fn close_twice(fd: OwnedFd) {
 
 **تشبيه ملموس وحدوده:** تخيّل مطبخًا يُقفَل باب مخزنه بعد إخراج المكونات اللازمة للطبخة؛ فلا يستطيع الطاهي طلب مكونات جديدة أو فتح الباب الخارجي أثناء العمل. **أين ينكسر التشبيه؟** نحاكي السياسة هنا بهيكل `SandboxPolicy` ساكن في `.rodata` بصفر تخصيص، ثم نربطه بـ `seccomp-bpf` الحقيقي في القسم التالي.
 
-### أ) تعريف `SandboxPolicy` وقائمة `WORKER_STRICT`
+نحصر العامل في ثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`) داخل الثابت الساكن `SandboxPolicy::WORKER_STRICT`، ونختبر تمرير `Read` ورفض تشغيل مُفسّر الأوامر (`Execve`) وفتح الملفات (`OpenAt`) والمقابس (`Socket`) في وحدة واحدة:
 
-**التشبيه:** الثابت `WORKER_STRICT` كقائمة تصاريح محفورة على لوحة معدنية عند بوابة المختبر (`Read`, `Write`, `Exit`) لا يمكن تعديلها أثناء العمل؛ وينكسر التشبيه في أن هذا الهيكل نموذج تعليمي في فضاء المستخدم يمهّد لفرضها داخل النواة عبر `seccomp`.
-
-نحصر العامل في ثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`) ونرفض كل ما سواها صراحةً:
-
-```rust,lib
+```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syscall {
     Read,
@@ -139,49 +135,6 @@ impl SandboxPolicy {
         }
     }
 }
-```
-
-**كيف تفرض `WORKER_STRICT` سياسة المنع الافتراضي بصفر تخصيص؟** يُثبَّت الثابت `WORKER_STRICT` في `.rodata` بثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`)، فترفض `check` أي استدعاء خارجها بخطأ النطاق `SandboxError::SyscallDenied(call)` (الذي يقابل `EPERM` أو `SIGSYS` في النواة).
-
-### ب) اختبار حظر `OpenAt` و`Execve` و`Socket` عبر `SandboxPolicy::WORKER_STRICT`
-
-**التشبيه:** اختبار `check` على `OpenAt` و`Socket` و`Execve` يشبه تجربة مفاتيح غير مصرح بها على بوابة الخزنة للتأكد من رفضها قبل اعتماد القفل؛ وينكسر التشبيه في أن الفحص الحقيقي في النواة يُنهي العملية فورًا بـ `SIGSYS`.
-
-نختبر سياسة `SandboxPolicy::WORKER_STRICT` بالتعريف الموحّد نفسه من القسم 3.أ للتحقّق من تمرير `Read` ورفض تشغيل مُفسّر الأوامر (`Execve`) وفتح الملفات (`OpenAt`) والمقابس (`Socket`):
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Syscall {
-    Read,
-    Write,
-    Exit,
-    OpenAt,
-    Execve,
-    Socket,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SandboxError {
-    SyscallDenied(Syscall),
-}
-
-struct SandboxPolicy {
-    allowed: &'static [Syscall],
-}
-
-impl SandboxPolicy {
-    const WORKER_STRICT: Self = Self {
-        allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
-    };
-
-    fn check(&self, call: Syscall) -> Result<(), SandboxError> {
-        if self.allowed.contains(&call) {
-            Ok(())
-        } else {
-            Err(SandboxError::SyscallDenied(call))
-        }
-    }
-}
 
 let policy = SandboxPolicy::WORKER_STRICT;
 assert_eq!(policy.check(Syscall::OpenAt), Err(SandboxError::SyscallDenied(Syscall::OpenAt)));
@@ -190,7 +143,7 @@ println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Sy
 // Read=Ok(()) | Execve=Err(SyscallDenied(Execve))
 ```
 
-**ماذا يثبت هذا الاختبار قبل تفعيل النواة؟** يؤكّد استدعاء `SandboxPolicy::WORKER_STRICT.check(...)` تمرير `Read` وحظر `OpenAt` و`Socket` و`Execve` بمتغيّر الخطأ `SandboxError::SyscallDenied(...)`.
+**كيف تفرض `WORKER_STRICT` سياسة المنع الافتراضي بصفر تخصيص؟** يُثبَّت الثابت `WORKER_STRICT` في `.rodata` بثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`)، فتمرّر `check` استدعاء `Read` وترفض `OpenAt` و`Socket` و`Execve` بخطأ النطاق `SandboxError::SyscallDenied(call)` (المقابل لـ `EPERM` أو `SIGSYS` في النواة).
 
 ---
 

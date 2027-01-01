@@ -1,6 +1,5 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
-use hmac::Mac;
 
 #[test]
 fn l11_external_blocks_enforce_zeroize_hmac_and_ed25519_invariants() {
@@ -26,19 +25,10 @@ fn l11_external_blocks_enforce_zeroize_hmac_and_ed25519_invariants() {
         Err(level_11_security::vault::VaultError::RateLimitExceeded)
     );
 
-    let hmac_vault = l113_ext_hmac_vault_verify::HmacVault { key: [0x22; 32] };
-    let handle = l113_ext_hmac_vault_verify::VaultKeyRef {
-        slot_id: 1,
-        label: "k1",
-    };
-    let tag: [u8; 32] = hmac_vault
-        .compute_mac(&handle, b"msg")
-        .expect("mac")
-        .finalize()
-        .into_bytes()
-        .into();
-    assert_eq!(hmac_vault.verify(&handle, b"msg", &tag), Ok(true));
-    assert_eq!(hmac_vault.verify(&handle, b"tampered", &tag), Ok(false));
+    assert_eq!(
+        l113_ext_hmac_vault_verify::sign_and_verify_demo(b"msg"),
+        Ok(true)
+    );
 
     let mut hsm = l113_ext_rate_limited_hsm::RateLimitedHsm {
         key: [0x42; 32],

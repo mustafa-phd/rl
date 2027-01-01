@@ -23,15 +23,13 @@ fn l8_extra_performance_and_simd_snippets() {
     key.zeroize();
     assert_eq!(key.0, [0u8; 32]);
 
-    let mut sbuf = l83_stack_buf_write::StackBuf {
-        buf: [0u8; 8],
-        len: 0,
-    };
+    let mut sbuf = l83_stack_buf::StackBuf::<8>::new();
     assert!(write!(&mut sbuf, "ok:{}", 42).is_ok());
-    assert_eq!(&sbuf.buf[..sbuf.len], b"ok:42");
+    assert_eq!(sbuf.as_str(), "ok:42");
     assert!(write!(&mut sbuf, "overflow").is_err());
 
     assert_eq!(l83_bump_cursor_cell::run(), (None, 0));
+    assert_eq!(l83_append_csv::run(), (true, "10,20,30".to_string()));
 
     assert_eq!(
         l84_as_chunks_autovec::main(),

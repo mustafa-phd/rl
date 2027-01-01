@@ -219,34 +219,42 @@ for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
 }
 ```
 
-يكشف التوازي مع `VecDeque` أي انحراف في التفاف الفهرس فور أول سحب عبر `assert_eq!(Some(buf[head]), model.pop_front())`. وبتحويل العمليات إلى تعداد مخصّص (`enum Op`) مع `verify_trace` (في الملحق)، يولّد `proptest!` تسلسلات عشوائية حتى 128 عملية ويقلّص أي فشل إلى 3–5 عمليات فقط:
+يكشف التوازي مع `VecDeque` أي انحراف في التفاف الفهرس فور أول سحب عبر `assert_eq!(Some(buf[head]), model.pop_front())`. وبتحويل العمليات إلى تعداد مخصّص (`enum Op`) مع أوزان `3` لـ `Push` مقابل `2` لـ `Pop` لتسريع امتلاء الطابور والتفاف مؤشراته، يولّد `proptest!` تسلسلات عشوائية حتى 128 عملية ويشغّلها على `verify_trace::<4>` التي تقارن المخزن الحلقي `(buf, head)` مباشرةً بالنموذج المرجعي `VecDeque`:
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
+use std::collections::VecDeque;
 use proptest::prelude::*;
+
 #[derive(Debug, Clone, Copy)]
-enum Op {
+pub enum Op {
     Push(u8),
     Pop,
 }
+
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)]
 }
-```
 
-تُرجّح الأوزان `3` لـ `Push` مقابل `2` لـ `Pop` امتلاء الطابور والتفاف مؤشراته سريعًا بدل بقائه فارغًا معظم الوقت.
-
-ثم نربط `op_strategy` بماكرو `proptest!` لتوليد تسلسلات حتى 128 عملية وتشغيلها على `verify_trace::<4>`:
-
-```rust
-// [خارجي: يتطلب حزمة proptest في dev-dependencies]
-use proptest::prelude::*;
-fn op_strategy() -> impl Strategy<Value = Option<u8>> {
-    prop_oneof![3 => any::<u8>().prop_map(Some), 2 => Just(None)]
+pub fn verify_trace<const N: usize>(ops: &[Op]) {
+    let mut buf = [0u8; N];
+    let mut head = 0usize;
+    let mut model = VecDeque::new();
+    for &op in ops {
+        match op {
+            Op::Push(val) if model.len() < N => {
+                buf[(head + model.len()) % N] = val;
+                model.push_back(val);
+            }
+            Op::Pop if !model.is_empty() => {
+                assert_eq!(Some(buf[head]), model.pop_front());
+                head = (head + 1) % N;
+            }
+            _ => {}
+        }
+    }
 }
-fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
-    assert!(ops.len() < 128 && N > 0);
-}
+
 proptest! {
     #[test]
     fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
@@ -255,7 +263,7 @@ proptest! {
 }
 ```
 
-يولّد `prop::collection::vec(op_strategy(), 0..128)` تسلسلات بأطوال متفاوتة، وعند اكتشاف علة بعد 50 عملية يحذف `proptest` الحركات غير المؤثرة ليطبع أقصر تسلسل يكسر التطابق مع النموذج.
+يولّد `prop::collection::vec(op_strategy(), 0..128)` تسلسلات بأطوال متفاوتة، وعند اكتشاف علة بعد 50 عملية يحذف `proptest` الحركات غير المؤثرة ليطبع أقصر تسلسل يكسر التطابق مع `VecDeque` (والتنفيذ الكامل للطابور الحلقي في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`).
 
 ---
 
@@ -446,31 +454,6 @@ assert_eq!(checked_decoded_len(&[(1, 200), (2, 200)], 256), Err(RleDecodeError::
 ```
 
 **لماذا نفحص المجموع قبل التخصيص؟** تجمع `try_fold` أطوال المقاطع عبر `checked_add` لتُغلق باب الفيضان الحسابي (`LengthOverflow`) وتجاوز السقف (`OutputTooLarge`) فورًا قبل استدعاء `Vec::with_capacity`.
-
-### 5. تطبيق `verify_trace` المرجعي الكامل على الطابور الحلقي
-
-للدمج المباشر داخل وحدات الاختبار في مشروعك فوق فكرة `RingBuffer<N>` التي بنيناها في القسم 3 أعلاه، تربط دالة `verify_trace` سلسلة العمليات (`Some(v)` للدفع و`None` للسحب) بين المخزن الحلقي `(buf, head)` والنموذج المرجعي `VecDeque` مع التحقق من تطابق القيم والطول بعد كل عملية.
-
-*(التنفيذ الكامل في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`)*:
-
-```rust,lib
-pub fn verify_trace<const N: usize>(ops: &[Option<u8>]) {
-    let mut buf = [0u8; N];
-    let mut head = 0usize;
-    let mut model = std::collections::VecDeque::new();
-    for &op in ops {
-        if let Some(val) = op && model.len() < N {
-            buf[(head + model.len()) % N] = val;
-            model.push_back(val);
-        } else if op.is_none() && !model.is_empty() {
-            assert_eq!(Some(buf[head]), model.pop_front());
-            head = (head + 1) % N;
-        }
-    }
-}
-```
-
-تقارن `verify_trace::<N>` كل سحب من المخزن الحلقي مباشرةً بنظيره في `VecDeque` مع تقييد السعة بـ `N`، فتفضح أي خطأ في حساب التفاف الفهرس فور وقوعه.
 
 ---
 

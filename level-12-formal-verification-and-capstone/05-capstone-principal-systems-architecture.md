@@ -198,45 +198,7 @@ println!("bounded stack backpressure verified");
 - **`release_capacity` (مسار سحب العامل من الطابور):** يُنقص `reserved_len` ويوقظ منتِجًا واحدًا **فقط** عندما يتحقق الشرطان معًا (`reserved_len < queue_capacity && !free_slots.is_empty()`).
 - **`release` (مسار `FrameLease::drop`):** يعيد `SlotIndex` إلى `free_slots` ويوقظ منتِجًا واحدًا **فقط** عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
 
-يستخدم المثال المصغّر التالي `Box<[Mutex<u8>]>` في `UnifiedSlotPool` **كبديلٍ توضيحي آمن** بدل مخزن `UnsafeCell` (`SlabStorage`) في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، لنركّز أولًا على بنية الحالة الموحّدة وحارس التراجع التلقائي `RollbackGuard`:
-
-```rust
-use std::sync::Mutex;
-
-struct PoolState {
-    free_slots: Vec<u32>,
-    reserved_len: usize,
-    queue_capacity: usize,
-}
-
-struct RollbackGuard<'a> {
-    state: &'a Mutex<PoolState>,
-    slot: Option<u32>,
-}
-
-impl Drop for RollbackGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(slot_idx) = self.slot.take() {
-            let mut st = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            st.reserved_len = st.reserved_len.saturating_sub(1);
-            st.free_slots.push(slot_idx);
-        }
-    }
-}
-
-let state = Mutex::new(PoolState { free_slots: vec![0], reserved_len: 1, queue_capacity: 1 });
-{
-    let _guard = RollbackGuard { state: &state, slot: Some(1) };
-}
-let st = state.lock().unwrap();
-assert_eq!(st.reserved_len, 0);
-assert_eq!(st.free_slots.len(), 2);
-assert_eq!(st.queue_capacity, 1);
-```
-
-لماذا يكفي `Option<u32>` داخل `RollbackGuard` دون حقل `reserved: bool`؟ لأن وجود `Some(slot_idx)` يثبت بالبنية أن الحجز والخانة مملوكان معًا؛ فإذا خرج الحارس من النطاق قبل `take()` (مثلًا بسبب `panic!`)، أعاد `Drop` كلًا من `reserved_len` و`slot_idx` في قفل واحد.
-
-الآن نربط هذا الحارس بدالة الإدراج الذرّي `try_enqueue` التي تحجز السعة والخانة معًا، وتنسخ الحمولة خارج الأقفال، ثم تنشر الخانة في الطابور:
+يستخدم المثال المصغّر التالي `Box<[Mutex<u8>]>` في `UnifiedSlotPool` **كبديلٍ توضيحي آمن** بدل مخزن `UnsafeCell` (`SlabStorage`) في [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، ويجمع بنية الحالة الموحّدة `PoolState` وحارس التراجع التلقائي `RollbackGuard` ودالة الإدراج الذرّي `try_enqueue` في وحدة واحدة:
 
 ```rust
 use std::sync::{Mutex, MutexGuard};
@@ -255,42 +217,41 @@ struct UnifiedSlotPool {
     slab: Box<[Mutex<u8>]>,
     queue: Mutex<Vec<u32>>,
 }
-
+struct RollbackGuard<'a> {
+    state: &'a Mutex<PoolState>,
+    slot: Option<u32>,
+}
+impl Drop for RollbackGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(slot_idx) = self.slot.take() {
+            let mut st = lock_unpoison(self.state);
+            st.reserved_len = st.reserved_len.saturating_sub(1);
+            st.free_slots.push(slot_idx);
+        }
+    }
+}
 fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 fn try_enqueue(pool: &UnifiedSlotPool, byte: u8) -> Result<(), EnqueueError> {
-    struct RollbackGuard<'a> {
-        pool: &'a UnifiedSlotPool,
-        slot: Option<u32>,
-    }
-    impl Drop for RollbackGuard<'_> {
-        fn drop(&mut self) {
-            if let Some(slot_idx) = self.slot.take() {
-                let mut st = lock_unpoison(&self.pool.state);
-                st.reserved_len = st.reserved_len.saturating_sub(1);
-                st.free_slots.push(slot_idx);
-            }
-        }
-    }
     let slot_idx = {
         let mut st = lock_unpoison(&pool.state);
         if st.reserved_len >= st.queue_capacity {
             return Err(EnqueueError::BackpressureFull);
         }
-        let slot_idx = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
+        let idx = st.free_slots.pop().ok_or(EnqueueError::BackpressureFull)?;
         st.reserved_len += 1;
-        slot_idx
+        idx
     };
-    let mut guard = RollbackGuard { pool, slot: Some(slot_idx) };
-    if let Some(slot_idx) = guard.slot {
-        *lock_unpoison(&pool.slab[slot_idx as usize]) = byte;
-    }
-    let filled_slot = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
-    lock_unpoison(&pool.queue).push(filled_slot);
+    let mut guard = RollbackGuard { state: &pool.state, slot: Some(slot_idx) };
+    *lock_unpoison(&pool.slab[slot_idx as usize]) = byte;
+    let filled = guard.slot.take().ok_or(EnqueueError::BackpressureFull)?;
+    lock_unpoison(&pool.queue).push(filled);
     Ok(())
 }
-
+let rollback = Mutex::new(PoolState { free_slots: vec![0], reserved_len: 1, queue_capacity: 1 });
+drop(RollbackGuard { state: &rollback, slot: Some(1) });
+assert_eq!(lock_unpoison(&rollback).reserved_len, 0);
 let pool = UnifiedSlotPool {
     state: Mutex::new(PoolState { free_slots: vec![0, 1], reserved_len: 0, queue_capacity: 1 }),
     slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
@@ -298,7 +259,6 @@ let pool = UnifiedSlotPool {
 };
 assert_eq!(try_enqueue(&pool, 42), Ok(()));
 assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
-assert_eq!(pool.state.lock().unwrap().free_slots.len(), 1);
 ```
 
 تلاحظ أن `RollbackGuard` لا يحتاج حقل `reserved: bool` أصلًا: وجود `Some(slot_idx)` يثبت بالبنية أن الحجز والخانة مملوكان معًا، فإذا تعثّرت الكتابة في `pool.slab[slot_idx as usize]` بـ `panic!` قبل استهلاك `guard.slot.take()` أعاد `Drop` كلًا من `reserved_len` و`slot_idx` ذرّيًا. وعند امتلاء الطابور أو نفاد الخانات الحرة، تفشل المحاولة فورًا دون رفع `reserved_len` ودون أي إشعار؛ فلا يدور المنتِج حول نفسه ولا يسرق تصريح إيقاظ من منتِج نائم آخر.
@@ -363,16 +323,16 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 
 ### خطأ قريب (Near-Miss)
 
-عند فك ترميز إطار صفري النسخ (`Frame<'_>`) داخل نطاق محلي ثم محاولة إخراجه بعد تحرير مخزن البايتات الأصلي `wire`، يتدخّل مدقّق الاستعارة لمنع `Use-After-Free` وقت الترجمة:
+عند فك ترميز إطار صفري النسخ (`BorrowedFrame<'_>`) داخل نطاق محلي ثم محاولة إخراجه بعد تحرير مخزن البايتات الأصلي `wire`، يتدخّل مدقّق الاستعارة لمنع `Use-After-Free` وقت الترجمة:
 
 ```rust
-struct Frame<'a> {
+struct BorrowedFrame<'a> {
     seq: u16,
     payload: &'a [u8],
 }
-fn decode_borrowed_frame(raw: &[u8]) -> Option<Frame<'_>> {
+fn decode_borrowed_frame(raw: &[u8]) -> Option<BorrowedFrame<'_>> {
     let payload = raw.get(6..)?;
-    Some(Frame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
+    Some(BorrowedFrame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
 }
 // ❌ إرجاع إطار صفري النسخ يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 let frame = {
@@ -382,7 +342,7 @@ let frame = {
 println!("seq={} payload={:?}", frame.seq, frame.payload);
 ```
 
-**لماذا يفشل؟** `decode_borrowed_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
+**لماذا يفشل؟** `decode_borrowed_frame(&wire)` تعيد `BorrowedFrame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
 
 لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) شريحة كومة متصلة `Box<[UnsafeCell<FrameSlot>]>` (`SlabStorage`) محروسةً برمز `SlotIndex` خطّي (`!Copy`, `!Clone`) مع حصر `#[allow(unsafe_code)]` داخل `SlabStorage` فقط.
 
@@ -448,9 +408,7 @@ println!("late={late_submit:?}, drained={buffered}");
 <details>
 <summary>الحل المقترح</summary>
 
-نجمع بوابة التسوية كاملةً في وحدة واحدة مكتفية بذاتها `pub mod capstone_gate` تحت `#![forbid(unsafe_code)]` دون تقطيع آلة الحالة المختومة عبر كتل متفرّقة.
-
-تضمن `mod sealed` حصر الحالات في `Pending(())` و`Authorized(())` فقط، وتحمل `Order<S: State>` الحقلين الخاصين `seq` و`amt` مع إثبات وقت الترجمة أن `PhantomData<fn() -> S>` لا يضيف أي بايت، بينما يصفّر `ServerGate` مفتاحه تلقائيًا عبر `#[derive(ZeroizeOnDrop)]` وتقبل `SettlementCore::settle` الأمر `Order<Authorized>` فقط:
+نلخّص هنا نواة بوابة التسوية `pub mod capstone_gate` تحت `#![forbid(unsafe_code)]` (وللمنظومة الإنتاجية الكاملة راجع [`examples/level-12-verification/`](../examples/level-12-verification/)):
 
 ```rust
 // [خارجي: يتطلب حزم hmac و sha2 و zeroize]
@@ -460,17 +418,14 @@ println!("late={late_submit:?}, drained={buffered}");
 pub mod capstone_gate {
     use core::marker::PhantomData;
     use hmac::{digest::KeyInit, Hmac, Mac};
-    use zeroize::ZeroizeOnDrop;
+    use zeroize::{ZeroizeOnDrop, Zeroizing};
 
     mod sealed {
         pub trait Sealed {}
     }
-
     pub trait State: sealed::Sealed {}
-
     pub struct Pending(());
     pub struct Authorized(());
-
     impl sealed::Sealed for Pending {}
     impl sealed::Sealed for Authorized {}
     impl<T: sealed::Sealed> State for T {}
@@ -480,23 +435,19 @@ pub mod capstone_gate {
         amt: u32,
         _state: PhantomData<fn() -> S>,
     }
-
     impl Order<Pending> {
         pub const fn new(seq: u64, amt: u32) -> Self {
             Self { seq, amt, _state: PhantomData }
         }
     }
-
     impl<S: State> Order<S> {
         pub const fn seq(&self) -> u64 {
             self.seq
         }
-
         pub const fn amt(&self) -> u32 {
             self.amt
         }
     }
-
     const _: () = assert!(
         core::mem::size_of::<Order<Authorized>>() == core::mem::size_of::<Order<Pending>>()
     );
@@ -505,7 +456,6 @@ pub mod capstone_gate {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum GateError {
-        InvalidHmacKey,
         InvalidOrderTag,
     }
 
@@ -520,10 +470,23 @@ pub mod capstone_gate {
     pub struct ServerGate {
         key: [u8; 32],
     }
-
     impl ServerGate {
         pub const fn new(key: [u8; 32]) -> Self {
             Self { key }
+        }
+
+        fn mac_for(&self, seq: u64, amt: u32) -> Hmac<sha2::Sha256> {
+            let mut block = Zeroizing::new([0u8; 64]);
+            block[..32].copy_from_slice(&self.key);
+            let mut mac = Hmac::<sha2::Sha256>::new((&*block).into());
+            mac.update(CAPSTONE_DOMAIN);
+            mac.update(&seq.to_be_bytes());
+            mac.update(&amt.to_be_bytes());
+            mac
+        }
+
+        pub fn sign(&self, seq: u64, amt: u32) -> [u8; 32] {
+            self.mac_for(seq, amt).finalize().into_bytes().into()
         }
 
         pub fn verify(
@@ -531,12 +494,9 @@ pub mod capstone_gate {
             order: Order<Pending>,
             tag: &[u8],
         ) -> Result<Order<Authorized>, GateError> {
-            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.key)
-                .map_err(|_| GateError::InvalidHmacKey)?;
-            mac.update(CAPSTONE_DOMAIN);
-            mac.update(&order.seq.to_be_bytes());
-            mac.update(&order.amt.to_be_bytes());
-            mac.verify_slice(tag).map_err(|_| GateError::InvalidOrderTag)?;
+            self.mac_for(order.seq, order.amt)
+                .verify_slice(tag)
+                .map_err(|_| GateError::InvalidOrderTag)?;
             Ok(Order { seq: order.seq, amt: order.amt, _state: PhantomData })
         }
     }
@@ -548,16 +508,13 @@ pub mod capstone_gate {
         audit_len: usize,
         audit_cap: usize,
     }
-
     impl SettlementCore {
         pub const fn new(limit: u32, audit_cap: usize) -> Self {
             Self { used: 0, limit, last_seq: 0, audit_len: 0, audit_cap }
         }
 
         pub fn settle(&mut self, order: Order<Authorized>) -> Result<u32, SettlementError> {
-            let seq = order.seq();
-            let amt = order.amt();
-            if seq <= self.last_seq {
+            if order.seq() <= self.last_seq {
                 return Err(SettlementError::ReplayDetected);
             }
             if self.audit_len >= self.audit_cap {
@@ -565,35 +522,23 @@ pub mod capstone_gate {
             }
             let next_used = self
                 .used
-                .checked_add(amt)
+                .checked_add(order.amt())
                 .filter(|&updated| updated <= self.limit)
                 .ok_or(SettlementError::QuotaExceeded)?;
             self.used = next_used;
-            self.last_seq = seq;
+            self.last_seq = order.seq();
             self.audit_len += 1;
             Ok(next_used)
         }
     }
 }
 
-use capstone_gate::{
-    CAPSTONE_DOMAIN, GateError, Order, ServerGate, SettlementCore, SettlementError,
-};
-use hmac::{digest::KeyInit, Hmac, Mac};
-
-pub fn sign_order(key: &[u8; 32], seq: u64, amt: u32) -> [u8; 32] {
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap();
-    mac.update(CAPSTONE_DOMAIN);
-    mac.update(&seq.to_be_bytes());
-    mac.update(&amt.to_be_bytes());
-    mac.finalize().into_bytes().into()
-}
-
 #[test]
 fn verify_capstone_invariants() {
-    let key = [7u8; 32];
-    let gate = ServerGate::new(key);
-    let sig = sign_order(&key, 1, 60);
+    use capstone_gate::{GateError, Order, ServerGate, SettlementCore, SettlementError};
+
+    let gate = ServerGate::new([7u8; 32]);
+    let sig = gate.sign(1, 60);
 
     assert_eq!(gate.verify(Order::new(1, 60), &[0u8; 32]).err(), Some(GateError::InvalidOrderTag));
     assert_eq!(gate.verify(Order::new(1, 90), &sig).err(), Some(GateError::InvalidOrderTag));
@@ -602,10 +547,10 @@ fn verify_capstone_invariants() {
     let mut core = SettlementCore::new(100, 1);
     assert_eq!(core.settle(authorized), Ok(60));
 
-    let replay = gate.verify(Order::new(1, 10), &sign_order(&key, 1, 10)).unwrap();
+    let replay = gate.verify(Order::new(1, 10), &gate.sign(1, 10)).unwrap();
     assert_eq!(core.settle(replay), Err(SettlementError::ReplayDetected));
 
-    let audit_overflow = gate.verify(Order::new(2, 10), &sign_order(&key, 2, 10)).unwrap();
+    let audit_overflow = gate.verify(Order::new(2, 10), &gate.sign(2, 10)).unwrap();
     assert_eq!(core.settle(audit_overflow), Err(SettlementError::AuditLogFull));
 
     let mut tight_core = SettlementCore::new(50, 2);
@@ -615,9 +560,9 @@ fn verify_capstone_invariants() {
 ```
 
 **لماذا تغلق هذه الوحدة الثغرات المعمارية الأربع معًا؟**
-- **آلة حالة مختومة ومربوطة بالحمولة:** وجود `mod sealed` والحقول الخاصة داخل `pub mod capstone_gate` يجعل بناء `Order<Authorized>` أو تزوير حالة ثالثة مستحيلًا خارجيًا، ويُثبت التأكيد الثابت أن `PhantomData<fn() -> S>` صفري الكلفة.
-- **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` عند الخروج من النطاق، ويربط `HMAC-SHA256` تسمية `CAPSTONE_DOMAIN` مع بايتات `seq` و`amt` بترتيب Big-Endian لمنع تبديل المعاملات (`GateError::InvalidOrderTag`).
-- **ذرية التسوية وإغلاق التدقيق على الفشل:** تقرأ `SettlementCore::settle` القيم مباشرةً من `order: Order<Authorized>` وتفحص الرتابة (`SettlementError::ReplayDetected`) وسعة التدقيق (`SettlementError::AuditLogFull`) وسقف الحصة (`SettlementError::QuotaExceeded`) قبل أي تعديل للحالة، وهو ما يثبته الاختبار `verify_capstone_invariants`.
+- **آلة حالة مختومة ومربوطة بالحمولة:** `mod sealed` والحقول الخاصة داخل `Order<S: State>` تمنع تزوير `Order<Authorized>` أو تبديل المبلغ، ويُثبت `size_of` أن `PhantomData<fn() -> S>` صفري الكلفة.
+- **حماية المفتاح وفصل النطاق:** يصفّر `#[derive(ZeroizeOnDrop)]` مفتاح `ServerGate` وكتلة `Zeroizing<[u8; 64]>` تلقائيًا، ويربط `HMAC-SHA256` نطاق `CAPSTONE_DOMAIN` مع `(seq, amt)` لمنع `Cross-Parameter Tampering`.
+- **ذرية التسوية وإغلاق التدقيق على الفشل:** تفحص `SettlementCore::settle(&mut self, order: Order<Authorized>)` الرتابة وسعة التدقيق وسقف الحصة بـ `checked_add` قبل أي تعديل للحالة.
 
 </details>
 

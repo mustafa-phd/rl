@@ -470,45 +470,45 @@ pub unsafe fn with_c_u16_samples<R>(
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
 6. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 
-نطبّق أولًا تعريف المقبض المعتم **`OpaqueTimer`** وغلاف **`TimerGuard`** للتحقّق من تحسين الفجوة الصفرية (`NPO`):
+نجمع تعريف المقبض المعتم **`OpaqueTimer`** وغلاف **`TimerGuard`** بتخطيط `#[repr(transparent)]` مع بوابة الفتح المحمية بـ `catch_unwind` والتحرير التلقائي عبر `Drop` في وحدة متماسكة واحدة (التنفيذ المرجعي الكامل في [`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)):
 
 ```rust
-use std::{marker::{PhantomData, PhantomPinned}, mem::size_of, ptr::{self, NonNull}};
+use std::{
+    ffi::c_void,
+    marker::{PhantomData, PhantomPinned},
+    mem::size_of,
+    panic::catch_unwind,
+    ptr::{self, NonNull},
+};
 
 #[repr(C)]
 struct OpaqueTimer {
     _data: [u8; 0],
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
+
 #[repr(transparent)]
 struct TimerGuard(NonNull<OpaqueTimer>);
 
-assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
-assert!(NonNull::new(ptr::null_mut::<OpaqueTimer>()).map(TimerGuard).is_none());
-```
-
-يسقط `PhantomData<(*mut u8, PhantomPinned)>` سمات `Send`/`Sync`/`Unpin` عن `OpaqueTimer`، بينما يمنح `#[repr(transparent)]` حول `NonNull<OpaqueTimer>` تحسين الفجوة الصفرية لـ `Option<TimerGuard>` فيطابق حجم مؤشّر C واحد.
-
-ثم نربط الفتح المقيّد بـ `catch_unwind` والتحرير التلقائي عبر `Drop` (التنفيذ المرجعي الكامل في [`ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)):
-
-```rust
-use std::{panic::catch_unwind, ptr::{self, NonNull}};
-
-extern "C" fn sim_timer_open() -> *mut u32 {
-    catch_unwind(|| Box::into_raw(Box::new(0u32))).unwrap_or(ptr::null_mut())
+extern "C" fn sim_timer_open() -> *mut c_void {
+    catch_unwind(|| Box::into_raw(Box::new(0u32)).cast::<c_void>()).unwrap_or(ptr::null_mut())
 }
-#[repr(transparent)]
-struct TimerGuard(NonNull<u32>);
+
 impl Drop for TimerGuard {
     fn drop(&mut self) {
-        // SAFETY: المقبض مملوك حصريًا من `sim_timer_open` ويُحرَّر مرة واحدة.
-        unsafe { drop(Box::from_raw(self.0.as_ptr())); }
+        // SAFETY: المقبض مملوك حصريًا من `sim_timer_open` ويُحرَّر مرة واحدة كـ `u32`.
+        unsafe { drop(Box::from_raw(self.0.as_ptr().cast::<u32>())); }
     }
 }
-let _timer = NonNull::new(sim_timer_open()).map(TimerGuard).expect("non-null");
+
+assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
+assert!(NonNull::new(ptr::null_mut::<OpaqueTimer>()).map(TimerGuard).is_none());
+let _timer = NonNull::new(sim_timer_open().cast::<OpaqueTimer>())
+    .map(TimerGuard)
+    .expect("non-null");
 ```
 
-يحول `catch_unwind` دون عبور أي ذعر من `sim_timer_open` إلى C (فيعيد `null_mut()` بدلًا من ذلك)، ويضمن `TimerGuard::drop` استعادة الملكية عبر `Box::from_raw` مرةً واحدةً عند الخروج من النطاق.
+يسقط `PhantomData<(*mut u8, PhantomPinned)>` سمات `Send`/`Sync`/`Unpin` عن `OpaqueTimer`، بينما يمنح `#[repr(transparent)]` حول `NonNull<OpaqueTimer>` تحسين الفجوة الصفرية (`NPO`) لـ `Option<TimerGuard>` فيطابق حجم مؤشّر C واحد. ويحول `catch_unwind` دون عبور أي ذعر من `sim_timer_open` إلى C (فيعيد `null_mut()` بدلًا من ذلك)، بينما يضمن `TimerGuard::drop` استعادة الملكية وتحريرها مرةً واحدةً عند الخروج من النطاق.
 
 وفي المقطع التالي نعرض ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`) ونوع الحرف المحمول `c_char`:
 
