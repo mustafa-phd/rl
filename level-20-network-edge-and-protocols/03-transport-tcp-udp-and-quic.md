@@ -2,7 +2,7 @@
 
 عندما تعبر حزمك الإنترنت فوق طبقة العنوان (`IP`)، لا تضمن الشبكة وصولها بالترتيب أو حتى وصولها أصلًا. هنا تتدخل طبقة النقل لتختار بين ثلاث مقايضات هندسية: الموثوقية الصارمة عبر **بروتوكول التحكم في النقل (`TCP`)**، أو الخفّة بلا حالة عبر **بروتوكول حزم البيانات الخفيف (`UDP`)**، أو النقل المشفّر متعدد التدفقات فوق `UDP` عبر **بروتوكول النقل السريع (`QUIC` — `RFC 9000`)**.
 
-**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← تحصين آلة حالة `TCP` بالحالة النوعية المختومة ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين (وهجرة `QUIC` المختومة).
+**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← انتقالات مصافحة TCP ومقاومة الإجهاض ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين (`tcp_fsm` و`quic_migration`).
 
 ## البوابة الأولى: المصافحة الثلاثية لـ `TCP`
 
@@ -106,86 +106,76 @@ println!("in_time_wait={still_waiting} ack_valid={ack_valid} ack_forged={ack_for
 
 ---
 
-## 4. تحصين آلة حالة `TCP` بالحالة النوعية: منع الانتقالات غير الصالحة وإجهاض المصافحة
+## 4. انتقالات مصافحة `TCP` بالملكية: منع القفز غير الصالح وإجهاض المصافحة
 
 **المشكلة:** بعد أن تعرّفنا على دورة حياة `TCP` الكاملة من المصافحة الثلاثية وحتى `TIME_WAIT`، كيف نمنع الشيفرة من استدعاء انتقالات الحالة بترتيب خاطئ، أو حمل حقول وهمية قبل وجودها، أو إسقاط اتصال نصف مفتوح بسبب حزمة `ACK` منتحَلة؟
 
 **التشبيه:** الأمر يشبه بطاقة عبور مختومة تتبدّل عند كل بوابة أمنية: لا يمكنك دخول قاعة المغادرة قبل ختم الجوازات، ولا يمكن لحارس البوابة تمزيق بطاقتك لمجرد أن شخصًا غريبًا صاح برقم رحلة خاطئ من خارج الصف.
 
-**أين ينكسر التشبيه:** في التصميم التقليدي، يُمثَّل اتصال `TCP` ببنية واحدة تحتوي على تعداد حالة وقت التشغيل وحقل `next_expected_client_seq: u32` يُهيَّأ بقيمة وهمية `0` في حالة `Listen`. لحلّ ذلك عند **وقت الترجمة**، نطبّق **نمط الحالة النوعية المختومة (`Sealed Typestate`)** في وحدة واحدة متكاملة `mod tcp_fsm`:
-1. نُعرّف وحدة خاصة `mod sealed` تحتوي على `pub trait Sealed {}` ونجعل `pub trait TcpState: sealed::Sealed {}` ترث منها كي يستحيل على أي شيفرة خارجية تزوير حالة جديدة.
-2. نجعل كل مرحلة نوعًا مستقلًا بحقول خاصة: `Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بلا أي حقول وهمية، بينما تحمل `SynReceived(u32)` وحدها رقم التتابع المتوقَّع من العميل لأن هذا الرقم لا يوجد أصلًا قبل استلام `SYN`؛ ويُثبّت الباني `TcpConnection::listen(server_isn, recv_window)` كلًا من رقم التتابع الابتدائي للخادم ونافذة الاستقبال المعلَنة (`rwnd: u16`) منذ لحظة الاستماع كي يحمل كل انتقال لاحق ميزانية التحكم في التدفّق دون نسيان.
-3. تستهلك الدوال الانتقالية `self` بالملكية، وتعيد `on_handshake_ack` الزوج `Err((self, TransportError::SequenceMismatch))` عند عدم تطابق رقم التتابع أو الإقرار وفق `RFC 9293` §3.10.7.3 حتى لا يتمكن مهاجم خارج المسار من إجهاض المصافحة الجارية بحزمة `ACK` مزوّرة.
+**أين ينكسر التشبيه:** في التصميم التقليدي، يُمثَّل اتصال `TCP` ببنية واحدة تحتوي على تعداد حالة وقت التشغيل وحقل `expected_client_seq: u32` يُهيَّأ بقيمة وهمية `0` في حالة `Listen`.
 
-> **ملاحظة معيارية (`RFC 9293` §3.3.2):** يبسّط هذا النموذج مرحلة الإغلاق بالانتقال المباشر من `Established` إلى `TimeWait` دون تفصيل الحالات الوسيطة (`FIN_WAIT_1` و`FIN_WAIT_2` و`CLOSING`) للتركيز على انضباط المصافحة وتصريف `TIME_WAIT`.
+في Rust نعزل المراحل داخل وحدة `mod tcp_handshake` بحقول خاصة بحيث يستهلك كل انتقال `self` بالملكية: لا يحمل `TcpListen` أي رقم عميل وهمي، ويحمل `TcpSynReceived` وحده رقم التتابع المتوقَّع، بينما تعيد `on_handshake_ack` الزوج `Err((self, TcpHandshakeError::SequenceMismatch))` وفق `RFC 9293` §3.10.7.3 حتى لا يُجهِض مهاجم خارج المسار المصافحة الجارية:
 
 ```rust
-mod tcp_fsm {
-    mod sealed { pub trait Sealed {} }
-    pub trait TcpState: sealed::Sealed {}
-    pub struct Listen(());
-    pub struct SynReceived(u32);
-    pub struct Established(());
-    pub struct TimeWait(());
-    pub struct Closed(());
-    impl sealed::Sealed for Listen {}
-    impl sealed::Sealed for SynReceived {}
-    impl sealed::Sealed for Established {}
-    impl sealed::Sealed for TimeWait {}
-    impl sealed::Sealed for Closed {}
-    impl<T: sealed::Sealed> TcpState for T {}
+mod tcp_handshake {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TransportError { SequenceMismatch }
-    pub struct TcpConnection<S: TcpState>((u32, u16), S);
-    impl TcpConnection<Listen> {
-        pub const fn listen(server_isn: u32, recv_window: u16) -> Self {
-            Self((server_isn, recv_window), Listen(()))
+    pub enum TcpHandshakeError {
+        SequenceMismatch,
+    }
+    pub struct TcpListen {
+        server_isn: u32,
+    }
+    pub struct TcpSynReceived {
+        server_isn: u32,
+        expected_client_seq: u32,
+    }
+    pub struct TcpEstablished {
+        server_isn: u32,
+    }
+
+    impl TcpListen {
+        pub const fn new(server_isn: u32) -> Self {
+            Self { server_isn }
         }
-        pub const fn on_syn(self, client_isn: u32) -> (TcpConnection<SynReceived>, (u32, u32)) {
+        pub const fn on_syn(self, client_isn: u32) -> (TcpSynReceived, (u32, u32)) {
             let ack = client_isn.wrapping_add(1);
-            (TcpConnection(self.0, SynReceived(ack)), (self.0.0, ack))
+            let next = TcpSynReceived { server_isn: self.server_isn, expected_client_seq: ack };
+            (next, (self.server_isn, ack))
         }
     }
-    impl TcpConnection<SynReceived> {
-        pub const fn next_expected_client_seq(&self) -> u32 {
-            self.1.0
-        }
+
+    impl TcpSynReceived {
         pub fn on_handshake_ack(
             self, client_seq: u32, client_ack: u32,
-        ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TransportError)> {
-            if client_seq != self.1.0 || client_ack != self.0.0.wrapping_add(1) {
-                return Err((self, TransportError::SequenceMismatch));
+        ) -> Result<TcpEstablished, (Self, TcpHandshakeError)> {
+            let bad_ack = client_ack != self.server_isn.wrapping_add(1);
+            if client_seq != self.expected_client_seq || bad_ack {
+                return Err((self, TcpHandshakeError::SequenceMismatch));
             }
-            Ok(TcpConnection(self.0, Established(())))
+            Ok(TcpEstablished { server_isn: self.server_isn })
         }
     }
-    impl TcpConnection<Established> {
-        pub const fn enter_time_wait(self) -> TcpConnection<TimeWait> {
-            TcpConnection(self.0, TimeWait(()))
-        }
-    }
-    impl TcpConnection<TimeWait> {
-        pub const fn expire_time_wait(self) -> TcpConnection<Closed> {
-            TcpConnection(self.0, Closed(()))
+
+    impl TcpEstablished {
+        pub const fn server_isn(&self) -> u32 {
+            self.server_isn
         }
     }
 }
-let listener = tcp_fsm::TcpConnection::listen(5_000, 65_535);
-let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
+
+let (syn_rcvd, syn_ack) = tcp_handshake::TcpListen::new(5_000).on_syn(1_000);
 let (syn_rcvd, spoof_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
-let seq = syn_rcvd.next_expected_client_seq();
-let est = syn_rcvd.on_handshake_ack(seq, 5_001).ok().unwrap();
-let _closed = est.enter_time_wait().expire_time_wait();
-println!("syn_ack={syn_ack:?} seq={seq} err={spoof_err:?}");
-// syn_ack=(5000, 1001) seq=1001 err=SequenceMismatch
+let est = syn_rcvd.on_handshake_ack(1_001, 5_001).ok().unwrap();
+println!("syn_ack={syn_ack:?} err={spoof_err:?} est_isn={}", est.server_isn());
+// syn_ack=(5000, 1001) err=SequenceMismatch est_isn=5000
 ```
 
 **لماذا يحمي هذا التصميم من الانتقالات غير الصالحة ومن هجمات إجهاض المصافحة؟**
-بمجرد استدعاء `listener.on_syn(1_000)` تُستهلك قيمة `TcpConnection<Listen>` وتتحول إلى `TcpConnection<SynReceived>`؛ فلا يمكن القفز مباشرةً إلى `enter_time_wait()` أو قراءة `next_expected_client_seq()` قبل وصول `SYN`.
+بمجرد استدعاء `on_syn(1_000)` تُستهلك قيمة `TcpListen` وتتحول إلى `TcpSynReceived`؛ فلا يمكن الوصول إلى `TcpEstablished` قبل إتمام المصافحة، وعند وصول حزمة `ACK` منتحَلة يعود المقبض سليمًا داخل `Err((syn_rcvd, SequenceMismatch))` ليكمل المصافحة فور وصول الإقرار الحقيقي.
 
-وعند وصول حزمة `ACK` منتحَلة، يعود مقبض `TcpConnection<SynReceived>` سليمًا داخل `Err((syn_rcvd, SequenceMismatch))` ليكمل المصافحة فور وصول الإقرار الحقيقي.
+ولرؤية التحصين الإنتاجي الكامل بوحدة الحالة النوعية المختومة `mod tcp_fsm` (مع `mod sealed` ونافذة الاستقبال `rwnd` ومسار `TimeWait` ← `Closed`)، راجع القسم الاختياري في **ملحق التحصين الإنتاجي** آخر الدرس.
 
-ستجد التنفيذ المرجعي الكامل لـ `TcpConnection` و`TcpState` في [`examples/level-20-network-edge/src/transport/tcp.rs`](../examples/level-20-network-edge/src/transport/tcp.rs).
+وستجد التنفيذ المرجعي الكامل لـ `TcpConnection` و`TcpState` في [`examples/level-20-network-edge/src/transport/tcp.rs`](../examples/level-20-network-edge/src/transport/tcp.rs).
 
 ---
 
@@ -412,6 +402,79 @@ println!(
 - **حماية `UDP` وهجرة `QUIC`:** افرض سقف التضخيم `3x` ورمز `Retry` مصادَقًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)**، وأبقِ التبديل الداخلي للمسار خاصًا مع مقارنة رمز التحدي والاستجابة ومعرّف الاتصال بزمن ثابت.
 - **عزل `0-RTT` ومنع الإعادة الرتيب:** امنع `0-RTT` عن كل نقطة نهاية تغيّر الحالة، ووسم الطلبات المبكرة بترويسة `Early-Data: 1` (`RFC 8470`) لرفضها بـ `425 Too Early`، واحمِ سجل منع الإعادة من تراجع ساعة النظام بعلامة مائية رتيبة غير متناقصة.
 - **ضبط `TIME_WAIT` والازدحام:** تجنّب تعطيل `TIME_WAIT` عشوائيًا، واستخدم `BBR` أو `CUBIC` (`RFC 9438`) مع مراقبة نسب إعادة الإرسال والكمون المئيني (`p99`).
+
+### تحصين إنتاجي (اختياري): آلة حالة `TCP` بالحالة النوعية المختومة (`tcp_fsm`)
+
+امتدادًا لانتقالات المصافحة بالملكية في القسم 4، نطبّق في الإنتاج **نمط الحالة النوعية المختومة (`Sealed Typestate`)** داخل وحدة متكاملة `mod tcp_fsm` تحجب السمة `TcpState` عبر `mod sealed` كي يستحيل على أي شيفرة خارجية تزوير حالة جديدة.
+
+تكون كل مرحلة نوعًا مستقلًا بحقول خاصة (`Listen(())` و`Established(())` و`TimeWait(())` و`Closed(())` بينما تحمل `SynReceived(u32)` وحدها رقم التتابع المتوقَّع من العميل)، مع تثبيت `server_isn` ونافذة الاستقبال `rwnd: u16` منذ لحظة `TcpConnection::listen`.
+
+> **ملاحظة معيارية (`RFC 9293` §3.3.2):** يبسّط هذا النموذج مرحلة الإغلاق بالانتقال المباشر من `Established` إلى `TimeWait` دون تفصيل الحالات الوسيطة (`FIN_WAIT_1` و`FIN_WAIT_2` و`CLOSING`) للتركيز على انضباط المصافحة وتصريف `TIME_WAIT`.
+
+```rust
+mod tcp_fsm {
+    mod sealed { pub trait Sealed {} }
+    pub trait TcpState: sealed::Sealed {}
+    pub struct Listen(());
+    pub struct SynReceived(u32);
+    pub struct Established(());
+    pub struct TimeWait(());
+    pub struct Closed(());
+    impl sealed::Sealed for Listen {}
+    impl sealed::Sealed for SynReceived {}
+    impl sealed::Sealed for Established {}
+    impl sealed::Sealed for TimeWait {}
+    impl sealed::Sealed for Closed {}
+    impl<T: sealed::Sealed> TcpState for T {}
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TransportError { SequenceMismatch }
+    pub struct TcpConnection<S: TcpState>((u32, u16), S);
+    impl TcpConnection<Listen> {
+        pub const fn listen(server_isn: u32, recv_window: u16) -> Self {
+            Self((server_isn, recv_window), Listen(()))
+        }
+        pub const fn on_syn(self, client_isn: u32) -> (TcpConnection<SynReceived>, (u32, u32)) {
+            let ack = client_isn.wrapping_add(1);
+            (TcpConnection(self.0, SynReceived(ack)), (self.0.0, ack))
+        }
+    }
+    impl TcpConnection<SynReceived> {
+        pub const fn next_expected_client_seq(&self) -> u32 {
+            self.1.0
+        }
+        pub fn on_handshake_ack(
+            self, client_seq: u32, client_ack: u32,
+        ) -> Result<TcpConnection<Established>, (TcpConnection<SynReceived>, TransportError)> {
+            if client_seq != self.1.0 || client_ack != self.0.0.wrapping_add(1) {
+                return Err((self, TransportError::SequenceMismatch));
+            }
+            Ok(TcpConnection(self.0, Established(())))
+        }
+    }
+    impl TcpConnection<Established> {
+        pub const fn enter_time_wait(self) -> TcpConnection<TimeWait> {
+            TcpConnection(self.0, TimeWait(()))
+        }
+    }
+    impl TcpConnection<TimeWait> {
+        pub const fn expire_time_wait(self) -> TcpConnection<Closed> {
+            TcpConnection(self.0, Closed(()))
+        }
+    }
+}
+let listener = tcp_fsm::TcpConnection::listen(5_000, 65_535);
+let (syn_rcvd, syn_ack) = listener.on_syn(1_000);
+let (syn_rcvd, spoof_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
+let seq = syn_rcvd.next_expected_client_seq();
+let est = syn_rcvd.on_handshake_ack(seq, 5_001).ok().unwrap();
+let _closed = est.enter_time_wait().expire_time_wait();
+println!("syn_ack={syn_ack:?} seq={seq} err={spoof_err:?}");
+// syn_ack=(5000, 1001) seq=1001 err=SequenceMismatch
+```
+
+هنا يستحيل على أي شيفرة خارجية تزوير حالة `TcpState` جديدة أو القفز إلى `enter_time_wait()` قبل وصول `SYN`، كما يعود `TcpConnection<SynReceived>` سليمًا عند وصول حزمة `ACK` منتحَلة.
+
+ويطابق هذا النموذج التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/tcp.rs`](../examples/level-20-network-edge/src/transport/tcp.rs).
 
 ### تحصين إنتاجي (اختياري): هجرة مسار `QUIC` بالحالة النوعية المختومة (`quic_migration`)
 

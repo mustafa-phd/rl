@@ -160,34 +160,22 @@ println!("logs_prefix_count={count}");
 
 لكن الفضاء المسطّح وحده لا يحمي خادم الحافة من استنزاف الذاكرة (`OOM DoS`): إذا سمح المخزن لمهاجم برفع أجزاء غير محدودة الحجم أو فتح عشرات عمليات الرفع متعددة الأجزاء وتركها معلّقة عند حدوث خطأ مبكر عبر `?` أو ذعر، امتلأت الذاكرة بسرعة.
 
-لإغلاق هاتين الثغرتين معًا، يجمع التصميم في [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) بين طبقتين:
-1. **سقوف صريحة لحجم الكائنات والدلو (`S3BucketStore::with_object_byte_limits`):** بدل الاكتفاء بعدد الكائنات فقط، تفرض الدالة البانية سقوفًا واضحة بالبايت لكل جزء وللرفع المتعدد وللكائن الواحد (بقيمة افتراضية **`DEFAULT_S3_MAX_OBJECT_BYTES = 32 * 1024 * 1024`** أي `32 MiB`) ولإجمالي بايتات الدلو، فتُرفض أي حمولة متجاوزة قبل تخزينها كنسخة **`S3ObjectVersion`**.
-2. **حارس تخصيص الموارد المرتبط بعمر الكائن (`RAII`) عبر `MultipartUploadGuard`:** تعيد `S3BucketStore::begin_multipart` حارسًا يطبّق `Drop` لتحرير الفتحة عند الخروج المبكر. وتستلم **`MultipartUploadGuard::upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)`** رقم جزء غير صفري وملكية البايتات (`Vec<u8>`) لنقلها مباشرةً بلا `clone()` إضافي.
+لإغلاق هاتين الثغرتين معًا، يجمع التصميم المرجعي بين طبقتين متكاملتين:
+1. **سقوف صريحة لحجم الكائنات والدلو (`S3BucketStore::with_object_byte_limits`):** تفرض الدالة البانية في [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) سقوفًا بالبايت لكل جزء وللرفع المتعدد وللكائن الواحد ولإجمالي الدلو قبل تخزين أي نسخة **`S3ObjectVersion`**، وتعتمد على الثابت الخاص **`DEFAULT_S3_MAX_OBJECT_BYTES = 32 * 1024 * 1024`** (`32 MiB`) في [`cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs).
+2. **حارس تخصيص الموارد المرتبط بعمر الكائن (RAII) عبر `MultipartUploadGuard`:** تعيد `S3BucketStore::begin_multipart` في [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) حارسًا يطبّق `Drop` لتحرير الفتحة عند الخروج المبكر. وتستلم **`MultipartUploadGuard::upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)`** رقم جزء غير صفري وملكية البايتات (`Vec<u8>`) لنقلها مباشرةً بلا `clone()` إضافي.
 
-نبدأ بضبط سقوف البايتات في المخزن `S3BucketStore::with_object_byte_limits` مع الثابت الافتراضي `DEFAULT_S3_MAX_OBJECT_BYTES`:
+نبدأ بنموذج مركّز لضبط سقوف البايتات النشطة (سقف الجزء وسقف الكائن) مع الثابت الافتراضي `DEFAULT_S3_MAX_OBJECT_BYTES` (بينما توسّعه الدالة البانية الإنتاجية في المرجع بإعدادات اسم الدلو وسقوف العدد والوصول العام):
 
 ```rust
 const DEFAULT_S3_MAX_OBJECT_BYTES: usize = 32 * 1024 * 1024;
 
-struct S3BucketStore {
+struct S3ByteLimits {
     max_part_bytes: usize,
     max_object_bytes: usize,
 }
 
-impl S3BucketStore {
-    #[allow(clippy::too_many_arguments)]
-    fn with_object_byte_limits(
-        _bucket_name: &str,
-        _public_access_blocked: bool,
-        _max_objects: usize,
-        _max_versions_per_key: usize,
-        _max_multipart_uploads: usize,
-        _max_parts_per_upload: usize,
-        max_part_bytes: usize,
-        _max_multipart_total_bytes: usize,
-        max_object_bytes: usize,
-        _max_total_bytes: usize,
-    ) -> Self {
+impl S3ByteLimits {
+    fn new(max_part_bytes: usize, max_object_bytes: usize) -> Self {
         Self {
             max_part_bytes: max_part_bytes.max(1),
             max_object_bytes: max_object_bytes.max(1),
@@ -195,11 +183,9 @@ impl S3BucketStore {
     }
 }
 
-let bucket = S3BucketStore::with_object_byte_limits(
-    "edge-assets", true, 64, 4, 8, 16, 1_024, 4_096, DEFAULT_S3_MAX_OBJECT_BYTES, 64 * 1024 * 1024,
-);
-assert_eq!(bucket.max_part_bytes, 1_024);
-assert_eq!(bucket.max_object_bytes, DEFAULT_S3_MAX_OBJECT_BYTES);
+let limits = S3ByteLimits::new(1_024, DEFAULT_S3_MAX_OBJECT_BYTES);
+println!("max_part={} max_object={}", limits.max_part_bytes, limits.max_object_bytes);
+// max_part=1024 max_object=33554432
 ```
 
 **لماذا نفصل سقف الجزء (`max_part_bytes`) عن سقف الكائن (`max_object_bytes`) عند بناء المخزن؟**
@@ -226,7 +212,8 @@ let mut active_multiparts = 0usize;
     let _leaked_guard = MultipartSlotGuard { active_multiparts: Some(&mut active_multiparts) };
     // خروج مبكر دون complete(): يحرّر Drop الفتحة تلقائيًا
 }
-assert_eq!(active_multiparts, 0);
+println!("active_multiparts={active_multiparts}");
+// active_multiparts=0
 ```
 
 لماذا نستخدم `Option<&'a mut usize>` داخل الحارس؟ لأن استدعاء `.take()` عند `complete(self)` ينزع المرجع قبل تشغيل `Drop` فلا يُنقَص العدّاد مرتين، بينما يُحفظ التنظيف الحتمي عند أي خطأ أو ذعر.

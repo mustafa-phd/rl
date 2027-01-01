@@ -170,7 +170,7 @@ println!("qos0={qos0_packets} qos1={qos1_packets} qos2={qos2_packets}");
 **لماذا نُقصر `QoS 2` على الأوامر الحرجة فقط؟**
 يرتفع عدد الحزم من حزمة واحدة (`PUBLISH`) في `QoS 0` إلى حزمتين (`PUBLISH` + `PUBACK`) في `QoS 1` ثم إلى `4` حزم في `QoS 2` مع الاحتفاظ بحالة الجلسة حتى اكتمال `PUBCOMP`.
 
-ولذلك يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) لحماية ذاكرة الوسيط، ويفحص مهلة الصلاحية عبر `FutureDeadline::after` قبل تحديث الساعة الرتيبة؛ فإذا فاضت المهلة فوق `u64::MAX` أو كانت صفرًا يرفض العملية بفشل مغلق عبر `RpcMqttError::ClockOverflow` دون إفساد الساعة أو إسقاط الرسائل النشطة.
+ولذلك يقيّد [`MqttQosTracker`](../examples/level-20-network-edge/src/rpc_mqtt.rs) عدد الرسائل قيد العبور عبر [`ttl-store`](../examples/ttl-store/) لحماية ذاكرة الوسيط، ويفحص مهلة الصلاحية بعلامة مائية مرحلية عبر `self.clock.stage(now_secs).try_deadline(ttl_secs)` قبل تثبيت الساعة الرتيبة؛ فإذا فاضت المهلة فوق `u64::MAX` أو كانت صفرًا يرفض العملية بفشل مغلق عبر `RpcMqttError::ClockOverflow` دون تقديم الساعة أو إسقاط الرسائل النشطة.
 
 ---
 

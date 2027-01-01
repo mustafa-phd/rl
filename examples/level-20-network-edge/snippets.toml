@@ -26,6 +26,14 @@ wrapper = "module_and_run_from"
 run_from = "let brotli_key ="
 
 [[snippet]]
+module = "l203_tcp_handshake_core"
+lesson = "03-transport-tcp-udp-and-quic.md"
+needles = ["mod tcp_handshake {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let (syn_rcvd, syn_ack) ="
+
+[[snippet]]
 module = "l203_tcp_fsm"
 lesson = "03-transport-tcp-udp-and-quic.md"
 needles = ["mod tcp_fsm {"]
@@ -403,7 +411,7 @@ module = "l208_s3_byte_limits"
 lesson = "08-cloud-edge-queues-workflows-and-s3.md"
 needles = ["const DEFAULT_S3_MAX_OBJECT_BYTES:"]
 wrapper = "run_fn_return"
-return_expr = "(bucket.max_part_bytes, bucket.max_object_bytes)"
+return_expr = "(limits.max_part_bytes, limits.max_object_bytes)"
 return_ty = "(usize, usize)"
 
 [[snippet]]

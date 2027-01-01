@@ -62,6 +62,23 @@ fn l202_extracted_accepts_brotli_enforces_rfc9110_qvalue_grammar() {
 }
 
 #[test]
+fn l203_extracted_tcp_handshake_core_enforces_transitions_and_recovers_on_mismatch() {
+    use l203_tcp_handshake_core::tcp_handshake::{TcpHandshakeError, TcpListen};
+
+    l203_tcp_handshake_core::run();
+    let (syn_rcvd, syn_ack) = TcpListen::new(5_000).on_syn(1_000);
+    assert_eq!(syn_ack, (5_000, 1_001));
+
+    let (syn_rcvd, seq_err) = syn_rcvd.on_handshake_ack(9_999, 5_001).err().unwrap();
+    assert_eq!(seq_err, TcpHandshakeError::SequenceMismatch);
+    let (syn_rcvd, ack_err) = syn_rcvd.on_handshake_ack(1_001, 9_999).err().unwrap();
+    assert_eq!(ack_err, TcpHandshakeError::SequenceMismatch);
+
+    let established = syn_rcvd.on_handshake_ack(1_001, 5_001).ok().unwrap();
+    assert_eq!(established.server_isn(), 5_000);
+}
+
+#[test]
 fn l203_extracted_tcp_fsm_enforces_transitions_and_recovers_on_mismatch() {
     use l203_tcp_fsm::tcp_fsm::{TcpConnection, TransportError};
 

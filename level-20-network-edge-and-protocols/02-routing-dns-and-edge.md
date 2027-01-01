@@ -165,7 +165,9 @@ println!("ok={ok} expired={expired}");
 **لماذا يُفحص إطار صلاحية `RRSIG` قبل التحقق التشفيري؟**
 رفض التوقيعات المنتهية أو السابقة لأوانها مبكرًا يمنع هجمات إعادة تشغيل سجلات قديمة موقّعة، ويعيد فشل أي حلقة في السلسلة حالة فشل الخادم (`SERVFAIL`) بدل تسليم عنوان مزوّر.
 
-ويربط التنفيذ المرجعي في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق القياسي من مفاتيح التوقيع عبر `CanonicalEd25519Key` في [`token-primitives`](../examples/token-primitives/).
+ويقع التنفيذ المرجعي لسلسلة ثقة DNSSEC في [`examples/level-20-network-edge/src/tls_pqc_tunnels/dnssec.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels/dnssec.rs) ويُعاد تصديره في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs).
+
+ويربط هذا التنفيذ فحص النافذة بالتحقق ثابت الزمن عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق القياسي من مفاتيح التوقيع عبر `CanonicalEd25519Key` في [`token-primitives`](../examples/token-primitives/).
 
 ---
 
