@@ -24,12 +24,12 @@ use std::ptr::NonNull;
 /// struct AlignedNode(u64);
 ///
 /// let node = AlignedNode(0xCAFE);
-/// let tagged = TaggedPtr::new(NonNull::from(&node), 0b101);
+/// let tagged = TaggedPtr::try_new(NonNull::from(&node), 0b101).unwrap();
 /// assert_eq!(tagged.tag(), 0b101);
 /// // SAFETY: `node` حيّ طوال تنفيذ الإغلاق ولا توجد كتابة متزامنة عليه.
 /// assert_eq!(unsafe { tagged.with_ref(|n| n.0) }, 0xCAFE);
 ///
-/// let retagged = tagged.with_tag(0b010);
+/// let retagged = tagged.try_with_tag(0b010).unwrap();
 /// assert_eq!(retagged.tag(), 0b010);
 /// // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بنفس الـ Provenance الأصلي.
 /// assert_eq!(unsafe { retagged.with_ref(|n| n.0) }, 0xCAFE);
@@ -43,7 +43,7 @@ use std::ptr::NonNull;
 /// use level_07_unsafe_miri::TaggedPtr;
 ///
 /// let byte: u8 = 1;
-/// let _ = TaggedPtr::new(NonNull::from(&byte), 0);
+/// let _ = TaggedPtr::try_new(NonNull::from(&byte), 0);
 /// ```
 pub struct TaggedPtr<T> {
     ptr: NonNull<T>,
@@ -133,24 +133,6 @@ impl<T> TaggedPtr<T> {
         Ok(Self { ptr })
     }
 
-    /// بناء مؤشر موسوم من [`NonNull<T>`] محاذٍ ووسم يقع ضمن [`Self::tag_mask`].
-    ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `tag` القناع المتاح، أو إذا لم يكن عنوان `target` محاذيًا لمحاذاة `T`.
-    /// (أما محاذاة `T < 2` فتُرفض في وقت الترجمة).
-    pub fn new(target: NonNull<T>, tag: usize) -> Self {
-        Self::try_new(target, tag).unwrap_or_else(|err| match err {
-            TaggedPtrError::TagOverflow => panic!(
-                "tag ({tag:#x}) exceeds available alignment bits ({:#x})",
-                Self::tag_mask()
-            ),
-            TaggedPtrError::UnalignedPointer => panic!(
-                "target pointer must be aligned to {} bytes",
-                mem::align_of::<T>()
-            ),
-        })
-    }
-
     /// استخراج بتّات الوسم دون كشف Provenance (عبر `ptr::addr`).
     pub fn tag(self) -> usize {
         self.ptr.as_ptr().addr() & Self::tag_mask()
@@ -170,23 +152,6 @@ impl<T> TaggedPtr<T> {
             NonZeroUsize::new(base_addr | new_tag).ok_or(TaggedPtrError::UnalignedPointer)?;
         Ok(Self {
             ptr: self.ptr.with_addr(updated),
-        })
-    }
-
-    /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
-    ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
-    pub fn with_tag(self, new_tag: usize) -> Self {
-        self.try_with_tag(new_tag).unwrap_or_else(|err| match err {
-            TaggedPtrError::TagOverflow => panic!(
-                "tag ({new_tag:#x}) exceeds available alignment bits ({:#x})",
-                Self::tag_mask()
-            ),
-            TaggedPtrError::UnalignedPointer => panic!(
-                "tagged pointer base address must be non-zero and aligned to {} bytes",
-                mem::align_of::<T>()
-            ),
         })
     }
 
@@ -212,7 +177,7 @@ impl<T> TaggedPtr<T> {
     /// use level_07_unsafe_miri::TaggedPtr;
     ///
     /// let value: u64 = 7;
-    /// let tagged = TaggedPtr::new(NonNull::from(&value), 0b010);
+    /// let tagged = TaggedPtr::try_new(NonNull::from(&value), 0b010).unwrap();
     /// let mut leaked: Option<&u64> = None;
     /// // SAFETY: `value` حيّ طوال الاستدعاء.
     /// unsafe {
@@ -243,12 +208,12 @@ impl<T> TaggedPtr<T> {
 /// struct AlignedNode(u64);
 ///
 /// let node = AlignedNode(0xCAFE);
-/// let tagged = TaggedRef::from_ref(&node, 0b101);
+/// let tagged = TaggedRef::try_from_ref(&node, 0b101).unwrap();
 /// assert_eq!(tagged.tag(), 0b101);
 /// assert_eq!(tagged.as_ref().0, 0xCAFE);
 /// assert_eq!(tagged.0, 0xCAFE);
 ///
-/// let retagged = tagged.with_tag(0b010);
+/// let retagged = tagged.try_with_tag(0b010).unwrap();
 /// assert_eq!(retagged.tag(), 0b010);
 /// assert_eq!(retagged.0, 0xCAFE);
 /// ```
@@ -260,7 +225,7 @@ impl<T> TaggedPtr<T> {
 ///
 /// let dangling = {
 ///     let local: u64 = 42;
-///     TaggedRef::from_ref(&local, 0b101)
+///     TaggedRef::try_from_ref(&local, 0b101).unwrap()
 /// };
 /// let _ = *dangling;
 /// ```
@@ -272,7 +237,7 @@ impl<T> TaggedPtr<T> {
 /// use level_07_unsafe_miri::TaggedRef;
 ///
 /// let byte: u8 = 1;
-/// let _ = TaggedRef::from_ref(&byte, 0);
+/// let _ = TaggedRef::try_from_ref(&byte, 0);
 /// ```
 ///
 /// لا يحقق `TaggedRef<'_, T>` السمة `Send` عندما يكون `T: !Sync` (مثل `Cell<u64>`):
@@ -341,17 +306,6 @@ impl<'a, T> TaggedRef<'a, T> {
         })
     }
 
-    /// بناء مرجع موسوم من `&'a T` ووسم يقع ضمن [`Self::tag_mask`].
-    ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `tag` القناع [`Self::tag_mask`].
-    pub fn from_ref(target: &'a T, tag: usize) -> Self {
-        Self {
-            inner: TaggedPtr::new(NonNull::from(target), tag),
-            _marker: PhantomData,
-        }
-    }
-
     /// استخراج بتّات الوسم دون كشف Provenance (عبر `ptr::addr`).
     pub fn tag(self) -> usize {
         self.inner.tag()
@@ -365,17 +319,6 @@ impl<'a, T> TaggedRef<'a, T> {
             inner: self.inner.try_with_tag(new_tag)?,
             _marker: PhantomData,
         })
-    }
-
-    /// تحديث بتّات الوسم مع الحفاظ على مدة الصلاحية `'a` و Provenance الأصلي.
-    ///
-    /// # Panics
-    /// يطلق ذعرًا إذا تجاوز `new_tag` القناع [`Self::tag_mask`].
-    pub fn with_tag(self, new_tag: usize) -> Self {
-        Self {
-            inner: self.inner.with_tag(new_tag),
-            _marker: PhantomData,
-        }
     }
 
     /// استعادة المرجع المشترك `&'a T` بأمان دون الحاجة لكتلة `unsafe` عند المستدعي.

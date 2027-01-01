@@ -50,7 +50,9 @@ println!("safe={safe} no_key={unsafe_no_key} expired={expired}");
 ```
 
 **لماذا نشترط العناصر الثلاثة معًا قبل إعادة المحاولة؟**
-إعادة الإرسال تكون آمنة فقط عند اجتماع ثلاثة شروط: خطأ عابر مثل `Unavailable` (لا خطأ منطقي مثل `PermissionDenied`)، ومفتاح عدم تكرار غير فارغ يمنع مضاعفة الأثر الجانبي، وبقاء ميزانية زمنية (`remaining_ms > 0`). وينفّذ [`GrpcEnvelope`](../examples/level-20-network-edge/src/rpc_mqtt.rs) حساب الميزانية المتبقية وقرار إعادة المحاولة الآمن.
+إعادة الإرسال تكون آمنة فقط عند اجتماع ثلاثة شروط: خطأ عابر مثل `Unavailable` (لا خطأ منطقي مثل `PermissionDenied`)، ومفتاح عدم تكرار غير فارغ يمنع مضاعفة الأثر الجانبي، وبقاء ميزانية زمنية (`remaining_ms > 0`).
+
+في التطبيق المرجعي [`GrpcEnvelope`](../examples/level-20-network-edge/src/rpc_mqtt/grpc.rs)، تُحفظ الحقول الأربعة خاصّة وتُبنى حصريًا عبر `GrpcEnvelope::try_new` الذي يرفض اسم الطريقة الفارغ ومفتاح عدم التكرار الخالي أو المكوّن من مسافات وتجاوز سقف الحمولة الافتراضي `MAX_GRPC_PAYLOAD_BYTES`، مع دوال قراءة فقط (`service_method()`، `deadline_ms()`، `idempotency_key()`، `payload()`)، فلا يمكن تجاوز ثوابت إعادة المحاولة بعد البناء.
 
 ---
 

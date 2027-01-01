@@ -42,7 +42,7 @@ fn crate_root_public_api_tagged_ptr_and_tagged_ref() {
     struct Item(u64);
 
     let item = Item(0xABCD);
-    let tagged = TaggedPtr::new(NonNull::from(&item), 0b101);
+    let tagged = TaggedPtr::try_new(NonNull::from(&item), 0b101).expect("valid tag");
     assert_eq!(tagged.tag(), 0b101);
     // SAFETY: `item` is alive and unaliased for the duration of the closure.
     assert_eq!(unsafe { tagged.with_ref(|x| x.0) }, 0xABCD);
@@ -50,7 +50,7 @@ fn crate_root_public_api_tagged_ptr_and_tagged_ref() {
     let overflow = TaggedPtr::try_new(NonNull::from(&item), TaggedPtr::<Item>::tag_mask() + 1);
     assert_eq!(overflow, Err(TaggedPtrError::TagOverflow));
 
-    let tref = TaggedRef::from_ref(&item, 0b011);
+    let tref = TaggedRef::try_from_ref(&item, 0b011).expect("valid tag");
     assert_eq!(tref.tag(), 0b011);
     assert_eq!(tref.as_ref().0, 0xABCD);
     assert_eq!(tref.0, 0xABCD);

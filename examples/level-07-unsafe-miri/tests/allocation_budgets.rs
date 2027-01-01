@@ -37,7 +37,7 @@ rl_alloc_counter::allocation_budget_suite! {
     struct AlignedItem(u64);
     let item = AlignedItem(0xABCD);
     ALLOC.assert_zero_allocs("TaggedPtr and TaggedRef", || {
-        let tagged = TaggedPtr::new(NonNull::from(&item), 0b101);
+        let tagged = TaggedPtr::try_new(NonNull::from(&item), 0b101).expect("valid tag");
         assert_eq!(tagged.tag(), 0b101);
         // SAFETY: `item` is live and unaliased for the duration of the closure.
         assert_eq!(unsafe { tagged.with_ref(|x| x.0) }, 0xABCD);
@@ -47,7 +47,7 @@ rl_alloc_counter::allocation_budget_suite! {
         );
         assert_eq!(overflow, Err(TaggedPtrError::TagOverflow));
 
-        let tref = TaggedRef::from_ref(&item, 0b011);
+        let tref = TaggedRef::try_from_ref(&item, 0b011).expect("valid tag");
         assert_eq!(tref.tag(), 0b011);
         assert_eq!(tref.as_ref().0, 0xABCD);
     });

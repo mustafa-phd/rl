@@ -97,14 +97,14 @@ impl XmlTokenSpan {
     /// مع فحص الفيضان والحدود، وإرجاع `None` بدل `panic!` عند تمرير مخزن مبتور أو غير مطابق.
     #[inline]
     pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
-        self.checked_slice_with_offset(input, self.kind.header_offset())
+        self.checked_slice_with_offset(input, self.kind().header_offset())
     }
 
     /// تحويل مدخل الإزاحة إلى [`XmlToken`] يحمل الشريحة المستعارة من `input`، أو `None` عند تجاوز الحدود.
     #[inline]
     pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<XmlToken<'a>> {
         Some(XmlToken {
-            kind: self.kind,
+            kind: *self.kind(),
             pos: self.pos(),
             slice: self.slice(input)?,
         })

@@ -96,7 +96,7 @@ println!("1) {}, 2) {}", gauge.record_delta(5), gauge.record_delta(-3));
 
 إسقاط سمة `Sync` تلقائيًا بسبب `UnsafeCell` يضمن أن `record_delta` لا يُستدعى إلا من خيط واحد، وإرجاع نسخة `i64` بدل مرجع داخلي يمنع أي تداخل استعارة عبر النداءات المتتالية.
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و`TaggedPtr` و`TaggedRef<'a, T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs):
+> **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و`TaggedPtr` و`TaggedRef<'a, T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)، حيث تفرض الدوال القابلة للفشل (`try_new` و`try_from_ref` و`try_with_tag`) إعادة `Result<_, TaggedPtrError>` بلا `panic!` عند تجاوز الوسم أو ضعف المحاذاة وقت التشغيل مع بقاء فحص `align_of::<T>() >= 2` وقت الترجمة:
 > `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss): مشاركة `UnsafeCell` عبر الخيوط (`E0277`)

@@ -315,12 +315,17 @@ fn xmlrpc_rejects_xxe_and_grpc_protobuf_roundtrips_with_deadlines() {
     );
     assert_eq!(n1 + n2, wire.len());
 
-    let env = GrpcEnvelope {
-        service_method: "/edge.v1.Router/Dispatch".to_string(),
-        deadline_ms: 5_000,
-        idempotency_key: Some("req-99".to_string()),
-        payload: wire,
-    };
+    let env = GrpcEnvelope::try_new(
+        "/edge.v1.Router/Dispatch",
+        5_000,
+        Some("req-99".to_string()),
+        wire.clone(),
+    )
+    .expect("valid GrpcEnvelope");
+    assert_eq!(env.service_method(), "/edge.v1.Router/Dispatch");
+    assert_eq!(env.deadline_ms(), 5_000);
+    assert_eq!(env.idempotency_key(), Some("req-99"));
+    assert_eq!(env.payload(), wire.as_slice());
     assert_eq!(env.remaining_budget_ms(4_200), Ok(800));
     assert!(env.is_safe_to_retry(GrpcStatus::Unavailable, 4_200));
     assert!(!env.is_safe_to_retry(GrpcStatus::PermissionDenied, 4_200));
@@ -328,6 +333,34 @@ fn xmlrpc_rejects_xxe_and_grpc_protobuf_roundtrips_with_deadlines() {
         env.remaining_budget_ms(5_000),
         Err(RpcMqttError::GrpcDeadlineExceeded { .. })
     ));
+
+    // Sealed constructor rejects blank method, blank idempotency key, and oversized payload.
+    assert_eq!(
+        GrpcEnvelope::try_new("   ", 5_000, Some("req-99".to_string()), Vec::new()),
+        Err(RpcMqttError::EmptyServiceMethod)
+    );
+    assert_eq!(
+        GrpcEnvelope::try_new(
+            "/edge.v1.Router/Dispatch",
+            5_000,
+            Some(" \t ".to_string()),
+            Vec::new()
+        ),
+        Err(RpcMqttError::InvalidIdempotencyKey)
+    );
+    assert_eq!(
+        GrpcEnvelope::try_new_with_max_payload(
+            "/edge.v1.Router/Dispatch",
+            5_000,
+            None,
+            vec![0u8; 16],
+            8
+        ),
+        Err(RpcMqttError::GrpcPayloadTooLarge {
+            actual: 16,
+            max_bytes: 8,
+        })
+    );
 }
 
 #[test]

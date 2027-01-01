@@ -12,11 +12,40 @@
 //! 4. **سلامة الأنواع عديمة الحجم (`ZST`):** يعيد مؤشرًا معلّقًا محاذًى دون استهلاك أي بايت من السعة.
 //! 5. **منع تسريب الهدّامات (`Drop`):** يقيّد [`BumpArena::alloc`] بـ `T: Copy` لأن `reset()` لا يستدعي `Drop`.
 
-use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::alloc::{Layout, alloc, dealloc};
 use std::cell::Cell;
+use std::fmt;
 use std::mem::{MaybeUninit, align_of, size_of};
 use std::ptr::{self, NonNull};
 use std::slice;
+
+/// أخطاء إنشاء مخصّص الساحة [`BumpArena`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ArenaError {
+    /// السعة المطلوبة تتجاوز الحد المسموح لتخطيط الذاكرة (`isize::MAX as usize`).
+    CapacityOverflow { requested: usize },
+    /// فشل مخصّص النظام في حجز الكتلة المطلوبة (`OOM`).
+    AllocationFailed { requested: usize },
+}
+
+impl fmt::Display for ArenaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CapacityOverflow { requested } => {
+                write!(
+                    f,
+                    "BumpArena capacity ({requested} bytes) exceeds isize::MAX"
+                )
+            }
+            Self::AllocationFailed { requested } => {
+                write!(f, "BumpArena failed to allocate {requested} bytes")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ArenaError {}
 
 /// تخصيص قيمة `T: Copy` داخل شريحة خام آمنة `&mut [MaybeUninit<u8>]` بمحاذاة حقيقية
 /// وإرجاع المرجع الحصري `&mut T` مع بقية الشريحة غير المستهلكة لتمكين تخصيصات متزامنة.
@@ -96,32 +125,32 @@ pub struct BumpArena {
 unsafe impl Send for BumpArena {}
 
 impl BumpArena {
-    /// إنشاء ساحة بسعة ثابتة قدرها `cap` بايت دون أي إعادة تخصيص لاحقة.
+    /// إنشاء ساحة بسعة ثابتة قدرها `cap` بايت دون أي إعادة تخصيص لاحقة ودون ذعر.
     ///
-    /// يذعر (`panic!`) إذا تجاوزت `cap` الحد `isize::MAX as usize` أو عند فشل تخصيص الذاكرة (`OOM`).
-    #[must_use]
-    pub fn with_capacity(cap: usize) -> Self {
+    /// يعيد [`ArenaError::CapacityOverflow`] إذا تجاوزت `cap` الحد `isize::MAX as usize`،
+    /// أو [`ArenaError::AllocationFailed`] عند فشل مخصّص النظام في حجز الذاكرة (`OOM`).
+    pub fn try_with_capacity(cap: usize) -> Result<Self, ArenaError> {
         if cap == 0 {
-            return Self {
+            return Ok(Self {
                 ptr: NonNull::dangling(),
                 cap: 0,
                 cursor: Cell::new(0),
-            };
+            });
         }
 
         let Ok(layout) = Layout::array::<u8>(cap) else {
-            panic!("BumpArena capacity exceeds isize::MAX");
+            return Err(ArenaError::CapacityOverflow { requested: cap });
         };
         // SAFETY: `cap > 0` وبالتالي `layout.size() > 0` ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
         let raw = unsafe { alloc(layout) };
         let Some(ptr) = NonNull::new(raw) else {
-            handle_alloc_error(layout);
+            return Err(ArenaError::AllocationFailed { requested: cap });
         };
-        Self {
+        Ok(Self {
             ptr,
             cap,
             cursor: Cell::new(0),
-        }
+        })
     }
 
     /// السعة الكلية للساحة بالبايت.
@@ -184,7 +213,7 @@ impl BumpArena {
     ///
     /// ```compile_fail,E0277
     /// use level_08_performance::BumpArena;
-    /// let arena = BumpArena::with_capacity(64);
+    /// let arena = BumpArena::try_with_capacity(64).unwrap();
     /// let _ = arena.alloc(String::from("cannot leak"));
     /// ```
     #[must_use]
@@ -234,7 +263,7 @@ impl BumpArena {
     ///
     /// ```compile_fail,E0502
     /// use level_08_performance::BumpArena;
-    /// let mut arena = BumpArena::with_capacity(64);
+    /// let mut arena = BumpArena::try_with_capacity(64).unwrap();
     /// let slot = arena.alloc(42u64).unwrap();
     /// arena.reset();
     /// assert_eq!(*slot, 42);
@@ -250,7 +279,7 @@ impl Drop for BumpArena {
         if self.cap > 0
             && let Ok(layout) = Layout::array::<u8>(self.cap)
         {
-            // SAFETY: `self.ptr` خُصّص في `with_capacity` بنفس `layout` بالضبط ولم يُحرّر سابقًا،
+            // SAFETY: `self.ptr` خُصّص في `try_with_capacity` بنفس `layout` بالضبط ولم يُحرّر سابقًا،
             // و`&mut self` في `drop` يضمن انتهاء جميع المراجع المستعارة من الساحة.
             unsafe {
                 dealloc(self.ptr.as_ptr(), layout);

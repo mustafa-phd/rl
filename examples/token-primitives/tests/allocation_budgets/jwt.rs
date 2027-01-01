@@ -326,14 +326,15 @@ pub(crate) fn assert_safe_jwt_header_try_from_owned_zero_allocs() {
     });
     assert!(matches!(display, Cow::Borrowed("billing-api")));
 
-    let borrowed = token_primitives::JwtHeaderRef {
-        alg: Cow::Borrowed("EdDSA"),
-        typ: Some(Cow::Borrowed("JWT")),
-        kid: Some(Cow::Borrowed("ed25519-k1")),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let borrowed = token_primitives::JwtHeaderRef::try_new(
+        Cow::Borrowed("EdDSA"),
+        Some(Cow::Borrowed("JWT")),
+        Some(Cow::Borrowed("ed25519-k1")),
+        None,
+        None,
+        None,
+    )
+    .expect("valid borrowed header");
     let ref_res = assert_zero_allocs(&ALLOC, "SafeJwtHeader::validate_ref", || {
         SafeJwtHeader::validate_ref(&borrowed)
     });

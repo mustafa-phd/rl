@@ -208,14 +208,16 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
 
 #[test]
 fn safe_jwt_header_validate_ref_and_fields_match_owned() {
-    let borrowed_valid = token_primitives::JwtHeaderRef {
-        alg: Cow::Borrowed("EdDSA"),
-        typ: Some(Cow::Borrowed("application/at+jwt")),
-        kid: Some(Cow::Borrowed("k-2026-01")),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let borrowed_valid = token_primitives::JwtHeaderRef::try_new(
+        Cow::Borrowed("EdDSA"),
+        Some(Cow::Borrowed("application/at+jwt")),
+        Some(Cow::Borrowed("k-2026-01")),
+        None,
+        None,
+        None,
+    )
+    .expect("valid borrowed header");
+    assert_eq!(borrowed_valid.crit(), None);
     assert_eq!(SafeJwtHeader::validate_ref(&borrowed_valid), Ok("EdDSA"));
     assert_eq!(
         SafeJwtHeader::validate_fields(
@@ -244,10 +246,15 @@ fn decode_jwt_header_into_borrows_unescaped_handles_escapes_and_rejects_nulls() 
 
     // Unescaped JSON borrows directly from the stack buffer
     let plain_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","kid":"k1"}"#);
+    let buf_range = buf.as_ptr_range();
     let plain = decode_jwt_header_into(&plain_b64, &mut buf).unwrap();
-    assert!(matches!(plain.alg, Cow::Borrowed("HS256")));
-    assert!(matches!(plain.typ, Some(Cow::Borrowed("JWT"))));
-    assert!(matches!(plain.kid, Some(Cow::Borrowed("k1"))));
+    assert_eq!(plain.alg(), "HS256");
+    assert_eq!(plain.typ(), Some("JWT"));
+    assert_eq!(plain.kid(), Some("k1"));
+    assert_eq!(plain.crit(), None);
+    assert!(buf_range.contains(&plain.alg().as_ptr()));
+    assert!(buf_range.contains(&plain.typ().unwrap().as_ptr()));
+    assert!(buf_range.contains(&plain.kid().unwrap().as_ptr()));
 
     // Escaped JSON strings still deserialize cleanly
     let escaped_b64 = base64url_encode(br#"{"alg":"HS256","typ":"\u004aWT"}"#);

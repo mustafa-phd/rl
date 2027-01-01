@@ -115,35 +115,35 @@ impl<'de: 'a, 'a> Deserialize<'de> for JwtAudienceRef<'a> {
     }
 }
 
-/// مطالبات `JWT` المستعارة المفكوكة على المكدس دون تخصيص سلاسل كومة قبل فحص السياسة وإلغاء `jti`.
+/// مطالبات `JWT` المستعارة المختومة المفكوكة على المكدس دون تخصيص سلاسل كومة قبل فحص السياسة وإلغاء `jti`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct JwtClaimsRef<'a> {
     #[serde(borrow, deserialize_with = "deserialize_borrowed_str")]
-    pub sub: Cow<'a, str>,
+    sub: Cow<'a, str>,
     #[serde(borrow, deserialize_with = "deserialize_borrowed_str")]
-    pub iss: Cow<'a, str>,
+    iss: Cow<'a, str>,
     #[serde(borrow)]
-    pub aud: JwtAudienceRef<'a>,
+    aud: JwtAudienceRef<'a>,
     #[serde(
         default,
         borrow,
         deserialize_with = "deserialize_non_null_borrowed_str",
         skip_serializing_if = "Option::is_none"
     )]
-    pub jti: Option<Cow<'a, str>>,
+    jti: Option<Cow<'a, str>>,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_u64",
         skip_serializing_if = "Option::is_none"
     )]
-    pub iat: Option<u64>,
-    pub exp: u64,
+    iat: Option<u64>,
+    exp: u64,
     #[serde(
         default,
         deserialize_with = "deserialize_non_null_u64",
         skip_serializing_if = "Option::is_none"
     )]
-    pub nbf: Option<u64>,
+    nbf: Option<u64>,
 }
 
 impl<'a> JwtClaimsRef<'a> {

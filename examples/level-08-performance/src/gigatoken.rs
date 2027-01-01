@@ -57,7 +57,7 @@ impl PreTokenSpan {
     #[inline]
     pub fn to_token<'a>(&self, input: &'a [u8]) -> Option<PreToken<'a>> {
         Some(PreToken {
-            class: self.kind,
+            class: *self.kind(),
             pos: self.pos(),
             slice: self.slice(input)?,
         })

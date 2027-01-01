@@ -11,29 +11,31 @@ fn tagged_ptr_round_trips_tags_under_strict_provenance() {
     let node = Node { value: 0xDEAD_BEEF };
     assert_eq!(TaggedPtr::<Node>::tag_mask(), 0b111);
 
-    let tagged = TaggedPtr::new(NonNull::from(&node), 0b101);
+    let tagged = TaggedPtr::try_new(NonNull::from(&node), 0b101).expect("valid tag");
     assert_eq!(tagged.tag(), 0b101);
     assert_eq!(tagged.untagged_ptr(), ptr::from_ref(&node));
     // SAFETY: `node` حيّ طوال تنفيذ الإغلاق ولا توجد مراجع `&mut` متداخلة.
     assert_eq!(unsafe { tagged.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 
-    let updated = tagged.with_tag(0b011);
+    let updated = tagged.try_with_tag(0b011).expect("valid replacement tag");
     assert_eq!(updated.tag(), 0b011);
     assert_eq!(updated.untagged_ptr(), ptr::from_ref(&node));
     // SAFETY: `node` لا يزال حيًّا والمؤشر يحتفظ بالـ Provenance الأصلي.
     assert_eq!(unsafe { updated.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 
-    let cleared = updated.with_tag(0);
+    let cleared = updated.try_with_tag(0).expect("tag 0 is valid");
     assert_eq!(cleared.tag(), 0);
     // SAFETY: `node` لا يزال حيًّا.
     assert_eq!(unsafe { cleared.with_ref(|n| n.value) }, 0xDEAD_BEEF);
 }
 
 #[test]
-#[should_panic(expected = "exceeds available alignment bits")]
-fn tagged_ptr_rejects_tag_overflow() {
+fn tagged_ptr_rejects_tag_overflow_without_panicking() {
     let value: u64 = 7;
-    let _ = TaggedPtr::new(NonNull::from(&value), TaggedPtr::<u64>::tag_mask() + 1);
+    assert_eq!(
+        TaggedPtr::try_new(NonNull::from(&value), TaggedPtr::<u64>::tag_mask() + 1),
+        Err(TaggedPtrError::TagOverflow)
+    );
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn tagged_ref_safe_access_layout_and_npo_under_strict_provenance() {
     assert_eq!(TaggedRef::<Node>::tag_mask(), 0b111);
 
     let node = Node { value: 0xFACE_B00C };
-    let tagged = TaggedRef::from_ref(&node, 0b101);
+    let tagged = TaggedRef::try_from_ref(&node, 0b101).expect("valid tag");
     assert_eq!(tagged.tag(), 0b101);
     assert_eq!(tagged.as_ref().value, 0xFACE_B00C);
     assert_eq!(tagged.value, 0xFACE_B00C);
@@ -113,7 +115,7 @@ fn tagged_ref_safe_access_layout_and_npo_under_strict_provenance() {
     let copied = tagged;
     assert_eq!(copied, tagged);
 
-    let retagged = tagged.with_tag(0b011);
+    let retagged = tagged.try_with_tag(0b011).expect("valid replacement tag");
     assert_eq!(retagged.tag(), 0b011);
     assert_eq!(retagged.value, 0xFACE_B00C);
 
@@ -146,7 +148,7 @@ fn tagged_ref_send_and_sync_across_scoped_threads() {
     rl_test_utils::assert_send_sync::<TaggedRef<'_, Node>>();
 
     let node = Node { value: 0xBEEF_CAFE };
-    let tagged = TaggedRef::from_ref(&node, 0b101);
+    let tagged = TaggedRef::try_from_ref(&node, 0b101).expect("valid tag");
 
     let (moved_val, shared_val) = std::thread::scope(|s| {
         // التحقق من `Send`: نقل نسخة `TaggedRef<'_, Node>` إلى خيط عامل وقراءتها مع وسمها.

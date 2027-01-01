@@ -442,22 +442,24 @@ fn fuzz_safe_header_borrowed_validation(
     take_bounded_str_into(&mut u_hdr, 32, &mut scratch.enc_typ);
     take_bounded_str_into(&mut u_hdr, 64, &mut scratch.enc_kid);
 
-    let hs256_typ_hdr = tokens::JwtHeaderRef {
-        alg: Cow::Borrowed("HS256"),
-        typ: Some(Cow::Borrowed(scratch.enc_typ.as_str())),
-        kid: None,
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
-    let eddsa_typ_hdr = tokens::JwtHeaderRef {
-        alg: Cow::Borrowed("EdDSA"),
-        typ: Some(Cow::Borrowed(scratch.enc_typ.as_str())),
-        kid: None,
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let hs256_typ_hdr = tokens::JwtHeaderRef::try_new(
+        Cow::Borrowed("HS256"),
+        Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("non-empty HS256 header");
+    let eddsa_typ_hdr = tokens::JwtHeaderRef::try_new(
+        Cow::Borrowed("EdDSA"),
+        Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("non-empty EdDSA header");
     let typ_res = tokens::SafeJwtHeader::validate_ref(&hs256_typ_hdr);
     let eddsa_typ_res = tokens::SafeJwtHeader::validate_ref(&eddsa_typ_hdr);
     if token_primitives::jwt::normalize_jwt_typ(&scratch.enc_typ).is_some() {
@@ -474,22 +476,24 @@ fn fuzz_safe_header_borrowed_validation(
         ));
     }
 
-    let hs256_kid_hdr = tokens::JwtHeaderRef {
-        alg: Cow::Borrowed("HS256"),
-        typ: None,
-        kid: Some(Cow::Borrowed(scratch.enc_kid.as_str())),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
-    let eddsa_kid_hdr = tokens::JwtHeaderRef {
-        alg: Cow::Borrowed("EdDSA"),
-        typ: None,
-        kid: Some(Cow::Borrowed(scratch.enc_kid.as_str())),
-        jku: None,
-        x5u: None,
-        crit: None,
-    };
+    let hs256_kid_hdr = tokens::JwtHeaderRef::try_new(
+        Cow::Borrowed("HS256"),
+        None,
+        Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+        None,
+        None,
+        None,
+    )
+    .expect("non-empty HS256 header");
+    let eddsa_kid_hdr = tokens::JwtHeaderRef::try_new(
+        Cow::Borrowed("EdDSA"),
+        None,
+        Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+        None,
+        None,
+        None,
+    )
+    .expect("non-empty EdDSA header");
     let kid_res = tokens::SafeJwtHeader::validate_ref(&hs256_kid_hdr);
     let eddsa_kid_res = tokens::SafeJwtHeader::validate_ref(&eddsa_kid_hdr);
     if token_primitives::validate_safe_kid(&scratch.enc_kid).is_ok() {
@@ -534,15 +538,15 @@ fn fuzz_safe_header_borrowed_validation(
             Some(&crit_slice),
         )
     } else {
-        let hdr_ref = tokens::JwtHeaderRef {
-            alg: Cow::Borrowed(scratch.enc_alg.as_str()),
-            kid: opt_kid.map(Cow::Borrowed),
-            typ: opt_typ.map(Cow::Borrowed),
-            jku: opt_jku.map(Cow::Borrowed),
-            x5u: opt_x5u.map(Cow::Borrowed),
-            crit: None,
-        };
-        tokens::SafeJwtHeader::validate_ref(&hdr_ref)
+        tokens::JwtHeaderRef::try_new(
+            Cow::Borrowed(scratch.enc_alg.as_str()),
+            opt_typ.map(Cow::Borrowed),
+            opt_kid.map(Cow::Borrowed),
+            opt_jku.map(Cow::Borrowed),
+            opt_x5u.map(Cow::Borrowed),
+            None,
+        )
+        .and_then(|hdr_ref| tokens::SafeJwtHeader::validate_ref(&hdr_ref))
     };
     if let Ok(alg) = validation {
         assert!(matches!(alg, "HS256" | "EdDSA"));
