@@ -14,7 +14,9 @@ from .rust_comment_span import (
 )
 from .ast_cache import (
     _AstFindingsCacheEntry,
-    canonical_ast_cache_key_for_check, store_ast_findings_by_check,
+    canonical_ast_cache_key_for_check,
+    dump_audit_registry,
+    store_ast_findings_by_check,
 )
 from .check_profiles import (
     mask_typestate_allow_lines, needs_safety_check,
@@ -127,29 +129,18 @@ _SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tupl
 _SNAPSHOT_RS_BATCH_DONE: "weakref.WeakSet[RepoSnapshot]" = weakref.WeakSet()
 
 
-_SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
-    "safety", "verifier", "typestate", "typestate_extra", "security_drift",
-    "jwt", "ct_helpers", "mac_verifier_ct", "ffi_audit",
-    "auth_boundary", "auth_extractor", "session_auth", "provenance", "from_request_parts", "blocking_in_async",
-    "typestate_builder_option", "token_issuer_secret", "invariant_zeroize_guard",
-    "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "ttl_and_cookie_extra", "prod_panics",
-    "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
-    "level11_slsa_gate", "level_hygiene", "canonical_ed25519_key", "newtype_privacy", "non_clone_secret",
-    "csp_policy", "safe_raw_ptr_write", "discarded_audit_log", "anti_golfing",
-    "ebpf_unchecked_data_add", "extern_c_catch_unwind", "transport_typestate",
-    "fail_closed_clock", "guard_hygiene_extra", "hardcoded_past_and_router",
-    "monotonic_replay", "parity_and_bounds", "plaintext_and_ssrf", "primitive_facade",
+_AUDIT_REGISTRY = dump_audit_registry()
+
+_SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = tuple(
+    name
+    for name, entry in _AUDIT_REGISTRY.items()
+    if entry.get("in_snippet_profile") is True
 )
 
-
-_RS_ONLY_AST_CHECKS: Tuple[str, ...] = (
-    "api_guard_calls",
-    "ctor_safety",
-    "safe_unsafe_fn_trampoline",
-    "contains_key_before_insert",
-    "generic_zeroize_on_drop",
-    "primitives_boilerplate",
-    "unbounded_capacity",
+_RS_ONLY_AST_CHECKS: Tuple[str, ...] = tuple(
+    name
+    for name, entry in _AUDIT_REGISTRY.items()
+    if entry.get("in_rs_profile") is True and entry.get("in_snippet_profile") is not True
 )
 
 _RS_BATCH_CHECKS: Tuple[str, ...] = (

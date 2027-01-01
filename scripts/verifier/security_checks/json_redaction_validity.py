@@ -88,17 +88,17 @@ def verify_level1_redaction_hardening(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "must not descend unredacted into sensitive `{` JSON objects"
         )
-    if "fn scan_json_value_end(" not in prim_text or "b'['" not in prim_text:
+    if "has_scan_json_value_end_lbracket" not in prim_kinds:
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "missing iterative balanced JSON container scanner `scan_json_value_end` covering `[`"
         )
-    if "fn skip_json_ws(" not in prim_text:
+    if "has_skip_json_ws" not in prim_kinds:
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "missing RFC 8259 multiline JSON whitespace helper `skip_json_ws`"
         )
-    if "fn match_auth_scheme(" not in prim_text or "auth_scheme_quote_reject" in prim_kinds:
+    if "has_match_auth_scheme" not in prim_kinds or "auth_scheme_quote_reject" in prim_kinds:
         errors.append(
             "examples/redact-primitives/src/lib.rs: level1-redaction-hardening lint: "
             "`match_auth_scheme` must support quoted credentials without rejecting quotes"

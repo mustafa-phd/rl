@@ -77,7 +77,7 @@ fn audit_session_impl(
                             && fn_params_have_role(&m.sig.inputs, aliases)
                         {
                             findings.push(SecurityAuditFinding {
-                                audit: "security",
+                                audit: "session_auth",
                                 kind: "unauthenticated_session_role_ctor",
                                 line: m.sig.ident.span().start().line,
                                 item_name: format!("Session::{cname}"),
@@ -104,7 +104,7 @@ fn audit_session_impl(
                             && (args_have_role || fn_params_have_role(&m.sig.inputs, aliases))
                         {
                             findings.push(SecurityAuditFinding {
-                                audit: "security",
+                                audit: "session_auth",
                                 kind: "unauthenticated_session_role_ctor",
                                 line: m.sig.ident.span().start().line,
                                 item_name: format!("Session::{cname}"),
@@ -150,7 +150,7 @@ fn audit_actor_impl(
                         };
                         if is_flagged {
                             findings.push(SecurityAuditFinding {
-                                audit: "security",
+                                audit: "session_auth",
                                 kind: "unauthenticated_actor_role_mint",
                                 line: m.sig.ident.span().start().line,
                                 item_name: format!("{self_name}::{fname}"),
@@ -174,7 +174,7 @@ fn audit_actor_impl(
                             && !fn_params_have_verifier(&m.sig.inputs, aliases)
                         {
                             findings.push(SecurityAuditFinding {
-                                audit: "security",
+                                audit: "session_auth",
                                 kind: "unauthenticated_actor_role_mint",
                                 line: m.sig.ident.span().start().line,
                                 item_name: format!("{self_name}::{fname}"),

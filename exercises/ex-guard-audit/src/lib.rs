@@ -69,13 +69,13 @@ pub use safety::{
 };
 #[cfg(feature = "cli")]
 pub use security_audit::{
-    AuthBoundaryRule, CrateStringAliasContext, FindingSink, GuardHygieneExtraRule,
-    MonotonicCounterRule, ParityAndBoundsRule, PlaintextAndSsrfRule, SecurityAuditFinding,
-    audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_boundary,
-    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
-    audit_constant_time_helpers, audit_contains_key_before_insert, audit_csp_policy,
-    audit_ctor_safety, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
-    audit_extern_c_requires_catch_unwind, audit_fail_closed_clock,
+    AuthBoundaryRule, CrateStringAliasContext, FindingSink, FnLengthBudgetRule,
+    GuardHygieneExtraRule, MonotonicCounterRule, ParityAndBoundsRule, PlaintextAndSsrfRule,
+    SecurityAuditFinding, audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by,
+    audit_auth_boundary, audit_auth_extractor_encapsulation, audit_blocking_in_async,
+    audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
+    audit_csp_policy, audit_ctor_safety, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
+    audit_extern_c_requires_catch_unwind, audit_fail_closed_clock, audit_fn_length_budget,
     audit_from_request_parts_raw_headers, audit_generic_zeroize_on_drop, audit_guard_hygiene_extra,
     audit_hardcoded_past_and_router, audit_invariant_zeroize_guard, audit_jwt_claims,
     audit_level_hygiene, audit_level11_empty_signer, audit_level11_slsa_gate,

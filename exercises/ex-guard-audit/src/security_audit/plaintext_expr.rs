@@ -13,27 +13,48 @@ use super::plaintext_and_ssrf::{
 };
 
 pub(super) fn emit_ssrf_findings(s: &SsrfState, sink: &mut FindingSink<'_>) {
-    let flags = format!(
-        "todo={};fetch={};vpin={};vweb={};vurl={};res={};http={};numip={};leg4={};loc={};port={}",
-        s.has_todo as u8,
-        s.has_fetch_webhook as u8,
-        s.has_validate_pinned as u8,
-        s.has_validate_webhook as u8,
-        s.has_verify_pinned_url as u8,
-        s.has_resolve_call as u8,
-        s.has_http_client_ctx as u8,
-        s.has_numeric_ip_guard as u8,
-        s.has_legacy_ipv4_guard as u8,
-        s.has_localhost_subdomain as u8,
-        s.has_port_pin_parity as u8,
-    );
-    if s.has_fetch_webhook
-        || (s.has_resolve_call && s.has_http_client_ctx)
-        || s.has_validate_pinned
-        || s.has_validate_webhook
-        || s.has_verify_pinned_url
-    {
-        sink.push("ssrf_summary", 1, "", flags);
+    let has_fetch_or_resolve = s.has_fetch_webhook || (s.has_resolve_call && s.has_http_client_ctx);
+    let has_validator = s.has_validate_pinned || s.has_validate_webhook || s.has_verify_pinned_url;
+    if !has_fetch_or_resolve && !has_validator {
+        return;
+    }
+    let stub_tag = if s.has_todo { "todo_stub" } else { "" };
+    if !s.has_numeric_ip_guard {
+        let numip_tag = if s.has_todo && !has_fetch_or_resolve {
+            "todo_stub"
+        } else {
+            ""
+        };
+        sink.push(
+            "ssrf_missing_numeric_ip_guard",
+            1,
+            numip_tag,
+            "security-drift lint: SSRF pinning (`fetch_webhook_safely` / `validate_pinned_webhook_target` / `validate_webhook_target` / `verify_pinned_url` / `.resolve(...)`) must explicitly reject or validate numeric IP literal hosts (e.g., `host.parse::<IpAddr>()` + `is_public_ip` / `Host::Ipv4` / `Host::Ipv6`) because numeric IP literals bypass DNS `.resolve()` pinning",
+        );
+    }
+    if s.has_validate_pinned && !s.has_legacy_ipv4_guard {
+        sink.push(
+            "ssrf_missing_legacy_ipv4_guard",
+            1,
+            stub_tag,
+            "security-drift lint: host-level SSRF pinning (`validate_pinned_webhook_target`) must also reject legacy numeric IPv4 encodings (`looks_like_legacy_numeric_ipv4`, e.g. hex `0x7f000001`, octal `0177.0.0.1`, or integer `2130706433`)",
+        );
+    }
+    if (s.has_validate_pinned || s.has_validate_webhook) && !s.has_localhost_subdomain {
+        sink.push(
+            "ssrf_missing_localhost_subdomain_guard",
+            1,
+            stub_tag,
+            "security-drift lint: host-level SSRF validator must reject `*.localhost` subdomains (e.g., `ends_with(\".localhost\")`), not only exact `\"localhost\"`",
+        );
+    }
+    if has_validator && !s.has_port_pin_parity {
+        sink.push(
+            "ssrf_missing_port_pin_parity",
+            1,
+            stub_tag,
+            "security-drift lint: pinned SSRF helper must verify port parity against `pin.port()` / `port_or_known_default()`",
+        );
     }
 }
 

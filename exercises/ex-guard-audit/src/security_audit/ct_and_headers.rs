@@ -263,7 +263,7 @@ fn check_ct_fn(
                 "security-drift lint: constant-time helper `fn {name}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
             );
             findings.push(SecurityAuditFinding {
-                audit: "security",
+                audit: "ct_helpers",
                 kind: "ct_eq_unhardened",
                 line,
                 item_name: name.to_owned(),
@@ -278,7 +278,7 @@ fn check_ct_fn(
                 "security-drift lint: constant-time helper `fn {name}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`"
             );
             findings.push(SecurityAuditFinding {
-                audit: "security",
+                audit: "ct_helpers",
                 kind: "ct_select_unhardened",
                 line,
                 item_name: name.to_owned(),

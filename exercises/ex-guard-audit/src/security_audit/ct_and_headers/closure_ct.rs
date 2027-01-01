@@ -106,7 +106,7 @@ pub(super) fn check_ct_closures_in_block(
                             "security-drift lint: closure-bound constant-time comparison `{item_name}` uses naive XOR-fold without `std::hint::black_box` or `subtle::ConstantTimeEq`"
                         );
                         findings.push(SecurityAuditFinding {
-                            audit: "security",
+                            audit: "ct_helpers",
                             kind: "ct_eq_unhardened",
                             line,
                             item_name,
@@ -143,7 +143,7 @@ pub(super) fn check_ct_closures_in_block(
                     let line = start.line.max(1);
                     let detail = "security-drift lint: inline closure constant-time comparison uses naive XOR-fold without `std::hint::black_box` or `subtle::ConstantTimeEq`".to_owned();
                     findings.push(SecurityAuditFinding {
-                        audit: "security",
+                        audit: "ct_helpers",
                         kind: "ct_eq_unhardened",
                         line,
                         item_name: "<closure>".to_owned(),

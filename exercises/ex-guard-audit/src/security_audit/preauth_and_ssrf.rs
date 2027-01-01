@@ -123,7 +123,9 @@ pub(super) fn check_h2_downgrade_fn(
                 "h2_downgrade_missing_tchar",
                 line,
                 fn_name,
-                "missing tchar validation",
+                format!(
+                    "security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles `:method` without RFC 9110 `tchar` token validation"
+                ),
             );
         }
         if !has_auth_parse {
@@ -131,7 +133,9 @@ pub(super) fn check_h2_downgrade_fn(
                 "h2_downgrade_missing_authority_parse",
                 line,
                 fn_name,
-                "missing authority parse",
+                format!(
+                    "security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles `:authority` without structural authority/host parsing (`parse_auth` / `parse_authority` / `ValidatedAuthority`)"
+                ),
             );
         }
     }

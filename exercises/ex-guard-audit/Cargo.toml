@@ -50,6 +50,10 @@ name = "security_bypasses"
 required-features = ["cli"]
 
 [[test]]
+name = "security_policy_consolidation"
+required-features = ["cli"]
+
+[[test]]
 name = "slsa_gate_wave48"
 required-features = ["cli"]
 

@@ -419,7 +419,7 @@ pub fn audit_from_request_parts_raw_headers(
                 "security-drift lint: `impl FromRequestParts` for `{extractor_name}` trusts raw identity header(s) ({headers_str}) without calling `Actor::authenticate` / `Actor::authenticate_at` / `AuthIssuer` verification"
             );
             findings.push(SecurityAuditFinding {
-                audit: "security",
+                audit: "from_request_parts",
                 kind: "from_request_parts_raw_header",
                 line: imp.impl_token.span.start().line,
                 item_name: extractor_name,

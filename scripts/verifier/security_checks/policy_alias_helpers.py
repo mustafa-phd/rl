@@ -128,25 +128,6 @@ def _extract_use_as_pairs(tree: str) -> List[Tuple[str, str]]:
     return pairs
 
 
-def _extract_type_alias_pairs(code: str) -> List[Tuple[str, str]]:
-    pairs: List[Tuple[str, str]] = []
-    for stmt in code.split(";"):
-        s = stmt.strip()
-        idx = s.find("type ")
-        if idx == -1:
-            continue
-        if idx > 0 and (s[idx - 1].isalnum() or s[idx - 1] == "_"):
-            continue
-        rest = s[idx + 5 :].strip()
-        if "=" not in rest:
-            continue
-        lhs, rhs = rest.split("=", 1)
-        alias = lhs.split("<", 1)[0].strip()
-        if alias and (alias[0].isalpha() or alias[0] == "_"):
-            pairs.append((alias, rhs.strip()))
-    return pairs
-
-
 def collect_preauth_heap_aliases(
     code_no_attrs: str,
     base_types: FrozenSet[str],
@@ -154,17 +135,20 @@ def collect_preauth_heap_aliases(
     """Collect transitive `use ... as Alias` and `type Alias = ...` aliases for `base_types` via AST `SymbolIndex`."""
     aliases: Dict[str, str] = {}
     sym_idx = symbol_index_via_audit(code_no_attrs)
+    if not sym_idx.parse_ok:
+        return aliases
     use_pairs: List[Tuple[str, str]] = []
-    if sym_idx.parse_ok:
-        for u in sym_idx.uses:
-            if not u.in_cfg_test:
-                use_pairs.extend(_extract_use_as_pairs(u.tree))
-    else:
-        for stmt in code_no_attrs.split(";"):
-            s = stmt.strip()
-            if s.startswith(("use ", "pub use ", "pub(")):
-                use_pairs.extend(_extract_use_as_pairs(s))
-    type_aliases = _extract_type_alias_pairs(code_no_attrs)
+    for u in sym_idx.uses:
+        if not u.in_cfg_test:
+            use_pairs.extend(_extract_use_as_pairs(u.tree))
+    src_lines = code_no_attrs.splitlines()
+    type_aliases: List[Tuple[str, str]] = []
+    for ta in sym_idx.type_aliases:
+        if ta.in_cfg_test:
+            continue
+        snippet = " ".join(src_lines[max(0, ta.start_line - 1) : ta.end_line])
+        if "=" in snippet:
+            type_aliases.append((ta.name, snippet.split("=", 1)[1]))
     changed = True
     while changed:
         changed = False

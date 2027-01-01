@@ -170,7 +170,7 @@ fn check_issuer_fn(
             "token-issuer-secret-string lint: public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); wrap issued credentials in `SecretString` (or an explicit `SecretString` newtype such as `IssuedApiKey`)"
         );
         findings.push(SecurityAuditFinding {
-            audit: "security",
+            audit: "token_issuer_secret",
             kind: "token_issuer_secret",
             line: sig.ident.span().start().line,
             item_name: qual_name,
@@ -327,7 +327,7 @@ pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<Secur
                     {
                         let type_name = protected_name.to_owned();
                         findings.push(SecurityAuditFinding {
-                            audit: "security",
+                            audit: "invariant_zeroize_guard",
                             kind: "invariant_zeroize_impl",
                             line: imp.impl_token.span.start().line,
                             detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
@@ -343,7 +343,7 @@ pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<Secur
             {
                 let type_name = ident_to_owned_stripped(ident);
                 findings.push(SecurityAuditFinding {
-                    audit: "security",
+                    audit: "invariant_zeroize_guard",
                     kind: "invariant_zeroize_derive",
                     line: ident.span().start().line,
                     detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),

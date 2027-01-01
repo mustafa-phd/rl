@@ -43,7 +43,11 @@ from .level11_security_guards import (
     verify_extern_c_catch_unwind_ast,
     verify_level11_security_code_guardrails,
 )
-from .shared_primitive_deduplication import verify_shared_primitive_deduplication
+from .policy_runner import run_rust_policy_checks
+from .shared_primitive_deduplication import (
+    _check_rust_fn_length_budget,
+    verify_shared_primitive_deduplication,
+)
 from .ffi_and_ed25519_guards import verify_ffi_foreign_mod_guardrails
 
 
@@ -264,6 +268,10 @@ def verify_rust_file_security_drift_guardrails(
         verify_shared_primitive_deduplication(
             base_ast_raw, code, rel_posix, errors
         )
+    elif rel.parts and rel.parts[0] == "exercises":
+        _check_rust_fn_length_budget(
+            base_ast_raw, rel_posix, errors, masked_code=code
+        )
     if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS:
         if "tests" not in rel.parts and "drills" not in rel.parts:
             verify_ffi_foreign_mod_guardrails(
@@ -334,12 +342,14 @@ def verify_jwt_claims_guardrails(
     skip_cfg_test: bool = False,
 ) -> None:
     """Reject single-string `aud` and `usize` timestamps on JWT Claims structs."""
-    for finding in audit_ast_checks_via_audit(
-        code, ["jwt"], crate_id=crate_id, skip_cfg_test=skip_cfg_test
-    ):
-        detail = str(finding.get("detail", ""))
-        if detail:
-            errors.append(f"{loc}: {detail}")
+    run_rust_policy_checks(
+        code,
+        ("jwt",),
+        loc,
+        errors,
+        crate_id=crate_id,
+        skip_cfg_test=skip_cfg_test,
+    )
 
 
 def _read_rs_tree_text(src_dir: pathlib.Path) -> Optional[str]:

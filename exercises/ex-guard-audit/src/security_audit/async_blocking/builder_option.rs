@@ -81,7 +81,7 @@ pub fn audit_typestate_builder_option(ctx: &crate::AuditContext<'_>) -> Vec<Secu
                     "typestate-builder-option lint: generic typestate builder `{builder_name}` (defined at line {struct_line}) stores fields in `Option<...>` and calls `.unwrap_or_default()` inside `fn build`; carry field values directly in sealed `Set<T>(T)` state types instead of `Option<T>` + `unwrap_or_default()`"
                 );
                 findings.push(SecurityAuditFinding {
-                    audit: "security",
+                    audit: "typestate_builder_option",
                     kind: "typestate_builder_option",
                     line: uod_line,
                     item_name: builder_name,
