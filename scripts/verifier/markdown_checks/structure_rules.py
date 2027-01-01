@@ -159,7 +159,18 @@ def verify_shared_primitive_crates_parity(
 
 
 def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:
-    """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`."""
+    """Map each `level-XX` key to `(level_dir_name, combined_non_fenced_lesson_text)`.
+
+    Cached per active `RepoSnapshot` so `shared_primitive_crates_parity` and
+    `workspace_production_module_parity` share parsed prose without rescanning files.
+    """
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        cache = snap.get_cache("level_lesson_prose")
+        cached = cache.get("by_level")
+        if cached is not None:
+            return cached
+
     level_prose: Dict[str, Tuple[str, str]] = {}
     for level_dir in sorted(
         p for p in snapshot_iterdir(repo_root) if snapshot_is_dir(p) and is_course_track_dir(p.name)
@@ -174,6 +185,9 @@ def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str,
             parsed = get_parsed_markdown_doc(md_file)
             chunks.append("\n".join(line for _, line in parsed.non_fenced_lines))
         level_prose[lvl_key] = (level_dir.name, "\n".join(chunks))
+
+    if snap is not None:
+        snap.get_cache("level_lesson_prose")["by_level"] = level_prose
     return level_prose
 
 

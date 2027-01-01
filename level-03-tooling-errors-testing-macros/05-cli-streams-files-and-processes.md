@@ -410,6 +410,8 @@ println!("non_empty={non_empty}");
 
 </details>
 
+ولدمج فحص المسار (`Path::components()`) مع قراءة ملفات القرص عبر `std::fs::read_to_string` ونشر `io::Error` بـ `?` والتعافي من السطور التالفة وتجميع الإحصاءات في `HashMap`، طبّق دالة `scan_log_file` (`ScanReportTuple`) في تمرين [`exercises/ex-03-errors-and-macros/src/log_scanner.rs`](../exercises/ex-03-errors-and-macros/src/log_scanner.rs).
+
 ---
 
 - صمّم دوال I/O بسمتَي `BufRead` و `Write`، واستخدم `read_line(&mut buf)` + `buf.clear()` بدل `reader.lines()` للملفات الضخمة.

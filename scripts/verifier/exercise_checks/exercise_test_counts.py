@@ -13,7 +13,7 @@ from verifier.cargo_checks.examples_readme_inventory import (
 )
 from verifier.core import (
     EX_CRATE_LEVEL_RE, LEVEL_DIR_NUM_RE, Stats, parse_workspace_members,
-    first_diagnostic_line,
+    first_diagnostic_line, strip_fenced_blocks_for_links,
 )
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
 
@@ -22,7 +22,35 @@ from .test_count_helpers import (
     _check_level_readme_compile_fail_counts, _check_level_readme_exercise_counts,
     _count_crate_compile_fail_doctests, _count_crate_feature_gated_tests,
     _count_crate_test_functions_by_file, _resolve_effective_file_test_counts,
+    _valid_primary_totals,
 )
+
+_CRATE_README_BODY_TOTAL_RE = re.compile(
+    r"\b(?:يضمّ|تضمّ|يضم|تضم|يحتوي|تحتوي)\s+(?:المختبر|الحزمة|المشروع)(?:\s+على)?"
+    r"\s+(?:\*\*|`)?(\d+)(?:\*\*|`)?\s+(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين)\b"
+)
+
+
+def _check_crate_readme_body_totals(
+    member: str,
+    actual_count: int,
+    readme_rel: str,
+    readme_text: str,
+    errors: List[str],
+    *,
+    actual_doctest_count: int = 0,
+    default_count: Optional[int] = None,
+) -> None:
+    """Validate narrative body total declarations (e.g. `يضمّ المختبر **N اختبار...**`) in `exercises/<crate>/README.md`."""
+    for line_no, line in strip_fenced_blocks_for_links(readme_text):
+        valid_totals = _valid_primary_totals(actual_count, actual_doctest_count, default_count, line)
+        for m in _CRATE_README_BODY_TOTAL_RE.finditer(line):
+            declared = int(m.group(1))
+            if declared not in valid_totals:
+                errors.append(
+                    f"{readme_rel}:{line_no}: exercise-count lint: declared body total for "
+                    f"'{member}' ({declared}) does not match #[test] count on disk ({actual_count})"
+                )
 
 
 def verify_exercise_test_counts(
@@ -85,6 +113,15 @@ def verify_exercise_test_counts(
                 member,
                 actual_count,
                 effective_file_counts,
+                crate_readme_rel,
+                crate_readme_text,
+                errors,
+                actual_doctest_count=actual_doctest_count,
+                default_count=default_count,
+            )
+            _check_crate_readme_body_totals(
+                member,
+                actual_count,
                 crate_readme_rel,
                 crate_readme_text,
                 errors,
