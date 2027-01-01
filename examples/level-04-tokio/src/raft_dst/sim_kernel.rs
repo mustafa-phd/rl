@@ -138,6 +138,8 @@ pub enum SimConfigError {
     },
     #[error("node id {node} is out of range for cluster_size {cluster_size}")]
     NodeIdOutOfRange { node: NodeId, cluster_size: usize },
+    #[error("clock deadline overflowed u64::MAX")]
+    ClockOverflow,
 }
 
 /// إعدادات حقن أعطال الشبكة: نسبة الإسقاط ونطاق التأخير (الذي يولّد إعادة الترتيب).

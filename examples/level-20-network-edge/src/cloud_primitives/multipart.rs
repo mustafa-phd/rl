@@ -498,4 +498,51 @@ mod tests {
         assert_eq!(bucket.multipart_count(), 0);
         assert_eq!(bucket.next_upload_id.current(), u64::MAX);
     }
+
+    #[test]
+    fn edge_queue_lease_token_and_ack_seq_fail_closed_at_u64_max_without_mutation() {
+        let mut queue = EdgeQueue::new(4, 2, 10);
+        assert_eq!(queue.enqueue("m1", b"a".to_vec(), 100), Ok(Some(1)));
+        assert_eq!(queue.enqueue("m2", b"b".to_vec(), 100), Ok(Some(2)));
+
+        queue.next_lease_token = CheckedMonotonicCounter::new(u64::MAX - 1);
+        let first_lease = queue
+            .try_lease_next(100)
+            .expect("u64::MAX - 1 lease succeeds")
+            .expect("m1 leased");
+        assert_eq!(queue.next_lease_token.current(), u64::MAX);
+
+        // At u64::MAX, try_lease_next must fail closed with zero state mutation.
+        let len_before = queue.len();
+        let dlq_before = queue.dlq().len();
+        assert_eq!(
+            queue.try_lease_next(101),
+            Err(CloudPrimitivesError::ClockOverflow)
+        );
+        assert_eq!(queue.len(), len_before);
+        assert_eq!(queue.dlq().len(), dlq_before);
+        assert_eq!(queue.next_lease_token.current(), u64::MAX);
+
+        // ack_seq at u64::MAX - 1 succeeds and advances to u64::MAX.
+        queue.ack_seq = CheckedMonotonicCounter::new(u64::MAX - 1);
+        assert_eq!(queue.ack(first_lease, 101), Ok(()));
+        assert_eq!(queue.ack_seq.current(), u64::MAX);
+        assert_eq!(queue.acked_keys_len(), 1);
+        assert_eq!(queue.len(), 1);
+
+        // Lease m2 with a fresh token, then verify ack fails closed at u64::MAX with zero mutation.
+        queue.next_lease_token = CheckedMonotonicCounter::new(10);
+        let second_lease = queue
+            .try_lease_next(102)
+            .expect("lease m2")
+            .expect("m2 leased");
+        assert_eq!(
+            queue.ack(second_lease, 103),
+            Err(CloudPrimitivesError::ClockOverflow)
+        );
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.acked_keys_len(), 1);
+        assert_eq!(queue.idempotency_index_len(), 1);
+        assert_eq!(queue.ack_seq.current(), u64::MAX);
+    }
 }

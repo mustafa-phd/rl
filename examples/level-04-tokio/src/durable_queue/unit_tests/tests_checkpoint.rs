@@ -237,7 +237,7 @@ async fn assert_extract_excess_zero_cold_single_alloc_and_warm_zero_allocs() {
         ALLOC.measure_allocs(|| extract_checkpoint_data_into(&inner, RETAINED_JOBS, &mut scratch));
     assert_eq!(cold_header.next_id, inner.next_id);
     assert_eq!(cold_header.next_lease_token, inner.next_lease_token);
-    assert_eq!(cold_header.checkpoint_wal_seq, inner.wal_seq);
+    assert_eq!(cold_header.checkpoint_wal_seq, inner.wal_seq.current());
     assert_eq!(scratch.jobs.len(), RETAINED_JOBS);
     assert!(scratch.pruned_terminal_ids.is_empty());
     assert_eq!(

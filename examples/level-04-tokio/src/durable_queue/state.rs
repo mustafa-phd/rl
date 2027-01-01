@@ -10,11 +10,12 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
+use ttl_store::CheckedMonotonicCounter;
 
 pub(super) struct StoreInner {
     pub(super) next_id: NonZeroU64,
     pub(super) next_lease_token: NonZeroU64,
-    pub(super) wal_seq: u64,
+    pub(super) wal_seq: CheckedMonotonicCounter,
     pub(super) queued_index: BTreeSet<(Instant, JobId)>,
     pub(super) leased_index: BTreeSet<(Instant, JobId)>,
     pub(super) jobs: HashMap<JobId, JobRecord>,
@@ -27,7 +28,7 @@ impl Default for StoreInner {
         Self {
             next_id: NonZeroU64::MIN,
             next_lease_token: NonZeroU64::MIN,
-            wal_seq: 0,
+            wal_seq: CheckedMonotonicCounter::new(0),
             queued_index: BTreeSet::new(),
             leased_index: BTreeSet::new(),
             jobs: HashMap::new(),
@@ -50,6 +51,12 @@ impl StoreInner {
             .checked_add(1)
             .ok_or(StoreError::LeaseTokenExhausted)?;
         Ok(LeaseToken::from_non_zero(self.next_lease_token))
+    }
+
+    pub(super) fn peek_next_wal_seq(&self) -> Result<u64, StoreError> {
+        self.wal_seq
+            .try_peek_next()
+            .map_err(|_| StoreError::WalSequenceExhausted)
     }
 
     #[cfg(test)]
@@ -528,11 +535,11 @@ impl StoreInner {
             && let Some(cand) = plan.candidate
         {
             let lease_token = self.peek_next_lease_token()?;
+            let wal_seq = self.peek_next_wal_seq()?;
             let locked_until = now
                 .checked_add(lease_duration)
                 .ok_or_else(|| persistence_err("lease deadline overflows monotonic Instant"))?;
             let locked_until_ms = instant_to_epoch_ms(locked_until, now, now_ms);
-            let wal_seq = self.wal_seq.saturating_add(1);
             let (entry, leased) =
                 build_claim_entry(cand, worker_id.into(), lease_token, locked_until_ms);
             return Ok(Some((
@@ -541,14 +548,18 @@ impl StoreInner {
             )));
         }
 
-        let mut next_seq = self.wal_seq;
-        let mut entries =
-            Vec::with_capacity(plan.expired_dlq.len() + usize::from(plan.candidate.is_some()));
+        let batch_len = plan.expired_dlq.len() + usize::from(plan.candidate.is_some());
+        let batch_count = u64::try_from(batch_len).map_err(|_| StoreError::WalSequenceExhausted)?;
+        let mut seq_iter = self
+            .wal_seq
+            .try_peek_batch(batch_count)
+            .map_err(|_| StoreError::WalSequenceExhausted)?;
+        let mut entries = Vec::with_capacity(batch_len);
         for (id, max_attempts) in plan.expired_dlq {
-            next_seq = next_seq.saturating_add(1);
+            let wal_seq = seq_iter.next().ok_or(StoreError::WalSequenceExhausted)?;
             entries.push((
                 SequencedWalEntry {
-                    wal_seq: next_seq,
+                    wal_seq,
                     entry: expired_dlq_entry(id, max_attempts),
                 },
                 None,
@@ -560,16 +571,10 @@ impl StoreInner {
                 .checked_add(lease_duration)
                 .ok_or_else(|| persistence_err("lease deadline overflows monotonic Instant"))?;
             let locked_until_ms = instant_to_epoch_ms(locked_until, now, now_ms);
-            next_seq = next_seq.saturating_add(1);
+            let wal_seq = seq_iter.next().ok_or(StoreError::WalSequenceExhausted)?;
             let (entry, leased) =
                 build_claim_entry(cand, worker_id.into(), lease_token, locked_until_ms);
-            entries.push((
-                SequencedWalEntry {
-                    wal_seq: next_seq,
-                    entry,
-                },
-                Some(locked_until),
-            ));
+            entries.push((SequencedWalEntry { wal_seq, entry }, Some(locked_until)));
             Some(leased)
         } else {
             None

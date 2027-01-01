@@ -45,7 +45,7 @@ fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
     let (mut clock, mut rng, mut net, mut trace) = test_sim_env(101);
 
     let mut follower = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
-    follower.current_term = 1;
+    follower.current_term = CheckedMonotonicCounter::new(1);
     follower.log.push_back(LogEntry::command(1, "T1:STALE"));
 
     // نبضة فارغة من قائد دورة أحدث مع leader_commit=1 يجب ألا تلتزم بلاحقة متقادمة غير مؤكَّدة
@@ -66,7 +66,7 @@ fn append_entries_empty_heartbeat_does_not_commit_or_ack_stale_suffix() {
         &mut trace,
     );
 
-    assert_eq!(follower.current_term, 2);
+    assert_eq!(follower.current_term(), 2);
     assert_eq!(
         follower.commit_index, 0,
         "empty heartbeat must never commit an unverified stale suffix"
@@ -129,7 +129,7 @@ fn append_entries_reordered_heartbeat_preserves_log_and_commit_index() {
     let (mut clock, mut rng, mut net, mut trace) = test_sim_env(202);
 
     let mut follower = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
-    follower.current_term = 2;
+    follower.current_term = CheckedMonotonicCounter::new(2);
 
     let expected = [LogEntry::command(2, "cmd-1"), LogEntry::command(2, "cmd-2")];
 
@@ -239,7 +239,7 @@ fn bug_a_new_leader_rejects_read_fence_before_current_term_noop_commits() {
 
     // قائد منتخب حديثًا في الدورة 2 يملك مدخلًا من الدورة 1 ("set x=1") غير ملتزَم محليًا بعد
     let mut leader = RaftNode::try_new(nid(1), 3, &clock, &mut rng).expect("valid node");
-    leader.current_term = 2;
+    leader.current_term = CheckedMonotonicCounter::new(2);
     leader.log.push_back(LogEntry::command(1, "set x=1"));
     leader.become_leader(&clock, &mut net, &mut trace);
 

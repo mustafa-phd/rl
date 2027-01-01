@@ -193,7 +193,7 @@ pub(super) fn extract_checkpoint_data_into(
     CheckpointHeader {
         next_id: inner.next_id,
         next_lease_token: inner.next_lease_token,
-        checkpoint_wal_seq: inner.wal_seq,
+        checkpoint_wal_seq: inner.wal_seq.current(),
     }
 }
 
@@ -351,7 +351,7 @@ pub(super) fn decode_snapshot_with_limits(
     let mut inner = StoreInner {
         next_id,
         next_lease_token,
-        wal_seq: checkpoint_wal_seq,
+        wal_seq: ttl_store::CheckedMonotonicCounter::new(checkpoint_wal_seq),
         ..Default::default()
     };
 

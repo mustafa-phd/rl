@@ -134,7 +134,7 @@ pub enum Rpc {
 pub(super) struct LeaderState {
     pub(super) next_index: Vec<usize>,
     pub(super) match_index: Vec<usize>,
-    pub(super) heartbeat_deadline: u64,
+    pub(super) heartbeat_deadline: Option<ttl_store::FutureDeadline>,
     pub(super) read_round: u64,
     pub(super) read_acks: NodeSet,
     pub(super) read_confirmed_round: u64,
@@ -143,7 +143,11 @@ pub(super) struct LeaderState {
 }
 
 impl LeaderState {
-    pub(super) fn new(cluster_size: usize, next_idx: usize, heartbeat_deadline: u64) -> Self {
+    pub(super) fn new(
+        cluster_size: usize,
+        next_idx: usize,
+        heartbeat_deadline: Option<ttl_store::FutureDeadline>,
+    ) -> Self {
         Self {
             next_index: vec![next_idx; cluster_size],
             match_index: vec![0; cluster_size],

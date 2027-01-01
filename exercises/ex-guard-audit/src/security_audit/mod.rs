@@ -22,6 +22,7 @@ mod async_blocking;
 mod auth_boundary;
 mod canonical_ed25519;
 mod clock_guards;
+mod counter_guards;
 mod csp_policy;
 mod ct_and_headers;
 mod ebpf_and_ffi_guards;
@@ -57,6 +58,7 @@ pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option
 pub use auth_boundary::audit_auth_boundary;
 pub use canonical_ed25519::audit_canonical_ed25519_key;
 pub use clock_guards::audit_fail_closed_clock;
+pub use counter_guards::audit_monotonic_counter_arithmetic;
 pub use csp_policy::audit_csp_policy;
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,

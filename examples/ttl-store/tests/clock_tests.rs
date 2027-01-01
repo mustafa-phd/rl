@@ -287,3 +287,72 @@ fn checked_monotonic_counter_advances_and_fails_closed_at_u64_max() {
     assert_eq!(near_max.current(), u64::MAX);
     assert_eq!(near_max.try_next(), Err(ClockError::ClockOverflow));
 }
+
+#[test]
+fn checked_monotonic_counter_peek_watermark_and_batch_boundaries() {
+    let mut counter = CheckedMonotonicCounter::new(0);
+    assert_eq!(counter.try_peek_next(), Ok(1));
+    assert_eq!(counter.current(), 0);
+    assert_eq!(counter.try_increment(), Ok(1));
+    assert_eq!(counter.current(), 1);
+
+    assert_eq!(counter.advance_past(5), 5);
+    assert_eq!(counter.advance_past(3), 5);
+    assert_eq!(counter.current(), 5);
+
+    assert!(counter.try_peek_batch(0).expect("zero batch").is_empty());
+    assert_eq!(counter.try_peek_batch(3), Ok(6..=8));
+    assert_eq!(counter.current(), 5);
+    assert_eq!(counter.try_reserve_batch(3), Ok(6..=8));
+    assert_eq!(counter.current(), 8);
+
+    let mut near_max = CheckedMonotonicCounter::new(u64::MAX - 2);
+    assert_eq!(near_max.try_peek_batch(3), Err(ClockError::ClockOverflow));
+    assert_eq!(
+        near_max.try_reserve_batch(3),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(near_max.current(), u64::MAX - 2);
+
+    assert_eq!(near_max.try_peek_batch(2), Ok((u64::MAX - 1)..=u64::MAX));
+    assert_eq!(near_max.try_reserve_batch(2), Ok((u64::MAX - 1)..=u64::MAX));
+    assert_eq!(near_max.current(), u64::MAX);
+    assert_eq!(near_max.try_peek_next(), Err(ClockError::ClockOverflow));
+    assert_eq!(near_max.try_increment(), Err(ClockError::ClockOverflow));
+    assert_eq!(near_max.try_peek_batch(1), Err(ClockError::ClockOverflow));
+    assert_eq!(
+        near_max.try_reserve_batch(1),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(near_max.current(), u64::MAX);
+}
+
+#[test]
+fn tick_clock_try_deadline_after_fails_closed_at_u64_max() {
+    struct ManualTick(u64);
+    impl ttl_store::TickClock for ManualTick {
+        fn now(&self) -> u64 {
+            self.0
+        }
+    }
+
+    let ok_clock = ManualTick(u64::MAX - 1);
+    assert_eq!(
+        ok_clock.try_deadline_after(1).map(FutureDeadline::as_ticks),
+        Ok(u64::MAX)
+    );
+    assert_eq!(
+        ok_clock.try_deadline_after(2),
+        Err(ClockError::ClockOverflow)
+    );
+    assert_eq!(
+        ok_clock.try_deadline_after(0),
+        Err(ClockError::ClockOverflow)
+    );
+
+    let max_clock = ManualTick(u64::MAX);
+    assert_eq!(
+        max_clock.try_deadline_after(1),
+        Err(ClockError::ClockOverflow)
+    );
+}

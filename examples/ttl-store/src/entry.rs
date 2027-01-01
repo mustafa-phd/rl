@@ -87,6 +87,12 @@ impl FutureDeadline {
     pub const fn as_unix(self) -> u64 {
         self.0
     }
+
+    /// يعيد رقم النبضة للانتهاء عند استخدام [`FutureDeadline`] مع [`crate::TickClock`].
+    #[inline]
+    pub const fn as_ticks(self) -> u64 {
+        self.0
+    }
 }
 
 /// مدخل أحادي الفحص في [`crate::BoundedTtlStore`] (مشغول أو شاغر).

@@ -180,12 +180,12 @@ impl DurableJobStore {
                 match entries {
                     WalBatch::Single((sequenced, live_instant)) => {
                         inner.apply_wal_entry(sequenced.entry, live_instant, now, now_ms)?;
-                        inner.wal_seq = sequenced.wal_seq;
+                        inner.wal_seq.advance_past(sequenced.wal_seq);
                     }
                     WalBatch::Many(vec) => {
                         for (sequenced, live_instant) in vec {
                             inner.apply_wal_entry(sequenced.entry, live_instant, now, now_ms)?;
-                            inner.wal_seq = sequenced.wal_seq;
+                            inner.wal_seq.advance_past(sequenced.wal_seq);
                         }
                     }
                 }

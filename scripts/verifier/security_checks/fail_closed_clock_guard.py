@@ -129,7 +129,10 @@ def verify_fail_closed_clock_and_instant_guard(
             raw_text = snapshot_read_text(rs_path)
             has_clock_hint = "UNIX_EPOCH" in raw_text or "duration_since" in raw_text
             is_persistence = root_name == "examples" and _is_durable_persistence_module(rel_posix)
-            if not has_clock_hint and not is_persistence:
+            has_counter_hint = root_name == "examples" and (
+                "saturating_add" in raw_text or "wrapping_add" in raw_text
+            )
+            if not has_clock_hint and not is_persistence and not has_counter_hint:
                 continue
 
             findings = audit_ast_checks_via_audit(
@@ -154,6 +157,11 @@ def verify_fail_closed_clock_and_instant_guard(
                         f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
                         "unchecked `Instant + Duration` arithmetic is forbidden in durable persistence modules; "
                         "use `Instant::checked_add(...)` and return a structured `StoreError::Persistence` on overflow"
+                    )
+                elif kind == "forbidden_monotonic_counter_add" and has_counter_hint:
+                    detail = str(f.get("detail", "")).strip()
+                    errors.append(
+                        f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: {detail}"
                     )
 
     _check_level04_wal_invariants(repo_root, errors)
