@@ -20,20 +20,24 @@ mod anti_golfing;
 mod api_guard_calls;
 mod async_blocking;
 mod canonical_ed25519;
+mod csp_policy;
 mod ct_and_headers;
 mod ebpf_and_ffi_guards;
 mod extra_guards;
 mod hygiene_and_primitives;
 mod level11_guards;
 mod map_entry_lookup;
+mod non_clone_secret;
 mod safe_raw_ptr_write;
 mod secret_guards;
 mod session_and_provenance;
+mod unbounded_capacity;
 
 pub use anti_golfing::audit_anti_golfing;
 pub use api_guard_calls::audit_api_guard_calls;
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use canonical_ed25519::audit_canonical_ed25519_key;
+pub use csp_policy::audit_csp_policy;
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
     is_ct_equality_helper_name, is_ct_select_swap_helper_name,
@@ -53,6 +57,7 @@ pub use level11_guards::{
     audit_level11_vault_xor,
 };
 pub use map_entry_lookup::audit_contains_key_before_insert;
+pub use non_clone_secret::audit_non_clone_secret;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
@@ -64,6 +69,7 @@ use session_and_provenance::{
 pub use session_and_provenance::{
     audit_newtype_privacy, audit_provenance_structs, audit_session_auth_drift,
 };
+pub use unbounded_capacity::audit_unbounded_capacity;
 
 /// نتيجة تدقيق أمني واحدة على مستوى شجرة الـ AST.
 #[derive(Clone, Debug, PartialEq, Eq)]

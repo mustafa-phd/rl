@@ -5,6 +5,7 @@ mod ast_bypass_regressions {
     pub mod ebpf_and_ffi;
     #[cfg(feature = "cli")]
     pub mod guard_hardening;
+    pub mod guardrail_consolidation;
     pub mod level06_audit_hardening;
     pub mod macros_and_hygiene;
     pub mod typestate_and_stubs;

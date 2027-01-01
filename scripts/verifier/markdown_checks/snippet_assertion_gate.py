@@ -15,8 +15,14 @@ from verifier.rust_audit import (
 )
 
 from .helpers.snippet_literal_expr import is_pure_literal_expr as _is_pure_literal_expr
+from .helpers.snippet_reachability import (
+    blank_unreachable_body_spans as _blank_unreachable_body_spans,
+    check_bool_expr_tautology as _check_bool_expr_tautology,
+    compute_fn_mod_paths as _compute_fn_mod_paths,
+    normalize_ws as _normalize_ws,
+    strip_outer_parens as _strip_outer_parens,
+)
 
-_MATCHES_MACRO_RE = re.compile(r"\bmatches\s*!\s*([(\[{])")
 _LET_HEAD_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+?)(?::\s*([^=;{}]+))?=")
 _NESTED_FN_RE = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _FOR_LOOP_RE = re.compile(r"\bfor\s+([A-Za-z0-9_,()\s]+?)\s+in\s+([^{]+)\{")
@@ -57,104 +63,7 @@ class _ParsedAssertion:
     tautology_reason: str
 
 
-def _normalize_ws(expr: str) -> str:
-    return " ".join(expr.split())
-
-
-def _strip_outer_parens(expr: str) -> str:
-    s = expr.strip()
-    while len(s) >= 2 and s[0] == "(" and s[-1] == ")":
-        depth = 0
-        wraps = True
-        for i, ch in enumerate(s):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0 and i != len(s) - 1:
-                    wraps = False
-                    break
-        if wraps and depth == 0:
-            s = s[1:-1].strip()
-        else:
-            break
-    return s
-
-
-def _split_top_level_binop(raw: str, masked: str, op: str) -> Optional[Tuple[str, str, str, str]]:
-    """Split a binary op `lhs <op> rhs` at top-level delimiter depth, returning `(raw_l, raw_r, masked_l, masked_r)`."""
-    dp = db = dc = i = 0
-    op_len, n = len(op), len(masked)
-    while i <= n - op_len:
-        ch = masked[i]
-        if ch == "(": dp += 1
-        elif ch == ")" and dp > 0: dp -= 1
-        elif ch == "[": db += 1
-        elif ch == "]" and db > 0: db -= 1
-        elif ch == "{": dc += 1
-        elif ch == "}" and dc > 0: dc -= 1
-        elif dp == 0 and db == 0 and dc == 0 and masked[i : i + op_len] == op:
-            prev_ch = masked[i - 1] if i > 0 else " "
-            next_ch = masked[i + op_len] if i + op_len < n else " "
-            if op == "==" and (prev_ch in "=!<>:" or next_ch in "=>"):
-                i += 1
-                continue
-            if op in ("<", ">") and (prev_ch in "=<->:" or next_ch in "=<>"):
-                i += 1
-                continue
-            return raw[:i].strip(), raw[i + op_len :].strip(), masked[:i].strip(), masked[i + op_len :].strip()
-        i += 1
-    return None
-
-
-def _check_bool_expr_tautology(raw_expr: str, masked_expr: str) -> Tuple[bool, str]:
-    """Check whether a boolean expression in `assert!(...)` is a tautology."""
-    raw_expr = _strip_outer_parens(_normalize_ws(raw_expr))
-    masked_expr = _strip_outer_parens(_normalize_ws(masked_expr))
-    if raw_expr in ("true", "!false"):
-        return True, f"trivial tautology `assert!({raw_expr})`"
-    if _is_pure_literal_expr(raw_expr):
-        return True, f"constant-only assertion `assert!({raw_expr})`"
-    or_split = _split_top_level_binop(raw_expr, masked_expr, "||")
-    if or_split is not None:
-        lhs_r, rhs_r, lhs_m, rhs_m = or_split
-        l_taut, _ = _check_bool_expr_tautology(lhs_r, lhs_m)
-        r_taut, _ = _check_bool_expr_tautology(rhs_r, rhs_m)
-        if l_taut or r_taut:
-            return True, f"disjunctive tautology `assert!({raw_expr})`"
-        return False, ""
-    and_split = _split_top_level_binop(raw_expr, masked_expr, "&&")
-    if and_split is not None:
-        lhs_r, rhs_r, lhs_m, rhs_m = and_split
-        l_taut, _ = _check_bool_expr_tautology(lhs_r, lhs_m)
-        r_taut, _ = _check_bool_expr_tautology(rhs_r, rhs_m)
-        if l_taut and r_taut:
-            return True, f"conjunctive tautology `assert!({raw_expr})`"
-        return False, ""
-    for op in ("==", "!=", "<=", ">=", "<", ">"):
-        split = _split_top_level_binop(raw_expr, masked_expr, op)
-        if split is not None:
-            lhs, rhs = _strip_outer_parens(split[0]), _strip_outer_parens(split[1])
-            if op in ("==", "<=", ">=") and lhs == rhs:
-                return True, f"reflexive tautology `assert!({lhs} {op} {rhs})`"
-            if _is_pure_literal_expr(lhs) and _is_pure_literal_expr(rhs):
-                return True, f"constant-only comparison `assert!({lhs} {op} {rhs})`"
-    m_match = _MATCHES_MACRO_RE.match(masked_expr)
-    if m_match:
-        open_idx = m_match.end() - 1
-        open_ch = m_match.group(1)
-        end_after = skip_balanced_delims(masked_expr, open_idx, open_ch, _DELIM_CLOSE[open_ch])
-        if end_after is not None:
-            inner_r = raw_expr[open_idx + 1 : end_after - 1]
-            inner_m = masked_expr[open_idx + 1 : end_after - 1]
-            m_parts = split_top_level_commas_paired(inner_r, inner_m)
-            if len(m_parts) >= 2:
-                scrutinee, pattern = m_parts[0][0], m_parts[1][0]
-                if _strip_outer_parens(pattern) == "_":
-                    return True, f"wildcard tautology `assert!(matches!({scrutinee}, _))`"
-                if _is_pure_literal_expr(scrutinee):
-                    return True, f"constant-only `matches!` on `{scrutinee}`"
-    return False, ""
+_FnKey = Tuple[str, str, int, int]
 
 
 def _check_tautology(
@@ -351,28 +260,29 @@ def _propagate_tainted(
                 changed = changed or len(tainted) > before
 
 
-def _verified_assert_helper_names(fn_bodies: Dict[str, Tuple[str, str]]) -> Set[str]:
+def _verified_assert_helper_names(fn_bodies: Dict[_FnKey, Tuple[str, str]]) -> Set[str]:
     """Return known plus local `assert_*` helpers that transitively perform a real assertion."""
     verified: Set[str] = set(_KNOWN_ASSERT_HELPERS)
-    local_helpers = [name for name in fn_bodies if name.startswith("assert_")]
+    local_helpers = [key for key in fn_bodies if key[1].startswith("assert_")]
     if not local_helpers:
         return verified
-    direct: Set[str] = set()
-    callees: Dict[str, Set[str]] = {}
-    for fn_name, (raw_body, masked_body) in fn_bodies.items():
+    direct: Set[_FnKey] = set()
+    callees: Dict[_FnKey, Set[str]] = {}
+    for key, (raw_body, masked_body) in fn_bodies.items():
         assertions = _extract_assertions(raw_body, masked_body, comments_stripped=True)
         run_vars = _find_run_unit_vars(masked_body)
         if any(not a.is_tautology and _vacuous_run_unit_reason(a, run_vars) is None for a in assertions):
-            direct.add(fn_name)
-        callees[fn_name] = set(_IDENT_RE.findall(masked_body))
+            direct.add(key)
+        callees[key] = set(_IDENT_RE.findall(masked_body))
     changed = True
     while changed:
         changed = False
-        for fn_name in fn_bodies:
-            if fn_name not in direct and (callees[fn_name] & (direct | _KNOWN_ASSERT_HELPERS)):
-                direct.add(fn_name)
+        direct_names = {k[1] for k in direct} | _KNOWN_ASSERT_HELPERS
+        for key in fn_bodies:
+            if key not in direct and (callees[key] & direct_names):
+                direct.add(key)
                 changed = True
-    verified.update(name for name in local_helpers if name in direct)
+    verified.update(key[1] for key in local_helpers if key in direct)
     return verified
 
 
@@ -500,38 +410,58 @@ def verify_snippet_assertions(
         for rm in _RAW_BINDING_INCLUDE_RE.finditer(raw_no_comments):
             if rm.group(2) in declared_raw_set:
                 file_raw_bindings.setdefault(rm.group(2), set()).add(rm.group(1))
-        test_fn_names = {f.name for f in sym_idx.functions if f.is_test}
-        spans = extract_fn_decl_and_body_spans(masked_text, already_masked=True)
-        fn_bodies: Dict[str, Tuple[str, str]] = {
-            fn_name: (raw_no_comments[body_s:body_e], masked_text[body_s:body_e])
-            for fn_name, _decl_s, body_s, body_e in spans
-        }
+        test_fn_syms = [f for f in sym_idx.functions if f.is_test]
+        raw_spans = extract_fn_decl_and_body_spans(masked_text, already_masked=True)
+        mod_spans = _compute_fn_mod_paths(masked_text, raw_spans)
+        name_counts: Dict[str, int] = {}
+        for _, fn_name, _, _, _ in mod_spans:
+            name_counts[fn_name] = name_counts.get(fn_name, 0) + 1
+        fn_bodies: Dict[_FnKey, Tuple[str, str]] = {}
+        test_fn_keys: Set[_FnKey] = set()
+        for mod_path, fn_name, decl_s, body_s, body_e in mod_spans:
+            key: _FnKey = (mod_path, fn_name, body_s, body_e)
+            raw_b, masked_b = _blank_unreachable_body_spans(
+                raw_no_comments[body_s:body_e], masked_text[body_s:body_e]
+            )
+            fn_bodies[key] = (raw_b, masked_b)
+            decl_line = raw_text.count("\n", 0, decl_s) + 1
+            if any(
+                f.name == fn_name
+                and (
+                    (f.start_line <= 1 and f.end_line <= 1 and name_counts.get(fn_name, 0) == 1)
+                    or (f.start_line <= decl_line <= f.end_line)
+                )
+                for f in test_fn_syms
+            ):
+                test_fn_keys.add(key)
         verified_helpers = _verified_assert_helper_names(fn_bodies)
-        reachable_fns: Set[str] = set(test_fn_names)
-        queue = list(test_fn_names)
+        reachable_fns: Set[_FnKey] = set(test_fn_keys)
+        queue = list(test_fn_keys)
         while queue:
             pair = fn_bodies.get(queue.pop())
             if pair is None:
                 continue
             called = set(_IDENT_RE.findall(pair[1]))
             for candidate in fn_bodies:
-                if candidate not in reachable_fns and candidate in called:
+                if candidate not in reachable_fns and candidate[1] in called:
                     reachable_fns.add(candidate)
                     queue.append(candidate)
 
-        for fn_name in sorted(reachable_fns):
-            pair = fn_bodies.get(fn_name)
+        for fn_key in sorted(reachable_fns):
+            pair = fn_bodies.get(fn_key)
             if pair is None:
                 continue
+            mod_path, fn_name, _body_s, _body_e = fn_key
+            display_name = f"{mod_path}::{fn_name}" if mod_path else fn_name
             raw_body, masked_body = pair
             assertions = _extract_assertions(raw_body, masked_body, comments_stripped=True)
             run_unit_vars = _find_run_unit_vars(masked_body)
             non_trivial: List[_ParsedAssertion] = []
             for a in assertions:
                 if a.is_tautology:
-                    tautology_hits.append(f"`{fn_name}`: {a.tautology_reason}")
+                    tautology_hits.append(f"`{display_name}`: {a.tautology_reason}")
                 elif (run_reason := _vacuous_run_unit_reason(a, run_unit_vars)) is not None:
-                    tautology_hits.append(f"`{fn_name}`: {run_reason}")
+                    tautology_hits.append(f"`{display_name}`: {run_reason}")
                 else:
                     non_trivial.append(a)
             for raw_name in declared_raw_set - verified_raw_specs:

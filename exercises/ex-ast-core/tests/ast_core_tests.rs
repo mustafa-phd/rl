@@ -462,6 +462,35 @@ fn test_bound_closure_reachability_and_alias_provenance() {
         1,
         "self-referential or repeated closure invocation must terminate without infinite recursion"
     );
+    assert_eq!(
+        count_calls(
+            "fn f(a: u8) { let c = Box::new(|| leaky(a)); c(); }",
+            "f",
+            "leaky"
+        ),
+        1,
+        "invoked wrapped Box::new closure must be visited"
+    );
+    let helper_src = r#"
+    pub trait Runner {
+        fn default_step(&self) -> usize {
+            fn inner_helper() -> usize { 42 }
+            inner_helper()
+        }
+    }
+    "#;
+    let helper_parsed = ParsedSource::parse(helper_src).expect("parse trait default + nested fn");
+    let cidx = helper_parsed.callable_index();
+    assert!(
+        cidx.resolve_by_name(helper_parsed.file(), "default_step")
+            .any(|c| c.is_private_helper()),
+        "TraitDefaultMethod must be classified as private helper"
+    );
+    assert!(
+        cidx.resolve_by_name(helper_parsed.file(), "inner_helper")
+            .any(|c| c.is_private_helper()),
+        "NestedFn must be classified as private helper"
+    );
 
     for (label, src) in [
         (

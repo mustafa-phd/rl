@@ -6,12 +6,15 @@ use std::ops::ControlFlow;
 
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
-    CallableIndex, CallableRef, FnBody, MacroTokenItem, ParsedSource, ReachableEvent, ScopeStack,
+    CallableIndex, CallableRef, FnBody, MacroTokenItem, ParsedSource, ReachableEvent,
     collect_alias_candidates, ident_eq, ident_matches_with_aliases, walk_macro_cursor_tokens,
     walk_reachable_block, walk_reachable_expr,
 };
 use ex_ast_core::shared::with_stripped_ident;
-use syn::{BinOp, Block, Expr, Stmt};
+use syn::{Block, Expr, Stmt};
+
+const MAX_MACRO_EXPANSION_DEPTH: usize = 4;
+const CLOSURE_WRAPPER_CALLEES: &[&str] = &["new", "Some", "Ok"];
 
 fn unwrap_parens_groups(mut expr: &Expr) -> &Expr {
     loop {
@@ -21,6 +24,190 @@ fn unwrap_parens_groups(mut expr: &Expr) -> &Expr {
             _ => return expr,
         }
     }
+}
+
+fn unwrap_closure_expr(mut expr: &Expr) -> Option<&syn::ExprClosure> {
+    loop {
+        match unwrap_parens_groups(expr) {
+            Expr::Closure(closure) => return Some(closure),
+            Expr::Reference(er) => expr = &er.expr,
+            Expr::Call(ec) if ec.args.len() == 1 => {
+                let is_wrapper = matches!(
+                    unwrap_parens_groups(&ec.func),
+                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|seg| {
+                        CLOSURE_WRAPPER_CALLEES.iter().any(|&w| ident_eq(&seg.ident, w))
+                    })
+                );
+                if is_wrapper {
+                    expr = &ec.args[0];
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn count_calls_in_expr_event(
+    expr: &Expr,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> usize {
+    match expr {
+        Expr::Call(ec) => {
+            if let Expr::Path(ep) = unwrap_parens_groups(&ec.func)
+                && ep
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| ident_matches_with_aliases(&seg.ident, callee, aliases))
+            {
+                1
+            } else {
+                0
+            }
+        }
+        Expr::MethodCall(mc) if ident_eq(&mc.method, callee) => 1,
+        _ => 0,
+    }
+}
+
+fn count_calls_in_macro(
+    parsed: &ParsedSource,
+    mac: &syn::Macro,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    macro_depth: usize,
+) -> usize {
+    let mut count = 0usize;
+    let mut expanded_any = false;
+    if macro_depth < MAX_MACRO_EXPANSION_DEPTH {
+        let _ = parsed
+            .macro_index()
+            .walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
+                expanded_any = true;
+                match tok {
+                    MacroTokenItem::Expr(expr) => {
+                        count +=
+                            count_calls_in_expr(parsed, expr, callee, aliases, macro_depth + 1);
+                    }
+                    MacroTokenItem::Block(block) => {
+                        count +=
+                            count_calls_in_block(parsed, &block, callee, aliases, macro_depth + 1);
+                    }
+                    MacroTokenItem::Stmt(stmt) => match *stmt {
+                        Stmt::Expr(expr, _) => {
+                            count += count_calls_in_expr(
+                                parsed,
+                                &expr,
+                                callee,
+                                aliases,
+                                macro_depth + 1,
+                            );
+                        }
+                        Stmt::Local(local) => {
+                            if let Some(init) = &local.init {
+                                count += count_calls_in_expr(
+                                    parsed,
+                                    &init.expr,
+                                    callee,
+                                    aliases,
+                                    macro_depth + 1,
+                                );
+                                if let Some((_, div)) = &init.diverge {
+                                    count += count_calls_in_expr(
+                                        parsed,
+                                        div,
+                                        callee,
+                                        aliases,
+                                        macro_depth + 1,
+                                    );
+                                }
+                            }
+                        }
+                        Stmt::Macro(sm) => {
+                            count += count_calls_in_macro(
+                                parsed,
+                                &sm.mac,
+                                callee,
+                                aliases,
+                                macro_depth + 1,
+                            );
+                        }
+                        Stmt::Item(_) => {}
+                    },
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+    }
+    if !expanded_any {
+        if let Ok(args) = mac
+            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        {
+            for expr in &args {
+                count += count_calls_in_expr(parsed, expr, callee, aliases, macro_depth);
+            }
+        } else {
+            let _ = walk_macro_cursor_tokens(mac, |cursor| {
+                if let Some((ident, next)) = cursor.ident()
+                    && ident_matches_with_aliases(&ident, callee, aliases)
+                    && next.group(proc_macro2::Delimiter::Parenthesis).is_some()
+                {
+                    count += 1;
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+    }
+    count
+}
+
+fn count_calls_in_block(
+    parsed: &ParsedSource,
+    block: &Block,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    macro_depth: usize,
+) -> usize {
+    let mut count = 0usize;
+    walk_reachable_block(block, 0, |ev, _| {
+        match ev {
+            ReachableEvent::Expr(expr) => {
+                count += count_calls_in_expr_event(expr, callee, aliases);
+            }
+            ReachableEvent::Macro(mac) => {
+                count += count_calls_in_macro(parsed, mac, callee, aliases, macro_depth);
+            }
+            ReachableEvent::Stmt(_) => {}
+        }
+        WalkAction::Continue
+    });
+    count
+}
+
+fn count_calls_in_expr(
+    parsed: &ParsedSource,
+    expr: &Expr,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+    macro_depth: usize,
+) -> usize {
+    let mut count = 0usize;
+    walk_reachable_expr(expr, 0, |ev, _| {
+        match ev {
+            ReachableEvent::Expr(e) => {
+                count += count_calls_in_expr_event(e, callee, aliases);
+            }
+            ReachableEvent::Macro(mac) => {
+                count += count_calls_in_macro(parsed, mac, callee, aliases, macro_depth);
+            }
+            ReachableEvent::Stmt(_) => {}
+        }
+        WalkAction::Continue
+    });
+    count
 }
 
 /// يعدّ استدعاءات `callee` القابلة للوصول فقط داخل `body` (مع تشذيب الفروع الميتة ساكنًا
@@ -46,29 +233,7 @@ pub fn count_reachable_calls_in_source(
     body: &FnBody<'_>,
     callee: &str,
 ) -> usize {
-    let aliases = parsed.use_aliases();
-    let mut count = 0usize;
-    walk_reachable_block(body.block(), 0, |ev, _| {
-        if let ReachableEvent::Expr(expr) = ev {
-            match expr {
-                Expr::Call(ec) => {
-                    if let Expr::Path(ep) = unwrap_parens_groups(&ec.func)
-                        && ep.path.segments.last().is_some_and(|seg| {
-                            ident_matches_with_aliases(&seg.ident, callee, aliases)
-                        })
-                    {
-                        count += 1;
-                    }
-                }
-                Expr::MethodCall(mc) if ident_eq(&mc.method, callee) => {
-                    count += 1;
-                }
-                _ => {}
-            }
-        }
-        WalkAction::Continue
-    });
-    count
+    count_calls_in_block(parsed, body.block(), callee, parsed.use_aliases(), 0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,7 +305,7 @@ impl<'a> ReachabilityState<'a> {
             }
             ControlFlow::<()>::Continue(())
         });
-        if self.macro_depth > 0 {
+        if self.macro_depth >= MAX_MACRO_EXPANSION_DEPTH {
             return;
         }
         self.macro_depth += 1;
@@ -182,7 +347,7 @@ impl<'a> ReachabilityState<'a> {
                     // are traversed by `walk_reachable_block`; scan remaining inline closure args
                     // for unknown higher-order functions (e.g. `unknown_hof(|| helper())`).
                     for arg in &ec.args {
-                        if let Expr::Closure(closure) = unwrap_parens_groups(arg) {
+                        if let Some(closure) = unwrap_closure_expr(arg) {
                             self.scan_expr(&closure.body);
                         }
                     }
@@ -192,7 +357,7 @@ impl<'a> ReachabilityState<'a> {
                         self.visit_callee(name);
                     });
                     for arg in &mc.args {
-                        if let Expr::Closure(closure) = unwrap_parens_groups(arg) {
+                        if let Some(closure) = unwrap_closure_expr(arg) {
                             self.scan_expr(&closure.body);
                         }
                     }
@@ -302,163 +467,7 @@ pub fn reachable_local_helper_bodies<'a>(
     reachable_callable_bodies(parsed, root)
 }
 
-#[derive(Clone, Copy, Default)]
-struct MaskFlow {
-    table: bool,
-    index: bool,
-    mask: bool,
-    masked: bool,
-}
+#[path = "reachability_spectre.rs"]
+mod spectre;
 
-impl MaskFlow {
-    fn merge(self, other: Self) -> Self {
-        Self {
-            table: self.table || other.table,
-            index: self.index || other.index,
-            mask: self.mask || other.mask,
-            masked: self.masked || other.masked,
-        }
-    }
-
-    fn bitand(self, other: Self) -> Self {
-        let mut out = self.merge(other);
-        out.masked |= (self.mask && other.index) || (other.mask && self.index);
-        out
-    }
-}
-
-fn eval_mask_flow(
-    expr: &Expr,
-    scope: &ScopeStack<MaskFlow>,
-    aliases: &HashMap<String, Vec<String>>,
-) -> MaskFlow {
-    match expr {
-        Expr::Paren(p) => eval_mask_flow(&p.expr, scope, aliases),
-        Expr::Group(g) => eval_mask_flow(&g.expr, scope, aliases),
-        Expr::Reference(r) => eval_mask_flow(&r.expr, scope, aliases),
-        Expr::Cast(c) => eval_mask_flow(&c.expr, scope, aliases),
-        Expr::Unary(u) => eval_mask_flow(&u.expr, scope, aliases),
-        Expr::Try(t) => eval_mask_flow(&t.expr, scope, aliases),
-        Expr::Path(ep) if ep.qself.is_none() => ep
-            .path
-            .get_ident()
-            .and_then(|id| scope.lookup(id))
-            .unwrap_or_default(),
-        Expr::Binary(eb) => {
-            let lhs = eval_mask_flow(&eb.left, scope, aliases);
-            let rhs = eval_mask_flow(&eb.right, scope, aliases);
-            if matches!(eb.op, BinOp::BitAnd(_)) {
-                lhs.bitand(rhs)
-            } else {
-                lhs.merge(rhs)
-            }
-        }
-        Expr::Call(ec) => {
-            let arg_flow = ec.args.iter().fold(MaskFlow::default(), |acc, a| {
-                acc.merge(eval_mask_flow(a, scope, aliases))
-            });
-            let is_mask_call = matches!(
-                unwrap_parens_groups(&ec.func),
-                Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
-                    ident_matches_with_aliases(&s.ident, "array_index_mask_nospec", aliases)
-                })
-            );
-            if is_mask_call && arg_flow.index {
-                MaskFlow {
-                    mask: true,
-                    ..MaskFlow::default()
-                }
-            } else {
-                arg_flow
-            }
-        }
-        Expr::MethodCall(mc) => mc
-            .args
-            .iter()
-            .fold(eval_mask_flow(&mc.receiver, scope, aliases), |acc, a| {
-                acc.merge(eval_mask_flow(a, scope, aliases))
-            }),
-        Expr::Block(eb) => match eb.block.stmts.last() {
-            Some(Stmt::Expr(tail, None)) => eval_mask_flow(tail, scope, aliases),
-            _ => MaskFlow::default(),
-        },
-        _ => MaskFlow::default(),
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct SpectreMaskFlow {
-    pub(crate) masked_index: bool,
-    pub(crate) unmasked_index: bool,
-}
-
-/// يتحقق عبر تتبّع التلوّث القابل للوصول من تدفّق ناتج `array_index_mask_nospec` (المستدعى
-/// بالفهرس `index_param`) عبر `&` أو `&=` إلى تعبير فهرسة الجدول `table_param[...]`,
-/// ويميز بين الفهرسة المقنّعة والفهرسة المباشرة غير المقنّعة.
-pub(crate) fn spectre_mask_dataflow(
-    parsed: &ParsedSource,
-    body: &FnBody<'_>,
-    table_param: &str,
-    index_param: &str,
-) -> SpectreMaskFlow {
-    let aliases = parsed.use_aliases();
-    let mut scope: ScopeStack<MaskFlow> = ScopeStack::new();
-    scope.bind(
-        table_param.to_owned(),
-        MaskFlow {
-            table: true,
-            ..MaskFlow::default()
-        },
-    );
-    scope.bind(
-        index_param.to_owned(),
-        MaskFlow {
-            index: true,
-            ..MaskFlow::default()
-        },
-    );
-    let mut result = SpectreMaskFlow::default();
-    walk_reachable_block(body.block(), 0, |ev, _| {
-        match ev {
-            ReachableEvent::Stmt(Stmt::Local(local)) => {
-                let flow = local
-                    .init
-                    .as_ref()
-                    .map(|i| eval_mask_flow(&i.expr, &scope, aliases))
-                    .unwrap_or_default();
-                scope.bind_pat(&local.pat, flow);
-            }
-            ReachableEvent::Expr(Expr::Assign(ea)) => {
-                if let Expr::Path(ep) = unwrap_parens_groups(&ea.left)
-                    && let Some(id) = ep.path.get_ident()
-                {
-                    let rhs = eval_mask_flow(&ea.right, &scope, aliases);
-                    scope.update_existing_or_bind(&id.to_string(), rhs);
-                }
-            }
-            ReachableEvent::Expr(Expr::Binary(eb)) if matches!(eb.op, BinOp::BitAndAssign(_)) => {
-                if let Expr::Path(ep) = unwrap_parens_groups(&eb.left)
-                    && let Some(id) = ep.path.get_ident()
-                {
-                    let lhs = eval_mask_flow(&eb.left, &scope, aliases);
-                    let rhs = eval_mask_flow(&eb.right, &scope, aliases);
-                    scope.update_existing_or_bind(&id.to_string(), lhs.bitand(rhs));
-                }
-            }
-            ReachableEvent::Expr(Expr::Index(ix)) => {
-                let base = eval_mask_flow(&ix.expr, &scope, aliases);
-                let idx_flow = eval_mask_flow(&ix.index, &scope, aliases);
-                if base.table {
-                    if idx_flow.masked {
-                        result.masked_index = true;
-                    } else if idx_flow.index {
-                        result.unmasked_index = true;
-                    }
-                }
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
-    result
-}
+pub(crate) use spectre::spectre_mask_dataflow;

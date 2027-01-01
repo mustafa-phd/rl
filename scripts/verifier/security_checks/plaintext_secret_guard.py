@@ -7,6 +7,7 @@ import re
 from typing import Dict, List, Optional, Set
 
 from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
     lex_rust2024_via_audit,
     strip_cfg_test_via_audit,
     strip_line_comments,
@@ -287,7 +288,9 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     has_format_braces = "format!" in raw_code and "{}" in raw_code
     has_len_bytes = ".len()" in raw_code and ("_bytes" in raw_code or "fn " in raw_code or has_format_braces)
     has_format_set_cookie = "format_set_cookie" in raw_code
-    has_zeroize_clone = "ZeroizeOnDrop" in raw_code and "Clone" in raw_code
+    has_zeroize_clone = "Clone" in raw_code and (
+        "ZeroizeOnDrop" in raw_code or ("Drop" in raw_code and "zeroize" in raw_code)
+    )
     has_try_new_fallback = "try_new" in raw_code and "unwrap_or_default" in raw_code
     if not (
         has_secret_key_tok
@@ -303,14 +306,15 @@ def verify_plaintext_secret_and_forgeable_fingerprint_guardrails(
     code = strip_line_comments(effective)
 
     if has_zeroize_clone:
-        traits_by_type = _collect_item_traits_via_ast(effective, skip_cfg_test=skip_cfg_test)
-        for item_name, traits in traits_by_type.items():
-            if "Clone" in traits and "ZeroizeOnDrop" in traits:
-                errors.append(
-                    f"{loc}: non-clone-secret lint: `{item_name}` derives or implements `Clone` while "
-                    "implementing `ZeroizeOnDrop`; duplicating secret-bearing types leaks "
-                    "unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
-                )
+        findings = audit_ast_checks_via_audit(
+            raw_code,
+            ("non_clone_secret",),
+            skip_cfg_test=skip_cfg_test,
+        )
+        for finding in findings:
+            if finding.get("kind") == "non_clone_secret":
+                detail = str(finding.get("detail", ""))
+                errors.append(f"{loc}: {detail}")
 
     if has_try_new_fallback:
         for m in _TRY_NEW_UNWRAP_OR_DEFAULT_RE.finditer(code):

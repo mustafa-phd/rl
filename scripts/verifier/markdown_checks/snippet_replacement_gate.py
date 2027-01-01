@@ -9,8 +9,6 @@ from typing import List, Optional, Sequence, Tuple
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import load_toml_text
 
-# Level 6 is owned by a separate migration wave; all other tracks strictly ban `strip_tokio_main`.
-LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES = frozenset({"examples/level-06-web-security"})
 MAX_BUILD_RS_FN_LINES = 150
 
 _SNIPPET_HEADER_RE = re.compile(r"^\s*\[\[snippet\]\]\s*(?:#.*)?$", re.M)
@@ -337,15 +335,14 @@ def verify_manifest_replacements(
     manifest_specs: Sequence[ParsedSnippetSpec],
     errors: List[str],
 ) -> None:
-    """Reject forbidden replacements and non-exempt `strip_tokio_main = true` in `snippets.toml`."""
-    if crate_rel not in LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES:
-        strip_specs = [sp for sp in manifest_specs if sp.strip_tokio_main]
-        if strip_specs:
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: `strip_tokio_main = true` drops "
-                f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_specs)} occurrence(s)); "
-                "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
-            )
+    """Reject forbidden replacements and `strip_tokio_main = true` in `snippets.toml`."""
+    strip_specs = [sp for sp in manifest_specs if sp.strip_tokio_main]
+    if strip_specs:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: `strip_tokio_main = true` drops "
+            f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_specs)} occurrence(s)); "
+            "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
+        )
 
     for sp in manifest_specs:
         for from_str, to_str in sp.replacements:
@@ -366,14 +363,13 @@ def verify_snippet_replacements(
     errors: List[str],
 ) -> None:
     """Reject forbidden `.with_replacements()` rewrites and `.with_strip_tokio_main()` wiring drops."""
-    if crate_rel not in LEGACY_STRIP_TOKIO_MAIN_EXEMPT_CRATES:
-        strip_hits = list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked))
-        if strip_hits:
-            errors.append(
-                f"{test_rel}:1: snippet-harness-coverage lint: `.with_strip_tokio_main()` drops "
-                f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_hits)} occurrence(s)); "
-                "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
-            )
+    strip_hits = list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked))
+    if strip_hits:
+        errors.append(
+            f"{test_rel}:1: snippet-harness-coverage lint: `.with_strip_tokio_main()` drops "
+            f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_hits)} occurrence(s)); "
+            "strip only `#[tokio::main]` or rename `async fn main()` so full wiring compiles in-process"
+        )
 
     for line_no, from_str, to_str in _extract_replacement_pairs(build_masked):
         violation = classify_replacement_violation(from_str, to_str)

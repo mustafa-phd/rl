@@ -314,6 +314,7 @@ def _check_crate_harness_invariants(
     includes_gen: bool,
     test_files_raw: List[str],
     parsed_specs: List[_ParsedSnippetSpec],
+    manifest_specs: List[_ParsedSnippetSpec],
     errors: List[str],
 ) -> None:
     """Enforce in-process `lesson_snippets_gen.rs` usage, assertion depth, and ban subprocess calls."""
@@ -361,7 +362,7 @@ def _check_crate_harness_invariants(
             f"{', '.join(stub_hits)}; test against real crates instead)"
         )
     if manifest_text is not None:
-        verify_manifest_replacements(crate_rel, test_rel, parsed_specs, errors)
+        verify_manifest_replacements(crate_rel, test_rel, manifest_specs, errors)
     verify_snippet_replacements(crate_rel, test_rel, build_masked, errors)
     verify_build_rs_function_lengths(crate_rel, build_rs_raw, errors)
     crate_ident = pathlib.PurePosixPath(crate_rel).name.replace("-", "_")
@@ -412,16 +413,14 @@ def _verify_track_snippet_coverage(
         for lx in test_lexes
         for s, e in lx.literal_spans
     )
-    parsed_specs = (
-        parse_snippets_toml(manifest_text)[1]
-        if manifest_text is not None
-        else _parse_snippet_specs(build_text)
-    )
+    manifest_specs = parse_snippets_toml(manifest_text)[1] if manifest_text is not None else []
+    build_specs = _parse_snippet_specs(build_text) if build_text else []
+    parsed_specs = [*manifest_specs, *build_specs]
     if crate_rel not in checked_crates:
         checked_crates.add(crate_rel)
         _check_crate_harness_invariants(
             crate_rel, test_rel, build_text, manifest_text, build_rs_raw,
-            test_masked, includes_gen, test_files_raw, parsed_specs, errors,
+            test_masked, includes_gen, test_files_raw, parsed_specs, manifest_specs, errors,
         )
 
     spec_lesson_names = {pathlib.PurePosixPath(spec.lesson_arg).name for spec in parsed_specs}
