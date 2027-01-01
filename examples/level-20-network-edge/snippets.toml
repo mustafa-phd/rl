@@ -555,6 +555,23 @@ return_expr = "(ejected, format!(\"outlier_ejected={ejected}\"))"
 return_ty = "(bool, String)"
 
 [[snippet]]
+module = "l204_h2_rapid_reset_window"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["fn exceeds_rapid_reset_budget("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let normal_cancel ="
+
+[[snippet]]
+module = "l205_tls_downgrade_gate"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["let mut downgraded_random = [0x42u8; 32];", "forged_blocked={forged_blocked} clean_blocked={clean_blocked}"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, bool, String) {"],
+  ["println!(\"forged_blocked={forged_blocked} clean_blocked={clean_blocked}\");", "let out = format!(\"forged_blocked={forged_blocked} clean_blocked={clean_blocked}\");\n    println!(\"{out}\");\n    (forged_blocked, clean_blocked, out)"],
+]
+
+[[snippet]]
 module = "l205_tls_downgrade_sentinel"
 lesson = "05-tls-pqc-and-tunnels.md"
 needles = ["pub const TLS12_SENTINEL: [u8; 8]", "pub fn verify_downgrade("]

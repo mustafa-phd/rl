@@ -25,10 +25,25 @@ fn l201_l202_l204_ip_routing_and_proxy_snippets_verify_exact_outputs() {
     let (ejected, eject_out) = l204_outlier_ejection::run();
     assert!(ejected);
     assert_eq!(eject_out, "outlier_ejected=true");
+
+    l204_h2_rapid_reset_window::run();
+    assert!(!l204_h2_rapid_reset_window::exceeds_rapid_reset_budget(
+        3, 10
+    ));
+    assert!(!l204_h2_rapid_reset_window::exceeds_rapid_reset_budget(
+        10, 10
+    ));
+    assert!(l204_h2_rapid_reset_window::exceeds_rapid_reset_budget(
+        11, 10
+    ));
 }
 
 #[test]
 fn l205_tls_downgrade_alpn_and_pqc_client_hello_snippets_verify_invariants() {
+    let (forged_blocked, clean_blocked, gate_out) = l205_tls_downgrade_gate::run();
+    assert!(forged_blocked);
+    assert!(!clean_blocked);
+    assert_eq!(gate_out, "forged_blocked=true clean_blocked=false");
     let (blocked_12, blocked_11, tls13_witness, out) = l205_tls_downgrade_sentinel::run();
     assert!(blocked_12);
     assert!(blocked_11);

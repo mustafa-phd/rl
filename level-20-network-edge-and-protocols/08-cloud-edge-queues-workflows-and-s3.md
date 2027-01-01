@@ -2,7 +2,7 @@
 
 لا تكتمل هندسة الحافة والخدمات الموزّعة بالشبكة وحدها؛ إذ تحتاج الأنظمة الحديثة إلى ثلاث بدائيات سحابية أساسية لفصل الأحمال وضمان المتانة: **الطوابير غير المتزامنة (`Queues`)** مع **طابور الرسائل الميتة (`DLQ`)**، و**محرّكات سير العمل الدائم (`Durable Workflows`)**، و**تخزين الكائنات (`S3` — خدمة التخزين البسيط)** مع **الروابط مسبقة التوقيع (`SigV4 Presigned URLs`)**.
 
-**خريطة الدرس:** منع تكرار الرسائل في المستهلك في 7 أسطر ← الطوابير والضغط العكسي ومهلة الظهور ← سير العمل الدائم وإعادة التشغيل الحتمية ← نمط `Saga` والتعويض العكسي ← التراجع الأسيّ مع التشويش ← تخزين الكائنات `S3` وسلامة `SHA-256` ← توقيع `AWS SigV4` وحظر الوصول العام ← مقارنة البدائيات السحابية ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** منع تكرار الرسائل في المستهلك في 7 أسطر ← الطوابير والضغط العكسي ومهلة الظهور ← سير العمل الدائم وإعادة التشغيل الحتمية ← نمط `Saga` والتعويض العكسي ← التراجع الأسيّ مع التشويش ← تخزين الكائنات `S3` وسلامة `SHA-256` ← توقيع `AWS SigV4` وحظر الوصول العام ← مقارنة البدائيات السحابية ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي (وحارس الرفع متعدد الأجزاء).
 
 ## البوابة الأولى: المستهلك غير المكرّر الأثر (`Idempotent Consumer`)
 
@@ -231,74 +231,7 @@ assert_eq!(active_multiparts, 0);
 
 لماذا نستخدم `Option<&'a mut usize>` داخل الحارس؟ لأن استدعاء `.take()` عند `complete(self)` ينزع المرجع قبل تشغيل `Drop` فلا يُنقَص العدّاد مرتين، بينما يُحفظ التنظيف الحتمي عند أي خطأ أو ذعر.
 
-الآن نضيف استقبال الأجزاء عبر `NonZeroU16` وفحص سقف كل جزء (`max_part_bytes`)، ثم التحقّق في `complete` من إجمالي طول الأجزاء بـ `try_fold` و`checked_add` مقابل `max_object_bytes` **قبل** تخصيص أي مخزن مدمج على الكومة، ثم إنتاج `S3ObjectVersion`:
-
-```rust
-use std::{collections::BTreeMap, num::NonZeroU16};
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloudPrimitivesError {
-    PartTooLarge,
-    ObjectTooLarge,
-    AlreadyFinished,
-}
-#[derive(Debug, PartialEq, Eq)]
-struct S3ObjectVersion {
-    version_id: u64,
-    bytes: Vec<u8>,
-}
-struct MultipartUploadGuard<'a> {
-    active_multiparts: Option<&'a mut usize>,
-    committed: Option<&'a mut Option<S3ObjectVersion>>,
-    max_part_bytes: usize,
-    max_object_bytes: usize,
-    parts: BTreeMap<NonZeroU16, Vec<u8>>,
-}
-impl<'a> MultipartUploadGuard<'a> {
-    fn upload_part(&mut self, id: NonZeroU16, data: Vec<u8>) -> Result<(), CloudPrimitivesError> {
-        if data.len() > self.max_part_bytes {
-            return Err(CloudPrimitivesError::PartTooLarge);
-        }
-        self.parts.insert(id, data);
-        Ok(())
-    }
-    fn complete(mut self) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
-        let active = self.active_multiparts.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
-        let committed = self.committed.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
-        *active -= 1;
-        let total_len = self.parts.values().try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
-            .ok_or(CloudPrimitivesError::ObjectTooLarge)?;
-        if total_len > self.max_object_bytes {
-            return Err(CloudPrimitivesError::ObjectTooLarge);
-        }
-        let mut combined = Vec::with_capacity(total_len);
-        self.parts.values().for_each(|part| combined.extend_from_slice(part));
-        Ok(committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
-    }
-}
-impl Drop for MultipartUploadGuard<'_> {
-    fn drop(&mut self) {
-        if let Some(active) = self.active_multiparts.take() {
-            *active -= 1;
-        }
-    }
-}
-let mut active_multiparts = 1usize;
-let mut committed = None;
-let mut guard = MultipartUploadGuard {
-    active_multiparts: Some(&mut active_multiparts), committed: Some(&mut committed),
-    max_part_bytes: 1_024, max_object_bytes: 4_096, parts: BTreeMap::new(),
-};
-guard.upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec()).unwrap();
-guard.upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec()).unwrap();
-let version = guard.complete().unwrap();
-println!("version={} len={}", version.version_id, version.bytes.len());
-// version=1 len=8
-assert_eq!(active_multiparts, 0);
-```
-
-يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، كما يحسب `complete` مجموع أطوال الأجزاء عبر `try_fold` و`checked_add` ويرفض تجاوز `max_object_bytes` قبل استدعاء `Vec::with_capacity(total_len)` حتى لا يستغلّ مهاجم تجميع أجزاء كثيرة لإحداث نفاد ذاكرة (OOM) قبل الرفض.
-
-وبالمثل تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف نفسها في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
+ولرؤية التنفيذ الإنتاجي الكامل لحارس الرفع متعدد الأجزاء `MultipartUploadGuard` الذي يجمع `NonZeroU16` و`try_fold`/`checked_add` وفحص `max_object_bytes` قبل تخصيص المخزن المدمج، راجع القسم الاختياري في **ملحق التحصين الإنتاجي** آخر الدرس، وكذلك التنفيذ المرجعي في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
 
 ---
 
@@ -310,7 +243,7 @@ assert_eq!(active_multiparts, 0);
 
 **أين ينكسر التشبيه:** يُشتقّ مفتاح التوقيع في **الإصدار الرابع لتوقيع AWS (`SigV4`)** بتسلسل **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC-SHA256`)** مقيّد بالتاريخ والمنطقة والخدمة (`s3/aws4_request`) وبسقف صلاحية لا يتجاوز `7` أيام (`604_800` ثانية)، مع ربط بصمة المحتوى `content_sha256` داخل التوقيع لمنع استبدال الحمولة، وتفعيل **حظر الوصول العام (`Public Access Block`)** على الدلو.
 
-ولمنع أخطاء التحقق الشائعة، يجب تنفيذ التحقق بترتيب صارم مغلق على الفشل: التحقق التشفيري ثابت الزمن من وسم `SigV4 HMAC` **أولًا** (حتى لا نكشف أوراكل انتهاء الصلاحية لطلب مزوّر)، ثم مطابقة النطاق الكامل (الطريقة والدلو والمفتاح و`content_sha256`)، ثم فرض سقف الـ 7 أيام ونافذة الزمن الحالية (`issued_at <= now < expires_at`).
+ولمنع أخطاء التحقق الشائعة، يجب تنفيذ التحقق بترتيب صارم مغلق على الفشل: التحقق التشفيري ثابت الزمن من وسم `SigV4 HMAC` **أولًا** (حتى لا نكشف أوراكل انتهاء الصلاحية لطلب مزوّر)، ثم مطابقة النطاق الكامل (الطريقة والدلو والمفتاح و`content_sha256`)، ثم فرض سقف الأيام السبعة ونافذة الزمن الحالية (`issued_at <= now < expires_at`).
 
 وعندما تجتاز هذه البوابات الأربع معًا، تُعيد بوابة الحافة شاهدًا مختومًا يمثّل قدرة تنفيذ أُحادية الاستخدام (**`Affine Move-Only Capability`**) بحقول خاصة ولا يشتقّ `Copy` ولا `Clone` — اتساقًا مع قاعدة [`ScopedToken<S>`](../examples/level-06-web-security/src/modern_auth/recovery.rs) في [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md).
 
@@ -505,5 +438,76 @@ println!(
 - **حتمية سير العمل:** لا تضع قراءات وقت حالي أو عشوائية غير مسجّلة داخل منطق إعادة التشغيل؛ بل خزّن نواتج كل خطوة في السجل الدائم.
 - **تحصين `S3`:** فعّل `Public Access Block` على مستوى الحساب والدلو، وفعّل الإصدارات والتشفير، وتحقق من بصمة `SHA-256` عند الرفع.
 - **أقل امتياز في `SigV4`:** قيّد الروابط مسبقة التوقيع بدقائق معدودة وبعملية واحدة ومفتاح واحد وحجم أقصى للمحتوى.
+
+### تحصين إنتاجي (اختياري): حارس الرفع متعدد الأجزاء الكامل (`MultipartUploadGuard`)
+
+امتدادًا لقواعد سقوف البايتات وحارس الفتحة في القسم 5، يجمع التنفيذ الإنتاجي الكامل لـ `MultipartUploadGuard` بين استقبال الأجزاء برقم غير صفري `NonZeroU16` وفحص سقف كل جزء (`max_part_bytes`)، ثم التحقّق في `complete` من إجمالي طول الأجزاء بـ `try_fold` و`checked_add` مقابل `max_object_bytes` **قبل** تخصيص أي مخزن مدمج على الكومة، ثم إنتاج `S3ObjectVersion`:
+
+```rust
+use std::{collections::BTreeMap, num::NonZeroU16};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudPrimitivesError {
+    PartTooLarge,
+    ObjectTooLarge,
+    AlreadyFinished,
+}
+#[derive(Debug, PartialEq, Eq)]
+struct S3ObjectVersion {
+    version_id: u64,
+    bytes: Vec<u8>,
+}
+struct MultipartUploadGuard<'a> {
+    active_multiparts: Option<&'a mut usize>,
+    committed: Option<&'a mut Option<S3ObjectVersion>>,
+    max_part_bytes: usize,
+    max_object_bytes: usize,
+    parts: BTreeMap<NonZeroU16, Vec<u8>>,
+}
+impl<'a> MultipartUploadGuard<'a> {
+    fn upload_part(&mut self, id: NonZeroU16, data: Vec<u8>) -> Result<(), CloudPrimitivesError> {
+        if data.len() > self.max_part_bytes {
+            return Err(CloudPrimitivesError::PartTooLarge);
+        }
+        self.parts.insert(id, data);
+        Ok(())
+    }
+    fn complete(mut self) -> Result<&'a S3ObjectVersion, CloudPrimitivesError> {
+        let active = self.active_multiparts.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
+        let committed = self.committed.take().ok_or(CloudPrimitivesError::AlreadyFinished)?;
+        *active -= 1;
+        let total_len = self.parts.values().try_fold(0usize, |sum, buf| sum.checked_add(buf.len()))
+            .ok_or(CloudPrimitivesError::ObjectTooLarge)?;
+        if total_len > self.max_object_bytes {
+            return Err(CloudPrimitivesError::ObjectTooLarge);
+        }
+        let mut combined = Vec::with_capacity(total_len);
+        self.parts.values().for_each(|part| combined.extend_from_slice(part));
+        Ok(committed.insert(S3ObjectVersion { version_id: 1, bytes: combined }))
+    }
+}
+impl Drop for MultipartUploadGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(active) = self.active_multiparts.take() {
+            *active -= 1;
+        }
+    }
+}
+let mut active_multiparts = 1usize;
+let mut committed = None;
+let mut guard = MultipartUploadGuard {
+    active_multiparts: Some(&mut active_multiparts), committed: Some(&mut committed),
+    max_part_bytes: 1_024, max_object_bytes: 4_096, parts: BTreeMap::new(),
+};
+guard.upload_part(NonZeroU16::new(1).unwrap(), b"hello-".to_vec()).unwrap();
+guard.upload_part(NonZeroU16::new(2).unwrap(), b"s3".to_vec()).unwrap();
+let version = guard.complete().unwrap();
+println!("version={} len={}", version.version_id, version.bytes.len());
+// version=1 len=8
+assert_eq!(active_multiparts, 0);
+```
+
+يضمن `Drop` تحرير الفتحة حتميًا عند أي عودة مبكرة، ويجعل `NonZeroU16` تمرير الجزء الصفري خطأً مستحيل التمثيل وقت التصريف، كما يحسب `complete` مجموع أطوال الأجزاء عبر `try_fold` و`checked_add` ويرفض تجاوز `max_object_bytes` قبل استدعاء `Vec::with_capacity(total_len)` حتى لا يستغلّ مهاجم تجميع أجزاء كثيرة لإحداث نفاد ذاكرة (`OOM`) قبل الرفض.
+
+وبالمثل تنقل `upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)` ملكية الشريحة مباشرةً مع فحص السقوف نفسها في [`S3BucketStore`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs).
 
 **المصادر:** [AWS Signature Version 4 (SigV4)](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv4.html)، [Amazon S3 Objects & Keys](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingObjects.html)، [Amazon S3 Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html) | **السابق:** [20.7 استدعاء الإجراء البعيد وبروتوكول النشر الخفيف (`RPC`، `XML-RPC`، `gRPC`، و`MQTT`)](07-rpc-grpc-xmlrpc-and-mqtt.md) | **التالي:** [خريطة الدورة الكاملة](../README.md) | **الدليل:** [دليل المستوى](./README.md)

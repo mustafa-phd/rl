@@ -2,7 +2,7 @@
 
 عندما تعبر حزمك الإنترنت فوق طبقة العنوان (`IP`)، لا تضمن الشبكة وصولها بالترتيب أو حتى وصولها أصلًا. هنا تتدخل طبقة النقل لتختار بين ثلاث مقايضات هندسية: الموثوقية الصارمة عبر **بروتوكول التحكم في النقل (`TCP`)**، أو الخفّة بلا حالة عبر **بروتوكول حزم البيانات الخفيف (`UDP`)**، أو النقل المشفّر متعدد التدفقات فوق `UDP` عبر **بروتوكول النقل السريع (`QUIC` — `RFC 9000`)**.
 
-**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← تحصين آلة حالة `TCP` بالحالة النوعية المختومة ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار المختومة ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين.
+**خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← تحصين آلة حالة `TCP` بالحالة النوعية المختومة ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين (وهجرة `QUIC` المختومة).
 
 ## البوابة الأولى: المصافحة الثلاثية لـ `TCP`
 
@@ -25,7 +25,7 @@ fn main() {
 ```
 
 **لماذا نستخدم الجمع الملتفّ (`wrapping_add`) في أرقام التتابع؟**
-يستهلك علم `SYN` رقمًا واحدًا في فضاء الـ 32 بت (لذا يقرّ الخادم بـ `client_isn + 1` والعميل بـ `server_isn + 1`)؛ واعتماد `wrapping_add(1)` يحفظ سلامة الحساب عند التفاف العدّاد حول `u32::MAX` في الاتصالات الطويلة دون ذعر فيضان.
+يستهلك علم `SYN` رقمًا واحدًا في فضاء 32 بتًا (لذا يقرّ الخادم بـ `client_isn + 1` والعميل بـ `server_isn + 1`)؛ واعتماد `wrapping_add(1)` يحفظ سلامة الحساب عند التفاف العدّاد حول `u32::MAX` في الاتصالات الطويلة دون ذعر فيضان.
 
 ---
 
@@ -213,18 +213,15 @@ println!("before={credit_before} after={credit_after}");
 
 ---
 
-## 6. `QUIC` (`RFC 9000`): استقلالية التدفقات وهجرة المسار المحمية بالحالة النوعية
+## 6. `QUIC` (`RFC 9000`): استقلالية التدفقات وهجرة المسار
 
 **المشكلة:** فوق `TCP`، يُعطّل فقدان حزمة واحدة جميع الطلبات (**حجب رأس الطابور — `Head-of-Line Blocking`**)، وينقطع الاتصال فور تبدّل الشبكة من `Wi-Fi` إلى الجوال لأن `TCP` مربوط برباعية العناوين والمنافذ. وفي المقابل، إذا سمح خادم `QUIC` بتحديث عنوان النظير `peer_addr` بمجرد وصول حزمة تحمل `Connection ID` مطابقًا، فسيستغل المهاجم هجرة الاتصال لتوجيه سيل من حزم الخادم نحو عنوان ضحية منتحَل.
 
 **التشبيه:** يشبه `TCP` حارة مرور واحدة توقف كل السيارات خلف سيارة معطّلة، بينما يشبه `QUIC` طريقًا متعدد الحارات مع بطاقة تعريف ثابتة للرحلة (**معرّف الاتصال — `Connection ID`**) لا تتغير حتى لو بدّلت الطريق. وعندما تدّعي أنك انتقلت إلى عنوان جديد، لا يرسل إليك الخادم طرودك فورًا، بل يرسل إليك أولًا بطاقة تحدٍ مختومة (`PATH_CHALLENGE`) تحمل رمزًا عشوائيًا من 8 بايتات، ولا يغيّر عنوانك الفعلي إلا بعد أن تعيد له الرمز نفسه (`PATH_RESPONSE`).
 
-**أين ينكسر التشبيه:** في `QUIC` يدمج النقل **أمان طبقة النقل (`TLS 1.3`)** فوق `UDP` ليحمي ترويسات النقل نفسها؛ لكن في التنفيذ البرمجي لا يكفي وجود تحدٍّ نظريًا، بل يجب فرض ثلاثة ضمانات صارمة داخل وحدة مختومة واحدة `mod quic_migration`:
-1. **بوابة ترقية وحيدة وحالة نوعية صفرية الحجم (`PhantomData<fn() -> S>`):** لا نمنح `QuicPathMigration<PathChallenged>` أي دالة ترقية حرة إلى `PathValidated`. تبقى الحقول خاصة، وتكون `QuicEdgeConn::complete_path_migration` هي المُنشئ الوحيد لـ `QuicPathMigration<PathValidated>` بعد التحقق الفعلي، بينما يربط `_state: PhantomData<fn() -> S>` نوع الحالة بالبنية وقت الترجمة بصفر بايت إضافي.
-2. **مقارنة غير قصيرة الدائرة (`ct_eq_8` و`black_box`):** تجمع `ct_eq_8` فروق البايتات عبر العملية البتّية الحصرية `XOR` داخل `std::hint::black_box` (أداة تعليمية بالمكتبة القياسية؛ الإنتاج يتطلب `subtle::ConstantTimeEq`). كما ندمج فحص `Connection ID` وفحص رمز الاستجابة بمعامل `&` البتّي بدل `||` كي يُفحص كلا الشرطين دائمًا.
-3. **استرداد المقبض عند الاستجابة المنتحَلة (`RFC 9000` §8.2.3):** إذا وصلت استجابة `PATH_RESPONSE` مزوّرة من مهاجم خارج المسار والتحدي ما زال نشطًا، تعيد `complete_path_migration` المقبض المعلّق داخل `PathMigrationError { error, pending: Some(migration) }` كي لا تُجهَض الهجرة، بينما تعيد `pending: None` عند تقادم المقبض أو غياب التحدي ليسقط فورًا.
+**أين ينكسر التشبيه:** يدمج `QUIC` **أمان طبقة النقل (`TLS 1.3`)** فوق `UDP` ليحمي ترويسات النقل نفسها ويفصل طابور إعادة التجميع لكل تدفق على حدة. وعند هجرة المسار، يفرض معيار `RFC 9000` §8.2 إثبات ملكية العنوان الجديد عبر `PATH_CHALLENGE` و`PATH_RESPONSE` مع مطابقة `Connection ID`، والاحتفاظ بالتحدي النشط دون إجهاضه إذا وصلت استجابة مزوّرة من مهاجم خارج المسار.
 
-أولًا، نتحقّق من استقلالية التدفقات داخل `QUIC`: وجود فجوة على التدفق `0` لا يمنع تسليم التدفق `1` فورًا:
+نرى أولًا استقلالية التدفقات داخل `QUIC`: وجود فجوة على التدفق `0` لا يمنع تسليم التدفق `1` فورًا:
 
 ```rust
 let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];
@@ -233,77 +230,10 @@ println!("deliverable={deliverable}");
 // deliverable=1
 ```
 
-ثانيًا، نجمع آلة هجرة المسار المختومة كاملةً في وحدة واحدة `mod quic_migration` حيث تبقى `complete_path_migration` البوابة الوحيدة لإنتاج `QuicPathMigration<PathValidated>`:
+**لماذا يجمع هذا التصميم بين استقلالية التدفقات وأمان الهجرة؟**
+فجوة البيانات على التدفق `0` تُبقيه وحده في الانتظار بينما يُسلَّم التدفق `1` فورًا لأن كل تدفق يملك طابور إعادة تجميع مستقلًا؛ وعند تبدّل عنوان العميل يظل الاتصال حيًا عبر `Connection ID` ولا ينتقل الإرسال الكامل إلى العنوان الجديد إلا بعد التحقق من `PATH_RESPONSE`.
 
-```rust,lib
-pub mod quic_migration {
-    use std::{hint::black_box, marker::PhantomData, net::SocketAddr};
-    mod sealed { pub trait Sealed {} }
-    pub trait QuicPathState: sealed::Sealed {}
-    pub struct PathChallenged(());
-    pub struct PathValidated(());
-    impl sealed::Sealed for PathChallenged {}
-    impl sealed::Sealed for PathValidated {}
-    impl<T: sealed::Sealed> QuicPathState for T {}
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum MigrationError {
-        NoPendingChallenge,
-        StaleHandle,
-        InvalidPathResponse,
-    }
-    pub struct QuicPathMigration<S: QuicPathState>((SocketAddr, [u8; 8]), PhantomData<fn() -> S>);
-    impl QuicPathMigration<PathValidated> {
-        pub const fn validated_peer_addr(&self) -> SocketAddr {
-            (self.0).0
-        }
-    }
-    pub struct PathMigrationError {
-        pub error: MigrationError,
-        pub pending: Option<QuicPathMigration<PathChallenged>>,
-    }
-    fn ct_eq_8(left: &[u8; 8], right: &[u8; 8]) -> bool {
-        let diff = left.iter().zip(right).fold(0u8, |acc, (lhs, rhs)| acc | black_box(lhs ^ rhs));
-        black_box(diff) == 0
-    }
-    pub struct QuicEdgeConn(([u8; 8], SocketAddr), Option<(SocketAddr, [u8; 8])>);
-    impl QuicEdgeConn {
-        pub const fn new(cid: [u8; 8], peer_addr: SocketAddr) -> Self {
-            Self((cid, peer_addr), None)
-        }
-        pub fn initiate_path_challenge(
-            &mut self, new_addr: SocketAddr, token: [u8; 8],
-        ) -> QuicPathMigration<PathChallenged> {
-            self.1 = Some((new_addr, token));
-            QuicPathMigration((new_addr, token), PhantomData)
-        }
-        pub fn complete_path_migration(
-            &mut self, migration: QuicPathMigration<PathChallenged>,
-            offered_cid: [u8; 8], resp_token: [u8; 8],
-        ) -> Result<QuicPathMigration<PathValidated>, PathMigrationError> {
-            let fail = |error, pending| Err(PathMigrationError { error, pending });
-            let Some((addr, tok)) = self.1 else {
-                return fail(MigrationError::NoPendingChallenge, None);
-            };
-            if !(((migration.0).0 == addr) & ct_eq_8(&(migration.0).1, &tok)) {
-                return fail(MigrationError::StaleHandle, None);
-            }
-            if !(ct_eq_8(&offered_cid, &(self.0).0) & ct_eq_8(&resp_token, &tok)) {
-                return fail(MigrationError::InvalidPathResponse, Some(migration));
-            }
-            self.1 = None;
-            (self.0).1 = addr;
-            Ok(QuicPathMigration((addr, [0u8; 8]), PhantomData))
-        }
-    }
-}
-```
-
-**لماذا يجمع هذا النمط بين استقلالية التدفقات وأمان الهجرة؟**
-فجوة البيانات على التدفق `0` تُبقيه وحده في الانتظار بينما يُسلَّم التدفق `1` فورًا لأن كل تدفق يملك طابور إعادة تجميع مستقلًا.
-
-وعند الهجرة، يستحيل إنتاج `QuicPathMigration<PathValidated>` إلا عبر `complete_path_migration` بعد مطابقة `Connection ID` ورمز التحدي عبر `ct_eq_8` والمعامل `&`؛ فيُرفض المقبض القديم `stale` مع `pending: None`، بينما يُعاد المقبض النشط `fresh` داخل `pending: Some(...)` عند وصول `PATH_RESPONSE` مزوّر ليكمل الهجرة فور وصول الاستجابة الصحيحة.
-
-يطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs) هذه الآلية عبر `QuicConnection::complete_path_migration` و`QuicPathMigration` و`PathMigrationError` مع حصر رمز التحدي داخل `PathChallenged` ومهلة صلاحية رتيبة عبر [`ttl-store`](../examples/ttl-store/).
+ولرؤية التنفيذ الإنتاجي الكامل لآلة هجرة المسار بالحالة النوعية المختومة والمقارنة غير قصيرة الدائرة (`quic_migration`)، راجع القسم الاختياري في **ملحق التحصين الإنتاجي** آخر الدرس، وكذلك التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs).
 
 ---
 
@@ -482,5 +412,80 @@ println!(
 - **حماية `UDP` وهجرة `QUIC`:** افرض سقف التضخيم `3x` ورمز `Retry` مصادَقًا بـ **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)**، وأبقِ التبديل الداخلي للمسار خاصًا مع مقارنة رمز التحدي والاستجابة ومعرّف الاتصال بزمن ثابت.
 - **عزل `0-RTT` ومنع الإعادة الرتيب:** امنع `0-RTT` عن كل نقطة نهاية تغيّر الحالة، ووسم الطلبات المبكرة بترويسة `Early-Data: 1` (`RFC 8470`) لرفضها بـ `425 Too Early`، واحمِ سجل منع الإعادة من تراجع ساعة النظام بعلامة مائية رتيبة غير متناقصة.
 - **ضبط `TIME_WAIT` والازدحام:** تجنّب تعطيل `TIME_WAIT` عشوائيًا، واستخدم `BBR` أو `CUBIC` (`RFC 9438`) مع مراقبة نسب إعادة الإرسال والكمون المئيني (`p99`).
+
+### تحصين إنتاجي (اختياري): هجرة مسار `QUIC` بالحالة النوعية المختومة (`quic_migration`)
+
+في التنفيذ الإنتاجي لهجرة المسار في `QUIC` (المشروحة مفاهيميًا في القسم 6)، لا يكفي وجود تحدّي `PATH_CHALLENGE` نظريًا؛ بل نفرض ثلاثة ضمانات صارمة داخل وحدة مختومة واحدة `mod quic_migration`. أوّلها بوابة ترقية وحيدة وحالة نوعية صفرية الحجم (`PhantomData<fn() -> S>`): تبقى الحقول خاصة، وتكون `QuicEdgeConn::complete_path_migration` هي المُنشئ الوحيد لـ `QuicPathMigration<PathValidated>` بعد التحقق الفعلي.
+
+وثانيها مقارنة غير قصيرة الدائرة (`ct_eq_8` و`black_box`): تجمع `ct_eq_8` فروق البايتات عبر العملية البتّية الحصرية (`XOR`) داخل `std::hint::black_box` (أداة تعليمية بالمكتبة القياسية؛ الإنتاج يتطلب `subtle::ConstantTimeEq`) مع دمج فحص `Connection ID` ورمز الاستجابة بمعامل `&` البتّي بدل `||`.
+
+وثالثها استرداد المقبض عند الاستجابة المنتحَلة (`RFC 9000` §8.2.3): إذا وصلت استجابة `PATH_RESPONSE` مزوّرة والتحدي ما زال نشطًا، يعود المقبض داخل `PathMigrationError { error, pending: Some(migration) }` كي لا تُجهَض الهجرة، بينما يعود `pending: None` عند تقادم المقبض أو غياب التحدي.
+
+```rust,lib
+pub mod quic_migration {
+    use std::{hint::black_box, marker::PhantomData, net::SocketAddr};
+    mod sealed { pub trait Sealed {} }
+    pub trait QuicPathState: sealed::Sealed {}
+    pub struct PathChallenged(());
+    pub struct PathValidated(());
+    impl sealed::Sealed for PathChallenged {}
+    impl sealed::Sealed for PathValidated {}
+    impl<T: sealed::Sealed> QuicPathState for T {}
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MigrationError {
+        NoPendingChallenge,
+        StaleHandle,
+        InvalidPathResponse,
+    }
+    pub struct QuicPathMigration<S: QuicPathState>((SocketAddr, [u8; 8]), PhantomData<fn() -> S>);
+    impl QuicPathMigration<PathValidated> {
+        pub const fn validated_peer_addr(&self) -> SocketAddr {
+            (self.0).0
+        }
+    }
+    pub struct PathMigrationError {
+        pub error: MigrationError,
+        pub pending: Option<QuicPathMigration<PathChallenged>>,
+    }
+    fn ct_eq_8(left: &[u8; 8], right: &[u8; 8]) -> bool {
+        let diff = left.iter().zip(right).fold(0u8, |acc, (lhs, rhs)| acc | black_box(lhs ^ rhs));
+        black_box(diff) == 0
+    }
+    pub struct QuicEdgeConn(([u8; 8], SocketAddr), Option<(SocketAddr, [u8; 8])>);
+    impl QuicEdgeConn {
+        pub const fn new(cid: [u8; 8], peer_addr: SocketAddr) -> Self {
+            Self((cid, peer_addr), None)
+        }
+        pub fn initiate_path_challenge(
+            &mut self, new_addr: SocketAddr, token: [u8; 8],
+        ) -> QuicPathMigration<PathChallenged> {
+            self.1 = Some((new_addr, token));
+            QuicPathMigration((new_addr, token), PhantomData)
+        }
+        pub fn complete_path_migration(
+            &mut self, migration: QuicPathMigration<PathChallenged>,
+            offered_cid: [u8; 8], resp_token: [u8; 8],
+        ) -> Result<QuicPathMigration<PathValidated>, PathMigrationError> {
+            let fail = |error, pending| Err(PathMigrationError { error, pending });
+            let Some((addr, tok)) = self.1 else {
+                return fail(MigrationError::NoPendingChallenge, None);
+            };
+            if !(((migration.0).0 == addr) & ct_eq_8(&(migration.0).1, &tok)) {
+                return fail(MigrationError::StaleHandle, None);
+            }
+            if !(ct_eq_8(&offered_cid, &(self.0).0) & ct_eq_8(&resp_token, &tok)) {
+                return fail(MigrationError::InvalidPathResponse, Some(migration));
+            }
+            self.1 = None;
+            (self.0).1 = addr;
+            Ok(QuicPathMigration((addr, [0u8; 8]), PhantomData))
+        }
+    }
+}
+```
+
+يستحيل هنا إنتاج `QuicPathMigration<PathValidated>` إلا عبر `complete_path_migration` بعد مطابقة `Connection ID` ورمز التحدي عبر `ct_eq_8` والمعامل `&`؛ فيُرفض المقبض المتقادم مع `pending: None` بينما يُعاد المقبض النشط داخل `pending: Some(...)` عند وصول استجابة مزوّرة.
+
+ويطبّق التنفيذ المرجعي في [`examples/level-20-network-edge/src/transport/quic.rs`](../examples/level-20-network-edge/src/transport/quic.rs) هذه الآلية عبر `QuicConnection::complete_path_migration` و`QuicPathMigration` و`PathMigrationError` مع حصر رمز التحدي داخل `PathChallenged` ومهلة صلاحية رتيبة عبر [`ttl-store`](../examples/ttl-store/).
 
 **المصادر:** [RFC 9293 (TCP)](https://datatracker.ietf.org/doc/html/rfc9293)، [RFC 9438 (CUBIC)](https://datatracker.ietf.org/doc/html/rfc9438)، [RFC 768 (UDP)](https://datatracker.ietf.org/doc/html/rfc768)، [RFC 9000 (QUIC)](https://datatracker.ietf.org/doc/html/rfc9000)، [RFC 8470 (Early Data)](https://datatracker.ietf.org/doc/html/rfc8470) | **السابق:** [20.2 التوجيه العالمي، أسماء النطاقات، وحافة الشبكة](02-routing-dns-and-edge.md) | **التالي:** [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](04-http-proxies-and-load-balancing.md) | **الدليل:** [دليل المستوى](./README.md)

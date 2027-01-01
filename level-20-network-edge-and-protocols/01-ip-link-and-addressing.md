@@ -271,7 +271,8 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 
 - **مفاتيح التوقيع الموحّدة في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey`.
 - **العنونة واكتشاف الجيران في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، و`NeighborState`.
-- **رسائل التحكم والتهيئة في [`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `IcmpMessage`، `Icmpv6Message`، عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
+- **إدارة عقود التهيئة في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
+- **رسائل التحكم في [`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `IcmpMessage` و`Icmpv6Message`.
 - **ترجمة العناوين في [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs):** `FiveTuple`، `NatTable` (بتقليم `BoundedTtlStore::prune_expired_with`)، `TransportProto`، و`NatMode`.
 
 ---

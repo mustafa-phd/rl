@@ -2,97 +2,33 @@
 
 حماية البيانات أثناء العبور لا تتوقف عند تشفير جلسة الويب عبر **أمان طبقة النقل (`TLS 1.3`)**؛ بل تمتد اليوم إلى التحصين ضد الحواسيب الكمّية المستقبلية عبر **التشفير الهجين ما بعد الكمّي (`Hybrid PQC`)**، وإلى تغليف حركة الشبكة بأكملها داخل أنفاق مشفّرة حديثة مثل `WireGuard` و`OpenVPN` و`IPsec` ومعمارية حافة `Cloudflare WARP`.
 
-**خريطة الدرس:** تفاوض `TLS 1.3` وتجاهل قيم الحشو (`GREASE`) ← مصافحة الجولة الواحدة (`1-RTT`) ← إشارة اسم الخادم (`SNI`) والاسم البديل (`SAN`) وتفاوض بروتوكول طبقة التطبيق (`ALPN`) ← التشفير الهجين `X25519MLKEM768` ← أنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← توقّع النتيجة وتحدي وملحق التحصين.
+**خريطة الدرس:** كشف خفض إصدار `TLS 1.3` في 10 أسطر ← مصافحة الجولة الواحدة (`1-RTT`) وقيم منع تحجّر البروتوكول (`GREASE`) ← إشارة اسم الخادم (`SNI`) والاسم البديل (`SAN`) وتفاوض بروتوكول طبقة التطبيق (`ALPN`) ← التشفير الهجين `X25519MLKEM768` ← أنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← توقّع النتيجة وتحدي وملحق التحصين (وشاهد المصافحة المختوم).
 
-## البوابة الأولى: تفاوض إصدار `TLS 1.3` ومنع الهبوط الصامت (`RFC 8446`)
+## البوابة الأولى: كشف خفض إصدار `TLS 1.3` (`RFC 8446`)
 
-**المشكلة:** ماذا لو حاول مهاجم وسط المصافحة خداع عميل وخادم يدعمان `TLS 1.3` (`0x0304`) للهبوط إلى إصدار قديم ضعيف مثل `TLS 1.0` (`0x0301`)؟
+**المشكلة:** ماذا لو حاول مهاجم وسط المصافحة خداع عميل وخادم يدعمان `TLS 1.3` (`0x0304`) للهبوط إلى إصدار أقدم مثل `TLS 1.2` (`0x0303`) أو `TLS 1.1` (`0x0301`)؟
 
 **التشبيه:** الأمر يشبه علامة مائية سرّية يطبعها البنك على أي شيك يُصدر بصيغة قديمة: إذا رأى العميل العلامة المائية عرف فورًا أن شخصًا ما خدعه لقبول الصيغة القديمة ورفض المعاملة.
 
-**أين ينكسر التشبيه:** في `RFC 8446` يحمي `TLS 1.3` نفسه بطبقتين معًا: اختيار الإصدار عبر مطابقة امتداد `supported_versions` مع **قائمة سماح صريحة** لدى الخادم (فتُتجاهل قيم الحشو العشوائية **`GREASE`** في `RFC 8701` مثل `0xFAFA` بدل معاملتها كإصدارات أحدث).
-
-كما يكتب الخادم حارس خفض إصدار ثابتًا (`DOWNGRD\x01` لـ `TLS 1.2` أو `DOWNGRD\x00` لـ `TLS 1.1` فأقدم) في آخر 8 بايتات من `ServerHello.random` عند التفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيكشف العميل أي وسيط خبيث فورًا.
-
-لكن تمثيل نتيجة التفاوض بقيمة منطقية خام (`bool` مثل `negotiated_tls13`) ومقارنة البايتات بـ `==` العادية مع إرجاع `Result<(), Err>` يفتح ثلاث ثغرات صامتة: يختلط `TLS 1.2` مع `TLS 1.1` في حالة `false` واحدة، وتُسرّب المقارنة قصيرة الدائرة توقيت تطابق البايتات، ويمكن للشيفرة التالية فتح الجلسة دون إثبات نوعي بأن فحص الخفض قد تمّ فعلًا.
-
-لإغلاق هذه الثغرات في وقت الترجمة، نمثّل الإصدار بتعداد صريح (`TlsVersion`)، ونقارن الذيل بزمن ثابت (تراكم `XOR` على جميع البايتات الثمانية دون خروج مبكر، وهو ما توفّره `secret_primitives::constant_time_eq` في الإنتاج)، ونُعيد **شاهد مصافحة مختومًا أُحادي الاستهلاك** لا تُبنى الجلسة إلا بعد استهلاكه:
+**أين ينكسر التشبيه:** يأمر معيار `RFC 8446` §4.1.3 الخادم الداعم لـ `TLS 1.3` بكتابة حارس خفض إصدار ثابت (`DOWNGRD\x01` لـ `TLS 1.2` أو `DOWNGRD\x00` لـ `TLS 1.1` فأقدم) في آخر 8 بايتات من `ServerHello.random` كلما تفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيعجز الوسيط عن مسح الحارس دون كسر التوقيع.
 
 ```rust
-mod handshake {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum TlsVersion {
-        Tls11OrOlder,
-        Tls12,
-        Tls13,
-    }
-
-    pub const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
-    pub const TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
-
-    fn ct_eq_8(lhs: &[u8], rhs: &[u8; 8]) -> bool {
-        let mut diff = 0u8;
-        for (left_byte, right_byte) in lhs.iter().zip(rhs.iter()) {
-            diff |= left_byte ^ right_byte;
-        }
-        std::hint::black_box(diff) == 0
-    }
-
-    pub struct VerifiedHandshake {
-        version: TlsVersion,
-    }
-
-    impl VerifiedHandshake {
-        pub fn version(&self) -> TlsVersion {
-            self.version
-        }
-    }
-
-    pub fn verify_downgrade(version: TlsVersion, random: &[u8; 32]) -> Option<VerifiedHandshake> {
-        if version == TlsVersion::Tls13 {
-            return Some(VerifiedHandshake { version });
-        }
-        let tail = &random[24..32];
-        if ct_eq_8(tail, &TLS12_SENTINEL) || ct_eq_8(tail, &TLS11_SENTINEL) {
-            return None;
-        }
-        Some(VerifiedHandshake { version })
-    }
-}
-
 fn main() {
-    let mut forged = [0x42u8; 32];
-    forged[24..32].copy_from_slice(&handshake::TLS12_SENTINEL);
-    let blocked_12 = handshake::verify_downgrade(handshake::TlsVersion::Tls12, &forged).is_none();
-    let mut forged_11 = [0x42u8; 32];
-    forged_11[24..32].copy_from_slice(&handshake::TLS11_SENTINEL);
-    let blocked_11 =
-        handshake::verify_downgrade(handshake::TlsVersion::Tls11OrOlder, &forged_11).is_none();
-    let ok = handshake::verify_downgrade(handshake::TlsVersion::Tls13, &forged)
-        .map(|witness| witness.version());
-    println!("blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}");
-    // blocked_12=true blocked_11=true tls13_witness=Some(Tls13)
+    const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+    let mut downgraded_random = [0x42u8; 32];
+    downgraded_random[24..32].copy_from_slice(&TLS12_SENTINEL);
+    let clean_random = [0x11u8; 32];
+    let forged_blocked = downgraded_random[24..32] == TLS12_SENTINEL;
+    let clean_blocked = clean_random[24..32] == TLS12_SENTINEL;
+    println!("forged_blocked={forged_blocked} clean_blocked={clean_blocked}");
+    // forged_blocked=true clean_blocked=false
 }
 ```
 
-**لماذا نجمع بين تعداد `TlsVersion` والمقارنة ثابتة الزمن وشاهد المصافحة المختوم؟**
-فصل `Tls13` و`Tls12` و`Tls11OrOlder` يمنع التباس القيم المنطقية الخام، والمقارنة ثابتة الزمن تفحص جميع البايتات الثمانية دائمًا دون تسريب توقيت، أمّا إرجاع شاهد مختوم غير قابل للنسخ (`!Copy`/`!Clone`) فيجعل تجاوز فحص الخفض مستحيلًا وقت التصريف.
+**لماذا يكشف فحص ذيل `ServerHello.random` هجوم خفض الإصدار؟**
+لأن عميلًا يدعم `TLS 1.3` لن يرى الحارس `DOWNGRD\x01` في مصافحة `TLS 1.2` سليمة أمام خادم لا يدعم `TLS 1.3`؛ فظهور الحارس في البايتات `[24..32]` يثبت أن الخادم يدعم `TLS 1.3` وأن وسيطًا حذفها من التفاوض، فيُسقط العميل الاتصال فورًا (`forged_blocked=true`).
 
-وعلى مستوى تفاوض الإصدار نفسه، نطابق دائمًا قائمة سماح صريحة مرتّبة من الأحدث إلى الأقدم بدل مقارنة `>=` حتى تُتجاهل قيم `GREASE` (`0xFAFA`) تمامًا:
-
-```rust
-let client_versions = [0xFAFAu16, 0x0304, 0x0303];
-let server_allowlist = [0x0304u16, 0x0303];
-let negotiated = server_allowlist
-    .iter()
-    .copied()
-    .find(|allowed| client_versions.contains(allowed));
-println!("negotiated_tls=0x{:04x}", negotiated.unwrap_or(0));
-// negotiated_tls=0x0304
-```
-
-**لماذا نطابق قائمة سماح صريحة بدل مقارنة `>=`؟**
-لو قارن الخادم `version >= 0x0303` لاختار قيمة `GREASE` (`0xFAFA`) بالخطأ كأنها إصدار أحدث من `TLS 1.3`! التكرار على `server_allowlist` يضمن اختيار أعلى إصدار متوافق فعليًا (`0x0304`) مع رفض `TLS 1.0`/`1.1` قبل إكمال المصافحة.
+في القسم التالي نرى كيف يختار الخادم الإصدار بقائمة سماح تتجاهل قيم الحشو `GREASE`، ثم نستعرض في **ملحق التحصين الإنتاجي** آخر الدرس كيفية ترقية هذا الفحص إلى مقارنة ثابتة الزمن وشاهد مصافحة مختوم (`VerifiedHandshake`) يمنع تجاوز الفحص وقت الترجمة.
 
 ---
 
@@ -123,6 +59,24 @@ println!(
 
 **لماذا يختصر `TLS 1.3` جولةً كاملةً مع رفع الأمان؟**
 بتقليص الخيارات التشفيرية إلى `ECDHE` و`AEAD` فقط، يستطيع العميل إرسال حصة المفتاح في أول رسالة (`1-RTT`)، فيقلّ زمن بدء الاتصال إلى النصف مقارنة بـ `TLS 1.2` (`2-RTT`)، وتُرفض الإصدارات القديمة غير المدعومة بإرجاع `None`.
+
+### تفاوض الإصدار بقائمة سماح وتجاهل قيم `GREASE` (`RFC 8701`)
+
+عند اختيار الإصدار في امتداد `supported_versions`، يضيف العميل عمدًا قيم حشو عشوائية تُسمّى **`GREASE`** (`RFC 8701` مثل `0xFAFA`) لمنع تصلّب المحلّلات الوسيطة. لذلك يطابق الخادم دائمًا **قائمة سماح صريحة** مرتّبة من الأحدث إلى الأقدم بدل مقارنة `>=`:
+
+```rust
+let client_versions = [0xFAFAu16, 0x0304, 0x0303];
+let server_allowlist = [0x0304u16, 0x0303];
+let negotiated = server_allowlist
+    .iter()
+    .copied()
+    .find(|allowed| client_versions.contains(allowed));
+println!("negotiated_tls=0x{:04x}", negotiated.unwrap_or(0));
+// negotiated_tls=0x0304
+```
+
+**لماذا نطابق قائمة سماح صريحة بدل مقارنة `>=`؟**
+لو قارن الخادم `version >= 0x0303` لاختار قيمة `GREASE` (`0xFAFA`) بالخطأ كأنها إصدار أحدث من `TLS 1.3`! التكرار على `server_allowlist` يضمن اختيار أعلى إصدار متوافق فعليًا (`0x0304`) مع رفض `TLS 1.0`/`1.1` قبل إكمال المصافحة.
 
 ---
 
@@ -245,7 +199,7 @@ println!("host={host_match:?} wide={wide_match:?}");
 **لماذا يختصر البحث التنازلي من `/32` إلى `/0` زمن التوجيه؟**
 البحث يبدأ بأكثر البادئات تحديدًا (`/32`) وينزل حتى `/0`؛ فأول سلة ينجح فيها `binary_search_by_key` تعيد النظير الفائز فورًا دون فحص البادئات الأوسع.
 
-ويطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) هذا الجدول المفهرس ذي الـ 33 سلة (`[Vec<(u32, [u8; 32])>; 33]`) لمطابقة أطول بادئة مع كسر تعادل حتمي وفحص المسار العكسي للنظير (`verify_inbound_source`) بمقارنة ثابتة الزمن عبر `constant_time_eq`.
+ويطبّق [`WireGuardCryptokeyRouter`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) هذا الجدول المفهرس المكوّن من 33 سلة (`[Vec<(u32, [u8; 32])>; 33]`) لمطابقة أطول بادئة مع كسر تعادل حتمي وفحص المسار العكسي للنظير (`verify_inbound_source`) بمقارنة ثابتة الزمن عبر `constant_time_eq`.
 
 ---
 
@@ -378,7 +332,7 @@ println!("pop={pop_route} internet={internet_route}");
 
 وعند تحميل قوائم الاستثناء والتضمين من جدول توجيه غير موثوق، يبرز خطر حجب الخدمة باستنزاف الذاكرة قبل وصول أول حزمة.
 
-لذلك تتحقق [`WarpEncapsulationPolicy`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) داخل الباني القابل للفشل `try_new` من عدم تجاوز البادئات سقف `MAX_SPLIT_CIDRS` **قبل** تخصيص سلال `HashSet` الـ 33، وتعيد `TlsTunnelError::TooManySplitCidrs` مغلقًا عند التجاوز مع إبقاء `decide` بزمن ثابت `O(1)`.
+لذلك تتحقق [`WarpEncapsulationPolicy`](../examples/level-20-network-edge/src/tls_pqc_tunnels.rs) داخل الباني القابل للفشل `try_new` من عدم تجاوز البادئات سقف `MAX_SPLIT_CIDRS` **قبل** تخصيص سلال `HashSet` الثلاث والثلاثين، وتعيد `TlsTunnelError::TooManySplitCidrs` مغلقًا عند التجاوز مع إبقاء `decide` بزمن ثابت `O(1)`.
 
 ### خطأ قريب
 
@@ -485,5 +439,70 @@ println!("clean={clean_v12:?} legacy={legacy_client:?} downgraded={downgraded:?}
 - **صلابة `TLS 1.3`:** عطّل `TLS 1.0`/`1.1` كليًا، وافرض التحقق من حارس الخفض (`RFC 8446` §4.1.3) ومطابقة اسم المضيف مع حقول `SAN` وسلسلة الثقة، مع تفعيل `ALPN`.
 - **تحصين `WireGuard` و`IPsec`:** قيّد `AllowedIPs` لكل نظير بأضيق بادئة ممكنة وفق **مبدأ أقل امتياز (`Least Privilege`)**، واضبط `MTU` (`1420` لـ `IPv6` أو `1440` لـ `IPv4` فقط، وأقل فوق `PPPoE` ذي `1492`)، وفعّل `NAT-T (UDP 4500)` مع `ESP` و`MSS Clamping`.
 - **تجنّب حلقات `WARP` واستنزاف الذاكرة:** أضف مسار استثناء صريحًا لعناوين نقاط `Anycast PoP` قبل تفعيل المسار الافتراضي `0.0.0.0/0` عبر النفق، وافرض سقفًا صريحًا (`MAX_SPLIT_CIDRS`) على قوائم `CIDR` قبل تخصيص سلال البحث.
+
+### تحصين إنتاجي (اختياري): شاهد المصافحة المختوم والمقارنة ثابتة الزمن (`VerifiedHandshake`)
+
+في البوابة الأولى تحقّقنا من حارس خفض الإصدار بمقارنة بسيطة لتوضيح آلية `RFC 8446` §4.1.3، لكن تمثيل نتيجة التفاوض بقيمة منطقية خام (`bool`) ومقارنة البايتات بـ `==` العادية مع إرجاع `Result<(), Err>` يفتح في الإنتاج ثلاث ثغرات صامتة: يختلط `TLS 1.2` مع `TLS 1.1` في حالة `false` واحدة، وتُسرّب المقارنة قصيرة الدائرة توقيت تطابق البايتات، ويمكن للشيفرة التالية فتح الجلسة دون إثبات نوعي بأن فحص الخفض قد تمّ فعلًا.
+
+لإغلاق هذه الثغرات في وقت الترجمة، نمثّل الإصدار بتعداد صريح (`TlsVersion`)، ونقارن الذيل بزمن ثابت (تراكم `XOR` على جميع البايتات الثمانية دون خروج مبكر، وهو ما توفّره `secret_primitives::constant_time_eq` في الإنتاج)، ونُعيد **شاهد مصافحة مختومًا أُحادي الاستهلاك** لا تُبنى الجلسة إلا بعد استهلاكه:
+
+```rust
+mod handshake {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TlsVersion {
+        Tls11OrOlder,
+        Tls12,
+        Tls13,
+    }
+
+    pub const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+    pub const TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
+
+    fn ct_eq_8(lhs: &[u8], rhs: &[u8; 8]) -> bool {
+        let mut diff = 0u8;
+        for (left_byte, right_byte) in lhs.iter().zip(rhs.iter()) {
+            diff |= left_byte ^ right_byte;
+        }
+        std::hint::black_box(diff) == 0
+    }
+
+    pub struct VerifiedHandshake {
+        version: TlsVersion,
+    }
+
+    impl VerifiedHandshake {
+        pub fn version(&self) -> TlsVersion {
+            self.version
+        }
+    }
+
+    pub fn verify_downgrade(version: TlsVersion, random: &[u8; 32]) -> Option<VerifiedHandshake> {
+        if version == TlsVersion::Tls13 {
+            return Some(VerifiedHandshake { version });
+        }
+        let tail = &random[24..32];
+        if ct_eq_8(tail, &TLS12_SENTINEL) || ct_eq_8(tail, &TLS11_SENTINEL) {
+            return None;
+        }
+        Some(VerifiedHandshake { version })
+    }
+}
+
+fn main() {
+    let mut forged = [0x42u8; 32];
+    forged[24..32].copy_from_slice(&handshake::TLS12_SENTINEL);
+    let blocked_12 = handshake::verify_downgrade(handshake::TlsVersion::Tls12, &forged).is_none();
+    let mut forged_11 = [0x42u8; 32];
+    forged_11[24..32].copy_from_slice(&handshake::TLS11_SENTINEL);
+    let blocked_11 =
+        handshake::verify_downgrade(handshake::TlsVersion::Tls11OrOlder, &forged_11).is_none();
+    let ok = handshake::verify_downgrade(handshake::TlsVersion::Tls13, &forged)
+        .map(|witness| witness.version());
+    println!("blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}");
+    // blocked_12=true blocked_11=true tls13_witness=Some(Tls13)
+}
+```
+
+فصل `Tls13` و`Tls12` و`Tls11OrOlder` يمنع التباس القيم المنطقية الخام، والمقارنة ثابتة الزمن تفحص جميع البايتات الثمانية دائمًا دون تسريب توقيت، أمّا إرجاع شاهد مختوم غير قابل للنسخ (`!Copy`/`!Clone`) فيجعل تجاوز فحص الخفض مستحيلًا وقت التصريف.
 
 **المصادر:** [RFC 8446 (TLS 1.3)](https://datatracker.ietf.org/doc/html/rfc8446)، [RFC 6066 (TLS SNI)](https://datatracker.ietf.org/doc/html/rfc6066)، [NIST FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)، [RFC 4303 (IPsec ESP)](https://datatracker.ietf.org/doc/html/rfc4303)، [RFC 7296 (IKEv2)](https://datatracker.ietf.org/doc/html/rfc7296)، [RFC 9298 (MASQUE UDP)](https://datatracker.ietf.org/doc/html/rfc9298)، [RFC 9484 (MASQUE connect-ip)](https://datatracker.ietf.org/doc/html/rfc9484) | **السابق:** [20.4 بروتوكولات الويب والوسيط العكسي وموازن الأحمال](04-http-proxies-and-load-balancing.md) | **التالي:** [20.6 الجدار الناري، جدار تطبيقات الويب، والثقة الصفرية (`Firewall`، `WAF`، `Zero-Trust`، `Access`، و`Gateway`)](06-zero-trust-firewall-waf-and-gateway.md) | **الدليل:** [دليل المستوى](./README.md)
