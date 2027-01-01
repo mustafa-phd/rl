@@ -581,3 +581,9 @@ needles = ["fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])>", "println!(\
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "println!(\"{:?}\", parse_tlv_fast("
+
+[[snippet]]
+module = "l91_ext_zerocopy_wire_header"
+lesson = "01-binary-protocols-and-zero-copy.md"
+needles = ["struct WireHeader {", "fn parse_header_zerocopy(buf: &[u8])"]
+auto_pub_crate = true

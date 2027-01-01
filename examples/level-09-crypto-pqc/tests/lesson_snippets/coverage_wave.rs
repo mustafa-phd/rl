@@ -126,16 +126,15 @@ fn l93_l94_pqc_math_share_sizes_and_tlv_fast_parser() {
 
 #[test]
 fn l91_l92b_companion_host_invariants_for_external_zerocopy_and_jwt_blocks() {
-    // Companion host-side behavioral check for 01-binary-protocols blk#8 (zerocopy WireHeader).
+    // In-process behavioral test for 01-binary-protocols blk#8 (zerocopy WireHeader).
     let wire = [0x02u8, 0x05, 0x01, 0x00, b'o', b'k'];
-    assert!(wire.len() >= 4);
-    let version = wire[0];
-    let flags = wire[1];
-    let be_len = u16::from_be_bytes([wire[2], wire[3]]);
-    assert_eq!(
-        (version, flags, be_len, &wire[4..]),
-        (2, 5, 256, &b"ok"[..])
-    );
+    let (hdr, rest) =
+        l91_ext_zerocopy_wire_header::parse_header_zerocopy(&wire).expect("valid WireHeader");
+    assert_eq!(hdr.version, 2);
+    assert_eq!(hdr.flags, 5);
+    assert_eq!(hdr.len.get(), 256);
+    assert_eq!(rest, b"ok");
+    assert!(l91_ext_zerocopy_wire_header::parse_header_zerocopy(&wire[..3]).is_none());
 
     // Companion host-side behavioral check for 02b-cryptographic-token-security blk#12 (jsonwebtoken).
     let bad_kid = "../etc/passwd";

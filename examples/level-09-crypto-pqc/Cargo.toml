@@ -38,6 +38,7 @@ rl-snippet-harness = { workspace = true }
 rl-test-utils = { workspace = true, features = ["elf64", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 token-primitives = { workspace = true, features = ["test-forged-headers"] }
+zerocopy = { workspace = true }
 
 [lints]
 workspace = true

@@ -23,6 +23,7 @@ rl-snippet-harness = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+miette = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
 serde = { workspace = true }

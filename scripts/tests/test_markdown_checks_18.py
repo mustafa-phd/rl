@@ -9,6 +9,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -149,11 +150,14 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
                 "}\n",
             )
             errors: list[str] = []
-            verify_curriculum_snippet_harness_coverage(root, errors)
-            expected_floor = f"{MIN_TRACK_BLOCK_COVERAGE_RATIO['level-07'] * 100.0:.1f}%"
+            with (
+                unittest.mock.patch.dict(MIN_TRACK_BLOCK_COVERAGE_RATIO, {"level-07": 0.70}),
+                unittest.mock.patch.dict(MIN_LESSON_BLOCK_COVERAGE_RATIO, {"level-07": 0.55}),
+            ):
+                verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertTrue(
-                any(f"below required floor {expected_floor}" in e for e in errors),
-                f"expected {expected_floor} track floor error, got: {errors}",
+                any("below required floor 70.0%" in e for e in errors),
+                f"expected 70.0% track floor error, got: {errors}",
             )
             self.assertFalse(
                 any("below required per-lesson floor" in e for e in errors),
@@ -193,7 +197,11 @@ class Wave47SnippetCoverageAndAssertionGateTests(unittest.TestCase):
                 "}\n",
             )
             errors: list[str] = []
-            verify_curriculum_snippet_harness_coverage(root, errors)
+            with (
+                unittest.mock.patch.dict(MIN_TRACK_BLOCK_COVERAGE_RATIO, {"level-06": 0.65}),
+                unittest.mock.patch.dict(MIN_LESSON_BLOCK_COVERAGE_RATIO, {"level-06": 0.45}),
+            ):
+                verify_curriculum_snippet_harness_coverage(root, errors)
             self.assertTrue(
                 any("external-crate" in e and "0/1" in e and "100.0%" in e for e in errors),
                 f"expected external-crate coverage gate error, got: {errors}",

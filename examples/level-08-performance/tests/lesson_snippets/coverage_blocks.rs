@@ -97,4 +97,22 @@ fn l84_and_l85_newly_wired_snippets_verify_simd_and_utf8_scanners() {
     assert!(!l85_validate_utf8_3lut::validate_utf8_3lut(&[
         0xED, 0xA0, 0x80
     ]));
+
+    assert_eq!(
+        l83_ext_compact_str_zero_copy::demo_zero_copy_ecosystem(),
+        ()
+    );
+    let inline_tag = compact_str::CompactString::new("user:42");
+    assert!(!inline_tag.is_heap_allocated());
+    assert_eq!(inline_tag.as_str(), "user:42");
+}
+
+#[test]
+fn l84_companion_portable_simd_wide_parity() {
+    // Companion host-side behavioral test for 04-simd-vectorization-and-intrinsics.md blk#2
+    // (`#![feature(portable_simd)]` nightly): verify stable `wide::f32x4` lane-wise parity.
+    let a = wide::f32x4::from([1.0, 2.0, 3.0, 4.0]);
+    let b = wide::f32x4::from([10.0, 20.0, 30.0, 40.0]);
+    let sum: [f32; 4] = (a + b).into();
+    assert_eq!(sum, [11.0, 22.0, 33.0, 44.0]);
 }

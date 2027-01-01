@@ -369,8 +369,7 @@ class SnippetExternsFeaturesTests(unittest.TestCase):
         base_features = {k: list(v) for k, v in harness_toml["features"].items()}
 
         for level_key, dep_to_remove in (
-            ("level-03", "dep:thiserror"),
-            ("level-08", "dep:bytes"),
+            ("level-10", "dep:tokio"),
             ("level-11", "dep:tracing"),
             ("level-11", "dep:tracing-subscriber"),
         ):

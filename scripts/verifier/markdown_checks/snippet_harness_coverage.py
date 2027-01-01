@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import pathlib
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import (
@@ -19,6 +19,12 @@ from verifier.snapshot import (
 )
 
 from .snippet_assertion_gate import verify_snippet_assertions
+from .helpers.snippet_non_host_manifest import (
+    NON_HOST_SNIPPET_MANIFEST,
+    NonHostSnippetEntry,
+    audit_orphan_non_host_entries,
+    audit_track_non_host_entries,
+)
 from .snippet_replacement_gate import (
     ParsedSnippetSpec as _ParsedSnippetSpec,
     parse_rust_string_literal as _parse_rust_string_literal,
@@ -47,63 +53,63 @@ CURRICULUM_SNIPPET_HARNESS_MAP: Dict[str, str] = {
     "principal-judgment": "examples/level-03-core-lib",
 }
 
-# Minimum fraction of runnable ```rust / ```rust,lib lesson blocks covered by
-# build-time SnippetSpec declarations per curriculum track (anti-regression floor).
+# Minimum fraction of host-runnable ```rust / ```rust,lib lesson blocks covered by
+# build-time SnippetSpec declarations per curriculum track (100% ratchet floor).
 MIN_TRACK_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.70,
-    "level-02": 0.70,
-    "level-03": 0.70,
-    "level-04": 0.68,
-    "level-05": 0.68,
-    "level-06": 0.65,
-    "level-07": 0.70,
-    "level-08": 0.70,
-    "level-09": 0.80,
-    "level-10": 0.72,
-    "level-11": 0.70,
-    "level-12": 0.75,
-    "level-20": 0.75,
-    "principal-judgment": 0.70,
-}
-
-# Mandatory minimum fraction of runnable ```rust / ```rust,lib blocks covered per individual
-# lesson file across all 14 curriculum tracks (prevents single-lesson blind spots).
-MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.50,
-    "level-02": 0.60,
-    "level-03": 0.50,
-    "level-04": 0.55,
-    "level-05": 0.50,
-    "level-06": 0.45,
-    "level-07": 0.55,
-    "level-08": 0.65,
-    "level-09": 0.70,
-    "level-10": 0.40,
-    "level-11": 0.50,
-    "level-12": 0.65,
-    "level-20": 0.60,
-    "principal-judgment": 0.50,
-}
-
-# Mandatory minimum fraction of runnable external-crate (`// [خارجي:`) blocks covered
-# in-process per track (100% on security-critical Level 6, >=90% on Level 5 host-runnable).
-MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
-    "level-01": 0.80,
-    "level-02": 0.80,
-    "level-03": 0.75,
+    "level-01": 1.00,
+    "level-02": 1.00,
+    "level-03": 1.00,
     "level-04": 1.00,
-    "level-05": 0.90,
+    "level-05": 1.00,
     "level-06": 1.00,
-    "level-07": 0.50,
-    "level-08": 0.65,
-    "level-09": 0.90,
-    "level-10": 0.55,
-    "level-11": 0.80,
+    "level-07": 1.00,
+    "level-08": 1.00,
+    "level-09": 1.00,
+    "level-10": 1.00,
+    "level-11": 1.00,
     "level-12": 1.00,
-    "level-20": 0.80,
+    "level-20": 1.00,
     "principal-judgment": 1.00,
 }
-MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: float = 0.85
+
+# Mandatory minimum fraction of host-runnable ```rust / ```rust,lib blocks covered per individual
+# lesson file across all 14 curriculum tracks (prevents single-lesson blind spots).
+MIN_LESSON_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-01": 1.00,
+    "level-02": 1.00,
+    "level-03": 1.00,
+    "level-04": 1.00,
+    "level-05": 1.00,
+    "level-06": 1.00,
+    "level-07": 1.00,
+    "level-08": 1.00,
+    "level-09": 1.00,
+    "level-10": 1.00,
+    "level-11": 1.00,
+    "level-12": 1.00,
+    "level-20": 1.00,
+    "principal-judgment": 1.00,
+}
+
+# Mandatory minimum fraction of host-runnable external-crate (`// [خارجي:`) blocks covered
+# in-process per track (100% after audited non-host manifest entries).
+MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: Dict[str, float] = {
+    "level-01": 1.00,
+    "level-02": 1.00,
+    "level-03": 1.00,
+    "level-04": 1.00,
+    "level-05": 1.00,
+    "level-06": 1.00,
+    "level-07": 1.00,
+    "level-08": 1.00,
+    "level-09": 1.00,
+    "level-10": 1.00,
+    "level-11": 1.00,
+    "level-12": 1.00,
+    "level-20": 1.00,
+    "principal-judgment": 1.00,
+}
+MIN_OVERALL_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO: float = 1.00
 
 _FORBIDDEN_SUBPROCESS_RE = re.compile(
     r"\b(?:compile_and_run_std_snippet|compile_and_run_cargo_snippet|"
@@ -383,6 +389,8 @@ def _verify_track_snippet_coverage(
     repo_root: pathlib.Path,
     track_dir: pathlib.Path,
     checked_crates: set[str],
+    non_host_manifest: Sequence[NonHostSnippetEntry],
+    strict_manifest_audit: bool,
     errors: List[str],
 ) -> Tuple[int, int]:
     """Verify snippet harness coverage for one curriculum track; return `(ext_runnable, ext_covered)`."""
@@ -440,14 +448,29 @@ def _verify_track_snippet_coverage(
     blocks_by_lesson = {
         lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf) for lf in lesson_files
     }
+    covered_by_lesson = _resolve_covered_block_fingerprints(parsed_specs, blocks_by_lesson)
+    non_host_by_lesson = audit_track_non_host_entries(
+        track_dir.name,
+        test_rel,
+        blocks_by_lesson,
+        covered_by_lesson,
+        test_files_raw,
+        non_host_manifest,
+        _snippet_fingerprint,
+        errors,
+        strict_missing_lessons=strict_manifest_audit,
+    )
     runnable_by_lesson = {
-        name: sum(1 for _, is_runnable in blocks if is_runnable)
+        name: sum(
+            1
+            for raw_block, is_runnable in blocks
+            if is_runnable and _snippet_fingerprint(raw_block) not in non_host_by_lesson[name]
+        )
         for name, blocks in blocks_by_lesson.items()
     }
     total_runnable = sum(runnable_by_lesson.values())
-    covered_by_lesson = _resolve_covered_block_fingerprints(parsed_specs, blocks_by_lesson)
     covered_blocks = sum(len(fps) for fps in covered_by_lesson.values())
-    min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 0.08)
+    min_ratio = MIN_TRACK_BLOCK_COVERAGE_RATIO.get(track_key, 1.00)
     if total_runnable > 0 and (covered_blocks / total_runnable) < min_ratio:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: track `{track_dir.name}` "
@@ -475,10 +498,12 @@ def _verify_track_snippet_coverage(
     ext_covered = 0
     for name, blocks in blocks_by_lesson.items():
         cov_fps = covered_by_lesson[name]
+        non_host_fps = non_host_by_lesson[name]
         for raw_block, is_runnable in blocks:
-            if is_runnable and _is_external_crate_block(raw_block):
+            fp = _snippet_fingerprint(raw_block)
+            if is_runnable and fp not in non_host_fps and _is_external_crate_block(raw_block):
                 ext_runnable += 1
-                if _snippet_fingerprint(raw_block) in cov_fps:
+                if fp in cov_fps:
                     ext_covered += 1
     min_ext_ratio = MIN_EXTERNAL_CRATE_BLOCK_COVERAGE_RATIO.get(track_key)
     if min_ext_ratio is not None and ext_runnable > 0 and (ext_covered / ext_runnable) < min_ext_ratio:
@@ -494,6 +519,8 @@ def _verify_track_snippet_coverage(
 def verify_curriculum_snippet_harness_coverage(
     repo_root: pathlib.Path,
     errors: List[str],
+    *,
+    non_host_manifest: Optional[Sequence[NonHostSnippetEntry]] = None,
 ) -> None:
     """Enforce in-process `rl-snippet-harness` coverage across Levels 1-12, Level 20, and `principal-judgment/`."""
     if not snapshot_is_file(repo_root / "examples" / "Cargo.toml"):
@@ -504,11 +531,24 @@ def verify_curriculum_snippet_harness_coverage(
     if not track_dirs:
         return
 
+    active_manifest = NON_HOST_SNIPPET_MANIFEST if non_host_manifest is None else non_host_manifest
+    strict_manifest_audit = (
+        non_host_manifest is not None or len(track_dirs) >= len(CURRICULUM_SNIPPET_HARNESS_MAP)
+    )
+    audit_orphan_non_host_entries(
+        {td.name for td in track_dirs},
+        active_manifest,
+        strict_all_tracks=strict_manifest_audit,
+        errors=errors,
+    )
+
     checked_crates: set[str] = set()
     total_ext_runnable = 0
     total_ext_covered = 0
     for track_dir in track_dirs:
-        ext_run, ext_cov = _verify_track_snippet_coverage(repo_root, track_dir, checked_crates, errors)
+        ext_run, ext_cov = _verify_track_snippet_coverage(
+            repo_root, track_dir, checked_crates, active_manifest, strict_manifest_audit, errors
+        )
         total_ext_runnable += ext_run
         total_ext_covered += ext_cov
 
