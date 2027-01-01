@@ -7,21 +7,56 @@ use std::sync::Arc;
 
 pub use mini_cms_core::hooks::{ContentHook, HookError, PublishHookContext};
 
-/// Thread-safe registry of native [`ContentHook`] implementations.
-#[derive(Default, Clone)]
+/// Thread-safe registry of native [`ContentHook`] implementations with an explicit capacity ceiling.
+#[derive(Clone)]
 pub struct HookRegistry {
     hooks: Vec<Arc<dyn ContentHook>>,
+    max_hooks: usize,
+}
+
+impl Default for HookRegistry {
+    fn default() -> Self {
+        Self::with_max_hooks(Self::DEFAULT_MAX_HOOKS)
+    }
 }
 
 impl HookRegistry {
-    /// Creates an empty hook registry.
+    /// Default maximum number of hooks allowed in [`HookRegistry`].
+    const DEFAULT_MAX_HOOKS: usize = 64;
+
+    /// Creates an empty hook registry with [`Self::DEFAULT_MAX_HOOKS`].
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers a native Rust hook.
-    pub fn register(&mut self, hook: Arc<dyn ContentHook>) {
+    /// Creates an empty hook registry with an explicit capacity ceiling (`max_hooks`).
+    pub fn with_max_hooks(max_hooks: usize) -> Self {
+        Self {
+            hooks: Vec::new(),
+            max_hooks: max_hooks.max(1),
+        }
+    }
+
+    /// Returns the maximum number of hooks allowed in this registry.
+    pub const fn max_hooks(&self) -> usize {
+        self.max_hooks
+    }
+
+    /// Registers a native Rust hook, failing closed if `max_hooks` has been reached.
+    pub fn try_register(&mut self, hook: Arc<dyn ContentHook>) -> Result<(), HookError> {
+        if self.hooks.len() >= self.max_hooks {
+            return Err(HookError {
+                hook_name: "hook-registry",
+                reason: format!("hook registry capacity exceeded (max {})", self.max_hooks),
+            });
+        }
         self.hooks.push(hook);
+        Ok(())
+    }
+
+    /// Registers a native Rust hook within the configured capacity ceiling.
+    pub fn register(&mut self, hook: Arc<dyn ContentHook>) {
+        let _ = self.try_register(hook);
     }
 
     /// Runs all registered `on_before_publish` hooks in registration order,

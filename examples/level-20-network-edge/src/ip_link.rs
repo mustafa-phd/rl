@@ -412,6 +412,7 @@ impl DhcpLease {
 pub struct DhcpLeaseTable {
     free_v4: VecDeque<Ipv4Addr>,
     free_v6: VecDeque<Ipv6Addr>,
+    max_pool_size: usize,
     leases_v4: BoundedTtlStore<Arc<str>, DhcpLease>,
     leases_v6: BoundedTtlStore<Arc<str>, DhcpLease>,
     clock: MonotonicWatermark,
@@ -422,24 +423,33 @@ impl DhcpLeaseTable {
         let mut seen = HashSet::with_capacity(pool.len());
         let mut free_v4 = VecDeque::new();
         let mut free_v6 = VecDeque::new();
-        for ip in pool {
-            if seen.insert(ip) {
-                match ip {
-                    IpAddr::V4(v4) => free_v4.push_back(v4),
-                    IpAddr::V6(v6) => free_v6.push_back(v6),
-                }
+        for ip in pool.into_iter().filter(|ip| seen.insert(*ip)) {
+            match ip {
+                IpAddr::V4(v4) => free_v4.push_back(v4),
+                IpAddr::V6(v6) => free_v6.push_back(v6),
             }
         }
         Self {
             leases_v4: BoundedTtlStore::new(free_v4.len(), OverflowPolicy::RejectOnFull),
             leases_v6: BoundedTtlStore::new(free_v6.len(), OverflowPolicy::RejectOnFull),
+            max_pool_size: free_v4.len().saturating_add(free_v6.len()),
             free_v4,
             free_v6,
             clock: MonotonicWatermark::new(),
         }
     }
 
+    fn leases_mut(&mut self, mode: DhcpMode) -> &mut BoundedTtlStore<Arc<str>, DhcpLease> {
+        match mode {
+            DhcpMode::Ipv4Dora => &mut self.leases_v4,
+            _ => &mut self.leases_v6,
+        }
+    }
+
     fn push_free(&mut self, ip: IpAddr) {
+        if self.free_v4.len().saturating_add(self.free_v6.len()) >= self.max_pool_size {
+            return;
+        }
         match ip {
             IpAddr::V4(v4) => self.free_v4.push_back(v4),
             IpAddr::V6(v6) => self.free_v6.push_back(v6),
@@ -486,12 +496,8 @@ impl DhcpLeaseTable {
             }
             let now = pending.commit();
             self.evict_expired(now);
-            let store = if mode == DhcpMode::Ipv4Dora {
-                &mut self.leases_v4
-            } else {
-                &mut self.leases_v6
-            };
-            let mut occ = store
+            let mut occ = self
+                .leases_mut(mode)
                 .occupied_entry(client_id)
                 .ok_or(IpLinkError::DhcpPoolExhausted)?;
             let generation = occ.update_expiry(Some(expires_at));
@@ -532,10 +538,9 @@ impl DhcpLeaseTable {
         }
         let now = pending.commit();
         self.evict_expired(now);
-        let chosen = if mode == DhcpMode::Ipv4Dora {
-            self.free_v4.pop_front().map(IpAddr::V4)
-        } else {
-            self.free_v6.pop_front().map(IpAddr::V6)
+        let chosen = match mode {
+            DhcpMode::Ipv4Dora => self.free_v4.pop_front().map(IpAddr::V4),
+            _ => self.free_v6.pop_front().map(IpAddr::V6),
         }
         .ok_or(IpLinkError::DhcpPoolExhausted)?;
         let shared_id: Arc<str> = Arc::from(client_id);
@@ -546,11 +551,7 @@ impl DhcpLeaseTable {
             expires_at,
             generation: 0,
         };
-        let store = if mode == DhcpMode::Ipv4Dora {
-            &mut self.leases_v4
-        } else {
-            &mut self.leases_v6
-        };
+        let store = self.leases_mut(mode);
         let Ok(generation) = store.insert(Arc::clone(&shared_id), stored, expires_at, now) else {
             self.push_free(chosen);
             return Err(IpLinkError::DhcpPoolExhausted);
@@ -569,11 +570,10 @@ impl DhcpLeaseTable {
 
     /// يُحرّر عقد `DHCP` باستهلاك مقبضه المختوم بالملكية والتحقق من تطابق الجيل والعنوان.
     pub fn release(&mut self, lease: DhcpLease) -> bool {
-        let store = match lease.ip {
-            IpAddr::V4(_) => &mut self.leases_v4,
-            IpAddr::V6(_) => &mut self.leases_v6,
-        };
-        let Some(occ) = store.occupied_entry(lease.client_id()) else {
+        let Some(occ) = self
+            .leases_mut(lease.mode)
+            .occupied_entry(lease.client_id())
+        else {
             return false;
         };
         if occ.generation() != lease.generation || occ.get().ip != lease.ip {

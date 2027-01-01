@@ -79,10 +79,23 @@ pub struct DecodedCommand {
     pub task_id: u16,
 }
 
+/// السقف الافتراضي لعدد البايتات في [`MilestoneFrameBuffer`].
+pub const DEFAULT_MAX_FRAME_BUFFER_BYTES: usize = 4_096;
+
 /// مخزن خارجي آمن للإلغاء (`Cancel-Safe`) يحفظ البايتات الجزئية لإطارات أوامر بطول 4 بايت.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MilestoneFrameBuffer {
     buf: Vec<u8>,
+    max_buffered_bytes: usize,
+}
+
+impl Default for MilestoneFrameBuffer {
+    fn default() -> Self {
+        Self {
+            buf: Vec::new(),
+            max_buffered_bytes: DEFAULT_MAX_FRAME_BUFFER_BYTES,
+        }
+    }
 }
 
 impl MilestoneFrameBuffer {
@@ -90,6 +103,10 @@ impl MilestoneFrameBuffer {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub const fn max_buffered_bytes(&self) -> usize {
+        self.max_buffered_bytes
     }
 
     pub fn buffered_len(&self) -> usize {

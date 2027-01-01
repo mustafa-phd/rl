@@ -505,6 +505,11 @@ assert_eq!(authz::can_read(&admin, None, 42), Decision::Deny);
 
 لأن حقول `ActorContext` خاصة داخل `mod authz`، يستحيل على أي محلّل حقل بناء هوية غير موثّقة، بينما يُغلق `None => FieldAccessDecision::Deny` أي حقل نُسي تعيين سياسته بقرار نوعي صريح.
 
+**سقوف السعة والفهارس الثانوية بفشل مغلق في الإنتاج:**
+في [`FieldAuthzPolicy`](../examples/graphql-guard-primitives/src/authz.rs) نقيّد جدول القواعد بسقف سعة صريح (`DEFAULT_MAX_AUTHZ_RULES` عبر `max_rules`)؛ فتتحقق `try_register` قبل الإدخال وتعيد `AuthzRuleLimitExceeded` عند الامتلاء مع السماح بتحديث القواعد القائمة.
+
+وتنطبق القاعدة ذاتها على كل فهرس ثانوي يجاور مخزنًا مقيدًا بالمدة: ففي [`RememberMeStore`](../examples/level-06-web-security/src/modern_auth/remember_me.rs) لا يُعفي `MonotonicKeyedTtlStore` الفهرس الثانوي `user_sessions`، بل نفرض `max_indexed_users` و`max_sessions_per_user` قبل التثبيت.
+
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `ActorContext` من خارج الوحدة
 
 بفضل إغلاق حقول `ActorContext` داخل `mod authz`، يرفض المترجم أي محاولة خارجية لصكّ هوية مشرف مباشرةً:

@@ -75,6 +75,8 @@ impl fmt::Debug for RememberMeRecord {
 pub struct RememberMeStore {
     records: MonotonicKeyedTtlStore<RememberMeSelectorDomain, RememberMeRecord>,
     user_sessions: HashMap<u64, HashSet<BlindedKey<RememberMeSelectorDomain>>>,
+    max_indexed_users: usize,
+    max_sessions_per_user: usize,
 }
 
 impl Drop for RememberMeStore {
@@ -104,14 +106,39 @@ impl RememberMeStore {
         Self::try_with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
     }
 
+    /// ينشئ مخزنًا فارغًا بسقف سعة صريح للسجلات والفهرس الثانوي (فشل مغلق دون `panic!`).
+    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RememberMeError> {
+        let cap = max_entries.max(1);
+        Self::try_with_limits(cap, cap, cap)
+    }
+
+    /// ينشئ مخزنًا فارغًا بحدود صريحة للسجلات وعدد المستخدمين المفهرسين والجلسات لكل مستخدم.
+    pub fn try_with_limits(
+        max_records: usize,
+        max_indexed_users: usize,
+        max_sessions_per_user: usize,
+    ) -> Result<Self, RememberMeError> {
+        let max_records = max_records.max(1);
+        Ok(Self {
+            records: MonotonicKeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
+                .map_err(|_| RememberMeError::RngUnavailable)?,
+            user_sessions: HashMap::new(),
+            max_indexed_users: max_indexed_users.max(1),
+            max_sessions_per_user: max_sessions_per_user.max(1),
+        })
+    }
+
+    /// يعيد السقف الأقصى لعدد المستخدمين المميزين في الفهرس الثانوي `user_sessions`.
+    pub const fn max_indexed_users(&self) -> usize {
+        self.max_indexed_users
+    }
+
+    /// يعيد السقف الأقصى لعدد جلسات «تذكّرني» النشطة لكل مستخدم واحد.
+    pub const fn max_sessions_per_user(&self) -> usize {
+        self.max_sessions_per_user
+    }
+
     ttl_store::delegate_monotonic_ttl_store! {
-        try_with_capacity(
-            fields: [records],
-            extra: { user_sessions: HashMap::new() },
-            policy: OverflowPolicy::RejectOnFull,
-            error: RememberMeError,
-            rng_err: RememberMeError::RngUnavailable,
-        );
         watermark(self.records);
         len(self.records);
         is_empty(self.records);
@@ -186,6 +213,8 @@ impl RememberMeStore {
             return Err(RememberMeError::MalformedCookie);
         }
         let user_sessions = &mut self.user_sessions;
+        let max_indexed_users = self.max_indexed_users;
+        let max_sessions_per_user = self.max_sessions_per_user;
         let staged = self.records.stage(now_unix);
         let deadline = staged
             .try_deadline(ttl_secs)
@@ -193,6 +222,21 @@ impl RememberMeStore {
         let blinded = staged.blinder().blind(selector);
         if staged.contains_live(&blinded) {
             return Err(RememberMeError::DuplicateSelector);
+        }
+        let live_for_user = user_sessions.get(&user_id).map_or(0, |keys| {
+            keys.iter().filter(|k| staged.contains_live(*k)).count()
+        });
+        if live_for_user >= max_sessions_per_user {
+            return Err(RememberMeError::CapacityExceeded);
+        }
+        if live_for_user == 0 && user_sessions.len() >= max_indexed_users {
+            let live_users = user_sessions
+                .values()
+                .filter(|keys| keys.iter().any(|k| staged.contains_live(k)))
+                .count();
+            if live_users >= max_indexed_users {
+                return Err(RememberMeError::CapacityExceeded);
+            }
         }
         let validator_hash = Self::hash_validator(validator);
         staged
@@ -461,5 +505,35 @@ mod tests {
         assert!(!store.user_sessions.contains_key(&42));
         assert_eq!(store.active_sessions_for_user(100), 1);
         assert_eq!(store.active_sessions_for_user(2_099), 1);
+    }
+
+    #[test]
+    fn secondary_index_enforces_max_indexed_users_and_max_sessions_per_user() {
+        let mut store = RememberMeStore::try_with_limits(16, 2, 2).unwrap();
+        assert_eq!(store.max_indexed_users(), 2);
+        assert_eq!(store.max_sessions_per_user(), 2);
+
+        let _ = store.issue_at(1, "u1-a", "val-1", 1_000, 100).unwrap();
+        let _ = store.issue_at(1, "u1-b", "val-2", 1_000, 500).unwrap();
+        // Third session for user 1 fails closed without drifting records.
+        assert_eq!(
+            store.issue_at(1, "u1-c", "val-3", 1_050, 500).err(),
+            Some(RememberMeError::CapacityExceeded)
+        );
+        assert_eq!(store.len(), 2);
+        assert_eq!(store.active_sessions_for_user(1), 2);
+
+        // Second distinct user fits within max_indexed_users = 2.
+        let _ = store.issue_at(2, "u2-a", "val-4", 1_050, 500).unwrap();
+        // Third distinct user fails closed before inserting into records.
+        assert_eq!(
+            store.issue_at(3, "u3-a", "val-5", 1_050, 500).err(),
+            Some(RememberMeError::CapacityExceeded)
+        );
+        assert_eq!(store.len(), 3);
+
+        // After u1-a expires at t=1_100, user 1 can issue a replacement session cleanly.
+        let _ = store.issue_at(1, "u1-c", "val-6", 1_100, 500).unwrap();
+        assert_eq!(store.active_sessions_for_user(1), 2);
     }
 }

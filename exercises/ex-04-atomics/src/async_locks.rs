@@ -40,6 +40,7 @@ where
 pub struct CancelSafeFrameAccumulator {
     buf: Vec<u8>,
     frame_len: usize,
+    max_buffered_bytes: usize,
 }
 
 impl CancelSafeFrameAccumulator {
@@ -49,7 +50,13 @@ impl CancelSafeFrameAccumulator {
         Self {
             buf: Vec::with_capacity(frame_len),
             frame_len,
+            max_buffered_bytes: frame_len.saturating_mul(64),
         }
+    }
+
+    /// أعد السقف الأقصى لعدد البايتات المسموح بتخزينها مؤقتًا.
+    pub const fn max_buffered_bytes(&self) -> usize {
+        self.max_buffered_bytes
     }
 
     /// أضف شريحة بايتات جزئية وصلت من قراءة ذرّية (`read_buf`).

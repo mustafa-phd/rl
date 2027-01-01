@@ -7,16 +7,45 @@ use std::sync::Arc;
 
 pub use mini_cms_core::hooks::{ContentHook, HookError, PublishHookContext};
 
-/// سجل آمن عبر الخيوط لتنفيذات [`ContentHook`] الأصلية.
-#[derive(Default, Clone)]
+/// سجل آمن عبر الخيوط لتنفيذات [`ContentHook`] الأصلية بسقف سعة صريح.
+#[derive(Clone)]
 pub struct HookRegistry {
     hooks: Vec<Arc<dyn ContentHook>>,
+    max_hooks: usize,
+}
+
+impl Default for HookRegistry {
+    fn default() -> Self {
+        Self::with_max_hooks(Self::DEFAULT_MAX_HOOKS)
+    }
 }
 
 impl HookRegistry {
-    /// ينشئ سجل مُعترِضات فارغًا.
+    /// السقف الافتراضي لعدد المُعترِضات المسموح بتسجيلها في [`HookRegistry`].
+    const DEFAULT_MAX_HOOKS: usize = 64;
+
+    /// ينشئ سجل مُعترِضات فارغًا بالسقف الافتراضي ([`Self::DEFAULT_MAX_HOOKS`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// ينشئ سجل مُعترِضات فارغًا بسقف سعة صريح (`max_hooks`).
+    pub fn with_max_hooks(max_hooks: usize) -> Self {
+        Self {
+            hooks: Vec::new(),
+            max_hooks: max_hooks.max(1),
+        }
+    }
+
+    /// يعيد السقف الأقصى لعدد المُعترِضات المسموح بتسجيلها.
+    pub const fn max_hooks(&self) -> usize {
+        self.max_hooks
+    }
+
+    /// يسجّل مُعترِض محتوى أصليًا في Rust مع فشل مغلق عند بلوغ `max_hooks`.
+    pub fn try_register(&mut self, hook: Arc<dyn ContentHook>) -> Result<(), HookError> {
+        let _ = hook;
+        todo!("المرحلة 5: تحقّق من `self.hooks.len() >= self.max_hooks` ثم أضف المُعترِض")
     }
 
     /// يسجّل مُعترِض محتوى أصليًا في Rust.

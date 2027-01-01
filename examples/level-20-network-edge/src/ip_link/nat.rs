@@ -71,6 +71,7 @@ pub struct NatTable {
     by_internal_tcp: BoundedTtlStore<(Ipv4Addr, u16), NatBinding>,
     by_internal_udp: BoundedTtlStore<(Ipv4Addr, u16), NatBinding>,
     by_external: HashMap<(TransportProto, u16), NatBinding>,
+    max_external_bindings: usize,
 }
 
 impl NatTable {
@@ -101,7 +102,12 @@ impl NatTable {
             by_internal_tcp: BoundedTtlStore::new(per_proto_cap, OverflowPolicy::RejectOnFull),
             by_internal_udp: BoundedTtlStore::new(per_proto_cap, OverflowPolicy::RejectOnFull),
             by_external: HashMap::new(),
+            max_external_bindings: per_proto_cap.saturating_mul(2),
         })
+    }
+
+    pub const fn max_external_bindings(&self) -> usize {
+        self.max_external_bindings
     }
 
     /// يترجم حزمة صادرة إلى العنوان العام مع إعادة استخدام نفس المنفذ الخارجي لنفس النقطة الداخلية (EIM).

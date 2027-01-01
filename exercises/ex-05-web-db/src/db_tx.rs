@@ -426,9 +426,11 @@ impl AcidKvLog {
 
     /// افتح معاملة كتابة جديدة تستعير السجل حصريًا (`&mut Self`) لضمان كاتب واحد في كل لحظة.
     pub fn begin_write(&mut self) -> AcidWriteTx<'_> {
+        let max_staged = self.max_entries;
         AcidWriteTx {
             log: self,
             staged: Vec::new(),
+            max_staged,
             committed: false,
         }
     }
@@ -449,10 +451,15 @@ impl AcidKvLog {
 pub struct AcidWriteTx<'a> {
     log: &'a mut AcidKvLog,
     staged: Vec<(String, String)>,
+    max_staged: usize,
     committed: bool,
 }
 
 impl AcidWriteTx<'_> {
+    /// السقف الأقصى لعدد العناصر المجهَّزة داخل هذه المعاملة (موروث من `AcidKvLog::max_entries`).
+    pub const fn max_staged(&self) -> usize {
+        self.max_staged
+    }
     /// سجّل زوجًا جديدًا في منطقة التجهيز (`self.staged`) مع فرض قيد التفرد (`UNIQUE`) وسقف السعة:
     ///
     /// - إذا كان `_key` موجودًا في `self.log.committed` أو في `self.staged`،

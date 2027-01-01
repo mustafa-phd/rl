@@ -3,6 +3,7 @@
 //! (`require_field_scope` / `FieldAuthzRule::RequiredScope`).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 pub use session_primitives::{
     CapabilityVerifier as SessionVerifier, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
@@ -300,10 +301,20 @@ pub enum FieldAuthzRule {
     RequiredScope(&'static str),
 }
 
-/// سياسة تفويض حقول GraphQL (Fail-Closed: الحقل غير المسجّل يُرفض افتراضيًا).
-#[derive(Debug, Default)]
+/// السقف الافتراضي لعدد قواعد تفويض الحقول في [`FieldAuthzPolicy`].
+pub const DEFAULT_MAX_AUTHZ_RULES: usize = 1_024;
+
+/// سياسة تفويض حقول GraphQL (Fail-Closed: الحقل غير المسجّل يُرفض افتراضيًا، مع سقف سعة صريح للقواعد).
+#[derive(Debug)]
 pub struct FieldAuthzPolicy {
     rules: HashMap<(&'static str, &'static str), FieldAuthzRule>,
+    max_rules: usize,
+}
+
+impl Default for FieldAuthzPolicy {
+    fn default() -> Self {
+        Self::with_max_rules(DEFAULT_MAX_AUTHZ_RULES)
+    }
 }
 
 impl FieldAuthzPolicy {
@@ -311,13 +322,62 @@ impl FieldAuthzPolicy {
         Self::default()
     }
 
+    /// ينشئ سياسة تفويض بسقف سعة صريح لعدد القواعد (`max_rules`).
+    pub fn with_max_rules(max_rules: usize) -> Self {
+        Self {
+            rules: HashMap::new(),
+            max_rules: max_rules.max(1),
+        }
+    }
+
+    pub const fn max_rules(&self) -> usize {
+        self.max_rules
+    }
+
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// يسجّل قاعدة تفويض لحقل واحد بفشل مغلق عند بلوغ `max_rules` لإدخال مفتاح جديد،
+    /// مع السماح بتحديث قاعدة مسجَّلة مسبقًا دون زيادة العدد.
+    pub fn try_register(
+        &mut self,
+        type_name: &'static str,
+        field_name: &'static str,
+        rule: FieldAuthzRule,
+    ) -> Result<(), GraphQlGuardError> {
+        let key = (type_name, field_name);
+        let current_len = self.rules.len();
+        match self.rules.entry(key) {
+            Entry::Occupied(mut occupied) => {
+                occupied.insert(rule);
+                Ok(())
+            }
+            Entry::Vacant(vacant) => {
+                if current_len >= self.max_rules {
+                    return Err(GraphQlGuardError::AuthzRuleLimitExceeded {
+                        max: self.max_rules,
+                    });
+                }
+                vacant.insert(rule);
+                Ok(())
+            }
+        }
+    }
+
+    /// يسجّل قاعدة تفويض لحقل واحد ضمن سقف السعة (يتجاهل الإدخال الجديد بصمت عند الامتلاء؛
+    /// يُفضَّل [`Self::try_register`] في المسارات التي تتطلب إشارة خطأ صريحة).
     pub fn register(
         &mut self,
         type_name: &'static str,
         field_name: &'static str,
         rule: FieldAuthzRule,
     ) {
-        self.rules.insert((type_name, field_name), rule);
+        let _ = self.try_register(type_name, field_name, rule);
     }
 
     /// يتحقق من صلاحية الفاعل لقراءة حقل معين داخل محلّل GraphQL عبر مقارنة [`ActorContext`]

@@ -103,10 +103,6 @@ _STRUCT_FIELD_EXEMPT_FIXTURES = frozenset(
         # Pre-existing deterministic simulation testing (DST) harnesses in examples/
         ("examples/level-04-tokio/src/raft_dst/cluster.rs", "SimCluster"),
         ("examples/level-04-tokio/src/raft_dst/node.rs", "RaftNode"),
-        # Pre-existing startup/admin policy & topology builders in examples/
-        ("examples/graphql-guard-primitives/src/authz.rs", "FieldAuthzPolicy"),
-        ("examples/level-20-network-edge/src/http_edge.rs", "L7LoadBalancer"),
-        ("examples/level-20-network-edge/src/zero_trust_security/gateway.rs", "OutboundGateway"),
         # Deterministic in-memory mock stream fixture used to feed test chunks
         ("exercises/ex-04-atomics/src/async_locks.rs", "ChunkedStream"),
     }
@@ -126,7 +122,9 @@ def _rs_path_matches_scoped_crates(
 def _needs_unbounded_capacity_ast_check(raw_text: str) -> bool:
     if "with_capacity" in raw_text:
         return True
-    return "struct " in raw_text and any(
+    if "struct " not in raw_text:
+        return False
+    return "Vec<" in raw_text or any(
         col_ty in raw_text for col_ty in _ASSOCIATIVE_OR_QUEUE_TYPES
     )
 
