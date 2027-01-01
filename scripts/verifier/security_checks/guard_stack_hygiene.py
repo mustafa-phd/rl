@@ -27,6 +27,7 @@ from verifier.rust_audit import (
     lex_rust2024_via_audit,
 )
 from verifier.snapshot import (
+    is_course_track_dir,
     load_manifest,
     snapshot_is_dir,
     snapshot_is_file,
@@ -65,9 +66,14 @@ def _is_repo_relative_path_candidate(val: str) -> bool:
         return False
     if val.startswith(_REPO_PATH_ROOTS):
         return "/" in val[val.index("/") + 1 :] or val.count("/") >= 1
-    if val.startswith("level-") and len(val) > 9 and val[6:8].isdigit() and val[8] == "-":
-        slash = val.find("/")
-        return slash > 9 and slash + 1 < len(val)
+    slash = val.find("/")
+    if slash > 0 and slash + 1 < len(val):
+        first = val[:slash]
+        if is_course_track_dir(first):
+            if first == "principal-judgment" or (
+                len(first) > 9 and first[6:8].isdigit() and first[8] == "-"
+            ):
+                return True
     return False
 
 

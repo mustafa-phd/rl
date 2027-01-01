@@ -200,13 +200,13 @@ fn emit_jwt_scope_findings(
         None => String::new(),
     };
     let line = scan.validation_line.max(1);
-    let item_name = fn_name.unwrap_or("").to_owned();
+    let item_name = fn_name.unwrap_or("");
     if scan.leeways.is_empty() {
         findings.push(SecurityAuditFinding {
             audit: "security_drift",
             kind: "jwt_missing_leeway",
             line,
-            item_name: item_name.clone(),
+            item_name: item_name.to_owned(),
             detail: format!(
                 "security-drift lint{scope_suffix}: Validation::new(...) must explicitly set `.leeway = <secs>` capped at <= {MAX_JWT_LEEWAY_SECS}s (jsonwebtoken defaults to 60s)"
             ),
@@ -218,7 +218,7 @@ fn emit_jwt_scope_findings(
                     audit: "security_drift",
                     kind: "jwt_excessive_leeway",
                     line,
-                    item_name: item_name.clone(),
+                    item_name: item_name.to_owned(),
                     detail: format!(
                         "security-drift lint{scope_suffix}: Validation::new(...) sets `.leeway = {val}` which exceeds the {MAX_JWT_LEEWAY_SECS}s cap"
                     ),
@@ -236,7 +236,7 @@ fn emit_jwt_scope_findings(
             audit: "security_drift",
             kind: "jwt_missing_validate_nbf",
             line,
-            item_name: item_name.clone(),
+            item_name: item_name.to_owned(),
             detail: format!(
                 "security-drift lint{scope_suffix}: Validation::new(...) must enable `.validate_nbf = true`"
             ),
@@ -247,7 +247,7 @@ fn emit_jwt_scope_findings(
             audit: "security_drift",
             kind: "jwt_missing_nbf_exp_guard",
             line,
-            item_name: item_name.clone(),
+            item_name: item_name.to_owned(),
             detail: format!(
                 "security-drift lint{scope_suffix}: Validation::new(...) must reject inverted or empty `nbf >= exp` windows (e.g., `if data.claims.nbf >= data.claims.exp`, `exp <= nbf`, or `validate_jwt_temporal_claims`)"
             ),
@@ -258,7 +258,7 @@ fn emit_jwt_scope_findings(
             audit: "security_drift",
             kind: "jwt_missing_lifetime_bound",
             line,
-            item_name,
+            item_name: item_name.to_owned(),
             detail: format!(
                 "security-drift lint{scope_suffix}: Validation::new(...) must enforce a bounded token lifetime check (e.g., `exp.saturating_sub(iat) > ...`, `exp.saturating_sub(now) > ...`, `exp - iat > ...`, or `validate_jwt_temporal_claims`)"
             ),
@@ -395,14 +395,15 @@ fn check_verify_webhook_fn(
     if !mac_calls.is_empty() {
         for (name, has_nonce, line) in mac_calls {
             if !has_nonce {
+                let detail = format!(
+                    "security-drift lint: `verify_webhook` accepts `nonce` but MAC call `{name}(...)` omits `nonce`; bind length-prefixed `nonce` into the authenticated MAC input"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security_drift",
                     kind: "webhook_mac_omits_nonce",
                     line,
-                    item_name: name.clone(),
-                    detail: format!(
-                        "security-drift lint: `verify_webhook` accepts `nonce` but MAC call `{name}(...)` omits `nonce`; bind length-prefixed `nonce` into the authenticated MAC input"
-                    ),
+                    item_name: name,
+                    detail,
                 });
                 break;
             }

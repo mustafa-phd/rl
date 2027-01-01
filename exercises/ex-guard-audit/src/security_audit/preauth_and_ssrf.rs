@@ -356,18 +356,21 @@ pub(super) fn collect_heap_aliases(
         }
         WalkAction::Continue
     });
-    for _ in 0..4 {
-        let snap = direct.clone();
-        for val in direct.values_mut() {
-            if !PREAUTH_HEAP_TYPES.contains(&val.as_str())
-                && let Some(next) = snap.get(val.as_str())
-            {
-                *val = next.clone();
+    let mut resolved = HashMap::new();
+    for (alias, target) in &direct {
+        let mut cur = target.as_str();
+        for _ in 0..=4 {
+            if let Some(&canon) = PREAUTH_HEAP_TYPES.iter().find(|&&t| t == cur) {
+                resolved.insert(alias.to_owned(), canon.to_owned());
+                break;
             }
+            let Some(next) = direct.get(cur) else {
+                break;
+            };
+            cur = next.as_str();
         }
     }
-    direct.retain(|_, v| PREAUTH_HEAP_TYPES.contains(&v.as_str()));
-    direct
+    resolved
 }
 
 pub(super) fn check_preauth_error_items(

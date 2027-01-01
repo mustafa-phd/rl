@@ -5,10 +5,11 @@ use ex_ast_core::ast::walker::{
 };
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    with_stripped_ident,
 };
 use quote::ToTokens;
 use syn::spanned::Spanned;
-use syn::{Expr, Fields, Type, TypeParamBound, UseTree, Visibility, WherePredicate};
+use syn::{Expr, Type, TypeParamBound, UseTree, Visibility, WherePredicate};
 
 use super::SecurityAuditFinding;
 
@@ -36,15 +37,15 @@ fn push_pf(
     findings: &mut Vec<SecurityAuditFinding>,
     kind: &'static str,
     line: usize,
-    item_name: String,
-    detail: String,
+    item_name: impl Into<String>,
+    detail: impl Into<String>,
 ) {
     findings.push(SecurityAuditFinding {
         audit: "primitive_facade",
         kind,
         line,
-        item_name,
-        detail,
+        item_name: item_name.into(),
+        detail: detail.into(),
     });
 }
 
@@ -217,6 +218,51 @@ fn audit_eddsa_verify_fn(
     );
 }
 
+fn audit_enum_primitive_facade(en: &syn::ItemEnum, findings: &mut Vec<SecurityAuditFinding>) {
+    with_stripped_ident(&en.ident, |name| {
+        if name == "AllowedMime" || name == "AllowedImageMime" {
+            push_pf(
+                findings,
+                "mirrored_mime_enum",
+                line_of(en.ident.span()),
+                name,
+                "",
+            );
+        }
+        if name == "TokenError" && matches!(en.vis, Visibility::Public(_)) {
+            push_pf(
+                findings,
+                "forbidden_token_error_wrapper",
+                line_of(en.ident.span()),
+                name,
+                "",
+            );
+        }
+        for v in &en.variants {
+            for f in v.fields.iter() {
+                if !f.attrs.iter().any(|a| a.path().is_ident("from")) {
+                    continue;
+                }
+                if let Type::Path(tp) = &f.ty
+                    && let Some(last) = tp.path.segments.last()
+                {
+                    with_stripped_ident(&last.ident, |ty_name| {
+                        if CMS_TYPED_FROM_ERRORS.contains(&ty_name) {
+                            push_pf(
+                                findings,
+                                "cms_typed_from_variant",
+                                line_of(f.span()),
+                                ty_name,
+                                name,
+                            );
+                        }
+                    });
+                }
+            }
+        }
+    });
+}
+
 /// Audits primitive facades, `CmsError` typed `#[from]` variants/erasure, EdDSA verify ordering, and sealed traits.
 #[must_use]
 pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
@@ -229,54 +275,7 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
                 return WalkAction::SkipChildren;
             }
-            AstEvent::ItemEnum(en) => {
-                let name = ident_to_owned_stripped(&en.ident);
-                if name == "AllowedMime" || name == "AllowedImageMime" {
-                    push_pf(
-                        &mut findings,
-                        "mirrored_mime_enum",
-                        line_of(en.ident.span()),
-                        name.clone(),
-                        String::new(),
-                    );
-                }
-                if name == "TokenError" && matches!(en.vis, Visibility::Public(_)) {
-                    push_pf(
-                        &mut findings,
-                        "forbidden_token_error_wrapper",
-                        line_of(en.ident.span()),
-                        name.clone(),
-                        String::new(),
-                    );
-                }
-                for v in &en.variants {
-                    let fields_iter: Box<dyn Iterator<Item = &syn::Field>> = match &v.fields {
-                        Fields::Unnamed(u) => Box::new(u.unnamed.iter()),
-                        Fields::Named(n) => Box::new(n.named.iter()),
-                        Fields::Unit => Box::new(std::iter::empty()),
-                    };
-                    for f in fields_iter {
-                        let has_from = f.attrs.iter().any(|a| a.path().is_ident("from"));
-                        if !has_from {
-                            continue;
-                        }
-                        if let Type::Path(tp) = &f.ty
-                            && let Some(last) = tp.path.segments.last()
-                        {
-                            let ty_name = ident_to_owned_stripped(&last.ident);
-                            if CMS_TYPED_FROM_ERRORS.contains(&ty_name.as_str()) {
-                                push_pf(
-                                    &mut findings,
-                                    "cms_typed_from_variant",
-                                    line_of(f.span()),
-                                    ty_name,
-                                    name.clone(),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
+            AstEvent::ItemEnum(en) => audit_enum_primitive_facade(en, &mut findings),
             AstEvent::ItemStruct(st) => {
                 for f in &st.fields {
                     let ty_str = f.ty.to_token_stream().to_string();
@@ -329,24 +328,25 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
                 }
             }
             AstEvent::ItemFn(f) if matches!(f.vis, Visibility::Public(_)) => {
-                let name = ident_to_owned_stripped(&f.sig.ident);
-                if FORBIDDEN_TOKEN_FACADE_FNS.contains(&name.as_str()) {
-                    push_pf(
-                        &mut findings,
-                        "forbidden_token_facade_fn",
-                        line_of(f.sig.ident.span()),
-                        name.clone(),
-                        String::new(),
-                    );
-                }
-                if name == "verify_jwt_eddsa" {
-                    audit_eddsa_verify_fn(
-                        &f.block,
-                        line_of(f.sig.ident.span()),
-                        skip_cfg_test,
-                        &mut findings,
-                    );
-                }
+                with_stripped_ident(&f.sig.ident, |name| {
+                    if FORBIDDEN_TOKEN_FACADE_FNS.contains(&name) {
+                        push_pf(
+                            &mut findings,
+                            "forbidden_token_facade_fn",
+                            line_of(f.sig.ident.span()),
+                            name,
+                            "",
+                        );
+                    }
+                    if name == "verify_jwt_eddsa" {
+                        audit_eddsa_verify_fn(
+                            &f.block,
+                            line_of(f.sig.ident.span()),
+                            skip_cfg_test,
+                            &mut findings,
+                        );
+                    }
+                });
             }
             AstEvent::ItemTrait(tr)
                 if matches!(tr.vis, Visibility::Public(_)) && trait_has_sealed_supertrait(tr) =>

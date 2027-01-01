@@ -3,7 +3,9 @@
 //! hand-rolled `BinaryHeap` expiry queues.
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prod_prunable, walk_file_prunable};
-use ex_ast_core::shared::{attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of};
+use ex_ast_core::shared::{
+    attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of, with_stripped_ident,
+};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Pat, Stmt, Type};
 
@@ -101,55 +103,56 @@ fn check_test_attrs(attrs: &[syn::Attribute], has_test_attr: &mut bool) {
 }
 
 fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<SecurityAuditFinding>) {
-    let m = ident_to_owned_stripped(&node.method);
-    if is_duration_since_or_unix_elapsed(&node.receiver) {
-        let fail_open = match m.as_str() {
-            "unwrap_or_default" => true,
-            "map_or" | "unwrap_or" | "unwrap_or_else" => {
-                node.args.first().is_some_and(is_zero_or_duration_zero)
-            }
-            _ => false,
-        };
-        if fail_open {
-            findings.push(SecurityAuditFinding {
-                audit: "hardcoded_past_and_router",
-                kind: "unix_epoch_fail_open_zero",
-                line: line_of(node.method.span()),
-                item_name: m.clone(),
-                detail: String::new(),
-            });
-        }
-    }
-    if m == "layer"
-        && node
-            .args
-            .iter()
-            .any(|a| expr_contains_ident(a, "ConcurrencyLimitLayer"))
-    {
-        let mut routes = 0usize;
-        let mut cur = node.receiver.as_ref();
-        let rooted_at_router = loop {
-            match cur {
-                Expr::Paren(p) => cur = &p.expr,
-                Expr::MethodCall(inner) => {
-                    if inner.method == "route" {
-                        routes += 1;
-                    }
-                    cur = &inner.receiver;
+    with_stripped_ident(&node.method, |m| {
+        if is_duration_since_or_unix_elapsed(&node.receiver) {
+            let fail_open = match m {
+                "unwrap_or_default" => true,
+                "map_or" | "unwrap_or" | "unwrap_or_else" => {
+                    node.args.first().is_some_and(is_zero_or_duration_zero)
                 }
-                other => break is_router_new(other),
+                _ => false,
+            };
+            if fail_open {
+                findings.push(SecurityAuditFinding {
+                    audit: "hardcoded_past_and_router",
+                    kind: "unix_epoch_fail_open_zero",
+                    line: line_of(node.method.span()),
+                    item_name: m.to_owned(),
+                    detail: String::new(),
+                });
             }
-        };
-        if rooted_at_router && routes >= 2 {
-            findings.push(SecurityAuditFinding {
-                audit: "hardcoded_past_and_router",
-                kind: "per_route_concurrency_limit",
-                line: line_of(node.method.span()),
-                item_name: "ConcurrencyLimitLayer".to_owned(),
-                detail: String::new(),
-            });
         }
-    }
+        if m == "layer"
+            && node
+                .args
+                .iter()
+                .any(|a| expr_contains_ident(a, "ConcurrencyLimitLayer"))
+        {
+            let mut routes = 0usize;
+            let mut cur = node.receiver.as_ref();
+            let rooted_at_router = loop {
+                match cur {
+                    Expr::Paren(p) => cur = &p.expr,
+                    Expr::MethodCall(inner) => {
+                        if inner.method == "route" {
+                            routes += 1;
+                        }
+                        cur = &inner.receiver;
+                    }
+                    other => break is_router_new(other),
+                }
+            };
+            if rooted_at_router && routes >= 2 {
+                findings.push(SecurityAuditFinding {
+                    audit: "hardcoded_past_and_router",
+                    kind: "per_route_concurrency_limit",
+                    line: line_of(node.method.span()),
+                    item_name: "ConcurrencyLimitLayer".to_owned(),
+                    detail: String::new(),
+                });
+            }
+        }
+    });
 }
 
 /// Audits hardcoded 2023 timestamps, fail-open `UNIX_EPOCH` fallbacks, per-route

@@ -1,5 +1,7 @@
 //! Expression-level helpers for `guard_hygiene_extra`.
 
+use std::collections::HashSet;
+
 use ex_ast_core::shared::{ident_eq_raw, with_stripped_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Member};
@@ -48,8 +50,8 @@ fn inspect_method_call(
                         findings,
                         "bounded_clone",
                         mc.receiver.span().start().line,
-                        "bounded.clone()",
-                        "forbidden bounded.clone()",
+                        "bounded",
+                        "forbidden clone on bounded",
                     );
                 }
             }
@@ -58,8 +60,8 @@ fn inspect_method_call(
                     findings,
                     "dot_cloned",
                     line,
-                    ".cloned()",
-                    "forbidden .cloned()",
+                    "cloned",
+                    "forbidden cloned adapter",
                 );
             }
             "get_or_insert_with" if mc.args.len() == 1 => {
@@ -71,8 +73,8 @@ fn inspect_method_call(
                         findings,
                         "get_or_insert_with_self_clone",
                         line,
-                        "get_or_insert_with(|| self.clone())",
-                        "forbidden self.clone()",
+                        "get_or_insert_with",
+                        "forbidden self clone",
                     );
                 }
             }
@@ -101,6 +103,7 @@ fn inspect_method_call(
 
 pub(super) fn inspect_expr(
     expr: &Expr,
+    seen_redacted: &mut HashSet<(usize, usize)>,
     findings: &mut Vec<SecurityAuditFinding>,
     has_axum_ctx: &mut bool,
     has_crypto_verify: &mut bool,
@@ -120,11 +123,13 @@ pub(super) fn inspect_expr(
             lit: Lit::Str(ls), ..
         }) => {
             let val = ls.value();
-            if has_unquoted_json_redacted(&val) {
+            let start = ls.span().start();
+            if has_unquoted_json_redacted(&val) && seen_redacted.insert((start.line, start.column))
+            {
                 push(
                     findings,
                     "unquoted_json_redacted",
-                    ls.span().start().line,
+                    start.line,
                     "",
                     "unquoted `[REDACTED]`",
                 );
@@ -132,7 +137,7 @@ pub(super) fn inspect_expr(
             if raw_auth_header.is_none() {
                 let lower = val.to_ascii_lowercase();
                 if matches!(lower.as_str(), "x-tenant-id" | "x-user-id" | "x-role") {
-                    *raw_auth_header = Some((lower, ls.span().start().line));
+                    *raw_auth_header = Some((lower, start.line));
                 }
             }
         }
@@ -148,7 +153,7 @@ pub(super) fn inspect_expr(
                     "present",
                 );
             }
-            scan_macro_for_unquoted_redacted(&em.mac, findings);
+            scan_macro_for_unquoted_redacted(&em.mac, seen_redacted, findings);
             scan_macro_for_raw_auth_header(&em.mac, raw_auth_header);
         }
         Expr::If(eif) => {

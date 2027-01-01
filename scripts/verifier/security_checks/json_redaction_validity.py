@@ -41,9 +41,13 @@ def verify_json_redaction_validity(
     if "[REDACTED]" not in text:
         return
 
+    seen_lines: Set[int] = set()
     for finding in audit_ast_checks_via_audit(text, ("guard_hygiene_extra",), skip_cfg_test=False):
         if finding.get("kind") == "unquoted_json_redacted":
             line_no = int(finding.get("line", 1))
+            if line_no in seen_lines:
+                continue
+            seen_lines.add(line_no)
             errors.append(
                 f"{rel}:{line_no}: json-redaction-validity lint: unquoted `[REDACTED]` JSON "
                 'value in format string/literal; quote it as `"[REDACTED]"` for valid JSON'
