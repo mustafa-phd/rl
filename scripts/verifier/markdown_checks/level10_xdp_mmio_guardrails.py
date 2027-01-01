@@ -68,6 +68,11 @@ _UNSAFE_FN_GET_PTR_RE = re.compile(r"\bunsafe\s+fn\s+get_ptr\b")
 _DROP_EVENT_STRUCT_RE = re.compile(r"\bstruct\s+DropEvent\b")
 _DROP_EVENT_PAD_FIELD_RE = re.compile(r"\b_pad\s*:")
 _RINGBUF_TUPLE_RESERVE_RE = re.compile(r"\.\s*reserve\s*::<\s*\([^)]*\)\s*>\s*\(")
+_RINGBUF_PRIM_RESERVE_RE = re.compile(r"\.\s*reserve\s*::<\s*([iu](?:8|16|32|64|128|size))\s*>\s*\(")
+_EBPF_MAP_STATIC_RE = re.compile(
+    r"#\[\s*(?:[A-Za-z_]\w*::)*map(?:\s*\([^)]*\))?\s*\](?:\s*#\[[^\]]*\])*"
+    r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?static\s+(?:mut\s+)?([A-Za-z_]\w*)\b"
+)
 _SHADOW_TRY_XDP_RE = re.compile(r"\blet\s+(?:mut\s+)?try_xdp_firewall\s*=")
 _SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh"})
 
@@ -175,7 +180,9 @@ def verify_level10_04_xdp_operational_safety(
     fragment and protocol ordering checks, `DropEvent._pad`, safe `get_ptr`, and `veth`/`bpf-linker`."""
     has_h2 = bool(H2_HEADING_PREFIX_RE.search(text))
     found_try_xdp = found_parse_l4 = found_xdp_entry = False
-    found_inspect_l2_l4 = found_parse_l2_l3 = False
+    found_inspect_l2_l4 = found_parse_l2_l3 = has_drop_event = False
+    seen_map_statics: dict[str, int] = {}
+    prim_reserve_hits: List[tuple[int, str]] = []
     shell_bodies: List[str] = []
 
     parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
@@ -200,6 +207,7 @@ def verify_level10_04_xdp_operational_safety(
                         f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `fn {helper_m.group(1)}` packet-bounds helper must be annotated with `#[inline(always)]` for the eBPF verifier"
                     )
             for de_m in _DROP_EVENT_STRUCT_RE.finditer(code):
+                has_drop_event = True
                 de_body = extract_braced_span(code, de_m.start())
                 if de_body is not None and not _DROP_EVENT_PAD_FIELD_RE.search(de_body):
                     errors.append(
@@ -209,6 +217,17 @@ def verify_level10_04_xdp_operational_safety(
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `RingBuf::reserve` must use a `#[repr(C)]` struct (e.g., `DropEvent`), never an ABI-unstable Rust tuple"
                 )
+            if not has_leading_vulnerable_marker(block.body):
+                for map_m in _EBPF_MAP_STATIC_RE.finditer(code):
+                    map_name = map_m.group(1)
+                    if map_name in seen_map_statics:
+                        errors.append(
+                            f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: duplicate `#[map]` static `{map_name}` (already declared at line {seen_map_statics[map_name]}); define each eBPF map once"
+                        )
+                    else:
+                        seen_map_statics[map_name] = block.line_no
+                for prim_m in _RINGBUF_PRIM_RESERVE_RE.finditer(code):
+                    prim_reserve_hits.append((block.line_no, prim_m.group(1)))
 
         for xdp_entry_body in extract_all_fn_bodies(code, "xdp_firewall"):
             if "#[xdp]" in code:
@@ -253,6 +272,12 @@ def verify_level10_04_xdp_operational_safety(
                 errors.append(
                     f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: `parse_l4_port` must prove full 20-byte TCP header bounds via `ptr_at::<[u8; 20]>`"
                 )
+
+    if has_drop_event:
+        for hit_line, prim_ty in prim_reserve_hits:
+            errors.append(
+                f"{rel_posix}:{hit_line}: level10-xdp-safety lint: `RingBuf::reserve::<{prim_ty}>` uses a primitive integer instead of `#[repr(C)] struct DropEvent`"
+            )
 
     if repo_root is not None:
         aya_shim = repo_root / "tools" / "rl-snippet-externs" / "aya-ebpf" / "src" / "lib.rs"

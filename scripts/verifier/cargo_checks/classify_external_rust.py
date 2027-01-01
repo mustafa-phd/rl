@@ -450,6 +450,7 @@ def _compile_one_external_block(
     base_env: Dict[str, str],
     verbose: bool,
     harness_ctx: Optional[Tuple[Sequence[str], Dict[str, str]]] = None,
+    staged: Optional[Tuple[pathlib.Path, str]] = None,
 ) -> Tuple[int, Optional[str], Optional[str]]:
     """Compile (and execute if runnable) one workspace-eligible external-crate Rust snippet."""
     rel = pathlib.PurePosixPath(snapshot_rel_posix(block.file_path, repo_root))
@@ -457,10 +458,13 @@ def _compile_one_external_block(
     loc = f"{rel}:{block.line_no}"
     block_tmp = tmp_dir / f"ext_snippet_{idx}"
     block_tmp.mkdir(parents=True, exist_ok=True)
-    src_path = block_tmp / "snippet.rs"
-    src_path.write_text(block.body, encoding="utf-8")
-
     masked = lex_rust2024_via_audit(block.body).masked_code
+    if staged is not None:
+        src_path, extra_code = staged
+    else:
+        src_path = block_tmp / "snippet.rs"
+        src_path.write_text(block.body, encoding="utf-8")
+        extra_code = ""
     if crate_type == "lib":
         uncalled_assert_fn = _find_uncalled_lib_assertion_fn(block.body, masked)
         if uncalled_assert_fn is not None:
@@ -472,6 +476,8 @@ def _compile_one_external_block(
                 None,
             )
     used_idents = set(_EXT_IDENT_RE.findall(masked))
+    if extra_code:
+        used_idents.update(_EXT_IDENT_RE.findall(lex_rust2024_via_audit(extra_code).masked_code))
     run_test_binary = crate_type == "test" and "trybuild" not in used_idents
     run_bin_binary = crate_type == "bin" and _should_execute_external_bin(
         block, rel_posix, masked, used_idents
