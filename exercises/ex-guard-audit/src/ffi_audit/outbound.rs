@@ -6,8 +6,8 @@ use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use syn::{Attribute, Block, Expr, FnArg, Lit, Meta, Signature};
 
 use super::unwind::{UnwindShadow, block_is_unwind_safe};
-use super::{FileFfiContext, check_ffi_sig_types, push};
-use crate::security_audit::SecurityAuditFinding;
+use super::{FileFfiContext, check_ffi_sig_types};
+use crate::security_audit::FindingSink;
 
 pub(super) const FFI_TYPE_HINT: &str = "(use FFI primitives, raw pointers, `Option<extern \"C\" fn(...)>`, or `#[repr(C)]`/`#[repr(transparent)]`)";
 
@@ -17,7 +17,7 @@ pub(super) fn audit_outbound_ffi_fn(
     block: Option<&Block>,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let abi = sig
         .abi
@@ -72,21 +72,15 @@ pub(super) fn audit_outbound_ffi_fn(
             ))
         };
         if let Some(d) = d {
-            push(out, "ffi_missing_catch_unwind", ln, name.to_string(), d);
+            sink.push("ffi_missing_catch_unwind", ln, name.to_string(), d);
         }
     }
-    check_ffi_sig_types(sig, ctx, mod_path, "outbound", out);
+    check_ffi_sig_types(sig, ctx, mod_path, "outbound", sink);
     if sig.unsafety.is_some() && !attrs_doc_matches(attrs, &["# safety", "safety:"]) {
         let d = format!(
             "FFI lint: `unsafe extern \"C\" fn {name}` must document caller invariants with `/// # Safety` or `// SAFETY:`"
         );
-        push(
-            out,
-            "ffi_unsafe_fn_missing_safety_doc",
-            ln,
-            name.to_string(),
-            d,
-        );
+        sink.push("ffi_unsafe_fn_missing_safety_doc", ln, name.to_string(), d);
     }
 }
 

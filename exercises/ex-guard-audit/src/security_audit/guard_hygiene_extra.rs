@@ -3,48 +3,21 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, is_single_ident_expr, path_last_ident, unwrap_expr,
+    use_tree_mentions_any_ident,
 };
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, unwrap_expr};
 use proc_macro2::TokenTree;
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ExprLit, Item, Lit, Pat, Stmt};
 
-use super::SecurityAuditFinding;
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
+
 use super::guard_hygiene_expr::{inspect_expr, scan_fn_hot_audit};
+use super::{FindingSink, SecurityAuditFinding};
 
 const AUDIT: &str = "guard_hygiene_extra";
-
-pub(super) fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    out.push(SecurityAuditFinding {
-        audit: AUDIT,
-        kind,
-        line: line.max(1),
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
-pub(super) fn path_last_ident(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
-}
-
-pub(super) fn is_single_ident_expr(expr: &Expr, target: &str) -> bool {
-    if let Expr::Path(ep) = expr
-        && ep.qself.is_none()
-        && ep.path.segments.len() == 1
-    {
-        return ident_eq_raw(&ep.path.segments[0].ident, target);
-    }
-    false
-}
 
 pub(super) fn is_self_clone(expr: &Expr) -> bool {
     let inner = unwrap_expr(expr);
@@ -90,74 +63,41 @@ pub(super) fn has_unquoted_json_redacted(val: &str) -> bool {
     false
 }
 
-fn scan_parse_stream_for_unquoted_redacted(
+fn scan_parse_stream_single_pass(
     input: syn::parse::ParseStream<'_>,
     seen_redacted: &mut HashSet<(usize, usize)>,
-    out: &mut Vec<SecurityAuditFinding>,
+    raw_auth_header: &mut Option<(String, usize)>,
+    sink: &mut FindingSink<'_>,
 ) -> syn::Result<()> {
     while !input.is_empty() {
         let tt: TokenTree = input.parse()?;
         match tt {
             TokenTree::Literal(lit) => {
                 let start = lit.span().start();
-                if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit).into())
-                    && has_unquoted_json_redacted(&ls.value())
-                    && seen_redacted.insert((start.line, start.column))
-                {
-                    push(
-                        out,
-                        "unquoted_json_redacted",
-                        start.line,
-                        "",
-                        "unquoted `[REDACTED]` JSON value in format string/literal",
-                    );
-                }
-            }
-            TokenTree::Group(g) => {
-                let _ = syn::parse::Parser::parse2(
-                    |inner: syn::parse::ParseStream<'_>| {
-                        scan_parse_stream_for_unquoted_redacted(inner, seen_redacted, out)
-                    },
-                    g.stream(),
-                );
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn scan_macro_for_unquoted_redacted(
-    mac: &syn::Macro,
-    seen_redacted: &mut HashSet<(usize, usize)>,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        scan_parse_stream_for_unquoted_redacted(input, seen_redacted, out)
-    });
-}
-
-fn scan_parse_stream_for_raw_auth_header(
-    input: syn::parse::ParseStream<'_>,
-    found: &mut Option<(String, usize)>,
-) -> syn::Result<()> {
-    while !input.is_empty() && found.is_none() {
-        let tt: TokenTree = input.parse()?;
-        match tt {
-            TokenTree::Literal(lit) => {
-                let line = lit.span().start().line;
                 if let Ok(ls) = syn::parse2::<syn::LitStr>(TokenTree::Literal(lit).into()) {
-                    let lower = ls.value().to_ascii_lowercase();
-                    if matches!(lower.as_str(), "x-tenant-id" | "x-user-id" | "x-role") {
-                        *found = Some((lower, line));
-                        return Ok(());
+                    let val = ls.value();
+                    if has_unquoted_json_redacted(&val)
+                        && seen_redacted.insert((start.line, start.column))
+                    {
+                        sink.push(
+                            "unquoted_json_redacted",
+                            start.line,
+                            "",
+                            "unquoted `[REDACTED]` JSON value in format string/literal",
+                        );
+                    }
+                    if raw_auth_header.is_none() {
+                        let lower = val.to_ascii_lowercase();
+                        if matches!(lower.as_str(), "x-tenant-id" | "x-user-id" | "x-role") {
+                            *raw_auth_header = Some((lower, start.line));
+                        }
                     }
                 }
             }
             TokenTree::Group(g) => {
                 let _ = syn::parse::Parser::parse2(
                     |inner: syn::parse::ParseStream<'_>| {
-                        scan_parse_stream_for_raw_auth_header(inner, found)
+                        scan_parse_stream_single_pass(inner, seen_redacted, raw_auth_header, sink)
                     },
                     g.stream(),
                 );
@@ -168,15 +108,14 @@ fn scan_parse_stream_for_raw_auth_header(
     Ok(())
 }
 
-pub(super) fn scan_macro_for_raw_auth_header(
+pub(super) fn scan_macro_tokens_single_pass(
     mac: &syn::Macro,
-    found: &mut Option<(String, usize)>,
+    seen_redacted: &mut HashSet<(usize, usize)>,
+    raw_auth_header: &mut Option<(String, usize)>,
+    sink: &mut FindingSink<'_>,
 ) {
-    if found.is_some() {
-        return;
-    }
     let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        scan_parse_stream_for_raw_auth_header(input, found)
+        scan_parse_stream_single_pass(input, seen_redacted, raw_auth_header, sink)
     });
 }
 
@@ -263,7 +202,7 @@ fn macro_matches_next_ch_quote(mac: &syn::Macro) -> bool {
     seen_next_ch && seen_quote
 }
 
-fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<SecurityAuditFinding>) {
+fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, sink: &mut FindingSink<'_>) {
     let is_zeroize_fn = fn_name.to_ascii_lowercase().contains("zeroize");
     let is_extend_trees = fn_name == "extend_from_trees";
     let is_resolve_alias = fn_name == "resolve_alias_root_name";
@@ -279,8 +218,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                     && mc.args.len() == 1
                     && is_zero_int_expr(&mc.args[0])
                 {
-                    push(
-                        out,
+                    sink.push(
                         "non_volatile_zero_fill",
                         mc.method.span().start().line,
                         fn_name,
@@ -292,8 +230,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                     && ident_eq_raw(&mc.method, "clone")
                     && is_single_ident_expr(&mc.receiver, "self")
                 {
-                    push(
-                        out,
+                    sink.push(
                         "self_clone_in_extend_from_trees",
                         mc.receiver.span().start().line,
                         "self",
@@ -304,8 +241,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                     if ident_eq_raw(&mc.method, "to_owned")
                         && is_single_ident_expr(&mc.receiver, "type_name")
                     {
-                        push(
-                            out,
+                        sink.push(
                             "per_hop_alias_alloc",
                             mc.receiver.span().start().line,
                             "type_name.to_owned()",
@@ -314,8 +250,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
                     } else if ident_eq_raw(&mc.method, "clone")
                         && is_single_ident_expr(&mc.receiver, "current")
                     {
-                        push(
-                            out,
+                        sink.push(
                             "per_hop_alias_alloc",
                             mc.receiver.span().start().line,
                             concat!("current.", "clone()"),
@@ -327,8 +262,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
             AstEvent::Expr(Expr::Macro(em))
                 if is_match_auth && macro_matches_next_ch_quote(&em.mac) =>
             {
-                push(
-                    out,
+                sink.push(
                     "auth_scheme_quote_reject",
                     em.mac.path.span().start().line,
                     fn_name,
@@ -341,11 +275,10 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, out: &mut Vec<Secur
     });
 }
 
-fn check_attrs_unsafe(attrs: &[syn::Attribute], out: &mut Vec<SecurityAuditFinding>) {
+fn check_attrs_unsafe(attrs: &[syn::Attribute], sink: &mut FindingSink<'_>) {
     for attr in attrs {
         if attr.path().is_ident("unsafe") {
-            push(
-                out,
+            sink.push(
                 "production_unsafe",
                 attr.pound_token.span.start().line,
                 "#[unsafe(...)]",
@@ -360,23 +293,16 @@ fn inspect_fn_for_guard_hygiene(
     sig: &syn::Signature,
     block: &syn::Block,
     has_axum_ctx: &mut bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
-    check_attrs_unsafe(attrs, findings);
+    check_attrs_unsafe(attrs, sink);
     let name = ident_to_owned_stripped(&sig.ident);
     let line = sig.ident.span().start().line;
     if name == "enter_scope" || name == "leave_scope" {
-        push(
-            findings,
-            "manual_scope_token",
-            line,
-            &name,
-            "manual scope token",
-        );
+        sink.push("manual_scope_token", line, &name, "manual scope token");
     }
     if sig.unsafety.is_some() {
-        push(
-            findings,
+        sink.push(
             "production_unsafe",
             line,
             format!("unsafe fn {name}"),
@@ -386,36 +312,33 @@ fn inspect_fn_for_guard_hygiene(
     if sig.asyncness.is_some() {
         *has_axum_ctx = true;
     }
-    scan_fn_specific_rules(&name, block, findings);
-    scan_fn_hot_audit(&name, block, findings);
+    scan_fn_specific_rules(&name, block, sink);
+    scan_fn_hot_audit(&name, block, sink);
 }
 
 fn inspect_macro_item_or_stmt(
     mac: &syn::Macro,
     seen_redacted: &mut HashSet<(usize, usize)>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
     raw_auth_header: &mut Option<(String, usize)>,
 ) {
     if let Some(last) = path_last_ident(&mac.path)
         && ident_eq_raw(last, "allocation_budget_suite")
     {
-        push(
-            findings,
+        sink.push(
             "has_alloc_budget_suite_macro",
             last.span().start().line,
             "allocation_budget_suite!",
             "present",
         );
     }
-    scan_macro_for_unquoted_redacted(mac, seen_redacted, findings);
-    scan_macro_for_raw_auth_header(mac, raw_auth_header);
+    scan_macro_tokens_single_pass(mac, seen_redacted, raw_auth_header, sink);
 }
 
-fn inspect_trait_for_guard_hygiene(tr: &syn::ItemTrait, findings: &mut Vec<SecurityAuditFinding>) {
-    check_attrs_unsafe(&tr.attrs, findings);
+fn inspect_trait_for_guard_hygiene(tr: &syn::ItemTrait, sink: &mut FindingSink<'_>) {
+    check_attrs_unsafe(&tr.attrs, sink);
     if tr.unsafety.is_some() {
-        push(
-            findings,
+        sink.push(
             "production_unsafe",
             tr.ident.span().start().line,
             "unsafe trait",
@@ -428,58 +351,58 @@ fn inspect_trait_for_guard_hygiene(tr: &syn::ItemTrait, findings: &mut Vec<Secur
                 && let Some(default_block) = &tf.default
                 && ident_eq_raw(&tf.sig.ident, "get_or_insert_ref_with")
             {
-                push(
-                    findings,
+                sink.push(
                     "dataloader_cache_default_double_probe",
                     tf.sig.ident.span().start().line,
                     "get_or_insert_ref_with",
                     "DataLoaderCache::get_or_insert_ref_with must be a required trait method",
                 );
-                scan_fn_hot_audit("get_or_insert_ref_with", default_block, findings);
+                scan_fn_hot_audit("get_or_insert_ref_with", default_block, sink);
             }
         }
     }
 }
 
-/// Audits guard stack hygiene, hot clones, JSON redaction, production unsafe,
-/// non-volatile zeroize `.fill(0)`, `from_utf8(...).expect/unwrap`, and positive Axum raw headers.
-#[must_use]
-pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let file = ctx.parsed.file();
+#[derive(Default)]
+struct GuardHygieneExtraSession {
+    has_axum_ctx: bool,
+    has_crypto_verify: bool,
+    raw_auth_header: Option<(String, usize)>,
+    seen_redacted: HashSet<(usize, usize)>,
+}
 
-    let mut has_axum_ctx = false;
-    let mut has_crypto_verify = false;
-    let mut raw_auth_header: Option<(String, usize)> = None;
-    let mut seen_redacted: HashSet<(usize, usize)> = HashSet::new();
+impl<'ast> AstPassSession<'ast> for GuardHygieneExtraSession {
+    fn on_start(&mut self, ctx: &AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        let mut sink = FindingSink::new(AUDIT, out);
+        check_attrs_unsafe(&ctx.parsed.file().attrs, &mut sink);
+    }
 
-    check_attrs_unsafe(&file.attrs, &mut findings);
-
-    walk_file_prunable(file, false, |ev, _| {
-        if skip_cfg_test && super::preauth_and_ssrf::is_test_only_event(&ev) {
-            return WalkAction::SkipChildren;
-        }
-        match ev {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let mut sink = FindingSink::new(AUDIT, out);
+        match *ev {
             AstEvent::Item(Item::Fn(item_fn)) => inspect_fn_for_guard_hygiene(
                 &item_fn.attrs,
                 &item_fn.sig,
                 &item_fn.block,
-                &mut has_axum_ctx,
-                &mut findings,
+                &mut self.has_axum_ctx,
+                &mut sink,
             ),
             AstEvent::ImplItemFn(m) => inspect_fn_for_guard_hygiene(
                 &m.attrs,
                 &m.sig,
                 &m.block,
-                &mut has_axum_ctx,
-                &mut findings,
+                &mut self.has_axum_ctx,
+                &mut sink,
             ),
             AstEvent::Item(Item::Impl(imp)) => {
-                check_attrs_unsafe(&imp.attrs, &mut findings);
+                check_attrs_unsafe(&imp.attrs, &mut sink);
                 if imp.unsafety.is_some() {
-                    push(
-                        &mut findings,
+                    sink.push(
                         "production_unsafe",
                         imp.impl_token.span.start().line,
                         "unsafe impl",
@@ -490,15 +413,14 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                     && let Some(last) = path_last_ident(tp)
                     && ident_eq_raw(last, "FromRequestParts")
                 {
-                    has_axum_ctx = true;
+                    self.has_axum_ctx = true;
                 }
             }
-            AstEvent::Item(Item::Trait(tr)) => inspect_trait_for_guard_hygiene(tr, &mut findings),
+            AstEvent::Item(Item::Trait(tr)) => inspect_trait_for_guard_hygiene(tr, &mut sink),
             AstEvent::Item(Item::ForeignMod(fm)) => {
-                check_attrs_unsafe(&fm.attrs, &mut findings);
+                check_attrs_unsafe(&fm.attrs, &mut sink);
                 if fm.unsafety.is_some() {
-                    push(
-                        &mut findings,
+                    sink.push(
                         "production_unsafe",
                         fm.abi.extern_token.span.start().line,
                         "unsafe extern",
@@ -508,31 +430,30 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
             }
             AstEvent::Item(Item::Macro(im)) => inspect_macro_item_or_stmt(
                 &im.mac,
-                &mut seen_redacted,
-                &mut findings,
-                &mut raw_auth_header,
+                &mut self.seen_redacted,
+                &mut sink,
+                &mut self.raw_auth_header,
             ),
             AstEvent::Item(Item::Use(iu)) => {
-                let s = quote::ToTokens::to_token_stream(&iu.tree).to_string();
-                if s.contains("axum") || s.contains("HeaderMap") || s.contains("FromRequestParts") {
-                    has_axum_ctx = true;
+                if use_tree_mentions_any_ident(&iu.tree, &["axum", "HeaderMap", "FromRequestParts"])
+                {
+                    self.has_axum_ctx = true;
                 }
-                if s.contains("HmacSha256") || s.contains("AuthIssuer") {
-                    has_crypto_verify = true;
+                if use_tree_mentions_any_ident(&iu.tree, &["HmacSha256", "AuthIssuer"]) {
+                    self.has_crypto_verify = true;
                 }
             }
             AstEvent::Stmt(Stmt::Macro(sm)) => inspect_macro_item_or_stmt(
                 &sm.mac,
-                &mut seen_redacted,
-                &mut findings,
-                &mut raw_auth_header,
+                &mut self.seen_redacted,
+                &mut sink,
+                &mut self.raw_auth_header,
             ),
             AstEvent::Stmt(Stmt::Local(loc)) => {
                 if let Pat::Ident(pi) = &loc.pat
                     && ident_eq_raw(&pi.ident, "struct_arc_only")
                 {
-                    push(
-                        &mut findings,
+                    sink.push(
                         "struct_arc_only_ident",
                         pi.ident.span().start().line,
                         "struct_arc_only",
@@ -542,29 +463,48 @@ pub fn audit_guard_hygiene_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
             }
             AstEvent::Expr(expr) => inspect_expr(
                 expr,
-                &mut seen_redacted,
-                &mut findings,
-                &mut has_axum_ctx,
-                &mut has_crypto_verify,
-                &mut raw_auth_header,
+                &mut self.seen_redacted,
+                &mut sink,
+                &mut self.has_axum_ctx,
+                &mut self.has_crypto_verify,
+                &mut self.raw_auth_header,
             ),
             _ => {}
         }
-        WalkAction::Continue
-    });
-
-    if has_axum_ctx
-        && !has_crypto_verify
-        && let Some((hdr, line)) = raw_auth_header
-    {
-        push(
-            &mut findings,
-            "positive_handler_raw_auth_header",
-            line,
-            hdr,
-            "non-vulnerable Axum handler trusts raw auth header without cryptographic verification",
-        );
     }
 
-    findings
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        if self.has_axum_ctx
+            && !self.has_crypto_verify
+            && let Some((hdr, line)) = self.raw_auth_header.take()
+        {
+            let mut sink = FindingSink::new(AUDIT, out);
+            sink.push(
+                "positive_handler_raw_auth_header",
+                line,
+                hdr,
+                "non-vulnerable Axum handler trusts raw auth header without cryptographic verification",
+            );
+        }
+    }
+}
+
+/// قاعدة تمرير أحادي لمدقّق `guard_hygiene_extra`.
+pub struct GuardHygieneExtraRule;
+
+impl AstPassRule for GuardHygieneExtraRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(GuardHygieneExtraSession::default())
+    }
+}
+
+/// Audits guard stack hygiene, hot clones, JSON redaction, production unsafe,
+/// non-volatile zeroize `.fill(0)`, `from_utf8(...).expect/unwrap`, and positive Axum raw headers.
+#[must_use]
+pub fn audit_guard_hygiene_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::audit_context::run_ast_pass_rules(ctx, &[&GuardHygieneExtraRule])
 }

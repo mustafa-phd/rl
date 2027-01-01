@@ -10,7 +10,7 @@ use syn::{Expr, FnArg, GenericArgument, Item, PathArguments, Type};
 
 use super::monotonic_body::inspect_monotonic_body;
 use super::monotonic_l5::audit_monotonic_l5_invariants;
-use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
 
 const MONOTONIC_TYPES: &[&str] = &[
     "BlindedSessionRegistry",
@@ -77,21 +77,6 @@ fn has_shared_self_receiver(sig: &syn::Signature) -> bool {
     )
 }
 
-fn push_mr(
-    findings: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-) {
-    findings.push(SecurityAuditFinding {
-        audit: "monotonic_replay",
-        kind,
-        line,
-        item_name: item_name.into(),
-        detail: String::new(),
-    });
-}
-
 #[allow(clippy::too_many_arguments)]
 fn inspect_fn_item(
     sig: &syn::Signature,
@@ -101,7 +86,7 @@ fn inspect_fn_item(
     wm_fields: &HashSet<String>,
     used_types: &mut HashSet<&'static str>,
     reported_non_atomic: &mut bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let line = line_of(sig.ident.span());
 
@@ -116,16 +101,16 @@ fn inspect_fn_item(
 
     with_stripped_ident(&sig.ident, |fn_name| {
         if fn_name == "observe_with_ttl" || fn_name == "expires_at_unix" {
-            push_mr(findings, "forbidden_saturating_clock_fn", line, fn_name);
+            sink.push("forbidden_saturating_clock_fn", line, fn_name, "");
         }
 
         let bi = inspect_monotonic_body(block, wm_fields, skip_cfg_test);
 
         if bi.has_forbidden_observe_with_ttl {
-            push_mr(findings, "forbidden_observe_with_ttl_call", line, fn_name);
+            sink.push("forbidden_observe_with_ttl_call", line, fn_name, "");
         }
         if bi.has_saturating_deadline {
-            push_mr(findings, "saturating_deadline_arith", line, fn_name);
+            sink.push("saturating_deadline_arith", line, fn_name, "");
         }
 
         if has_shared_self_receiver(sig) && !READONLY_WM_EXEMPT_METHODS.contains(&fn_name) {
@@ -136,19 +121,19 @@ fn inspect_fn_item(
                 && (fn_name.starts_with("verify") || touches_readonly)
             {
                 *reported_non_atomic = true;
-                push_mr(findings, "non_atomic_self_verify", line, fn_name);
+                sink.push("non_atomic_self_verify", line, fn_name, "");
             }
             if touches_readonly {
-                push_mr(findings, "readonly_self_verify", line, fn_name);
+                sink.push("readonly_self_verify", line, fn_name, "");
             }
         }
 
         if fn_name.starts_with("prune_expired") && bi.has_observe {
-            push_mr(findings, "prune_expired_direct_observe", line, fn_name);
+            sink.push("prune_expired_direct_observe", line, fn_name, "");
         }
         if fn_name == "prune_expired_with_horizon" && bi.has_try_observe_horizon && !bi.has_observe
         {
-            push_mr(findings, "prune_expired_with_horizon_ok", line, fn_name);
+            sink.push("prune_expired_with_horizon_ok", line, fn_name, "");
         }
         if fn_name == "prune_expired" {
             let kind = if !bi.has_observe
@@ -163,7 +148,7 @@ fn inspect_fn_item(
             } else {
                 "delegate"
             };
-            push_mr(findings, kind, line, mode);
+            sink.push(kind, line, mode, "");
         }
         if MQTT_ACK_HANDLERS.contains(&fn_name) {
             let valid = matches!(
@@ -176,8 +161,7 @@ fn inspect_fn_item(
                 ),
                 (Some(p), Some(s), Some(l), Some(d), Some(c)) if p < l && l < d && d < c && s < d
             );
-            push_mr(
-                findings,
+            sink.push(
                 if valid {
                     "mqtt_ack_handler_ok"
                 } else {
@@ -185,6 +169,7 @@ fn inspect_fn_item(
                 },
                 line,
                 fn_name,
+                "",
             );
         }
     });
@@ -225,95 +210,98 @@ pub fn audit_monotonic_replay(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
         }
     }
 
-    let _ = walk_file_prunable(file, false, |ev, _| {
-        match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::Item(Item::Use(_)) => return WalkAction::SkipChildren,
-            AstEvent::ItemStruct(node) => {
-                with_stripped_ident(&node.ident, |sname| {
-                    for f in &node.fields {
-                        let mut ftypes = HashSet::new();
-                        collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
-                        for mt in ftypes {
-                            used_types.insert(mt);
-                            struct_embeds.push(format!("{sname}::{mt}"));
-                            if mt == "MonotonicWatermark" {
-                                has_non_atomic_wm = true;
+    {
+        let mut sink = FindingSink::new("monotonic_replay", &mut findings);
+        let _ = walk_file_prunable(file, false, |ev, _| {
+            match ev {
+                AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
+                    return WalkAction::SkipChildren;
+                }
+                AstEvent::Item(Item::Use(_)) => return WalkAction::SkipChildren,
+                AstEvent::ItemStruct(node) => {
+                    with_stripped_ident(&node.ident, |sname| {
+                        for f in &node.fields {
+                            let mut ftypes = HashSet::new();
+                            collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
+                            for mt in ftypes {
+                                used_types.insert(mt);
+                                struct_embeds.push(format!("{sname}::{mt}"));
+                                if mt == "MonotonicWatermark" {
+                                    has_non_atomic_wm = true;
+                                }
+                                if (mt == "MonotonicWatermark" || mt == "AtomicMonotonicWatermark")
+                                    && let Some(fid) = &f.ident
+                                {
+                                    wm_fields.insert(ident_to_owned_stripped(fid));
+                                }
                             }
-                            if (mt == "MonotonicWatermark" || mt == "AtomicMonotonicWatermark")
-                                && let Some(fid) = &f.ident
-                            {
-                                wm_fields.insert(ident_to_owned_stripped(fid));
+                        }
+                    });
+                    return WalkAction::SkipChildren;
+                }
+                AstEvent::ItemImpl(node) => {
+                    collect_monotonic_types_in_ty(&node.self_ty, &mut used_types);
+                    if let Some((_, tr, _)) = &node.trait_ {
+                        for seg in &tr.segments {
+                            let s = ident_to_owned_stripped(&seg.ident);
+                            if let Some(&mt) = MONOTONIC_TYPES.iter().find(|&&m| m == s) {
+                                used_types.insert(mt);
                             }
                         }
                     }
-                });
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::ItemImpl(node) => {
-                collect_monotonic_types_in_ty(&node.self_ty, &mut used_types);
-                if let Some((_, tr, _)) = &node.trait_ {
-                    for seg in &tr.segments {
+                }
+                AstEvent::ItemConst(node) => {
+                    collect_monotonic_types_in_ty(&node.ty, &mut used_types);
+                }
+                AstEvent::Expr(Expr::Path(node)) => {
+                    for seg in &node.path.segments {
                         let s = ident_to_owned_stripped(&seg.ident);
                         if let Some(&mt) = MONOTONIC_TYPES.iter().find(|&&m| m == s) {
                             used_types.insert(mt);
                         }
                     }
                 }
-            }
-            AstEvent::ItemConst(node) => {
-                collect_monotonic_types_in_ty(&node.ty, &mut used_types);
-            }
-            AstEvent::Expr(Expr::Path(node)) => {
-                for seg in &node.path.segments {
-                    let s = ident_to_owned_stripped(&seg.ident);
-                    if let Some(&mt) = MONOTONIC_TYPES.iter().find(|&&m| m == s) {
-                        used_types.insert(mt);
+                AstEvent::ItemFn(node) => {
+                    if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
+                        return WalkAction::SkipChildren;
                     }
+                    inspect_fn_item(
+                        &node.sig,
+                        &node.block,
+                        skip_cfg_test,
+                        has_non_atomic_wm,
+                        &wm_fields,
+                        &mut used_types,
+                        &mut reported_non_atomic,
+                        &mut sink,
+                    );
                 }
-            }
-            AstEvent::ItemFn(node) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
-                    return WalkAction::SkipChildren;
+                AstEvent::ImplItemFn(node) => {
+                    if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
+                        return WalkAction::SkipChildren;
+                    }
+                    inspect_fn_item(
+                        &node.sig,
+                        &node.block,
+                        skip_cfg_test,
+                        has_non_atomic_wm,
+                        &wm_fields,
+                        &mut used_types,
+                        &mut reported_non_atomic,
+                        &mut sink,
+                    );
                 }
-                inspect_fn_item(
-                    &node.sig,
-                    &node.block,
-                    skip_cfg_test,
-                    has_non_atomic_wm,
-                    &wm_fields,
-                    &mut used_types,
-                    &mut reported_non_atomic,
-                    &mut findings,
-                );
+                _ => {}
             }
-            AstEvent::ImplItemFn(node) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
-                    return WalkAction::SkipChildren;
-                }
-                inspect_fn_item(
-                    &node.sig,
-                    &node.block,
-                    skip_cfg_test,
-                    has_non_atomic_wm,
-                    &wm_fields,
-                    &mut used_types,
-                    &mut reported_non_atomic,
-                    &mut findings,
-                );
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
+            WalkAction::Continue
+        });
 
-    for mt in used_types {
-        push_mr(&mut findings, "uses_monotonic_type", 1, mt);
-    }
-    for embed in struct_embeds {
-        push_mr(&mut findings, "struct_embeds_monotonic", 1, embed);
+        for mt in used_types {
+            sink.push("uses_monotonic_type", 1, mt, "");
+        }
+        for embed in struct_embeds {
+            sink.push("struct_embeds_monotonic", 1, embed, "");
+        }
     }
     audit_monotonic_l5_invariants(file, skip_cfg_test, &mut findings);
     findings

@@ -96,7 +96,7 @@ pub(super) fn is_authoritative_verifier_ctor(
         matches!(
             &sig.output,
             syn::ReturnType::Type(_, ret_ty)
-                if type_mentions_any_ident(ret_ty, &["Self", self_name], aliases)
+                if type_mentions_any_ident_with_aliases(ret_ty, &["Self", self_name], aliases)
         )
     })
 }
@@ -312,11 +312,11 @@ pub(super) fn fn_params_have_verifier(
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
     inputs.iter().any(|arg| {
-        matches!(arg, FnArg::Typed(pt) if type_mentions_any_ident(&pt.ty, VERIFIER_PARAM_TYPES, aliases))
+        matches!(arg, FnArg::Typed(pt) if type_mentions_any_ident_with_aliases(&pt.ty, VERIFIER_PARAM_TYPES, aliases))
     })
 }
 
-pub(super) fn type_mentions_any_ident(
+pub(super) fn type_mentions_any_ident_with_aliases(
     ty: &Type,
     targets: &[&str],
     aliases: &HashMap<String, Vec<String>>,
@@ -329,15 +329,15 @@ pub(super) fn type_mentions_any_ident(
                     .any(|&t| ex_ast_core::ast::alias_resolves_to(ident, t, aliases)))
     };
     match ty {
-        Type::Group(g) => type_mentions_any_ident(&g.elem, targets, aliases),
-        Type::Paren(p) => type_mentions_any_ident(&p.elem, targets, aliases),
-        Type::Reference(r) => type_mentions_any_ident(&r.elem, targets, aliases),
-        Type::Slice(s) => type_mentions_any_ident(&s.elem, targets, aliases),
-        Type::Array(a) => type_mentions_any_ident(&a.elem, targets, aliases),
+        Type::Group(g) => type_mentions_any_ident_with_aliases(&g.elem, targets, aliases),
+        Type::Paren(p) => type_mentions_any_ident_with_aliases(&p.elem, targets, aliases),
+        Type::Reference(r) => type_mentions_any_ident_with_aliases(&r.elem, targets, aliases),
+        Type::Slice(s) => type_mentions_any_ident_with_aliases(&s.elem, targets, aliases),
+        Type::Array(a) => type_mentions_any_ident_with_aliases(&a.elem, targets, aliases),
         Type::Tuple(t) => t
             .elems
             .iter()
-            .any(|e| type_mentions_any_ident(e, targets, aliases)),
+            .any(|e| type_mentions_any_ident_with_aliases(e, targets, aliases)),
         Type::ImplTrait(it) => it.bounds.iter().any(|b| match b {
             syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
                 ex_ast_core::shared::with_raw_ident(&s.ident, |name| {
@@ -360,21 +360,21 @@ pub(super) fn type_mentions_any_ident(
             }) || match &seg.arguments {
                 PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
                     GenericArgument::Type(inner) => {
-                        type_mentions_any_ident(inner, targets, aliases)
+                        type_mentions_any_ident_with_aliases(inner, targets, aliases)
                     }
                     GenericArgument::AssocType(at) => {
-                        type_mentions_any_ident(&at.ty, targets, aliases)
+                        type_mentions_any_ident_with_aliases(&at.ty, targets, aliases)
                     }
                     _ => false,
                 }),
                 PathArguments::Parenthesized(p) => {
                     p.inputs
                         .iter()
-                        .any(|i| type_mentions_any_ident(i, targets, aliases))
+                        .any(|i| type_mentions_any_ident_with_aliases(i, targets, aliases))
                         || matches!(
                             &p.output,
                             syn::ReturnType::Type(_, r)
-                                if type_mentions_any_ident(r, targets, aliases)
+                                if type_mentions_any_ident_with_aliases(r, targets, aliases)
                         )
                 }
                 PathArguments::None => false,
@@ -435,7 +435,7 @@ pub(super) fn trait_path_args_mention_any(
     path.segments.last().is_some_and(|seg| {
         if let PathArguments::AngleBracketed(ab) = &seg.arguments {
             ab.args.iter().any(|arg| {
-                matches!(arg, GenericArgument::Type(inner) if type_mentions_any_ident(inner, targets, aliases))
+                matches!(arg, GenericArgument::Type(inner) if type_mentions_any_ident_with_aliases(inner, targets, aliases))
             })
         } else {
             false

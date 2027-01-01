@@ -183,15 +183,13 @@ fn has_signer_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
                     found = true;
                 }
             }
-            Item::Use(u) => {
-                let s = quote::ToTokens::to_token_stream(u).to_string();
-                if s.contains("rustls")
-                    || s.contains("SignatureScheme")
-                    || s.contains("SigningKey")
-                    || s.contains("Signer")
-                {
-                    found = true;
-                }
+            Item::Use(u)
+                if ex_ast_core::shared::use_tree_mentions_any_ident(
+                    &u.tree,
+                    &["rustls", "SignatureScheme", "SigningKey", "Signer"],
+                ) =>
+            {
+                found = true;
             }
             _ => {}
         }
@@ -200,8 +198,10 @@ fn has_signer_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
         return true;
     }
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, _block| {
-        let s = quote::ToTokens::to_token_stream(sig).to_string();
-        if s.contains("rustls") || s.contains("SignatureScheme") || s.contains("SigningKey") {
+        if ex_ast_core::shared::sig_mentions_any_ident(
+            sig,
+            &["rustls", "SignatureScheme", "SigningKey"],
+        ) {
             found = true;
         }
     });

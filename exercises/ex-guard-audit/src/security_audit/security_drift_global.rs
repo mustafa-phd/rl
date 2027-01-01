@@ -3,12 +3,13 @@
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    use_tree_mentions_ident,
 };
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, Lit, Type, UseTree};
 
 use super::security_drift::{
-    expr_is_at_jwt_lit, expr_is_header_typ, is_checked_arith_expr, is_some_call, use_tree_mentions,
+    expr_is_at_jwt_lit, expr_is_header_typ, is_checked_arith_expr, is_some_call,
 };
 
 pub(super) fn is_hashset_string(ty: &Type) -> bool {
@@ -116,7 +117,7 @@ pub(super) fn scan_global_drift(file: &syn::File, skip_cfg_test: bool) -> Global
             AstEvent::ItemUse(node) => {
                 if let UseTree::Path(p) = &node.tree
                     && ident_eq_raw(&p.ident, "pasetors")
-                    && use_tree_mentions(&p.tree, "ImplicitAssertion")
+                    && use_tree_mentions_ident(&p.tree, "ImplicitAssertion")
                     && out.pasetors_implicit_line.is_none()
                 {
                     out.pasetors_implicit_line = Some(node.use_token.span.start().line.max(1));

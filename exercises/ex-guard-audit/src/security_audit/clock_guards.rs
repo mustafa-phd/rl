@@ -8,7 +8,7 @@ use ex_ast_core::ast::walker::{
 };
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
-    line_of,
+    line_of, path_last_ident_eq, unwrap_expr_parens_groups,
 };
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, ImplItem, Item, Pat, Stmt, TraitItem};
@@ -46,34 +46,18 @@ const FAIL_OPEN_METHODS: &[&str] = &[
     "expect",
 ];
 
-fn strip_parens(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Group(g) => expr = &g.expr,
-            _ => return expr,
-        }
-    }
-}
-
-fn path_last_ident_eq(path: &syn::Path, target: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|s| ident_eq_raw(&s.ident, target))
-}
-
 fn expr_is_zero_int(expr: &Expr) -> bool {
     matches!(
-        strip_parens(expr),
+        unwrap_expr_parens_groups(expr),
         Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(li), .. }) if li.base10_digits() == "0"
     )
 }
 
 pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
-    let inner = match strip_parens(expr) {
+    let inner = match unwrap_expr_parens_groups(expr) {
         Expr::Closure(cl) => return expr_is_zero_fallback(&cl.body),
         Expr::Block(eb) if eb.block.stmts.len() == 1 => match eb.block.stmts.first() {
-            Some(syn::Stmt::Expr(e, None)) => strip_parens(e),
+            Some(syn::Stmt::Expr(e, None)) => unwrap_expr_parens_groups(e),
             _ => return false,
         },
         other => other,
@@ -95,7 +79,7 @@ pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
                 && ident_eq_raw(&segs[segs.len() - 1].ident, "ZERO")
         }
         Expr::Call(ec) => {
-            let Expr::Path(ep) = strip_parens(&ec.func) else {
+            let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
                 return false;
             };
             let segs = &ep.path.segments;
@@ -131,8 +115,8 @@ pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
 }
 
 fn expr_is_unix_epoch(expr: &Expr) -> bool {
-    let inner = match strip_parens(expr) {
-        Expr::Reference(er) => strip_parens(&er.expr),
+    let inner = match unwrap_expr_parens_groups(expr) {
+        Expr::Reference(er) => unwrap_expr_parens_groups(&er.expr),
         other => other,
     };
     matches!(inner, Expr::Path(ep) if path_last_ident_eq(&ep.path, "UNIX_EPOCH"))
@@ -149,7 +133,7 @@ fn is_unix_epoch_elapsed_method(mc: &ExprMethodCall) -> bool {
 }
 
 fn ufcs_clock_unix_epoch_call_line(ec: &ExprCall) -> Option<usize> {
-    let Expr::Path(ep) = strip_parens(&ec.func) else {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
         return None;
     };
     let last = ep.path.segments.last()?;
@@ -169,7 +153,7 @@ fn ufcs_clock_unix_epoch_call_line(ec: &ExprCall) -> Option<usize> {
 }
 
 pub(super) fn clock_unix_epoch_call_line(expr: &Expr) -> Option<usize> {
-    let mut cur = strip_parens(expr);
+    let mut cur = unwrap_expr_parens_groups(expr);
     loop {
         match cur {
             Expr::MethodCall(mc) => {
@@ -177,7 +161,7 @@ pub(super) fn clock_unix_epoch_call_line(expr: &Expr) -> Option<usize> {
                     return Some(line_of(mc.method.span()));
                 }
                 if ident_in_raw(&mc.method, &["ok", "map", "and_then"]) {
-                    cur = strip_parens(&mc.receiver);
+                    cur = unwrap_expr_parens_groups(&mc.receiver);
                     continue;
                 }
                 return None;
@@ -214,10 +198,10 @@ fn pat_is_err_or_wildcard(pat: &Pat) -> bool {
 }
 
 fn is_instant_now_call(expr: &Expr) -> bool {
-    let Expr::Call(ec) = strip_parens(expr) else {
+    let Expr::Call(ec) = unwrap_expr_parens_groups(expr) else {
         return false;
     };
-    let Expr::Path(ep) = strip_parens(&ec.func) else {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
         return false;
     };
     let segs = &ep.path.segments;
@@ -228,10 +212,10 @@ fn is_instant_now_call(expr: &Expr) -> bool {
 }
 
 fn is_duration_ctor_call(expr: &Expr) -> bool {
-    let Expr::Call(ec) = strip_parens(expr) else {
+    let Expr::Call(ec) = unwrap_expr_parens_groups(expr) else {
         return false;
     };
-    let Expr::Path(ep) = strip_parens(&ec.func) else {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
         return false;
     };
     let segs = &ep.path.segments;
@@ -245,7 +229,7 @@ fn is_duration_ctor_call(expr: &Expr) -> bool {
 }
 
 fn expr_single_ident(expr: &Expr) -> Option<String> {
-    let Expr::Path(ep) = strip_parens(expr) else {
+    let Expr::Path(ep) = unwrap_expr_parens_groups(expr) else {
         return None;
     };
     ep.path.get_ident().map(ident_to_owned_stripped)
@@ -335,13 +319,13 @@ fn clock_source_line(expr: &Expr, tracked: &[HashMap<String, usize>]) -> Option<
     if let Some(line) = clock_unix_epoch_call_line(expr) {
         return Some(line);
     }
-    let mut cur = strip_parens(expr);
+    let mut cur = unwrap_expr_parens_groups(expr);
     loop {
         match cur {
             Expr::MethodCall(mc) if ident_in_raw(&mc.method, &["ok", "map", "and_then"]) => {
-                cur = strip_parens(&mc.receiver);
+                cur = unwrap_expr_parens_groups(&mc.receiver);
             }
-            Expr::Reference(er) => cur = strip_parens(&er.expr),
+            Expr::Reference(er) => cur = unwrap_expr_parens_groups(&er.expr),
             Expr::Path(ep) if ep.qself.is_none() => {
                 let id = ep.path.get_ident()?;
                 let name = ident_to_owned_stripped(id);
@@ -391,7 +375,7 @@ fn check_clock_expr(
                 }
             }
             AstEvent::Expr(Expr::If(node)) => {
-                if let Expr::Let(el) = strip_parens(&node.cond)
+                if let Expr::Let(el) = unwrap_expr_parens_groups(&node.cond)
                     && let Some(line) = clock_source_line(&el.expr, tracked)
                 {
                     let ok_with_zero_else = pat_is_ok_or_some(&el.pat)

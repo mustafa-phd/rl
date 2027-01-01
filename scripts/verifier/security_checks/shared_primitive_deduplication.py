@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import pathlib
 from typing import Dict, List, Optional
 from verifier.core import CodeBlock
@@ -33,6 +34,89 @@ _MAX_GUARD_RUST_FN_LINES = 150
 _GUARD_AUDIT_DUP_AST_HELPERS = frozenset({
     "unwrap_expr", "type_is_ident_resolved", "pat_single_ident", "collect_items",
 })
+_LEGACY_GUARD_AUDIT_DUP_AST_HELPERS = frozenset({
+    "path_last", "is_single_ident", "has_derive", "attrs_has_derive",
+    "meta_has_derive", "use_tree_mentions", "strip_wrappers", "strip_parens",
+})
+_ALLOWED_SECURITY_AUDIT_FILE_WALKS = frozenset({
+    f"exercises/ex-guard-audit/src/security_audit/{name}"
+    for name in (
+        "clock_guards.rs", "level_hygiene.rs", "monotonic_l5.rs", "monotonic_replay.rs",
+        "past_and_hygiene.rs", "primitive_facade.rs", "security_drift_global.rs",
+    )
+})
+_DEFAULT_REPO_ROOT = pathlib.Path(__file__).parents[3]
+
+
+@functools.lru_cache(maxsize=1)
+def _ex_ast_core_shared_pub_fns() -> frozenset[str]:
+    """Dynamically index all `pub fn` exports in `ex_ast_core::shared` plus legacy aliases."""
+    names: set[str] = set(_GUARD_AUDIT_DUP_AST_HELPERS) | set(_LEGACY_GUARD_AUDIT_DUP_AST_HELPERS)
+    shared_root = _DEFAULT_REPO_ROOT / "exercises" / "ex-ast-core" / "src"
+    candidates: List[pathlib.Path] = []
+    if snapshot_is_file(shared_root / "shared.rs"):
+        candidates.append(shared_root / "shared.rs")
+    if snapshot_is_dir(shared_root / "shared"):
+        candidates.extend(sorted(snapshot_iter_rs_files(shared_root / "shared")))
+    for rs_path in candidates:
+        try:
+            src = snapshot_read_text(rs_path)
+        except OSError:
+            continue
+        for fn in symbol_index_via_audit(src).functions:
+            if fn.visibility == "pub" and not fn.in_cfg_test and not fn.in_fn_body and fn.owner is None:
+                names.add(fn.name)
+    return frozenset(names)
+
+
+def _check_ex_guard_audit_dedup(
+    masked_code: str, rel_posix: str, sym_idx: object, errors: List[str],
+) -> None:
+    """Enforce AST helper dedup, FindingSink usage, zero to_token_stream().to_string(), and walk_file allowlist."""
+    if not rel_posix.startswith("exercises/ex-guard-audit/src/"):
+        return
+    dup_helpers = _ex_ast_core_shared_pub_fns()
+    masked_lines = masked_code.splitlines()
+    for fn in sym_idx.functions:
+        if fn.in_cfg_test or fn.owner is not None or fn.in_trait_impl:
+            continue
+        if fn.name in dup_helpers:
+            errors.append(
+                f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                f"`exercises/ex-guard-audit` must not duplicate AST helper `fn {fn.name}`; "
+                "import from `ex_ast_core::shared` instead"
+            )
+        elif fn.name in ("push", "record") or fn.name.startswith(("push_", "record_")):
+            body_slice = "\n".join(masked_lines[max(0, fn.start_line - 1) : fn.end_line])
+            if "SecurityAuditFinding" in body_slice and "{" in body_slice.split("SecurityAuditFinding", 1)[1]:
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                    f"local finding-builder `fn {fn.name}` constructs `SecurityAuditFinding`; "
+                    "use `FindingSink` instead"
+                )
+    if "to_token_stream" in masked_code:
+        for line_no, line in enumerate(masked_lines, 1):
+            if "to_token_stream" not in line:
+                continue
+            compact = "".join((line + (masked_lines[line_no] if line_no < len(masked_lines) else "")).split())
+            if ".to_token_stream().to_string()" in compact or ("to_token_stream(" in compact and ").to_string()" in compact):
+                errors.append(
+                    f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
+                    "`.to_token_stream().to_string()` is forbidden in `exercises/ex-guard-audit/src/`; "
+                    "use zero-allocation `ex_ast_core::shared` structural predicates or `format_tokens_display`"
+                )
+    if (
+        rel_posix.startswith("exercises/ex-guard-audit/src/security_audit/")
+        and rel_posix not in _ALLOWED_SECURITY_AUDIT_FILE_WALKS
+        and ("walk_file(" in masked_code or "walk_file_prunable(" in masked_code)
+    ):
+        for line_no, line in enumerate(masked_lines, 1):
+            if "walk_file(" in line or "walk_file_prunable(" in line:
+                errors.append(
+                    f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
+                    f"unapproved `walk_file*` call in migrated module `{rel_posix}`; "
+                    "route through `AstPassRule` instead"
+                )
 
 
 def _check_token_primitives_passthrough_wrappers(
@@ -76,12 +160,12 @@ def _check_rust_fn_length_budget(
     *,
     max_lines: int = _MAX_GUARD_RUST_FN_LINES,
     sym_idx: Optional[object] = None,
+    masked_code: Optional[str] = None,
 ) -> None:
-    """Reject oversized Rust functions in guard crates and duplicate AST helpers in `ex-guard-audit`."""
+    """Reject oversized Rust functions in guard crates and deduplication violations in `ex-guard-audit`."""
     if not _is_guard_or_exercise_harness_path(rel_posix):
         return
     idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
-    check_dup = rel_posix.startswith("exercises/ex-guard-audit/src/")
     for fn in idx.functions:
         span_lines = fn.end_line - fn.start_line + 1
         if span_lines > max_lines:
@@ -90,12 +174,12 @@ def _check_rust_fn_length_budget(
                 f"`fn {fn.name}` spans {span_lines} lines (max {max_lines}); "
                 "split into focused helper functions"
             )
-        if check_dup and not fn.in_cfg_test and fn.name in _GUARD_AUDIT_DUP_AST_HELPERS:
-            errors.append(
-                f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
-                f"`exercises/ex-guard-audit` must not duplicate AST helper `fn {fn.name}`; "
-                "import from `ex_ast_core::shared` instead"
-            )
+    _check_ex_guard_audit_dedup(
+        masked_code if masked_code is not None else raw,
+        rel_posix,
+        idx,
+        errors,
+    )
 
 
 def verify_shared_primitive_deduplication(
@@ -210,7 +294,9 @@ def verify_shared_primitive_deduplication(
                     "to `redact_primitives::redact_secrets` instead of hand-rolling `[REDACTED]`"
                 )
 
-    _check_rust_fn_length_budget(filtered_raw, rel_posix, errors, sym_idx=sym_idx)
+    _check_rust_fn_length_budget(
+        filtered_raw, rel_posix, errors, sym_idx=sym_idx, masked_code=masked_code
+    )
 
 
 def _is_const_item_initializer(raw: str, line_no: int, sym_idx: Optional[object] = None) -> bool:

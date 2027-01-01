@@ -19,8 +19,8 @@ use super::helpers::{
     audit_session_and_actor_impl, is_auth_fn_name, is_auth_transition_fn_name,
     is_authoritative_verifier_ctor, is_scope_authz_fn_name, matches_expected_secret_suffix,
     pat_simple_ident, type_is_ident_in_scope, type_is_refcell_vec_string,
-    type_is_string_slice_or_vec, type_mentions_any_ident, visit_all_fn_sigs_with_impl_and_cfg,
-    visit_impls, visit_structs,
+    type_is_string_slice_or_vec, type_mentions_any_ident_with_aliases,
+    visit_all_fn_sigs_with_impl_and_cfg, visit_impls, visit_structs,
 };
 
 pub(super) const CALLER_EXPECTED_SECRET_SUFFIXES: &[&str] = &[
@@ -102,7 +102,7 @@ fn type_mentions_auth_domain(
         visiting: &mut HashSet<usize>,
     ) -> bool {
         resolver.type_matches_resolved_in_scope(ty, mod_path, visiting, &mut |inner, def_mod, v| {
-            if type_mentions_any_ident(inner, AUTH_DOMAIN_TYPES, aliases) {
+            if type_mentions_any_ident_with_aliases(inner, AUTH_DOMAIN_TYPES, aliases) {
                 return true;
             }
             match inner {
@@ -152,7 +152,9 @@ fn sig_returns_decision_or_auth(
         ret_ty,
         mod_path,
         &mut HashSet::new(),
-        &mut |inner, _, _| type_mentions_any_ident(inner, &["Result", "Option"], aliases),
+        &mut |inner, _, _| {
+            type_mentions_any_ident_with_aliases(inner, &["Result", "Option"], aliases)
+        },
     ) || type_mentions_auth_domain(ret_ty, aliases, resolver, mod_path)
 }
 

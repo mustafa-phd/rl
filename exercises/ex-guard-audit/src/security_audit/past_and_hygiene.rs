@@ -259,13 +259,12 @@ fn record_ttl_fn_name(
 ) {
     let name = ident_to_owned_stripped(ident);
     if name == "compact_expiry_heap" {
-        findings.push(SecurityAuditFinding {
-            audit: "ttl_and_cookie_extra",
-            kind: "hand_rolled_expiry_heap",
-            line: line_of(ident.span()),
-            item_name: name,
-            detail: String::new(),
-        });
+        super::FindingSink::new("ttl_and_cookie_extra", findings).push(
+            "hand_rolled_expiry_heap",
+            line_of(ident.span()),
+            name,
+            "",
+        );
     } else if name == "evict_expired" && evict_expired_line.is_none() {
         *evict_expired_line = Some(line_of(ident.span()));
     }

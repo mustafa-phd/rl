@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use ex_ast_core::ast::alias_resolves_to;
 use ex_ast_core::shared::{
-    ident_to_owned_stripped, push_stripped_ident, unwrap_expr, with_stripped_ident,
+    format_tokens_display, ident_to_owned_stripped, push_stripped_ident, unwrap_expr,
+    with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::{Expr, Member};
 
 const KEY_CONVERSION_METHODS: &[&str] = &[
@@ -35,8 +35,7 @@ pub(super) fn is_map_type_name(
 }
 
 fn compact_tokens(expr: &Expr) -> String {
-    expr.to_token_stream()
-        .to_string()
+    format_tokens_display(expr)
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect()

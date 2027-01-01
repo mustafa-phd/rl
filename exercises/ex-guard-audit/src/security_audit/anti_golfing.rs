@@ -33,7 +33,7 @@ use predicates::{
 };
 use syn::{Block, Expr, Fields, ImplItem, Item, Stmt, TraitItem};
 
-use super::SecurityAuditFinding;
+use super::{FindingSink, SecurityAuditFinding};
 
 struct AntiGolfingCollector {
     skip_cfg_test: bool,
@@ -75,13 +75,12 @@ impl AntiGolfingCollector {
     fn push(&mut self, kind: &'static str, line: usize, item_name: ItemName<'_>, detail: String) {
         let line = line.max(1);
         if self.seen.insert((kind, line)) {
-            self.findings.push(SecurityAuditFinding {
-                audit: "anti_golfing",
+            FindingSink::new("anti_golfing", &mut self.findings).push(
                 kind,
                 line,
-                item_name: item_name.to_owned_name(),
+                item_name.to_owned_name(),
                 detail,
-            });
+            );
         }
     }
 

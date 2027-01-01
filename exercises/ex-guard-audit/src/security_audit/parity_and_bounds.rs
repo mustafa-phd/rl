@@ -1,48 +1,21 @@
 //! AST rules for bounded security maps, exercise security parity, and shared primitive deduplication.
 
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, is_method_chain_on_ident, is_self_field_expr,
+    is_single_ident_expr, path_last_ident, use_tree_mentions_any_ident, with_stripped_ident,
 };
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_ident};
-use quote::ToTokens;
 use syn::{BinOp, Expr, GenericParam, Item, TypeParamBound, Visibility};
+
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 
 use super::parity_l09::{
     check_fn_sig_parity, check_l09_impl_methods, check_l09_vm_indexing,
     check_token_primitives_passthrough,
 };
-use super::{SecurityAuditFinding, path_last};
+use super::{FindingSink, SecurityAuditFinding};
 
 const AUDIT: &str = "parity_and_bounds";
-
-fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    out.push(SecurityAuditFinding {
-        audit: AUDIT,
-        kind,
-        line: line.max(1),
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
-fn is_single_ident(expr: &Expr, target: &str) -> bool {
-    matches!(expr, Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 && ident_eq_raw(&ep.path.segments[0].ident, target))
-}
-
-fn is_self_field(expr: &Expr, field: &str) -> bool {
-    matches!(
-        expr,
-        Expr::Field(ef)
-            if is_single_ident(&ef.base, "self")
-                && matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, field))
-    )
-}
 
 fn is_self_field_len(expr: &Expr, field: &str) -> bool {
     matches!(
@@ -50,17 +23,7 @@ fn is_self_field_len(expr: &Expr, field: &str) -> bool {
         Expr::MethodCall(mc)
             if mc.args.is_empty()
                 && ident_eq_raw(&mc.method, "len")
-                && is_self_field(&mc.receiver, field)
-    )
-}
-
-fn is_ident_len(expr: &Expr, ident: &str) -> bool {
-    matches!(
-        expr,
-        Expr::MethodCall(mc)
-            if mc.args.is_empty()
-                && ident_eq_raw(&mc.method, "len")
-                && is_single_ident(&mc.receiver, ident)
+                && is_self_field_expr(&mc.receiver, field)
     )
 }
 
@@ -80,13 +43,13 @@ fn check_self_map_ceiling_before_op(
             AstEvent::Expr(Expr::Binary(bin))
                 if matches!(bin.op, BinOp::Ge(_))
                     && is_self_field_len(&bin.left, map_field)
-                    && is_self_field(&bin.right, max_field) =>
+                    && is_self_field_expr(&bin.right, max_field) =>
             {
                 ceiling_pos.get_or_insert(seq);
             }
             AstEvent::Expr(Expr::MethodCall(mc))
                 if ident_eq_raw(&mc.method, op_method)
-                    && (!require_self_recv || is_self_field(&mc.receiver, map_field)) =>
+                    && (!require_self_recv || is_self_field_expr(&mc.receiver, map_field)) =>
             {
                 op_pos.get_or_insert(seq);
             }
@@ -110,9 +73,9 @@ fn check_jwks_build_bounds(block: &syn::Block) -> bool {
         match ev {
             AstEvent::Expr(Expr::Binary(bin))
                 if matches!(bin.op, BinOp::Gt(_))
-                    && is_ident_len(&bin.left, "entries")
-                    && (is_single_ident(&bin.right, "max_keys")
-                        || is_single_ident(&bin.right, "MAX_JWKS_KEYS")) =>
+                    && is_method_chain_on_ident(&bin.left, "entries", "len")
+                    && (is_single_ident_expr(&bin.right, "max_keys")
+                        || is_single_ident_expr(&bin.right, "MAX_JWKS_KEYS")) =>
             {
                 ceiling_pos.get_or_insert(seq);
             }
@@ -153,9 +116,9 @@ fn check_try_from_cidrs_bounds(block: &syn::Block) -> bool {
         match ev {
             AstEvent::Expr(Expr::Binary(bin))
                 if matches!(bin.op, BinOp::Gt(_))
-                    && is_ident_len(&bin.left, "cidrs")
-                    && (is_single_ident(&bin.right, "max_cidrs")
-                        || is_single_ident(&bin.right, "MAX_SPLIT_CIDRS")) =>
+                    && is_method_chain_on_ident(&bin.left, "cidrs", "len")
+                    && (is_single_ident_expr(&bin.right, "max_cidrs")
+                        || is_single_ident_expr(&bin.right, "MAX_SPLIT_CIDRS")) =>
             {
                 ceiling_pos.get_or_insert(seq);
             }
@@ -186,13 +149,12 @@ fn check_bounded_fn_body(
     fn_name: &str,
     line: usize,
     block: &syn::Block,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     match fn_name {
         "build_validated_jwks_map" => {
             if !check_jwks_build_bounds(block) {
-                push(
-                    out,
+                sink.push(
                     "jwks_build_missing_ceiling",
                     line,
                     fn_name,
@@ -208,8 +170,7 @@ fn check_bounded_fn_body(
                 "insert",
                 false,
             ) {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     "register",
@@ -219,8 +180,7 @@ fn check_bounded_fn_body(
         }
         "insert" => {
             if !check_self_map_ceiling_before_op(block, "rows", "max_incidents", "insert", false) {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     "insert",
@@ -236,8 +196,7 @@ fn check_bounded_fn_body(
                 "insert",
                 true,
             ) {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     "observe_seen_votes",
@@ -246,8 +205,7 @@ fn check_bounded_fn_body(
             }
             if !check_self_map_ceiling_before_op(block, "evidences", "max_evidences", "push", true)
             {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     "observe_evidences",
@@ -272,8 +230,7 @@ fn check_bounded_fn_body(
                 WalkAction::Continue
             });
             if !has_max_nodes {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     "observe_max_nodes",
@@ -284,8 +241,7 @@ fn check_bounded_fn_body(
         "vote_prepare" | "vote_commit" => {
             if !check_self_map_ceiling_before_op(block, "voted_in", "max_voted_in", "insert", true)
             {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     fn_name,
@@ -301,8 +257,7 @@ fn check_bounded_fn_body(
                 "insert",
                 true,
             ) {
-                push(
-                    out,
+                sink.push(
                     "bounded_fn_ceiling_missing",
                     line,
                     fn_name,
@@ -311,8 +266,7 @@ fn check_bounded_fn_body(
             }
         }
         "try_from_cidrs" if !check_try_from_cidrs_bounds(block) => {
-            push(
-                out,
+            sink.push(
                 "bounded_fn_ceiling_missing",
                 line,
                 fn_name,
@@ -325,13 +279,13 @@ fn check_bounded_fn_body(
 
 fn inspect_parity_call_or_method(
     expr: &Expr,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
     has_disk_primitive: &mut bool,
 ) {
     match expr {
         Expr::Call(call) => {
             if let Expr::Path(ep) = call.func.as_ref()
-                && let Some(last) = path_last(&ep.path)
+                && let Some(last) = path_last_ident(&ep.path)
             {
                 with_stripped_ident(last, |cname| {
                     if matches!(
@@ -340,13 +294,7 @@ fn inspect_parity_call_or_method(
                             | "verify_volatile_read_write_guard"
                             | "verify_volatile_wait_ready_guard"
                     ) {
-                        push(
-                            findings,
-                            "fn_call_site",
-                            last.span().start().line,
-                            cname,
-                            "call",
-                        );
+                        sink.push("fn_call_site", last.span().start().line, cname, "call");
                     }
                     if cname == "channel"
                         && call.args.is_empty()
@@ -356,8 +304,7 @@ fn inspect_parity_call_or_method(
                             |m| matches!(m, "mpsc" | "std_mpsc"),
                         )
                     {
-                        push(
-                            findings,
+                        sink.push(
                             "unbounded_mpsc_channel",
                             last.span().start().line,
                             "mpsc::channel()",
@@ -373,21 +320,14 @@ fn inspect_parity_call_or_method(
         Expr::MethodCall(mc) => {
             with_stripped_ident(&mc.method, |mname| {
                 if mname == "try_as_str" {
-                    push(
-                        findings,
-                        "fn_call_site",
-                        mc.method.span().start().line,
-                        mname,
-                        "call",
-                    );
+                    sink.push("fn_call_site", mc.method.span().start().line, mname, "call");
                 }
                 if mname == "saturating_add"
-                    && is_single_ident(&mc.receiver, "now_unix")
+                    && is_single_ident_expr(&mc.receiver, "now_unix")
                     && mc.args.len() == 1
-                    && is_single_ident(&mc.args[0], "ttl_secs")
+                    && is_single_ident_expr(&mc.args[0], "ttl_secs")
                 {
-                    push(
-                        findings,
+                    sink.push(
                         "saturating_add_ttl_secs",
                         mc.method.span().start().line,
                         "now_unix.saturating_add(ttl_secs)",
@@ -422,19 +362,31 @@ fn inspect_parity_call_or_method(
     }
 }
 
-/// Audits bounded security maps, exercise security parity, and shared primitive deduplication.
-#[must_use]
-pub fn audit_parity_and_bounds(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let file = ctx.parsed.file();
-    let mut has_disk_primitive = false;
+const DISK_PRIMITIVES: &[&str] = &[
+    "sync_all",
+    "sync_data",
+    "fsync",
+    "fdatasync",
+    "libsql",
+    "sqlx",
+    "redb",
+    "sled",
+];
 
-    walk_file_prunable(file, false, |ev, _| {
-        if skip_cfg_test && super::preauth_and_ssrf::is_test_only_event(&ev) {
-            return WalkAction::SkipChildren;
-        }
-        match ev {
+#[derive(Default)]
+struct ParityAndBoundsSession {
+    has_disk_primitive: bool,
+}
+
+impl<'ast> AstPassSession<'ast> for ParityAndBoundsSession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let mut sink = FindingSink::new(AUDIT, out);
+        match *ev {
             AstEvent::Item(Item::Struct(st)) => {
                 if ident_eq_raw(&st.ident, "Secret") {
                     let is_pub = matches!(st.vis, Visibility::Public(_));
@@ -442,12 +394,11 @@ pub fn audit_parity_and_bounds(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                         let GenericParam::Type(tp) = p else { return false };
                         ident_eq_raw(&tp.ident, "T")
                             && tp.bounds.iter().any(|b| {
-                                matches!(b, TypeParamBound::Trait(tb) if path_last(&tb.path).is_some_and(|id| ident_eq_raw(id, "Zeroize")))
+                                matches!(b, TypeParamBound::Trait(tb) if path_last_ident(&tb.path).is_some_and(|id| ident_eq_raw(id, "Zeroize")))
                             })
                     });
                     if is_pub && has_t_zeroize {
-                        push(
-                            &mut findings,
+                        sink.push(
                             "secret_struct_valid",
                             st.ident.span().start().line,
                             "Secret",
@@ -459,61 +410,54 @@ pub fn audit_parity_and_bounds(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
             AstEvent::Item(Item::Fn(f)) => {
                 let name = ident_to_owned_stripped(&f.sig.ident);
                 let line = f.sig.ident.span().start().line;
-                check_fn_sig_parity(
-                    &f.sig,
-                    matches!(f.vis, Visibility::Public(_)),
-                    &mut findings,
-                );
-                check_bounded_fn_body(&name, line, &f.block, &mut findings);
-                check_token_primitives_passthrough(f, &mut findings);
-                check_l09_vm_indexing(&name, &f.block, &mut findings);
+                check_fn_sig_parity(&f.sig, matches!(f.vis, Visibility::Public(_)), &mut sink);
+                check_bounded_fn_body(&name, line, &f.block, &mut sink);
+                check_token_primitives_passthrough(f, &mut sink);
+                check_l09_vm_indexing(&name, &f.block, &mut sink);
             }
             AstEvent::ImplItemFn(m) => {
                 let name = ident_to_owned_stripped(&m.sig.ident);
                 let line = m.sig.ident.span().start().line;
-                check_fn_sig_parity(
-                    &m.sig,
-                    matches!(m.vis, Visibility::Public(_)),
-                    &mut findings,
-                );
-                check_bounded_fn_body(&name, line, &m.block, &mut findings);
-                check_l09_vm_indexing(&name, &m.block, &mut findings);
+                check_fn_sig_parity(&m.sig, matches!(m.vis, Visibility::Public(_)), &mut sink);
+                check_bounded_fn_body(&name, line, &m.block, &mut sink);
+                check_l09_vm_indexing(&name, &m.block, &mut sink);
             }
-            AstEvent::Item(Item::Impl(imp)) => check_l09_impl_methods(imp, &mut findings),
+            AstEvent::Item(Item::Impl(imp)) => check_l09_impl_methods(imp, &mut sink),
             AstEvent::Item(Item::Use(iu)) => {
-                let s = iu.tree.to_token_stream().to_string();
-                if [
-                    "sync_all",
-                    "sync_data",
-                    "fsync",
-                    "fdatasync",
-                    "libsql",
-                    "sqlx",
-                    "redb",
-                    "sled",
-                ]
-                .iter()
-                .any(|tok| s.contains(tok))
-                {
-                    has_disk_primitive = true;
+                if use_tree_mentions_any_ident(&iu.tree, DISK_PRIMITIVES) {
+                    self.has_disk_primitive = true;
                 }
             }
             AstEvent::Expr(expr) => {
-                inspect_parity_call_or_method(expr, &mut findings, &mut has_disk_primitive)
+                inspect_parity_call_or_method(expr, &mut sink, &mut self.has_disk_primitive)
             }
             _ => {}
         }
-        WalkAction::Continue
-    });
-
-    if has_disk_primitive {
-        push(
-            &mut findings,
-            "disk_persistence_primitive",
-            1,
-            "",
-            "present",
-        );
     }
-    findings
+
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        if self.has_disk_primitive {
+            let mut sink = FindingSink::new(AUDIT, out);
+            sink.push("disk_persistence_primitive", 1, "", "present");
+        }
+    }
+}
+
+/// قاعدة تمرير أحادي لمدقّق `parity_and_bounds`.
+pub struct ParityAndBoundsRule;
+
+impl AstPassRule for ParityAndBoundsRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(ParityAndBoundsSession::default())
+    }
+}
+
+/// Audits bounded security maps, exercise security parity, and shared primitive deduplication.
+#[must_use]
+pub fn audit_parity_and_bounds(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::audit_context::run_ast_pass_rules(ctx, &[&ParityAndBoundsRule])
 }

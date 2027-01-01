@@ -19,12 +19,11 @@ use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
 use outbound::{FFI_TYPE_HINT, attrs_match, audit_outbound_ffi_fn};
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{FnArg, ForeignItem, ImplItem, Item, ReturnType, Signature, TraitItem, Type};
 use type_layout::is_ffi_safe_type;
 
-use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignFnInfo {
@@ -99,16 +98,17 @@ pub fn audit_foreign_mod_ffi(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
     let mut ctx = FileFfiContext::new(parsed, is_no_std);
     ctx.collect_ffi_items(parsed, skip_cfg_test);
     let mut out = Vec::new();
+    let mut sink = FindingSink::new("ffi_audit", &mut out);
     let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     walk_expanded_items(parsed, opts, &mut |it, walk_ctx| match it {
-        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, walk_ctx.mod_path, &mut out),
+        Item::ForeignMod(fm) => audit_foreign_mod_item(fm, &ctx, walk_ctx.mod_path, &mut sink),
         Item::Fn(f) => audit_outbound_ffi_fn(
             &f.attrs,
             &f.sig,
             Some(&f.block),
             &ctx,
             walk_ctx.mod_path,
-            &mut out,
+            &mut sink,
         ),
         Item::Impl(imp) => {
             for ii in &imp.items {
@@ -122,7 +122,7 @@ pub fn audit_foreign_mod_ffi(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
                         Some(&m.block),
                         &ctx,
                         walk_ctx.mod_path,
-                        &mut out,
+                        &mut sink,
                     );
                 }
             }
@@ -139,7 +139,7 @@ pub fn audit_foreign_mod_ffi(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
                         m.default.as_ref(),
                         &ctx,
                         walk_ctx.mod_path,
-                        &mut out,
+                        &mut sink,
                     );
                 }
             }
@@ -149,34 +149,18 @@ pub fn audit_foreign_mod_ffi(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
     out
 }
 
-fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: String,
-    detail: String,
-) {
-    out.push(SecurityAuditFinding {
-        audit: "ffi_audit",
-        kind,
-        line,
-        item_name,
-        detail,
-    });
-}
-
 fn check_ffi_sig_types(
     sig: &Signature,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
     direction: &str,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut crate::security_audit::FindingSink<'_>,
 ) {
     let name = &sig.ident;
     let mut check_ty = |ty: &Type, is_ret: bool| {
         if !is_ffi_safe_type(ty, ctx, mod_path, 0) {
             let (s, tl) = (
-                ty.to_token_stream().to_string(),
+                ex_ast_core::shared::format_tokens_display(ty),
                 ty.span().start().line.max(1),
             );
             let what = if is_ret {
@@ -186,7 +170,7 @@ fn check_ffi_sig_types(
             };
             let d =
                 format!("FFI lint: {direction} `extern \"C\" fn {name}` {what} {FFI_TYPE_HINT}");
-            push(out, "ffi_non_repr_c_type", tl, name.to_string(), d);
+            sink.push("ffi_non_repr_c_type", tl, name.to_string(), d);
         }
     };
     for arg in &sig.inputs {
@@ -203,7 +187,7 @@ fn audit_foreign_mod_item(
     fm: &syn::ItemForeignMod,
     ctx: &FileFfiContext<'_>,
     mod_path: &[String],
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut crate::security_audit::FindingSink<'_>,
 ) {
     let ln = fm.abi.extern_token.span.start().line.max(1);
     if fm.unsafety.is_none() {
@@ -215,12 +199,11 @@ fn audit_foreign_mod_item(
         let d = format!(
             "Rust 2024 FFI lint: `{abi} {{ ... }}` must be declared `unsafe {abi} {{ ... }}`"
         );
-        push(out, "ffi_bare_extern_block", ln, abi, d);
+        sink.push("ffi_bare_extern_block", ln, abi, d);
     }
     if fm.abi.name.is_none() {
-        let d = "FFI lint: `extern` block omits explicit ABI (specify e.g. `unsafe extern \"C\"`)"
-            .into();
-        push(out, "ffi_missing_abi", ln, "extern".into(), d);
+        let d = "FFI lint: `extern` block omits explicit ABI (specify e.g. `unsafe extern \"C\"`)";
+        sink.push("ffi_missing_abi", ln, "extern", d);
     }
     for fi in &fm.items {
         match fi {
@@ -233,9 +216,9 @@ fn audit_foreign_mod_item(
                     let d = format!(
                         "FFI lint: variadic extern function `{n}(...)` bypasses argument type checking"
                     );
-                    push(out, "ffi_variadic_extern_fn", fl, n, d);
+                    sink.push("ffi_variadic_extern_fn", fl, n, d);
                 }
-                check_ffi_sig_types(&f.sig, ctx, mod_path, "inbound", out);
+                check_ffi_sig_types(&f.sig, ctx, mod_path, "inbound", sink);
             }
             ForeignItem::Static(s) => {
                 let sl = s.span().start().line.max(1);
@@ -244,21 +227,15 @@ fn audit_foreign_mod_item(
                     let d = format!(
                         "FFI lint: foreign `static mut {n}` invites unsynchronized global mutable aliasing"
                     );
-                    push(out, "ffi_extern_mut_static", sl, n, d);
+                    sink.push("ffi_extern_mut_static", sl, n, d);
                 }
                 if !is_ffi_safe_type(&s.ty, ctx, mod_path, 0) {
                     let n = ex_ast_core::shared::ident_to_owned(&s.ident);
-                    let ty_str = s.ty.to_token_stream().to_string();
+                    let ty_str = ex_ast_core::shared::format_tokens_display(&s.ty);
                     let d = format!(
                         "FFI lint: foreign `static {n}` uses non-FFI-safe type `{ty_str}` {FFI_TYPE_HINT}"
                     );
-                    push(
-                        out,
-                        "ffi_non_repr_c_type",
-                        s.ty.span().start().line.max(1),
-                        n,
-                        d,
-                    );
+                    sink.push("ffi_non_repr_c_type", s.ty.span().start().line.max(1), n, d);
                 }
             }
             _ => {}

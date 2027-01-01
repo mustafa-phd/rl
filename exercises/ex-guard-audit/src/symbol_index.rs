@@ -11,7 +11,6 @@ pub use types::*;
 
 use std::sync::Arc;
 
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{AttrStyle, Attribute, Block, Fields, Item, Stmt, TraitItem};
 

@@ -7,14 +7,18 @@
 //! 3. إعادة إدخال أكثر من موزّع `walk_expr_default` واحد لـ `syn::Expr` داخل `ex-ast-core`.
 //! 4. إعادة إدخال مقيّمات تظليل `#[cfg]` متوازية عبر أكثر من وحدة داخل `ex-ast-core`.
 
+use std::collections::HashSet;
+
 use syn::{Block, Expr, ImplItem, Item, Pat, TraitItem, Visibility};
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_file_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
-use ex_ast_core::shared::{ident_eq_raw, with_stripped_ident};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, path_last_ident_eq, with_stripped_ident,
+};
 
 use crate::audit_context::AuditContext;
-use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
 
 /// الوحدات الوحيدة المسموح بها في الجذر العام لنواة `ex-ast-core/src/lib.rs`.
 pub const ALLOWED_AST_CORE_MODULES: &[&str] = &["ast", "index", "shared"];
@@ -247,4 +251,193 @@ pub fn audit_no_parallel_cfg_shadowing_evaluators(
             ),
         })
         .collect()
+}
+
+/// الأسماء القديمة للدوال المساعدة للـ AST المحظور إعادة تعريفها محليًا في `ex-guard-audit`.
+pub const LEGACY_DUPLICATE_AST_HELPER_ALIASES: &[&str] = &[
+    "path_last",
+    "is_single_ident",
+    "has_derive",
+    "attrs_has_derive",
+    "meta_has_derive",
+    "use_tree_mentions",
+    "strip_wrappers",
+    "strip_parens",
+];
+
+/// قائمة الوحدات غير المهاجَرة بعد في `security_audit/` المسموح لها بنداء `walk_file*` مؤقتًا.
+pub const ALLOWED_SECURITY_AUDIT_FILE_WALKS: &[&str] = &[
+    "security_audit/clock_guards.rs",
+    "security_audit/level_hygiene.rs",
+    "security_audit/monotonic_l5.rs",
+    "security_audit/monotonic_replay.rs",
+    "security_audit/past_and_hygiene.rs",
+    "security_audit/primitive_facade.rs",
+    "security_audit/security_drift_global.rs",
+];
+
+/// يجمع أسماء جميع دوال `pub fn` المصدَّرة من `ex_ast_core::shared` ديناميكيًا.
+#[must_use]
+pub fn collect_shared_pub_fns(shared_files: &[(&str, &ParsedSource)]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
+    for &(_, parsed) in shared_files {
+        walk_expanded_items(parsed, opts, &mut |item, _| {
+            if let Item::Fn(func) = item
+                && matches!(func.vis, Visibility::Public(_))
+            {
+                names.insert(ident_to_owned_stripped(&func.sig.ident));
+            }
+        });
+    }
+    names
+}
+
+fn is_finding_builder_name(name: &str) -> bool {
+    name == "push" || name == "record" || name.starts_with("push_") || name.starts_with("record_")
+}
+
+fn block_constructs_security_finding(block: &Block) -> bool {
+    walk_block_prunable(block, true, |ev, _| match ev {
+        AstEvent::Expr(Expr::Struct(es))
+            if path_last_ident_eq(&es.path, "SecurityAuditFinding") =>
+        {
+            WalkAction::Break
+        }
+        _ => WalkAction::Continue,
+    })
+}
+
+fn is_to_token_stream_to_string(mc: &syn::ExprMethodCall) -> bool {
+    if !ident_eq_raw(&mc.method, "to_string") || !mc.args.is_empty() {
+        return false;
+    }
+    match mc.receiver.as_ref() {
+        Expr::MethodCall(inner) => ident_eq_raw(&inner.method, "to_token_stream"),
+        Expr::Call(ec) => {
+            matches!(ec.func.as_ref(), Expr::Path(ep) if path_last_ident_eq(&ep.path, "to_token_stream"))
+        }
+        _ => false,
+    }
+}
+
+/// يدقّق حزمة `ex-guard-audit/src` ضد تكرار مساعدات `ex_ast_core::shared` وبناة النتائج و`to_token_stream().to_string()` والتجوالات غير المعتمدة.
+#[must_use]
+pub fn audit_guard_audit_dedup(
+    files: &[(&str, &ParsedSource)],
+    shared_pub_fns: &HashSet<String>,
+) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    let mut sink = FindingSink::new("self_audit", &mut findings);
+    let opts = ItemWalkOptions::default().with_skip_cfg_test(true);
+
+    for &(rel_path, parsed) in files {
+        walk_expanded_items(parsed, opts, &mut |item, _| match item {
+            Item::Fn(func) => {
+                let line = func.sig.ident.span().start().line.max(1);
+                with_stripped_ident(&func.sig.ident, |name| {
+                    if shared_pub_fns.contains(name)
+                        || LEGACY_DUPLICATE_AST_HELPER_ALIASES.contains(&name)
+                    {
+                        sink.push(
+                            "duplicate_shared_ast_helper",
+                            line,
+                            format!("{rel_path}::{name}"),
+                            format!(
+                                "self-audit: `{rel_path}:{line}` redefines AST helper `fn {name}`; import from `ex_ast_core::shared` instead"
+                            ),
+                        );
+                    }
+                    if is_finding_builder_name(name)
+                        && block_constructs_security_finding(&func.block)
+                    {
+                        sink.push(
+                            "duplicate_finding_builder",
+                            line,
+                            format!("{rel_path}::{name}"),
+                            format!(
+                                "self-audit: `{rel_path}:{line}` defines local finding builder `fn {name}`; use `FindingSink` instead"
+                            ),
+                        );
+                    }
+                });
+            }
+            Item::Impl(imp) => {
+                let is_finding_sink_impl = rel_path == "security_audit/mod.rs"
+                    && matches!(imp.self_ty.as_ref(), syn::Type::Path(tp) if path_last_ident_eq(&tp.path, "FindingSink"));
+                if is_finding_sink_impl {
+                    return;
+                }
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii {
+                        let line = m.sig.ident.span().start().line.max(1);
+                        with_stripped_ident(&m.sig.ident, |name| {
+                            if is_finding_builder_name(name)
+                                && block_constructs_security_finding(&m.block)
+                            {
+                                sink.push(
+                                    "duplicate_finding_builder",
+                                    line,
+                                    format!("{rel_path}::{name}"),
+                                    format!(
+                                        "self-audit: `{rel_path}:{line}` defines local finding builder method `fn {name}`; use `FindingSink` instead"
+                                    ),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {}
+        });
+
+        let check_file_walk = rel_path.starts_with("security_audit/")
+            && !ALLOWED_SECURITY_AUDIT_FILE_WALKS.contains(&rel_path);
+        let _ = walk_file_prunable(parsed.file(), true, |ev, _| {
+            match ev {
+                AstEvent::Expr(Expr::MethodCall(mc)) if is_to_token_stream_to_string(mc) => {
+                    sink.push(
+                        "forbidden_to_token_stream_to_string",
+                        mc.method.span().start().line.max(1),
+                        rel_path,
+                        format!(
+                            "self-audit: `{rel_path}` calls `.to_token_stream().to_string()`; use structural `syn` predicates or `ex_ast_core::shared::format_tokens_display`"
+                        ),
+                    );
+                }
+                AstEvent::Expr(Expr::Call(ec)) if check_file_walk => {
+                    if let Expr::Path(ep) = ec.func.as_ref()
+                        && (path_last_ident_eq(&ep.path, "walk_file")
+                            || path_last_ident_eq(&ep.path, "walk_file_prunable"))
+                    {
+                        sink.push(
+                            "unapproved_security_audit_file_walk",
+                            ec.func
+                                .span_line_fallback()
+                                .unwrap_or(1),
+                            rel_path,
+                            format!(
+                                "self-audit: `{rel_path}` calls `walk_file*` directly; implement `AstPassRule` to share the multiplexed pass"
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            WalkAction::Continue
+        });
+    }
+
+    findings
+}
+
+trait ExprSpanLine {
+    fn span_line_fallback(&self) -> Option<usize>;
+}
+
+impl ExprSpanLine for Expr {
+    fn span_line_fallback(&self) -> Option<usize> {
+        use syn::spanned::Spanned;
+        Some(self.span().start().line.max(1))
+    }
 }

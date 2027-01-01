@@ -11,7 +11,8 @@ use ex_ast_core::ast::{
     ItemWalkOptions, alias_resolves_to, collect_alias_candidates, walk_expanded_items,
 };
 use ex_ast_core::shared::{
-    LocalTypeResolver, ident_to_owned_stripped, last_type_ident, with_stripped_ident,
+    LocalTypeResolver, format_tokens_display, ident_to_owned_stripped, last_type_ident,
+    with_stripped_ident,
 };
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
@@ -65,7 +66,7 @@ pub fn audit_app_state_and_order_by(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                                             ctx.mod_path,
                                         )
                                     {
-                                        let ty_str = f.ty.to_token_stream().to_string();
+                                        let ty_str = format_tokens_display(&f.ty);
                                         findings.push(SecurityAuditFinding {
                                             line: line_of(f.span()),
                                             kind: "app_state_raw_secret_field",

@@ -282,13 +282,12 @@ impl<'a> FnProbeState<'a> {
             let detail = format!(
                 "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.insert(...)` on the same key `{key}`; use `HashMap::entry` for a single probe"
             );
-            self.findings.push(SecurityAuditFinding {
-                audit: "contains_key_before_insert",
-                kind: "contains_key_before_insert",
-                line: seen_line,
-                item_name: recv,
+            super::FindingSink::new("contains_key_before_insert", self.findings).push(
+                "contains_key_before_insert",
+                seen_line,
+                recv,
                 detail,
-            });
+            );
         }
     }
 
@@ -304,24 +303,22 @@ impl<'a> FnProbeState<'a> {
             let detail = format!(
                 "map-entry-lookup lint: `{recv}.contains_key(...)` followed by `{recv}.{method}(...)` on the same key `{key}`; resolve the lookup in a single probe"
             );
-            self.findings.push(SecurityAuditFinding {
-                audit: "contains_key_before_insert",
-                kind: "contains_key_before_get",
-                line: seen_line,
-                item_name: recv,
+            super::FindingSink::new("contains_key_before_insert", self.findings).push(
+                "contains_key_before_get",
+                seen_line,
+                recv,
                 detail,
-            });
+            );
         }
     }
 
     fn record_split_whitespace_collect_join(&mut self, line: usize) {
-        self.findings.push(SecurityAuditFinding {
-            audit: "contains_key_before_insert",
-            kind: "split_whitespace_collect_join",
+        super::FindingSink::new("contains_key_before_insert", self.findings).push(
+            "split_whitespace_collect_join",
             line,
-            item_name: "split_whitespace_collect_join".to_owned(),
-            detail: "hot-path allocation lint: `split_whitespace().collect::<Vec<_>>().join(...)` allocates a temporary `Vec`; use a streaming whitespace-insensitive matcher instead".to_owned(),
-        });
+            "split_whitespace_collect_join",
+            "hot-path allocation lint: `split_whitespace().collect::<Vec<_>>().join(...)` allocates a temporary `Vec`; use a streaming whitespace-insensitive matcher instead",
+        );
     }
 
     fn visit_macro(&mut self, mac: &syn::Macro) {

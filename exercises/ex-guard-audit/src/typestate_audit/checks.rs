@@ -27,41 +27,7 @@ pub(super) fn simple_type_ident(ty: &Type) -> Option<String> {
     }
 }
 
-pub(super) fn type_mentions_ident(ty: &Type, ident: &str) -> bool {
-    match ty {
-        Type::Group(g) => type_mentions_ident(&g.elem, ident),
-        Type::Paren(p) => type_mentions_ident(&p.elem, ident),
-        Type::Reference(r) => type_mentions_ident(&r.elem, ident),
-        Type::Ptr(p) => type_mentions_ident(&p.elem, ident),
-        Type::Slice(s) => type_mentions_ident(&s.elem, ident),
-        Type::Array(a) => type_mentions_ident(&a.elem, ident),
-        Type::Tuple(t) => t.elems.iter().any(|e| type_mentions_ident(e, ident)),
-        Type::BareFn(bf) => {
-            bf.inputs
-                .iter()
-                .any(|inp| type_mentions_ident(&inp.ty, ident))
-                || matches!(&bf.output, ReturnType::Type(_, ret) if type_mentions_ident(ret, ident))
-        }
-        Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            seg.ident == ident
-                || match &seg.arguments {
-                    PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
-                        GenericArgument::Type(inner) => type_mentions_ident(inner, ident),
-                        GenericArgument::AssocType(assoc) => type_mentions_ident(&assoc.ty, ident),
-                        _ => false,
-                    }),
-                    PathArguments::Parenthesized(p) => {
-                        p.inputs.iter().any(|i| type_mentions_ident(i, ident))
-                            || matches!(&p.output, ReturnType::Type(_, ret) if type_mentions_ident(ret, ident))
-                    }
-                    PathArguments::None => false,
-                }
-        }),
-        _ => false,
-    }
-}
-
-pub(super) use ex_ast_core::shared::compact_type_display;
+pub(super) use ex_ast_core::shared::{compact_type_display, type_mentions_ident};
 
 pub(super) fn collect_zst_structs(parsed: &ParsedSource) -> HashSet<String> {
     let mut out = HashSet::new();

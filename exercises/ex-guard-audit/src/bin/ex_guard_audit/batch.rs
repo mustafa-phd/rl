@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use ex_guard_audit::batch_render::BatchItemProjection;
 use ex_guard_audit::{
-    AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, RustLexExport, SymbolIndex,
-    extract_symbol_index, inspect_exercise_ast, lex_rust2024_for_export,
+    AstPassRule, AuditContext, CrateAuditContext, ExerciseInspection, ParsedSource, RustLexExport,
+    SymbolIndex, extract_symbol_index, inspect_exercise_ast, lex_rust2024_for_export,
+    run_ast_pass_rules,
 };
 
 use super::prepare::parse_lenient_for_ast;
@@ -145,6 +146,44 @@ fn resolve_requested_audits(checks: &[&str]) -> Vec<&'static AuditDescriptor> {
     matched
 }
 
+fn resolve_skip_cfg_test(item: &PreparedRequest<'_>, desc: &AuditDescriptor) -> bool {
+    item.check_skip_cfg_test
+        .iter()
+        .find(|&&(name, _)| name == desc.name)
+        .map(|&(_, val)| val)
+        .unwrap_or_else(|| {
+            if item.skip_cfg_test_explicit {
+                item.skip_cfg_test
+            } else {
+                desc.default_skip_cfg_test
+            }
+        })
+}
+
+fn build_audit_context<'a>(
+    item: &PreparedRequest<'a>,
+    effective_src: &'a str,
+    parsed: &'a ParsedSource,
+    crate_contexts: &'a CrateAuditContexts<'a>,
+    skip_cfg_test: bool,
+) -> AuditContext<'a> {
+    let mut audit_ctx = AuditContext::new(parsed)
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_raw_src(effective_src)
+        .with_typestate_options(item.require_inline_mod, item.check_sealed_unit_markers);
+    if let Some(cid) = item.crate_id {
+        let typestate = crate_contexts.typestate.get(cid);
+        let string_aliases = crate_contexts.string_aliases.get(cid);
+        if typestate.is_some() || string_aliases.is_some() {
+            audit_ctx = audit_ctx.with_crate_ctx(CrateAuditContext {
+                typestate,
+                string_aliases,
+            });
+        }
+    }
+    audit_ctx
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_parsed_batch_checks<'a>(
     item: &PreparedRequest<'a>,
@@ -165,39 +204,23 @@ pub(super) fn run_parsed_batch_checks<'a>(
         crate_contexts,
     };
 
+    let mut include_test_passes: Vec<&'static dyn AstPassRule> = Vec::new();
+    let mut skip_test_passes: Vec<&'static dyn AstPassRule> = Vec::new();
+
     for desc in resolve_requested_audits(&item.checks) {
         match desc.kind {
             AuditKind::Rule(rule) => {
-                let skip_cfg_test = item
-                    .check_skip_cfg_test
-                    .iter()
-                    .find(|&&(name, _)| name == desc.name)
-                    .map(|&(_, val)| val)
-                    .unwrap_or_else(|| {
-                        if item.skip_cfg_test_explicit {
-                            item.skip_cfg_test
-                        } else {
-                            desc.default_skip_cfg_test
-                        }
-                    });
-                let mut audit_ctx = AuditContext::new(parsed)
-                    .with_skip_cfg_test(skip_cfg_test)
-                    .with_raw_src(effective_src)
-                    .with_typestate_options(
-                        item.require_inline_mod,
-                        item.check_sealed_unit_markers,
-                    );
-                if let Some(cid) = item.crate_id {
-                    let typestate = crate_contexts.typestate.get(cid);
-                    let string_aliases = crate_contexts.string_aliases.get(cid);
-                    if typestate.is_some() || string_aliases.is_some() {
-                        audit_ctx = audit_ctx.with_crate_ctx(CrateAuditContext {
-                            typestate,
-                            string_aliases,
-                        });
-                    }
-                }
+                let skip_cfg_test = resolve_skip_cfg_test(item, desc);
+                let audit_ctx =
+                    build_audit_context(item, effective_src, parsed, crate_contexts, skip_cfg_test);
                 push_security_findings(findings, id, line_offset, rule.run(&audit_ctx));
+            }
+            AuditKind::AstPass(rule) => {
+                if resolve_skip_cfg_test(item, desc) {
+                    skip_test_passes.push(rule);
+                } else {
+                    include_test_passes.push(rule);
+                }
             }
             AuditKind::CustomFindings(run_fn) => run_fn(&ctx, findings),
             AuditKind::ExerciseInspect => {
@@ -214,6 +237,25 @@ pub(super) fn run_parsed_batch_checks<'a>(
             }
             AuditKind::ContextOnly => {}
         }
+    }
+
+    if !include_test_passes.is_empty() {
+        let audit_ctx = build_audit_context(item, effective_src, parsed, crate_contexts, false);
+        push_security_findings(
+            findings,
+            id,
+            line_offset,
+            run_ast_pass_rules(&audit_ctx, &include_test_passes),
+        );
+    }
+    if !skip_test_passes.is_empty() {
+        let audit_ctx = build_audit_context(item, effective_src, parsed, crate_contexts, true);
+        push_security_findings(
+            findings,
+            id,
+            line_offset,
+            run_ast_pass_rules(&audit_ctx, &skip_test_passes),
+        );
     }
 }
 

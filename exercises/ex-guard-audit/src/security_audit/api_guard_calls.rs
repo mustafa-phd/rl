@@ -279,13 +279,7 @@ pub(super) fn record_finding(
         return;
     }
     let detail = format!("api-guard-call: {kind}({name})");
-    findings.push(SecurityAuditFinding {
-        audit: "api_guard_calls",
-        kind,
-        line,
-        item_name: name,
-        detail,
-    });
+    super::FindingSink::new("api_guard_calls", findings).push(kind, line, name, detail);
 }
 
 pub(super) fn record_finding_str(
@@ -302,13 +296,7 @@ pub(super) fn record_finding_str(
         return;
     }
     let detail = format!("api-guard-call: {kind}({name})");
-    findings.push(SecurityAuditFinding {
-        audit: "api_guard_calls",
-        kind,
-        line,
-        item_name: name.to_owned(),
-        detail,
-    });
+    super::FindingSink::new("api_guard_calls", findings).push(kind, line, name, detail);
 }
 
 fn attrs_have_ignore_attr(attrs: &[syn::Attribute]) -> bool {

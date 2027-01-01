@@ -3,17 +3,14 @@
 
 use std::collections::HashMap;
 
-use ex_ast_core::ast::attrs_is_test_only;
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_to_owned_stripped, path_last_ident, with_stripped_ident,
 };
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_ident};
 use syn::spanned::Spanned;
-use syn::{BinOp, Expr, ExprLit, GenericArgument, Item, Lit, PathArguments, Type};
+use syn::{BinOp, Expr, ExprLit, GenericArgument, Lit, PathArguments, Type};
 
-use super::{SecurityAuditFinding, path_last};
-
-const AUDIT: &str = "plaintext_and_ssrf";
+use super::FindingSink;
 
 const PREAUTH_HEAP_TYPES: &[&str] = &[
     "String",
@@ -46,44 +43,11 @@ const PREAUTH_GENERIC_TYPES: &[&str] = &[
     "LinkedList",
 ];
 
-pub(crate) fn is_test_only_event(ev: &AstEvent<'_>) -> bool {
-    match ev {
-        AstEvent::Item(Item::Mod(m)) => attrs_is_test_only(&m.attrs),
-        AstEvent::Item(Item::Fn(f)) => attrs_is_test_only(&f.attrs),
-        AstEvent::Item(Item::Struct(s)) => attrs_is_test_only(&s.attrs),
-        AstEvent::Item(Item::Enum(e)) => attrs_is_test_only(&e.attrs),
-        AstEvent::Item(Item::Impl(i)) => attrs_is_test_only(&i.attrs),
-        AstEvent::Item(Item::Trait(t)) => attrs_is_test_only(&t.attrs),
-        AstEvent::Item(Item::Const(c)) => attrs_is_test_only(&c.attrs),
-        AstEvent::Item(Item::Static(s)) => attrs_is_test_only(&s.attrs),
-        AstEvent::Item(Item::Type(t)) => attrs_is_test_only(&t.attrs),
-        AstEvent::Item(Item::Use(u)) => attrs_is_test_only(&u.attrs),
-        AstEvent::ImplItemFn(m) => attrs_is_test_only(&m.attrs),
-        _ => false,
-    }
-}
-
-fn push(
-    out: &mut Vec<SecurityAuditFinding>,
-    kind: &'static str,
-    line: usize,
-    item_name: impl Into<String>,
-    detail: impl Into<String>,
-) {
-    out.push(SecurityAuditFinding {
-        audit: AUDIT,
-        kind,
-        line: line.max(1),
-        item_name: item_name.into(),
-        detail: detail.into(),
-    });
-}
-
 pub(super) fn check_h2_downgrade_fn(
     fn_name: &str,
     line: usize,
     block: &syn::Block,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     if !fn_name.starts_with("validate_h2") {
         return;
@@ -155,8 +119,7 @@ pub(super) fn check_h2_downgrade_fn(
     });
     if has_method_lit && has_auth_lit {
         if !has_tchar {
-            push(
-                out,
+            sink.push(
                 "h2_downgrade_missing_tchar",
                 line,
                 fn_name,
@@ -164,8 +127,7 @@ pub(super) fn check_h2_downgrade_fn(
             );
         }
         if !has_auth_parse {
-            push(
-                out,
+            sink.push(
                 "h2_downgrade_missing_authority_parse",
                 line,
                 fn_name,
@@ -179,7 +141,7 @@ pub(super) fn check_rebac_check_access(
     fn_name: &str,
     line: usize,
     block: &syn::Block,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     if fn_name != "check_access" {
         return;
@@ -233,8 +195,7 @@ pub(super) fn check_rebac_check_access(
                 && visited_pos.is_none_or(|v| v > d)
             {
                 flagged = true;
-                push(
-                    out,
+                sink.push(
                     "rebac_depth_before_visited",
                     line,
                     "check_access",
@@ -261,7 +222,8 @@ fn find_heap_payload_in_type(ty: &Type, aliases: &HashMap<String, String>) -> Op
                     if c == "Box" {
                         if let PathArguments::AngleBracketed(ab) = &seg.arguments
                             && let Some(GenericArgument::Type(Type::Path(inner))) = ab.args.first()
-                            && path_last(&inner.path).is_some_and(|id| ident_eq_raw(id, "str"))
+                            && path_last_ident(&inner.path)
+                                .is_some_and(|id| ident_eq_raw(id, "str"))
                         {
                             return Some("Box<str>".to_owned());
                         }
@@ -270,7 +232,7 @@ fn find_heap_payload_in_type(ty: &Type, aliases: &HashMap<String, String>) -> Op
                     if c == "Vec" {
                         if let PathArguments::AngleBracketed(ab) = &seg.arguments
                             && let Some(GenericArgument::Type(Type::Path(inner))) = ab.args.first()
-                            && path_last(&inner.path).is_some_and(|id| ident_eq_raw(id, "u8"))
+                            && path_last_ident(&inner.path).is_some_and(|id| ident_eq_raw(id, "u8"))
                         {
                             return Some("Vec<u8>".to_owned());
                         }
@@ -306,7 +268,7 @@ fn find_heap_payload_in_type(ty: &Type, aliases: &HashMap<String, String>) -> Op
     }
 }
 
-fn collect_use_tree_aliases(tree: &syn::UseTree, map: &mut HashMap<String, String>) {
+pub(super) fn collect_use_tree_aliases(tree: &syn::UseTree, map: &mut HashMap<String, String>) {
     match tree {
         syn::UseTree::Rename(r) => {
             map.insert(
@@ -324,36 +286,21 @@ fn collect_use_tree_aliases(tree: &syn::UseTree, map: &mut HashMap<String, Strin
     }
 }
 
-pub(super) fn collect_heap_aliases(
-    file: &syn::File,
-    skip_cfg_test: bool,
-) -> HashMap<String, String> {
-    let mut direct: HashMap<String, String> = HashMap::new();
-    walk_file_prunable(file, false, |ev, _| {
-        if skip_cfg_test && is_test_only_event(&ev) {
-            return WalkAction::SkipChildren;
-        }
-        match ev {
-            AstEvent::Item(Item::Type(it)) => {
-                let alias = ident_to_owned_stripped(&it.ident);
-                if let Some(canon) = find_heap_payload_in_type(&it.ty, &direct) {
-                    let base = canon.split('<').next().unwrap_or(&canon).to_owned();
-                    direct.insert(alias, base);
-                } else if let Type::Path(tp) = it.ty.as_ref()
-                    && let Some(last) = path_last(&tp.path)
-                {
-                    direct.insert(alias, ident_to_owned_stripped(last));
-                }
-            }
-            AstEvent::Item(Item::Use(iu)) => {
-                collect_use_tree_aliases(&iu.tree, &mut direct);
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
+pub(super) fn record_type_alias(it: &syn::ItemType, direct: &mut HashMap<String, String>) {
+    let alias = ident_to_owned_stripped(&it.ident);
+    if let Some(canon) = find_heap_payload_in_type(&it.ty, direct) {
+        let base = canon.split('<').next().unwrap_or(&canon).to_owned();
+        direct.insert(alias, base);
+    } else if let Type::Path(tp) = it.ty.as_ref()
+        && let Some(last) = path_last_ident(&tp.path)
+    {
+        direct.insert(alias, ident_to_owned_stripped(last));
+    }
+}
+
+pub(super) fn resolve_heap_aliases(direct: &HashMap<String, String>) -> HashMap<String, String> {
     let mut resolved = HashMap::new();
-    for (alias, target) in &direct {
+    for (alias, target) in direct {
         let mut cur = target.as_str();
         for _ in 0..=4 {
             if let Some(&canon) = PREAUTH_HEAP_TYPES.iter().find(|&&t| t == cur) {
@@ -369,63 +316,142 @@ pub(super) fn collect_heap_aliases(
     resolved
 }
 
-pub(super) fn check_preauth_error_items(
-    file: &syn::File,
-    skip_cfg_test: bool,
+pub(super) fn is_preauth_error_name(ident: &syn::Ident) -> bool {
+    with_stripped_ident(ident, |name| {
+        name.ends_with("Error")
+            || name.ends_with("Err")
+            || name.ends_with("Rejection")
+            || name.ends_with("Violation")
+    })
+}
+
+struct PreauthFieldIdent {
+    ident: String,
+    first_arg: Option<&'static str>,
+}
+
+pub(super) struct PreauthCandidate {
+    name: String,
+    kind_prefix: &'static str,
+    fields: Vec<(usize, Vec<PreauthFieldIdent>)>,
+}
+
+fn collect_type_idents_for_preauth(ty: &Type, out: &mut Vec<PreauthFieldIdent>) {
+    match ty {
+        Type::Path(tp) => {
+            if let Some(last) = path_last_ident(&tp.path)
+                && ident_eq_raw(last, "PhantomData")
+            {
+                return;
+            }
+            for seg in &tp.path.segments {
+                let first_arg = if let PathArguments::AngleBracketed(ab) = &seg.arguments
+                    && let Some(GenericArgument::Type(Type::Path(inner))) = ab.args.first()
+                {
+                    path_last_ident(&inner.path).and_then(|id| {
+                        if ident_eq_raw(id, "u8") {
+                            Some("u8")
+                        } else if ident_eq_raw(id, "str") {
+                            Some("str")
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
+                out.push(PreauthFieldIdent {
+                    ident: ident_to_owned_stripped(&seg.ident),
+                    first_arg,
+                });
+                if let PathArguments::AngleBracketed(ab) = &seg.arguments {
+                    for arg in &ab.args {
+                        if let GenericArgument::Type(inner) = arg {
+                            collect_type_idents_for_preauth(inner, out);
+                        }
+                    }
+                }
+            }
+        }
+        Type::Reference(tr) => collect_type_idents_for_preauth(&tr.elem, out),
+        Type::Tuple(tt) => {
+            for e in &tt.elems {
+                collect_type_idents_for_preauth(e, out);
+            }
+        }
+        Type::Array(ta) => collect_type_idents_for_preauth(&ta.elem, out),
+        Type::Slice(ts) => collect_type_idents_for_preauth(&ts.elem, out),
+        Type::Group(tg) => collect_type_idents_for_preauth(&tg.elem, out),
+        Type::Paren(tp) => collect_type_idents_for_preauth(&tp.elem, out),
+        _ => {}
+    }
+}
+
+pub(super) fn preauth_candidate_from_enum(en: &syn::ItemEnum) -> PreauthCandidate {
+    let mut fields = Vec::new();
+    for v in &en.variants {
+        for f in &v.fields {
+            let mut idents = Vec::new();
+            collect_type_idents_for_preauth(&f.ty, &mut idents);
+            fields.push((f.ty.span().start().line, idents));
+        }
+    }
+    PreauthCandidate {
+        name: ident_to_owned_stripped(&en.ident),
+        kind_prefix: "enum",
+        fields,
+    }
+}
+
+pub(super) fn preauth_candidate_from_struct(st: &syn::ItemStruct) -> PreauthCandidate {
+    let line = st.ident.span().start().line;
+    let mut fields = Vec::new();
+    for f in &st.fields {
+        let mut idents = Vec::new();
+        collect_type_idents_for_preauth(&f.ty, &mut idents);
+        fields.push((line, idents));
+    }
+    PreauthCandidate {
+        name: ident_to_owned_stripped(&st.ident),
+        kind_prefix: "struct",
+        fields,
+    }
+}
+
+pub(super) fn check_preauth_candidates(
+    candidates: &[PreauthCandidate],
     aliases: &HashMap<String, String>,
-    out: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
-    walk_file_prunable(file, false, |ev, _| {
-        if skip_cfg_test && is_test_only_event(&ev) {
-            return WalkAction::SkipChildren;
-        }
-        match ev {
-            AstEvent::Item(Item::Enum(en)) => {
-                let name = ident_to_owned_stripped(&en.ident);
-                if name.ends_with("Error")
-                    || name.ends_with("Err")
-                    || name.ends_with("Rejection")
-                    || name.ends_with("Violation")
-                {
-                    for v in &en.variants {
-                        for f in &v.fields {
-                            if let Some(label) = find_heap_payload_in_type(&f.ty, aliases) {
-                                push(
-                                    out,
-                                    "preauth_error_heap_payload",
-                                    f.ty.span().start().line,
-                                    &name,
-                                    format!("enum:{label}"),
-                                );
-                                return WalkAction::Continue;
-                            }
-                        }
-                    }
+    for candidate in candidates {
+        'fields: for (line, idents) in &candidate.fields {
+            for field_ident in idents {
+                let ident = &field_ident.ident;
+                let first_arg = &field_ident.first_arg;
+                let canon = if PREAUTH_HEAP_TYPES.contains(&ident.as_str()) {
+                    Some(ident.as_str())
+                } else {
+                    aliases.get(ident.as_str()).map(String::as_str)
+                };
+                if let Some(c) = canon {
+                    let label = if c == "Box" && *first_arg == Some("str") {
+                        "Box<str>".to_owned()
+                    } else if c == "Vec" && *first_arg == Some("u8") {
+                        "Vec<u8>".to_owned()
+                    } else if PREAUTH_GENERIC_TYPES.contains(&c) {
+                        format!("{c}<...>")
+                    } else {
+                        c.to_owned()
+                    };
+                    sink.push(
+                        "preauth_error_heap_payload",
+                        *line,
+                        &candidate.name,
+                        format!("{}:{label}", candidate.kind_prefix),
+                    );
+                    break 'fields;
                 }
             }
-            AstEvent::Item(Item::Struct(st)) => {
-                let name = ident_to_owned_stripped(&st.ident);
-                if name.ends_with("Error")
-                    || name.ends_with("Err")
-                    || name.ends_with("Rejection")
-                    || name.ends_with("Violation")
-                {
-                    for f in &st.fields {
-                        if let Some(label) = find_heap_payload_in_type(&f.ty, aliases) {
-                            push(
-                                out,
-                                "preauth_error_heap_payload",
-                                st.ident.span().start().line,
-                                &name,
-                                format!("struct:{label}"),
-                            );
-                            return WalkAction::Continue;
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
-        WalkAction::Continue
-    });
+    }
 }

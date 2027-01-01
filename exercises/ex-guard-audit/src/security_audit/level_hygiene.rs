@@ -2,25 +2,25 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
 };
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
-    with_stripped_ident,
+    type_has_ident_matching, with_stripped_ident,
 };
-use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
     Expr, ExprLit, ImplItem, Lit, Pat, Path, PathArguments, Stmt, Type, UseTree, Visibility,
 };
 
-use super::SecurityAuditFinding;
 use super::level_hygiene_helpers::{
-    check_enqueue_wait_deadline, check_sig_u8_8, check_type_u8_8, collect_usize_consts, has_derive,
+    check_enqueue_wait_deadline, check_sig_u8_8, check_type_u8_8, collect_usize_consts,
     is_allow_unsafe_code_attr, is_webauthn_creds_ctor_expr, path_is_webauthn_creds_args,
-    push_finding,
 };
+use super::{FindingSink, SecurityAuditFinding};
 
 const UNBOUNDED_STD_COLLECTIONS: &[&str] = &["HashMap", "HashSet", "BTreeMap", "BTreeSet"];
 const KEYED_TTL_CTORS: &[&str] = &["try_new", "new", "with_capacity", "default"];
@@ -43,14 +43,9 @@ fn collect_use_collection_aliases(tree: &UseTree, out: &mut HashSet<String>) {
     }
 }
 
-fn tokens_mention_collection(ts: &str, aliases: &HashSet<String>) -> bool {
-    ts.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|tok| UNBOUNDED_STD_COLLECTIONS.contains(&tok) || aliases.contains(tok))
-}
-
 fn collect_collection_aliases(file: &syn::File, skip_cfg_test: bool) -> HashSet<String> {
     let mut aliases: HashSet<String> = HashSet::new();
-    let mut type_defs: Vec<(String, String)> = Vec::new();
+    let mut type_defs: Vec<(String, Vec<String>)> = Vec::new();
     let _ = walk_file_prunable(file, false, |ev, _| {
         match ev {
             AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
@@ -58,10 +53,12 @@ fn collect_collection_aliases(file: &syn::File, skip_cfg_test: bool) -> HashSet<
             }
             AstEvent::ItemUse(u) => collect_use_collection_aliases(&u.tree, &mut aliases),
             AstEvent::ItemType(t) => {
-                type_defs.push((
-                    ident_to_owned_stripped(&t.ident),
-                    t.ty.to_token_stream().to_string(),
-                ));
+                let mut idents = Vec::new();
+                let _ = type_has_ident_matching(&t.ty, &mut |tok| {
+                    idents.push(tok.to_owned());
+                    false
+                });
+                type_defs.push((ident_to_owned_stripped(&t.ident), idents));
             }
             _ => {}
         }
@@ -74,7 +71,9 @@ fn collect_collection_aliases(file: &syn::File, skip_cfg_test: bool) -> HashSet<
         while i < type_defs.len() {
             if aliases.contains(&type_defs[i].0) {
                 type_defs.swap_remove(i);
-            } else if tokens_mention_collection(&type_defs[i].1, &aliases) {
+            } else if type_defs[i].1.iter().any(|tok| {
+                UNBOUNDED_STD_COLLECTIONS.contains(&tok.as_str()) || aliases.contains(tok)
+            }) {
                 let (name, _) = type_defs.swap_remove(i);
                 aliases.insert(name);
                 changed = true;
@@ -86,28 +85,78 @@ fn collect_collection_aliases(file: &syn::File, skip_cfg_test: bool) -> HashSet<
     aliases
 }
 
-fn use_tree_renames_keyed_ttl(tree: &UseTree, findings: &mut Vec<SecurityAuditFinding>) {
+fn is_u8_array_32(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => is_u8_array_32(&g.elem),
+        Type::Paren(p) => is_u8_array_32(&p.elem),
+        Type::Array(arr) => {
+            matches!(arr.elem.as_ref(), Type::Path(tp) if tp.path.is_ident("u8"))
+                && matches!(
+                    &arr.len,
+                    Expr::Lit(ExprLit { lit: Lit::Int(li), .. }) if li.base10_digits() == "32"
+                )
+        }
+        _ => false,
+    }
+}
+
+fn type_contains_secret_key_bytes_32(ty: &Type) -> bool {
+    match ty {
+        Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+            let direct = ident_eq_raw(&seg.ident, "SecretKeyBytes")
+                && matches!(
+                    &seg.arguments,
+                    PathArguments::AngleBracketed(ab)
+                        if ab.args.len() == 1
+                            && matches!(
+                                ab.args.first(),
+                                Some(syn::GenericArgument::Const(Expr::Lit(ExprLit {
+                                    lit: Lit::Int(li),
+                                    ..
+                                }))) if li.base10_digits() == "32"
+                            )
+                );
+            direct
+                || matches!(
+                    &seg.arguments,
+                    PathArguments::AngleBracketed(ab)
+                        if ab.args.iter().any(|a| matches!(
+                            a,
+                            syn::GenericArgument::Type(inner) if type_contains_secret_key_bytes_32(inner)
+                        ))
+                )
+        }),
+        Type::Reference(r) => type_contains_secret_key_bytes_32(&r.elem),
+        Type::Slice(s) => type_contains_secret_key_bytes_32(&s.elem),
+        Type::Array(a) => type_contains_secret_key_bytes_32(&a.elem),
+        Type::Tuple(t) => t.elems.iter().any(type_contains_secret_key_bytes_32),
+        Type::Paren(p) => type_contains_secret_key_bytes_32(&p.elem),
+        Type::Group(g) => type_contains_secret_key_bytes_32(&g.elem),
+        _ => false,
+    }
+}
+
+fn use_tree_renames_keyed_ttl(tree: &UseTree, sink: &mut FindingSink<'_>) {
     match tree {
-        UseTree::Path(p) => use_tree_renames_keyed_ttl(&p.tree, findings),
+        UseTree::Path(p) => use_tree_renames_keyed_ttl(&p.tree, sink),
         UseTree::Group(g) => {
             for item in &g.items {
-                use_tree_renames_keyed_ttl(item, findings);
+                use_tree_renames_keyed_ttl(item, sink);
             }
         }
         UseTree::Rename(r) if ident_eq_raw(&r.ident, "KeyedTtlStore") => {
-            findings.push(SecurityAuditFinding {
-                audit: "level_hygiene",
-                kind: "plain_keyed_ttl_store",
-                line: line_of(r.ident.span()),
-                item_name: ident_to_owned_stripped(&r.rename),
-                detail: String::new(),
-            });
+            sink.push(
+                "plain_keyed_ttl_store",
+                line_of(r.ident.span()),
+                ident_to_owned_stripped(&r.rename),
+                "",
+            );
         }
         _ => {}
     }
 }
 
-fn check_doc_attr_jwt_strict(attr: &syn::Attribute, findings: &mut Vec<SecurityAuditFinding>) {
+fn check_doc_attr_jwt_strict(attr: &syn::Attribute, sink: &mut FindingSink<'_>) {
     if !attr.path().is_ident("doc") {
         return;
     }
@@ -122,13 +171,12 @@ fn check_doc_attr_jwt_strict(attr: &syn::Attribute, findings: &mut Vec<SecurityA
             if after.starts_with('(') {
                 let base_line = line_of(attr.pound_token.span);
                 let extra = val[..pos].matches('\n').count();
-                findings.push(SecurityAuditFinding {
-                    audit: "level_hygiene",
-                    kind: "removed_jwt_policy_strict_doc",
-                    line: base_line + extra,
-                    item_name: "JwtValidationPolicy::strict".to_owned(),
-                    detail: String::new(),
-                });
+                sink.push(
+                    "removed_jwt_policy_strict_doc",
+                    base_line + extra,
+                    "JwtValidationPolicy::strict",
+                    "",
+                );
             }
         }
     }
@@ -139,17 +187,16 @@ fn inspect_struct_hygiene(
     usize_consts: &HashMap<String, usize>,
     exempt_keyed_ttl_locs: &mut HashSet<(usize, usize)>,
     webauthn_cred_structs: &mut HashSet<String>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     with_stripped_ident(&st.ident, |st_name| {
         let is_l11_handle = st_name == "VaultKeyRef" || st_name == "HsmKeyHandle";
         let is_l11_vault = st_name == "RateLimitedVault" || st_name == "HsmQuotaVault";
         if is_l11_vault
             && matches!(st.vis, Visibility::Public(_))
-            && !has_derive(&st.attrs, "ZeroizeOnDrop")
+            && !attrs_have_derive_with_polarity(&st.attrs, "ZeroizeOnDrop", CfgPolarity::MustHold)
         {
-            push_finding(
-                findings,
+            sink.push(
                 "level11_missing_zeroize_on_drop",
                 line_of(st.ident.span()),
                 st_name,
@@ -158,11 +205,10 @@ fn inspect_struct_hygiene(
         }
         let mut hsm_has_skb32 = false;
         for f in &st.fields {
-            check_type_u8_8(&f.ty, usize_consts, findings);
+            check_type_u8_8(&f.ty, usize_consts, sink);
             let mut check_field = |fname: &str| {
                 if is_l11_handle && !matches!(f.vis, Visibility::Inherited) {
-                    push_finding(
-                        findings,
+                    sink.push(
                         "level11_handle_pub_field",
                         line_of(f.span()),
                         st_name,
@@ -170,22 +216,10 @@ fn inspect_struct_hygiene(
                     );
                 }
                 if st_name == "HsmQuotaVault" {
-                    let ty_compact: String =
-                        f.ty.to_token_stream()
-                            .to_string()
-                            .chars()
-                            .filter(|c| !c.is_whitespace())
-                            .collect();
-                    if fname == "secret" && ty_compact == "[u8;32]" {
-                        push_finding(
-                            findings,
-                            "level11_raw_secret_32",
-                            line_of(f.span()),
-                            st_name,
-                            fname,
-                        );
+                    if fname == "secret" && is_u8_array_32(&f.ty) {
+                        sink.push("level11_raw_secret_32", line_of(f.span()), st_name, fname);
                     }
-                    if ty_compact.contains("SecretKeyBytes<32>") {
+                    if type_contains_secret_key_bytes_32(&f.ty) {
                         hsm_has_skb32 = true;
                     }
                 }
@@ -207,8 +241,7 @@ fn inspect_struct_hygiene(
             }
         }
         if st_name == "HsmQuotaVault" && matches!(st.vis, Visibility::Public(_)) && !hsm_has_skb32 {
-            push_finding(
-                findings,
+            sink.push(
                 "level11_missing_secret_key_bytes_32",
                 line_of(st.ident.span()),
                 st_name,
@@ -223,7 +256,7 @@ fn inspect_impl_hygiene(
     skip_cfg_test: bool,
     exempt_keyed_ttl_locs: &mut HashSet<(usize, usize)>,
     pending_struct_exempts: &mut Vec<(String, (usize, usize))>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let self_ident = match imp.self_ty.as_ref() {
         Type::Path(tp) => tp.path.segments.last().map(|s| &s.ident),
@@ -240,8 +273,7 @@ fn inspect_impl_hygiene(
                 .is_some_and(|s| ident_eq_raw(&s.ident, "Drop"))
         {
             if self_ty == "HsmQuotaVault" {
-                push_finding(
-                    findings,
+                sink.push(
                     "level11_manual_drop_hsm_vault",
                     line_of(imp.impl_token.span),
                     self_ty,
@@ -254,8 +286,7 @@ fn inspect_impl_hygiene(
                             if let AstEvent::Expr(Expr::MethodCall(mc)) = bev
                                 && ident_eq_raw(&mc.method, "notify_space_available")
                             {
-                                push_finding(
-                                    findings,
+                                sink.push(
                                     "level12_drop_notify_space",
                                     line_of(mc.method.span()),
                                     "notify_space_available",
@@ -267,8 +298,7 @@ fn inspect_impl_hygiene(
                                     ident_eq_raw(&s.ident, "notify_space_available")
                                 })
                             {
-                                push_finding(
-                                    findings,
+                                sink.push(
                                     "level12_drop_notify_space",
                                     line_of(ep.span()),
                                     "notify_space_available",
@@ -313,8 +343,7 @@ fn inspect_impl_hygiene(
                         && ident_eq_raw(&f.sig.ident, "new")
                         && !matches!(f.vis, Visibility::Inherited)
                     {
-                        push_finding(
-                            findings,
+                        sink.push(
                             "level11_handle_pub_new",
                             line_of(f.sig.ident.span()),
                             self_ty,
@@ -327,8 +356,7 @@ fn inspect_impl_hygiene(
                 let has_prov = imp.items.iter().any(|item| {
                     matches!(item, ImplItem::Fn(f) if ident_eq_raw(&f.sig.ident, "provision") && matches!(f.vis, Visibility::Public(_)))
                 });
-                push_finding(
-                    findings,
+                sink.push(
                     if has_prov {
                         "level11_vault_has_provision"
                     } else {
@@ -348,20 +376,14 @@ fn inspect_fn_hygiene(
     block: &syn::Block,
     usize_consts: &HashMap<String, usize>,
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
-    check_sig_u8_8(sig, usize_consts, findings);
+    check_sig_u8_8(sig, usize_consts, sink);
     if ident_eq_raw(&sig.ident, "zeroize") {
-        push_finding(
-            findings,
-            "adhoc_zeroize_fn",
-            line_of(sig.ident.span()),
-            "zeroize".to_owned(),
-            String::new(),
-        );
+        sink.push("adhoc_zeroize_fn", line_of(sig.ident.span()), "zeroize", "");
     }
     if sig.asyncness.is_some() && ident_eq_raw(&sig.ident, "enqueue_wait_with_timeout") {
-        check_enqueue_wait_deadline(block, line_of(sig.ident.span()), skip_cfg_test, findings);
+        check_enqueue_wait_deadline(block, line_of(sig.ident.span()), skip_cfg_test, sink);
     }
 }
 
@@ -378,106 +400,97 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
     let mut pending_struct_exempts: Vec<(String, (usize, usize))> = Vec::new();
     let mut keyed_ttl_finding_locs: Vec<(usize, (usize, usize))> = Vec::new();
 
-    for attr in &file.attrs {
-        check_doc_attr_jwt_strict(attr, &mut findings);
-        if is_allow_unsafe_code_attr(attr) {
-            push_finding(
-                &mut findings,
-                "level12_slot_pool_regression",
-                line_of(attr.pound_token.span),
-                "allow(unsafe_code)".to_owned(),
-                "module_allow_unsafe".to_owned(),
-            );
-        }
-    }
-
-    let _ = walk_file_prunable(file, false, |ev, _| {
-        match ev {
-            AstEvent::Attribute(attr) => check_doc_attr_jwt_strict(attr, &mut findings),
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::ItemUse(u) => use_tree_renames_keyed_ttl(&u.tree, &mut findings),
-            AstEvent::ItemStruct(st) => inspect_struct_hygiene(
-                st,
-                &usize_consts,
-                &mut exempt_keyed_ttl_locs,
-                &mut webauthn_cred_structs,
-                &mut findings,
-            ),
-            AstEvent::ItemImpl(imp) => inspect_impl_hygiene(
-                imp,
-                skip_cfg_test,
-                &mut exempt_keyed_ttl_locs,
-                &mut pending_struct_exempts,
-                &mut findings,
-            ),
-            AstEvent::ItemFn(f) => inspect_fn_hygiene(
-                &f.sig,
-                &f.block,
-                &usize_consts,
-                skip_cfg_test,
-                &mut findings,
-            ),
-            AstEvent::ImplItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
-                }
-                inspect_fn_hygiene(
-                    &f.sig,
-                    &f.block,
-                    &usize_consts,
-                    skip_cfg_test,
-                    &mut findings,
+    {
+        let mut sink = FindingSink::new("level_hygiene", &mut findings);
+        for attr in &file.attrs {
+            check_doc_attr_jwt_strict(attr, &mut sink);
+            if is_allow_unsafe_code_attr(attr) {
+                sink.push(
+                    "level12_slot_pool_regression",
+                    line_of(attr.pound_token.span),
+                    "allow(unsafe_code)",
+                    "module_allow_unsafe",
                 );
             }
-            AstEvent::ItemType(t) => check_type_u8_8(&t.ty, &usize_consts, &mut findings),
-            AstEvent::ItemConst(c) => check_type_u8_8(&c.ty, &usize_consts, &mut findings),
-            AstEvent::ItemStatic(s) => check_type_u8_8(&s.ty, &usize_consts, &mut findings),
-            AstEvent::Stmt(Stmt::Local(loc)) => {
-                if let Pat::Type(pt) = &loc.pat {
-                    check_type_u8_8(&pt.ty, &usize_consts, &mut findings);
+        }
+
+        let _ = walk_file_prunable(file, false, |ev, _| {
+            match ev {
+                AstEvent::Attribute(attr) => check_doc_attr_jwt_strict(attr, &mut sink),
+                AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
+                    return WalkAction::SkipChildren;
                 }
-            }
-            AstEvent::Expr(Expr::Struct(es)) if !es.path.is_ident("Self") => {
-                let target_struct = es
-                    .path
-                    .segments
-                    .last()
-                    .map(|s| ident_to_owned_stripped(&s.ident));
-                for fv in &es.fields {
-                    if let syn::Member::Named(id) = &fv.member
-                        && ident_eq_raw(id, "credentials")
-                        && let Some((explicit, loc)) = is_webauthn_creds_ctor_expr(&fv.expr)
-                    {
-                        if explicit {
-                            exempt_keyed_ttl_locs.insert(loc);
-                        } else if let Some(ref st_name) = target_struct {
-                            pending_struct_exempts.push((st_name.to_owned(), loc));
+                AstEvent::ItemUse(u) => use_tree_renames_keyed_ttl(&u.tree, &mut sink),
+                AstEvent::ItemStruct(st) => inspect_struct_hygiene(
+                    st,
+                    &usize_consts,
+                    &mut exempt_keyed_ttl_locs,
+                    &mut webauthn_cred_structs,
+                    &mut sink,
+                ),
+                AstEvent::ItemImpl(imp) => inspect_impl_hygiene(
+                    imp,
+                    skip_cfg_test,
+                    &mut exempt_keyed_ttl_locs,
+                    &mut pending_struct_exempts,
+                    &mut sink,
+                ),
+                AstEvent::ItemFn(f) => {
+                    inspect_fn_hygiene(&f.sig, &f.block, &usize_consts, skip_cfg_test, &mut sink)
+                }
+                AstEvent::ImplItemFn(f) => {
+                    if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
+                        return WalkAction::SkipChildren;
+                    }
+                    inspect_fn_hygiene(&f.sig, &f.block, &usize_consts, skip_cfg_test, &mut sink);
+                }
+                AstEvent::ItemType(t) => check_type_u8_8(&t.ty, &usize_consts, &mut sink),
+                AstEvent::ItemConst(c) => check_type_u8_8(&c.ty, &usize_consts, &mut sink),
+                AstEvent::ItemStatic(s) => check_type_u8_8(&s.ty, &usize_consts, &mut sink),
+                AstEvent::Stmt(Stmt::Local(loc)) => {
+                    if let Pat::Type(pt) = &loc.pat {
+                        check_type_u8_8(&pt.ty, &usize_consts, &mut sink);
+                    }
+                }
+                AstEvent::Expr(Expr::Struct(es)) if !es.path.is_ident("Self") => {
+                    let target_struct = es
+                        .path
+                        .segments
+                        .last()
+                        .map(|s| ident_to_owned_stripped(&s.ident));
+                    for fv in &es.fields {
+                        if let syn::Member::Named(id) = &fv.member
+                            && ident_eq_raw(id, "credentials")
+                            && let Some((explicit, loc)) = is_webauthn_creds_ctor_expr(&fv.expr)
+                        {
+                            if explicit {
+                                exempt_keyed_ttl_locs.insert(loc);
+                            } else if let Some(ref st_name) = target_struct {
+                                pending_struct_exempts.push((st_name.to_owned(), loc));
+                            }
                         }
                     }
                 }
+                AstEvent::Path(p) => {
+                    check_path_hygiene(p, &col_aliases, &mut sink, &mut keyed_ttl_finding_locs)
+                }
+                AstEvent::Ident(id) => {
+                    with_stripped_ident(id, |name| {
+                        if name == "worker_scratch" || name == "copy_slot_into" {
+                            sink.push(
+                                "level12_slot_pool_regression",
+                                line_of(id.span()),
+                                name,
+                                name,
+                            );
+                        }
+                    });
+                }
+                _ => {}
             }
-            AstEvent::Path(p) => {
-                check_path_hygiene(p, &col_aliases, &mut findings, &mut keyed_ttl_finding_locs)
-            }
-            AstEvent::Ident(id) => {
-                with_stripped_ident(id, |name| {
-                    if name == "worker_scratch" || name == "copy_slot_into" {
-                        push_finding(
-                            &mut findings,
-                            "level12_slot_pool_regression",
-                            line_of(id.span()),
-                            name,
-                            name,
-                        );
-                    }
-                });
-            }
-            _ => {}
-        }
-        WalkAction::Continue
-    });
+            WalkAction::Continue
+        });
+    }
 
     for (struct_name, loc) in pending_struct_exempts {
         if webauthn_cred_structs.contains(&struct_name) {
@@ -495,7 +508,7 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
 fn check_path_hygiene(
     p: &Path,
     col_aliases: &HashSet<String>,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
     keyed_ttl_finding_locs: &mut Vec<(usize, (usize, usize))>,
 ) {
     let mut segs = p.segments.iter().peekable();
@@ -509,14 +522,8 @@ fn check_path_hygiene(
                 });
                 if has_generics || next_is_ctor {
                     let sp = seg.ident.span().start();
-                    let finding_idx = findings.len();
-                    push_finding(
-                        findings,
-                        "plain_keyed_ttl_store",
-                        line_of(seg.ident.span()),
-                        name,
-                        "",
-                    );
+                    let finding_idx = sink.len();
+                    sink.push("plain_keyed_ttl_store", line_of(seg.ident.span()), name, "");
                     keyed_ttl_finding_locs.push((finding_idx, (sp.line, sp.column)));
                 }
             }
@@ -525,16 +532,14 @@ fn check_path_hygiene(
             if is_std_col
                 && (matches!(seg.arguments, PathArguments::AngleBracketed(_)) || next_seg.is_some())
             {
-                push_finding(
-                    findings,
+                sink.push(
                     "unbounded_auth_collection",
                     line_of(seg.ident.span()),
                     name,
                     "std",
                 );
             } else if is_alias {
-                push_finding(
-                    findings,
+                sink.push(
                     "unbounded_auth_collection",
                     line_of(seg.ident.span()),
                     name,

@@ -55,10 +55,10 @@ mod unbounded_capacity;
 pub use anti_golfing::audit_anti_golfing;
 pub use api_guard_calls::audit_api_guard_calls;
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
-pub use auth_boundary::audit_auth_boundary;
+pub use auth_boundary::{AuthBoundaryRule, audit_auth_boundary};
 pub use canonical_ed25519::audit_canonical_ed25519_key;
 pub use clock_guards::audit_fail_closed_clock;
-pub use counter_guards::audit_monotonic_counter_arithmetic;
+pub use counter_guards::{MonotonicCounterRule, audit_monotonic_counter_arithmetic};
 pub use csp_policy::audit_csp_policy;
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
@@ -74,7 +74,7 @@ pub use extra_guards::{
     audit_primitive_policy_enums, audit_prod_panics, audit_stack_buf_zeroize,
     audit_ttl_store_hygiene,
 };
-pub use guard_hygiene_extra::audit_guard_hygiene_extra;
+pub use guard_hygiene_extra::{GuardHygieneExtraRule, audit_guard_hygiene_extra};
 pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};
 pub use level_hygiene::audit_level_hygiene;
 pub use level11_guards::{
@@ -84,9 +84,9 @@ pub use level11_guards::{
 pub use map_entry_lookup::audit_contains_key_before_insert;
 pub use monotonic_replay::audit_monotonic_replay;
 pub use non_clone_secret::audit_non_clone_secret;
-pub use parity_and_bounds::audit_parity_and_bounds;
+pub use parity_and_bounds::{ParityAndBoundsRule, audit_parity_and_bounds};
 pub use past_and_hygiene::{audit_hardcoded_past_and_router, audit_ttl_and_cookie_extra};
-pub use plaintext_and_ssrf::audit_plaintext_and_ssrf;
+pub use plaintext_and_ssrf::{PlaintextAndSsrfRule, audit_plaintext_and_ssrf};
 pub use primitive_facade::audit_primitive_facade;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
@@ -112,8 +112,53 @@ pub struct SecurityAuditFinding {
     pub detail: String,
 }
 
-pub(super) fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
+/// وعاء موحّد لإصدار نتائج التدقيق الأمني مرتبط باسم التدقيق (`audit`) وقائمة النتائج.
+pub struct FindingSink<'a> {
+    audit: &'static str,
+    out: &'a mut Vec<SecurityAuditFinding>,
+}
+
+impl<'a> FindingSink<'a> {
+    /// ينشئ وعاءً جديدًا مرتبطًا باسم التدقيق `audit` ومخزن النتائج `out`.
+    #[must_use]
+    pub fn new(audit: &'static str, out: &'a mut Vec<SecurityAuditFinding>) -> Self {
+        Self { audit, out }
+    }
+
+    /// يسجّل نتيجة تدقيق جديدة بضبط السطر الأدنى على 1 تلقائيًا.
+    pub fn push(
+        &mut self,
+        kind: &'static str,
+        line: usize,
+        item_name: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
+        self.out.push(SecurityAuditFinding {
+            audit: self.audit,
+            kind,
+            line: line.max(1),
+            item_name: item_name.into(),
+            detail: detail.into(),
+        });
+    }
+
+    /// يعيد اسم التدقيق المرتبط بهذا الوعاء.
+    #[must_use]
+    pub const fn audit(&self) -> &'static str {
+        self.audit
+    }
+
+    /// يعيد عدد النتائج المسجّلة حاليًا في المخزن.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    /// يعيد `true` إذا لم تُسجّل أي نتائج بعد في المخزن.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
 }
 
 pub(super) fn collect_concat_literals_cursor(
