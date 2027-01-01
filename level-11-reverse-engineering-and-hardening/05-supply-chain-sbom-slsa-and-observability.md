@@ -342,6 +342,7 @@ pub mod gate {
 انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة عند محاولة نشر حزمة ما زالت في حالة `gate::Pending`:
 
 ```rust
+// ❌ محاولة نشر حزمة لم تجتَز التحقق من إثبات مصدر SLSA بعد!
 mod gate {
     pub struct Pending(());
     pub struct Signed(());
@@ -352,7 +353,6 @@ mod gate {
     }
 }
 let pending = gate::pending();
-// ❌ محاولة نشر حزمة لم تجتَز التحقق من إثبات مصدر SLSA بعد!
 gate::publish(&pending); // E0308: mismatched types
 ```
 

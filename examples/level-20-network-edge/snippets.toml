@@ -502,3 +502,147 @@ needles = ["let streams = [(0u64, true, 512usize), (1u64, false, 1_024usize)];"]
 wrapper = "run_fn_return"
 return_expr = "deliverable"
 return_ty = "usize"
+
+[[snippet]]
+module = "l201_ipv4_doc_net"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["let host = Ipv4Addr::new(198, 51, 100, 42);", "println!(\"host={host} doc_net={in_test_net}\");"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, String) {"],
+  ["println!(\"host={host} doc_net={in_test_net}\");", "let out = format!(\"host={host} doc_net={in_test_net}\");\n    println!(\"{out}\");\n    (in_test_net, out)"],
+]
+
+[[snippet]]
+module = "l201_neighbor_cache_spoof"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["let mut neighbor_cache: HashMap<Ipv4Addr, ([u8; 6], bool)>", "gateway_spoof_rejected"]
+wrapper = "run_fn_return"
+return_expr = "(spoof_rejected, format!(\"gateway_spoof_rejected={spoof_rejected}\"))"
+return_ty = "(bool, String)"
+
+[[snippet]]
+module = "l201_eim_nat_binding"
+lesson = "01-ip-link-and-addressing.md"
+needles = ["let mut eim_bindings: HashMap<(Ipv4Addr, u16), u16>", "first={first_ext_port}"]
+wrapper = "run_fn_return"
+return_expr = "(first_ext_port, second_ext_port, format!(\"first={first_ext_port} second={second_ext_port} stable={}\", first_ext_port == second_ext_port))"
+return_ty = "(u16, u16, String)"
+
+[[snippet]]
+module = "l202_bgp_as_path_loop"
+lesson = "02-routing-dns-and-edge.md"
+needles = ["let our_asn = 65_100u32;", "println!(\"as_path_loop={has_loop}\");"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, String) {"],
+  ["println!(\"as_path_loop={has_loop}\");", "let out = format!(\"as_path_loop={has_loop}\");\n    println!(\"{out}\");\n    (has_loop, out)"],
+]
+
+[[snippet]]
+module = "l204_content_length_plus_reject"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["let raw_length = \"+42\";", "println!(\"raw={raw_length:?} parsed={parsed_length:?}\");"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (Option<u64>, String) {"],
+  ["println!(\"raw={raw_length:?} parsed={parsed_length:?}\");", "let out = format!(\"raw={raw_length:?} parsed={parsed_length:?}\");\n    println!(\"{out}\");\n    (parsed_length, out)"],
+]
+
+[[snippet]]
+module = "l204_outlier_ejection"
+lesson = "04-http-proxies-and-load-balancing.md"
+needles = ["let consecutive_5xx = 5u32;", "outlier_ejected={ejected}"]
+wrapper = "run_fn_return"
+return_expr = "(ejected, format!(\"outlier_ejected={ejected}\"))"
+return_ty = "(bool, String)"
+
+[[snippet]]
+module = "l205_tls_downgrade_sentinel"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["pub const TLS12_SENTINEL: [u8; 8]", "pub fn verify_downgrade("]
+auto_pub_crate = true
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, bool, Option<handshake::TlsVersion>, String) {"],
+  ["println!(\"blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}\");", "let out = format!(\"blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}\");\n    println!(\"{out}\");\n    (blocked_12, blocked_11, ok, out)"],
+]
+
+[[snippet]]
+module = "l205_tls_version_allowlist"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["let client_versions = [0xFAFAu16, 0x0304, 0x0303];", "negotiated_tls=0x{:04x}"]
+wrapper = "run_fn_return"
+return_expr = "(negotiated, format!(\"negotiated_tls=0x{:04x}\", negotiated.unwrap_or(0)))"
+return_ty = "(Option<u16>, String)"
+
+[[snippet]]
+module = "l205_alpn_negotiation"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["let offered_alpn = [\"h3\", \"h2\", \"http/1.1\"];", "alpn={negotiated:?}"]
+wrapper = "run_fn_return"
+return_expr = "(negotiated, format!(\"alpn={negotiated:?}\"))"
+return_ty = "(Option<&'static str>, String)"
+
+[[snippet]]
+module = "l205_mlkem768_client_hello_mtu"
+lesson = "05-tls-pqc-and-tunnels.md"
+needles = ["let mlkem768_share = 1_184usize;", "client_hello_bytes={client_hello_est}"]
+wrapper = "run_fn_return"
+return_expr = "(client_hello_est, splits_over_1500_mtu, format!(\"client_hello_bytes={client_hello_est} splits={splits_over_1500_mtu}\"))"
+return_ty = "(usize, bool, String)"
+
+[[snippet]]
+module = "l206_conntrack_reply_match"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["let outbound_flows = [(50_100u16, 443u16), (50_200, 53)];", "conntrack_reply_match={matched}"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, String) {"],
+  ["println!(\"conntrack_reply_match={matched}\");", "let out = format!(\"conntrack_reply_match={matched}\");\n    println!(\"{out}\");\n    (matched, out)"],
+]
+
+[[snippet]]
+module = "l206_egress_demo_policy"
+lesson = "06-zero-trust-firewall-waf-and-gateway.md"
+needles = ["fn evaluate_egress_demo(", "enum ConntrackPresence {"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let new_https = evaluate_egress_demo("
+
+[[snippet]]
+module = "l207_varint_300_encode"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["let mut value = 300u64;", "encoded=[0x{:02X}, 0x{:02X}]"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> ([u8; 2], String) {"],
+  ["println!(\"encoded=[0x{:02X}, 0x{:02X}]\", encoded[0], encoded[1]);", "let out = format!(\"encoded=[0x{:02X}, 0x{:02X}]\", encoded[0], encoded[1]);\n    println!(\"{out}\");\n    (encoded, out)"],
+]
+
+[[snippet]]
+module = "l207_protobuf_field_tag"
+lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
+needles = ["let field_number = 2u64;", "tag_hex=0x{tag:02x}"]
+wrapper = "run_fn_return"
+return_expr = "(tag, format!(\"tag_hex=0x{tag:02x} field={} wire={}\", tag >> 3, tag & 0x07))"
+return_ty = "(u64, String)"
+
+[[snippet]]
+module = "l208_idempotent_duplicate_skip"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["let processed_ids = [\"msg-101\", \"msg-102\"];", "skip_duplicate={duplicate}"]
+replacements = [
+  ["fn main() {", "pub(crate) fn run() -> (bool, String) {"],
+  ["println!(\"id={incoming_id} skip_duplicate={duplicate}\");", "let out = format!(\"id={incoming_id} skip_duplicate={duplicate}\");\n    println!(\"{out}\");\n    (duplicate, out)"],
+]
+
+[[snippet]]
+module = "l208_backoff_jitter"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["let base_ms = 200u64;", "let jitter_ms = 37u64;"]
+wrapper = "run_fn_return"
+return_expr = "(delay_with_jitter, format!(\"delay_ms={delay_with_jitter}\"))"
+return_ty = "(u64, String)"
+
+[[snippet]]
+module = "l208_s3_prefix_filter"
+lesson = "08-cloud-edge-queues-workflows-and-s3.md"
+needles = ["let keys = [\"logs/a.txt\", \"logs/b.txt\", \"releases/v1.bin\"];", "logs_prefix_count={count}"]
+wrapper = "run_fn_return"
+return_expr = "(count, format!(\"logs_prefix_count={count}\"))"
+return_ty = "(usize, String)"

@@ -232,6 +232,7 @@ println!("shell logged {} events", audit_log.len());
 عند تغليف ثابت التمثيل داخل وحدة مغلقة (`mod kernel`) بحقل داخلي خاص، يرفض المترجم أي محاولة خارجية لتجاوز بوابة `new` وبناء قائمة فارغة:
 
 ```rust
+// ❌ محاولة تجاوز بوابة الإنشاء وبناء النوع مباشرةً بقائمة فارغة!
 mod kernel {
     pub struct NonEmptyVec<T>(Vec<T>); // حقل خاص يحمي الثابت: !self.0.is_empty()
     impl<T> NonEmptyVec<T> {
@@ -241,7 +242,6 @@ mod kernel {
     }
 }
 
-// ❌ محاولة تجاوز بوابة الإنشاء وبناء النوع مباشرةً بقائمة فارغة!
 let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is private
 ```
 

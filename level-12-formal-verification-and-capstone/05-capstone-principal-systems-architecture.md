@@ -328,6 +328,7 @@ assert_eq!(next_step(Phase::Draining, 0, true), Phase::Stopped);
 عند فك ترميز إطار صفري النسخ (`BorrowedFrame<'_>`) داخل نطاق محلي ثم محاولة إخراجه بعد تحرير مخزن البايتات الأصلي `wire`، يتدخّل مدقّق الاستعارة لمنع الاستخدام بعد التحرير (`Use-After-Free`) وقت الترجمة:
 
 ```rust
+// ❌ إرجاع إطار صفري النسخ يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 struct BorrowedFrame<'a> {
     seq: u16,
     payload: &'a [u8],
@@ -336,7 +337,6 @@ fn decode_borrowed_frame(raw: &[u8]) -> Option<BorrowedFrame<'_>> {
     let payload = raw.get(6..)?;
     Some(BorrowedFrame { seq: u16::from_be_bytes([raw[2], raw[3]]), payload })
 }
-// ❌ إرجاع إطار صفري النسخ يستعير من مخزن شبكة محلي ينتهي عمره بنهاية النطاق
 let frame = {
     let wire = vec![b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
     decode_borrowed_frame(&wire).unwrap() // خطأ ترجمة E0597: `wire` does not live long enough
