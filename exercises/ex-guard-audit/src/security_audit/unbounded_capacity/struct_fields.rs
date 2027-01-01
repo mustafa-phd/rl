@@ -1,6 +1,6 @@
 //! تدقيق AST للهياكل ذات الحالة التي تحتوي على خرائط أو مجموعات أو طوابير غير محدودة السعة.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::ident_to_owned_stripped;
@@ -91,11 +91,8 @@ pub(super) fn audit_unbounded_struct_fields(
     opts: ItemWalkOptions,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let (mut structs, mut mut_structs, mut any_methods) = (
-        HashMap::<String, StructAuditInfo>::new(),
-        HashSet::<String>::new(),
-        HashSet::<String>::new(),
-    );
+    let mut structs: HashMap<String, StructAuditInfo> = HashMap::new();
+    let mut struct_methods: HashMap<String, bool> = HashMap::new();
     let skip_test = ctx.skip_cfg_test();
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Struct(s) if !(skip_test && ex_ast_core::ast::attrs_is_test_only(&s.attrs)) => {
@@ -133,55 +130,68 @@ pub(super) fn audit_unbounded_struct_fields(
             let Some(seg) = tp.path.segments.last() else {
                 return;
             };
-            let self_name = ident_to_owned_stripped(&seg.ident);
+            let (mut has_any, mut has_mut) = (false, false);
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !(skip_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                     && let Some(syn::FnArg::Receiver(r)) = m.sig.inputs.first()
                 {
-                    any_methods.insert(self_name.clone());
-                    if r.mutability.is_some() {
-                        mut_structs.insert(self_name.clone());
-                    }
+                    has_any = true;
+                    has_mut |= r.mutability.is_some();
                 }
+            }
+            if has_any {
+                struct_methods
+                    .entry(ident_to_owned_stripped(&seg.ident))
+                    .and_modify(|m| *m |= has_mut)
+                    .or_insert(has_mut);
             }
         }
         _ => {}
     });
-    let mut cell_bounded: HashMap<String, bool> = HashMap::new();
-    for (outer, info) in &structs {
-        if info.is_pub && any_methods.contains(outer) {
+    let mut entries: Vec<(String, StructAuditInfo)> = structs.into_iter().collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut cell_bounded: HashMap<&str, bool> = HashMap::new();
+    for (outer, info) in &entries {
+        if info.is_pub && struct_methods.contains_key(outer) {
             for inner in &info.cell_inners {
                 cell_bounded
-                    .entry(inner.clone())
+                    .entry(inner.as_str())
                     .and_modify(|b| *b |= info.has_bound)
                     .or_insert(info.has_bound);
             }
         }
     }
-    let mut names: Vec<&String> = structs.keys().collect();
-    names.sort();
-    for name in names {
-        let info = &structs[name];
-        if info.unbounded_fields.is_empty() || info.has_bound || name.ends_with("Scratch") {
-            continue;
-        }
-        if (info.is_pub && mut_structs.contains(name)) || cell_bounded.get(name) == Some(&false) {
-            let desc: Vec<String> = info
-                .unbounded_fields
-                .iter()
-                .map(|(f, c)| format!("`{f}: {c}`"))
-                .collect();
-            findings.push(SecurityAuditFinding {
-                audit: "unbounded_capacity",
-                kind: "unbounded_struct_collection",
-                line: info.line,
-                item_name: name.clone(),
-                detail: format!(
-                    "bounded-security-maps lint: stateful struct `{name}` has unbounded collection field(s) {} without a capacity bound field or bounded wrapper",
-                    desc.join(", ")
-                ),
-            });
-        }
+    let flagged_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (name, info))| {
+            let is_flagged = !info.unbounded_fields.is_empty()
+                && !info.has_bound
+                && !name.ends_with("Scratch")
+                && ((info.is_pub && struct_methods.get(name.as_str()) == Some(&true))
+                    || cell_bounded.get(name.as_str()) == Some(&false));
+            is_flagged.then_some(idx)
+        })
+        .collect();
+    drop(cell_bounded);
+    for idx in flagged_indices {
+        let (name, info) = &mut entries[idx];
+        let desc: Vec<String> = info
+            .unbounded_fields
+            .iter()
+            .map(|(f, c)| format!("`{f}: {c}`"))
+            .collect();
+        let detail = format!(
+            "bounded-security-maps lint: stateful struct `{name}` has unbounded collection field(s) {} without a capacity bound field or bounded wrapper",
+            desc.join(", ")
+        );
+        findings.push(SecurityAuditFinding {
+            audit: "unbounded_capacity",
+            kind: "unbounded_struct_collection",
+            line: info.line,
+            item_name: std::mem::take(name),
+            detail,
+        });
     }
 }

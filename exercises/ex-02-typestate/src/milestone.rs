@@ -101,7 +101,10 @@ pub enum DeployError {
     EmptyRollbackReason,
     DuplicateRelease(ReleaseId),
     /// تجاوز السقف الأقصى لعدد السجلّات أو البيئات داخل [`ReleaseLedger`] (فشل مغلق ضد `OOM DoS`).
-    CapacityExceeded { resource: &'static str, max: usize },
+    CapacityExceeded {
+        resource: &'static str,
+        max: usize,
+    },
 }
 
 /// معرّف إصدار موجب مضغوط بفجوة `NonZeroU64` (`size_of::<Option<ReleaseId>>() == 8`).

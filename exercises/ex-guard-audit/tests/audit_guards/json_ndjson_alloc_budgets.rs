@@ -5,7 +5,10 @@ use std::rc::Rc;
 
 use ex_guard_audit::batch_render::{BatchItemOutput, JsonFinding, render_batch_json};
 use ex_guard_audit::json_mini::{JsonValue, parse_json};
-use ex_guard_audit::{ParsedSource, audit_contains_key_before_insert};
+use ex_guard_audit::{
+    ParsedSource, audit_contains_key_before_insert, audit_non_clone_secret,
+    audit_ttl_store_hygiene, audit_unbounded_capacity,
+};
 use rl_alloc_counter::AllocDelta;
 
 use super::{ALLOC, audit_ctx};
@@ -159,4 +162,90 @@ pub(super) fn check_json_mini_and_ndjson_render_budgets() {
         }
     });
     assert_eq!(out, baseline);
+}
+
+pub(super) fn check_hotpath_zero_clone_audit_budgets() {
+    let sample = ParsedSource::parse(
+        r#"
+        use std::cell::RefCell;
+        use std::collections::{BTreeMap, HashMap, VecDeque};
+
+        struct InnerQueue {
+            waiters: VecDeque<u64>,
+        }
+
+        pub struct Coordinator {
+            state: RefCell<InnerQueue>,
+        }
+
+        impl Coordinator {
+            pub fn enqueue(&self, id: u64) {
+                self.state.borrow_mut().waiters.push_back(id);
+            }
+            pub fn count(&self) -> usize {
+                self.state.borrow().waiters.len()
+            }
+        }
+
+        pub struct UnboundedMap {
+            records: HashMap<String, u64>,
+        }
+
+        impl UnboundedMap {
+            pub fn get(&self, k: &str) -> Option<&u64> { self.records.get(k) }
+            pub fn insert(&mut self, k: String, v: u64) { self.records.insert(k, v); }
+            pub fn remove(&mut self, k: &str) { self.records.remove(k); }
+        }
+
+        #[derive(Clone, ZeroizeOnDrop)]
+        pub struct LeakySecret {
+            key: [u8; 32],
+        }
+
+        pub fn chained_ttl_unwrap() {
+            let s0 = KeyedTtlStore::try_new(8);
+            let s1 = s0;
+            let s2 = s1;
+            let _ = s2.unwrap();
+        }
+        "#,
+    )
+    .expect("parse hotpath zero-clone sample");
+
+    let unbounded = ALLOC.assert_max_allocs(
+        "audit_unbounded_capacity_hotpath",
+        AllocDelta::new(256, 32),
+        || audit_unbounded_capacity(&audit_ctx(&sample)),
+    );
+    assert!(
+        unbounded
+            .iter()
+            .any(|f| f.kind == "unbounded_struct_collection" && f.item_name == "InnerQueue")
+            && unbounded
+                .iter()
+                .any(|f| f.kind == "unbounded_struct_collection" && f.item_name == "UnboundedMap"),
+        "expected InnerQueue and UnboundedMap findings, got: {unbounded:?}"
+    );
+
+    let secrets = ALLOC.assert_max_allocs(
+        "audit_non_clone_secret_hotpath",
+        AllocDelta::new(128, 16),
+        || audit_non_clone_secret(&audit_ctx(&sample)),
+    );
+    assert!(
+        secrets
+            .iter()
+            .any(|f| f.kind == "non_clone_secret" && f.item_name == "LeakySecret"),
+        "expected LeakySecret finding, got: {secrets:?}"
+    );
+
+    let ttl = ALLOC.assert_max_allocs(
+        "audit_ttl_store_hygiene_chained_bindings",
+        AllocDelta::new(192, 24),
+        || audit_ttl_store_hygiene(&audit_ctx(&sample)),
+    );
+    assert!(
+        ttl.iter().any(|f| f.kind == "ttl_try_new_unwrap_expect"),
+        "expected ttl_try_new_unwrap_expect finding, got: {ttl:?}"
+    );
 }

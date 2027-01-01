@@ -34,8 +34,16 @@ fn flags_unbounded_pub_stateful_map_and_queue_structs() {
         .filter(|f| f.kind == "unbounded_struct_collection")
         .collect();
     assert_eq!(struct_findings.len(), 2, "findings: {struct_findings:?}");
-    assert!(struct_findings.iter().any(|f| f.item_name == "UnboundedLedger"));
-    assert!(struct_findings.iter().any(|f| f.item_name == "UnboundedQueue"));
+    assert!(
+        struct_findings
+            .iter()
+            .any(|f| f.item_name == "UnboundedLedger")
+    );
+    assert!(
+        struct_findings
+            .iter()
+            .any(|f| f.item_name == "UnboundedQueue")
+    );
 }
 
 #[test]

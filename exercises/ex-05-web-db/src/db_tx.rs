@@ -16,7 +16,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 
 /// السقف الافتراضي لعدد المعاملات النشطة في جدول أقفال [`LockCoordinator`] لمنع استنزاف الذاكرة (`OOM DoS`).
@@ -228,14 +228,17 @@ impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.coordinator.state.try_borrow_mut() {
             let _ = state.tx_locks.remove(&self.tx_id);
-            state.writer_queue.retain(|&id| id != self.tx_id);
+            let _ = state.queued_writers.remove(&self.tx_id);
             if state.reserved_writer == Some(self.tx_id) {
                 state.reserved_writer = None;
-                if let Some(next_writer) = state.writer_queue.pop_front() {
-                    state
-                        .tx_locks
-                        .insert(next_writer, TxLockState::ImmediateReserved);
-                    state.reserved_writer = Some(next_writer);
+                while let Some(next_writer) = state.writer_queue.pop_front() {
+                    if state.queued_writers.remove(&next_writer) {
+                        state
+                            .tx_locks
+                            .insert(next_writer, TxLockState::ImmediateReserved);
+                        state.reserved_writer = Some(next_writer);
+                        break;
+                    }
                 }
             }
         }
@@ -256,6 +259,7 @@ pub enum WriterLockOutcome<'a> {
 struct LockCoordinatorState {
     tx_locks: BTreeMap<u64, TxLockState>,
     writer_queue: VecDeque<u64>,
+    queued_writers: HashSet<u64>,
     reserved_writer: Option<u64>,
     max_active_txs: usize,
     max_waiting_writers: usize,
@@ -291,6 +295,7 @@ impl LockCoordinator {
             state: RefCell::new(LockCoordinatorState {
                 tx_locks: BTreeMap::new(),
                 writer_queue: VecDeque::new(),
+                queued_writers: HashSet::new(),
                 reserved_writer: None,
                 max_active_txs,
                 max_waiting_writers,
@@ -327,7 +332,7 @@ impl LockCoordinator {
 
     /// عدد معاملات `BEGIN IMMEDIATE` المصطفّة حاليًا في طابور انتظار قفل الكتابة (FIFO).
     pub fn waiting_writers(&self) -> usize {
-        self.state.borrow().writer_queue.len()
+        self.state.borrow().queued_writers.len()
     }
 
     /// مهلة الانتظار المضبوطة عبر `PRAGMA busy_timeout`.

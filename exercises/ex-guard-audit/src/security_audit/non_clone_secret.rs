@@ -244,14 +244,15 @@ pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             } else {
                 "manual `Drop` zeroization"
             };
+            let detail = format!(
+                "non-clone-secret lint: `{name}` derives or implements `Clone` while implementing {zeroize_desc}; duplicating secret-bearing types leaks unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
+            );
             findings.push(SecurityAuditFinding {
                 audit: "non_clone_secret",
                 kind: "non_clone_secret",
                 line: line.max(1),
-                item_name: name.clone(),
-                detail: format!(
-                    "non-clone-secret lint: `{name}` derives or implements `Clone` while implementing {zeroize_desc}; duplicating secret-bearing types leaks unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
-                ),
+                item_name: name,
+                detail,
             });
         }
     }

@@ -65,8 +65,20 @@ pub(super) fn block_invokes_param_reachably(
                             collect_pat_idents(&local.pat, &mut bound);
                             if expr_matches_param_ident(&init.expr, &active_names) {
                                 active_names.extend(bound);
-                            } else if !bound.is_empty() {
-                                active_names.retain(|name| !bound.iter().any(|b| b == name));
+                            } else {
+                                match bound.as_slice() {
+                                    [] => {}
+                                    [single] => active_names.retain(|name| name != single),
+                                    [first, second] => {
+                                        active_names.retain(|name| name != first && name != second)
+                                    }
+                                    many => {
+                                        let shadowed: std::collections::HashSet<&str> =
+                                            many.iter().map(String::as_str).collect();
+                                        active_names
+                                            .retain(|name| !shadowed.contains(name.as_str()));
+                                    }
+                                }
                             }
                         }
                         bind_local_const_bool(
