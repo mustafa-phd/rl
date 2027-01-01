@@ -16,29 +16,88 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// قناع البتات المسموح بها في حقل `flags` (البتات الدنيا `0..=3` فقط؛ البتات العليا `0xF0` محجوزة وتُرفض).
 pub const ALLOWED_FLAGS_MASK: u8 = 0x0F;
 
+/// طول الترويسة الثابت بالبايت: `[version: u8][flags: u8][len: u16 Big-Endian]`.
+pub const HEADER_LEN: usize = 4;
+
 /// السقف الأمني الأقصى لطول الحمولة بالبايتات (يُفحص قبل أي اقتطاع أو تخصيص).
 pub const MAX_PAYLOAD: u16 = 1024;
 
-/// ترويسة إطار ثنائي مؤطَّر بالطول بصيغة النقل (`Wire Format` — `4` بايتات):
+/// ترويسة إطار ثنائي مُتحقَّق منها بصيغة النقل (`Wire Format` — `4` بايتات):
 /// `[version: u8][flags: u8][len: u16 Big-Endian]`.
+///
+/// حقولها خاصة لمنع إنشاء ترويسات مزوَّرة تتجاوز [`PROTOCOL_VERSION`] أو قناع الأعلام
+/// [`ALLOWED_FLAGS_MASK`] أو سقف الحمولة [`MAX_PAYLOAD`]؛ لا تُنشأ إلا عبر
+/// [`Self::try_new`] أو [`Self::from_wire_bytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameHeader {
-    pub version: u8,
-    pub flags: u8,
-    pub len: u16,
+    version: u8,
+    flags: u8,
+    payload_len: u16,
+}
+
+impl FrameHeader {
+    /// ينشئ ترويسة إطار صالحة بعد التحقق من الإصدار والأعلام المسموح بها وسقف طول الحمولة.
+    pub fn try_new(version: u8, flags: u8, payload_len: u16) -> Result<Self, FrameError> {
+        if version != PROTOCOL_VERSION {
+            return Err(FrameError::UnsupportedVersion(version));
+        }
+        if flags & !ALLOWED_FLAGS_MASK != 0 {
+            return Err(FrameError::InvalidFlags(flags));
+        }
+        if payload_len > MAX_PAYLOAD {
+            return Err(FrameError::PayloadTooLarge(payload_len));
+        }
+        Ok(Self {
+            version,
+            flags,
+            payload_len,
+        })
+    }
+
+    /// يحلّل ترويسة خام بطول [`HEADER_LEN`] ويتحقق من جميع ثوابتها السلكية.
+    pub fn from_wire_bytes(
+        [version, flags, len_hi, len_lo]: [u8; HEADER_LEN],
+    ) -> Result<Self, FrameError> {
+        let payload_len = u16::from_be_bytes([len_hi, len_lo]);
+        Self::try_new(version, flags, payload_len)
+    }
+
+    /// يعيد رقم إصدار البروتوكول المُتحقَّق منه.
+    pub const fn version(self) -> u8 {
+        self.version
+    }
+
+    /// يعيد بتّات الأعلام المُتحقَّق منها.
+    pub const fn flags(self) -> u8 {
+        self.flags
+    }
+
+    /// يعيد طول الحمولة المُتحقَّق منه بالبايتات (`<= MAX_PAYLOAD`).
+    pub const fn payload_len(self) -> u16 {
+        self.payload_len
+    }
+
+    /// يرمّز الترويسة إلى بايتاتها السلكية بترتيب `Big-Endian`.
+    pub const fn to_bytes(self) -> [u8; HEADER_LEN] {
+        let [len_hi, len_lo] = self.payload_len.to_be_bytes();
+        [self.version, self.flags, len_hi, len_lo]
+    }
 }
 
 /// إطار محلَّل صفري النسخ يستعير حمولته مباشرةً من مخزن الاستقبال `'a`.
 ///
 /// حقوله خاصة لمنع إنشاء إطارات مزوَّرة تتجاوز فحص الإصدار أو السقف [`MAX_PAYLOAD`]
-/// أو تطابق `header.len` مع `payload.len()`؛ لا يُنشأ إلا عبر [`Self::new`] أو [`parse_bounded_frame`].
+/// أو تطابق `header.payload_len()` مع `payload.len()`؛ لا يُنشأ إلا عبر [`Self::new`] أو [`parse_bounded_frame`].
 ///
 /// ```compile_fail,E0451
-/// use ex_09_constant_time::{BoundedFrame, FrameHeader};
+/// use ex_09_constant_time::{BoundedFrame, FrameHeader, PROTOCOL_VERSION};
 ///
+/// let Ok(header) = FrameHeader::try_new(PROTOCOL_VERSION, 0, 0) else {
+///     return;
+/// };
 /// let _forged = BoundedFrame {
-///     header: FrameHeader { version: 99, flags: 0, len: 2048 },
-///     payload: &[],
+///     header,
+///     payload: b"extra",
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +115,10 @@ impl<'a> BoundedFrame<'a> {
         if header.flags & !ALLOWED_FLAGS_MASK != 0 {
             return Err(FrameError::InvalidFlags(header.flags));
         }
-        if header.len > MAX_PAYLOAD {
-            return Err(FrameError::PayloadTooLarge(header.len));
+        if header.payload_len > MAX_PAYLOAD {
+            return Err(FrameError::PayloadTooLarge(header.payload_len));
         }
-        if payload.len() != usize::from(header.len) {
+        if payload.len() != usize::from(header.payload_len) {
             return Err(FrameError::Truncated);
         }
         Ok(Self { header, payload })

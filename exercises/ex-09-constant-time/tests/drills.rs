@@ -12,11 +12,12 @@ fn drill_02_contract() -> DrillContract {
         .require_volatile_zeroize_fn("scrub_key_bytes", "buf")
         .sealed_typestate(
             &["Unverified", "Verified"],
-            None,
+            Some(("KeyState", "sealed::Sealed")),
             "KeyEnvelope",
             &["key_bytes", "binding_tag", "_state"],
             true,
         )
+        .require_owned_self_receiver("verify_binding")
         .require_zeroize_drop_impl("KeyEnvelope", "scrub_key_bytes")
         .require_tainted_ct_method(
             "KeyEnvelope",

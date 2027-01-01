@@ -24,19 +24,23 @@ pub mod key_gate {
         pub trait Sealed {}
     }
 
+    pub trait KeyState: sealed::Sealed {}
+
     pub struct Unverified(());
     pub struct Verified(());
 
     impl sealed::Sealed for Unverified {}
     impl sealed::Sealed for Verified {}
+    impl KeyState for Unverified {}
+    impl KeyState for Verified {}
 
-    pub struct KeyEnvelope<S: sealed::Sealed> {
+    pub struct KeyEnvelope<S: KeyState> {
         key_bytes: [u8; 32],
         binding_tag: u8,
         _state: PhantomData<fn() -> S>,
     }
 
-    impl<S: sealed::Sealed> Drop for KeyEnvelope<S> {
+    impl<S: KeyState> Drop for KeyEnvelope<S> {
         fn drop(&mut self) {
             super::scrub_key_bytes(&mut self.key_bytes);
         }
@@ -76,7 +80,7 @@ pub mod key_gate {
     }
 }
 
-pub use key_gate::{KeyEnvelope, Unverified, Verified};
+pub use key_gate::{KeyEnvelope, KeyState, Unverified, Verified};
 
 pub fn decrypt_with_verified(env: &KeyEnvelope<Verified>, ciphertext: &[u8]) -> Vec<u8> {
     let key = env.verified_key_material();

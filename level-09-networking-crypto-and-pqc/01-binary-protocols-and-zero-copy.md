@@ -193,7 +193,7 @@ println!(
 
 **لماذا يحمي هذا الترتيب وتعداد `ParseError` ثابت الأمان؟** تفصل `split_at_checked(4)` الترويسة أولًا فتعطي `ParseError::HeaderShort` لأي حزمة أقصر من 4 بايتات، ثم تفحص الإصدار (`BadVersion`) والأعلام المحجوزة (`ReservedFlags`) وسقف `MAX_PAYLOAD` (`1024` بايتًا عبر `PayloadOverLimit`) قبل اقتطاع الحمولة في `Frame` أو إرجاع `PayloadShort` بلا نسخ.
 
-وللاطلاع على تصميم `FrameHeader` الإنتاجي ذي الحقول الخاصة في المثال المرجعي، راجع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs).
+وللاطلاع على تصميم `FrameHeader` المحصَّن ذي الحقول الخاصة والمُنشئات المُتحقَّق منها ودوال القراءة `const fn` في المثال المرجعي وتمرين المختبر، راجع [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) و[`exercises/ex-09-constant-time/src/framing.rs`](../exercises/ex-09-constant-time/src/framing.rs).
 
 ### خطأ قريب (Near-Miss): إرجاع شريحة من مصفوفة محلية
 

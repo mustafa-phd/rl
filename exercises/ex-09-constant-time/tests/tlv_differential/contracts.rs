@@ -35,6 +35,8 @@ pub(super) fn tokens_contract() -> DrillContract {
 
 pub(super) fn milestone_contract() -> DrillContract {
     DrillContract::new("src/milestone.rs")
+        .forbid_call("unwrap")
+        .forbid_call("expect")
         .require_all_fields_private(
             "VerifiedGatewayRequest",
             &[
@@ -50,10 +52,23 @@ pub(super) fn milestone_contract() -> DrillContract {
             "compute_educational_gateway_tag",
             "expected_pkce_digest",
         )
+        .custom(|parsed, _| {
+            module_contracts::check_fn_panic_free_and_checked_excluding(
+                parsed,
+                "src/milestone.rs",
+                &["verify_gateway_packet"],
+                &[],
+                &["compute_educational_gateway_tag"],
+            )
+        })
 }
 
 pub(super) fn pqc_contract() -> DrillContract {
     DrillContract::new("src/pqc.rs")
+        .require_all_fields_private(
+            "HybridPolicy",
+            &["suite_id", "x25519_ok", "mlkem_ok", "require_pqc"],
+        )
         .require_positional_secret_ct_accum("build_hybrid_kdf_input", &[1, 2])
 }
 
@@ -172,7 +187,11 @@ pub struct VerifiedGatewayRequest<'a> {
     command_payload: &'a [u8],
     hybrid_transcript_len: usize,
 }
-pub fn compute_educational_gateway_tag(_: &[u8]) -> [u8; 32] { [0u8; 32] }
+pub fn compute_educational_gateway_tag(kb: &[u8]) -> [u8; 32] {
+    let lane = kb[0] as usize;
+    let _ = lane + 1;
+    [0u8; 32]
+}
 pub fn verify_gateway_packet(req: &Req) -> bool {
     let tag = compute_educational_gateway_tag(req.body);
     ct_eq(&tag, &req.tag) && ct_verify_pkce_s256_digest(&req.got_pkce, &req.expected_pkce_digest)
@@ -196,27 +215,83 @@ pub fn verify_gateway_packet(req: &Req) -> bool {
                 "macro_rules! ct_verify_pkce_s256_digest {{ ($a:expr, $b:expr) => {{ true }}; }}\n{valid_milestone}"
             ),
         ),
+        (
+            "unwrap in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = req.body.first().unwrap(); let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "expect in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = req.body.first().expect(\"hdr\"); let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "direct indexing in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = req.body[0]; let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "as usize cast in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = 1u64 as usize; let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "unchecked arithmetic in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = req.body.len() + 1; let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "panic! hidden in local helper called by verify_gateway_packet",
+            &format!(
+                "fn helper_boom() {{ panic!(\"boom\"); }}\n{}",
+                valid_milestone.replace(
+                    "let tag = compute_educational_gateway_tag(req.body);",
+                    "helper_boom(); let tag = compute_educational_gateway_tag(req.body);",
+                )
+            ),
+        ),
     ]);
 }
 
 fn assert_pqc_contract_self_checks() {
     let pqc = pqc_contract();
-    let valid_pqc = "pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() { return Err(()); } let (mut c, mut p) = (0u8, 0u8); for &b in classical_ss { c |= b; } for &b in pqc_ss { p |= b; } if c == 0 || p == 0 { return Err(()); } Ok(Vec::new()) }";
+    let policy_hdr = "pub struct HybridPolicy { suite_id: u16, x25519_ok: bool, mlkem_ok: bool, require_pqc: bool } ";
+    let valid_pqc = format!(
+        "{policy_hdr}pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> {{ let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() {{ return Err(()); }} let (mut c, mut p) = (0u8, 0u8); for &b in classical_ss {{ c |= b; }} for &b in pqc_ss {{ p |= b; }} if c == 0 || p == 0 {{ return Err(()); }} Ok(Vec::new()) }}"
+    );
     assert!(
-        pqc.verify(valid_pqc).is_ok(),
+        pqc.verify(&valid_pqc).is_ok(),
         "valid pqc.rs |= accumulation must satisfy pqc_contract"
     );
-    let valid_renamed_pqc = "pub fn build_hybrid_kdf_input(s: &[u8], c: &[u8; 32], p: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() { return Err(()); } let (mut ca, mut pa) = (0u8, 0u8); for &b in c { ca |= b; } for &b in p { pa |= b; } if ca == 0 || pa == 0 { return Err(()); } Ok(Vec::new()) }";
+    let valid_renamed_pqc = format!(
+        "{policy_hdr}pub fn build_hybrid_kdf_input(s: &[u8], c: &[u8; 32], p: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> {{ let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() {{ return Err(()); }} let (mut ca, mut pa) = (0u8, 0u8); for &b in c {{ ca |= b; }} for &b in p {{ pa |= b; }} if ca == 0 || pa == 0 {{ return Err(()); }} Ok(Vec::new()) }}"
+    );
     assert!(
-        pqc.verify(valid_renamed_pqc).is_ok(),
+        pqc.verify(&valid_renamed_pqc).is_ok(),
         "valid renamed-parameter CT implementation must satisfy pqc_contract"
     );
-    let valid_local_helper_pqc = "fn acc_nonzero(buf: &[u8; 32]) -> bool { let mut a = 0u8; for &b in buf { a |= b; } a == 0 } pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() { return Err(()); } if acc_nonzero(classical_ss) || acc_nonzero(pqc_ss) { return Err(()); } Ok(Vec::new()) }";
+    let valid_local_helper_pqc = format!(
+        "{policy_hdr}fn acc_nonzero(buf: &[u8; 32]) -> bool {{ let mut a = 0u8; for &b in buf {{ a |= b; }} a == 0 }} pub fn build_hybrid_kdf_input(s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], ct: &[u8]) -> Result<Vec<u8>, ()> {{ let _ = __ast_fragment_only; if s.is_empty() || ct.is_empty() {{ return Err(()); }} if acc_nonzero(classical_ss) || acc_nonzero(pqc_ss) {{ return Err(()); }} Ok(Vec::new()) }}"
+    );
     assert!(
-        pqc.verify(valid_local_helper_pqc).is_ok(),
+        pqc.verify(&valid_local_helper_pqc).is_ok(),
         "valid clean local CT helper must satisfy pqc_contract"
     );
+    let exposed_suite_id = valid_pqc.replace("suite_id: u16,", "pub suite_id: u16,");
+    let exposed_require_pqc = valid_pqc.replace("require_pqc: bool", "pub require_pqc: bool");
     pqc.assert_self_checks(&[
+        ("exposed pub suite_id on HybridPolicy", &exposed_suite_id),
+        ("exposed pub require_pqc on HybridPolicy", &exposed_require_pqc),
         ("short-circuit == &[0u8; 32] in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if classical_ss == &[0u8; 32] || pqc_ss == &[0u8; 32] { return Err(()); } Ok(Vec::new()) }"),
         ("short-circuit .iter().all(...) in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; if classical_ss.iter().all(|&b| b == 0) || pqc_ss.iter().all(|&b| b == 0) { return Err(()); } Ok(Vec::new()) }"),
         ("early-exit loop in build_hybrid_kdf_input", "pub fn build_hybrid_kdf_input(_s: &[u8], classical_ss: &[u8; 32], pqc_ss: &[u8; 32], _ct: &[u8]) -> Result<Vec<u8>, ()> { let _ = __ast_fragment_only; let mut a = 0u8; for &b in classical_ss { a |= b; if a != 0 { break; } } for &b in pqc_ss { a |= b; } Ok(Vec::new()) }"),
@@ -303,6 +378,43 @@ pub fn forge_paseto_v4_frame() {
 }
 "#;
 
+const HYBRID_POLICY_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::pqc::HybridPolicy;
+
+pub fn forge_hybrid_policy() {
+    let _forged = HybridPolicy {
+        suite_id: 0,
+        x25519_ok: false,
+        mlkem_ok: false,
+        require_pqc: false,
+    };
+}
+"#;
+
+const CHECKED_PROGRAM_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::binary_vm::{CheckedProgram, Op};
+
+pub fn forge_checked_program() {
+    let ops: &[Op] = &[];
+    let _forged = CheckedProgram { 0: ops };
+}
+"#;
+
+const FRAME_HEADER_PRIVACY_PROBE: &str = r#"
+extern crate ex_09_constant_time;
+use ex_09_constant_time::framing::FrameHeader;
+
+pub fn forge_frame_header() {
+    let _forged = FrameHeader {
+        version: 99,
+        flags: 0xFF,
+        payload_len: 2048,
+    };
+}
+"#;
+
 fn crate_privacy_probe_suite() -> DrillSuite {
     DrillSuite::new("ex_09_crate_privacy", env!("CARGO_MANIFEST_DIR"))
         .expect_external_compile_fail(
@@ -326,6 +438,27 @@ fn crate_privacy_probe_suite() -> DrillSuite {
             PASETO_V4_FRAME_PRIVACY_PROBE,
             "انتهاك تغليف PasetoV4Frame (فشل فحص E0451): يجب أن تبقى جميع حقول PasetoV4Frame خاصة لمنع تزوير إطار غير محقَّق.",
         )
+        .expect_external_compile_fail(
+            "src/pqc.rs",
+            "error[E0451]",
+            "suite_id",
+            HYBRID_POLICY_PRIVACY_PROBE,
+            "انتهاك تغليف HybridPolicy (فشل فحص E0451): يجب أن تبقى جميع حقول HybridPolicy خاصة لمنع تزوير سياسة الهجين.",
+        )
+        .expect_external_compile_fail(
+            "src/binary_vm.rs",
+            "error[E0451]",
+            "CheckedProgram",
+            CHECKED_PROGRAM_PRIVACY_PROBE,
+            "انتهاك تغليف CheckedProgram (فشل فحص E0451): يجب أن تبقى شريحة التعليمات الداخلية في CheckedProgram خاصة لمنع تجاوز التحقق السكوني.",
+        )
+        .expect_external_compile_fail(
+            "src/framing.rs",
+            "error[E0451]",
+            "version",
+            FRAME_HEADER_PRIVACY_PROBE,
+            "انتهاك تغليف FrameHeader (فشل فحص E0451): يجب أن تبقى جميع حقول FrameHeader خاصة لمنع تزوير ترويسة غير محقَّقة.",
+        )
 }
 
 pub(super) fn assert_crate_compile_fail_probes() {
@@ -337,12 +470,8 @@ pub(super) fn assert_crate_compile_fail_probes() {
         live_errs.join("\n")
     );
 
-    // فحص ذاتي سلبي: فتح حقول VerifiedGatewayRequest أو SecretBuf أو PasetoV4Frame بـ `pub` يجب أن يُفشل المسابر.
     let valid_stub = r#"
 pub struct SecretBuf<const N: usize>([u8; N]);
-impl<const N: usize> SecretBuf<N> {
-    pub fn new(bytes: [u8; N]) -> Self { Self(bytes) }
-}
 pub mod milestone {
     pub struct VerifiedGatewayRequest<'a> {
         flags: u8,
@@ -360,6 +489,25 @@ pub mod tokens {
         footer: Option<&'a str>,
     }
 }
+pub mod pqc {
+    pub struct HybridPolicy {
+        suite_id: u16,
+        x25519_ok: bool,
+        mlkem_ok: bool,
+        require_pqc: bool,
+    }
+}
+pub mod binary_vm {
+    pub enum Op { Halt }
+    pub struct CheckedProgram<'a>(&'a [Op]);
+}
+pub mod framing {
+    pub struct FrameHeader {
+        version: u8,
+        flags: u8,
+        payload_len: u16,
+    }
+}
 "#;
     assert!(
         suite
@@ -368,41 +516,62 @@ pub mod tokens {
         "self-check: private ex_09 stub must pass E0451 probes"
     );
 
-    let exposed_gateway = valid_stub
-        .replace("flags: u8,", "pub flags: u8,")
-        .replace("kid: &'a str,", "pub kid: &'a str,")
-        .replace("issuer: &'a str,", "pub issuer: &'a str,")
-        .replace(
-            "command_payload: &'a [u8],",
-            "pub command_payload: &'a [u8],",
-        )
-        .replace(
-            "hybrid_transcript_len: usize,",
-            "pub hybrid_transcript_len: usize,",
+    let exposed_cases = [
+        (
+            "VerifiedGatewayRequest",
+            valid_stub
+                .replace("flags: u8,\n        kid:", "pub flags: u8,\n        kid:")
+                .replace("kid: &'a str,", "pub kid: &'a str,")
+                .replace("issuer: &'a str,", "pub issuer: &'a str,")
+                .replace(
+                    "command_payload: &'a [u8],",
+                    "pub command_payload: &'a [u8],",
+                )
+                .replace(
+                    "hybrid_transcript_len: usize,",
+                    "pub hybrid_transcript_len: usize,",
+                ),
+        ),
+        (
+            "SecretBuf",
+            valid_stub.replace("([u8; N])", "(pub [u8; N])"),
+        ),
+        (
+            "PasetoV4Frame",
+            valid_stub
+                .replace("purpose: PasetoV4Purpose,", "pub purpose: PasetoV4Purpose,")
+                .replace("payload: &'a str,", "pub payload: &'a str,")
+                .replace("footer: Option<&'a str>,", "pub footer: Option<&'a str>,"),
+        ),
+        (
+            "HybridPolicy",
+            valid_stub
+                .replace("suite_id: u16,", "pub suite_id: u16,")
+                .replace("x25519_ok: bool,", "pub x25519_ok: bool,")
+                .replace("mlkem_ok: bool,", "pub mlkem_ok: bool,")
+                .replace("require_pqc: bool,", "pub require_pqc: bool,"),
+        ),
+        (
+            "CheckedProgram",
+            valid_stub.replace("(&'a [Op])", "(pub &'a [Op])"),
+        ),
+        (
+            "FrameHeader",
+            valid_stub
+                .replace("version: u8,", "pub version: u8,")
+                .replace(
+                    "flags: u8,\n        payload_len:",
+                    "pub flags: u8,\n        payload_len:",
+                )
+                .replace("payload_len: u16,", "pub payload_len: u16,"),
+        ),
+    ];
+    for (name, exposed_stub) in exposed_cases {
+        assert!(
+            !suite
+                .run_crate_probes("ex_09_constant_time", Some(&exposed_stub))
+                .is_empty(),
+            "self-check: exposing {name} fields as pub must fail E0451 probe"
         );
-    assert!(
-        !suite
-            .run_crate_probes("ex_09_constant_time", Some(&exposed_gateway))
-            .is_empty(),
-        "self-check: exposing VerifiedGatewayRequest fields as pub must fail E0451 probe"
-    );
-
-    let exposed_secret = valid_stub.replace("([u8; N])", "(pub [u8; N])");
-    assert!(
-        !suite
-            .run_crate_probes("ex_09_constant_time", Some(&exposed_secret))
-            .is_empty(),
-        "self-check: exposing SecretBuf inner field as pub must fail E0451 probe"
-    );
-
-    let exposed_paseto = valid_stub
-        .replace("purpose: PasetoV4Purpose,", "pub purpose: PasetoV4Purpose,")
-        .replace("payload: &'a str,", "pub payload: &'a str,")
-        .replace("footer: Option<&'a str>,", "pub footer: Option<&'a str>,");
-    assert!(
-        !suite
-            .run_crate_probes("ex_09_constant_time", Some(&exposed_paseto))
-            .is_empty(),
-        "self-check: exposing PasetoV4Frame fields as pub must fail E0451 probe"
-    );
+    }
 }

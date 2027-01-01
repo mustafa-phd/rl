@@ -14,7 +14,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from verifier.exercise_checks.companion_api_parity import (  # noqa: E402
     STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST,
-    STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST,
     check_starter_to_reference_api_parity,
 )
 
@@ -129,15 +128,11 @@ class StarterReferenceApiParityTests(unittest.TestCase):
         self.assertIn("starter-witness-visibility-parity", errs[0])
         self.assertIn("PolicyAuthority", errs[0])
 
-    def test_live_repo_levels_04_06_11_20_have_zero_drift_and_no_allowlist(self) -> None:
-        for prefix in ("level-04", "level-06", "level-11", "level-20"):
+    def test_live_repo_levels_04_06_09_11_20_have_zero_drift_and_no_allowlist(self) -> None:
+        for prefix in ("level-04", "level-06", "level-09", "level-11", "level-20"):
             self.assertFalse(
                 any(p == prefix for p, _, _ in STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST),
                 f"{prefix} must not have signature allowlist entries",
-            )
-            self.assertFalse(
-                any(p == prefix for p, _ in STARTER_REFERENCE_LEGACY_WITNESS_ALLOWLIST),
-                f"{prefix} must not have witness allowlist entries",
             )
 
         pairs = [
@@ -150,6 +145,11 @@ class StarterReferenceApiParityTests(unittest.TestCase):
                 "level-06-web-and-application-security",
                 "exercises/ex-06-web-security/src",
                 ["examples/level-06-web-security/src"],
+            ),
+            (
+                "level-09-networking-crypto-and-pqc",
+                "exercises/ex-09-constant-time/src",
+                ["examples/level-09-crypto-pqc/src"],
             ),
             (
                 "level-11-reverse-engineering-and-hardening",

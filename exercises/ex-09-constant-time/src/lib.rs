@@ -55,9 +55,9 @@ pub use binary_vm::{
     parse_elf64_magic_and_class, validate_elf64_program_headers,
 };
 pub use framing::{
-    ALLOWED_FLAGS_MASK, BoundedFrame, FrameError, FrameHeader, MAX_CONSECUTIVE_EMPTY_FRAMES,
-    MAX_PAYLOAD, MAX_QUIC_VARINT, PROTOCOL_VERSION, QuicVarintError, decode_quic_varint_canonical,
-    decode_quic_varint_raw, parse_bounded_frame, parse_frame_stream,
+    ALLOWED_FLAGS_MASK, BoundedFrame, FrameError, FrameHeader, HEADER_LEN,
+    MAX_CONSECUTIVE_EMPTY_FRAMES, MAX_PAYLOAD, MAX_QUIC_VARINT, PROTOCOL_VERSION, QuicVarintError,
+    decode_quic_varint_canonical, decode_quic_varint_raw, parse_bounded_frame, parse_frame_stream,
 };
 pub use fuzzing::{
     DenylistError, MAX_DENYLIST_ENTRIES, MAX_TLV_RECORDS, TlvError, TlvRecord, UnstructuredCursor,
