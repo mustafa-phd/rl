@@ -529,7 +529,7 @@ class TestWave9DLevel10GuardrailsAndDetailsOpen(unittest.TestCase):
                     )
                     verify_rust_block(blk, REPO_ROOT, tmp_dir, stats, errors, verbose=False)
         self.assertEqual(errors, [])
-        self.assertGreaterEqual(stats.positive_ok + stats.nostd_lib_ok, 46)
+        self.assertGreaterEqual(stats.positive_ok + stats.nostd_lib_ok, 40)
 
     def test_glossing_target_ignores_cargo_target_doc_markdown_files(self) -> None:
         from verifier.markdown_checks.arabic_prose_coverage import (

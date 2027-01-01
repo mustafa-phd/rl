@@ -298,4 +298,16 @@ fn mutation_lab_cast_guard_rejects_type_and_use_aliases() {
             "alias-aware cast guard must catch {label}"
         );
     }
+    let mut_ast = parsed_mutation_lab_source();
+    let verify_body = mut_ast
+        .fn_body("verify_record_parser")
+        .expect("يجب أن تبقى دالة verify_record_parser معرّفة في src/mutation_lab.rs");
+    assert!(
+        !verify_body.has_as_cast_to_in_source(&mut_ast, "usize")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "isize")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "*const")
+            && !verify_body.has_as_cast_to_in_source(&mut_ast, "*mut"),
+        "يُحظر تحويل عناوين مؤشرات الدوال داخل verify_record_parser"
+    );
+    crate::run_mutation_lab_suite();
 }

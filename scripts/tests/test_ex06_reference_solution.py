@@ -29,22 +29,31 @@ _CT_EQ_IMPL = """pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 _WEBAUTHN_TOTP_REF_TEMPLATE = """use super::{{MAX_TOTP_SKEW_STEPS, TotpError, TotpMaxSkew, WebAuthnError}};
 {ct_import}
-use std::collections::HashMap;
+use authority_primitives::{{
+    AuthorityHost, AuthorityScheme, HttpOrigin, OwnedAuthority, ValidatedAuthority,
+}};
+use secret_primitives::CtDigest32;
 use std::fmt;
+use token_primitives::CanonicalEd25519Key;
 use ttl_store::OverflowPolicy;
-use ttl_store::keyed::MonotonicKeyedTtlStore;
-use zeroize::{{ZeroizeOnDrop, Zeroizing}};
+use ttl_store::keyed::{{KeyedTtlStore, MonotonicKeyedTtlStore}};
+use zeroize::{{Zeroize, ZeroizeOnDrop, Zeroizing}};
 
 ttl_store::define_key_domains! {{
     pub(crate) TotpReplayDomain => b"ex06.modern_auth.totp_replay",
+    pub(crate) WebAuthnChallengeDomain => b"ex06.modern_auth.webauthn_challenge",
+    pub(crate) WebAuthnCredentialDomain => b"ex06.modern_auth.webauthn_credential",
 }}
 
 pub const DEFAULT_MAX_TOTP_REPLAY_ENTRIES: usize = 10_000;
+pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 10_000;
+pub const DEFAULT_MAX_CREDENTIALS: usize = 10_000;
+pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 300;
 pub const FLAG_UP: u8 = 0x01;
 pub const FLAG_UV: u8 = 0x04;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasskeySyncMode {{
+pub enum PasskeySyncState {{
     DeviceBound,
     Synced,
 }}
@@ -61,22 +70,40 @@ pub enum UserVerificationRequirement {{
     Required,
 }}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {{
     owner_user_id: u64,
+    #[zeroize(skip)]
+    public_key: CanonicalEd25519Key,
     last_sign_count: u32,
-    sync_mode: PasskeySyncMode,
+    #[zeroize(skip)]
+    sync_state: PasskeySyncState,
+    #[zeroize(skip)]
     status: PasskeyStatus,
 }}
 
 impl StoredPasskey {{
-    pub const fn new(owner_user_id: u64, last_sign_count: u32, sync_mode: PasskeySyncMode) -> Self {{
-        Self {{ owner_user_id, last_sign_count, sync_mode, status: PasskeyStatus::Active }}
+    pub fn try_new(
+        owner_user_id: u64,
+        public_key: [u8; 32],
+        last_sign_count: u32,
+        sync_state: PasskeySyncState,
+    ) -> Result<Self, WebAuthnError> {{
+        let public_key = CanonicalEd25519Key::try_from_bytes(&public_key)
+            .map_err(|_| WebAuthnError::InvalidPublicKey)?;
+        Ok(Self {{
+            owner_user_id,
+            public_key,
+            last_sign_count,
+            sync_state,
+            status: PasskeyStatus::Active,
+        }})
     }}
     pub const fn owner_user_id(&self) -> u64 {{ self.owner_user_id }}
+    pub const fn public_key(&self) -> &[u8; 32] {{ self.public_key.as_bytes() }}
     pub const fn last_sign_count(&self) -> u32 {{ self.last_sign_count }}
-    pub const fn sync_mode(&self) -> PasskeySyncMode {{ self.sync_mode }}
-    pub const fn is_synced_passkey(&self) -> bool {{ matches!(self.sync_mode, PasskeySyncMode::Synced) }}
+    pub const fn sync_state(&self) -> PasskeySyncState {{ self.sync_state }}
+    pub const fn is_synced_passkey(&self) -> bool {{ matches!(self.sync_state, PasskeySyncState::Synced) }}
     pub const fn status(&self) -> PasskeyStatus {{ self.status }}
     pub const fn is_frozen(&self) -> bool {{ matches!(self.status, PasskeyStatus::Frozen) }}
 }}
@@ -106,39 +133,98 @@ impl fmt::Debug for AssertionInput<'_> {{
     }}
 }}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool {{
+    match origin.origin_scheme() {{
+        AuthorityScheme::Https => true,
+        AuthorityScheme::Http => match origin.host() {{
+            AuthorityHost::DnsName(host) => {{
+                host.eq_ignore_ascii_case("localhost")
+                    || (host.len() > ".localhost".len()
+                        && host[host.len() - ".localhost".len()..]
+                            .eq_ignore_ascii_case(".localhost"))
+            }}
+            AuthorityHost::Ipv4(addr) => addr.is_loopback(),
+            AuthorityHost::Ipv6(addr) => addr.is_loopback(),
+        }},
+    }}
+}}
+
+#[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct PendingChallenge {{
     expected_user_id: u64,
+    #[zeroize(skip)]
     uv_requirement: UserVerificationRequirement,
 }}
 
+#[derive(ZeroizeOnDrop)]
 pub struct WebAuthnVerifier {{
-    expected_origin: String,
-    expected_rp_id_hash: [u8; 32],
-    pending_challenges: HashMap<String, PendingChallenge>,
-    credentials: HashMap<String, StoredPasskey>,
+    #[zeroize(skip)]
+    expected_origin: OwnedAuthority<HttpOrigin>,
+    expected_rp_id_hash: CtDigest32,
+    pending_challenges: MonotonicKeyedTtlStore<WebAuthnChallengeDomain, PendingChallenge>,
+    credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey>,
 }}
 
 impl fmt::Debug for WebAuthnVerifier {{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{
         f.debug_struct("WebAuthnVerifier")
             .field("expected_origin", &self.expected_origin)
-            .field("expected_rp_id_hash", &"[REDACTED]")
-            .field("pending_challenges", &"[REDACTED]")
-            .field("pending_challenges_count", &self.pending_challenges.len())
-            .field("credentials_count", &self.credentials.len())
+            .field("expected_rp_id_hash", &self.expected_rp_id_hash)
+            .field("pending_challenges", &self.pending_challenges)
+            .field("credentials", &self.credentials)
             .finish()
     }}
 }}
 
 impl WebAuthnVerifier {{
-    pub fn new(expected_origin: impl Into<String>, expected_rp_id_hash: [u8; 32]) -> Self {{
-        Self {{
-            expected_origin: expected_origin.into(),
+    pub fn try_new(
+        expected_origin: impl AsRef<str>,
+        expected_rp_id_hash: [u8; 32],
+    ) -> Result<Self, WebAuthnError> {{
+        Self::try_with_capacity(
+            expected_origin,
             expected_rp_id_hash,
-            pending_challenges: HashMap::new(),
-            credentials: HashMap::new(),
+            DEFAULT_MAX_PENDING_CHALLENGES,
+            DEFAULT_MAX_CREDENTIALS,
+        )
+    }}
+
+    pub fn try_with_capacity(
+        expected_origin: impl AsRef<str>,
+        expected_rp_id_hash: [u8; 32],
+        max_pending_challenges: usize,
+        max_credentials: usize,
+    ) -> Result<Self, WebAuthnError> {{
+        let expected_origin = OwnedAuthority::<HttpOrigin>::parse_origin(expected_origin.as_ref())
+            .map_err(|_| WebAuthnError::InvalidOrigin)?;
+        if !is_secure_webauthn_origin(expected_origin.as_validated()) {{
+            return Err(WebAuthnError::InvalidOrigin);
         }}
+        Ok(Self {{
+            expected_origin,
+            expected_rp_id_hash: CtDigest32::new(expected_rp_id_hash),
+            pending_challenges: MonotonicKeyedTtlStore::try_new(
+                max_pending_challenges,
+                OverflowPolicy::RejectOnFull,
+            )
+            .map_err(|_| WebAuthnError::RngUnavailable)?,
+            credentials: KeyedTtlStore::try_new(max_credentials, OverflowPolicy::RejectOnFull)
+                .map_err(|_| WebAuthnError::RngUnavailable)?,
+        }})
+    }}
+
+    pub fn expected_origin(&self) -> ValidatedAuthority<'_, HttpOrigin> {{
+        self.expected_origin.as_validated()
+    }}
+
+    ttl_store::delegate_monotonic_ttl_store! {{
+        watermark(self.pending_challenges);
+        prune_expired(self.pending_challenges as prune_expired_challenges);
+        len(self.pending_challenges as pending_challenges_len);
+    }}
+
+    pub fn credentials_len(&self) -> usize {{
+        self.credentials.len()
     }}
 
     pub fn register_credential(&mut self, cred_id: &str, key: StoredPasskey) -> Result<(), WebAuthnError> {{
@@ -149,7 +235,9 @@ impl WebAuthnVerifier {{
         if self.credentials.contains_key(trimmed) {{
             return Err(WebAuthnError::DuplicateCredential);
         }}
-        self.credentials.insert(trimmed.to_owned(), key);
+        self.credentials
+            .insert_permanent(trimmed, key)
+            .map_err(|_| WebAuthnError::CapacityExceeded)?;
         Ok(())
     }}
 
@@ -159,17 +247,41 @@ impl WebAuthnVerifier {{
         expected_user_id: u64,
         uv_requirement: UserVerificationRequirement,
     ) -> Result<(), WebAuthnError> {{
+        self.issue_challenge_at(
+            challenge,
+            expected_user_id,
+            uv_requirement,
+            1_000,
+            DEFAULT_CHALLENGE_TTL_SECS,
+        )
+    }}
+
+    pub fn issue_challenge_at(
+        &mut self,
+        challenge: &str,
+        expected_user_id: u64,
+        uv_requirement: UserVerificationRequirement,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), WebAuthnError> {{
         let trimmed = challenge.trim();
         if trimmed.is_empty() {{
             return Err(WebAuthnError::EmptyTokenOrParameter);
         }}
-        if self.pending_challenges.contains_key(trimmed) {{
+        let staged = self.pending_challenges.stage(now_unix);
+        let deadline = staged
+            .try_deadline(ttl_secs)
+            .map_err(|_| WebAuthnError::InvalidTtl)?;
+        if staged.contains_live(trimmed) {{
             return Err(WebAuthnError::DuplicateChallenge);
         }}
-        self.pending_challenges.insert(
-            trimmed.to_owned(),
-            PendingChallenge {{ expected_user_id, uv_requirement }},
-        );
+        staged
+            .commit_insert_deadline(
+                trimmed,
+                PendingChallenge {{ expected_user_id, uv_requirement }},
+                deadline,
+            )
+            .map_err(|_| WebAuthnError::CapacityExceeded)?;
         Ok(())
     }}
 
@@ -186,14 +298,27 @@ impl WebAuthnVerifier {{
     }}
 
     pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), WebAuthnError> {{
-        let pending = self
-            .pending_challenges
-            .remove(input.challenge)
-            .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
-        if input.origin != self.expected_origin {{
+        self.verify_assertion_at(input, 1_000)
+    }}
+
+    pub fn verify_assertion_at(
+        &mut self,
+        input: &AssertionInput<'_>,
+        now_unix: u64,
+    ) -> Result<(), WebAuthnError> {{
+        let staged = self.pending_challenges.stage(now_unix);
+        let pending = if staged.contains_live(input.challenge) {{
+            staged.commit_remove(input.challenge)
+        }} else {{
+            None
+        }}
+        .ok_or(WebAuthnError::UnknownOrReplayedChallenge)?;
+        let parsed_origin = ValidatedAuthority::<HttpOrigin>::parse_origin(input.origin)
+            .map_err(|_| WebAuthnError::OriginMismatch)?;
+        if parsed_origin != self.expected_origin.as_validated() {{
             return Err(WebAuthnError::OriginMismatch);
         }}
-        if !{ct_call}(&input.rp_id_hash, &self.expected_rp_id_hash) {{
+        if !{ct_call}(&input.rp_id_hash, self.expected_rp_id_hash.as_bytes()) {{
             return Err(WebAuthnError::RpIdHashMismatch);
         }}
         if (input.flags & FLAG_UP) == 0 {{
@@ -627,9 +752,11 @@ rust-version = "1.100.1"
 publish = false
 
 [dependencies]
+authority-primitives = {{ path = "{(REPO_ROOT / "examples/authority-primitives").as_posix()}" }}
 secret-primitives = {{ path = "{(REPO_ROOT / "examples/secret-primitives").as_posix()}", features = ["hmac-framing"] }}
 sha2 = {{ version = "0.11", features = ["zeroize"] }}
 subtle = "2.6"
+token-primitives = {{ path = "{(REPO_ROOT / "examples/token-primitives").as_posix()}" }}
 ttl-store = {{ path = "{(REPO_ROOT / "examples/ttl-store").as_posix()}", features = ["keyed"] }}
 zeroize = {{ version = "1.9", features = ["derive"] }}
 
@@ -741,7 +868,9 @@ class Ex06ReferenceSolutionRegressionTests(unittest.TestCase):
                         "--manifest-path",
                         str(dest / "Cargo.toml"),
                         "--lib",
+                        "--",
                         "modern_auth::tests_tokens",
+                        "modern_auth::tests_webauthn",
                     ],
                     cwd=dest,
                     env=env,

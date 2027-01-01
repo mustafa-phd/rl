@@ -291,6 +291,14 @@ fn test_secret_redaction() {
     assert_eq!(format!("{db_pass:?}"), "[REDACTED]");
     assert_eq!(format!("{db_pass}"), "[REDACTED]");
     assert_eq!(db_pass.expose_secret(), "pg_pass_9f8e7d");
+
+    let verifier = ConstantTimePasswordVerifier::new(api_key.expose_secret().as_str()).unwrap();
+    assert_eq!(
+        format!("{verifier:?}"),
+        "ConstantTimePasswordVerifier([REDACTED])"
+    );
+    assert!(verifier.verify_password(api_key.expose_secret()));
+    assert!(!verifier.verify_password(db_pass.expose_secret()));
 }
 
 #[test]
