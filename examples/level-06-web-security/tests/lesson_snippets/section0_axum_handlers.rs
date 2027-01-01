@@ -545,37 +545,55 @@ async fn section0_l66_safe_route_gate_blocks_encoded_metrics_and_allows_health()
     assert_eq!(response_text(ok_resp).await, "healthy");
 }
 
-#[tokio::test]
-async fn section0_l67_safe_tenant_gate_fails_closed_on_missing_zero_or_invalid() {
-    let app = Router::new().route("/tenant-data", get(l67_safe_tenant_gate::safe_tenant_gate));
+fn sign_l67_tenant_token(signing_key: &[u8; 32], raw_tenant_id: &str) -> String {
+    use hmac::{KeyInit, Mac};
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(signing_key).expect("32-byte key");
+    mac.update(l67_safe_tenant_gate::TOKEN_DOMAIN);
+    mac.update(raw_tenant_id.as_bytes());
+    let hex: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("Bearer {raw_tenant_id}:{hex}")
+}
 
-    for bad_tenant in [None, Some("0"), Some("-1"), Some("abc")] {
+#[tokio::test]
+async fn section0_l67_safe_tenant_gate_authenticates_hmac_bearer_and_rejects_forged_or_zero() {
+    let key = *b"demo-tenant-hmac-signing-key-32b";
+    let app = Router::new()
+        .route("/tenant-data", get(l67_safe_tenant_gate::safe_tenant_gate))
+        .with_state(Arc::new(l67_safe_tenant_gate::AuthState::new(key)));
+
+    let signed_zero = sign_l67_tenant_token(&key, "0");
+    let wrong_key = sign_l67_tenant_token(b"wrong-tenant-hmac-signing-key-32", "7");
+    let forged = format!("Bearer 7:{}", "00".repeat(32));
+    for case in [
+        None,
+        Some(("x-tenant-id", "0")),
+        Some(("x-tenant-id", "7")),
+        Some(("authorization", "Basic dXNlcjpwYXNz")),
+        Some(("authorization", "Bearer not-a-token")),
+        Some(("authorization", forged.as_str())),
+        Some(("authorization", wrong_key.as_str())),
+        Some(("authorization", signed_zero.as_str())),
+    ] {
         let mut req = Request::builder().uri("/tenant-data");
-        if let Some(value) = bad_tenant {
-            req = req.header("x-tenant-id", value);
+        if let Some((name, val)) = case {
+            req = req.header(name, val);
         }
-        let resp = app
-            .clone()
-            .oneshot(req.body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "safe_tenant_gate must fail closed for {bad_tenant:?}"
-        );
+        let body = req.body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(body).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    let ok_resp = app
-        .oneshot(
-            Request::builder()
-                .uri("/tenant-data")
-                .header("x-tenant-id", "7")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    let ok_req = Request::builder()
+        .uri("/tenant-data")
+        .header(header::AUTHORIZATION, sign_l67_tenant_token(&key, "7"))
+        .body(Body::empty())
         .unwrap();
+    let ok_resp = app.oneshot(ok_req).await.unwrap();
     assert_eq!(ok_resp.status(), StatusCode::OK);
     assert_eq!(response_text(ok_resp).await, "authorized tenant=7");
 }

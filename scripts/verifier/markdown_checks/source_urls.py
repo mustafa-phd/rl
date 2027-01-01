@@ -32,6 +32,50 @@ from verifier.snapshot import (
 from .cross_level_topic import format_level_label
 
 
+_CVE_IDENTIFIER_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
+_HTTPS_MARKDOWN_LINK_CAPTURE_RE = re.compile(r"\[([^\]]+)\]\((https://[^)\s]+)\)")
+_LEGACY_UNCITED_CVE_ALLOWLIST: Dict[str, frozenset[str]] = {
+    "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md": frozenset(
+        {"CVE-2024-24576"}
+    ),
+    "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md": frozenset(
+        {"CVE-2022-40982"}
+    ),
+}
+
+
+def _verify_uncited_cves(
+    rel: pathlib.PurePosixPath,
+    prose_lines: List[Tuple[int, str]],
+    errors: List[str],
+) -> None:
+    """Require every `CVE-YYYY-NNNNN` referenced in lesson prose to appear in a clickable
+    `https://` NVD or advisory link inside `**المصادر:**`."""
+    if not is_course_lesson_path(rel):
+        return
+    body_cves: Dict[str, int] = {}
+    cited_cves: Set[str] = set()
+    for line_no, line in prose_lines:
+        if "**المصادر:**" in line:
+            sources_segment = line.split("**المصادر:**", 1)[1].split("|", 1)[0]
+            for label, url in _HTTPS_MARKDOWN_LINK_CAPTURE_RE.findall(sources_segment):
+                for match in _CVE_IDENTIFIER_RE.findall(f"{label} {url}"):
+                    cited_cves.add(match.upper())
+            continue
+        for match in _CVE_IDENTIFIER_RE.findall(line):
+            body_cves.setdefault(match.upper(), line_no)
+    if not body_cves:
+        return
+    allowlisted = _LEGACY_UNCITED_CVE_ALLOWLIST.get(rel.as_posix(), frozenset())
+    for cve_id, first_line_no in sorted(body_cves.items()):
+        if cve_id in cited_cves or cve_id in allowlisted:
+            continue
+        errors.append(
+            f"{rel}:{first_line_no}: uncited-cve lint: `{cve_id}` is referenced in lesson prose "
+            "without a clickable `https://` NVD or advisory link in `**المصادر:**`"
+        )
+
+
 def verify_source_urls(
     file_path: pathlib.Path,
     text: str,
@@ -72,6 +116,7 @@ def verify_source_urls(
                     f"{DEFAULT_MAX_UNLINKED_SOURCE_CHARS} chars; convert plain-text references into "
                     "clickable https:// Markdown links"
                 )
+    _verify_uncited_cves(rel, prose_lines, errors)
 
 
 def describe_exclusion_scope(rel: pathlib.Path) -> str:

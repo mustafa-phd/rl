@@ -11,6 +11,7 @@ const L65B_ORDER_FLOW_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l65b_o
 const L65B_ATOMIC_DEBIT_SRC: &str =
     include_str!(concat!(env!("OUT_DIR"), "/l65b_try_atomic_debit.rs"));
 const L65B_CHECKOUT_SRC: &str = include_str!(concat!(env!("OUT_DIR"), "/l65b_checkout.rs"));
+const L65B_CHECKOUT_RAW: &str = include_str!(concat!(env!("OUT_DIR"), "/l65b_checkout_raw.rs"));
 
 #[test]
 fn l65b_cache_poisoning_query_and_csv_invariants() {
@@ -186,43 +187,46 @@ fn l65b_atomic_debit_order_flow_and_checkout_invariants() {
     );
 
     assert!(L65B_CHECKOUT_SRC.contains("u128::from"));
+    assert!(L65B_CHECKOUT_SRC.contains("checked_sub"));
     l65b_checkout::run();
-    let mut big = l65b_checkout::Checkout {
-        subtotal_cents: u64::MAX,
-        discount: None,
-    };
+    let mut big = l65b_checkout::billing::Checkout::new(u64::MAX);
     assert!(
-        big.apply_discount(l65b_checkout::AppliedDiscount::Percent(51))
+        big.apply_discount(l65b_checkout::billing::AppliedDiscount::Percent(51))
             .is_err()
     );
     assert!(
-        big.apply_discount(l65b_checkout::AppliedDiscount::Percent(50))
+        big.apply_discount(l65b_checkout::billing::AppliedDiscount::Percent(50))
             .is_ok()
     );
     assert!(
-        big.apply_discount(l65b_checkout::AppliedDiscount::Percent(10))
+        big.apply_discount(l65b_checkout::billing::AppliedDiscount::Percent(10))
             .is_err()
     );
     let expected = u64::MAX - ((u128::from(u64::MAX) * 50) / 100) as u64;
     assert_eq!(big.payable_cents(), expected);
 
-    let mut loyalty = l65b_checkout::Checkout {
-        subtotal_cents: 10_000,
-        discount: None,
-    };
+    let mut loyalty = l65b_checkout::billing::Checkout::new(10_000);
     assert_eq!(
-        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(10_000)),
-        Err(l65b_checkout::DiscountError::DiscountCapExceeded)
+        loyalty.apply_discount(l65b_checkout::billing::AppliedDiscount::LoyaltyCents(
+            10_000
+        )),
+        Err(l65b_checkout::billing::DiscountError::DiscountCapExceeded)
     );
     assert_eq!(
-        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(5_001)),
-        Err(l65b_checkout::DiscountError::DiscountCapExceeded)
+        loyalty.apply_discount(l65b_checkout::billing::AppliedDiscount::LoyaltyCents(5_001)),
+        Err(l65b_checkout::billing::DiscountError::DiscountCapExceeded)
     );
     assert_eq!(
-        loyalty.apply_discount(l65b_checkout::AppliedDiscount::LoyaltyCents(5_000)),
+        loyalty.apply_discount(l65b_checkout::billing::AppliedDiscount::LoyaltyCents(5_000)),
         Ok(())
     );
     assert_eq!(loyalty.payable_cents(), 5_000);
+    rl_snippet_harness::assert_std_snippet_compile_fails(
+        "l65b_forge_checkout",
+        L65B_CHECKOUT_RAW,
+        r#"let _forged = billing::Checkout { subtotal_cents: 10_000, discount: Some(billing::AppliedDiscount::Percent(99)) };"#,
+        Some("E0451"),
+    );
 
     l65b_coupon_ledger::run();
     let mut l = l65b_coupon_ledger::CouponLedger::new(1);

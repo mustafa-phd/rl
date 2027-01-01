@@ -316,6 +316,18 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         scope=SCOPE_MARKDOWN_PROSE,
     ),
     ContextAwareCalqueRule(
+        name="tenant-bleed-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?نزيف\s+(?:ال)?مست[أا]جر(?:ين)?(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "literal tenant-bleed calque `نزيف المستأجر`; use natural Arabic "
+            "`تسرّب بيانات المستأجر` / `تسرّب بين المستأجرين` instead"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
+    ),
+    ContextAwareCalqueRule(
         name="tatweel-backtick-hybrid",
         pattern=re.compile(
             r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل)ـ+\s*`[^`]*[A-Za-z][^`]*`"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Set, Tuple
-from verifier.core import find_matching_paren_end, has_test_attribute
+from verifier.core import collect_markdown_files, find_matching_paren_end, has_test_attribute
 from verifier.rust_audit import (
     RustSymbolIndex,
     audit_ast_checks_via_audit,
@@ -14,11 +14,27 @@ from verifier.rust_audit import (
     get_rust_symbol_index,
     is_structural_only_rs_file,
     lex_rust2024_via_audit,
+    strip_line_comments,
     symbol_index_via_audit,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import (
+    ParsedMarkdownDoc,
+    RUST_WORKSPACE_ROOTS,
+    get_parsed_markdown_doc,
+    is_course_lesson_path,
+    snapshot_is_dir,
+    snapshot_is_file,
+    snapshot_iter_rs_entries,
+    snapshot_iterdir,
+    snapshot_read_text,
+    snapshot_rel_posix,
+)
 
-from .constant_time_helper import _mask_cfg_test_using_audit, _strip_rust_file_exemptions
+from .constant_time_helper import (
+    _mask_cfg_test_using_audit,
+    _strip_rust_file_exemptions,
+    is_vulnerable_demo_block,
+)
 
 
 def verify_from_request_parts_raw_header_guardrails(
@@ -216,6 +232,8 @@ def verify_stack_buf_and_zeroization_guardrails(
                                     "`core::ptr::write_volatile` or `zeroize::Zeroize` instead"
                                 )
 
+    verify_positive_handler_raw_auth_header_guardrails(repo_root, errors)
+
 
 _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
     "examples/level-11-security/src/policy/provenance/codec.rs",
@@ -338,3 +356,87 @@ _TTL_STORE_DUP_HMAC_FNS: frozenset[str] = frozenset(
         "compute_hs256_mac_framed",
     }
 )
+
+_RAW_AUTH_HEADER_LIT_RE = re.compile(r'"(x-tenant-id|x-user-id|x-role)"', re.IGNORECASE)
+_AXUM_HANDLER_CONTEXT_RE = re.compile(
+    r"\b(?:axum::|HeaderMap|FromRequestParts|async\s+fn\s+[A-Za-z_]\w*)"
+)
+_CRYPTO_AUTH_VERIFY_RE = re.compile(
+    r"\b(?:verify_slice|HmacSha256|Hmac<|authenticate(?:_at)?|AuthIssuer|verify_token|verify_mac)\b"
+)
+_VULNERABLE_SECTION_HEADING_RE = re.compile(
+    r"(?:Vulnerable\s+Server|الخادم\s+المُ?صاب|Near-Miss)",
+    re.IGNORECASE,
+)
+
+
+def _nearest_heading_for_line(
+    non_fenced_lines: Tuple[Tuple[int, str], ...],
+    target_line: int,
+) -> str:
+    heading = ""
+    for line_no, raw_line in non_fenced_lines:
+        if line_no >= target_line:
+            break
+        stripped = raw_line.strip()
+        if stripped.startswith("#"):
+            heading = stripped
+    return heading
+
+
+def verify_markdown_positive_handler_raw_auth_headers(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Reject non-vulnerable Axum lesson handlers that trust raw `x-tenant-id`, `x-user-id`,
+    or `x-role` headers without cryptographic verification."""
+    if not _RAW_AUTH_HEADER_LIT_RE.search(text):
+        return
+    rel = pathlib.PurePosixPath(rel_posix or snapshot_rel_posix(file_path, repo_root))
+    if not is_course_lesson_path(rel):
+        return
+    parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
+    for block in parsed.rust_blocks:
+        if is_vulnerable_demo_block(block):
+            continue
+        heading = _nearest_heading_for_line(parsed.non_fenced_lines, block.line_no)
+        if _VULNERABLE_SECTION_HEADING_RE.search(heading):
+            continue
+        code = strip_line_comments(block.body)
+        header_match = _RAW_AUTH_HEADER_LIT_RE.search(code)
+        if header_match is None:
+            continue
+        if not _AXUM_HANDLER_CONTEXT_RE.search(code):
+            continue
+        if _CRYPTO_AUTH_VERIFY_RE.search(code):
+            continue
+        header_name = header_match.group(1).lower()
+        errors.append(
+            f"{rel.as_posix()}:{block.line_no}: positive-handler-raw-auth-header lint: "
+            f"non-vulnerable Axum handler trusts raw `{header_name}` header without cryptographic "
+            "verification; authenticate identity via a signed token/session in `FromRequestParts`"
+        )
+
+
+def verify_positive_handler_raw_auth_header_guardrails(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Scan all course lessons for positive Axum handlers trusting raw auth identity headers."""
+    _, lesson_files = collect_markdown_files(repo_root)
+    for md_file in lesson_files:
+        text = snapshot_read_text(md_file)
+        if not _RAW_AUTH_HEADER_LIT_RE.search(text):
+            continue
+        verify_markdown_positive_handler_raw_auth_headers(
+            md_file,
+            text,
+            repo_root,
+            errors,
+            doc=get_parsed_markdown_doc(md_file, text),
+        )

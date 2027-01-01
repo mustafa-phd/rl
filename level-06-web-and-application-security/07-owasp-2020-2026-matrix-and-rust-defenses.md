@@ -52,41 +52,78 @@ curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
 # LEAKED tenant=1 billing_iban=DE89370400440532013000
 ```
 
-### الإصلاح المعماري في `Axum` (`Fail-Closed`)
+### الإصلاح المعماري في `Axum` (`Fail-Closed` ومصادقة الهوية)
 
-نستبدل `.unwrap_or(1)` بـ `Result<String, StatusCode>` مع `.ok_or(StatusCode::FORBIDDEN)?` فيُغلق الباب تلقائيًا أمام أي مدخل مفقود أو صفري أو تالف:
+لا يكفي استبدال `.unwrap_or(1)` بإرجاع خطأ مع إبقاء الثقة بترويسة `X-Tenant-Id` خام يكتبها العميل؛ بل نُغلق الخطيئتين معًا عبر مستخرج **`VerifiedTenant`** الذي يطبّق `FromRequestParts`، فيتحقّق من رمز `Authorization: Bearer <tenant_id>:<hex_mac>` الموقَّع باستخدام **رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)** (`HMAC-SHA256`) ومقارنة ثابتة الزمن (`verify_slice`) مع رفض `0` عبر `NonZeroU64` بفشل مغلق (`401 Unauthorized`) قبل دخول المعالج:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
-
-async fn safe_tenant_gate(headers: HeaderMap) -> Result<String, StatusCode> {
-    let tenant_id = headers
-        .get("x-tenant-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .filter(|&id| id > 0)
-        .ok_or(StatusCode::FORBIDDEN)?;
-    Ok(format!("authorized tenant={tenant_id}"))
+// [خارجي: يتطلب axum = "0.8" و hmac = "0.13" و sha2 = "0.11" و tokio = "1"]
+use std::{num::NonZeroU64, sync::Arc};
+use axum::http::{StatusCode, header, request::Parts};
+use axum::{Router, extract::FromRequestParts, routing::get};
+use hmac::{KeyInit, Mac};
+type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+const TOKEN_DOMAIN: &[u8] = b"tenant-gate-v1\0";
+struct AuthState {
+    signing_key: [u8; 32],
 }
-
+impl AuthState {
+    const fn new(signing_key: [u8; 32]) -> Self {
+        Self { signing_key }
+    }
+}
+struct VerifiedTenant {
+    tenant_id: NonZeroU64,
+}
+impl FromRequestParts<Arc<AuthState>> for VerifiedTenant {
+    type Rejection = StatusCode;
+    async fn from_request_parts(
+        parts: &mut Parts, state: &Arc<AuthState>,
+    ) -> Result<Self, Self::Rejection> {
+        let unauth = StatusCode::UNAUTHORIZED;
+        let token = parts.headers.get(header::AUTHORIZATION).and_then(|val| val.to_str().ok())
+            .and_then(|hdr| hdr.strip_prefix("Bearer ")).ok_or(unauth)?;
+        let (raw_tenant_id, hex_tag) = token.rsplit_once(':').ok_or(unauth)?;
+        if hex_tag.len() != 64 || !hex_tag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(unauth);
+        }
+        let mut provided_tag = [0u8; 32];
+        for (idx, slot) in provided_tag.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&hex_tag[idx * 2..idx * 2 + 2], 16).map_err(|_| unauth)?;
+        }
+        let mut mac = HmacSha256::new_from_slice(&state.signing_key).map_err(|_| unauth)?;
+        mac.update(TOKEN_DOMAIN);
+        mac.update(raw_tenant_id.as_bytes());
+        mac.verify_slice(&provided_tag).map_err(|_| unauth)?;
+        let tenant_id = raw_tenant_id.parse::<NonZeroU64>().map_err(|_| unauth)?;
+        Ok(Self { tenant_id })
+    }
+}
+async fn safe_tenant_gate(tenant: VerifiedTenant) -> String {
+    format!("authorized tenant={}", tenant.tenant_id)
+}
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/tenant-data", get(safe_tenant_gate));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(listener, app).await
+    let state = Arc::new(AuthState::new(*b"demo-tenant-hmac-signing-key-32b"));
+    let app = Router::new().route("/tenant-data", get(safe_tenant_gate)).with_state(state);
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-الآن يُرفَض `X-Tenant-Id: 0` بـ `403 Forbidden` ويمرّ المستأجر الموجب الصالح فقط:
+الآن تُرفَض ترويسة `X-Tenant-Id` الخام وأي رمز مزوّر أو صفري فورًا بـ `401 Unauthorized` قبل وصول الطلب إلى `safe_tenant_gate`، ولا يمرّ إلا رمز `Bearer` الموقَّع صحيحًا لمستأجر موجب:
 
 ```bash
-# 1) نفس هجوم X-Tenant-Id: 0 يُرفَض الآن (Fail-Closed):
+# 1) ترويسة X-Tenant-Id خام دون رمز Bearer موقَّع -> مرفوضة بـ 401:
 curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
-# HTTP/1.1 403 Forbidden
+# HTTP/1.1 401 Unauthorized
 
-# 2) مستأجر صالح (> 0) يمرّ:
-curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
+# 2) رمز Bearer بتوقيع HMAC-SHA256 مزوّر -> مرفوض بـ 401:
+curl -i -H "Authorization: Bearer 7:0000000000000000000000000000000000000000000000000000000000000000" \
+  http://127.0.0.1:3000/tenant-data
+# HTTP/1.1 401 Unauthorized
+
+# 3) رمز Bearer موقَّع بـ HMAC-SHA256 لمستأجر صالح (> 0) -> يمرّ بـ 200:
+curl -i -H "Authorization: Bearer 7:<hmac_sha256_hex>" http://127.0.0.1:3000/tenant-data
 # HTTP/1.1 200 OK
 # authorized tenant=7
 ```
