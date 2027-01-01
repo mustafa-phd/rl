@@ -146,11 +146,23 @@ impl<'a> FnBody<'a> {
         )
     }
 
-    /// يتحقق من أن جسم `Drop::drop` لا يستخدم `.fill(...)` أو `panicking()` وأنه يمرّر
-    /// شريحة مشتقة من `self` إلى `zeroize_fn`.
+    /// يتحقق من أن جسم `Drop::drop` لا يستخدم `.fill(...)` أو `panicking()` ولا فهرسة جزئية
+    /// أو فارغة (مثل `&mut self.0[..0]` أو `&mut self.0[..1]`) وأنه يمرّر كامل شريحة مشتقة من
+    /// `self` إلى `zeroize_fn`.
     pub fn has_zeroize_drop_on_self(&self, zeroize_fn: &str) -> bool {
+        let has_partial_or_empty_index = any_in_block(self.block, |ev| {
+            matches!(
+                ev,
+                AstEvent::ExprIndex(ix)
+                    if !matches!(
+                        super::super::unwrap_transparent_expr(&ix.index),
+                        Expr::Range(range) if range.start.is_none() && range.end.is_none()
+                    )
+            )
+        });
         !self.contains_call("fill")
             && !self.contains_call("panicking")
+            && !has_partial_or_empty_index
             && self.has_call_with_tainted_arg(&[zeroize_fn], &["self"], &[], &[])
     }
 

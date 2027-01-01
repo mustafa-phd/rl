@@ -408,6 +408,91 @@ fn validate_elf64_program_headers_enforces_wx_nx_and_segment_bounds() {
         validate_elf64_program_headers(&oob, &summary),
         Err(ElfError::SegmentOutOfBounds)
     );
+
+    // فيضان u64 في p_offset + p_filesz (مع p_filesz <= p_memsz حتى يُفحص الفيضان مباشرة)
+    let mut overflow_seg = raw.clone();
+    write_phdr(
+        &mut overflow_seg[64..120],
+        PT_LOAD,
+        PF_R,
+        u64::MAX - 15,
+        32,
+        32,
+    );
+    assert_eq!(
+        validate_elf64_program_headers(&overflow_seg, &summary),
+        Err(ElfError::SegmentOutOfBounds)
+    );
+}
+
+#[test]
+fn validate_elf64_program_headers_handles_big_endian_headers() {
+    let mut be_raw = sample_elf64(false, 64, 56, 2, 64 + 56 * 2 + 64);
+    let write_phdr_be =
+        |buf: &mut [u8], p_type: u32, p_flags: u32, off: u64, filesz: u64, memsz: u64| {
+            buf[0..4].copy_from_slice(&p_type.to_be_bytes());
+            buf[4..8].copy_from_slice(&p_flags.to_be_bytes());
+            buf[8..16].copy_from_slice(&off.to_be_bytes());
+            buf[16..24].copy_from_slice(&0x400000u64.to_be_bytes());
+            buf[32..40].copy_from_slice(&filesz.to_be_bytes());
+            buf[40..48].copy_from_slice(&memsz.to_be_bytes());
+        };
+    write_phdr_be(&mut be_raw[64..120], PT_LOAD, PF_R | PF_X, 64 + 112, 32, 64);
+    write_phdr_be(&mut be_raw[120..176], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+
+    let be_summary = parse_elf64_magic_and_class(&be_raw).expect("valid BE ELF64");
+    let phdrs = validate_elf64_program_headers(&be_raw, &be_summary).expect("valid BE W^X and NX");
+    assert_eq!(
+        phdrs,
+        vec![
+            Elf64Phdr {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 64 + 112,
+                p_vaddr: 0x400000,
+                p_filesz: 32,
+                p_memsz: 64,
+            },
+            Elf64Phdr {
+                p_type: PT_GNU_STACK,
+                p_flags: PF_R | PF_W,
+                p_offset: 0,
+                p_vaddr: 0x400000,
+                p_filesz: 0,
+                p_memsz: 0,
+            },
+        ]
+    );
+
+    // انتهاك W^X في ترويسة Big-Endian
+    let mut be_wx = be_raw.clone();
+    write_phdr_be(
+        &mut be_wx[64..120],
+        PT_LOAD,
+        PF_R | PF_W | PF_X,
+        64 + 112,
+        32,
+        64,
+    );
+    assert_eq!(
+        validate_elf64_program_headers(&be_wx, &be_summary),
+        Err(ElfError::WritableExecutableSegment)
+    );
+
+    // انتهاك NX في PT_GNU_STACK بترتيب Big-Endian
+    let mut be_exec_stack = be_raw.clone();
+    write_phdr_be(
+        &mut be_exec_stack[120..176],
+        PT_GNU_STACK,
+        PF_R | PF_W | PF_X,
+        0,
+        0,
+        0,
+    );
+    assert_eq!(
+        validate_elf64_program_headers(&be_exec_stack, &be_summary),
+        Err(ElfError::ExecutableStack)
+    );
 }
 
 #[test]
@@ -424,6 +509,44 @@ fn verified_program_checks_jumps_and_vm_handles_div_overflow_and_jumps() {
     let verified = CheckedProgram::verify(&valid_ops).expect("valid jump targets");
     let mut vm = Vm::new();
     assert_eq!(vm.exec_verified(&verified, 16), Ok(5));
+
+    // سلوك Op::Jz عند قيمة غير صفرية: لا يقفز بل يتابع التعليمة التالية (fallthrough)
+    let jz_fallthrough_ops = [
+        Op::Push(10),
+        Op::Push(1),
+        Op::Jz(5),
+        Op::Push(32),
+        Op::Add,
+        Op::Halt,
+    ];
+    let verified_fallthrough =
+        CheckedProgram::verify(&jz_fallthrough_ops).expect("valid Jz fallthrough program");
+    assert_eq!(vm.exec_verified(&verified_fallthrough, 16), Ok(42));
+
+    // سلوك Op::Jz عند قيمة سالبة غير صفرية: يتابع التنفيذ أيضًا دون قفز
+    let jz_neg_fallthrough = [
+        Op::Push(10),
+        Op::Push(-7),
+        Op::Jz(5),
+        Op::Push(5),
+        Op::Sub,
+        Op::Halt,
+    ];
+    assert_eq!(vm.exec_bounded(&jz_neg_fallthrough, 16), Ok(5));
+
+    // نقصان المكدس عند Op::Jz على مكدس فارغ ورفض هدف قفز خارج الحدود في Op::Jz
+    assert_eq!(
+        vm.exec_bounded(&[Op::Jz(0), Op::Halt], 10),
+        Err(VmError::StackUnderflow)
+    );
+    assert_eq!(
+        CheckedProgram::verify(&[Op::Push(0), Op::Jz(99), Op::Halt]),
+        Err(VmError::InvalidJumpTarget(99))
+    );
+    assert_eq!(
+        vm.exec_bounded(&[Op::Push(0), Op::Jz(99), Op::Halt], 10),
+        Err(VmError::InvalidJumpTarget(99))
+    );
 
     // Invalid jump target rejected statically before execution
     let bad_jump = [Op::Jmp(99), Op::Halt];

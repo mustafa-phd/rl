@@ -251,19 +251,28 @@ pub(crate) fn eval_zeroize_drop_impl(
         .drop_impl_body(type_name)
         .ok_or_else(|| format!("تعذّر العثور على الدالة `{type_name}::drop` في `{label}`"))?;
     check_fn_local_shadowing(&body, &format!("{type_name}::drop"), &[zeroize_fn])?;
-    if body.contains_call("fill") {
+    let reachable_helpers = crate::reachability::reachable_local_helper_bodies(parsed, &body);
+    if body.contains_call("fill")
+        || reachable_helpers
+            .iter()
+            .any(|(_, helper)| helper.contains_call("fill"))
+    {
         return Err(format!(
-            "{type_name}::drop في `{label}` يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination"
+            "{type_name}::drop في `{label}` يجب ألا تستخدم `.fill(0)` القابل للحذف بتحسين Dead Store Elimination (مباشرةً أو عبر دالة مساعدة)"
         ));
     }
-    if body.contains_call("panicking") {
+    if body.contains_call("panicking")
+        || reachable_helpers
+            .iter()
+            .any(|(_, helper)| helper.contains_call("panicking"))
+    {
         return Err(format!(
-            "{type_name}::drop في `{label}` يجب ألا تُقيَّد بشرط `panicking()` بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
+            "{type_name}::drop في `{label}` يجب ألا تُقيَّد بشرط `panicking()` (مباشرةً أو عبر دالة مساعدة) بل تصفّر الذاكرة دائمًا حتى أثناء فك المكدس"
         ));
     }
     if !body.has_zeroize_drop_on_self(zeroize_fn) {
         return Err(format!(
-            "{type_name}::drop في `{label}` يجب أن تستدعي `{zeroize_fn}` بتمرير شريحة مشتقة من `self` (لا شريحة وهمية مثل `&mut []`) لتصفير بايتات السر عند الهدم"
+            "{type_name}::drop في `{label}` يجب أن تستدعي `{zeroize_fn}` بتمرير كامل شريحة مشتقة من `self` (لا شريحة وهمية مثل `&mut []` ولا فهرسة جزئية/فارغة مثل `&mut self.0[..0]`) لتصفير بايتات السر عند الهدم"
         ));
     }
     Ok(())

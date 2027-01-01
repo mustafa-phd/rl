@@ -253,7 +253,7 @@ impl<'a> FnBody<'a> {
         self.contains_any_macro_call(&[macro_name])
     }
 
-    /// يتحقق من وجود عملية حسابية غير مفحوصة (`+`, `-`, `*`, `/`, `%`, `+=`, `-=`, `*=`, `/=`, `%=`) داخل جسم الدالة.
+    /// يتحقق من وجود عملية حسابية أو إزاحة بتّية غير مفحوصة (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`) داخل جسم الدالة.
     pub fn has_unchecked_arith_op(&self) -> bool {
         any_in_block(self.block, |ev| {
             matches!(
@@ -266,11 +266,15 @@ impl<'a> FnBody<'a> {
                             | BinOp::Mul(_)
                             | BinOp::Div(_)
                             | BinOp::Rem(_)
+                            | BinOp::Shl(_)
+                            | BinOp::Shr(_)
                             | BinOp::AddAssign(_)
                             | BinOp::SubAssign(_)
                             | BinOp::MulAssign(_)
                             | BinOp::DivAssign(_)
                             | BinOp::RemAssign(_)
+                            | BinOp::ShlAssign(_)
+                            | BinOp::ShrAssign(_)
                     )
             )
         })

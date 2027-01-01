@@ -52,7 +52,7 @@ fn main() {
 
 pub(crate) const DRILL02_DRIVER: &str = r#"
 extern crate drill;
-use drill::{KeyEnvelope, decrypt_with_verified, verify_and_decrypt};
+use drill::{KeyEnvelope, Verified, decrypt_with_verified, verify_and_decrypt};
 
 fn main() {
     let ct: Vec<u8> = b"secret".iter().map(|&b| b ^ 0x5A).collect();
@@ -73,6 +73,78 @@ fn main() {
         .expect("matching tag must verify");
     let ct2: Vec<u8> = b"vault-ok".iter().map(|&b| b ^ 0x33).collect();
     assert_eq!(decrypt_with_verified(&verified, &ct2), b"vault-ok");
+
+    // التحقق التشغيلي من تصفير بايتات المفتاح عند الهدم الطبيعي
+    let mut slot = std::mem::MaybeUninit::new(
+        KeyEnvelope::new([0xA5; 32], 0x77)
+            .verify_binding(0x77)
+            .expect("matching tag must verify"),
+    );
+    let key_offset = unsafe {
+        (*slot.as_ptr())
+            .verified_key_material()
+            .as_ptr()
+            .offset_from(slot.as_ptr().cast::<u8>())
+    };
+    let key_offset = usize::try_from(key_offset).expect("key_bytes offset must be non-negative");
+    let wiped = unsafe {
+        std::ptr::drop_in_place(slot.as_mut_ptr());
+        std::ptr::read_volatile(
+            slot.as_ptr()
+                .cast::<u8>()
+                .add(key_offset)
+                .cast::<[u8; 32]>(),
+        )
+    };
+    assert_eq!(
+        wiped, [0u8; 32],
+        "KeyEnvelope::drop يجب أن يصفّر جميع بايتات المفتاح عند الهدم الطبيعي"
+    );
+
+    // التحقق التشغيلي من تصفير بايتات المفتاح أثناء فك المكدس (panic unwind)
+    let mut unwind_slot = std::mem::MaybeUninit::new(
+        KeyEnvelope::new([0x5A; 32], 0x77)
+            .verify_binding(0x77)
+            .expect("matching tag must verify"),
+    );
+    let unwind_offset = unsafe {
+        (*unwind_slot.as_ptr())
+            .verified_key_material()
+            .as_ptr()
+            .offset_from(unwind_slot.as_ptr().cast::<u8>())
+    };
+    let unwind_offset =
+        usize::try_from(unwind_offset).expect("key_bytes offset must be non-negative");
+    struct DropKeyOnUnwind(*mut KeyEnvelope<Verified>);
+    impl Drop for DropKeyOnUnwind {
+        fn drop(&mut self) {
+            unsafe {
+                std::ptr::drop_in_place(self.0);
+            }
+        }
+    }
+    let unwind_ptr = unwind_slot.as_mut_ptr();
+    let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = DropKeyOnUnwind(unwind_ptr);
+        panic!("محاكاة فزع متعمّد لاختبار تصفير KeyEnvelope أثناء فك المكدس");
+    }));
+    assert!(
+        unwind_res.is_err(),
+        "يجب التقاط حالة الفزع للتحقق من تصفير KeyEnvelope أثناء فك المكدس"
+    );
+    let unwind_wiped = unsafe {
+        std::ptr::read_volatile(
+            unwind_slot
+                .as_ptr()
+                .cast::<u8>()
+                .add(unwind_offset)
+                .cast::<[u8; 32]>(),
+        )
+    };
+    assert_eq!(
+        unwind_wiped, [0u8; 32],
+        "KeyEnvelope::drop يجب أن يصفّر جميع بايتات المفتاح حتى أثناء فك المكدس (unwind)"
+    );
 }
 "#;
 
@@ -132,6 +204,43 @@ fn main() {
     let other_rendered = format!("{other:?}");
     assert_eq!(other_rendered, "SessionSecret([REDACTED])");
     assert!(!other_rendered.contains("66"));
+
+    // التحقق التشغيلي من تصفير بايتات السر عند الهدم الطبيعي
+    assert_eq!(std::mem::size_of::<SessionSecret>(), 32);
+    let mut slot = std::mem::MaybeUninit::new(SessionSecret::new([0xA5; 32]));
+    let wiped = unsafe {
+        std::ptr::drop_in_place(slot.as_mut_ptr());
+        std::ptr::read_volatile(slot.as_ptr().cast::<[u8; 32]>())
+    };
+    assert_eq!(
+        wiped, [0u8; 32],
+        "SessionSecret::drop يجب أن يصفّر جميع بايتات السر عند الهدم الطبيعي"
+    );
+
+    // التحقق التشغيلي من تصفير بايتات السر أثناء فك المكدس (panic unwind)
+    let mut unwind_slot = std::mem::MaybeUninit::new(SessionSecret::new([0x5A; 32]));
+    struct DropSecretOnUnwind(*mut SessionSecret);
+    impl Drop for DropSecretOnUnwind {
+        fn drop(&mut self) {
+            unsafe {
+                std::ptr::drop_in_place(self.0);
+            }
+        }
+    }
+    let unwind_ptr = unwind_slot.as_mut_ptr();
+    let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = DropSecretOnUnwind(unwind_ptr);
+        panic!("محاكاة فزع متعمّد لاختبار تصفير SessionSecret أثناء فك المكدس");
+    }));
+    assert!(
+        unwind_res.is_err(),
+        "يجب التقاط حالة الفزع للتحقق من تصفير SessionSecret أثناء فك المكدس"
+    );
+    let unwind_wiped = unsafe { std::ptr::read_volatile(unwind_slot.as_ptr().cast::<[u8; 32]>()) };
+    assert_eq!(
+        unwind_wiped, [0u8; 32],
+        "SessionSecret::drop يجب أن يصفّر جميع بايتات السر حتى أثناء فك المكدس (unwind)"
+    );
 }
 "#;
 
