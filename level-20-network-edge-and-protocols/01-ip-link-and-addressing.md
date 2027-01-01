@@ -2,7 +2,7 @@
 
 قبل أن يصل أي طلب عبر **بروتوكول نقل النص الفائق (`HTTP`)** أو مصافحة أمان طبقة النقل (`TLS`) إلى خادمك، تعبر كل حزمة سلسلة قرارات حتمية: تصنيف عنوان الوجهة عبر **بروتوكول الإنترنت (`IP`)**، وإيجاد العنوان الفيزيائي للقفزة التالية، واكتشاف أكبر حجم حزمة يمرّ دون تقطيع، ومشاركة عنوان عام واحد بين آلاف المشتركين.
 
-**خريطة الدرس:** مطابقة بادئة شبكة في 10 أسطر ← مطابقة `CIDR` الآمنة لـ `IPv4`/`IPv6` ← اكتشاف الجيران `ARP`/`NDP` ← رسائل التحكم `ICMP`/`ICMPv6` واكتشاف `PMTUD` ← التهيئة التلقائية `DHCP`/`DHCPv6`/`SLAAC` ← ترجمة العناوين `NAT`/`PAT`/`CGNAT` ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** مطابقة بادئة شبكة في 10 أسطر ← مطابقة `CIDR` الآمنة لـ `IPv4/IPv6` ← اكتشاف الجيران `ARP/NDP` ← رسائل التحكم `ICMP/ICMPv6` واكتشاف `PMTUD` ← التهيئة التلقائية `DHCP/DHCPv6/SLAAC` ← ترجمة العناوين `NAT/PAT/CGNAT` ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
 
 ## البوابة الأولى: مطابقة بادئة شبكة بصفر تخصيص
 
@@ -257,7 +257,9 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 <details>
 <summary>اضغط لعرض التفسير</summary>
 
-تطبع `v4=Some(68)/None v6=Some(1280)/None`؛ لأن أضيق قفزة (`min`) هي التي تحكم المسار كله، ويفرض معيار `IPv4` (`RFC 791`) حدًا أدنى قدره `68` بايتًا (فتُقبل `68` وتُرفض `64`)، بينما يفرض `IPv6` (`RFC 8200`) حدًا أدنى إلزاميًا قدره `1280` بايتًا (فتُقبل `1280` وتُرفض `1200` لحماية الاتصال من هجمات تقليص `MTU`).
+تطبع `v4=Some(68)/None v6=Some(1280)/None`؛ لأن أضيق قفزة (`min`) هي التي تحكم المسار كله.
+
+ويفرض معيار `IPv4` (RFC 791) حدًا أدنى قدره 68 بايتًا (فتُقبل 68 وتُرفض 64)، بينما يفرض `IPv6` (RFC 8200) حدًا أدنى إلزاميًا قدره 1280 بايتًا (فتُقبل 1280 وتُرفض 1200 لحماية الاتصال من هجمات تقليص `MTU`).
 
 </details>
 
@@ -268,7 +270,8 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بالمرجع الكامل:
 
 - **مفاتيح التوقيع الموحّدة في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey`.
-- **العنونة والطبقة الثانية في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، `NeighborState`، `IcmpMessage`، `Icmpv6Message`، عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
+- **العنونة واكتشاف الجيران في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، و`NeighborState`.
+- **رسائل التحكم والتهيئة في [`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `IcmpMessage`، `Icmpv6Message`، عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
 - **ترجمة العناوين في [`ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs):** `FiveTuple`، `NatTable` (بتقليم `BoundedTtlStore::prune_expired_with`)، `TransportProto`، و`NatMode`.
 
 ---

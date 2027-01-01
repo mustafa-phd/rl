@@ -4,7 +4,7 @@
 
 والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`Parameterized SQL`)، وقوائم سماح مغلقة (`enum`)، وتمرير وسائط العمليات كمصفوفة (`Command::arg`)، وترميز سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد بضرب آمن (`checked_mul`) للصور المرفوعة.
 
-**خريطة الدرس:** هجوم `SQLi` و`SVG` في `Axum` ← استعلامات معلَّمة (`libsql`) ← `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` ضد البرمجة النصية عبر المواقع (`XSS`) ← ترميز `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` وضرب البكسلات الآمن `checked_mul` ← أبعاد `JPEG SOF` ← منع حقن القوالب من جهة الخادم (`SSTI`) بـ `Askama` ← الملحق.
+**خريطة الدرس:** هجوم حقن الاستعلامات (`SQLi`) وملفات `SVG` في `Axum` ← استعلامات معلَّمة عبر `libsql` وتعداد لـ `ORDER BY` ← احتواء المسارات (Path Traversal وZip Slip) ← ترميز السياقات ضد البرمجة النصية عبر المواقع (`XSS`) وتعقيم HTML بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص البايتات السحرية وأبعاد الصور بضرب آمن (`checked_mul`) ← منع حقن القوالب (`SSTI`) ← الملحق.
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميز `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -265,7 +265,10 @@ assert_eq!(
 
 ## 4. الترميز السياقي لـ `HTML` و`JavaScript` ضد `XSS`
 
-القاعدة الذهبية ضد `XSS` هي أن **الترميز يتبع سياق المحلّل الذي سيتلقى النص، لا دالة واحدة عامة**: فداخل نص `HTML` والسمات المقتبسة تكفي كيانات `HTML` الخمس (`&`، `<`، `>`، `"`، `'`) لمنع فتح وسم جديد، أما داخل سلسلة `JavaScript` ضمن `<script>` فينهار ترميز `HTML` وحده لأن محلّل `HTML` يُغلق الوسم فور رؤية `</script>` كما تكسر فواصل الأسطر (`\u{2028}`/`\u{2029}`) السلسلة النصية.
+القاعدة الذهبية ضد `XSS` هي أن **الترميز يتبع سياق المحلّل الذي سيتلقى النص، لا دالة واحدة عامة**:
+
+- **داخل نص `HTML` والسمات المقتبسة:** تكفي كيانات `HTML` الخمس (`&`، `<`، `>`، `"`، `'`) لمنع فتح وسم جديد.
+- **داخل سلسلة `JavaScript` ضمن `<script>`:** ينهار ترميز `HTML` وحده لأن محلّل `HTML` يُغلق الوسم فور رؤية `</script>`، كما تكسر فواصل الأسطر (`\u{2028}`/`\u{2029}`) السلسلة النصية.
 
 **حدّ القاعدة:** الترميز السياقي يخصّ المخرجات النصية داخل عقد `HTML` وسلاسل JS ولا يحمي داخل `href="javascript:..."` حيث يلزم التحقق من البروتوكول (http/https) أولًا؛ وللتطبيق المرجعي الصفر-تخصيص راجع [`examples/redact-primitives/src/html.rs`](../examples/redact-primitives/src/html.rs):
 
@@ -311,7 +314,10 @@ assert_eq!(
 );
 ```
 
-ربط الترميز بتعداد صريح (`OutputContext`) يجبر المستدعي على إعلان السياق عند كل نقطة إخراج: فيحوّل `HtmlText` محارف الوسوم إلى كيانات `HTML`، بينما يحوّل `JsString` (وواجهة `escape_js_string`) المحرفين `<` و`>` إلى `\u003C`/`\u003E` لمنع إغلاق `<script>` مبكرًا، ويُهرّب كل فاصل سطر بشفرته المميّزة (`\n` و`\r` و`\u2028` و`\u2029`) بدل طيّها جميعًا إلى `\n` حتى لا تفسد البيانات الأصلية عند إعادة قراءتها في `JavaScript`.
+ربط الترميز بتعداد صريح (`OutputContext`) يجبر المستدعي على إعلان السياق عند كل نقطة إخراج:
+
+- **سياق النص (`HtmlText`):** يحوّل محارف الوسوم إلى كيانات `HTML` آمنة.
+- **سياق السلسلة البرمجية (`JsString` و`escape_js_string`):** يحوّل المحرفين `<` و`>` إلى `\u003C` و`\u003E` لمنع إغلاق `<script>` مبكرًا، ويُهرّب فواصل الأسطر بشفراتها المميّزة (`\n, \r, \u2028, \u2029`) بدل طيّها إلى `\n` حتى لا تفسد البيانات عند قراءتها في `JavaScript`.
 
 ## 5. منع حقن أوامر النظام (`Command Injection`) عبر `Command::arg`
 
@@ -677,7 +683,7 @@ fn validate_upload_enforces_png_crc_and_jpeg_sof() {
 - **أنواع `SQLi` و`NoSQL`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و`Second-Order SQLi` (دمج قيمة مقروءة من قاعدتك في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى كائن نقل بيانات (`DTO`) صارم لرفض كائنات `$ne`/`$gt`.
 - **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 10) بدل التقييم الديناميكي؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم سياسة أمان المحتوى الصارمة (**`Strict CSP`**) مبنيّةً على `nonce` عشوائي مولّد عبر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`)، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر `CSS` غير الموثوق.
-- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و**تضمين الملفات المحلية (`LFI`)** و**تنفيذ الشيفرة عن بُعد (`RCE`)**؛ فضّل Rust النقية أو `seccomp`/`Landlock`.
+- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و**تضمين الملفات المحلية (`LFI`)** و**تنفيذ الشيفرة عن بُعد (`RCE`)**؛ فضّل Rust النقية أو مرشّح استدعاءات النظام `seccomp` مع تقييد المسارات عبر `Landlock`.
 - **فحص حاويات المستندات:** راجع فحص تأطير المستندات الصفري التخصيص في [`media-primitives/src/pdf.rs`](../examples/media-primitives/src/pdf.rs).
 - **تجريد بيانات الصور الوصفية:** راجع [`injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) المفوَّضة إلى [`media-primitives/src/jpeg.rs`](../examples/media-primitives/src/jpeg.rs) (`has_jpeg_exif_metadata`/`strip_jpeg_exif_metadata`) لتجريد مقاطع JPEG، و[`webp.rs`](../examples/media-primitives/src/webp.rs) (`strip_webp_metadata`) لتجريد مقاطع صور **WebP** (صيغة صور الويب) قبل الحفظ.
 

@@ -162,11 +162,13 @@ assert_eq!(run_schedule(42), run_schedule(42));
 
 ### خريطة وحدات `raft_dst` و`bft_dst`
 
-- **نواة المحاكاة والعنقود (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network` و`SimNetwork` و`SimRng` و`FaultConfig` و`NetworkStats`) الساعة والشبكة الحتمية، ويدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster` و`TraceEvent` و`InvariantViolation`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
+- **نواة المحاكاة (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network` و`SimNetwork` و`SimRng` و`FaultConfig` و`NetworkStats`) الساعة والشبكة الحتمية.
+- **العنقود ومولّد العشوائية:** يدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster` و`TraceEvent` و`InvariantViolation`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
   - **ساعة النبضات المشتركة (`ttl-store`):** تعيد `sim_kernel.rs` تصدير سمة النبضات الرتيبة `TickClock` (`now(&self) -> u64`) من [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) لعزل نبضات المحاكاة الحتمية، بدل الساعة الجدارية القابلة للفشل `Clock`.
 - **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs) (`LogEntry` و`LogPayload` و`PreVoteRequest` و`RequestVote` و`Rpc`).
   - **الانتخاب والنسخ:** يدير [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) `start_pre_vote` و`begin_read_fence`، ويتولى [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) `on_tick` و`handle_rpc`.
-- **الإجماع البيزنطي (`bft_dst`):** تفصل [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) (`BftCluster` وحدّ `MIN_NODES` وتمرير سقوف الكاشف عبر `try_new` و`try_new_with_detector_limits`) الأنواع في [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) (`ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate`).
+- **الإجماع البيزنطي (`bft_dst`):** يدير [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عنقود `BftCluster` وحدّ `MIN_NODES` وتمرير سقوف الكاشف عبر `try_new` و`try_new_with_detector_limits`.
+- **أنواع رسائل الإجماع البيزنطي:** تفصل [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) أنواع `ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate`.
   - **كاشف الازدواجية محدود السعة:** يعرّف [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) `EquivocationDetector` بسقفَيه `DEFAULT_MAX_SEEN_VOTES` و`DEFAULT_MAX_EVIDENCES` ودالة `prune_before_view` و`EquivocationEvidence`.
   - **حالة النسخة (`replica.rs`):** يعرّف [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) `BftReplica` و`ReplicaBehavior` و`ViewOutcome` و`InlineQcs` و`InlineQcsIntoIter`.
 

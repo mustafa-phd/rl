@@ -395,7 +395,8 @@ assert_eq!(pair.b, 1);
 
 > **مختبر بداية عملي (`Starter Lab`) في [`ex-07-unsafe-ffi/src/pointers.rs`](../exercises/ex-07-unsafe-ffi/src/pointers.rs):**
 
-- **التمارين (بصفر تبعيات):** طبّق `SharedCounter` (`UnsafeCell<u64>`)، و`write_packed_len`/`read_packed_len` (`#[repr(packed)]` مع `&raw` و`write_unaligned`/`read_unaligned`)، و`TaggedPtr` (**Strict Provenance**)، و`PinnedSelfRef` (`PhantomPinned`/`Pin`/`UnsafeCell`).
+- **تمارين المؤشرات والحزم (بصفر تبعيات):** طبّق `SharedCounter` عبر `UnsafeCell<u64>`، ومساعدَي `write_packed_len` و`read_packed_len` للهيكل `#[repr(packed)]` باستخدام `&raw` ودالتَي `write_unaligned` و`read_unaligned`.
+- **تمارين المصدر والتثبيت:** أكمل `TaggedPtr` وفق قواعد المصدر الصارم (**Strict Provenance**)، و`PinnedSelfRef` عبر `PhantomPinned` و`Pin` و`UnsafeCell`.
 - **أوامر التحقق:** `cargo test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi` ثم `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path exercises/Cargo.toml -p ex-07-unsafe-ffi`.
 
 ---

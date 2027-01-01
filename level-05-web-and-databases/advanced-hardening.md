@@ -65,7 +65,8 @@ fn main() {
 
 **التشبيه:** حارس الاستعلام المسبق يشبه **قارئ تذاكر يفحص وزن الأمتعة عند باب المطار قبل صعود الطائرة**: يوقف الحمولة الزائدة قبل أن تستهلك وقود المحرك؛ ويتوقف التشبيه لأن استعلامات `GraphQL` قد تخبّئ تداخلًا دائريًا عبر `fragment` يتطلب تتبّع رسم التبعيات.
 
-- **تأطير `gRPC-Web` و`CORS` (`5.1ب`):** كل إطار يحمل بايت علامة (`0x00` لبيانات الحمولة أو `0x80` لتذييلات `Trailers`) يليه طول بـ 4 بايتات (`u32` بترتيب `Big-Endian`). تحقّق من صحة أسماء التذييلات وفق أحرف `tchar` وارفض `\r`/`\n`، واكشف `grpc-status` و`grpc-message` في `Access-Control-Expose-Headers` مع رفض `origin: *` عند `credentials: true`.
+- **تأطير `gRPC-Web` (`5.1ب`):** يبدأ كل إطار ببايت علامة (`0x00` للحمولة أو `0x80` لتذييلات `Trailers`) يليه طول من 4 بايتات (`u32` بترتيب `Big-Endian`)، مع التحقق من أسماء التذييلات وفق `tchar` ورفض `\r` و`\n`.
+- **ترويسات `CORS` مع `gRPC-Web`:** اكشف `grpc-status` و`grpc-message` داخل `Access-Control-Expose-Headers` وارفض `origin: *` عند تفعيل `credentials: true`.
 - **حدود مصادقة خادم العناصر (`5.1ب`):** لا تسمح بالوصول لخدمات الاستدعاء البعيد `gRPC` الداخلية دون فحص ترويسة المصادقة في `MetadataMap` أو شهادات التوثيق المتبادل (`mTLS`) ورفض الطلب بـ `Status::unauthenticated` قبل بلوغ منطق الأعمال.
 - **سقوف `GraphQL` الإنتاجية (`5.1ج`):** فعّل السقوف الأربعة `.limit_depth(8)` و`.limit_complexity(100)` و`.limit_aliases(15)` و`.disable_introspection()` في الإنتاج، واعتمد **الاستعلامات المحفوظة (`Persisted Queries`)** و`DataLoader::with_cache(..., HashMapCache::default())` لكل طلب.
 - **المرجع المرافق في المستودع:** افحص [`grpc.rs`](../examples/level-05-web-db/src/grpc.rs) (`ItemsServer`) و[`grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) و[`graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).

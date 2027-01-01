@@ -2,7 +2,7 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / معيار `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد البيانات الوصفية (`EXIF`/`GPS`) ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA` وكسر التفويض على مستوى الوظيفة (`BFLA`)).
+**خريطة الدرس:** هجوم المرجع المباشر غير الآمن للكائنات وكسر التفويض (`IDOR`/`BOLA`) عمليًا على خادم `Axum` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع التعيين الجماعي (`Mass Assignment`) ← مستخرج `FromRequestParts` ← كشف حقن الجداول المصدّرة ← بنية `JPEG` وتجريد البيانات الوصفية (`EXIF`) ← ملحق التحصين المتقدّم وكسر التفويض على مستوى الوظيفة (`BFLA`).
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، و`Secret<T: Zeroize>` مع التصفير التلقائي عبر `Drop`/`ZeroizeOnDrop`، و`sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
@@ -503,7 +503,9 @@ println!(
 ## تحدي
 
 1. اكتب نوعًا مقيدًا `PageLimit` (Newtype فوق `usize`) يرفض القيمة `0` ويحصر القيمة القصوى بـ `50` لمنع كشف جميع المستخدمين (`Unbounded Pagination`).
-2. طبّق مجرّد `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, InjectionError>` يتحقق من `SOI` (`0xFF 0xD8`)، ويتجاوز بايتات الحشو `0xFF`، ويدعم العلامات المستقلة (`TEM` `0x01` و`RST0..=RST7` `0xD0..=0xD7`)، ويمرّ على بيانات المسح بعد `SOS` (`0xFF 0xDA`) مع حشو `0xFF 0x00`، ويسقط مقاطع `APP1/EXIF` (`0xE1`) حتى `EOI` (`0xFF 0xD9`) مع رفض أي بايتات زائدة بعد `EOI`.
+2. طبّق مجرّد `strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, InjectionError>` بالضوابط التالية:
+   - تحقّق من بداية الصورة `SOI` (`0xFF 0xD8`)، وتجاوز بايتات الحشو `0xFF`، وادعم العلامات المستقلة (`TEM` `0x01` و`RST0..=RST7` `0xD0..=0xD7`).
+   - اعبر بيانات المسح بعد `SOS` (`0xFF 0xDA`) مع حشو `0xFF 0x00`، وأسقط مقاطع `APP1/EXIF` (`0xE1`) حتى نهاية الصورة `EOI` (`0xFF 0xD9`) مع رفض أي بايتات زائدة بعدها.
 
 <details><summary>الحل المقترح</summary>
 

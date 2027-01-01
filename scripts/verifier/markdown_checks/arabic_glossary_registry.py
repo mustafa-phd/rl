@@ -388,8 +388,8 @@ PROSE_SINGLE_WORD_EXEMPTIONS: frozenset[str] = frozenset(
         "Rust", "Linux", "Unix", "Windows", "Python", "Intel",
         "Chromium", "Unicode", "Markdown", "Ethernet",
         # Core Rust ecosystem tools, runtimes, web/db crates, and formal verification provers
-        "Cargo", "Clippy", "Tokio", "Axum", "Turso", "Kani", "Verus",
-        "Creusot", "Prusti", "Ghidra", "Landlock", "Rustlings", "Seccomp",
+        "Cargo", "Clippy", "Tokio", "Axum", "Turso", "Verus",
+        "Creusot", "Prusti", "Ghidra", "Rustlings",
         "Protobuf", "Docker", "Kubernetes", "Prometheus", "Ubuntu",
         "Google", "Vimeo", "Excel", "Harvard", "Bluetooth", "Shor", "Grover", "Merkle",
         # Course navigation, edition, and locked-README structural labels

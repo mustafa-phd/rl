@@ -437,7 +437,10 @@ println!("انتهى التشغيل");
 
 ## تحدي
 
-ابنِ هيكلًا مسمّى `BackoffTicksFuture { remaining_ticks: u8, delays_ms: Vec<u32> }` يطبّق `Future<Output = Vec<u32>>`: إذا كان `remaining_ticks == 0` يعيد `Poll::Ready(std::mem::take(&mut this.delays_ms))`، وإلا يلحق `10` (أو ضعف آخر قيمة في `delays_ms`) وينقص `remaining_ticks` ويستدعي `cx.waker().wake_by_ref()` ثم يعيد `Poll::Pending`. ثبّته بـ `std::pin::pin!` واستطلعه بـ `Waker::noop()` لـ `3` خطوات تبدأ من `10`.
+ابنِ هيكلًا مسمّى `BackoffTicksFuture { remaining_ticks: u8, delays_ms: Vec<u32> }` يطبّق `Future<Output = Vec<u32>>`:
+
+- إذا كان `remaining_ticks == 0` فأعد `Poll::Ready(std::mem::take(&mut this.delays_ms))`، وإلا ألحق `10` (أو ضعف آخر قيمة في `delays_ms`) وأنقص `remaining_ticks` ثم استدعِ `cx.waker().wake_by_ref()` وأعد `Poll::Pending`.
+- ثبّت المستقبل عبر `std::pin::pin!` واستطلعه بـ `Waker::noop()` لـ `3` خطوات تبدأ من `10`.
 
 <details>
 <summary>الحل المقترح</summary>

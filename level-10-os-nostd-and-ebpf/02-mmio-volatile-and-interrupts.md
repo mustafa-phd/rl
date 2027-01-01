@@ -99,7 +99,7 @@ impl<T: Copy> HwReg<T> {
 
 **لماذا نغلّف `UnsafeCell<T>` بـ `#[repr(transparent)]` ونجمع `load` و`store` و`update`؟** يضمن التخطيط الشفاف مطابقة حجم `HwReg<T>` لـ `T` بصفر حشو، وتنفّذ `load(&self)` قراءة متطايرة آمنة بينما تفرض `store(&mut self, val)` و`update(&mut self, f)` وصولًا حصريًا عند تعديل البتّات (مثل `(val | 0b0110) & !0b0010`) لمنع تداخل الكتابات.
 
-> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` مع السمتين العامتين المختومتين `AccessMode` و`MmioWord` (المختومة داخليًا عبر `sealed::SealedWord` في الوحدة الخاصة `mod sealed`) بأوضاع الوصول (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
+> **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` مع السمتين المختومتين `AccessMode` و`MmioWord` (عبر `sealed::SealedWord` في الوحدة الخاصة `mod sealed`) بأوضاع الوصول (`ReadOnly / WriteOnly / ReadWrite`) ودوال `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs):
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `read` و`write` و`modify` و`set_bits` و`clear_bits` و`wait_ready` فوق `VolatileReg<T, M>` في [`ex-10-nostd-mmio` (`mmio.rs`)](../exercises/ex-10-nostd-mmio/src/mmio.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
@@ -283,7 +283,9 @@ unsafe {
 
 ## تحدي
 
-ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` يضمّ `const fn new()` (مع إثبات `N.is_power_of_two()` وقت الترجمة) و`fn len(&self) -> usize` (عبر `wrapping_sub` بترتيب `Acquire`) و`fn push(&self, byte: u8) -> Result<(), u8>` و`fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت ثم نشر `head` بترتيب `Release`؛ واختبره عبر الالتفاف (`N = 4` بعد دفع وسحب يعبران حدّ المصفوفة).
+ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` وفق الواجهة التالية:
+- `const fn new()` (مع إثبات `N.is_power_of_two()` وقت الترجمة) و`fn len(&self) -> usize` عبر `wrapping_sub` بترتيب `Acquire`.
+- `fn push(&self, byte: u8) -> Result<(), u8>` و`fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت ثم نشر `head` بترتيب `Release`، واختبره عبر الالتفاف عند `N = 4`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -521,7 +523,7 @@ impl<T: MmioWord, M> HwCell<T, M> {
 | --- | --- | --- |
 | **إرسال TX (المعالج ← DMA)** | 1) ملء المخزن في RAM ← 2) **`D-Cache Clean`** (`DC CVAC` / `DCCMVAC`) ← 3) **`dsb sy` / `dsb osh`** ← 4) `write_volatile` إلى **Doorbell** | يقرأ DMA بيانات قديمة من RAM قبل وصول التعديل من `D-Cache`، أو يصل أمر Doorbell قبل اكتمال `D-Cache Clean` |
 | **استقبال RX (DMA ← المعالج)** | 1) قبل تفعيل استقبال DMA: **`D-Cache Clean/Invalidate`** لمخزن محاذى لسطر التخزين المؤقت + **`DSB`** ← 2) كتابة DMA ومقاطعة الاكتمال ← 3) **`dma_rmb()`** ← 4) **`D-Cache Invalidate`** + **`DSB`** ← 5) قراءة المعالج | قد يطرد سطر متسخ (`Dirty Eviction`) بيانات DMA، أو يقرأ المعالج نسخة قديمة/مجلوبة تخمينيًا، ويُسقط `Invalidate` كتابات مجاورة بلا محاذاة |
-| **البديل الأنظف (مخازن غير مخبّأة)** | تخصيص مخزن DMA في منطقة ذاكرة **`Non-Cacheable`** عبر **MPU** (في Bare-Metal) أو `dma_alloc_coherent` (في نواة Linux) مع إبقاء حاجز الترتيب (`dmb oshst`/`dsb sy`) | يُلغي أخطاء Clean/Invalidate تمامًا مقابل وصول أبطأ قليلًا من RAM مباشرةً |
+| **البديل الأنظف (مخازن غير مخبّأة)** | تخصيص مخزن DMA في منطقة ذاكرة **`Non-Cacheable`** عبر **MPU** (في التشغيل المباشر على العتاد `Bare-Metal`) أو `dma_alloc_coherent` (في نواة Linux) مع إبقاء حاجز الترتيب (`dmb oshst`/`dsb sy`) | يُلغي أخطاء Clean/Invalidate تمامًا مقابل وصول أبطأ قليلًا من RAM مباشرةً |
 
 ---
 

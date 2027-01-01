@@ -372,7 +372,10 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.call_count);
 
 **المشكلة:** لفّ طبقات الوسيط يدويًا يعكس الترتيب البصري عن مسار الطلب؛ والأخطر أن وضع `TimeoutLayer` مباشرةً خارج `ConcurrencyLimitLayer` بلا مخزن صف لا يوقف انتظار الطابور، لأن `Timeout::poll_ready` لا يشغّل أي مؤقّت!
 
-**الآلية من المبادئ الأولى (`poll_ready` مقابل `call`):** تمرّ كل خدمة `tower` بمرحلتين: **`poll_ready`** لحجز الموارد والتحقق من الجاهزية، ثم **`call`** لبدء التنفيذ وإرجاع `Future`. تحجز **`ConcurrencyLimitLayer`** تصريح `Semaphore` داخل `poll_ready`، بينما يفوّض **`Timeout::poll_ready`** إلى الخدمة الداخلية بلا أي مؤقّت ولا يبدأ **`tokio::time::sleep`** إلا داخل **`Timeout::call`** بعد نجاح `poll_ready`.
+**الآلية من المبادئ الأولى (`poll_ready` مقابل `call`):** تمرّ كل خدمة في `tower` بمرحلتين منفصلتين تمامًا — مرحلة التحقق من الجاهزية وحجز الموارد، ثم مرحلة التنفيذ الفعلية:
+
+- **حجز التزامن داخل `poll_ready`:** تحجز `ConcurrencyLimitLayer` تصريح `Semaphore` أثناء فحص الجاهزية قبل بدء المعالجة.
+- **بدء المهلة داخل `call` فقط:** يفوّض `Timeout::poll_ready` الفحص إلى الخدمة الداخلية دون أي مؤقّت، ولا يبدأ `tokio::time::sleep` إلا داخل `Timeout::call` بعد نجاح الجاهزية وإرجاع `Future`.
 
 **دور `BufferLayer` والنمطان الإنتاجيان المعتمدان:** تضع **`tower::buffer::BufferLayer`** صفًّا محدود السعة أمام مهمة خلفية فتُعيد `poll_ready` جاهزًا فور توفّر خانة في الصف، وتنقل انتظار تصريح `ConcurrencyLimitLayer` إلى داخل المستقبل العائد من `call`. وفق [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، نختار أحد نمطَين:
 - **انتظار محدود بمهلة (`TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer`):** يحسب `TimeoutLayer` زمن الانتظار في الصف وزمن التنفيذ معًا لأن `BufferLayer` نقلت انتظار التصريح إلى `call`.

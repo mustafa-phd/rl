@@ -15,7 +15,7 @@
 
 *(حدود التشبيه: على عكس مكتب البريد الحقيقي الذي يعالج زبونًا تلو الآخر، يعمل خادم `Axum` بشكل غير متزامن فوق `Tokio` ليخدم آلاف الطلبات المتزامنة معًا دون أن يجمّد أحدها الآخر).*
 
-**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و `Query` ← تبادل `JSON` بـ `serde` ← مشاركة الحالة عبر `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ← دور `hyper` في الطبقة السفلى ← أنماط `REST` الإنتاجية (`Idempotency-Key` و `ETag` و `Keyset`) ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و`Query` ← تبادل `JSON` عبر `serde` ← مشاركة الحالة بـ `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ودور `hyper` في الطبقة السفلى ← أنماط `REST` الإنتاجية (`Idempotency-Key` و`ETag` والترقيم المفتاحي) ← ملحق التحصين الإنتاجي.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) أساسيات خدمات `HTTP` باستخدام `Axum` و `reqwest` و `hyper` فوق أساسيات `async`/`await` في Rust.
 
@@ -407,7 +407,8 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 في التنفيذ الإنتاجي لحزمة `examples/idempotency-primitives` تُجمع أربع ضمانات متكاملة تمنع سباقات التكرار وإفساد العلامة المائية وإسقاط الأقفال عن طريق الخطأ:
 
 - **فصل `inflight` عن `completed` والالتزام المرحلي للعلامة المائية:** يُضبَط `inflight` فوق `BoundedTtlStore` بسياسة `OverflowPolicy::RejectOnFull` و`completed` بسياسة `OverflowPolicy::EvictSoonest`. وتُجهِّز `reserve_at` و[`IdempotencyLease::complete_at`](../examples/idempotency-primitives/src/lease.rs) الساعة عبر `MonotonicWatermark::stage` (`PendingWatermarkGuard`) قبل `commit()`، فلا يقدّم أي طلب مرفوض العلامة المائية.
-- **تسوية التذكرة وتعافي `StoreMismatch` عبر `into_lease()`:** تعيد `reserve_at` و`FingerprintedIdempotencyStore::reserve_fingerprinted_at` تذكرة `!Copy` و`!Clone` مرتبطة بالجيل يحرّرها `Drop` عند الفشل أو `?`. وتعيد `IdempotencyStore::complete_at` و`complete` و`abort` النتيجة `Result<(), LeaseSettlementError<'a, D, V>>`؛ فيُبقي `StoreMismatch` قفل `inflight` حيًا لتستعيد التذكرة عبر [`LeaseSettlementError::into_lease`](../examples/idempotency-primitives/src/lease.rs).
+- **حجز التذكرة وإلغاؤها التلقائي:** تعيد `reserve_at` و`FingerprintedIdempotencyStore::reserve_fingerprinted_at` تذكرةً غير قابلة للنسخ (`!Copy` و`!Clone`) مرتبطة بالجيل، فيحرّرها `Drop` تلقائيًا عند الفشل أو الخروج المبكر عبر `?`.
+- **تسوية التذكرة وتعافي `StoreMismatch`:** تعيد `IdempotencyStore::complete_at` و`complete` و`abort` النتيجة `Result<(), LeaseSettlementError<'a, D, V>>`؛ فإذا وقع `StoreMismatch` بقي قفل `inflight` حيًا لتستعيد التذكرة عبر [`LeaseSettlementError::into_lease`](../examples/idempotency-primitives/src/lease.rs).
 - **تعمية المفتاح وبصمة الحمولة أحادية الملكية:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder`، وتحسب `FingerprintedIdempotencyStore` بصمة `CtDigest32` (`!Clone` مع `ZeroizeOnDrop` وحجب `Debug`) وتنقلها من `inflight` إلى `completed` عند `complete_at` دون استنساخ.
 - **تهيئة مغلقة عند الإقلاع (`Fail-Closed`):** تعيد `new_rest_idempotency_store` النتيجة `Result<RestIdempotencyStore, RestPatternError>` عبر `IdempotencyConfig::try_new(max_entries, ttl_secs)?` لرفض `max_entries == 0` أو `ttl_secs == 0` صراحةً بدل `.max(1)` أو `.unwrap_or_default()`.
 

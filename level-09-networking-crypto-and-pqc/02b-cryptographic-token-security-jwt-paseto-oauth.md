@@ -260,7 +260,7 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 
 طابق التنفيذ المرجعي الكامل في [`examples/token-primitives/src/pkce.rs`](../examples/token-primitives/src/pkce.rs).
 
-وبالمثل في `OIDC` (*OpenID Connect Core 1.0* §§`3.1.3.6`/`3.3.2.11`)، يُشتق النصف الأيسر لبصمتَي **`at_hash`** و **`c_hash`** من تجزئة `alg` (`128-bit` لـ `*256`، `192-bit` لـ `*384`، و`256-bit` لـ `*512`/`EdDSA`) ويُقارن بزمن ثابت عبر `ConstantTimeEq`.
+وبالمثل في `OIDC` (*OpenID Connect Core 1.0* §§3.1.3.6 و3.3.2.11)، يُشتق النصف الأيسر لبصمتَي **`at_hash`** و **`c_hash`** من تجزئة `alg` (`128-bit` لـ `*256`، و`192-bit` لـ `*384`، و`256-bit` لـ `*512`/`EdDSA`) ويُقارن بزمن ثابت عبر `ConstantTimeEq`.
 
 ## 5. الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt`
 
@@ -291,7 +291,9 @@ println!("sender-constrained at+jwt check ok");
 // sender-constrained at+jwt check ok
 ```
 
-**لماذا نطبّع `typ` ونربط البصمة `cnf_jkt`؟** تزيل `normalize_typ` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` وفق `RFC 9068 §2.1` وترفض `"JWT"` العام لمنع تبديل `ID Token` بـ `Access Token`، ثم تطابق بصمة الإثبات `proof_jkt` مع `cnf_jkt`. وتذكّر أن `core::hint::black_box` هنا توضيحي غير تشفيري فقط، وفي الإنتاج نعتمد `subtle::ConstantTimeEq`.
+**لماذا نطبّع `typ` ونربط البصمة `cnf_jkt`؟** تزيل `normalize_typ` بادئة `application/` بلا حساسية لحالة أحرف `ASCII` وفق RFC 9068 §2.1 وترفض `"JWT"` العام لمنع تبديل `ID Token` بـ `Access Token`، ثم تطابق بصمة الإثبات `proof_jkt` مع `cnf_jkt`.
+
+وتذكّر أن `core::hint::black_box` هنا توضيحي غير تشفيري فقط، وفي الإنتاج نعتمد `subtle::ConstantTimeEq`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

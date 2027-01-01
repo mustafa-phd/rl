@@ -128,7 +128,8 @@ println!("differential oracle matched 5 boundary samples");
 | **الميزة الفارقة** | يختبر كل بايت في التحليل وفك التشفير مباشرة | يحوّل البايتات إلى أنواع Rust صالحة لمنطق آلات الحالة | يقارن تنفيذين لكشف الأخطاء المنطقية الصامتة بلا `panic!` |
 | **متى يتوقف عن النفع؟** | يتعثر عند `Checksum` دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام | يعجز أمام أخطاء فهم المواصفة المشتركة (`Common-Mode`) |
 
-- **تطبيق في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** راجع `framing.rs` و `aead.rs` (تحقّق `fuzz_nonce_sequence` و `fuzz_aead_open` **`AllocDelta::ZERO`** بينما يلتزم `fuzz_aead_roundtrip_mutation` و `fuzz_directional_and_in_place_aead` بـ **`AllocDelta::new(2, 0)`** في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **تطبيق في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** راجع `framing.rs` و`aead.rs`؛ حيث تحقّق `fuzz_nonce_sequence` و`fuzz_aead_open` ميزانية **`AllocDelta::ZERO`** بينما يلتزم `fuzz_aead_roundtrip_mutation` و`fuzz_directional_and_in_place_aead` بـ **`AllocDelta::new(2, 0)`** في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs).
+- **تغطية بقية الأهداف:** راجع `pqc.rs` و`tokens.rs` و`binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `fuzz_parse_tlv` في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---

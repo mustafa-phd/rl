@@ -179,7 +179,9 @@ fn abi_packet_layout() {
 | **`+0x10`** | `align` (`usize`) | محاذاة النوع بالبايت (قوة للعدد 2 مثل `1, 2, 4, 8`) |
 | **`+0x18`** | `method_0` | مؤشر أول دالة في السمة (وتليه بقية الدوال عند `+0x20` ...) |
 
-**كيف تميّز `Vtable` و`&str` في Ghidra؟** يستدعي `obj.check(token)` المؤشّر غير المباشر عبر `Vtable` (`call qword ptr [rax + 0x18]`) خلافًا لـ `Monomorphization`، وتظهر بصمة `Vtable` في `.data.rel.ro` كـ `0x0` أو دالة إسقاط تليها قيمتا `size` و`align` ثم عناوين الدوال، بينما تُقرأ `&str` في `.rodata` عبر زوج `(ptr, len)` بلا `\0`.
+**كيف تميّز `Vtable` و`&str` في Ghidra؟** يستدعي `obj.check(token)` المؤشّر غير المباشر عبر `Vtable` (`call qword ptr [rax + 0x18]`) خلافًا لـ `Monomorphization`:
+- تظهر بصمة `Vtable` في قسم `.data.rel.ro` كـ `0x0` أو دالة إسقاط تليها قيمتا `size` و`align` ثم عناوين الدوال.
+- بينما تُقرأ الشريحة `&str` في `.rodata` عبر زوج `(ptr, len)` بلا بايت صفري نهائي `\0`.
 
 ---
 
@@ -310,7 +312,9 @@ println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
 
 ## تحدي
 
-اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(value: u64, shift: u32) -> u64` تغلّف جسمها بـ `std::panic::catch_unwind` (مع قيمة تراجع آمنة `0`) وتعكس ترتيب بايتات `value` عبر `swap_bytes()` ثم تُدوّر الناتج يمينًا بمقدار `shift` بت عبر `rotate_right(shift)`، وتحقّق من أن `0x0102_0304_0506_0708` عند `shift = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
+اكتب دالة `#[unsafe(no_mangle)] pub extern "C" fn bswap_and_rotr64(value: u64, shift: u32) -> u64` بالمتطلبات التالية:
+- غلّف جسمها بـ `std::panic::catch_unwind` مع قيمة تراجع آمنة 0، واعكس ترتيب بايتات `value` عبر `swap_bytes()` ثم دوّر الناتج يمينًا بمقدار `shift` بت عبر `rotate_right(shift)`.
+- تحقّق من أن `0x0102_0304_0506_0708` عند `shift = 8` ينتج `0x0108_0706_0504_0302` (على `x86_64` يُترجمها LLVM لتعليمتَي `bswap rax` و`ror rax, cl`).
 
 <details>
 <summary>الحل المقترح</summary>

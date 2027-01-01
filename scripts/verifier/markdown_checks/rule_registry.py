@@ -24,8 +24,8 @@ from verifier.security_checks import (
 from verifier.snapshot_helpers import ParsedMarkdownDoc
 
 from .adjacent_fenced_blocks import (
-    verify_lesson_bullet_length, verify_lesson_prose_length, verify_lesson_table_row_length,
-    verify_list_block_limits, verify_readme_table_row_length,
+    verify_lesson_backtick_token_density, verify_lesson_bullet_length, verify_lesson_prose_length,
+    verify_lesson_table_row_length, verify_list_block_limits, verify_readme_table_row_length,
 )
 from .arabic_glossary_registry import verify_glossary_acronym_completeness
 from .arabic_prose_coverage import verify_prose_acronym_coverage
@@ -394,13 +394,8 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("per_section_four_step_flow", "lesson", _std_doc(verify_per_section_four_step_flow)),
     MarkdownRule("no_mechanical_walkthrough_headings", "lesson", _std_doc(verify_no_mechanical_walkthrough_headings)),
     MarkdownRule("post_code_walkthroughs", "lesson", _std_doc(verify_post_code_walkthroughs)),
-    MarkdownRule(
-        "l5_l6_l11_analogy_and_walkthrough",
-        "lesson",
-        lambda c: verify_l5_l6_l11_analogy_and_walkthrough_guards(
-            c.md_file, c.text, c.repo_root, c.errors, doc=c.doc,
-        ),
-    ),
+    MarkdownRule("lesson_backtick_token_density", "lesson", _std_doc(verify_lesson_backtick_token_density)),
+    MarkdownRule("l5_l6_l11_analogy_and_walkthrough", "lesson", lambda c: verify_l5_l6_l11_analogy_and_walkthrough_guards(c.md_file, c.text, c.repo_root, c.errors, doc=c.doc)),
     MarkdownRule("main_body_table_lead_ins", "lesson", _std_doc(verify_main_body_table_lead_ins)),
     # --- Non-lesson rules (READMEs & auxiliary docs) ---
     MarkdownRule("concept_first_opening", "non_lesson", _std_doc(verify_concept_first_opening)),

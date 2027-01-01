@@ -54,7 +54,10 @@ fn main() {
 | **Safety Invariant** | على حدود الوحدة (`mod`) | السماح ببايتات غير UTF-8 داخل `String` عام |
 | **السلامة الكاملة للواجهة (Soundness)** | الواجهة العامة للمكتبة | حذف `assert!(mid <= len)` في دالة تقسيم شريحة آمنة |
 
-وتفتح كتلة `unsafe` **خمس قدرات فقط**: (1) تفكيك `*const T`/`*mut T`، (2) استدعاء `unsafe fn` (بما فيها دوال `extern` ما لم تُعلَن `safe fn` داخل `unsafe extern` في Rust 2024)، (3) الوصول لـ `static mut`، (4) تطبيق `unsafe trait` (مثل `Send`/`Sync`)، و(5) قراءة حقول `union`. وفي Rust 2024 يُمنع إنشاء مراجع لـ `static mut` عبر قاعدة `static_mut_refs` (راجع [7.6](06-rust-2024-edition-features.md)).
+تفتح كتلة `unsafe` **خمس قدرات محددة فقط** دون تعطيل باقي فحوصات Rust:
+- تفكيك المؤشرات الخام (`*const T` و`*mut T`) وقراءة حقول `union`.
+- استدعاء دوال `unsafe fn` (بما فيها دوال `extern` ما لم تُعلَن `safe fn` داخل `unsafe extern` في Rust 2024).
+- الوصول إلى `static mut` (ومنع إنشاء مراجع لها عبر قاعدة `static_mut_refs` في Rust 2024؛ راجع [7.6](06-rust-2024-edition-features.md))، أو تطبيق `unsafe trait` مثل `Send` و`Sync`.
 
 ---
 
