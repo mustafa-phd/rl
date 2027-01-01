@@ -416,14 +416,6 @@ impl ApiKeyStore {
         Self::try_with_capacity(pepper, DEFAULT_MAX_API_KEYS)
     }
 
-    #[doc(hidden)]
-    pub fn with_capacity(pepper: [u8; 32], max_entries: usize) -> Self {
-        match Self::try_with_capacity(ApiKeyPepper::new(pepper), max_entries) {
-            Ok(store) => store,
-            Err(_) => unreachable!("OS CSPRNG unavailable in test harness"),
-        }
-    }
-
     /// يعيد عدد سجلات المفاتيح المخزّنة حاليًا.
     pub fn len(&self) -> usize {
         self.records.len()
