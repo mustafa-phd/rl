@@ -394,3 +394,9 @@ return_ty = "(u32, String)"
 module = "l102_sealed_cell_modes"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub trait CellMode: sealed::Sealed {}", "pub struct RoCell(());"]
+
+[[snippet]]
+module = "l102_ext_critical_section_shared_flags"
+lesson = "02-mmio-volatile-and-interrupts.md"
+needles = ["use critical_section::Mutex;", "pub fn set_flag_from_main_or_isr(bit: u32)"]
+auto_pub_crate = true

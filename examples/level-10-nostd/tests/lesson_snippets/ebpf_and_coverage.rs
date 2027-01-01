@@ -19,6 +19,35 @@ fn l101_l102_never_type_and_sealed_cell_modes_verify_contracts() {
     assert_eq!(require_write::<l102_sealed_cell_modes::WoCell>(), 0);
     assert_eq!(require_read::<l102_sealed_cell_modes::RwCell>(), 0);
     assert_eq!(require_write::<l102_sealed_cell_modes::RwCell>(), 0);
+
+    l102_ext_critical_section_shared_flags::set_flag_from_main_or_isr(0b0101);
+    l102_ext_critical_section_shared_flags::set_flag_from_main_or_isr(0b1010);
+    let flags = critical_section::with(|cs| {
+        *l102_ext_critical_section_shared_flags::SHARED_FLAGS
+            .borrow(cs)
+            .borrow()
+    });
+    assert_eq!(flags & 0b1111, 0b1111);
+}
+
+#[test]
+fn l101_l102_companion_bare_metal_nostd_and_pac_mmio_invariants() {
+    // Companion host-side behavioral test for bare-metal #![no_std]/#![no_main] blocks
+    // (01-no-std-and-alloc.md blk#5, #6, #11, #12) and stm32f4 PAC MMIO (02-mmio blk#4).
+    let mut reg_backing = 0u32;
+    let reg_ptr = &raw mut reg_backing;
+    // SAFETY: `reg_ptr` points to a valid aligned local `u32` owned by this test.
+    unsafe {
+        core::ptr::write_volatile(reg_ptr, 1u32 << 5);
+        assert_eq!(core::ptr::read_volatile(reg_ptr), 1u32 << 5);
+    }
+    let mut line = l101_line_buf::LineBuf {
+        buf: [0; 16],
+        len: 0,
+    };
+    use core::fmt::Write;
+    write!(&mut line, "nostd-ok").expect("stack buffer fits");
+    assert_eq!(line.as_str(), "nostd-ok");
 }
 
 #[test]

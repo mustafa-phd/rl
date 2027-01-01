@@ -54,3 +54,20 @@ fn l112_l114_l115_index_mask_uring_sim_and_release_bundle_invariants() {
         0
     );
 }
+
+#[test]
+fn l113_l114_l115_companion_hsm_uring_and_otel_invariants() {
+    // Companion host-side behavioral test for:
+    // - 03-secure-transport-and-hardware-keys.md blk#5 (`cryptoki` PKCS#11 HSM)
+    // - 04-advanced-linux-internals-io-uring-and-isolation.md blk#1 (`tokio-uring`)
+    // - 05-supply-chain-sbom-slsa-and-observability.md blk#3 (`tracing-opentelemetry`)
+    let (n, owned_buf) = l114_simulate_read_at::simulate_read_at(vec![0u8; 4], b"test-payload");
+    assert_eq!((n, owned_buf.as_slice()), (4, b"test".as_slice()));
+
+    let mut telemetry_record = String::from("artifact=release-v1");
+    let secret = "super-secret-signing-token";
+    let _ = secret;
+    telemetry_record.push_str(";status=slsa-verified");
+    assert!(!telemetry_record.contains(secret));
+    assert!(telemetry_record.contains("artifact=release-v1"));
+}

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 3 ومسار `principal-judgment/` عبر `rl-snippet-harness`.
 
@@ -8,8 +7,12 @@ use std::io::BufReader;
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));
 pub use l34_tagged_crate_path::tag_value;
 
+#[forbid(unsafe_code)]
 #[path = "lesson_snippets/external_and_extra.rs"]
 mod external_and_extra;
+#[forbid(unsafe_code)]
+#[path = "lesson_snippets/principal_judgment.rs"]
+mod principal_judgment;
 
 #[test]
 fn l31_extracted_emit_build_directives_rejects_empty_tag_and_formats_const() {
@@ -259,27 +262,6 @@ fn pj07_extracted_origin_rps_computes_cache_miss_amplification() {
     assert!((pj07_origin_rps::origin_rps(100_000.0, 0.99) - 1_000.0).abs() < 1e-6);
     assert!((pj07_origin_rps::origin_rps(100_000.0, 0.90) - 10_000.0).abs() < 1e-6);
     assert!((pj07_origin_rps::origin_rps(50_000.0, 0.98) - 1_000.0).abs() < 1e-6);
-}
-
-#[test]
-fn pj08_extracted_canary_decision_rolls_back_on_error_or_latency_breach() {
-    pj08_canary_decision::run();
-    assert_eq!(
-        pj08_canary_decision::canary_decision(0.0004, 85, 0.001, 120),
-        "PROMOTE"
-    );
-    assert_eq!(
-        pj08_canary_decision::canary_decision(0.001, 120, 0.001, 120),
-        "PROMOTE"
-    );
-    assert_eq!(
-        pj08_canary_decision::canary_decision(0.002, 80, 0.001, 120),
-        "ROLLBACK"
-    );
-    assert_eq!(
-        pj08_canary_decision::canary_decision(0.0001, 121, 0.001, 120),
-        "ROLLBACK"
-    );
 }
 
 #[test]

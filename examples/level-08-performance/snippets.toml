@@ -497,3 +497,12 @@ run_from = "assert!(validate_utf8_3lut("
 replacements = [
   ["#![forbid(unsafe_code)]\n", ""],
 ]
+
+[[snippet]]
+module = "l83_ext_compact_str_zero_copy"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["use compact_str::CompactString;", "fn demo_zero_copy_ecosystem()"]
+auto_pub_crate = true
+replacements = [
+  ["#[test]\n", ""],
+]

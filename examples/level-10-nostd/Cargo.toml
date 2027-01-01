@@ -14,6 +14,7 @@ rl-snippet-harness = { workspace = true }
 
 [dev-dependencies]
 cap-std = { workspace = true }
+critical-section = { workspace = true }
 embedded-hal = { workspace = true }
 embedded-hal-mock = { workspace = true }
 rl-alloc-counter = { workspace = true }

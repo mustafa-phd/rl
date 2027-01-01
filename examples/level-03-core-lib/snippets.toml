@@ -610,3 +610,64 @@ lesson = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver
 needles = ["pub enum Status {", "pub fn describe(status: Status) -> &'static str"]
 wrapper = "module"
 
+[[snippet]]
+module = "l32b_ext_miette_policy_port_error"
+lesson = "level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md"
+needles = ["struct PolicyPortError {", "policy::invalid_port"]
+auto_pub_crate = true
+
+[[snippet]]
+module = "pj02_fixed_clock_is_valid"
+lesson = "principal-judgment/02-tradeoff-analysis.md"
+needles = ["struct FixedClock(u64);", "fn is_valid(exp: u64, clock: &impl Clock) -> bool"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(is_valid("
+
+[[snippet]]
+module = "pj03_buggy_get_two_mut"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["pub fn get_two_mut<T>(slice: &mut [T], first: usize, second: usize)"]
+
+[[snippet]]
+module = "pj03_buggy_transfer_lock_order"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["pub enum TransferError {", "pub fn transfer(from: &Account, to: &Account, amount: u64)"]
+
+[[snippet]]
+module = "pj03_vulnerable_fetch_document_idor"
+lesson = "principal-judgment/03-principal-code-review.md"
+needles = ["pub enum DocumentFetchError {", "pub fn fetch_document<'a>("]
+
+[[snippet]]
+module = "pj05_burn_rate_budget_calc"
+lesson = "principal-judgment/05-slos-slis-and-error-budgets.md"
+needles = ["let slo = 0.999_f64;", "let hours_to_exhaust = (30.0 * 24.0) / burn_rate;"]
+wrapper = "run_fn_return"
+return_expr = "(budget, burn_rate, hours_to_exhaust, page_now)"
+return_ty = "(f64, f64, f64, bool)"
+
+[[snippet]]
+module = "pj05_fan_out_tail_latency"
+lesson = "principal-judgment/05-slos-slis-and-error-budgets.md"
+needles = ["let p_slow = 0.01_f64;", "let user_hits_tail = 1.0 - (1.0 - p_slow).powi(fan_out);"]
+wrapper = "run_fn_return"
+return_expr = "[1_i32, 10, 50, 100].map(|f| (1.0 - (1.0 - p_slow).powi(f)) * 100.0)"
+return_ty = "[f64; 4]"
+
+[[snippet]]
+module = "pj07_mm1_sojourn_and_concurrency"
+lesson = "principal-judgment/07-capacity-planning-and-cms-scale-architecture.md"
+needles = ["let service_s = 0.04_f64;", "for lambda_rps in [15.0_f64, 23.75]"]
+wrapper = "run_fn_return"
+return_expr = "[15.0_f64, 23.75].map(|l| { let r = l * service_s; let w = service_s / (1.0 - r); (r * 100.0, w * 1e3, l * w) })"
+return_ty = "[(f64, f64, f64); 2]"
+
+[[snippet]]
+module = "pj08_serial_vs_parallel_availability"
+lesson = "principal-judgment/08-principal-design-reviews-and-rfc-defense.md"
+needles = ["let serial_3 = 0.999_f64.powi(3);", "let parallel_2 = 1.0 - (1.0 - 0.99_f64).powi(2);"]
+wrapper = "run_fn_return"
+return_expr = "(s_pct, s_min, p_pct, p_min)"
+return_ty = "(f64, f64, f64, f64)"
+

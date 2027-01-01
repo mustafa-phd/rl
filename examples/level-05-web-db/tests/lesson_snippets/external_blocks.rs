@@ -367,3 +367,34 @@ async fn l52_l53_l54_external_db_auth_and_ammonia_blocks_work_offline() {
     assert!(!sanitized.contains("javascript:"));
     assert!(sanitized.contains("<b>سارة</b>"));
 }
+
+#[tokio::test]
+async fn l52_companion_sqlx_and_diesel_parameterized_schema_invariants() {
+    // Companion host-side behavioral test for:
+    // - 02-databases-sqlx-libsql-diesel.md blk#6 (`sqlx::query!` live Postgres macro)
+    // - 02-databases-sqlx-libsql-diesel.md blk#8 (`diesel::table!` Postgres schema DSL)
+    // Verifies the same parameterized query & schema invariants against real in-memory libsql.
+    let db = libsql::Builder::new_local(":memory:")
+        .build()
+        .await
+        .expect("in-memory libsql");
+    let conn = db.connect().expect("connect");
+    conn.execute(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)",
+        (),
+    )
+    .await
+    .expect("create users");
+    conn.execute(
+        "INSERT INTO users (id, email) VALUES (?1, ?2)",
+        (1_i64, "nadia@example.com"),
+    )
+    .await
+    .expect("insert user");
+    let mut rows = conn
+        .query("SELECT email FROM users WHERE id = ?1", [1_i64])
+        .await
+        .expect("select user");
+    let row = rows.next().await.expect("row").expect("some row");
+    assert_eq!(row.get::<String>(0).expect("email"), "nadia@example.com");
+}

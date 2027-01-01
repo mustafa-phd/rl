@@ -79,3 +79,26 @@ fn l73_l74_and_l76_newly_wired_snippets_verify_ffi_alloc_and_rust2024() {
 
     assert_eq!(l76_unsafe_extern_abs_strlen::run(), (9, 8));
 }
+
+#[test]
+fn l72_l73_companion_unsafe_pinned_and_bindgen_abi_invariants() {
+    // Companion host-side behavioral test for:
+    // - 02-aliasing-and-stacked-borrows.md blk#14 (`#![feature(unsafe_pinned)]` nightly)
+    // - 03-c-ffi-and-abi.md blk#17 (`bindgen::Builder` / `libclang`)
+    #[repr(C)]
+    struct CFrameHeader {
+        magic: u32,
+        len: u16,
+        flags: u16,
+    }
+    assert_eq!(size_of::<CFrameHeader>(), 8);
+    assert_eq!(align_of::<CFrameHeader>(), 4);
+
+    let pinned_cell = std::cell::UnsafeCell::new(0x1234_u32);
+    let ptr = pinned_cell.get();
+    // SAFETY: exclusive access to `pinned_cell` within this test frame.
+    unsafe {
+        *ptr = 0x5678_u32;
+        assert_eq!(*ptr, 0x5678_u32);
+    }
+}

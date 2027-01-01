@@ -62,7 +62,9 @@ cc = "1"
 chacha20 = { version = "0.9", features = ["zeroize"] }
 checksum-primitives = { path = "checksum-primitives" }
 clap = { version = "4", features = ["derive"] }
+compact_str = "0.9"
 criterion = "0.5"
+critical-section = { version = "1", features = ["std"] }
 ed25519-dalek = { version = "2", features = ["zeroize"] }
 embedded-hal = "1.0"
 embedded-hal-mock = { version = "0.11", default-features = false, features = ["eh1"] }
@@ -80,6 +82,7 @@ level-09-crypto-pqc = { path = "level-09-crypto-pqc" }
 libsql = { version = "0.10", default-features = false, features = ["core"] }
 loom = "0.7"
 media-primitives = { path = "media-primitives" }
+miette = { version = "7", default-features = false, features = ["derive"] }
 ml-dsa = { version = "0.1", features = ["getrandom", "zeroize"] }
 ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 proptest = "1"
@@ -121,6 +124,7 @@ trybuild = "1"
 ttl-store = { path = "ttl-store" }
 url = "2"
 wide = "0.7"
+zerocopy = { version = "0.8", features = ["derive"] }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [workspace.lints.rust]
