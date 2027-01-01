@@ -6,15 +6,21 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from verifier.core import ALLOWED_UNSAFE_CRATES  # noqa: E402
+from verifier.core.basic_syntax_reteach_rule import (  # noqa: E402
+    UNSAFE_CRATE_POLICIES,
+    UnsafeCratePolicy,
+)
 from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_examples_target_feature_safety,
 )
+from verifier.security_checks import json_redaction_validity as jrv  # noqa: E402
 from verifier.security_checks.json_redaction_validity import (  # noqa: E402
     ALLOWED_UNSAFE_SUBMODULES,
     ALLOWED_UNSAFE_TARGETS,
@@ -26,6 +32,176 @@ from verifier.security_checks.json_redaction_validity import (  # noqa: E402
 class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
     def test_allowed_unsafe_submodules_covers_every_allowed_unsafe_crate(self) -> None:
         self.assertEqual(frozenset(ALLOWED_UNSAFE_SUBMODULES.keys()), ALLOWED_UNSAFE_CRATES)
+        self.assertEqual(frozenset(UNSAFE_CRATE_POLICIES.keys()), ALLOWED_UNSAFE_CRATES)
+        self.assertEqual(
+            {k for k, p in UNSAFE_CRATE_POLICIES.items() if p.allow_lib_root},
+            {
+                "examples/level-04-loom",
+                "examples/rl-alloc-counter",
+                "examples/stack-buf-primitives",
+            },
+        )
+        self.assertNotIn("exercises/ex-04-atomics", UNSAFE_CRATE_POLICIES)
+        self.assertNotIn("exercises/ex-09-constant-time", UNSAFE_CRATE_POLICIES)
+        ex10_policy = UNSAFE_CRATE_POLICIES["exercises/ex-10-nostd-mmio"]
+        self.assertFalse(ex10_policy.allow_lib_root)
+        self.assertEqual(ex10_policy.allowed_submodules, frozenset({"mmio"}))
+        self.assertTrue(ex10_policy.allow_empty_starter_stub)
+
+    def test_empty_submodule_policy_still_rejects_lib_root_unsafe(self) -> None:
+        synthetic_crate = "exercises/ex-synthetic-empty-submods"
+        patched_policies = dict(UNSAFE_CRATE_POLICIES)
+        patched_policies[synthetic_crate] = UnsafeCratePolicy(
+            allow_lib_root=False,
+            allowed_submodules=frozenset(),
+            allow_empty_starter_stub=True,
+        )
+        patched_crates = frozenset(patched_policies.keys())
+        with (
+            mock.patch.object(jrv, "UNSAFE_CRATE_POLICIES", patched_policies),
+            mock.patch.object(jrv, "ALLOWED_UNSAFE_CRATES", patched_crates),
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-synthetic-empty-submods" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-synthetic-empty-submods"]\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "pub fn bad(p: *const u8) -> u8 {\n"
+                "    // SAFETY: synthetic root unsafe regression\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertTrue(
+                any("`src/lib.rs` must not contain `unsafe` blocks" in e for e in errors),
+                errors,
+            )
+
+    def test_flags_injected_unsafe_in_ex09_and_ex10_lib_root_and_accepts_clean_cfg_attr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex04_src = root / "exercises" / "ex-04-atomics" / "src"
+            ex09_src = root / "exercises" / "ex-09-constant-time" / "src"
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            for d in (ex04_src, ex09_src, ex10_src):
+                d.mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\n'
+                'members = ["ex-04-atomics", "ex-09-constant-time", "ex-10-nostd-mmio"]\n',
+                encoding="utf-8",
+            )
+            (ex04_src / "lib.rs").write_text(
+                "#![cfg_attr(not(all(loom, test)), forbid(unsafe_code))]\n"
+                "pub fn ok() {}\n"
+                "#[cfg(all(loom, test))]\n"
+                "mod loom_tests {\n"
+                "    #[test]\n"
+                "    fn t() {\n"
+                "        let x = 1u8;\n"
+                "        let p: *const u8 = &x;\n"
+                "        // SAFETY: valid pointer\n"
+                "        let _ = unsafe { *p };\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex09_src / "lib.rs").write_text(
+                "#![cfg_attr(not(test), forbid(unsafe_code))]\n"
+                "pub fn ok() {}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn t() {\n"
+                "        let x = 1u8;\n"
+                "        let p: *const u8 = &x;\n"
+                "        // SAFETY: valid pointer\n"
+                "        let _ = unsafe { *p };\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "lib.rs").write_text("pub mod mmio;\n", encoding="utf-8")
+            (ex10_src / "mmio.rs").write_text("pub fn stub() {}\n", encoding="utf-8")
+
+            clean_errors: list[str] = []
+            verify_unsafe_code_governance(root, clean_errors)
+            self.assertEqual(clean_errors, [])
+
+            # Inject production unsafe into ex-09-constant-time/src/lib.rs and ex-10-nostd-mmio/src/lib.rs
+            (ex09_src / "lib.rs").write_text(
+                "#![cfg_attr(not(test), forbid(unsafe_code))]\n"
+                "pub fn bad(p: *const u8) -> u8 {\n"
+                "    // SAFETY: injected regression\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "lib.rs").write_text(
+                "pub mod mmio;\n"
+                "pub fn bad(p: *const u8) -> u8 {\n"
+                "    // SAFETY: injected regression\n"
+                "    unsafe { *p }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_unsafe_code_governance(root, bad_errors)
+            self.assertTrue(
+                any("exercises/ex-09-constant-time/src/lib.rs" in e and "zero production `unsafe`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-10-nostd-mmio/src/lib.rs" in e and "`src/lib.rs` must not contain `unsafe` blocks" in e for e in bad_errors),
+                bad_errors,
+            )
+
+    def test_dead_allowlist_fails_for_non_stub_crate_but_allows_starter_stub(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Non-stub allowlisted crate with Cargo.toml and zero production unsafe -> must fail
+            perf_dir = root / "examples" / "level-08-performance"
+            (perf_dir / "src").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["level-08-performance"]\n',
+                encoding="utf-8",
+            )
+            (perf_dir / "Cargo.toml").write_text(
+                '[package]\nname = "level-08-performance"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (perf_dir / "src" / "lib.rs").write_text("pub mod arena;\n", encoding="utf-8")
+            (perf_dir / "src" / "arena.rs").write_text(
+                "pub fn safe_only() -> u32 { 42 }\n"
+                "#[cfg(test)]\n"
+                "mod tests { fn t(p: *const u8) -> u8 { // SAFETY: test\n unsafe { *p } } }\n",
+                encoding="utf-8",
+            )
+
+            # Starter stub allowlisted crate with zero production unsafe -> allowed
+            ex10_dir = root / "exercises" / "ex-10-nostd-mmio"
+            (ex10_dir / "src").mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\nmembers = ["ex-10-nostd-mmio"]\n',
+                encoding="utf-8",
+            )
+            (ex10_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-10-nostd-mmio"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (ex10_dir / "src" / "lib.rs").write_text("pub mod mmio;\n", encoding="utf-8")
+            (ex10_dir / "src" / "mmio.rs").write_text("pub fn todo_stub() {}\n", encoding="utf-8")
+
+            errors: list[str] = []
+            verify_unsafe_code_governance(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("examples/level-08-performance", errors[0])
+            self.assertIn("dead allowlist entry", errors[0])
 
     def test_rejects_safe_submodule_without_forbid_in_level_08_performance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -325,6 +501,72 @@ class VerifierEnumAndDropScrubbingTests(unittest.TestCase):
             errors: list[str] = []
             verify_verifier_sealing_and_secret_derives(root, errors)
             self.assertEqual(errors, [])
+
+    def test_stale_secret_exemption_fails_when_audited_file_has_zero_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            routes_dir = root / "capstones" / "mini-cms" / "src" / "routes"
+            routes_dir.mkdir(parents=True)
+            (routes_dir / "mod.rs").write_text(
+                "pub struct LoginResponse { pub ok: bool }\n",
+                encoding="utf-8",
+            )
+            ex09_src = root / "exercises" / "ex-09-constant-time" / "src"
+            ex09_src.mkdir(parents=True)
+            (ex09_src / "lib.rs").write_text(
+                "pub struct SecretBuf;\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_sealing_and_secret_derives(root, errors)
+            self.assertTrue(
+                any("stale exemption" in e and "`LoginResponse`" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("stale exemption" in e and "`SecretBuf`" in e for e in errors),
+                errors,
+            )
+
+    def test_mini_cms_auth_enforces_secret_derive_and_drop_scrubbing_without_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            auth_file = root / "capstones" / "mini-cms" / "src" / "auth.rs"
+            auth_file.parent.mkdir(parents=True)
+            auth_file.write_text(
+                "#[derive(Debug, Clone)]\n"
+                "pub struct SessionRecord { session_id: String }\n"
+                "#[derive(Clone)]\n"
+                "pub struct AuthenticatedActor { session_id: String }\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_verifier_sealing_and_secret_derives(root, bad_errors)
+            self.assertTrue(
+                any("secret-derive lint" in e and "`SessionRecord`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("secret-derive lint" in e and "`AuthenticatedActor`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("secret-drop-scrubbing lint" in e and "`SessionRecord`" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("secret-drop-scrubbing lint" in e and "`AuthenticatedActor`" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            auth_file.write_text(
+                "pub struct SessionRecord { session_id: SecretString }\n"
+                "pub struct AuthenticatedActor { session_id: SecretString }\n",
+                encoding="utf-8",
+            )
+            clean_errors: list[str] = []
+            verify_verifier_sealing_and_secret_derives(root, clean_errors)
+            self.assertEqual(clean_errors, [])
 
 
 if __name__ == "__main__":
