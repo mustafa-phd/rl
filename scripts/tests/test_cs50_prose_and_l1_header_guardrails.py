@@ -24,38 +24,68 @@ _L1_1_REL = "level-01-foundations/01-cargo-variables-and-types.md"
 class TestCs50ProseAndL1HeaderGuardrails(unittest.TestCase):
     """Verify permanent anti-regression guards for worksheet labels, step headings, and L1.1."""
 
-    def test_rejects_legacy_worksheet_labels_and_preserves_level10_sec7_wording(self) -> None:
+    def test_rejects_pattern_worksheet_variants_on_enforced_tracks_and_respects_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            lesson = root / "level-02-domain-and-abstractions" / "01-demo.md"
-            lesson.parent.mkdir(parents=True, exist_ok=True)
-
-            bad_md = (
-                "# 2.1 درس\n\n"
+            l20_lesson = root / "level-20-network-edge-and-protocols" / "01-demo.md"
+            l20_lesson.parent.mkdir(parents=True, exist_ok=True)
+            triplet_md = (
+                "# 20.1 درس\n\n"
                 "## 1. القسم الأول\n\n"
-                "**المشكلة في جملة:** كيف ننمذج البيانات بوضوح؟\n\n"
-                "**تشبيه حسي واضح:** مثل بطاقة هوية ثابتة الحقول.\n\n"
+                "**المشكلة:** كيف نضبط طبقة الربط؟\n\n"
+                "**التشبيه:** مثل بوابة شحن منظّمة.\n\n"
+                "**أين ينكسر التشبيه:** العتاد الفعلي يتعامل مع إطارات خام.\n"
+            )
+            l20_errors: list[str] = []
+            verify_no_legacy_worksheet_scaffolding(l20_lesson, triplet_md, root, l20_errors)
+            self.assertEqual(len(l20_errors), 3, l20_errors)
+            self.assertTrue(all("legacy-worksheet-scaffolding lint" in e for e in l20_errors), l20_errors)
+
+            l10_lesson = root / "level-10-os-nostd-and-ebpf" / "02-mmio-volatile-and-interrupts.md"
+            l10_lesson.parent.mkdir(parents=True, exist_ok=True)
+            l10_bad_md = (
+                "# 10.2 درس\n\n"
+                "## 7. اختيار الآلية\n\n"
+                "**المشكلة في جملة واحدة:** كيف تختار الآلية الصحيحة؟\n\n"
+                "**تشبيه ملموس وحدوده:** مثل لوحة تحكم صناعية.\n\n"
+                "**أين ينكسر التشبيه؟** حدود العتاد.\n\n"
+                "**التشبيه الملموس:** خزانة مفاتيح.\n\n"
                 "**كود قصير:**\n"
                 "```rust\n"
                 "let x = 1;\n"
                 "```\n"
             )
-            errors: list[str] = []
-            verify_no_legacy_worksheet_scaffolding(lesson, bad_md, root, errors)
-            self.assertEqual(len(errors), 3, errors)
-            self.assertTrue(all("legacy-worksheet-scaffolding lint" in e for e in errors), errors)
-
-            l10_lesson = root / "level-10-os-nostd-and-ebpf" / "02-mmio-volatile-and-interrupts.md"
-            l10_lesson.parent.mkdir(parents=True, exist_ok=True)
-            l10_md = (
-                "# 10.2 درس\n\n"
-                "## 7. اختيار الآلية\n\n"
-                "المشكلة في جملة واحدة: كيف تختار الآلية الصحيحة؟\n\n"
-                "تشبيه ملموس وحدوده: مثل لوحة تحكم صناعية.\n"
-            )
             l10_errors: list[str] = []
-            verify_no_legacy_worksheet_scaffolding(l10_lesson, l10_md, root, l10_errors)
-            self.assertEqual(l10_errors, [])
+            verify_no_legacy_worksheet_scaffolding(l10_lesson, l10_bad_md, root, l10_errors)
+            self.assertEqual(len(l10_errors), 5, l10_errors)
+            self.assertTrue(all("legacy-worksheet-scaffolding lint" in e for e in l10_errors), l10_errors)
+
+            # Natural Arabic prose without bold worksheet tags passes cleanly on enforced tracks.
+            l10_good_md = (
+                "# 10.2 درس\n\n"
+                "## 7. مقارنة: `volatile` مقابل `Atomic`\n\n"
+                "كثيرًا ما يخلط المبرمجون بين `volatile` و`Atomic*` وتعطيل المقاطعات عند التعامل مع العتاد.\n\n"
+                "تخيّل ثلاث أدوات أمان في مصنع: لكل أداة دور محدد ولا تغني إحداهما عن الأخرى مع `DMA` و`D-Cache`.\n\n"
+                "> **الخطأ:** استخدام `volatile` للتزامن.\n"
+                "> **التصحيح:** استخدم `Atomic*`.\n"
+            )
+            l10_good_errors: list[str] = []
+            verify_no_legacy_worksheet_scaffolding(l10_lesson, l10_good_md, root, l10_good_errors)
+            self.assertEqual(l10_good_errors, [])
+
+            # Wave 2/3 allowlisted track still rejects the original 3 legacy labels, while deferring new variants.
+            l05_lesson = root / "level-05-web-and-databases" / "01-demo.md"
+            l05_lesson.parent.mkdir(parents=True, exist_ok=True)
+            l05_md = (
+                "# 5.1 درس\n\n"
+                "## 1. القسم الأول\n\n"
+                "**المشكلة:** وصف مؤقت.\n\n"
+                "**المشكلة في جملة:** وسم قديم مرفوض دائمًا.\n"
+            )
+            l05_errors: list[str] = []
+            verify_no_legacy_worksheet_scaffolding(l05_lesson, l05_md, root, l05_errors)
+            self.assertEqual(len(l05_errors), 1, l05_errors)
+            self.assertIn("**المشكلة في جملة:**", l05_errors[0])
 
     def test_rejects_rigid_step_headings_and_accepts_concept_headings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -15,6 +15,7 @@ from verifier.core import (
     extract_braced_span,
     NUMBERED_H2_PREFIX_RE,
 )
+from verifier.core.shared_patterns import ARABIC_WORD_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import ParsedMarkdownDoc, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
@@ -137,16 +138,31 @@ def _verify_level10_02_guardrails(
             (ln for ln, raw in prose_lines if ln > sec7_start and raw.strip().startswith("## ")),
             len(parsed.lines) + 1,
         )
-        sec7_text = "\n".join(raw for ln, raw in prose_lines if sec7_start < ln < sec7_end)
-        if "المشكلة في جملة واحدة:" not in sec7_text:
+        sec7_narrative = [
+            raw.strip()
+            for ln, raw in prose_lines
+            if sec7_start < ln < sec7_end
+            and raw.strip()
+            and not raw.strip().startswith(("|", "#", "---"))
+        ]
+        sec7_prose = "\n".join(sec7_narrative)
+        sec7_arabic_words = len(ARABIC_WORD_RE.findall(sec7_prose))
+        has_problem_terms = "volatile" in sec7_prose and (
+            "Atomic" in sec7_prose or "المقاطع" in sec7_prose or "ISR" in sec7_prose
+        )
+        if sec7_arabic_words < 20 or not has_problem_terms:
             errors.append(
                 f"{rel_posix}:{sec7_start}: level10-sec7-structure lint: "
-                "Section 7 is missing a 1-sentence problem statement (`المشكلة في جملة واحدة:`)"
+                "Section 7 must frame the `volatile` vs `Atomic`/interrupt problem in cohesive Arabic prose"
             )
-        if "تشبيه ملموس وحدوده:" not in sec7_text:
+        has_mental_model_and_limits = (
+            any(tok in sec7_prose for tok in ("تخيّل", "تخيل", "تشبه", "ككاميرا", "كمثل", "مثل", "النموذج"))
+            and any(tok in sec7_prose for tok in ("DMA", "D-Cache", "LLVM", "حدود", "لا تغني", "لا تمنع"))
+        )
+        if sec7_arabic_words < 35 or not has_mental_model_and_limits:
             errors.append(
                 f"{rel_posix}:{sec7_start}: level10-sec7-structure lint: "
-                "Section 7 is missing a concrete analogy with limits (`تشبيه ملموس وحدوده:`)"
+                "Section 7 must explain a concrete mental model and its hardware limits (`DMA`/`D-Cache`/`LLVM`) in natural Arabic prose"
             )
 
     appendix_start = next(
