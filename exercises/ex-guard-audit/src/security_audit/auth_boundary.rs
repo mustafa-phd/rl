@@ -17,6 +17,7 @@ use syn::{Expr, Fields, FnArg, ImplItem, Item, Pat, Stmt, Type, Visibility};
 
 use crate::AuditContext;
 use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::level_hygiene_helpers::eval_const_bool;
 
 const EXTRA_AUTH_BOOL_FNS: &[&str] = &[
     "login",
@@ -146,15 +147,6 @@ fn check_can_edit_post_fn(
     }
 }
 
-fn is_bool_lit_false(expr: &Expr) -> bool {
-    match expr {
-        Expr::Lit(el) => matches!(&el.lit, syn::Lit::Bool(lb) if !lb.value),
-        Expr::Paren(p) => is_bool_lit_false(&p.expr),
-        Expr::Group(g) => is_bool_lit_false(&g.expr),
-        _ => false,
-    }
-}
-
 fn collect_called_idents(block: &syn::Block) -> HashSet<String> {
     let mut out = HashSet::new();
     let _ = walk_block_prod_prunable(block, false, |ev, _| {
@@ -215,13 +207,22 @@ fn handle_abac_event(
             }
         }
         AstEvent::Stmt(Stmt::Expr(Expr::Closure(_), Some(_))) => return WalkAction::SkipChildren,
-        AstEvent::Expr(Expr::If(node)) if is_bool_lit_false(&node.cond) => {
-            if let Some((_, else_branch)) = &node.else_branch {
-                scan_live_abac_expr(else_branch, owner, called_vars, out);
+        AstEvent::Expr(Expr::If(node)) => match eval_const_bool(&node.cond) {
+            Some(false) => {
+                if let Some((_, else_branch)) = &node.else_branch {
+                    scan_live_abac_expr(else_branch, owner, called_vars, out);
+                }
+                return WalkAction::SkipChildren;
             }
-            return WalkAction::SkipChildren;
-        }
-        AstEvent::Expr(Expr::While(node)) if is_bool_lit_false(&node.cond) => {
+            Some(true) => {
+                let _ = walk_block_prod_prunable(&node.then_branch, false, |bev, _| {
+                    handle_abac_event(bev, owner, called_vars, out)
+                });
+                return WalkAction::SkipChildren;
+            }
+            None => {}
+        },
+        AstEvent::Expr(Expr::While(node)) if eval_const_bool(&node.cond) == Some(false) => {
             return WalkAction::SkipChildren;
         }
         AstEvent::Expr(Expr::MethodCall(node)) => {

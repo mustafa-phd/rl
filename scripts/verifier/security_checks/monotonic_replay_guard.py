@@ -60,6 +60,22 @@ def _audit_mono(raw: str) -> List[dict]:
     return audit_ast_checks_via_audit(raw, ["monotonic_replay"], skip_cfg_test=True)
 
 
+def _append_mono_parse_errors(
+    findings: List[dict],
+    rel_path: str,
+    errors: List[str],
+    lint_name: str = "monotonic-replay-guard",
+) -> bool:
+    found = False
+    for f in findings:
+        if f.get("kind") == "parse_error":
+            found = True
+            line_no = int(f.get("line", 1) or 1)
+            detail = str(f.get("detail", "")).strip() or "failed to parse Rust source"
+            errors.append(f"{rel_path}:{line_no}: {lint_name} lint (parse_error): {detail}")
+    return found
+
+
 def _verify_atomic_self_verification_watermark_guard(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -76,6 +92,8 @@ def _verify_atomic_self_verification_watermark_guard(
         if not snapshot_is_file(target):
             continue
         findings = _audit_mono(snapshot_read_text(target))
+        if _append_mono_parse_errors(findings, rel_path, errors):
+            continue
         for f in findings:
             kind = f.get("kind")
             if kind == "non_atomic_self_verify":
@@ -100,7 +118,9 @@ def _verify_atomic_self_verification_watermark_guard(
             )
         return
 
-    kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(api_keys_path))}
+    api_findings = _audit_mono(snapshot_read_text(api_keys_path))
+    _append_mono_parse_errors(api_findings, _LEVEL05_API_KEYS_REL, errors)
+    kinds = {f.get("kind") for f in api_findings}
     if "l5_verify_bad" in kinds:
         errors.append(
             f"{_LEVEL05_API_KEYS_REL}:1: monotonic-replay-guard lint: `ApiKeyStore::verify` "
@@ -124,7 +144,9 @@ def verify_revocation_tombstone_and_denylist_clock_guard(repo_root: pathlib.Path
 
     api_keys_path = repo_root / _LEVEL05_API_KEYS_REL
     if snapshot_is_file(api_keys_path):
-        kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(api_keys_path))}
+        api_findings = _audit_mono(snapshot_read_text(api_keys_path))
+        _append_mono_parse_errors(api_findings, _LEVEL05_API_KEYS_REL, errors, "revocation-tombstone-guard")
+        kinds = {f.get("kind") for f in api_findings}
         if "l5_revoke_ok" not in kinds:
             errors.append(
                 f"{_LEVEL05_API_KEYS_REL}:1: revocation-tombstone-guard lint: "
@@ -147,7 +169,9 @@ def verify_revocation_tombstone_and_denylist_clock_guard(repo_root: pathlib.Path
             )
         return
 
-    kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(revocation_path))}
+    rev_findings = _audit_mono(snapshot_read_text(revocation_path))
+    _append_mono_parse_errors(rev_findings, _LEVEL05_REVOCATION_REL, errors, "revocation-denylist-clock-guard")
+    kinds = {f.get("kind") for f in rev_findings}
     if "l5_revocation_clamping" in kinds:
         errors.append(
             f"{_LEVEL05_REVOCATION_REL}:1: revocation-denylist-clock-guard lint: "
@@ -171,7 +195,9 @@ def verify_level05_session_watermark_and_cookie_prefix_guard(repo_root: pathlib.
 
     registry_path = repo_root / _SESSION_REGISTRY_REL
     if snapshot_is_file(registry_path):
-        kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(registry_path))}
+        reg_findings = _audit_mono(snapshot_read_text(registry_path))
+        _append_mono_parse_errors(reg_findings, _SESSION_REGISTRY_REL, errors, "session-watermark-lookup-guard")
+        kinds = {f.get("kind") for f in reg_findings}
         if "l5_verify_status_blinded_ok" not in kinds and "l5_verify_status_blinded_bad" not in kinds:
             errors.append(
                 f"{_SESSION_REGISTRY_REL}:1: session-watermark-lookup-guard lint: "
@@ -193,7 +219,9 @@ def verify_level05_session_watermark_and_cookie_prefix_guard(repo_root: pathlib.
 
     cookie_path = repo_root / _SESSION_COOKIE_REL
     if snapshot_is_file(cookie_path):
-        kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(cookie_path))}
+        cookie_findings = _audit_mono(snapshot_read_text(cookie_path))
+        _append_mono_parse_errors(cookie_findings, _SESSION_COOKIE_REL, errors, "cookie-prefix-guard")
+        kinds = {f.get("kind") for f in cookie_findings}
         if "l5_has_validate_cookie_fn" not in kinds or "l5_cookie_prefix_impl_ok" not in kinds:
             errors.append(
                 f"{_SESSION_COOKIE_REL}:1: cookie-prefix-guard lint: "
@@ -215,7 +243,9 @@ def verify_level05_session_watermark_and_cookie_prefix_guard(repo_root: pathlib.
 
     sessions_path = repo_root / _LEVEL05_SESSIONS_REL
     if snapshot_is_file(sessions_path):
-        kinds = {f.get("kind") for f in _audit_mono(snapshot_read_text(sessions_path))}
+        sess_findings = _audit_mono(snapshot_read_text(sessions_path))
+        _append_mono_parse_errors(sess_findings, _LEVEL05_SESSIONS_REL, errors, "cookie-prefix-guard")
+        kinds = {f.get("kind") for f in sess_findings}
         if "l5_cookie_case_sensitive_starts_with" in kinds:
             errors.append(
                 f"{_LEVEL05_SESSIONS_REL}:1: cookie-prefix-guard lint: "
@@ -330,9 +360,11 @@ def _verify_checked_clock_deadlines_guard(repo_root: pathlib.Path, errors: List[
     """Forbid saturating clock helpers and saturating deadline arithmetic in monotonic consumers."""
     clock_path = repo_root / _TTL_STORE_CLOCK_REL
     if snapshot_is_file(clock_path):
+        clock_findings = _audit_mono(snapshot_read_text(clock_path))
+        _append_mono_parse_errors(clock_findings, _TTL_STORE_CLOCK_REL, errors, "clock-overflow-guard")
         if any(
             f.get("kind") == "forbidden_saturating_clock_fn"
-            for f in _audit_mono(snapshot_read_text(clock_path))
+            for f in clock_findings
         ):
             errors.append(
                 f"{_TTL_STORE_CLOCK_REL}:1: clock-overflow-guard lint: saturating "
@@ -344,7 +376,10 @@ def _verify_checked_clock_deadlines_guard(repo_root: pathlib.Path, errors: List[
         if not snapshot_is_file(target):
             continue
         raw = snapshot_read_text(target)
-        kinds = {f.get("kind") for f in _audit_mono(raw)}
+        consumer_findings = _audit_mono(raw)
+        if _append_mono_parse_errors(consumer_findings, rel_path, errors, "clock-overflow-guard"):
+            continue
+        kinds = {f.get("kind") for f in consumer_findings}
         if "forbidden_observe_with_ttl_call" in kinds:
             errors.append(
                 f"{rel_path}:1: clock-overflow-guard lint: saturating `.observe_with_ttl(...)` "

@@ -5,7 +5,12 @@ from __future__ import annotations
 import pathlib
 from typing import FrozenSet, Iterable, List, Optional, Set, Tuple
 from verifier.core import LEVEL06_SHARED_CRATE_HINTS
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, snapshot_is_file
+from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
+    get_active_snapshot,
+    snapshot_is_file,
+    snapshot_read_text,
+)
 from verifier.rust_audit import audit_ast_checks_via_audit, symbol_index_via_audit
 
 from .constant_time_helper import _EXTRA_SECURITY_STRUCT_NAMES
@@ -154,6 +159,30 @@ def verify_app_state_and_order_by_guardrails(
             errors.append(f"{loc}: security-drift lint: {detail}")
 
 
+def _repair_masked_string_placeholders(code: str) -> Optional[str]:
+    """Repair `=   ;` / `=   ,` placeholders left by `lex_rust2024_via_audit` string masking (zero-regex)."""
+    out: List[str] = []
+    i = 0
+    n = len(code)
+    changed = False
+    while i < n:
+        ch = code[i]
+        out.append(ch)
+        if ch == "=" and (i == 0 or code[i - 1] not in ("=", "!", "<", ">")) and (i + 1 < n and code[i + 1] not in ("=", ">")):
+            j = i + 1
+            spaces = 0
+            while j < n and code[j] == " ":
+                spaces += 1
+                j += 1
+            if spaces >= 2 and j < n and code[j] in (";", ","):
+                out.append(' ""')
+                changed = True
+                i = j
+                continue
+        i += 1
+    return "".join(out) if changed else None
+
+
 def verify_primitive_security_policy_enums_and_issuer_guardrails(
     code: str,
     loc: str,
@@ -184,8 +213,28 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
     if is_graphql_src or is_ex06_src:
         allowed_kinds.update({"graphql_policy_raw_bool", "graphql_sanitize_raw_bool"})
 
-    for finding in audit_ast_checks_via_audit(code, ["auth_boundary"], skip_cfg_test=True):
-        if finding.get("kind") in allowed_kinds:
+    findings = audit_ast_checks_via_audit(code, ["auth_boundary"], skip_cfg_test=True)
+    if any(f.get("kind") == "parse_error" for f in findings):
+        snap = get_active_snapshot()
+        raw_fallback: Optional[str] = None
+        if snap is not None:
+            candidate = snap.resolved_root / loc
+            if snapshot_is_file(candidate):
+                text = snapshot_read_text(candidate)
+                if text != code:
+                    raw_fallback = text
+        if raw_fallback is not None:
+            findings = audit_ast_checks_via_audit(raw_fallback, ["auth_boundary"], skip_cfg_test=True)
+        else:
+            repaired = _repair_masked_string_placeholders(code)
+            if repaired is not None:
+                findings = audit_ast_checks_via_audit(repaired, ["auth_boundary"], skip_cfg_test=True)
+    for finding in findings:
+        kind = finding.get("kind")
+        if kind == "parse_error":
+            detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
+            errors.append(f"{loc}: security-drift lint (parse_error): {detail}")
+        elif kind in allowed_kinds:
             detail = str(finding.get("detail", ""))
             if detail:
                 errors.append(f"{loc}: {detail}")

@@ -84,15 +84,39 @@ fn expr_is_audit_log_or_var(expr: &Expr, tracked: &[HashSet<String>]) -> bool {
     }
 }
 
+fn block_is_noop(block: &Block) -> bool {
+    block
+        .stmts
+        .iter()
+        .all(|s| matches!(s, Stmt::Expr(inner, _) if expr_is_noop_arm_body(inner)))
+}
+
 fn expr_is_noop_arm_body(expr: &Expr) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::Tuple(t) => t.elems.is_empty(),
-        Expr::Block(b) => match b.block.stmts.as_slice() {
-            [] => true,
-            [Stmt::Expr(inner, None)] => expr_is_noop_arm_body(inner),
-            _ => false,
-        },
+        Expr::Block(b) => block_is_noop(&b.block),
         _ => false,
+    }
+}
+
+fn pat_is_ok_or_some(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(pts) => {
+            pts.path.segments.last().is_some_and(|s| {
+                with_stripped_ident(&s.ident, |name| name == "Ok" || name == "Some")
+            })
+        }
+        Pat::Or(po) => po.cases.iter().any(pat_is_ok_or_some),
+        Pat::Paren(pp) => pat_is_ok_or_some(&pp.pat),
+        Pat::Reference(pr) => pat_is_ok_or_some(&pr.pat),
+        _ => false,
+    }
+}
+
+fn else_is_missing_or_noop(else_branch: &Option<(syn::token::Else, Box<Expr>)>) -> bool {
+    match else_branch {
+        None => true,
+        Some((_, expr)) => expr_is_noop_arm_body(expr),
     }
 }
 
@@ -144,10 +168,35 @@ fn expr_discards_audit_log_stmt(
         Expr::Match(em)
             if expr_is_audit_log_or_var(&em.expr, tracked)
                 && !em.arms.is_empty()
-                && em.arms.iter().all(|a| expr_is_noop_arm_body(&a.body))
-                && em.arms.iter().any(|a| pat_covers_err_or_wildcard(&a.pat)) =>
+                && em.arms.iter().any(|a| {
+                    pat_covers_err_or_wildcard(&a.pat) && expr_is_noop_arm_body(&a.body)
+                }) =>
         {
             Some("match ... { _ => {} }")
+        }
+        Expr::If(ei) => {
+            let cond = unwrap_expr_parens_groups(&ei.cond);
+            if let Expr::Let(el) = cond
+                && expr_is_audit_log_or_var(&el.expr, tracked)
+            {
+                if pat_is_ok_or_some(&el.pat) && else_is_missing_or_noop(&ei.else_branch) {
+                    return Some("if let Ok(_) = ... {}");
+                }
+                if pat_covers_err_or_wildcard(&el.pat) && block_is_noop(&ei.then_branch) {
+                    return Some("if let Err(_) = ... {}");
+                }
+            }
+            if let Expr::MethodCall(mc) = cond
+                && expr_is_audit_log_or_var(&mc.receiver, tracked)
+            {
+                if mc.method == "is_ok" && else_is_missing_or_noop(&ei.else_branch) {
+                    return Some("if ...is_ok() {}");
+                }
+                if mc.method == "is_err" && block_is_noop(&ei.then_branch) {
+                    return Some("if ...is_err() {}");
+                }
+            }
+            None
         }
         _ => None,
     }

@@ -398,6 +398,183 @@ fn test_hardened_ast_security_rules() {
     );
 }
 
+fn test_level06_f1_f2_hygiene_hardening() {
+    use ex_guard_audit::{AuditContext, audit_level_hygiene};
+
+    // F1: Positional zipping bypass + untyped KeyedTtlStore::try_new exemption leak.
+    let f1_src = r#"
+        use ttl_store::KeyedTtlStore as HiddenStore;
+        pub struct BadStore { credentials: KeyedTtlStore<SessionDomain, Session> }
+        pub struct WebAuthnVerifier { credentials: KeyedTtlStore<WebAuthnCredentialDomain, StoredPasskey> }
+        impl BadStore {
+            pub fn new() -> Self { Self { credentials: KeyedTtlStore::try_new(100, 60) } }
+        }
+        impl WebAuthnVerifier {
+            pub fn new() -> Self { Self { credentials: KeyedTtlStore::try_new(100, 60) } }
+        }
+    "#;
+    let f1_parsed = ParsedSource::parse(f1_src).expect("parse F1");
+    let f1_findings = audit_level_hygiene(&AuditContext::new(&f1_parsed).with_skip_cfg_test(true));
+    let unexempt_lines: Vec<usize> = f1_findings
+        .iter()
+        .filter(|f| f.kind == "plain_keyed_ttl_store" && f.detail != "webauthn_creds_exempt")
+        .map(|f| f.line)
+        .collect();
+    let exempt_lines: Vec<usize> = f1_findings
+        .iter()
+        .filter(|f| f.kind == "plain_keyed_ttl_store" && f.detail == "webauthn_creds_exempt")
+        .map(|f| f.line)
+        .collect();
+    assert!(
+        unexempt_lines.contains(&2),
+        "use-alias HiddenStore (line 2) must stay unexempted: {f1_findings:?}"
+    );
+    assert!(
+        unexempt_lines.contains(&6),
+        "BadStore::new untyped KeyedTtlStore::try_new (line 6) must stay unexempted: {f1_findings:?}"
+    );
+    assert!(
+        exempt_lines.contains(&4) && exempt_lines.contains(&9),
+        "WebAuthnVerifier field (line 4) and KeyedTtlStore::try_new (line 9) must remain exempt: {f1_findings:?}"
+    );
+
+    // F2: Constant-expression [u8; N] folding for all arithmetic/bitwise/shift ops + overflow safety.
+    let f2_src = r#"
+        pub struct ArrChecks {
+            a: [u8; 16 - 8],
+            b: [u8; 1 << 3],
+            c: [u8; 16 / 2],
+            d: [u8; 17 % 9],
+            e: [u8; 32 >> 2],
+            f: [u8; 8 | 0],
+            g: [u8; 15 & 8],
+            h: [u8; 12 ^ 4],
+            i: [u8; !(!8usize)],
+            ok: [u8; 32],
+            div0: [u8; 1 / 0],
+            shl_ovf: [u8; 1 << 100],
+            sub_ovf: [u8; 1 - 2],
+        }
+    "#;
+    let f2_parsed = ParsedSource::parse(f2_src).expect("parse F2");
+    let f2_findings: Vec<_> =
+        audit_level_hygiene(&AuditContext::new(&f2_parsed).with_skip_cfg_test(true))
+            .into_iter()
+            .filter(|f| f.kind == "u8_array_len_8")
+            .collect();
+    assert_eq!(
+        f2_findings.len(),
+        9,
+        "expected 9 u8_array_len_8 findings (no panic on overflow), got: {f2_findings:?}"
+    );
+}
+
+fn test_level06_f3_to_f5_guard_hardening() {
+    use ex_guard_audit::{
+        AuditContext, audit_auth_boundary, audit_discarded_audit_log, audit_fail_closed_clock,
+    };
+
+    // F3: Clock guard local bindings, shadowing, if-let, and Duration::ZERO.as_secs() match fallback.
+    let f3_src = r#"
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        pub fn f3_cases() -> Result<u64, ()> {
+            let res = SystemTime::now().duration_since(UNIX_EPOCH);
+            let _a = res.unwrap_or_default();
+            let res = Ok::<u64, ()>(1);
+            let _shadow_ok = res.unwrap_or_default();
+            let _b = if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) { d.as_secs() } else { 0 };
+            let _c = match SystemTime::now().duration_since(UNIX_EPOCH) {
+                Ok(d) => d.as_secs(),
+                Err(_) => Duration::ZERO.as_secs(),
+            };
+            let d = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ())?;
+            Ok(d.as_secs())
+        }
+    "#;
+    let f3_parsed = ParsedSource::parse(f3_src).expect("parse F3");
+    let f3_findings =
+        audit_fail_closed_clock(&AuditContext::new(&f3_parsed).with_skip_cfg_test(true));
+    assert_eq!(
+        f3_findings.len(),
+        3,
+        "expected 3 fail-open clock findings (shadowed + ? clean), got: {f3_findings:?}"
+    );
+
+    // F4: Constant-expression dead-branch pruning in evaluate_abac.
+    for (label, body) in [
+        (
+            "if !true",
+            "if !true { let _ = a.ct_eq(b); return Err(UntrustedAuthority); } Ok(())",
+        ),
+        (
+            "if 1 == 2",
+            "if 1 == 2 { let _ = a.ct_eq(b); return Err(UntrustedAuthority); } Ok(())",
+        ),
+        (
+            "while !true",
+            "while !true { let _ = a.ct_eq(b); return Err(UntrustedAuthority); } Ok(())",
+        ),
+        (
+            "if 1 == 1 else",
+            "if 1 == 1 { Ok(()) } else { let _ = a.ct_eq(b); Err(UntrustedAuthority) }",
+        ),
+    ] {
+        let src = format!(
+            "pub fn evaluate_abac(auth: &PolicyAuthority) -> Result<(), E> {{ let _ = auth; {body} }}"
+        );
+        let parsed = ParsedSource::parse(&src).expect("parse F4 bad");
+        let findings = audit_auth_boundary(&AuditContext::new(&parsed).with_skip_cfg_test(true));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "evaluate_abac_missing_ct_verify"),
+            "F4 ({label}) must flag evaluate_abac_missing_ct_verify, got: {findings:?}"
+        );
+    }
+    let f4_ok = ParsedSource::parse(
+        "pub fn evaluate_abac(auth: &PolicyAuthority) -> Result<(), E> { let _ = auth; if !a.ct_eq(b) { return Err(UntrustedAuthority); } Ok(()) }",
+    )
+    .expect("parse F4 ok");
+    assert!(
+        audit_auth_boundary(&AuditContext::new(&f4_ok).with_skip_cfg_test(true))
+            .iter()
+            .all(|f| f.kind != "evaluate_abac_missing_ct_verify"),
+        "live ct_eq + UntrustedAuthority must pass"
+    );
+
+    // F5: audit_log_rule semicolon no-op arm + if-let / is_ok / is_err discards.
+    let f5_bad = r#"
+        pub fn f5_bad() {
+            match append_audit_log("a") { Ok(_) => {}, Err(_) => { (); } }
+            if let Ok(_) = append_audit_log("b") {}
+            if append_audit_log("c").is_ok() {}
+            if let Err(_) = append_audit_log("d") { (); }
+        }
+    "#;
+    let f5_bad_parsed = ParsedSource::parse(f5_bad).expect("parse F5 bad");
+    let f5_bad_findings =
+        audit_discarded_audit_log(&AuditContext::new(&f5_bad_parsed).with_skip_cfg_test(true));
+    assert_eq!(
+        f5_bad_findings.len(),
+        4,
+        "expected 4 F5 audit_log discard findings, got: {f5_bad_findings:?}"
+    );
+    let f5_ok = r#"
+        pub fn f5_ok() -> Result<(), Err> {
+            if let Err(e) = append_audit_log("a") { return Err(e); }
+            if let Ok(_) = append_audit_log("b") {} else { return Err(Err); }
+            Ok(())
+        }
+    "#;
+    let f5_ok_parsed = ParsedSource::parse(f5_ok).expect("parse F5 ok");
+    let f5_ok_findings =
+        audit_discarded_audit_log(&AuditContext::new(&f5_ok_parsed).with_skip_cfg_test(true));
+    assert!(
+        f5_ok_findings.is_empty(),
+        "expected 0 findings for handled audit_log errors, got: {f5_ok_findings:?}"
+    );
+}
+
 fn main() {
     guard_audit::run_all();
     test_wave38a_order_by_lexical_bindings();
@@ -405,5 +582,7 @@ fn main() {
     test_transport_typestate_ast_guards();
     test_rust2024_boolean_cfg_attr_test_spans();
     test_hardened_ast_security_rules();
+    test_level06_f1_f2_hygiene_hardening();
+    test_level06_f3_to_f5_guard_hardening();
     println!("ex-guard-audit self-tests: all groups passed.");
 }

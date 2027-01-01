@@ -25,7 +25,7 @@ from .auth_extractor_encapsulation import verify_starter_policy_struct_allowlist
 _MODERN_AUTH_REL_DIR = "examples/level-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_REL_DIR = "exercises/ex-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_ROOT_REL = "exercises/ex-06-web-security/src/modern_auth.rs"
-_EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs")
+_EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs", "webauthn_totp.rs")
 
 
 def _check_modern_auth_monotonic_stores(
@@ -99,9 +99,16 @@ def _check_removed_jwt_policy_strict_in_doctests(
             continue
         reported_lines: Set[int] = set()
         for finding in audit_ast_checks_via_audit(raw, ("level_hygiene",), skip_cfg_test=False):
-            if finding.get("kind") != "removed_jwt_policy_strict_doc":
-                continue
+            kind = finding.get("kind")
             line_no = int(finding.get("line", 1) or 1)
+            if kind == "parse_error":
+                detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-crate-hygiene lint (parse_error): {detail}"
+                )
+                continue
+            if kind != "removed_jwt_policy_strict_doc":
+                continue
             if line_no not in reported_lines:
                 reported_lines.add(line_no)
                 errors.append(
@@ -184,14 +191,24 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
         rel_posix = snapshot_rel_posix(rs_file, repo_root)
         raw = snapshot_read_text(rs_file)
         findings = audit_ast_checks_via_audit(raw, ("level_hygiene",), skip_cfg_test=True)
+        has_parse_error = False
         for finding in findings:
-            if finding.get("kind") == "u8_array_len_8":
-                line_no = int(finding.get("line", 1) or 1)
+            kind = finding.get("kind")
+            line_no = int(finding.get("line", 1) or 1)
+            if kind == "parse_error":
+                has_parse_error = True
+                detail = str(finding.get("detail", "")).strip() or "failed to parse Rust source"
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-crate-hygiene lint (parse_error): {detail}"
+                )
+            elif kind == "u8_array_len_8":
                 errors.append(
                     f"{rel_posix}:{line_no}: level06-crate-hygiene lint: "
                     "Level 6 authentication exercises must not use 64-bit `[u8; 8]` digests; "
                     "use 256-bit `CtDigest32` with `sha2::Sha256`"
                 )
+        if has_parse_error:
+            continue
 
         if rs_file.name not in (*_EX06_HARDENED_AUTH_FILES, "modern_auth.rs"):
             continue
