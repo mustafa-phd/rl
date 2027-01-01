@@ -459,17 +459,12 @@ pub(crate) fn assert_secret_and_totp_hardening_guards() {
     assert_eq!(guard.prune_expired(1_000), 0);
 
     let auth_src = include_str!("../../src/auth_access.rs");
-    let auth_ast =
+    let _auth_ast =
         ex_guard_kit::ParsedSource::parse(auth_src).expect("src/auth_access.rs must parse cleanly");
     assert!(
-        auth_ast.struct_all_fields_private("Secret", &["0"]),
-        "Secret<T> tuple field must remain private"
-    );
-    assert!(
-        auth_src.contains("impl<T: Zeroize> Drop for Secret<T>")
-            && auth_src.contains("self.0.zeroize()")
-            && auth_src.contains("impl<T: Zeroize> ZeroizeOnDrop for Secret<T>"),
-        "Secret<T> must require T: Zeroize and wipe memory in Drop + ZeroizeOnDrop"
+        auth_src.contains("pub use secret_primitives::Secret;")
+            && !auth_src.contains("struct Secret"),
+        "Secret<T> must be re-exported from secret_primitives without a shadowed local struct"
     );
 
     let totp_src = include_str!("../../src/modern_auth/webauthn_totp.rs");

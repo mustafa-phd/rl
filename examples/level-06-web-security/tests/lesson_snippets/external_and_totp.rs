@@ -3,55 +3,49 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::routing::get;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[test]
 fn l61b_record_totp_step_enforces_abs_diff_and_u64_boundaries() {
-    let mut hw = HashMap::new();
+    l61b_record_totp_step::run();
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut hw, "dev-1", 100, 100, 1),
-        Ok(())
+        l61b_record_totp_step::TotpWindowGuard::try_new(Err(())).err(),
+        Some(l61b_record_totp_step::TotpError::RngUnavailable)
     );
+
+    let mut hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
+    assert_eq!(hw.record_step("dev-1", 100, 100, 1), Ok(()));
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut hw, "dev-1", 100, 100, 1),
+        hw.record_step("dev-1", 100, 100, 1),
         Err(l61b_record_totp_step::TotpError::ReplayedStep)
     );
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut hw, "dev-1", 102, 100, 1),
+        hw.record_step("dev-1", 102, 100, 1),
         Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
     );
 
     // u64::MIN boundary: exact distance |candidate - 0| <= skew without underflow.
-    let mut min_hw = HashMap::new();
+    let mut min_hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
+    assert_eq!(min_hw.record_step("min-dev", u64::MIN, u64::MIN, 1), Ok(()));
+    assert_eq!(min_hw.record_step("min-dev", 1, u64::MIN, 1), Ok(()));
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut min_hw, "min-dev", u64::MIN, u64::MIN, 1),
-        Ok(())
-    );
-    assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut min_hw, "min-dev", 1, u64::MIN, 1),
-        Ok(())
-    );
-    assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut min_hw, "min-dev", 2, u64::MIN, 1),
+        min_hw.record_step("min-dev", 2, u64::MIN, 1),
         Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
     );
 
     // u64::MAX boundary: exact distance |candidate - u64::MAX| <= skew without overflow.
-    let mut max_hw = HashMap::new();
+    let mut max_hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut max_hw, "max-dev", u64::MAX - 2, u64::MAX, 1),
+        max_hw.record_step("max-dev", u64::MAX - 2, u64::MAX, 1),
         Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
     );
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut max_hw, "max-dev", u64::MAX - 1, u64::MAX, 1),
+        max_hw.record_step("max-dev", u64::MAX - 1, u64::MAX, 1),
         Ok(())
     );
+    assert_eq!(max_hw.record_step("max-dev", u64::MAX, u64::MAX, 1), Ok(()));
     assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut max_hw, "max-dev", u64::MAX, u64::MAX, 1),
-        Ok(())
-    );
-    assert_eq!(
-        l61b_record_totp_step::record_totp_step(&mut max_hw, "max-dev", u64::MAX, u64::MAX, 1),
+        max_hw.record_step("max-dev", u64::MAX, u64::MAX, 1),
         Err(l61b_record_totp_step::TotpError::ReplayedStep)
     );
 }

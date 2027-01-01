@@ -116,21 +116,17 @@ impl TotpReplayGuard {
         Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
     }
 
-    /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, TotpError> {
-        Ok(Self {
-            last_accepted_step: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| TotpError::RngUnavailable)?,
-        })
-    }
-
-    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    #[inline]
-    pub fn watermark(&self) -> Option<u64> {
-        self.last_accepted_step.watermark()
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [last_accepted_step],
+            policy: OverflowPolicy::RejectOnFull,
+            error: TotpError,
+            rng_err: TotpError::RngUnavailable,
+        );
+        watermark(self.last_accepted_step);
+        prune_expired(self.last_accepted_step, horizon: MAX_TOTP_SKEW_STEPS + 1);
+        len(self.last_accepted_step);
+        is_empty(self.last_accepted_step);
     }
 
     /// يقبل الخطوة الزمنية فقط إذا كانت ضمن `[effective_step - max_skew, effective_step + max_skew]`
@@ -185,23 +181,6 @@ impl TotpReplayGuard {
     pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
         let user_key = user_id.to_be_bytes();
         self.last_accepted_step.get(&user_key[..]).map(|v| **v)
-    }
-
-    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند الخطوة `current_step` ويعيد عدد السجلات المُزالة
-    /// (أو `0` عند فيضان أفق `MAX_TOTP_SKEW_STEPS + 1` دون تعديل العلامة المائية).
-    pub fn prune_expired(&mut self, current_step: u64) -> usize {
-        self.last_accepted_step
-            .prune_expired_with_horizon(current_step, MAX_TOTP_SKEW_STEPS + 1)
-    }
-
-    /// يعيد عدد سجلات المستخدمين المتتبَّعة حاليًا في الحارس.
-    pub fn len(&self) -> usize {
-        self.last_accepted_step.len()
-    }
-
-    /// يعيد `true` إذا لم توجد أي سجلات متتبَّعة حاليًا.
-    pub fn is_empty(&self) -> bool {
-        self.last_accepted_step.is_empty()
     }
 }
 

@@ -411,6 +411,10 @@ println!("{first:?} | {replay:?} | {conflict:?}");
 - **تعمية المفتاح وبصمة الحمولة أحادية الملكية:** يُعمّى المفتاح خارج القفل عبر `KeyBlinder`، وتحسب `FingerprintedIdempotencyStore` بصمة `CtDigest32` (`!Clone` مع `ZeroizeOnDrop` وحجب `Debug`) وتنقلها من `inflight` إلى `completed` عند `complete_at` دون استنساخ.
 - **تهيئة مغلقة عند الإقلاع (`Fail-Closed`):** تعيد `new_rest_idempotency_store` النتيجة `Result<RestIdempotencyStore, RestPatternError>` عبر `IdempotencyConfig::try_new(max_entries, ttl_secs)?` لرفض `max_entries == 0` أو `ttl_secs == 0` صراحةً بدل `.max(1)` أو `.unwrap_or_default()`.
 
+لماذا نضع هذه الضمانات في حزمة بدائيات مشتركة (`idempotency-primitives`) بدل نسخها في كل خدمة أو تمرين؟ لأن نسخ منطق القفل والتقليم والجيل بين الخدمات يفتح باب «انحراف الأمان» (`Security Drift`): حين تُكتشف ثغرة دقيقة — كتراجع ساعة النظام أو تسريب قفل عند الذعر — قد يُصلَح موضع ويُنسى آخر.
+
+أما توحيد [`IdempotencyStore`](../examples/idempotency-primitives/src/lib.rs) و[`IdempotencyLease`](../examples/idempotency-primitives/src/lease.rs) في حزمة قانونية واحدة وإعادة تركيبهما في التمارين والمشاريع الختامية فيضمن أن أي إصلاح لثابت أمني ينعكس فورًا على المنظومة كلها.
+
 ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
 
 ```rust

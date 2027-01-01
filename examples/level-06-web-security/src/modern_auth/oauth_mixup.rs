@@ -93,15 +93,16 @@ impl OAuthMixUpGuard {
         Self::try_with_capacity(DEFAULT_MAX_PENDING_OAUTH_STATES)
     }
 
-    /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_states: usize) -> Result<Self, OAuthMixUpError> {
-        Ok(Self {
-            pending_states: MonotonicKeyedTtlStore::try_new(
-                max_states,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| OAuthMixUpError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [pending_states],
+            policy: OverflowPolicy::RejectOnFull,
+            error: OAuthMixUpError,
+            rng_err: OAuthMixUpError::RngUnavailable,
+        );
+        watermark(self.pending_states);
+        prune_expired(self.pending_states, horizon: DEFAULT_OAUTH_STATE_TTL_SECS);
+        len(self.pending_states as pending_states_len);
     }
 
     /// دالة نقية للتحقق الصارم من `iss` (`RFC 8414` و `RFC 9207`) مقابل المصدِر المتوقَّع.
@@ -225,24 +226,6 @@ impl OAuthMixUpGuard {
         Self::verify_issuer(expected_issuer.as_str(), received_iss)?;
         let _ = self.pending_states.stage(effective_now).commit_watermark();
         Ok(expected_issuer.into_string())
-    }
-
-    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    #[inline]
-    pub fn watermark(&self) -> Option<u64> {
-        self.pending_states.watermark()
-    }
-
-    /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة
-    /// (أو `0` عند فيضان أفق الصلاحية دون تعديل العلامة المائية).
-    pub fn prune_expired(&mut self, now_unix: u64) -> usize {
-        self.pending_states
-            .prune_expired_with_horizon(now_unix, DEFAULT_OAUTH_STATE_TTL_SECS)
-    }
-
-    /// يعيد عدد حالات `OAuth` المعلّقة المخزّنة حاليًا.
-    pub fn pending_states_len(&self) -> usize {
-        self.pending_states.len()
     }
 }
 

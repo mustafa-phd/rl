@@ -11,9 +11,10 @@ fn test_constant_time_eq() {
     parsed
         .assert_newtype_private("src/auth_access.rs", "CanonicalEmail")
         .expect("حارس خصوصية الحقل الداخلي في CanonicalEmail");
-    parsed
-        .assert_newtype_private("src/auth_access.rs", "Secret")
-        .expect("حارس خصوصية الحقل الداخلي في Secret");
+    assert!(
+        raw.contains("pub use secret_primitives::Secret;") && !raw.contains("struct Secret"),
+        "auth_access.rs must re-export secret_primitives::Secret without defining a shadowed struct"
+    );
 
     assert!(constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1234"));
     assert!(!constant_time_eq(b"hmac-tag-1234", b"hmac-tag-1235"));

@@ -276,20 +276,10 @@ impl WebAuthnVerifier {
         self.expected_origin.as_validated()
     }
 
-    /// يعيد آخر علامة مائية رتيبة مرصودة لتحدّيات `WebAuthn`، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    #[inline]
-    pub fn watermark(&self) -> Option<u64> {
-        self.pending_challenges.watermark()
-    }
-
-    /// يقلّم التحدّيات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
-    pub fn prune_expired_challenges(&mut self, now_unix: u64) -> usize {
-        self.pending_challenges.prune_expired(now_unix)
-    }
-
-    /// يعيد عدد التحدّيات المعلّقة المخزّنة حاليًا.
-    pub fn pending_challenges_len(&self) -> usize {
-        self.pending_challenges.len()
+    ttl_store::delegate_monotonic_ttl_store! {
+        watermark(self.pending_challenges);
+        prune_expired(self.pending_challenges as prune_expired_challenges);
+        len(self.pending_challenges as pending_challenges_len);
     }
 
     /// يعيد عدد المفاتيح المسجّلة حاليًا.
@@ -402,36 +392,22 @@ impl TotpReplayGuard {
         Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
     }
 
-    /// ينشئ حارسًا جديدًا بسقف سعة صريح (فشل مغلق عند الامتلاء بـ [`TotpError::CapacityExceeded`]).
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, TotpError> {
-        Ok(Self {
-            last_accepted_step: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| TotpError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [last_accepted_step],
+            policy: OverflowPolicy::RejectOnFull,
+            error: TotpError,
+            rng_err: TotpError::RngUnavailable,
+        );
+        prune_expired(self.last_accepted_step);
+        len(self.last_accepted_step);
+        is_empty(self.last_accepted_step);
     }
 
     /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.
     pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {
         let user_key = user_id.to_be_bytes();
         self.last_accepted_step.get(&user_key[..]).map(|v| **v)
-    }
-
-    /// يقلّم سجلات منع إعادة التشغيل المنتهية نافذتها عند `current_step` ويعيد عدد السجلات المُزالة.
-    pub fn prune_expired(&mut self, current_step: u64) -> usize {
-        self.last_accepted_step.prune_expired(current_step)
-    }
-
-    /// يعيد عدد سجلات المستخدمين المتتبَّعة حاليًا في الحارس.
-    pub fn len(&self) -> usize {
-        self.last_accepted_step.len()
-    }
-
-    /// يعيد `true` إذا لم توجد أي سجلات متتبَّعة حاليًا.
-    pub fn is_empty(&self) -> bool {
-        self.last_accepted_step.is_empty()
     }
 
     /// يقبل `time_step` فقط إذا كان ضمن نافذة الانحراف حول العلامة المائية الرتيبة

@@ -374,20 +374,10 @@ impl WebAuthnVerifier {
         Ok(())
     }
 
-    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    #[inline]
-    pub fn watermark(&self) -> Option<u64> {
-        self.pending_challenges.watermark()
-    }
-
-    /// يقلّم التحدّيات المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
-    pub fn prune_expired_challenges(&mut self, now_unix: u64) -> usize {
-        self.pending_challenges.prune_expired(now_unix)
-    }
-
-    /// يعيد عدد التحدّيات المعلّقة المخزّنة حاليًا.
-    pub fn pending_challenges_len(&self) -> usize {
-        self.pending_challenges.len()
+    ttl_store::delegate_monotonic_ttl_store! {
+        watermark(self.pending_challenges);
+        prune_expired(self.pending_challenges as prune_expired_challenges);
+        len(self.pending_challenges as pending_challenges_len);
     }
 
     /// يعيد عدّاد التوقيعات المخزَّن حاليًا لمفتاح معيّن.

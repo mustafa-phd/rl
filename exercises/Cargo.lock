@@ -280,6 +280,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "graphql-guard-primitives",
+ "idempotency-primitives",
  "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
@@ -486,6 +487,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "idempotency-primitives"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "secret-primitives",
+ "ttl-store",
+ "zeroize",
 ]
 
 [[package]]

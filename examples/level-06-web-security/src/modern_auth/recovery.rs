@@ -144,27 +144,20 @@ impl RecoveryService {
         Self::try_with_capacity(DEFAULT_MAX_RECOVERY_ENTRIES)
     }
 
-    /// ينشئ خدمة استرداد فارغة بسقف سعة صريح دون `panic!` عند تعذّر مولّد العشوائية.
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RecoveryError> {
-        Ok(Self {
-            used_tokens: MonotonicKeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-                .map_err(|_| RecoveryError::RngUnavailable)?,
-            active_email_verifies: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-            active_password_resets: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-            session_versions: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [used_tokens, active_email_verifies, active_password_resets, session_versions],
+            policy: OverflowPolicy::RejectOnFull,
+            error: RecoveryError,
+            rng_err: RecoveryError::RngUnavailable,
+        );
+        len(self.used_tokens as used_tokens_len);
+        len(self.active_email_verifies as active_email_verifies_len);
+        len(self.active_password_resets as active_password_resets_len);
+        len(self.session_versions as session_versions_len);
+        watermark(self.used_tokens as used_tokens_watermark);
+        watermark(self.active_email_verifies as active_email_verifies_watermark);
+        watermark(self.active_password_resets as active_password_resets_watermark);
     }
 
     fn digest_token(token_id: &str) -> CtDigest32 {
@@ -198,44 +191,6 @@ impl RecoveryService {
         self.used_tokens.prune_expired(now_unix)
             + self.active_email_verifies.prune_expired(now_unix)
             + self.active_password_resets.prune_expired(now_unix)
-    }
-
-    /// يعيد عدد الرموز المستهلَكة المتتبَّعة حاليًا.
-    pub fn used_tokens_len(&self) -> usize {
-        self.used_tokens.len()
-    }
-
-    /// يعيد عدد رموز تفعيل البريد النشطة حاليًا.
-    pub fn active_email_verifies_len(&self) -> usize {
-        self.active_email_verifies.len()
-    }
-
-    /// يعيد عدد رموز إعادة تعيين كلمة المرور النشطة حاليًا.
-    pub fn active_password_resets_len(&self) -> usize {
-        self.active_password_resets.len()
-    }
-
-    /// يعيد عدد سجلات `session_version` المتتبَّعة حاليًا.
-    pub fn session_versions_len(&self) -> usize {
-        self.session_versions.len()
-    }
-
-    /// يعيد العلامة المائية الرتيبة لمخزن الرموز المستهلَكة.
-    #[inline]
-    pub fn used_tokens_watermark(&self) -> Option<u64> {
-        self.used_tokens.watermark()
-    }
-
-    /// يعيد العلامة المائية الرتيبة لمخزن رموز تفعيل البريد النشطة.
-    #[inline]
-    pub fn active_email_verifies_watermark(&self) -> Option<u64> {
-        self.active_email_verifies.watermark()
-    }
-
-    /// يعيد العلامة المائية الرتيبة لمخزن رموز إعادة تعيين كلمة المرور النشطة.
-    #[inline]
-    pub fn active_password_resets_watermark(&self) -> Option<u64> {
-        self.active_password_resets.watermark()
     }
 
     fn issue_scoped_token_at<S, D>(

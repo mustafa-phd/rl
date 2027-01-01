@@ -24,6 +24,8 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
+from .shadowed_primitives_guard import verify_shadowed_primitives_guard
+
 _HEX_PRIMITIVE_PREFIXES = (
     "examples/stack-buf-primitives/",
     "examples/token-primitives/",
@@ -79,3 +81,5 @@ def verify_primitives_boilerplate_guard(repo_root: pathlib.Path, errors: List[st
                         f"{rel_posix}:1: primitives-boilerplate lint: `allocation_budgets*.rs` "
                         "must invoke `rl_alloc_counter::allocation_budget_suite!`"
                     )
+
+    verify_shadowed_primitives_guard(repo_root, errors)
