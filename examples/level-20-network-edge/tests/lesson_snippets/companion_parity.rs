@@ -93,6 +93,9 @@ fn l20_companion_crate_parity_and_expanded_network_snippets() {
 
     let crate_listener = CrateTcpConn::listen(5_000, 65_535);
     let (_crate_syn, crate_syn_ack) = crate_listener.on_syn(1_000);
+    let (_core_syn, core_syn_ack) =
+        l203_tcp_handshake_core::tcp_handshake::TcpListen::new(5_000).on_syn(1_000);
+    assert_eq!(crate_syn_ack, core_syn_ack);
     let snippet_listener = l203_tcp_fsm::tcp_fsm::TcpConnection::listen(5_000, 65_535);
     let (_snippet_syn, snippet_syn_ack) = snippet_listener.on_syn(1_000);
     assert_eq!(crate_syn_ack, snippet_syn_ack);

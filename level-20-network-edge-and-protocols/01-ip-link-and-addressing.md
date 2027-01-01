@@ -211,7 +211,11 @@ println!("active_nat_sessions={active_count}");
 
 وفي التطبيق المرجعي داخل [`examples/level-20-network-edge/src/ip_link/nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) و[`examples/level-20-network-edge/src/ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs)، يُفوَّض تقليم السجلات المنتهية وإرجاع المنافذ والعناوين إلى `BoundedTtlStore::prune_expired_with` مع `MonotonicWatermark` دون تكرار كومات انتهاء يدوية.
 
-وقبل تثبيت أي طابع زمني جديد، تتحقق `NeighborCache` و`DhcpLeaseTable` في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و`NatTable` في [`nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) من صلاحية الموعد النهائي عبر `FutureDeadline::after`؛ فإذا فاضت المهلة فوق `u64::MAX` أو كانت صفرًا تغلق المسار بالخطأ `IpLinkError::ClockOverflow` دون إفساد الساعة.
+وتفصل هذه الجداول التخزين حسب البروتوكول وعائلة العنوان (`by_internal_tcp` و`by_internal_udp` في `NatTable`، و`leases_v4` و`leases_v6` في `DhcpLeaseTable`) داخل [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و[`nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) لتحقيق بحث `O(1)` وتقليم `O(log N)` مطفّأ وتخصيص كومة محصور عند الإدراج الجديد.
+
+أما فحص الموعد النهائي قبل تثبيت الساعة الرتيبة فيختلف بدقة حسب الدور: وحده `NeighborCache::upsert_dynamic` في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) يستدعي `FutureDeadline::after` ليرفض المهلة الصفرية أو فيضان `u64::MAX` بالخطأ `IpLinkError::ClockOverflow`.
+
+بينما تعتمد `DhcpLeaseTable::allocate` في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs) و`NatTable::translate_outbound` في [`nat.rs`](../examples/level-20-network-edge/src/ip_link/nat.rs) على علامات مائية مرحلية (`clock.stage(now_secs).try_deadline(...)`) تمنع تقدّم الساعة عند الفشل، مع تقييد `NatTable` لمهلة الخمول عبر `idle_ttl_secs.max(1)` كي تُضبط القيمة الصفرية على ثانية واحدة بدل رفضها.
 
 ### خطأ قريب
 
@@ -230,7 +234,11 @@ let _mask = !0u32 << (32 - prefix);
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-تعمل عمليات الأقنعة الثنائية وفحص `PMTUD` وجداول `NAT` على شرائح ثابتة بزمن `O(1)` أو خطّي محصور وصفر تخصيص على الكومة، لكنها تتوقف عن كفايتها وحدها عندما تتغير طوبولوجيا المسار ديناميكيًا عبر الإنترنت؛ عندها تحتاج إلى **بروتوكول البوابة الحدودية (`BGP`)** للتوجيه العالمي في الدرس التالي (`20.2`).
+تعمل عمليات الأقنعة الثنائية (`CIDR`) وفحص `PMTUD` بزمن ثابت `O(1)` وصفر تخصيص على الكومة.
+
+أما جداول الجيران و`DHCP` (`leases_v4`/`leases_v6`) و`NAT` (`by_internal_tcp`/`by_internal_udp`) المبنية فوق `BoundedTtlStore` فتوفّر بحثًا بزمن `O(1)` وتقليمًا بزمن `O(log N)` مطفّأ مع تخصيص كومة محصور عند الإدراج الجديد.
+
+لكن هذه الآليات المحلية تتوقف عن كفايتها وحدها عندما تتغير طوبولوجيا المسار ديناميكيًا عبر الإنترنت؛ عندها تحتاج إلى **بروتوكول البوابة الحدودية (`BGP`)** للتوجيه العالمي في الدرس التالي (`20.2`).
 
 ## خطأ شائع
 
@@ -269,7 +277,7 @@ println!("v4={v4_tight:?}/{v4_too_low:?} v6={v6_exact:?}/{v6_too_low:?}");
 
 بعد اجتياز حزمة اختبارات `cargo test` والتحقق من ميزانيات التخصيص الصفرية، قارن حلك بالمرجع الكامل:
 
-- **مفاتيح التوقيع الموحّدة في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey`.
+- **مفاتيح التوقيع الداخلية في [`lib.rs`](../examples/level-20-network-edge/src/lib.rs):** `Ed25519SigningKey` و`Ed25519VerifyingKey` (بمستوى رؤية داخلي `pub(crate)` داخل الوحدة `mod ed25519`).
 - **العنونة واكتشاف الجيران في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** `Ipv4Cidr`، `Ipv6Cidr`، `Ipv4Class`، `Ipv6Class`، `MacAddr`، `NeighborCache`، و`NeighborState`.
 - **إدارة عقود التهيئة في [`ip_link.rs`](../examples/level-20-network-edge/src/ip_link.rs):** عقد `DhcpLease` المختوم (حقول خاصة و`!Clone` وإفراج بالملكية)، `DhcpLeaseTable` المبني فوق `BoundedTtlStore`، و`DhcpMode`.
 - **رسائل التحكم في [`ip_link/icmp.rs`](../examples/level-20-network-edge/src/ip_link/icmp.rs):** `IcmpMessage` و`Icmpv6Message`.
