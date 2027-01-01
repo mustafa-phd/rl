@@ -242,12 +242,6 @@ impl fmt::Debug for TotpReplayGuard {{
     }}
 }}
 
-impl Default for TotpReplayGuard {{
-    fn default() -> Self {{
-        Self::new()
-    }}
-}}
-
 impl TotpReplayGuard {{
     pub fn try_new() -> Result<Self, TotpError> {{
         Self::try_with_capacity(DEFAULT_MAX_TOTP_REPLAY_ENTRIES)
@@ -261,10 +255,6 @@ impl TotpReplayGuard {{
             )
             .map_err(|_| TotpError::RngUnavailable)?,
         }})
-    }}
-
-    pub fn new() -> Self {{
-        Self::try_new().expect("OS CSPRNG unavailable while initializing TotpReplayGuard")
     }}
 
     pub fn last_accepted_step(&self, user_id: u64) -> Option<u64> {{

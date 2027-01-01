@@ -64,12 +64,6 @@ impl fmt::Debug for RefreshTokenStore {
     }
 }
 
-impl Default for RefreshTokenStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl RefreshTokenStore {
     /// ينشئ مخزنًا فارغًا بالسعة الافتراضية ([`DEFAULT_MAX_REFRESH_ENTRIES`]).
     pub fn try_new() -> Result<Self, RotationError> {
@@ -100,11 +94,6 @@ impl RefreshTokenStore {
             )
             .map_err(|_| RotationError::RngUnavailable)?,
         })
-    }
-
-    /// ينشئ مخزنًا فارغًا بالسعة الافتراضية.
-    pub fn new() -> Self {
-        Self::try_new().expect("OS CSPRNG unavailable while initializing RefreshTokenStore")
     }
 
     /// يقلّم قيود رموز التحديث المنتهية عند `now_unix` ويعيد عدد القيود المُزالة.
@@ -229,12 +218,6 @@ impl fmt::Debug for JtiRevocationStore {
     }
 }
 
-impl Default for JtiRevocationStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl JtiRevocationStore {
     /// ينشئ مخزن إلغاء فارغًا بالسعة والهامش الافتراضيين.
     pub fn try_new() -> Result<Self, JtiRevocationError> {
@@ -249,11 +232,6 @@ impl JtiRevocationStore {
             entries,
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
         })
-    }
-
-    /// ينشئ مخزن إلغاء فارغًا بهامش الاحتفاظ الافتراضي (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`).
-    pub fn new() -> Self {
-        Self::try_new().expect("OS CSPRNG unavailable while initializing JtiRevocationStore")
     }
 
     /// ينشئ مخزن إلغاء فارغًا بهامش مخصّص لا يتجاوز `DEFAULT_JWT_MAX_LEEWAY_SECS` (يعيد `None` إذا تجاوز السقف).

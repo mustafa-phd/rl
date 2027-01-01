@@ -124,7 +124,7 @@ fn idempotency_store_scopes_by_tenant_replays_detects_conflicts_and_prunes_ttl_a
 
 #[test]
 fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
-    let store = IdempotencyStore::new(600, 4);
+    let store = IdempotencyStore::try_new(600, 4).expect("IdempotencyStore::try_new");
     let body = br#"{"amount":250}"#;
 
     // العامل A يحجز pay-1 ويتعثر إلى ما بعد انتهاء TTL
@@ -166,7 +166,7 @@ fn idempotency_store_rejects_stale_complete_and_stale_abort_after_takeover() {
 
 #[test]
 fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_step() {
-    let store = IdempotencyStore::new(600, 2);
+    let store = IdempotencyStore::try_new(600, 2).expect("IdempotencyStore::try_new");
     let body = br#"{"amount":100}"#;
 
     // 1) الإكمال المكرر بنفس الجيل يُرفض بـ StaleLease ويُبقي الاستجابة الأولى
@@ -221,7 +221,7 @@ fn idempotency_store_rejects_double_complete_and_evicts_after_backward_clock_ste
 
 #[test]
 fn idempotency_lease_drop_rolls_back_on_early_return_and_panic_without_touching_newer_gen() {
-    let store = IdempotencyStore::new(600, 4);
+    let store = IdempotencyStore::try_new(600, 4).expect("IdempotencyStore::try_new");
     let body = br#"{"amount":75}"#;
 
     // 1) عودة مبكرة عبر `?` تسقط التذكرة تلقائيًا وتفتح المفتاح لإعادة المحاولة فورًا

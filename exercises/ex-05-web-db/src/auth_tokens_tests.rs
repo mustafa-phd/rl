@@ -44,7 +44,7 @@ fn refresh_token_store_rotates_revokes_and_detects_reuse() {
     fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
     assert_zeroize_on_drop::<RefreshTokenStore>();
 
-    let mut store = RefreshTokenStore::new();
+    let mut store = RefreshTokenStore::try_new().expect("RefreshTokenStore::try_new");
     store.issue_family("fam-1", "rt-1").unwrap();
     assert!(!store.is_revoked("rt-1"));
 
@@ -91,7 +91,7 @@ fn refresh_token_store_rotates_revokes_and_detects_reuse() {
 
 #[test]
 fn jti_revocation_store_rejects_empty_and_revoked_and_prunes_expired() {
-    let mut store = JtiRevocationStore::new();
+    let mut store = JtiRevocationStore::try_new().expect("JtiRevocationStore::try_new");
     assert!(store.is_empty());
     assert_eq!(store.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
     assert!(JtiRevocationStore::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).is_none());
@@ -224,7 +224,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     // ساعة اختبار حتمية محقونة صراحةً (لا نستخدم ساعة حقيقية ولا طابع 2023 ثابتًا)
     let injected_now_unix: u64 = 1_500;
 
-    let mut store = JtiRevocationStore::new();
+    let mut store = JtiRevocationStore::try_new().expect("JtiRevocationStore::try_new");
     let verified = AuthToken::from_raw("alice", "jti-good")
         .verify(&store, injected_now_unix, DEFAULT_JWT_MAX_LEEWAY_SECS)
         .expect("valid unrevoked token must transition to Verified");

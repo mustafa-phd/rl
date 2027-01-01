@@ -1,6 +1,7 @@
-//! Scoped tracker for `KeyedTtlStore::try_new` / `KeyBlinder::try_new` results
-//! unwrapped via `.unwrap()`, `.expect()`, or `.unwrap_unchecked()` either directly
-//! or through local bindings.
+//! Scoped tracker for fallible `try_new` / `try_with_capacity` constructor results
+//! (including `Self::try_new`, `Self::try_with_capacity`, `KeyedTtlStore::try_new`,
+//! `KeyBlinder::try_new`, and any `Type::try_new`) unwrapped via `.unwrap()`,
+//! `.expect()`, or `.unwrap_unchecked()` either directly or through local bindings.
 
 use ex_ast_core::ast::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
 use syn::{Block, Expr, ImplItem, Item, Pat, Stmt, TraitItem};
@@ -8,7 +9,11 @@ use syn::{Block, Expr, ImplItem, Item, Pat, Stmt, TraitItem};
 use super::{is_skipped_prod_attrs, line_of, walk_items_prod};
 use crate::security_audit::SecurityAuditFinding;
 
-fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<&'static str> {
+fn is_fallible_ctor_name(name: &str) -> bool {
+    matches!(name, "try_new" | "try_with_capacity")
+}
+
+fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<String> {
     let mut cur = expr;
     loop {
         match cur {
@@ -19,17 +24,22 @@ fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<&'static str> {
                     return None;
                 };
                 let n = ep.path.segments.len();
-                if n >= 2
-                    && ex_ast_core::shared::ident_eq_raw(&ep.path.segments[n - 1].ident, "try_new")
-                {
-                    return ex_ast_core::shared::with_raw_ident(
+                if n == 0 {
+                    return None;
+                }
+                let fn_name =
+                    ex_ast_core::shared::with_raw_ident(&ep.path.segments[n - 1].ident, |name| {
+                        is_fallible_ctor_name(name).then(|| name.to_string())
+                    })?;
+                if n >= 2 {
+                    let ty_name = ex_ast_core::shared::with_raw_ident(
                         &ep.path.segments[n - 2].ident,
-                        |ty_name| match ty_name {
-                            "KeyedTtlStore" => Some("KeyedTtlStore::try_new"),
-                            "KeyBlinder" => Some("KeyBlinder::try_new"),
-                            _ => None,
-                        },
+                        str::to_string,
                     );
+                    return Some(format!("{ty_name}::{fn_name}"));
+                }
+                if ep.qself.is_some() {
+                    return Some(format!("<_>::{fn_name}"));
                 }
                 return None;
             }
@@ -38,13 +48,10 @@ fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<&'static str> {
     }
 }
 
-fn lookup_ttl_binding(
-    bindings: &[(String, Option<&'static str>)],
-    ident: &syn::Ident,
-) -> Option<&'static str> {
+fn lookup_ttl_binding(bindings: &[(String, Option<String>)], ident: &syn::Ident) -> Option<String> {
     for (name, val) in bindings.iter().rev() {
         if ident == name {
-            return *val;
+            return val.clone();
         }
     }
     None
@@ -52,7 +59,7 @@ fn lookup_ttl_binding(
 
 use ex_ast_core::shared::pat_single_ident;
 
-fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<&'static str>)>) {
+fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<String>)>) {
     match pat {
         Pat::Ident(pi) => {
             bindings.push((ex_ast_core::shared::ident_to_owned(&pi.ident), None));
@@ -92,10 +99,7 @@ fn shadow_pat_idents(pat: &Pat, bindings: &mut Vec<(String, Option<&'static str>
     }
 }
 
-fn expr_ttl_try_new_source(
-    expr: &Expr,
-    bindings: &[(String, Option<&'static str>)],
-) -> Option<&'static str> {
+fn expr_ttl_try_new_source(expr: &Expr, bindings: &[(String, Option<String>)]) -> Option<String> {
     let mut cur = expr;
     loop {
         match cur {
@@ -122,7 +126,7 @@ fn expr_ttl_try_new_source(
 
 fn scan_ttl_try_new_in_block(
     block: &Block,
-    bindings: &mut Vec<(String, Option<&'static str>)>,
+    bindings: &mut Vec<(String, Option<String>)>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let cp = bindings.len();
@@ -160,7 +164,7 @@ fn scan_ttl_try_new_in_block(
 
 fn scan_ttl_try_new_in_macro(
     mac: &syn::Macro,
-    bindings: &mut Vec<(String, Option<&'static str>)>,
+    bindings: &mut Vec<(String, Option<String>)>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let _ = walk_macro_tokens(mac, MacroWalkOptions::FULL, &mut |item| {
@@ -192,7 +196,7 @@ fn scan_ttl_try_new_in_macro(
 
 fn scan_ttl_try_new_in_expr(
     expr: &Expr,
-    bindings: &mut Vec<(String, Option<&'static str>)>,
+    bindings: &mut Vec<(String, Option<String>)>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     match expr {

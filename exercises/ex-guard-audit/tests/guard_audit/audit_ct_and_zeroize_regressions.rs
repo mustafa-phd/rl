@@ -194,6 +194,44 @@ fn test_policy_ttl_hardening() {
                 }
             "#,
         ),
+        (
+            "Self::try_new().expect(...) wrapper in pub fn new",
+            r#"
+                pub struct SecurityStore;
+                impl SecurityStore {
+                    pub fn try_new() -> Result<Self, ()> { Ok(Self) }
+                    pub fn new() -> Self { Self::try_new().expect("OS CSPRNG unavailable") }
+                }
+            "#,
+        ),
+        (
+            "Self::try_with_capacity(...).expect(...) wrapper",
+            r#"
+                pub struct SecurityStore;
+                impl SecurityStore {
+                    pub fn try_with_capacity(_cap: usize) -> Result<Self, ()> { Ok(Self) }
+                    pub fn with_cap(c: usize) -> Self { Self::try_with_capacity(c).expect("rng") }
+                }
+            "#,
+        ),
+        (
+            "arbitrary Type::try_new().unwrap() in prod",
+            r#"
+                pub struct CustomGuard;
+                impl CustomGuard { pub fn try_new() -> Result<Self, ()> { Ok(Self) } }
+                pub fn build_bad() -> CustomGuard { CustomGuard::try_new().unwrap() }
+            "#,
+        ),
+        (
+            "local-bound Self::try_new() + .expect(...)",
+            r#"
+                pub struct SecurityStore;
+                impl SecurityStore {
+                    pub fn try_new() -> Result<Self, ()> { Ok(Self) }
+                    pub fn new() -> Self { let s = Self::try_new(); s.expect("rng") }
+                }
+            "#,
+        ),
     ] {
         let parsed = ParsedSource::parse(src).expect("parse ttl local binding test");
         let findings = audit_ttl_store_hygiene(
@@ -206,6 +244,35 @@ fn test_policy_ttl_hardening() {
             "expected `ttl_try_new_unwrap_expect` for {label}, got: {findings:?}"
         );
     }
+
+    let cfg_test_exempt_src = r#"
+        pub struct CleanStore;
+        impl CleanStore {
+            pub fn try_new() -> Result<Self, ()> { Self::try_with_capacity(16) }
+            pub fn try_with_capacity(_cap: usize) -> Result<Self, ()> { Ok(Self) }
+        }
+        pub fn boot() -> Result<CleanStore, ()> { CleanStore::try_new() }
+        #[cfg(test)]
+        mod tests {
+            use super::CleanStore;
+            fn helper() -> CleanStore { CleanStore::try_new().expect("ok in cfg(test)") }
+            #[test]
+            fn ok_in_test() {
+                let _a = helper();
+                let _b = CleanStore::try_with_capacity(4).unwrap();
+            }
+        }
+    "#;
+    let parsed_exempt = ParsedSource::parse(cfg_test_exempt_src).expect("parse cfg(test) exempt");
+    let exempt_findings = audit_ttl_store_hygiene(
+        &ex_guard_audit::AuditContext::new(&parsed_exempt).with_skip_cfg_test(true),
+    );
+    assert!(
+        !exempt_findings
+            .iter()
+            .any(|f| f.kind == "ttl_try_new_unwrap_expect"),
+        "expected #[cfg(test)] and `?` propagation to be exempt, got: {exempt_findings:?}"
+    );
 }
 
 fn test_raw_secret_generic_wrapper() {

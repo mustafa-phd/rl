@@ -220,7 +220,7 @@ impl StreamingSha256 {
 /// ```compile_fail,E0382
 /// use ex_05_web_db::rest_patterns::{CachedResponse, IdempotencyDecision, IdempotencyStore};
 ///
-/// let store = IdempotencyStore::new(60, 16);
+/// let store = IdempotencyStore::try_new(60, 16).unwrap();
 /// let IdempotencyDecision::Proceed(lease) =
 ///     store.begin("t1", "k1", "POST", "/pay", b"{}", 100).unwrap()
 /// else {
@@ -359,13 +359,6 @@ impl IdempotencyStore {
                 next_generation: 0,
             }),
         })
-    }
-
-    /// ينشئ مخزن تكافؤ بمدة صلاحية `ttl_secs` وسقف أقصى `max_entries`
-    /// (يفضّل في الإنتاج استخدام [`IdempotencyStore::try_new`]).
-    pub fn new(ttl_secs: u64, max_entries: usize) -> Self {
-        Self::try_new(ttl_secs, max_entries)
-            .expect("OS CSPRNG unavailable while initializing IdempotencyStore")
     }
 
     /// عدد السجلات المخزّنة حاليًا.

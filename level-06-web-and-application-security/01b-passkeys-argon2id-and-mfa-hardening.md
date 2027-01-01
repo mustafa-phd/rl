@@ -414,44 +414,65 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
 
-الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`. انظر التنفيذ الرتيب بـ `MonotonicKeyedTtlStore` و`ZeroizeOnDrop` في [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) وتمرين [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs):
+الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`.
+
+وكما في `WebAuthnVerifier::try_new` و`TotpMaxSkew::try_new`، يبني [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) (وتمرينه في [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)) مخزن `MonotonicKeyedTtlStore` بمفتاح تعمية طازج من نظام التشغيل.
+
+ونظرًا لأن هذا المفتاح يُسحَب من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، لا يوفّر الحارس باني `new()` يبتلع الفشل عبر `.expect(...)`، بل يفرض `try_new` و`try_with_capacity` لإرجاع `TotpError::RngUnavailable` بفشل مغلق عبر `?`:
 
 ```rust
 use std::collections::HashMap;
 
 #[derive(Debug, PartialEq, Eq)]
 enum TotpError {
+    RngUnavailable,
     OutsideClockSkew,
     ReplayedStep,
 }
 
-fn record_totp_step(
-    high_water: &mut HashMap<&'static str, u64>,
-    device_id: &'static str,
-    candidate_slot: u64,
-    now_slot: u64,
-    clock_skew: u64,
-) -> Result<(), TotpError> {
-    if candidate_slot.abs_diff(now_slot) > clock_skew {
-        return Err(TotpError::OutsideClockSkew);
+struct TotpWindowGuard {
+    blinding_key: [u8; 32],
+    high_water: HashMap<&'static str, u64>,
+}
+
+impl TotpWindowGuard {
+    fn try_new(os_csprng: Result<[u8; 32], ()>) -> Result<Self, TotpError> {
+        let blinding_key = os_csprng.map_err(|()| TotpError::RngUnavailable)?;
+        Ok(Self { blinding_key, high_water: HashMap::new() })
     }
-    if high_water.get(device_id).is_some_and(|&last| candidate_slot <= last) {
-        return Err(TotpError::ReplayedStep);
+
+    fn record_step(
+        &mut self,
+        device_id: &'static str,
+        candidate_slot: u64,
+        now_slot: u64,
+        clock_skew: u64,
+    ) -> Result<(), TotpError> {
+        if candidate_slot.abs_diff(now_slot) > clock_skew {
+            return Err(TotpError::OutsideClockSkew);
+        }
+        if self.high_water.get(device_id).is_some_and(|&last| candidate_slot <= last) {
+            return Err(TotpError::ReplayedStep);
+        }
+        let _ = self.blinding_key[0];
+        self.high_water.insert(device_id, candidate_slot);
+        Ok(())
     }
-    high_water.insert(device_id, candidate_slot);
+}
+
+fn verify_totp_flow(os_csprng: Result<[u8; 32], ()>) -> Result<(), TotpError> {
+    let mut guard = TotpWindowGuard::try_new(os_csprng)?;
+    guard.record_step("dev-1", 100, 100, 1)?;
+    assert_eq!(guard.record_step("dev-1", 100, 100, 1), Err(TotpError::ReplayedStep));
+    assert_eq!(guard.record_step("dev-1", 150, 100, 1), Err(TotpError::OutsideClockSkew));
     Ok(())
 }
 
-let mut high_water = HashMap::new();
-assert_eq!(record_totp_step(&mut high_water, "dev-1", 100, 100, 1), Ok(()));
-assert_eq!(record_totp_step(&mut high_water, "dev-1", 100, 100, 1), Err(TotpError::ReplayedStep));
-assert_eq!(
-    record_totp_step(&mut high_water, "dev-1", 150, 100, 1),
-    Err(TotpError::OutsideClockSkew)
-);
+assert_eq!(verify_totp_flow(Ok([5u8; 32])), Ok(()));
+assert_eq!(verify_totp_flow(Err(())), Err(TotpError::RngUnavailable));
 ```
 
-فحص المسافة بـ `abs_diff` قبل لمس `high_water` يحقّق ضمانتَين معًا: يمنع المهاجم من إرسال خطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية للجهاز لاحقًا، ويُبقي الحساب سليمًا ومنتظمًا حتى عند حدَّي `u64::MIN` و`u64::MAX` بلا التفاف ولا تشبّع مُضلِّل.
+بدمج البناء القابل للفشل `TotpWindowGuard::try_new(...)` مع فحص المسافة بـ `abs_diff` قبل لمس `high_water` نحقّق ثلاث ضمانات معًا: إقلاعٌ بفشل مغلق (`RngUnavailable`) بلا `panic!` إذا تعذّر مولّد العشوائية في النظام، ومنعٌ للمهاجم من إرسال خطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية للجهاز، وحسابٌ منتظمٌ عند حدَّي `u64::MIN` و`u64::MAX` بلا التفاف ولا تشبّع مُضلِّل.
 
 ## 6. تجزئة `Argon2id` مع `Pepper` وتنسيق `PHC`
 

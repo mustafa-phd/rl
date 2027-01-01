@@ -503,7 +503,7 @@ fn session_cookie_policy_enforces_host_prefix_and_security_flags() {
 
 #[test]
 fn server_session_store_rotates_revokes_and_enforces_error_paths() {
-    let mut store = ServerSessionStore::new(300);
+    let mut store = ServerSessionStore::try_new(300).expect("ServerSessionStore::try_new");
     let old_id = "sid_before_login_0001";
     let new_id = "sid_after_login_0002";
     let other_id = "sid_other_user_0003";
