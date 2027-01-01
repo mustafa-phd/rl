@@ -16,6 +16,7 @@ import pathlib
 import re
 from typing import List
 
+from verifier.core import skip_balanced_delims
 from verifier.rust_audit import extract_fn_body
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
@@ -34,24 +35,81 @@ _L4_WAL_RS_REL = "examples/level-04-tokio/src/durable_queue/wal.rs"
 _PERSISTENCE_FILENAMES = frozenset({"wal.rs", "checkpoint.rs", "replay.rs", "store.rs"})
 _INTERNAL_GUARD_CRATES = frozenset({"ex-ast-core", "ex-guard-kit", "ex-guard-audit"})
 
-_UNIX_EPOCH_FAIL_OPEN_RE = re.compile(
+_DURATION_SINCE_UNIX_EPOCH_RE = re.compile(
     r"\.\s*duration_since\s*\(\s*(?:(?:std|core)::time::)?(?:SystemTime::)?UNIX_EPOCH\s*\)"
-    r"(?:\s*\.\s*ok\s*\(\s*\))?"
-    r"\s*\.\s*(?:(?:unwrap_or_default|unwrap_or_else|unwrap_or|unwrap|expect)\s*\("
-    r"|map_or\s*\(\s*(?:0(?:_?u(?:64|128|size))?\b|Duration::ZERO\b))"
+)
+_CHAIN_METHOD_RE = re.compile(r"\s*\.\s*([A-Za-z_]\w*)\s*\(")
+_ZERO_FALLBACK_ARG_RE = re.compile(
+    r"^\s*(?:0(?:_?[ui](?:8|16|32|64|128|size))?\b"
+    r"|(?:(?:std|core)::time::)?Duration::(?:ZERO\b|default\s*\(\s*\)|from_(?:secs|millis|micros|nanos)\s*\(\s*0(?:_?u\d+)?\s*\)|new\s*\(\s*0(?:_?u\d+)?\s*,\s*0(?:_?u\d+)?\s*\))"
+    r"|Default::default\s*\(\s*\))"
+)
+_MATCH_ERR_FALLBACK_RE = re.compile(
+    r"\b(?:Err\s*\([^)]*\)|_)\s*=>\s*(?:\{\s*)?"
+    r"(?:0(?:_?[ui](?:8|16|32|64|128|size))?\b"
+    r"|(?:(?:std|core)::time::)?Duration::(?:ZERO\b|default\s*\(\s*\)|from_(?:secs|millis|micros|nanos)\s*\(\s*0(?:_?u\d+)?\s*\)|new\s*\(\s*0(?:_?u\d+)?\s*,\s*0(?:_?u\d+)?\s*\))"
+    r"|Default::default\s*\(\s*\))"
 )
 
 _UNCHECKED_INSTANT_ADD_RE = re.compile(
-    r"(?:\bnow_instant\s*\+\s*"
+    r"(?:\bnow_instant\s*\+=?\s*"
     r"|\bInstant::now\s*\(\s*\)\s*\+\s*"
-    r"|\+\s*(?:(?:std|core|tokio)::time::)?Duration::(?:from_millis|from_secs|from_micros|from_nanos|new)\s*\("
-    r"|\bnow\s*\+\s*(?:lease_duration|backoff_delay|duration|delta|timeout|ttl)\b)"
+    r"|\+=?\s*(?:(?:std|core|tokio)::time::)?Duration::(?:from_millis|from_secs|from_micros|from_nanos|new)\s*\("
+    r"|\bnow\s*\+=?\s*(?:lease_duration|backoff_delay|duration|delta|timeout|ttl)\b)"
 )
 
 _LEGACY_NOW_EPOCH_FN_RE = re.compile(r"\bfn\s+now_epoch_ms\s*\(")
 _LEGACY_EPOCH_TO_INSTANT_FN_RE = re.compile(r"\bfn\s+epoch_ms_to_instant\s*\(")
 _TRY_NOW_EPOCH_FN_RE = re.compile(r"\bfn\s+try_now_epoch_ms\s*\(")
 _TRY_EPOCH_TO_INSTANT_FN_RE = re.compile(r"\bfn\s+try_epoch_ms_to_instant\s*\(")
+
+
+def _find_fail_open_clock_positions(prod_code: str) -> List[int]:
+    """Return byte offsets of fail-open `duration_since(UNIX_EPOCH)` chains and `match` fallbacks."""
+    hits: List[int] = []
+    for match in _DURATION_SINCE_UNIX_EPOCH_RE.finditer(prod_code):
+        pos = match.end()
+        flagged = False
+        while True:
+            cm = _CHAIN_METHOD_RE.match(prod_code, pos)
+            if cm is None:
+                break
+            method = cm.group(1)
+            open_paren = cm.end() - 1
+            end_after = skip_balanced_delims(prod_code, open_paren, "(", ")")
+            if end_after is None:
+                break
+            if method in ("unwrap_or_default", "unwrap_or_else", "unwrap_or", "unwrap", "expect"):
+                flagged = True
+                break
+            if method == "map_or":
+                args_inner = prod_code[open_paren + 1 : end_after - 1]
+                if _ZERO_FALLBACK_ARG_RE.match(args_inner):
+                    flagged = True
+                break
+            if method in ("ok", "map", "and_then"):
+                pos = end_after
+                continue
+            break
+        if not flagged:
+            stmt_start = max(
+                prod_code.rfind(";", 0, match.start()),
+                prod_code.rfind("{", 0, match.start()),
+                prod_code.rfind("}", 0, match.start()),
+            )
+            prefix = prod_code[stmt_start + 1 : match.start()]
+            if re.search(r"\bmatch\b", prefix):
+                brace_idx = prod_code.find("{", pos)
+                semi_idx = prod_code.find(";", pos)
+                if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
+                    end_brace = skip_balanced_delims(prod_code, brace_idx, "{", "}")
+                    if end_brace is not None:
+                        match_body = prod_code[brace_idx:end_brace]
+                        if _MATCH_ERR_FALLBACK_RE.search(match_body):
+                            flagged = True
+        if flagged:
+            hits.append(match.start())
+    return hits
 
 
 def _is_test_source_path(rel_posix: str) -> bool:
@@ -128,7 +186,10 @@ def verify_fail_closed_clock_and_instant_guard(
         for rs_path in snapshot_iter_rs_files(root_dir):
             rel_posix = snapshot_rel_posix(rs_path, repo_root)
             parts = rel_posix.split("/")
-            if len(parts) < 4 or parts[0] != root_name or parts[2] != "src":
+            is_allowed_subdir = parts[2] == "src" or (
+                root_name == "examples" and parts[2] == "examples"
+            ) if len(parts) >= 4 else False
+            if len(parts) < 4 or parts[0] != root_name or not is_allowed_subdir:
                 continue
             if root_name == "exercises" and parts[1] in _INTERNAL_GUARD_CRATES:
                 continue
@@ -144,8 +205,8 @@ def verify_fail_closed_clock_and_instant_guard(
             prod_code = strip_comments_and_cfg_test(raw_text)
 
             if has_clock_hint:
-                for match in _UNIX_EPOCH_FAIL_OPEN_RE.finditer(prod_code):
-                    line_no = line_number_at(prod_code, match.start())
+                for hit_pos in _find_fail_open_clock_positions(prod_code):
+                    line_no = line_number_at(prod_code, hit_pos)
                     errors.append(
                         f"{rel_posix}:{line_no}: fail-closed-clock-guard lint: "
                         "fail-open `duration_since(UNIX_EPOCH)` fallback is forbidden in production code; "

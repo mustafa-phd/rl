@@ -4,6 +4,7 @@
 
 mod audit_log_rule;
 mod order_by;
+mod order_by_scan;
 mod policy_ttl;
 mod raw_secret;
 mod rules;

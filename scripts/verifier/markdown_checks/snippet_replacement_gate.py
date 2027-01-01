@@ -6,6 +6,7 @@ import dataclasses
 import re
 from typing import List, Optional, Sequence, Tuple
 
+from verifier.core import skip_balanced_delims
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import load_toml_text
 
@@ -27,10 +28,19 @@ _ALLOWED_STRIPPED_LINE_RE = re.compile(
     r")$"
 )
 _FN_ENTRYPOINT_FROM_RE = re.compile(
-    r"^(?:#\[test\]\s+)?(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)(?:\s*->\s*[^{]+)?\s*\{?$"
+    r"^(?P<test>#\[test\]\s+)?(?P<async>async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
+    r"\((?P<params>[^)]*)\)(?:\s*->\s*(?P<ret>[^{]+?))?\s*(?P<brace>\{)?$"
 )
 _FN_ENTRYPOINT_TO_RE = re.compile(
-    r"^pub(?:\s*\(\s*crate\s*\))?\s+(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)(?:\s*->\s*[^{]+)?\s*\{?$"
+    r"^pub(?:\s*\(\s*crate\s*\))?\s+(?P<async>async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
+    r"\((?P<params>[^)]*)\)(?:\s*->\s*(?P<ret>[^{]+?))?\s*(?P<brace>\{)?$"
+)
+from verifier.core.shared_patterns import DEAD_FALSE_BRANCH_RE as _DEAD_FALSE_WRAPPER_RE
+_PRINTLN_CAPTURE_RE = re.compile(
+    r"\b(?:format!\s*\(|String::from\s*\(|record_[A-Za-z0-9_]*line\s*\(|println!\s*\()"
+)
+_FORBIDDEN_PRINTLN_REPL_RE = re.compile(
+    r"\b(?:unsafe|panic!|todo!|unimplemented!|unreachable!|return|std::process|exit)\b"
 )
 _IMPORT_RE = re.compile(r"(?:\buse\s+[A-Za-z0-9_:{}*,\s]+|::\s*\{)")
 _RETURN_ADAPTER_PREFIXES = ("println!(", "assert!(", "assert_eq!(", "assert_ne!(", "dealloc(")
@@ -227,11 +237,63 @@ def _is_allowed_attr_strip(from_str: str, to_str: str) -> bool:
     return bool(lines) and all(_ALLOWED_STRIPPED_LINE_RE.match(ln) for ln in lines)
 
 
+def _norm_sig_part(text: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
 def _is_allowed_entrypoint_rename(from_str: str, to_str: str) -> bool:
-    return bool(
-        _FN_ENTRYPOINT_FROM_RE.match(from_str.strip())
-        and _FN_ENTRYPOINT_TO_RE.match(to_str.strip())
-    )
+    mf = _FN_ENTRYPOINT_FROM_RE.match(from_str.strip())
+    mt = _FN_ENTRYPOINT_TO_RE.match(to_str.strip())
+    if mf is None or mt is None:
+        return False
+    if bool(mf.group("async")) != bool(mt.group("async")):
+        return False
+    if _norm_sig_part(mf.group("params")) != _norm_sig_part(mt.group("params")):
+        return False
+    if bool(mf.group("brace")) != bool(mt.group("brace")):
+        return False
+    from_ret = _norm_sig_part(mf.group("ret"))
+    to_ret = _norm_sig_part(mt.group("ret"))
+    # Allow adding a return type to a unit entrypoint (for test harness return adapters),
+    # but reject mutating or dropping an existing return type.
+    if from_ret and from_ret != to_ret:
+        return False
+    # Reject visibility-only renames (same name, no `#[test]` strip, no return-type adapter).
+    if mf.group("name") == mt.group("name") and not mf.group("test") and from_ret == to_ret:
+        return False
+    return True
+
+
+def _strip_dead_false_wrappers(src: str) -> str:
+    """Blank out `if false { ... }` / `while false { ... }` blocks so dead wrappers cannot satisfy preservation."""
+    cur = src
+    while True:
+        m = _DEAD_FALSE_WRAPPER_RE.search(cur)
+        if m is None:
+            return cur
+        end_after = skip_balanced_delims(cur, m.end() - 1, "{", "}")
+        if end_after is None:
+            return cur
+        cur = cur[: m.start()] + (" " * (end_after - m.start())) + cur[end_after:]
+
+
+def _is_allowed_println_replacement(stripped_to: str, core_stmt: str) -> bool:
+    """Validate that a `println!(...);` replacement is a capture/return adapter rather than arbitrary code."""
+    live_to = _strip_dead_false_wrappers(stripped_to).strip()
+    if not live_to or live_to in _NOOP_ADAPTER_TARGETS:
+        return False
+    if _FORBIDDEN_PRINTLN_REPL_RE.search(live_to):
+        return False
+    if core_stmt in live_to:
+        after = live_to[live_to.find(core_stmt) + len(core_stmt) :].strip()
+        return bool(after) and after not in _NOOP_ADAPTER_TARGETS
+    if _PRINTLN_CAPTURE_RE.search(live_to):
+        return True
+    # Pure return-expression adapter (e.g. `println!("x={x}");` -> `x` or `activate_alarm(false)`):
+    # reject multi-statement blocks, assignments, or arbitrary statements.
+    if ";" in live_to or "{" in live_to or "}" in live_to or "=" in live_to:
+        return False
+    return True
 
 
 _NOOP_ADAPTER_TARGETS = frozenset({"()", "();", "{}", "{ }", "{()}", "{ () }", ";"})
@@ -283,12 +345,15 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
             return False
     elif tail != ";":
         return False
+    core_stmt = stripped_from[: close_paren + 1] + ";"
+    if matched_prefix == "println!(":
+        return _is_allowed_println_replacement(stripped_to, core_stmt)
     if matched_prefix in _PRESERVE_VERBATIM_PREFIXES:
-        core_stmt = stripped_from[: close_paren + 1] + ";"
-        idx = stripped_to.find(core_stmt)
+        live_to = _strip_dead_false_wrappers(stripped_to)
+        idx = live_to.find(core_stmt)
         if idx == -1:
             return False
-        after = stripped_to[idx + len(core_stmt) :].strip()
+        after = live_to[idx + len(core_stmt) :].strip()
         if matched_prefix == "dealloc(" and after.endswith("}"):
             after = after[:-1].strip()
         if not after or after in _NOOP_ADAPTER_TARGETS:

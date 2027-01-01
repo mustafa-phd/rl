@@ -522,6 +522,75 @@ class TestCliOnlyLevel(unittest.TestCase):
             self.assertTrue(any("examples/README.md:12" in e for e in errors), errors)
             self.assertFalse(any("ex-10-nostd-mmio" in e for e in errors), errors)
 
+    def test_only_level_dispatches_repo_markdown_rules_exercise_parity_and_live_inventory(
+        self,
+    ) -> None:
+        from verifier.cli import scoped_level_phase
+        from verifier.cli.repo_phase import run_scoped_level_phase
+        from verifier.core import Stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            (repo / "exercises" / "ex-06-web-security" / "src").mkdir(parents=True)
+            (repo / "exercises" / "ex-06-web-security" / "src" / "lib.rs").write_text(
+                "pub fn ok() {}\n", encoding="utf-8"
+            )
+            args = parse_cli_args(["--root", str(repo), "--only-level", "6"])
+            errors: list[str] = []
+            seen_rules: list[str] = []
+
+            def fake_dispatch(_r, errs, *, all_files=None, lesson_files=None, rule_id=None):
+                seen_rules.append(str(rule_id))
+                if rule_id == "index_and_manifest_parity":
+                    errs.append("README.md:10: missing link to level-06-web/01.md")
+                    errs.append("README.md:20: missing link to level-02-ownership/01.md")
+                elif rule_id == "no_zwnj_in_glossary_json":
+                    errs.append("scripts/glossary.json:5: zwnj error")
+
+            with (
+                mock.patch("verifier.cli.repo_phase._run_scoped_lockfile_freshness"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_static_guards"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_level06_parity_guards"),
+                mock.patch("verifier.cli.repo_phase._run_scoped_exercise_drills"),
+                mock.patch("verifier.cli.repo_phase.verify_compile_fail_doctests"),
+                mock.patch("verifier.cli.repo_phase.verify_workspace_formatting"),
+                mock.patch("verifier.cli.repo_phase.verify_live_cargo_test_inventory") as mock_inv,
+                mock.patch.object(scoped_level_phase, "dispatch_repo_markdown_rules", side_effect=fake_dispatch),
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_exercise_structural_and_level3_parity",
+                    side_effect=lambda _r, errs: (
+                        errs.append("exercises/ex-06-web-security/src/lib.rs:1: struct err"),
+                        errs.append("exercises/ex-02-ownership/src/lib.rs:1: other struct err"),
+                    ),
+                ) as mock_struct,
+                mock.patch.object(
+                    scoped_level_phase,
+                    "verify_embedded_drill_solutions_and_l05_anti_spoilers",
+                    side_effect=lambda _r, errs: errs.append(
+                        "exercises/ex-06-web-security/drills/d1.rs:1: drill spoiler"
+                    ),
+                ) as mock_drill_sol,
+            ):
+                run_scoped_level_phase(
+                    [], repo, args, errors, tmp_dir=repo, stats=Stats(), only_levels={"level-06"}
+                )
+
+            self.assertEqual(
+                seen_rules,
+                ["prose_acronym_coverage", "glossary_acronym_completeness", "no_zwnj_in_glossary_json", "index_and_manifest_parity", "bibliography_parity"],
+            )
+            mock_struct.assert_called_once()
+            mock_drill_sol.assert_called_once()
+            mock_inv.assert_called_once()
+            self.assertIn("ex-06-web-security", mock_inv.call_args.kwargs["scoped_crates"])
+            self.assertTrue(any("level-06-web/01.md" in e for e in errors), errors)
+            self.assertTrue(any("scripts/glossary.json:5" in e for e in errors), errors)
+            self.assertTrue(any("struct err" in e for e in errors), errors)
+            self.assertTrue(any("drill spoiler" in e for e in errors), errors)
+            self.assertFalse(any("level-02-ownership" in e for e in errors), errors)
+            self.assertFalse(any("ex-02-ownership" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

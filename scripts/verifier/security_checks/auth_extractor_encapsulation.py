@@ -22,6 +22,8 @@ from .constant_time_helper import (
     _mask_cfg_test_using_audit,
 )
 from .policy_alias_helpers import (
+    contains_raw_bool_type,
+    extract_struct_fields_body,
     find_manual_policy_authority_copy_clone_impls,
     has_non_recursive_evaluate_abac_delegation,
     strip_dead_false_branches,
@@ -45,11 +47,12 @@ def is_unvalidated_pending_order_input(code: str) -> bool:
 
 
 _SLUG_DTO_STRUCT_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(CreateContentRequest|RenameSlugRequest)\b\s*\{"
+    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(CreateContentRequest|RenameSlugRequest)\b"
 )
 _RAW_STRING_SLUG_FIELD_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(slug|new_slug)\s*:\s*(?:(?:std|alloc)::string::)?String\b"
 )
+_RAW_STRING_TUPLE_FIELD_RE = re.compile(r"\b(?:(?:std|alloc)::string::)?String\b")
 
 
 def _verify_projection_and_slug_boundary_guardrails(
@@ -75,13 +78,23 @@ def _verify_projection_and_slug_boundary_guardrails(
     if needs_slug_check:
         for sm in _SLUG_DTO_STRUCT_RE.finditer(masked):
             struct_name = sm.group(1)
-            body = extract_brace_body(masked, sm.end() - 1) or ""
-            for fm in _RAW_STRING_SLUG_FIELD_RE.finditer(body):
-                field_name = fm.group(1)
-                errors.append(
-                    f"{loc}: security-drift lint: `{struct_name}.{field_name}` must use validated "
-                    "`Slug` (deserialized at the HTTP JSON boundary) instead of raw `String`"
-                )
+            extracted = extract_struct_fields_body(masked, sm.end())
+            if extracted is None:
+                continue
+            body, is_tuple = extracted
+            if is_tuple:
+                if _RAW_STRING_TUPLE_FIELD_RE.search(body):
+                    errors.append(
+                        f"{loc}: security-drift lint: `{struct_name}.0` must use validated "
+                        "`Slug` (deserialized at the HTTP JSON boundary) instead of raw `String`"
+                    )
+            else:
+                for fm in _RAW_STRING_SLUG_FIELD_RE.finditer(body):
+                    field_name = fm.group(1)
+                    errors.append(
+                        f"{loc}: security-drift lint: `{struct_name}.{field_name}` must use validated "
+                        "`Slug` (deserialized at the HTTP JSON boundary) instead of raw `String`"
+                    )
 
 
 def verify_auth_extractor_encapsulation_guardrails(
@@ -319,8 +332,9 @@ def verify_app_state_and_order_by_guardrails(
 
 
 _BOOL_REF_PREFIX = r"&\s*(?:'(?:[A-Za-z_]\w*|_)\s+)?(?:mut\s+)?"
+_QUAL_BOOL = r"(?:(?:core|std)::primitive::)?bool\b"
 _PRIMITIVE_RAW_BOOL_RE = re.compile(
-    rf":\s*(?:{_BOOL_REF_PREFIX})*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:{_BOOL_REF_PREFIX})*bool\s*>|bool\b)"
+    rf":\s*(?:{_BOOL_REF_PREFIX})*(?:(?:(?:core|std)::option::)?Option\s*<\s*(?:{_BOOL_REF_PREFIX})*{_QUAL_BOOL}\s*>|{_QUAL_BOOL})"
 )
 
 
@@ -396,11 +410,8 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
 
     if is_level06_src or is_ex06_src:
         for m in _CACHE_KEY_POLICY_STRUCT_RE.finditer(non_test):
-            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
-            if open_brace is None:
-                continue
-            body = extract_brace_body(non_test, open_brace)
-            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+            extracted = extract_struct_fields_body(non_test, m.end())
+            if extracted is not None and contains_raw_bool_type(extracted[0], is_tuple=extracted[1]):
                 errors.append(
                     f"{loc}: security-drift lint: `struct CacheKeyPolicy` must not declare raw "
                     "`bool` policy fields; use explicit `ProxyTrust` enum instead"
@@ -408,11 +419,8 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
 
     if is_token_src:
         for m in _TOKEN_POLICY_STRUCT_RE.finditer(non_test):
-            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
-            if open_brace is None:
-                continue
-            body = extract_brace_body(non_test, open_brace)
-            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+            extracted = extract_struct_fields_body(non_test, m.end())
+            if extracted is not None and contains_raw_bool_type(extracted[0], is_tuple=extracted[1]):
                 errors.append(
                     f"{loc}: security-drift lint: `struct JwtHeaderPolicy` must not declare raw "
                     "`bool` policy fields; use explicit `KidValidationMode` enum instead"
@@ -453,11 +461,8 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
 
     if is_graphql_src or is_ex06_src:
         for m in _GRAPHQL_POLICY_STRUCT_RE.finditer(non_test):
-            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
-            if open_brace is None:
-                continue
-            body = extract_brace_body(non_test, open_brace)
-            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+            extracted = extract_struct_fields_body(non_test, m.end())
+            if extracted is not None and contains_raw_bool_type(extracted[0], is_tuple=extracted[1]):
                 errors.append(
                     f"{loc}: security-drift lint: `struct GraphQlGuardPolicy` must not declare "
                     "raw `bool` policy fields; use explicit `IntrospectionPolicy` and "

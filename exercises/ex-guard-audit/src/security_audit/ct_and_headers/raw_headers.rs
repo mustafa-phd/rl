@@ -35,6 +35,77 @@ fn match_raw_headers_in_str(text: &str, out: &mut HashSet<&'static str>) {
     }
 }
 
+fn collect_concat_literals_cursor(mut cursor: syn::buffer::Cursor<'_>, out: &mut String) {
+    while !cursor.eof() {
+        if let Some((lit, next)) = cursor.literal() {
+            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
+            {
+                out.push_str(&ls.value());
+            }
+            cursor = next;
+        } else if let Some((id, next)) = cursor.ident() {
+            if id == "concat"
+                && let Some((p, after_bang)) = next.punct()
+                && p.as_char() == '!'
+                && let Some((inner, _, _, after_group)) = after_bang.any_group()
+            {
+                collect_concat_literals_cursor(inner, out);
+                cursor = after_group;
+                continue;
+            }
+            cursor = next;
+        } else if let Some((inner, _, _, next)) = cursor.any_group() {
+            collect_concat_literals_cursor(inner, out);
+            cursor = next;
+        } else if let Some((_, next)) = cursor.token_tree() {
+            cursor = next;
+        } else {
+            break;
+        }
+    }
+}
+
+fn collect_headers_in_macro(m: &syn::Macro, skip_stringify: bool, out: &mut HashSet<&'static str>) {
+    if skip_stringify
+        && m.path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "stringify")
+    {
+        return;
+    }
+    if m.path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "concat")
+    {
+        let mut joined = String::new();
+        let _ = m.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            input.step(|cursor| {
+                collect_concat_literals_cursor(*cursor, &mut joined);
+                Ok(((), syn::buffer::Cursor::empty()))
+            })
+        });
+        match_raw_headers_in_str(&joined, out);
+        return;
+    }
+    let _ = walk_macro_cursor_tokens(m, |cursor| {
+        if let Some((id, next)) = cursor.ident()
+            && id == "concat"
+            && let Some((p, after_bang)) = next.punct()
+            && p.as_char() == '!'
+            && let Some((inner, _, _, _)) = after_bang.any_group()
+        {
+            let mut joined = String::new();
+            collect_concat_literals_cursor(inner, &mut joined);
+            match_raw_headers_in_str(&joined, out);
+        } else if let Some((lit, _)) = cursor.literal() {
+            match_raw_headers_in_str(&lit.to_string(), out);
+        }
+        ControlFlow::Continue::<()>(())
+    });
+}
+
 fn collect_headers_in_expr(expr: &Expr, out: &mut HashSet<&'static str>) {
     let _ = ex_ast_core::ast::walker::walk_expr_prunable(expr, false, |ev, _| match ev {
         AstEvent::LitStr(ls) => {
@@ -50,12 +121,7 @@ fn collect_headers_in_expr(expr: &Expr, out: &mut HashSet<&'static str>) {
             WalkAction::Continue
         }
         AstEvent::Macro(m) => {
-            let _ = walk_macro_cursor_tokens(m, |cursor| {
-                if let Some((lit, _)) = cursor.literal() {
-                    match_raw_headers_in_str(&lit.to_string(), out);
-                }
-                ControlFlow::Continue::<()>(())
-            });
+            collect_headers_in_macro(m, false, out);
             WalkAction::SkipChildren
         }
         _ => WalkAction::Continue,
@@ -109,9 +175,14 @@ fn type_contains_verified_auth_name(ty: &Type, aliases: &HashMap<String, Vec<Str
 fn collect_file_const_headers_and_auth_fields(
     parsed: &ex_ast_core::ast::ParsedSource,
     skip_cfg_test: bool,
-) -> (HashMap<String, Vec<&'static str>>, HashSet<String>) {
+) -> (
+    HashMap<String, Vec<&'static str>>,
+    HashSet<String>,
+    HashSet<String>,
+) {
     let mut const_headers: HashMap<String, Vec<&'static str>> = HashMap::new();
     let mut verified_auth_fields: HashSet<String> = HashSet::new();
+    let mut verified_auth_methods: HashSet<String> = HashSet::new();
     let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
     ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, walk_ctx| match item {
         Item::Const(c) => {
@@ -121,6 +192,15 @@ fn collect_file_const_headers_and_auth_fields(
                 let mut vec: Vec<&'static str> = hdrs.into_iter().collect();
                 vec.sort_unstable();
                 const_headers.insert(ident_to_owned_stripped(&c.ident), vec);
+            }
+        }
+        Item::Static(s) => {
+            let mut hdrs = HashSet::new();
+            collect_headers_in_expr(&s.expr, &mut hdrs);
+            if !hdrs.is_empty() {
+                let mut vec: Vec<&'static str> = hdrs.into_iter().collect();
+                vec.sort_unstable();
+                const_headers.insert(ident_to_owned_stripped(&s.ident), vec);
             }
         }
         Item::Struct(s) => {
@@ -134,31 +214,68 @@ fn collect_file_const_headers_and_auth_fields(
                 }
             }
         }
+        Item::Impl(imp) => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && let syn::ReturnType::Type(_, ret_ty) = &m.sig.output
+                    && type_contains_verified_auth_name(ret_ty, walk_ctx.aliases)
+                {
+                    verified_auth_methods.insert(ident_to_owned_stripped(&m.sig.ident));
+                }
+            }
+        }
+        Item::Trait(tr) => {
+            for ti in &tr.items {
+                if let syn::TraitItem::Fn(m) = ti
+                    && let syn::ReturnType::Type(_, ret_ty) = &m.sig.output
+                    && type_contains_verified_auth_name(ret_ty, walk_ctx.aliases)
+                {
+                    verified_auth_methods.insert(ident_to_owned_stripped(&m.sig.ident));
+                }
+            }
+        }
         _ => {}
     });
-    (const_headers, verified_auth_fields)
+    (const_headers, verified_auth_fields, verified_auth_methods)
 }
 
 fn expr_resolves_to_verified_auth(
     expr: &Expr,
     verified_locals: &HashSet<String>,
     verified_auth_fields: &HashSet<String>,
+    verified_auth_methods: &HashSet<String>,
     aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
     let inner = unwrap_expr_parens_groups(expr);
     match inner {
-        Expr::Reference(r) => {
-            expr_resolves_to_verified_auth(&r.expr, verified_locals, verified_auth_fields, aliases)
-        }
-        Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => {
-            expr_resolves_to_verified_auth(&u.expr, verified_locals, verified_auth_fields, aliases)
-        }
-        Expr::Try(t) => {
-            expr_resolves_to_verified_auth(&t.expr, verified_locals, verified_auth_fields, aliases)
-        }
-        Expr::Await(a) => {
-            expr_resolves_to_verified_auth(&a.base, verified_locals, verified_auth_fields, aliases)
-        }
+        Expr::Reference(r) => expr_resolves_to_verified_auth(
+            &r.expr,
+            verified_locals,
+            verified_auth_fields,
+            verified_auth_methods,
+            aliases,
+        ),
+        Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => expr_resolves_to_verified_auth(
+            &u.expr,
+            verified_locals,
+            verified_auth_fields,
+            verified_auth_methods,
+            aliases,
+        ),
+        Expr::Try(t) => expr_resolves_to_verified_auth(
+            &t.expr,
+            verified_locals,
+            verified_auth_fields,
+            verified_auth_methods,
+            aliases,
+        ),
+        Expr::Await(a) => expr_resolves_to_verified_auth(
+            &a.base,
+            verified_locals,
+            verified_auth_fields,
+            verified_auth_methods,
+            aliases,
+        ),
         Expr::Path(ep) => {
             if ep.path.segments.iter().any(|seg| {
                 with_stripped_ident(&seg.ident, |name| is_verified_auth_type_name(name, aliases))
@@ -186,6 +303,7 @@ fn expr_resolves_to_verified_auth(
                         &ef.base,
                         verified_locals,
                         verified_auth_fields,
+                        verified_auth_methods,
                         aliases,
                     )
             }
@@ -193,6 +311,7 @@ fn expr_resolves_to_verified_auth(
                 &ef.base,
                 verified_locals,
                 verified_auth_fields,
+                verified_auth_methods,
                 aliases,
             ),
         },
@@ -207,13 +326,11 @@ fn expr_resolves_to_verified_auth(
                     &mc.receiver,
                     verified_locals,
                     verified_auth_fields,
+                    verified_auth_methods,
                     aliases,
                 );
             }
-            with_stripped_ident(&mc.method, |name| {
-                verified_auth_fields.contains(name)
-                    || matches!(name, "auth_issuer" | "issuer" | "authenticator")
-            })
+            with_stripped_ident(&mc.method, |name| verified_auth_methods.contains(name))
         }
         _ => false,
     }
@@ -245,6 +362,7 @@ fn collect_verified_locals(
     sig: &syn::Signature,
     block: &Block,
     verified_auth_fields: &HashSet<String>,
+    verified_auth_methods: &HashSet<String>,
     aliases: &HashMap<String, Vec<String>>,
 ) -> HashSet<String> {
     let mut verified = HashSet::new();
@@ -269,6 +387,7 @@ fn collect_verified_locals(
                     &init.expr,
                     &verified,
                     verified_auth_fields,
+                    verified_auth_methods,
                     aliases,
                 )
             {
@@ -290,7 +409,7 @@ pub fn audit_from_request_parts_raw_headers(
 ) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
-    let (const_headers, verified_auth_fields) =
+    let (const_headers, verified_auth_fields, verified_auth_methods) =
         collect_file_const_headers_and_auth_fields(parsed, skip_cfg_test);
     let mut findings = Vec::new();
     visit_impls(parsed, skip_cfg_test, &mut |imp, ctx| {
@@ -311,6 +430,7 @@ pub fn audit_from_request_parts_raw_headers(
                     ctx.aliases,
                     &const_headers,
                     &verified_auth_fields,
+                    &verified_auth_methods,
                     &mut found_headers,
                     &mut has_auth_call,
                 );
@@ -339,38 +459,28 @@ pub fn audit_from_request_parts_raw_headers(
     findings
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_from_request_parts_block(
     sig: &syn::Signature,
     block: &Block,
     aliases: &HashMap<String, Vec<String>>,
     const_headers: &HashMap<String, Vec<&'static str>>,
     verified_auth_fields: &HashSet<String>,
+    verified_auth_methods: &HashSet<String>,
     found_headers: &mut HashSet<&'static str>,
     has_auth_call: &mut bool,
 ) {
     // 1) مسح محافظ لاكتشاف أي قراءة محتملة لترويسات الهوية الخام.
     let _ = walk_block_prunable(block, false, |ev, _| match ev {
         AstEvent::Stmt(Stmt::Item(item)) => {
-            if matches!(item, Item::Const(_)) {
+            if matches!(item, Item::Const(_) | Item::Static(_)) {
                 WalkAction::Continue
             } else {
                 WalkAction::SkipChildren
             }
         }
         AstEvent::Macro(m) => {
-            if m.path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == "stringify")
-            {
-                return WalkAction::SkipChildren;
-            }
-            let _ = walk_macro_cursor_tokens(m, |cursor| {
-                if let Some((lit, _)) = cursor.literal() {
-                    match_raw_headers_in_str(&lit.to_string(), found_headers);
-                }
-                ControlFlow::Continue::<()>(())
-            });
+            collect_headers_in_macro(m, true, found_headers);
             WalkAction::SkipChildren
         }
         AstEvent::LitStr(ls) => {
@@ -404,7 +514,13 @@ fn scan_from_request_parts_block(
     if *has_auth_call {
         return;
     }
-    let verified_locals = collect_verified_locals(sig, block, verified_auth_fields, aliases);
+    let verified_locals = collect_verified_locals(
+        sig,
+        block,
+        verified_auth_fields,
+        verified_auth_methods,
+        aliases,
+    );
     let _ = walk_reachable_block(block, 0, |ev, _| match ev {
         ReachableEvent::Stmt(Stmt::Item(item)) => {
             if matches!(item, Item::Const(_)) {
@@ -443,6 +559,7 @@ fn scan_from_request_parts_block(
                     &mc.receiver,
                     &verified_locals,
                     verified_auth_fields,
+                    verified_auth_methods,
                     aliases,
                 )
             {

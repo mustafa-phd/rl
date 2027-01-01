@@ -182,6 +182,42 @@ fn is_caller_scope_param_name(stripped: &str) -> bool {
         || stripped.ends_with("_grants")
 }
 
+fn collect_typed_pat_leaves<'a>(
+    pat: &'a syn::Pat,
+    ty: &'a syn::Type,
+    out: &mut Vec<(String, &'a syn::Type)>,
+) {
+    let unwrapped_ty = ex_ast_core::shared::unwrap_type_parens_groups(ty);
+    match pat {
+        syn::Pat::Ident(pi) => out.push((ident_to_owned_stripped(&pi.ident), ty)),
+        syn::Pat::Paren(pp) => collect_typed_pat_leaves(&pp.pat, ty, out),
+        syn::Pat::Type(pt) => collect_typed_pat_leaves(&pt.pat, &pt.ty, out),
+        syn::Pat::Reference(pr) => {
+            if let syn::Type::Reference(tr) = unwrapped_ty {
+                collect_typed_pat_leaves(&pr.pat, &tr.elem, out);
+            } else {
+                collect_typed_pat_leaves(&pr.pat, ty, out);
+            }
+        }
+        syn::Pat::Tuple(pt) => {
+            if let syn::Type::Tuple(tt) = unwrapped_ty
+                && pt.elems.len() == tt.elems.len()
+            {
+                for (p_elem, t_elem) in pt.elems.iter().zip(tt.elems.iter()) {
+                    collect_typed_pat_leaves(p_elem, t_elem, out);
+                }
+            } else {
+                let mut names = Vec::new();
+                ex_ast_core::ast::collect_pat_idents(pat, &mut names);
+                for name in names {
+                    out.push((name, ty));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// يدقّق حواجز انحراف مصادقة الجلسة والهوية والصلاحيات.
 #[must_use]
 pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
@@ -212,46 +248,51 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         let inputs_have_auth_domain =
             sig_inputs_mention_auth_domain(sig, aliases, resolver, mod_path);
 
+        let mut param_leaves: Vec<(String, &syn::Type)> = Vec::new();
+        for arg in &sig.inputs {
+            if let FnArg::Typed(pt) = arg {
+                let prev_len = param_leaves.len();
+                collect_typed_pat_leaves(&pt.pat, &pt.ty, &mut param_leaves);
+                if param_leaves.len() == prev_len {
+                    let pname = pat_simple_ident(&pt.pat).unwrap_or_else(|| "flag".to_owned());
+                    param_leaves.push((pname, &pt.ty));
+                }
+            }
+        }
+
         if (is_auth_fn || returns_decision_or_auth || inputs_have_auth_domain)
             && !is_authoritative_verifier_ctor(sig, impl_self_ty, aliases)
         {
-            for arg in &sig.inputs {
-                if let FnArg::Typed(pt) = arg
-                    && let Some(pname) = pat_simple_ident(&pt.pat)
-                {
-                    let stripped = pname.strip_prefix('_').unwrap_or(&pname);
-                    if matches_expected_secret_suffix(stripped) {
-                        findings.push(SecurityAuditFinding {
-                            audit: "security",
-                            kind: "caller_expected_secret_param",
-                            line,
-                            item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
-                            detail: with_stripped_ident(&sig.ident, |fn_name| {
-                                format!(
-                                    "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
-                                )
-                            }),
-                        });
-                        break;
-                    }
+            for (pname, _) in &param_leaves {
+                let stripped = pname.strip_prefix('_').unwrap_or(pname);
+                if matches_expected_secret_suffix(stripped) {
+                    findings.push(SecurityAuditFinding {
+                        audit: "security",
+                        kind: "caller_expected_secret_param",
+                        line,
+                        item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
+                        detail: with_stripped_ident(&sig.ident, |fn_name| {
+                            format!(
+                                "security-drift lint: auth/verify function `{fn_name}` must not accept caller-supplied expected secret parameter `{pname}`; verify credentials against an authoritative verifier/store instead"
+                            )
+                        }),
+                    });
+                    break;
                 }
             }
         }
         if named_transition || returns_auth_domain || inputs_have_auth_domain {
-            for arg in &sig.inputs {
-                if let FnArg::Typed(pt) = arg
-                    && type_is_ident_in_scope(
-                        &pt.ty,
-                        "bool",
-                        aliases,
-                        resolver,
-                        mod_path,
-                        &mut HashSet::new(),
-                    )
-                {
-                    let pname = pat_simple_ident(&pt.pat).unwrap_or_else(|| "flag".to_owned());
+            for (pname, leaf_ty) in &param_leaves {
+                if type_is_ident_in_scope(
+                    leaf_ty,
+                    "bool",
+                    aliases,
+                    resolver,
+                    mod_path,
+                    &mut HashSet::new(),
+                ) {
                     let structural_hit = returns_auth_domain
-                        || (inputs_have_auth_domain && is_auth_bool_param_name(&pname));
+                        || (inputs_have_auth_domain && is_auth_bool_param_name(pname));
                     if named_transition || structural_hit {
                         findings.push(SecurityAuditFinding {
                             audit: "security",
@@ -270,26 +311,22 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
             }
         }
         if is_scope_authz || returns_decision_or_auth || inputs_have_auth_domain {
-            for arg in &sig.inputs {
-                if let FnArg::Typed(pt) = arg
-                    && let Some(pname) = pat_simple_ident(&pt.pat)
+            for (pname, leaf_ty) in &param_leaves {
+                let stripped = pname.strip_prefix('_').unwrap_or(pname);
+                if is_caller_scope_param_name(stripped)
+                    && type_is_string_slice_or_vec(leaf_ty, aliases, resolver, mod_path)
                 {
-                    let stripped = pname.strip_prefix('_').unwrap_or(&pname);
-                    if is_caller_scope_param_name(stripped)
-                        && type_is_string_slice_or_vec(&pt.ty, aliases, resolver, mod_path)
-                    {
-                        findings.push(SecurityAuditFinding {
-                            audit: "security",
-                            kind: "caller_scope_slice_param",
-                            line,
-                            item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
-                            detail: with_stripped_ident(&sig.ident, |fn_name| {
-                                format!(
-                                    "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
-                                )
-                            }),
-                        });
-                    }
+                    findings.push(SecurityAuditFinding {
+                        audit: "security",
+                        kind: "caller_scope_slice_param",
+                        line,
+                        item_name: ex_ast_core::shared::ident_to_owned(&sig.ident),
+                        detail: with_stripped_ident(&sig.ident, |fn_name| {
+                            format!(
+                                "security-drift lint: authorization helper `{fn_name}` must not accept caller-supplied scope/permission slice parameter `{pname}`; bind issued scopes inside a sealed `ActorContext` minted by `SessionVerifier`/`AuthIssuer` instead"
+                            )
+                        }),
+                    });
                 }
             }
         }
@@ -300,16 +337,13 @@ pub fn audit_session_auth_drift(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         audit_session_and_actor_impl(imp, ctx.aliases, &mut findings);
     });
 
-    // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs
+    // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs (named and tuple structs)
     visit_structs(parsed, skip_cfg_test, &mut |st, ctx| {
         let aliases = ctx.aliases;
         if !with_stripped_ident(&st.ident, |name| name.ends_with("Session")) {
             return;
         }
-        let Fields::Named(named) = &st.fields else {
-            return;
-        };
-        for field in &named.named {
+        for field in &st.fields {
             if type_is_refcell_vec_string(&field.ty, aliases, resolver, ctx.mod_path) {
                 let name = ident_to_owned_stripped(&st.ident);
                 let detail = format!(

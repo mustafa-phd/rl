@@ -1,134 +1,9 @@
 //! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
 
+pub(super) use super::order_by_scan::format_macro_has_order_by_interpolation;
+use super::order_by_scan::{collect_concat_literals_cursor, contains_order_by_ws};
 pub(super) use crate::security::format_macro::macro_is_format;
 pub(super) use ex_ast_core::index::collect_full_path_use_aliases;
-
-fn skip_sql_ws_and_comments(mut s: &str) -> &str {
-    loop {
-        let trimmed = s.trim_start();
-        if let Some(after) = trimmed.strip_prefix("/*") {
-            let Some(end) = after.find("*/") else {
-                return "";
-            };
-            s = &after[end + 2..];
-            continue;
-        }
-        if let Some(after) = trimmed.strip_prefix("--") {
-            let Some(nl) = after.find('\n') else {
-                return "";
-            };
-            s = &after[nl + 1..];
-            continue;
-        }
-        return trimmed;
-    }
-}
-
-fn contains_order_by_ws(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    for (i, _) in s.char_indices() {
-        if i + 5 > bytes.len() {
-            break;
-        }
-        if bytes[i..i + 5].eq_ignore_ascii_case(b"ORDER") {
-            let rest = &s[i + 5..];
-            let skipped = skip_sql_ws_and_comments(rest);
-            if skipped.len() < rest.len()
-                && skipped.len() >= 2
-                && skipped.as_bytes()[..2].eq_ignore_ascii_case(b"BY")
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn collect_concat_literals_cursor(mut cursor: syn::buffer::Cursor<'_>, out: &mut String) {
-    while !cursor.eof() {
-        if let Some((lit, next)) = cursor.literal() {
-            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-            {
-                out.push_str(&ls.value());
-            }
-            cursor = next;
-        } else if let Some((id, next)) = cursor.ident() {
-            if id == "concat"
-                && let Some((p, after_bang)) = next.punct()
-                && p.as_char() == '!'
-                && let Some((inner, _, _, after_group)) = after_bang.any_group()
-            {
-                collect_concat_literals_cursor(inner, out);
-                cursor = after_group;
-                continue;
-            }
-            cursor = next;
-        } else if let Some((inner, _, _, next)) = cursor.any_group() {
-            collect_concat_literals_cursor(inner, out);
-            cursor = next;
-        } else if let Some((_, next)) = cursor.token_tree() {
-            cursor = next;
-        } else {
-            break;
-        }
-    }
-}
-
-pub(super) fn format_macro_has_order_by_interpolation(mac: &syn::Macro) -> bool {
-    fn scan_cursor(
-        mut cursor: syn::buffer::Cursor<'_>,
-        has_order_by: &mut bool,
-        has_brace: &mut bool,
-    ) {
-        while !cursor.eof() {
-            if let Some((lit, next)) = cursor.literal() {
-                if let Ok(ls) =
-                    syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-                {
-                    let val = ls.value();
-                    *has_brace |= val.contains('{');
-                    *has_order_by |= contains_order_by_ws(&val);
-                }
-                cursor = next;
-            } else if let Some((id, next)) = cursor.ident() {
-                if id == "concat"
-                    && let Some((p, after_bang)) = next.punct()
-                    && p.as_char() == '!'
-                    && let Some((inner, _, _, after_group)) = after_bang.any_group()
-                {
-                    let mut joined = String::new();
-                    collect_concat_literals_cursor(inner, &mut joined);
-                    *has_brace |= joined.contains('{');
-                    *has_order_by |= contains_order_by_ws(&joined);
-                    cursor = after_group;
-                    if *has_order_by && *has_brace {
-                        return;
-                    }
-                    continue;
-                }
-                cursor = next;
-            } else if let Some((inner, _, _, next)) = cursor.any_group() {
-                scan_cursor(inner, has_order_by, has_brace);
-                cursor = next;
-            } else if let Some((_, next)) = cursor.token_tree() {
-                cursor = next;
-            } else {
-                break;
-            }
-            if *has_order_by && *has_brace {
-                return;
-            }
-        }
-    }
-    let (mut has_order_by, mut has_brace) = (false, false);
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        input.step(|cursor| {
-            scan_cursor(*cursor, &mut has_order_by, &mut has_brace);
-            Ok(((), syn::buffer::Cursor::empty()))
-        })
-    });
-    has_order_by && has_brace
-}
 
 use std::collections::HashSet;
 
@@ -142,15 +17,23 @@ use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 use crate::security_audit::SecurityAuditFinding;
 
 fn is_screaming_const_ident(s: &str) -> bool {
-    let mut has_upper = false;
-    for b in s.bytes() {
-        if b.is_ascii_uppercase() {
-            has_upper = true;
-        } else if !b.is_ascii_digit() && b != b'_' {
-            return false;
-        }
+    s.bytes().any(|b| b.is_ascii_uppercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn block_tail_expr(block: &Block) -> Option<&Expr> {
+    match block.stmts.last()? {
+        Stmt::Expr(e, None) => Some(e),
+        _ => None,
     }
-    has_upper
+}
+
+fn macro_is_concat(mac: &syn::Macro) -> bool {
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|s| ident_eq_raw(&s.ident, "concat"))
 }
 
 fn expr_contains_order_by_literal(expr: &Expr) -> bool {
@@ -159,14 +42,7 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
             lit: syn::Lit::Str(ls),
             ..
         }) => contains_order_by_ws(&ls.value()),
-        Expr::Macro(em)
-            if em
-                .mac
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| ident_eq_raw(&s.ident, "concat")) =>
-        {
+        Expr::Macro(em) if macro_is_concat(&em.mac) => {
             let mut joined = String::new();
             let _ = em
                 .mac
@@ -186,10 +62,7 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             expr_contains_order_by_literal(&eb.left) || expr_contains_order_by_literal(&eb.right)
         }
-        Expr::Block(eb) => eb.block.stmts.last().is_some_and(|s| match s {
-            Stmt::Expr(e, None) => expr_contains_order_by_literal(e),
-            _ => false,
-        }),
+        Expr::Block(eb) => block_tail_expr(&eb.block).is_some_and(expr_contains_order_by_literal),
         _ => false,
     }
 }
@@ -239,10 +112,9 @@ fn expr_is_order_by_source(expr: &Expr, order_by_vars: &ScopedNameSet) -> bool {
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             expr_is_order_by_source(&eb.left, order_by_vars)
         }
-        Expr::Block(eb) => eb.block.stmts.last().is_some_and(|s| match s {
-            Stmt::Expr(e, None) => expr_is_order_by_source(e, order_by_vars),
-            _ => false,
-        }),
+        Expr::Block(eb) => {
+            block_tail_expr(&eb.block).is_some_and(|e| expr_is_order_by_source(e, order_by_vars))
+        }
         _ => false,
     }
 }
@@ -297,31 +169,19 @@ impl OrderByConcatCtx<'_> {
                 lit: syn::Lit::Str(_),
                 ..
             }) => true,
-            Expr::Macro(em)
-                if em
-                    .mac
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_eq_raw(&s.ident, "concat")) =>
-            {
-                true
-            }
+            Expr::Macro(em) if macro_is_concat(&em.mac) => true,
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
                     with_stripped_ident(id, |name| {
-                        if self.local_bindings.contains(name) {
-                            return false;
-                        }
-                        self.file_consts.contains(name)
-                            || self.local_consts.contains(name)
-                            || is_screaming_const_ident(name)
+                        !self.local_bindings.contains(name)
+                            && (self.file_consts.contains(name)
+                                || self.local_consts.contains(name)
+                                || is_screaming_const_ident(name))
                     })
                 } else {
-                    ep.path
-                        .segments
-                        .last()
-                        .is_some_and(|s| with_stripped_ident(&s.ident, is_screaming_const_ident))
+                    ep.path.segments.last().is_some_and(|s| {
+                        with_stripped_ident(&s.ident, |n| self.file_consts.contains(n))
+                    })
                 }
             }
             Expr::Index(ei) => self.is_static(&ei.expr),
@@ -364,10 +224,7 @@ impl OrderByConcatCtx<'_> {
                 self.local_bindings.insert_pat(&loc.pat);
             }
         }
-        let ok = block.stmts.last().is_some_and(|s| match s {
-            Stmt::Expr(e, None) => self.is_static(e),
-            _ => false,
-        });
+        let ok = block_tail_expr(block).is_some_and(|e| self.is_static(e));
         self.local_bindings.leave();
         ok
     }
@@ -380,6 +237,78 @@ impl OrderByConcatCtx<'_> {
         } else if expr_contains_order_by_literal(rhs) {
             mark_var_if_ident(target, &mut self.order_by_vars);
         }
+    }
+
+    fn check_format_macro_order_by(&mut self, mac: &syn::Macro) {
+        let Some(last) = mac.path.segments.last() else {
+            return;
+        };
+        let is_write = ident_in_raw(&last.ident, &["write", "writeln"]);
+        if !is_write && !ident_in_raw(&last.ident, &["format", "format_args"]) {
+            return;
+        }
+        let Ok(args) = mac
+            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
+        else {
+            return;
+        };
+        let mut iter = args.iter();
+        if is_write {
+            let _ = iter.next();
+        }
+        let Some(fmt_arg) = iter.next() else {
+            return;
+        };
+        let (mut has_base, mut has_dynamic) = (false, false);
+        if let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(ls),
+            ..
+        }) = unwrap_expr(fmt_arg)
+        {
+            let s = ls.value();
+            has_base |= contains_order_by_ws(&s);
+            for part in s.replace("{{", "").split('{').skip(1) {
+                if let Some((raw, _)) = part.split_once('}') {
+                    let inner = raw.split(':').next().unwrap_or("").trim();
+                    if !inner.is_empty()
+                        && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        if self.order_by_vars.contains(inner) {
+                            has_base = true;
+                        } else if self.local_bindings.contains(inner)
+                            || !(self.file_consts.contains(inner)
+                                || self.local_consts.contains(inner))
+                        {
+                            has_dynamic = true;
+                        }
+                    }
+                }
+            }
+        } else if expr_is_order_by_source(fmt_arg, &self.order_by_vars) {
+            has_base = true;
+        }
+        for arg in iter {
+            let val = match unwrap_expr(arg) {
+                Expr::Assign(ea) => &ea.right,
+                other => other,
+            };
+            if expr_is_order_by_source(val, &self.order_by_vars) {
+                has_base = true;
+            } else if !self.is_static(val) {
+                has_dynamic = true;
+            }
+        }
+        if has_base && has_dynamic {
+            push_order_by_concat_finding(line_of(mac.path.span()), "format!", self.findings);
+        }
+    }
+
+    fn visit_cond_block(&mut self, cond: &Expr, body: &Block) {
+        self.visit_expr(cond, ());
+        self.local_bindings.enter();
+        collect_cond_let_idents(cond, &mut self.local_bindings);
+        self.visit_block(body, ());
+        self.local_bindings.leave();
     }
 
     fn scan_fn_body(&mut self, sig: &syn::Signature, block: &Block) {
@@ -438,19 +367,59 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                         mc.method.span(),
                         "String::push_str",
                     );
+                } else if ident_eq_raw(&mc.method, "insert_str") && mc.args.len() == 2 {
+                    self.check_append(
+                        &mc.receiver,
+                        &mc.args[1],
+                        mc.method.span(),
+                        "String::insert_str",
+                    );
+                } else if ident_in_raw(&mc.method, &["concat", "join"]) {
+                    let recv = match unwrap_expr(&mc.receiver) {
+                        Expr::Reference(er) => unwrap_expr(&er.expr),
+                        other => other,
+                    };
+                    if let Expr::Array(arr) = recv
+                        && arr
+                            .elems
+                            .iter()
+                            .any(|e| expr_is_order_by_source(e, &self.order_by_vars))
+                        && arr.elems.iter().any(|e| {
+                            !expr_is_order_by_source(e, &self.order_by_vars) && !self.is_static(e)
+                        })
+                    {
+                        push_order_by_concat_finding(
+                            line_of(mc.method.span()),
+                            "[...].concat",
+                            self.findings,
+                        );
+                    }
                 }
+            }
+            Expr::Macro(em) => {
+                self.walk_expr_default(expr, ());
+                self.check_format_macro_order_by(&em.mac);
             }
             Expr::Call(ec) => {
                 self.walk_expr_default(expr, ());
-                if ec.args.len() == 2
-                    && let Expr::Path(ep) = unwrap_expr(&ec.func)
-                    && ep
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|s| ident_eq_raw(&s.ident, "push_str"))
+                if let Expr::Path(ep) = unwrap_expr(&ec.func)
+                    && let Some(last) = ep.path.segments.last()
                 {
-                    self.check_append(&ec.args[0], &ec.args[1], ep.path.span(), "String::push_str");
+                    if ec.args.len() == 2 && ident_eq_raw(&last.ident, "push_str") {
+                        self.check_append(
+                            &ec.args[0],
+                            &ec.args[1],
+                            ep.path.span(),
+                            "String::push_str",
+                        );
+                    } else if ec.args.len() == 3 && ident_eq_raw(&last.ident, "insert_str") {
+                        self.check_append(
+                            &ec.args[0],
+                            &ec.args[2],
+                            ep.path.span(),
+                            "String::insert_str",
+                        );
+                    }
                 }
             }
             Expr::Binary(eb) if matches!(eb.op, BinOp::AddAssign(_)) => {
@@ -465,13 +434,7 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                     push_order_by_concat_finding(line_of(eb.op.span()), "+", self.findings);
                 }
             }
-            Expr::While(ew) => {
-                self.visit_expr(&ew.cond, ());
-                self.local_bindings.enter();
-                collect_cond_let_idents(&ew.cond, &mut self.local_bindings);
-                self.visit_block(&ew.body, ());
-                self.local_bindings.leave();
-            }
+            Expr::While(ew) => self.visit_cond_block(&ew.cond, &ew.body),
             Expr::ForLoop(ef) => {
                 self.visit_expr(&ef.expr, ());
                 self.local_bindings.enter();
@@ -480,11 +443,7 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                 self.local_bindings.leave();
             }
             Expr::If(ei) => {
-                self.visit_expr(&ei.cond, ());
-                self.local_bindings.enter();
-                collect_cond_let_idents(&ei.cond, &mut self.local_bindings);
-                self.visit_block(&ei.then_branch, ());
-                self.local_bindings.leave();
+                self.visit_cond_block(&ei.cond, &ei.then_branch);
                 if let Some((_, else_e)) = &ei.else_branch {
                     self.visit_expr(else_e, ());
                 }
@@ -533,20 +492,17 @@ pub(super) fn audit_item_order_by_concat(
         order_by_vars: ScopedNameSet::default(),
         findings,
     };
-    match item {
-        Item::Fn(f) => {
-            if skip_cfg_test && ex_ast_core::shared::attrs_is_skipped_in_prod(&f.attrs) {
-                return;
-            }
-            ctx.scan_fn_body(&f.sig, &f.block);
+    let mut scan = |attrs: &[syn::Attribute], sig: &syn::Signature, blk: &Block| {
+        if !(skip_cfg_test && ex_ast_core::shared::attrs_is_skipped_in_prod(attrs)) {
+            ctx.scan_fn_body(sig, blk);
         }
+    };
+    match item {
+        Item::Fn(f) => scan(&f.attrs, &f.sig, &f.block),
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii {
-                    if skip_cfg_test && ex_ast_core::shared::attrs_is_skipped_in_prod(&m.attrs) {
-                        continue;
-                    }
-                    ctx.scan_fn_body(&m.sig, &m.block);
+                    scan(&m.attrs, &m.sig, &m.block);
                 }
             }
         }
@@ -555,10 +511,7 @@ pub(super) fn audit_item_order_by_concat(
                 if let TraitItem::Fn(m) = ti
                     && let Some(blk) = &m.default
                 {
-                    if skip_cfg_test && ex_ast_core::shared::attrs_is_skipped_in_prod(&m.attrs) {
-                        continue;
-                    }
-                    ctx.scan_fn_body(&m.sig, blk);
+                    scan(&m.attrs, &m.sig, blk);
                 }
             }
         }

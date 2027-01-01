@@ -427,12 +427,15 @@ def verify_live_cargo_test_inventory(
     errors: List[str],
     *,
     verbose: bool = False,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Cross-check live `cargo test --locked -- --list` totals against static counts."""
     exercises_manifest = repo_root / "exercises" / "Cargo.toml"
     if snapshot_is_file(exercises_manifest):
         for member in parse_workspace_members(exercises_manifest):
             if "/" in member or not EX_CRATE_LEVEL_RE.match(member):
+                continue
+            if scoped_crates is not None and member not in scoped_crates:
                 continue
             crate_dir = repo_root / "exercises" / member
             cargo_toml = crate_dir / "Cargo.toml"
@@ -513,6 +516,8 @@ def verify_live_cargo_test_inventory(
     examples_manifest = repo_root / "examples" / "Cargo.toml"
     if snapshot_is_file(examples_manifest):
         for ex_crate in collect_claimed_example_crates(repo_root):
+            if scoped_crates is not None and ex_crate not in scoped_crates:
+                continue
             crate_dir = repo_root / "examples" / ex_crate
             static_tests, static_docs = count_example_crate_tests_static(crate_dir)
             rc_u, cargo_u, err_u = _run_cargo_test_list(examples_manifest, ex_crate, ("--lib", "--tests"))
