@@ -292,3 +292,57 @@ auto_pub_crate = true
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hoists_macro_export_to_module_scoped_pub_crate_reexport() {
+    let src = r##"
+// #[macro_export] inside comment must be ignored
+pub fn helper() -> &'static str { "#[macro_export] macro_rules! fake {}" }
+
+#[macro_export]
+#[doc(hidden)]
+macro_rules! kv_spec {
+    () => { 1 };
+}
+"##;
+    let (rewritten, exported) = rl_snippet_harness::hoist_macro_exports_for_include(src);
+    assert_eq!(exported, vec!["kv_spec"]);
+    assert!(!rewritten.contains("\n#[macro_export]\n"));
+    assert!(rewritten.contains("// #[macro_export] inside comment must be ignored"));
+    assert!(rewritten.contains(r##""#[macro_export] macro_rules! fake {}""##));
+    assert!(rewritten.contains("#[doc(hidden)]\nmacro_rules! kv_spec"));
+    assert!(rewritten.contains("pub(crate) use kv_spec;"));
+}
+
+#[test]
+fn manifest_emission_reexports_hoisted_macros_at_crate_root() {
+    let dir = temp_dir("macro_hoist");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).expect("create lessons dir");
+    fs::create_dir_all(&out).expect("create out dir");
+
+    fs::write(
+        lessons.join("04-macros.md"),
+        "```rust,lib\n#[macro_export]\nmacro_rules! my_tag {\n    ($x:expr) => { $crate::my_tag!(@inner $x) };\n    (@inner $x:expr) => { $x };\n}\n```\n",
+    )
+    .expect("write lesson");
+
+    let manifest_path = dir.join("snippets.toml");
+    fs::write(
+        &manifest_path,
+        "lessons_dir = \"lessons\"\n\n[[snippet]]\nmodule = \"l34_my_tag\"\nlesson = \"04-macros.md\"\nneedles = [\"macro_rules! my_tag\"]\n",
+    )
+    .expect("write manifest");
+
+    emit_snippet_modules_from_manifest(&dir, &manifest_path, &out);
+
+    let generated_mod = fs::read_to_string(out.join("l34_my_tag.rs")).expect("read module");
+    assert!(!generated_mod.contains("#[macro_export]"));
+    assert!(generated_mod.contains("pub(crate) use my_tag;"));
+
+    let gen_rs = fs::read_to_string(out.join("lesson_snippets_gen.rs")).expect("read gen");
+    assert!(gen_rs.contains("pub(crate) use l34_my_tag::my_tag;"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

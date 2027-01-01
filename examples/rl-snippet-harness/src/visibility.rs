@@ -445,3 +445,84 @@ pub fn promote_pub_crate(source: &str) -> String {
     out.push_str(&source[last..]);
     out
 }
+
+/// يحوّل سمات `#[macro_export]` على مستوى الوحدة إلى إعادة تصدير حديثة (`pub(crate) use`)
+/// لتجنّب تحذير عدم التوافق المستقبلي `macro_expanded_macro_exports_accessed_by_absolute_paths`
+/// (Rust #52234) عند تضمين الوحدة عبر `include!`.
+///
+/// يعيد النص المعدّل مع قائمة أسماء الماكروز التي يجب إعادة تصديرها على جذر الحزمة في
+/// `lesson_snippets_gen.rs`.
+pub fn hoist_macro_exports_for_include(source: &str) -> (String, Vec<String>) {
+    let tokens = tokenize(source);
+    let mut removals: Vec<(usize, usize)> = Vec::new();
+    let mut exported: Vec<String> = Vec::new();
+
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if tokens[i].is_punct('{') {
+            i = skip_balanced(&tokens, i, '{', '}');
+            continue;
+        }
+        if tokens[i].is_punct('(') {
+            i = skip_balanced(&tokens, i, '(', ')');
+            continue;
+        }
+        if tokens[i].is_punct('[') {
+            i = skip_balanced(&tokens, i, '[', ']');
+            continue;
+        }
+        if tokens[i].is_punct('#')
+            && i + 3 < tokens.len()
+            && tokens[i + 1].is_punct('[')
+            && tokens[i + 2].is_ident(source, "macro_export")
+        {
+            let attr_end = skip_balanced(&tokens, i + 1, '[', ']');
+            let after_attrs = skip_attributes(&tokens, attr_end);
+            if after_attrs + 2 < tokens.len()
+                && tokens[after_attrs].is_ident(source, "macro_rules")
+                && tokens[after_attrs + 1].is_punct('!')
+                && tokens[after_attrs + 2].kind == TokenKind::Ident
+            {
+                let mut remove_end = tokens[attr_end - 1].end;
+                let bytes = source.as_bytes();
+                while remove_end < bytes.len() && matches!(bytes[remove_end], b' ' | b'\t') {
+                    remove_end += 1;
+                }
+                if remove_end < bytes.len() && bytes[remove_end] == b'\r' {
+                    remove_end += 1;
+                }
+                if remove_end < bytes.len() && bytes[remove_end] == b'\n' {
+                    remove_end += 1;
+                }
+                removals.push((tokens[i].start, remove_end));
+                exported.push(tokens[after_attrs + 2].text(source).to_owned());
+                i = after_attrs + 3;
+                continue;
+            }
+            i = attr_end;
+            continue;
+        }
+        i += 1;
+    }
+
+    if exported.is_empty() {
+        return (source.to_owned(), exported);
+    }
+
+    let mut out = String::with_capacity(source.len() + exported.len() * 48);
+    let mut last = 0usize;
+    for (start, end) in removals {
+        out.push_str(&source[last..start]);
+        last = end;
+    }
+    out.push_str(&source[last..]);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for name in &exported {
+        out.push_str("#[allow(unused_imports)]\npub(crate) use ");
+        out.push_str(name);
+        out.push_str(";\n");
+    }
+    (out, exported)
+}
