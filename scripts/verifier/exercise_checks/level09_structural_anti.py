@@ -31,9 +31,10 @@ _L09_EXTRA_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:enum\s+(?:PqcScheme|HybridCombinerError)|struct\s+PqcParamSizes"
+            r"\b(?:enum\s+(?:PqcScheme|HybridCombinerError|HybridPolicyError)"
+            r"|struct\s+(?:PqcParamSizes|HybridPolicy)"
             r"|fn\s+(?:build_hybrid_kdf_input|fips_param_sizes|hybrid_x25519_mlkem768_fits_mtu)"
-            r"|SUITE_X25519_MLKEM768)\b"
+            r"|PqcDowngradeRejected|IncompleteHybridHandshake|SUITE_X25519_MLKEM768)\b"
         ),
         "mirrors exercises/ex-09-constant-time/src/pqc.rs",
     ),
@@ -63,6 +64,10 @@ _L09_EXTRA_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 
 _L09_NONCE_TUPLE_12_RE = re.compile(
     r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*12\s*\]\s*\)"
+)
+_L09_VERIFIED_PROGRAM_BYPASS_CTOR_RE = re.compile(
+    r"\bpub(?:\s*\([^)]*\))?\s+(?:const\s+)?fn\s+"
+    r"(?:from_checked_bytecode|from_verified|from_unchecked|new_unchecked|from_raw(?:_bytes)?)\s*\("
 )
 
 
@@ -148,8 +153,8 @@ def _check_level09_block_structural_mirrors(
             "keep lesson examples in an orthogonal domain"
         )
 
-    # Structural fingerprint for renamed pqc.rs hybrid combiner:
-    # mirrors HybridCombinerError variants or (suite_label, classical_ss, pqc_ss, pqc_ciphertext).
+    # Structural fingerprint for renamed pqc.rs hybrid combiner or HybridPolicy:
+    # mirrors HybridCombinerError/combiner fields or HybridPolicy field quartet regardless of method name.
     if (
         re.search(r"\bEmptySuiteLabel\b", masked_body)
         and re.search(r"\bLabelTooLong\b", masked_body)
@@ -160,11 +165,24 @@ def _check_level09_block_structural_mirrors(
     ) or all(
         re.search(rf"\b{field}\b", masked_body)
         for field in ("suite_label", "classical_ss", "pqc_ss", "pqc_ciphertext")
+    ) or all(
+        re.search(rf"\b{field}\b", masked_body)
+        for field in ("suite_id", "x25519_ok", "mlkem_ok", "require_pqc")
     ):
         errors.append(
             f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
             "structurally mirrors exercises/ex-09-constant-time/src/pqc.rs "
-            "(hybrid combiner fields/errors); keep lesson examples in an orthogonal domain"
+            "(hybrid combiner or HybridPolicy fields/errors); keep lesson examples in an orthogonal domain"
+        )
+
+    # Typestate bypass guard: reject unchecked/bypass constructors on VerifiedProgram.
+    if re.search(r"\bVerifiedProgram\b", masked_body) and _L09_VERIFIED_PROGRAM_BYPASS_CTOR_RE.search(
+        masked_body
+    ):
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram` "
+            "exposes a bypass constructor (`from_checked_bytecode`/`from_verified`/unchecked); "
+            "expose only a single checked `VerifiedProgram::verify` constructor"
         )
 
     # Structural fingerprint for renamed fuzzing.rs TLV parser:

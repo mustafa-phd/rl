@@ -467,40 +467,76 @@ println!(
 
 ## تحدي
 
-اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) وتعداد الخطأ `HybridPolicyError` مع دالة `accept(&self) -> Result<(), HybridPolicyError>` لرفض أي تخفيض (`HybridPolicyError::PqcDowngradeRejected`) عند `require_pqc == true` واشتراط `x25519_ok` دائمًا (`HybridPolicyError::IncompleteHybridHandshake`).
+صمّم أداة فحص لميزانية تواقيع سلسلة شهادات ما بعد كمّية عبر التعداد `CertSigKind` (بقيم `Ed25519` = 64 بايتًا، `MlDsa65` = 3,309 بايتات، و`SlhDsa128s` = 7,856 بايتًا) وتعداد الخطأ `ChainBudgetError`، ثم اكتب الدالة `validate_pqc_chain_budget` بالضوابط التالية:
+
+- رفض السلسلة الفارغة بالخطأ `EmptyChain`.
+- اشتراط وجود توقيع ما بعد كمّي واحد على الأقل، وإلا إعادة `NoPostQuantumAnchor`.
+- جمع أحجام التواقيع عبر `checked_add` ورفض تجاوز سقف الميزانية بالخطأ `ExceedsHandshakeBudget`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust,lib
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HybridPolicyError {
-    PqcDowngradeRejected,
-    IncompleteHybridHandshake,
+pub enum CertSigKind {
+    Ed25519,
+    MlDsa65,
+    SlhDsa128s,
 }
 
-pub struct HybridPolicy {
-    pub suite_id: u16,
-    pub x25519_ok: bool,
-    pub mlkem_ok: bool,
-    pub require_pqc: bool,
-}
-
-impl HybridPolicy {
-    pub fn accept(&self) -> Result<(), HybridPolicyError> {
-        let pqc_verified = self.mlkem_ok && self.suite_id == 0x11EC;
-        if self.require_pqc && !pqc_verified {
-            return Err(HybridPolicyError::PqcDowngradeRejected);
+impl CertSigKind {
+    pub const fn sig_bytes(self) -> usize {
+        match self {
+            Self::Ed25519 => 64,
+            Self::MlDsa65 => 3_309,
+            Self::SlhDsa128s => 7_856,
         }
-        if !self.x25519_ok {
-            return Err(HybridPolicyError::IncompleteHybridHandshake);
-        }
-        Ok(())
     }
+
+    pub const fn is_post_quantum(self) -> bool {
+        !matches!(self, Self::Ed25519)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainBudgetError {
+    EmptyChain,
+    NoPostQuantumAnchor,
+    ExceedsHandshakeBudget { total: usize, limit: usize },
+}
+
+pub fn validate_pqc_chain_budget(
+    chain: &[CertSigKind],
+    max_sig_bytes: usize,
+) -> Result<usize, ChainBudgetError> {
+    if chain.is_empty() {
+        return Err(ChainBudgetError::EmptyChain);
+    }
+    let mut total = 0usize;
+    let mut has_pqc = false;
+    for &kind in chain {
+        has_pqc |= kind.is_post_quantum();
+        total = total
+            .checked_add(kind.sig_bytes())
+            .ok_or(ChainBudgetError::ExceedsHandshakeBudget {
+                total: usize::MAX,
+                limit: max_sig_bytes,
+            })?;
+    }
+    if !has_pqc {
+        return Err(ChainBudgetError::NoPostQuantumAnchor);
+    }
+    if total > max_sig_bytes {
+        return Err(ChainBudgetError::ExceedsHandshakeBudget {
+            total,
+            limit: max_sig_bytes,
+        });
+    }
+    Ok(total)
 }
 ```
 
-**كيف تمنع `HybridPolicy::accept` هجمات التخفيض؟** ترفض أي تخفيض لغير الحزمة `0x11EC` أو غياب `mlkem_ok` عند تفعيل `require_pqc` عبر `HybridPolicyError::PqcDowngradeRejected`، وتشترط نجاح `x25519_ok` دائمًا لضمان عدم قبول مصافحة ناقصة.
+**كيف تضبط `validate_pqc_chain_budget` أمان سلسلة الشهادات وحجم المصافحة؟** ترفض أي سلسلة فارغة (`EmptyChain`) أو خالية من أي مرساة ما بعد كمّية (`NoPostQuantumAnchor`)، وتجمع أحجام التواقيع عبر `checked_add` لمنع فيضان الحسابات قبل فرض سقف `max_sig_bytes` حتى لا تتضخم رسالة المصافحة بصمت.
 
 </details>
 

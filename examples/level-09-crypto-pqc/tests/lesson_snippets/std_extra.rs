@@ -58,36 +58,25 @@ fn l92b_l93_l94_l95_additional_std_snippets_enforce_security_invariants() {
     ));
     assert!(!l93_accept_sig_coeffs::accept_sig_coeffs(&[950], 1000, 50));
 
-    use l93_hybrid_policy::{HybridPolicy, HybridPolicyError};
+    use l93_pqc_chain_budget::{CertSigKind, ChainBudgetError, validate_pqc_chain_budget};
     assert_eq!(
-        HybridPolicy {
-            suite_id: 0x11EC,
-            x25519_ok: true,
-            mlkem_ok: true,
-            require_pqc: true
-        }
-        .accept(),
-        Ok(())
+        validate_pqc_chain_budget(&[], 4_096),
+        Err(ChainBudgetError::EmptyChain)
     );
     assert_eq!(
-        HybridPolicy {
-            suite_id: 0x001D,
-            x25519_ok: true,
-            mlkem_ok: false,
-            require_pqc: true
-        }
-        .accept(),
-        Err(HybridPolicyError::PqcDowngradeRejected)
+        validate_pqc_chain_budget(&[CertSigKind::Ed25519], 4_096),
+        Err(ChainBudgetError::NoPostQuantumAnchor)
     );
     assert_eq!(
-        HybridPolicy {
-            suite_id: 0x11EC,
-            x25519_ok: false,
-            mlkem_ok: true,
-            require_pqc: true
-        }
-        .accept(),
-        Err(HybridPolicyError::IncompleteHybridHandshake)
+        validate_pqc_chain_budget(&[CertSigKind::MlDsa65, CertSigKind::Ed25519], 4_096),
+        Ok(3_373)
+    );
+    assert_eq!(
+        validate_pqc_chain_budget(&[CertSigKind::SlhDsa128s, CertSigKind::MlDsa65], 8_192),
+        Err(ChainBudgetError::ExceedsHandshakeBudget {
+            total: 11_165,
+            limit: 8_192,
+        })
     );
 
     l94_parse_tlv::run();

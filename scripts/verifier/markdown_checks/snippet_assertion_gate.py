@@ -44,6 +44,19 @@ _RAW_BINDING_INCLUDE_RE = re.compile(
 )
 _INLINE_INCLUDE_RAW_RE = re.compile(r"\binclude(?:_str)?\s*!\s*\([^;]*?([A-Za-z0-9_]+)\.rs\"")
 _ASSERT_HELPER_CALL_RE = re.compile(r"\b(assert_[a-z0-9_]+)\s*\(")
+_LOCAL_CLOSURE_LET_RE = re.compile(
+    r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*(?:async\s+)?(?:move\s+)?\|"
+)
+_STD_PATH_PREFIXES = frozenset({
+    "std", "core", "alloc", "Self", "self", "super", "crate",
+    "Option", "Result", "Vec", "String", "Box", "Arc", "Rc", "Cell", "RefCell",
+    "Duration", "Instant", "ErrorKind", "Ordering", "IpAddr", "Ipv4Addr", "Ipv6Addr",
+    "SocketAddr", "TcpListener", "TcpStream", "UdpSocket", "Path", "PathBuf",
+    "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Cow", "Pin", "PhantomData",
+    "u8", "u16", "u32", "u64", "u128", "usize",
+    "i8", "i16", "i32", "i64", "i128", "isize",
+    "f32", "f64", "bool", "char", "str",
+})
 _KNOWN_ASSERT_HELPERS = frozenset({"assert_std_snippet_compile_fails"})
 _DELIM_CLOSE = {"(": ")", "[": "]", "{": "}"}
 _RUST_KEYWORDS = frozenset({
@@ -367,6 +380,88 @@ def _body_asserts_snippet(
     return True, False
 
 
+def _has_non_std_qualified_path(text: str) -> bool:
+    if "::" not in text:
+        return False
+    return any(
+        m.group(1) not in _STD_PATH_PREFIXES
+        for m in _MOD_QUALIFIED_PREFIX_RE.finditer(text)
+    )
+
+
+def _non_std_imported_syms(imports_map: Dict[str, Set[str]]) -> Set[str]:
+    syms: Set[str] = set()
+    for mod_name, names in imports_map.items():
+        if mod_name not in _STD_PATH_PREFIXES:
+            syms.update(names - {"*"})
+    return syms
+
+
+def _find_local_closure_only_assertions(
+    masked_body: str,
+    non_trivial: Sequence[_ParsedAssertion],
+    non_std_imports: Set[str],
+    real_local_fns: Set[str],
+) -> List[str]:
+    """Detect assertions that only evaluate a pure test-local closure without calling real code."""
+    if not non_trivial or "|" not in masked_body:
+        return []
+    closures: Dict[str, Tuple[bool, Set[str]]] = {}
+    for cm in _LOCAL_CLOSURE_LET_RE.finditer(masked_body):
+        cname = cm.group(1)
+        if cname == "_" or cname in _RUST_KEYWORDS:
+            continue
+        semi_idx = scan_to_top_level_semi(masked_body, cm.end())
+        rhs = masked_body[cm.end() - 1 : semi_idx]
+        closures[cname] = (_has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs)))
+    if not closures:
+        return []
+
+    real_tainted: Set[str] = set(non_std_imports) | set(real_local_fns)
+    bindings: List[Tuple[Set[str], bool, Set[str]]] = []
+    for lm in _LET_HEAD_RE.finditer(masked_body):
+        lhs = {t for t in _IDENT_RE.findall(lm.group(1)) if t != "_" and t not in _RUST_KEYWORDS}
+        if not lhs or lhs.issubset(closures):
+            continue
+        semi_idx = scan_to_top_level_semi(masked_body, lm.end())
+        rhs = f"{lm.group(2) or ''} {masked_body[lm.end() : semi_idx]}"
+        bindings.append((lhs, _has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs))))
+    for cname, (has_ext, rhs_idents) in closures.items():
+        bindings.append(({cname}, has_ext, rhs_idents))
+
+    changed = True
+    while changed:
+        changed = False
+        for lhs, has_ext, rhs_idents in bindings:
+            if has_ext or (real_tainted & rhs_idents):
+                before = len(real_tainted)
+                real_tainted.update(lhs)
+                changed = changed or len(real_tainted) > before
+
+    pure_closures = sorted(c for c in closures if c not in real_tainted)
+    if not pure_closures:
+        return []
+
+    hits: List[str] = []
+    for assertion in non_trivial:
+        called_pure = [
+            cname
+            for cname in pure_closures
+            if any(re.search(rf"\b{cname}\s*\(", arg) for arg in assertion.checked_args_masked)
+        ]
+        if not called_pure:
+            continue
+        touches_real = any(
+            _has_non_std_qualified_path(arg) or (real_tainted & set(_IDENT_RE.findall(arg)))
+            for arg in assertion.checked_args_masked
+        )
+        if not touches_real:
+            hits.append(
+                f"test-local closure `{called_pure[0]}` asserted without calling an extracted snippet or companion crate"
+            )
+    return hits
+
+
 def verify_snippet_assertions(
     crate_rel: str,
     test_rel: str,
@@ -421,6 +516,13 @@ def verify_snippet_assertions(
             ):
                 test_fn_keys.add(key)
         verified_helpers = _verified_assert_helper_names(fn_bodies)
+        file_non_std_imports = _non_std_imported_syms(file_imports)
+        real_local_fns = {
+            k[1]
+            for k, (_, mb) in fn_bodies.items()
+            if k not in test_fn_keys
+            and (_has_non_std_qualified_path(mb) or (file_non_std_imports & set(_IDENT_RE.findall(mb))))
+        }
         reachable_fns: Set[_FnKey] = set(test_fn_keys)
         queue = list(test_fn_keys)
         while queue:
@@ -455,9 +557,14 @@ def verify_snippet_assertions(
                     raw_name, raw_body, masked_body, non_trivial, file_raw_bindings, verified_helpers
                 ):
                     verified_raw_specs.add(raw_name)
+            local_imports = _collect_imported_symbols_for_mod(masked_body)
+            non_std_imports = file_non_std_imports | _non_std_imported_syms(local_imports)
+            for closure_reason in _find_local_closure_only_assertions(
+                masked_body, non_trivial, non_std_imports, real_local_fns
+            ):
+                tautology_hits.append(f"`{display_name}`: {closure_reason}")
             if not declared_non_raw_set:
                 continue
-            local_imports = _collect_imported_symbols_for_mod(masked_body)
             body_idents = set(_IDENT_RE.findall(masked_body))
             mod_qualified_prefixes = set(_MOD_QUALIFIED_PREFIX_RE.findall(masked_body))
             candidate_specs = mod_qualified_prefixes & declared_non_raw_set
