@@ -2,7 +2,7 @@ use super::*;
 use crate::sync::{Arc, thread};
 
 pub(super) fn concurrent_producers_and_consumer_body() {
-    let q = Arc::new(LockFreeRingQueue::new(2));
+    let q = Arc::new(LockFreeRingQueue::try_new(2).expect("valid loom capacity"));
     let q_p1 = Arc::clone(&q);
     let q_p2 = Arc::clone(&q);
 
@@ -40,7 +40,7 @@ pub(super) fn concurrent_producers_and_consumer_body() {
 #[test]
 fn loom_lock_free_ring_queue_enforces_capacity_and_single_delivery() {
     loom::model(|| {
-        let q = Arc::new(LockFreeRingQueue::new(2));
+        let q = Arc::new(LockFreeRingQueue::try_new(2).expect("valid loom capacity"));
         let q_p = Arc::clone(&q);
         let q_c = Arc::clone(&q);
 

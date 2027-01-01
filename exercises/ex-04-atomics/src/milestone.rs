@@ -18,6 +18,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -161,10 +162,25 @@ pub enum CommitOutcome {
 /// السقف الافتراضي لعدد المفاتيح المُلتزَم بها داخل [`FencedTaskCoordinator`] لمنع استنزاف الذاكرة (`OOM DoS`).
 pub const DEFAULT_MAX_COMMITTED_TASKS: usize = 10_000;
 
-/// أخطاء التسييج والإجماع في المنسّق.
+/// السقف الأعلى لعدد العقد المسموح به في عنقود [`FencedTaskCoordinator`].
+pub const MAX_CLUSTER_NODES: usize = 1_024;
+
+/// السقف الأعلى الصريح لسجلّ المفاتيح المُلتزَم بها داخل [`FencedTaskCoordinator`] لمنع
+/// استنزاف الذاكرة عند تمرير سعات مفرطة إلى [`FencedTaskCoordinator::try_with_capacity`].
+pub const MAX_COMMITTED_TASKS: usize = 1_000_000;
+
+/// أخطاء التسييج والإجماع والتهيئة في [`FencedTaskCoordinator`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoordinatorError {
+    /// عدد عقد العنقود يساوي صفرًا، ولا يمكن حساب نصاب أغلبية لعنقود فارغ.
+    ZeroClusterNodes,
+    /// عدد عقد العنقود يتجاوز السقف الأقصى [`MAX_CLUSTER_NODES`].
+    ClusterNodesTooLarge { requested: usize, max: usize },
+    /// السقف المطلوب لسجلّ المفاتيح يساوي صفرًا ولا يسمح بأي التزام.
+    ZeroMaxCommitted,
+    /// السقف المطلوب لسجلّ المفاتيح يتجاوز الحد الأقصى [`MAX_COMMITTED_TASKS`].
+    MaxCommittedTooLarge { requested: usize, max: usize },
     /// وصلت محاولة التزام بدورة أقدم من الدورة الحالية للمنسّق.
     StaleTerm { current_term: u64, got_term: u64 },
     /// عدد الأصوات أقل من نصاب الأغلبية المطلوب لعنقود Raft.
@@ -172,6 +188,33 @@ pub enum CoordinatorError {
     /// بلغ سجلّ المهام المُلتزَم بها السقف الأقصى (`max_committed`) ففشل الإدراج مغلقًا.
     CapacityExceeded { max: usize },
 }
+
+impl fmt::Display for CoordinatorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ZeroClusterNodes => write!(f, "cluster_nodes must be at least 1"),
+            Self::ClusterNodesTooLarge { requested, max } => {
+                write!(f, "cluster_nodes {requested} exceeds maximum allowed {max}")
+            }
+            Self::ZeroMaxCommitted => write!(f, "max_committed must be at least 1"),
+            Self::MaxCommittedTooLarge { requested, max } => {
+                write!(f, "max_committed {requested} exceeds maximum allowed {max}")
+            }
+            Self::StaleTerm {
+                current_term,
+                got_term,
+            } => write!(f, "stale term {got_term} < current term {current_term}"),
+            Self::InsufficientQuorum { votes, required } => {
+                write!(f, "insufficient quorum: got {votes} votes, need {required}")
+            }
+            Self::CapacityExceeded { max } => {
+                write!(f, "committed task log reached capacity limit {max}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CoordinatorError {}
 
 /// منسّق مهام حتمي مسيَّج بالدورة (`term`) وبنصاب أغلبية Raft مع عدم تكرار المفاتيح وسقف سعة صارم.
 #[derive(Debug)]
@@ -183,21 +226,50 @@ pub struct FencedTaskCoordinator {
 }
 
 impl FencedTaskCoordinator {
-    /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة (يجب أن يكون `cluster_nodes >= 1`)
-    /// بالسقف الافتراضي [`DEFAULT_MAX_COMMITTED_TASKS`].
-    pub fn new(cluster_nodes: usize) -> Self {
-        Self::with_capacity(cluster_nodes, DEFAULT_MAX_COMMITTED_TASKS)
+    /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة ضمن النطاق الآمن `1..=MAX_CLUSTER_NODES`
+    /// وبالسقف الافتراضي [`DEFAULT_MAX_COMMITTED_TASKS`].
+    ///
+    /// يفشل المنشئ مغلقًا ويعيد [`CoordinatorError`] بدل الذعر عند تمرير عدد عقد صفري أو
+    /// يتجاوز [`MAX_CLUSTER_NODES`].
+    pub fn try_new(cluster_nodes: usize) -> Result<Self, CoordinatorError> {
+        Self::try_with_capacity(cluster_nodes, DEFAULT_MAX_COMMITTED_TASKS)
     }
 
     /// أنشئ منسّقًا لعنقود من `cluster_nodes` عقدة بسقف صريح (`max_committed`) لعدد المفاتيح المُلتزَم بها.
-    pub fn with_capacity(cluster_nodes: usize, max_committed: usize) -> Self {
-        assert!(cluster_nodes >= 1, "cluster_nodes must be at least 1");
-        Self {
+    ///
+    /// يتحقّق المنشئ بأسلوب الفشل المغلق من أن:
+    /// - `1 <= cluster_nodes <= MAX_CLUSTER_NODES`
+    /// - `1 <= max_committed <= MAX_COMMITTED_TASKS`
+    ///
+    /// ويعيد خطأً مكتوبًا من [`CoordinatorError`] دون أي ذعر في وقت التشغيل.
+    pub fn try_with_capacity(
+        cluster_nodes: usize,
+        max_committed: usize,
+    ) -> Result<Self, CoordinatorError> {
+        if cluster_nodes == 0 {
+            return Err(CoordinatorError::ZeroClusterNodes);
+        }
+        if cluster_nodes > MAX_CLUSTER_NODES {
+            return Err(CoordinatorError::ClusterNodesTooLarge {
+                requested: cluster_nodes,
+                max: MAX_CLUSTER_NODES,
+            });
+        }
+        if max_committed == 0 {
+            return Err(CoordinatorError::ZeroMaxCommitted);
+        }
+        if max_committed > MAX_COMMITTED_TASKS {
+            return Err(CoordinatorError::MaxCommittedTooLarge {
+                requested: max_committed,
+                max: MAX_COMMITTED_TASKS,
+            });
+        }
+        Ok(Self {
             cluster_nodes,
             current_term: 0,
             committed: BTreeMap::new(),
             max_committed,
-        }
+        })
     }
 
     /// السقف الأقصى لعدد المفاتيح المُلتزَم بها في المنسّق.

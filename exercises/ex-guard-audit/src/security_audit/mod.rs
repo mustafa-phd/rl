@@ -68,8 +68,9 @@ pub use ebpf_and_ffi_guards::{
 use ex_ast_core::ast::{ParsedSource, collect_alias_candidates};
 use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident, with_stripped_ident};
 pub use extra_guards::{
-    audit_app_state_and_order_by, audit_discarded_audit_log, audit_primitive_policy_enums,
-    audit_prod_panics, audit_stack_buf_zeroize, audit_ttl_store_hygiene,
+    audit_app_state_and_order_by, audit_ctor_safety, audit_discarded_audit_log,
+    audit_primitive_policy_enums, audit_prod_panics, audit_stack_buf_zeroize,
+    audit_ttl_store_hygiene,
 };
 pub use guard_hygiene_extra::audit_guard_hygiene_extra;
 pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};

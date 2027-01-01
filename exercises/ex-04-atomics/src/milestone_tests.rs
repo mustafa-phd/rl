@@ -153,6 +153,35 @@ fn milestone_cancel_safe_command_stream_survives_mid_flight_drop() {
 }
 
 #[test]
+fn milestone_fenced_coordinator_try_new_validates_bounds_without_panicking() {
+    assert_eq!(
+        FencedTaskCoordinator::try_new(0).err(),
+        Some(CoordinatorError::ZeroClusterNodes)
+    );
+    assert_eq!(
+        FencedTaskCoordinator::try_new(MAX_CLUSTER_NODES + 1).err(),
+        Some(CoordinatorError::ClusterNodesTooLarge {
+            requested: MAX_CLUSTER_NODES + 1,
+            max: MAX_CLUSTER_NODES,
+        })
+    );
+    assert_eq!(
+        FencedTaskCoordinator::try_with_capacity(3, 0).err(),
+        Some(CoordinatorError::ZeroMaxCommitted)
+    );
+    assert_eq!(
+        FencedTaskCoordinator::try_with_capacity(3, MAX_COMMITTED_TASKS + 1).err(),
+        Some(CoordinatorError::MaxCommittedTooLarge {
+            requested: MAX_COMMITTED_TASKS + 1,
+            max: MAX_COMMITTED_TASKS,
+        })
+    );
+    let coord = FencedTaskCoordinator::try_with_capacity(3, 8).expect("valid coordinator config");
+    assert_eq!(coord.max_committed(), 8);
+    assert_eq!(coord.current_term(), 0);
+}
+
+#[test]
 fn milestone_async_submit_is_send_and_deduplicates_idempotency_keys() {
     let milestone_ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
         .expect("milestone.rs must parse cleanly");
@@ -160,7 +189,9 @@ fn milestone_async_submit_is_send_and_deduplicates_idempotency_keys() {
         .assert_non_exhaustive("src/milestone.rs", &["CoordinatorError"])
         .expect("حارس #[non_exhaustive] على CoordinatorError");
 
-    let coord = Arc::new(Mutex::new(FencedTaskCoordinator::new(5)));
+    let coord = Arc::new(Mutex::new(
+        FencedTaskCoordinator::try_new(5).expect("valid cluster size"),
+    ));
     let mut cx = Context::from_waker(Waker::noop());
 
     {
@@ -223,7 +254,7 @@ fn milestone_async_submit_is_send_and_deduplicates_idempotency_keys() {
 
 #[test]
 fn milestone_fenced_quorum_commit_rejects_stale_terms_and_is_deterministic() {
-    let mut coord = FencedTaskCoordinator::new(5);
+    let mut coord = FencedTaskCoordinator::try_new(5).expect("valid cluster size");
 
     // نصاب 5 عقد هو 3 -> صوتان فقط غير كافيين ولا يرفعان الدورة
     assert_eq!(
@@ -266,7 +297,7 @@ fn milestone_fenced_quorum_commit_rejects_stale_terms_and_is_deterministic() {
 
 #[test]
 fn milestone_fenced_coordinator_enforces_committed_capacity_bound() {
-    let mut coord = FencedTaskCoordinator::with_capacity(3, 2);
+    let mut coord = FencedTaskCoordinator::try_with_capacity(3, 2).expect("valid coordinator");
     assert_eq!(coord.max_committed(), 2);
 
     assert_eq!(
