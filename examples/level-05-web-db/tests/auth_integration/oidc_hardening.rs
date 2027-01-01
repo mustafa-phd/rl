@@ -331,6 +331,33 @@ fn oidc_validation_policy_rejects_empty_fields_zero_ttl_and_excessive_leeway() {
         OidcValidationPolicy::strict("state", "nonce", "https://idp.test", "client", now, 5, 0),
         Err(OidcError::ZeroMaxTtl)
     );
+    assert_eq!(
+        OidcValidationPolicy::strict(
+            "state",
+            "nonce",
+            "https://idp.test",
+            "client",
+            now,
+            5,
+            token_primitives::MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
+        ),
+        Err(OidcError::ExcessiveMaxTtl {
+            max_ttl_secs: 86_401,
+            max_allowed_secs: 86_400,
+        })
+    );
+
+    let max_ttl_policy = OidcValidationPolicy::strict(
+        "state",
+        "nonce",
+        "https://idp.test",
+        "client",
+        now,
+        5,
+        token_primitives::MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+    )
+    .expect("exact 86_400s max_ttl_secs ceiling must be accepted");
+    assert_eq!(max_ttl_policy.max_ttl_secs(), 86_400);
 
     let valid =
         OidcValidationPolicy::strict("state", "nonce", "https://idp.test", "client", now, 5, 900)
@@ -345,6 +372,50 @@ fn oidc_validation_policy_rejects_empty_fields_zero_ttl_and_excessive_leeway() {
     );
     let with_azp = valid.with_expected_azp("azp-client").unwrap();
     assert_eq!(with_azp.expected_azp(), Some("azp-client"));
+
+    // Standalone state verification rejects whitespace-only values and preserves untrimmed mismatch checks.
+    assert_eq!(verify_oidc_state("   ", "   "), Err(OidcError::EmptyState));
+    assert_eq!(
+        verify_oidc_state("\t\n", "\t\n"),
+        Err(OidcError::EmptyState)
+    );
+    assert_eq!(
+        verify_oidc_state("state", " state "),
+        Err(OidcError::StateMismatch)
+    );
+
+    let base_claims = OidcIdClaims {
+        sub: "user-sub-123".to_string(),
+        iss: "https://idp.test".to_string(),
+        aud: Audience::Single("client".to_string()),
+        azp: None,
+        nonce: "nonce".to_string(),
+        iat: now,
+        exp: now + 60,
+        nbf: None,
+    };
+    assert_eq!(
+        validate_oidc_claims("state", &base_claims, &max_ttl_policy),
+        Ok(())
+    );
+    for blank_nonce in ["   ", "\t\n"] {
+        let claims = OidcIdClaims {
+            nonce: blank_nonce.to_string(),
+            ..base_claims.clone()
+        };
+        assert_eq!(
+            validate_oidc_claims("state", &claims, &valid),
+            Err(OidcError::EmptyNonce)
+        );
+    }
+    let padded_nonce_claims = OidcIdClaims {
+        nonce: " nonce ".to_string(),
+        ..base_claims
+    };
+    assert_eq!(
+        validate_oidc_claims("state", &padded_nonce_claims, &valid),
+        Err(OidcError::NonceMismatch)
+    );
 }
 
 #[tokio::test]

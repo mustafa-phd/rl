@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use token_primitives::InlineLabel;
 use token_primitives::{
-    DEFAULT_JWT_MAX_LEEWAY_SECS, JwtAudience as Audience, JwtError, constant_time_eq,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, JwtAudience as Audience, JwtError, MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+    constant_time_eq,
 };
 
 use super::jwt::validate_temporal_and_max_ttl;
@@ -43,6 +44,11 @@ pub enum OidcError {
     },
     #[error("OIDC max_ttl_secs must be greater than zero")]
     ZeroMaxTtl,
+    #[error("OIDC max_ttl_secs {max_ttl_secs}s exceeds maximum allowed {max_allowed_secs}s")]
+    ExcessiveMaxTtl {
+        max_ttl_secs: u64,
+        max_allowed_secs: u64,
+    },
     #[error("OIDC subject (sub) must not be empty")]
     EmptySubject,
     #[error("OIDC subject (sub) must be at most 255 ASCII characters")]
@@ -109,7 +115,8 @@ impl<'a> OidcValidationPolicy<'a> {
     /// ينشئ سياسة تحقق `OIDC` صارمة ومحقَّقة بالقيم الافتراضية الآمنة (`expected_azp: None`).
     ///
     /// يرفض السلاسل الفارغة أو المكوَّنة من مسافات لـ `state`/`nonce`/`iss`/`aud`، كما يرفض
-    /// `leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` و`max_ttl_secs == 0`.
+    /// `leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` و`max_ttl_secs == 0`
+    /// و`max_ttl_secs > MAX_ALLOWED_JWT_TOKEN_AGE_SECS`.
     #[allow(clippy::too_many_arguments)]
     pub fn strict(
         expected_state: &'a str,
@@ -140,6 +147,12 @@ impl<'a> OidcValidationPolicy<'a> {
         }
         if max_ttl_secs == 0 {
             return Err(OidcError::ZeroMaxTtl);
+        }
+        if max_ttl_secs > MAX_ALLOWED_JWT_TOKEN_AGE_SECS {
+            return Err(OidcError::ExcessiveMaxTtl {
+                max_ttl_secs,
+                max_allowed_secs: MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+            });
         }
         Ok(Self {
             expected_state,
@@ -197,7 +210,7 @@ impl<'a> OidcValidationPolicy<'a> {
 
 /// يتحقق من مطابقة قيمة `state` في رد نداء OAuth/OIDC بزمن ثابت لمنع هجمات Login CSRF.
 pub fn verify_oidc_state(expected_state: &str, received_state: &str) -> Result<(), OidcError> {
-    if expected_state.is_empty() || received_state.is_empty() {
+    if expected_state.trim().is_empty() || received_state.trim().is_empty() {
         return Err(OidcError::EmptyState);
     }
 
@@ -216,7 +229,7 @@ pub fn validate_oidc_claims(
 ) -> Result<(), OidcError> {
     verify_oidc_state(policy.expected_state, received_state)?;
 
-    if policy.expected_nonce.is_empty() || claims.nonce.is_empty() {
+    if policy.expected_nonce.trim().is_empty() || claims.nonce.trim().is_empty() {
         return Err(OidcError::EmptyNonce);
     }
     if !constant_time_eq(policy.expected_nonce.as_bytes(), claims.nonce.as_bytes()) {
@@ -346,5 +359,103 @@ mod tests {
                 "sub {invalid_sub:?} must be rejected with InvalidSubject"
             );
         }
+    }
+
+    #[test]
+    fn strict_policy_enforces_max_ttl_ceiling_boundary() {
+        let now = 1_750_000_000;
+        let max_valid = OidcValidationPolicy::strict(
+            "state-xyz",
+            "nonce-xyz",
+            "https://idp.example.test",
+            "client-web",
+            now,
+            30,
+            MAX_ALLOWED_JWT_TOKEN_AGE_SECS,
+        )
+        .expect("exact MAX_ALLOWED_JWT_TOKEN_AGE_SECS boundary must be accepted");
+        assert_eq!(max_valid.max_ttl_secs(), 86_400);
+        assert_eq!(
+            validate_oidc_claims("state-xyz", &base_claims(), &max_valid),
+            Ok(())
+        );
+
+        assert_eq!(
+            OidcValidationPolicy::strict(
+                "state-xyz",
+                "nonce-xyz",
+                "https://idp.example.test",
+                "client-web",
+                now,
+                30,
+                0,
+            ),
+            Err(OidcError::ZeroMaxTtl)
+        );
+        assert_eq!(
+            OidcValidationPolicy::strict(
+                "state-xyz",
+                "nonce-xyz",
+                "https://idp.example.test",
+                "client-web",
+                now,
+                30,
+                MAX_ALLOWED_JWT_TOKEN_AGE_SECS + 1,
+            ),
+            Err(OidcError::ExcessiveMaxTtl {
+                max_ttl_secs: 86_401,
+                max_allowed_secs: 86_400,
+            })
+        );
+    }
+
+    #[test]
+    fn verify_oidc_state_and_nonce_reject_whitespace_and_padded_mismatch() {
+        for blank in ["", "   ", "\t\n"] {
+            assert_eq!(
+                verify_oidc_state(blank, blank),
+                Err(OidcError::EmptyState),
+                "matching blank state {blank:?} must be rejected"
+            );
+            assert_eq!(
+                verify_oidc_state("state-xyz", blank),
+                Err(OidcError::EmptyState)
+            );
+            assert_eq!(
+                verify_oidc_state(blank, "state-xyz"),
+                Err(OidcError::EmptyState)
+            );
+        }
+
+        assert_eq!(
+            verify_oidc_state("state-xyz", " state-xyz "),
+            Err(OidcError::StateMismatch)
+        );
+        assert_eq!(
+            verify_oidc_state(" state-xyz ", "state-xyz"),
+            Err(OidcError::StateMismatch)
+        );
+
+        let policy = valid_policy();
+        for blank_nonce in ["", "   ", "\t\n"] {
+            let claims = OidcIdClaims {
+                nonce: blank_nonce.to_string(),
+                ..base_claims()
+            };
+            assert_eq!(
+                validate_oidc_claims("state-xyz", &claims, &policy),
+                Err(OidcError::EmptyNonce),
+                "blank nonce {blank_nonce:?} must be rejected"
+            );
+        }
+
+        let padded_nonce_claims = OidcIdClaims {
+            nonce: " nonce-xyz ".to_string(),
+            ..base_claims()
+        };
+        assert_eq!(
+            validate_oidc_claims("state-xyz", &padded_nonce_claims, &policy),
+            Err(OidcError::NonceMismatch)
+        );
     }
 }
