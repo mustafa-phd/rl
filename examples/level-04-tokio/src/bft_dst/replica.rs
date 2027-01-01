@@ -26,14 +26,40 @@ pub struct BftReplica {
     locked_qc: Option<QuorumCertificate>,
     pub(super) voted_in: BTreeMap<(View, Phase), BlockId>,
     pub(super) committed: BTreeMap<View, BlockId>,
+    max_voted_in: usize,
+    max_committed: usize,
 }
 
 impl BftReplica {
+    /// السقف الافتراضي لعدد الأصوات المسجّلة في `voted_in` قبل الحاجة لتقليم الجولات القديمة.
+    pub(crate) const DEFAULT_MAX_VOTED_IN: usize = 4_096;
+    /// السقف الافتراضي لعدد الجولات الملتزَم بها في `committed` قبل الحاجة لتقليم الجولات القديمة.
+    pub(crate) const DEFAULT_MAX_COMMITTED: usize = 4_096;
+
     pub fn try_new(
         id: ReplicaId,
         behavior: ReplicaBehavior,
         quorum_size: usize,
         node_count: usize,
+    ) -> Result<Self, BftConfigError> {
+        Self::try_new_with_limits(
+            id,
+            behavior,
+            quorum_size,
+            node_count,
+            Self::DEFAULT_MAX_VOTED_IN,
+            Self::DEFAULT_MAX_COMMITTED,
+        )
+    }
+
+    /// ينشئ نسخة BFT بسقوف سعة صريحة غير صفرية لـ `voted_in` و`committed`.
+    pub fn try_new_with_limits(
+        id: ReplicaId,
+        behavior: ReplicaBehavior,
+        quorum_size: usize,
+        node_count: usize,
+        max_voted_in: usize,
+        max_committed: usize,
     ) -> Result<Self, BftConfigError> {
         if !(1..=SignerSet::MAX_NODES).contains(&node_count) {
             return Err(BftConfigError::InvalidNodeCount {
@@ -54,6 +80,16 @@ impl BftReplica {
                 node_count,
             });
         }
+        if max_voted_in == 0 {
+            return Err(BftConfigError::InvalidDetectorLimit {
+                field: "max_voted_in",
+            });
+        }
+        if max_committed == 0 {
+            return Err(BftConfigError::InvalidDetectorLimit {
+                field: "max_committed",
+            });
+        }
         Ok(Self {
             id,
             behavior,
@@ -62,7 +98,33 @@ impl BftReplica {
             locked_qc: None,
             voted_in: BTreeMap::new(),
             committed: BTreeMap::new(),
+            max_voted_in,
+            max_committed,
         })
+    }
+
+    /// يزيل جميع الأصوات والالتزامات المسجّلة في جولات أقدم تمامًا من `min_view` ويعيد عدد المدخلات المحذوفة.
+    pub fn prune_before_view(&mut self, min_view: View) -> usize {
+        let before = self.voted_in.len() + self.committed.len();
+        self.voted_in = self.voted_in.split_off(&(min_view, Phase::Prepare));
+        self.committed = self.committed.split_off(&min_view);
+        before - (self.voted_in.len() + self.committed.len())
+    }
+
+    pub const fn max_voted_in(&self) -> usize {
+        self.max_voted_in
+    }
+
+    pub const fn max_committed(&self) -> usize {
+        self.max_committed
+    }
+
+    pub fn voted_in_len(&self) -> usize {
+        self.voted_in.len()
+    }
+
+    pub fn committed_len(&self) -> usize {
+        self.committed.len()
     }
 
     pub const fn id(&self) -> ReplicaId {
@@ -129,6 +191,9 @@ impl BftReplica {
                     return None;
                 }
             } else {
+                if self.voted_in.len() >= self.max_voted_in {
+                    return None;
+                }
                 self.voted_in.insert(key, block_id);
             }
         }
@@ -160,6 +225,9 @@ impl BftReplica {
                     return None;
                 }
             } else {
+                if self.voted_in.len() >= self.max_voted_in {
+                    return None;
+                }
                 self.voted_in.insert(key, prepare_qc.block_id);
             }
             let should_advance_lock = self
@@ -193,6 +261,9 @@ impl BftReplica {
                 conflicting_block: commit_qc.block_id,
             }),
             None => {
+                if self.committed.len() >= self.max_committed {
+                    return Ok(false);
+                }
                 self.committed.insert(commit_qc.view, commit_qc.block_id);
                 Ok(true)
             }
@@ -297,4 +368,73 @@ pub struct ViewOutcome {
     pub commit_qcs: InlineQcs,
     pub equivocations: Vec<EquivocationEvidence>,
     pub safety_preserved: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bft_replica_enforces_voted_in_and_committed_bounds_and_prunes_before_view() {
+        let r = ReplicaId::new;
+        let v = View::new;
+        let b = BlockId::new;
+
+        assert_eq!(
+            BftReplica::try_new_with_limits(r(0), ReplicaBehavior::Honest, 3, 4, 0, 2).unwrap_err(),
+            BftConfigError::InvalidDetectorLimit {
+                field: "max_voted_in",
+            }
+        );
+        assert_eq!(
+            BftReplica::try_new_with_limits(r(0), ReplicaBehavior::Honest, 3, 4, 2, 0).unwrap_err(),
+            BftConfigError::InvalidDetectorLimit {
+                field: "max_committed",
+            }
+        );
+
+        let mut replica =
+            BftReplica::try_new_with_limits(r(0), ReplicaBehavior::Honest, 3, 4, 2, 1)
+                .expect("valid bounded replica");
+        assert_eq!(replica.max_voted_in(), 2);
+        assert_eq!(replica.max_committed(), 1);
+
+        let signers = SignerSet::try_from([r(0), r(1), r(2)]).unwrap();
+        let prep_v1 =
+            QuorumCertificate::try_new(v(1), Phase::Prepare, b(10), signers, 3, 4).unwrap();
+        let commit_v1 =
+            QuorumCertificate::try_new(v(1), Phase::Commit, b(10), signers, 3, 4).unwrap();
+        let prep_v2 =
+            QuorumCertificate::try_new(v(2), Phase::Prepare, b(10), signers, 3, 4).unwrap();
+        let commit_v2 =
+            QuorumCertificate::try_new(v(2), Phase::Commit, b(10), signers, 3, 4).unwrap();
+
+        // Fill voted_in to capacity (2: Prepare + Commit for view 1)
+        assert!(replica.vote_prepare(v(1), b(10), None).is_some());
+        assert!(replica.vote_commit(&prep_v1).is_some());
+        assert_eq!(replica.voted_in_len(), 2);
+
+        // Next distinct view fails closed on vote_prepare and vote_commit while full
+        assert_eq!(replica.vote_prepare(v(2), b(10), Some(&prep_v1)), None);
+        assert_eq!(replica.vote_commit(&prep_v2), None);
+        assert_eq!(replica.voted_in_len(), 2);
+
+        // Fill committed to capacity (1) and verify second view fails closed without growing
+        assert_eq!(replica.observe_commit_qc(&commit_v1), Ok(true));
+        assert_eq!(replica.committed_len(), 1);
+        assert_eq!(replica.observe_commit_qc(&commit_v2), Ok(false));
+        assert_eq!(replica.committed_len(), 1);
+
+        // Pruning strictly older than view 2 frees both voted_in and committed capacity
+        assert_eq!(replica.prune_before_view(v(2)), 3);
+        assert_eq!(replica.voted_in_len(), 0);
+        assert_eq!(replica.committed_len(), 0);
+
+        // View 2 votes and commit now succeed within the reclaimed budget
+        assert!(replica.vote_prepare(v(2), b(10), Some(&prep_v1)).is_some());
+        assert!(replica.vote_commit(&prep_v2).is_some());
+        assert_eq!(replica.observe_commit_qc(&commit_v2), Ok(true));
+        assert_eq!(replica.voted_in_len(), 2);
+        assert_eq!(replica.committed_len(), 1);
+    }
 }

@@ -199,7 +199,7 @@ fn timer_future_poll_skips_redundant_waker_clones_with_will_wake() {
     {
         let mut pinned = std::pin::pin!(timer);
 
-        let (tx_a, _rx_a) = std_mpsc::channel();
+        let (tx_a, _rx_a) = std_mpsc::sync_channel(1);
         let waker_a = Waker::from(Arc::new(ReadySignal(tx_a)));
         let mut cx_a = Context::from_waker(&waker_a);
 
@@ -210,7 +210,7 @@ fn timer_future_poll_skips_redundant_waker_clones_with_will_wake() {
         assert_eq!(shared.0.lock().unwrap().waker_updates, 1);
 
         // عند تبديل الـ Waker لمهمة/منفّذ آخر، يعيد will_wake القيمة false فيُحدَّث الـ Waker
-        let (tx_b, _rx_b) = std_mpsc::channel();
+        let (tx_b, _rx_b) = std_mpsc::sync_channel(1);
         let waker_b = Waker::from(Arc::new(ReadySignal(tx_b)));
         let mut cx_b = Context::from_waker(&waker_b);
         assert_eq!(pinned.as_mut().poll(&mut cx_b), Poll::Pending);
@@ -236,4 +236,60 @@ async fn std_mutex_local_binding_before_await_remains_send() {
         }
     });
     assert_eq!(fut.await, 42);
+}
+
+#[test]
+fn block_on_reactor_coalesces_repeated_wakes_without_unbounded_growth_or_deadlock() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // 1) تحقق مباشر من أن ReadySignal يدمج آلاف الإيقاظات المتتالية في خانة واحدة دون حجب أو نمو غير محدود
+    let (tx, rx) = std_mpsc::sync_channel(1);
+    let waker = Waker::from(Arc::new(ReadySignal(tx)));
+    for _ in 0..10_000 {
+        waker.wake_by_ref();
+    }
+    assert_eq!(rx.try_recv(), Ok(()));
+    assert!(
+        rx.try_recv().is_err(),
+        "bounded ReadySignal must coalesce repeated wakes into a single queued notification"
+    );
+
+    // 2) تحقق من أن block_on_reactor يُكمل مهمة تتلقى عاصفة إيقاظات متكررة دون جمود
+    struct BurstWakeFuture {
+        ready: Arc<AtomicBool>,
+        spawned: bool,
+        polls: Arc<AtomicUsize>,
+    }
+
+    impl Future for BurstWakeFuture {
+        type Output = usize;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let poll_count = self.polls.fetch_add(1, Ordering::Relaxed) + 1;
+            if self.ready.load(Ordering::Acquire) {
+                return Poll::Ready(poll_count);
+            }
+            if !self.spawned {
+                self.spawned = true;
+                let ready = Arc::clone(&self.ready);
+                let waker = cx.waker().clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10_000 {
+                        waker.wake_by_ref();
+                    }
+                    ready.store(true, Ordering::Release);
+                    waker.wake();
+                });
+            }
+            Poll::Pending
+        }
+    }
+
+    let polls = Arc::new(AtomicUsize::new(0));
+    let total_polls = block_on_reactor(BurstWakeFuture {
+        ready: Arc::new(AtomicBool::new(false)),
+        spawned: false,
+        polls: Arc::clone(&polls),
+    });
+    assert!(total_polls >= 2);
 }

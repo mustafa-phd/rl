@@ -29,6 +29,9 @@ from .bincode_ban_markdown import (
 )
 
 
+_PEDAGOGICAL_L1_1_PREMATURE_STACK_RE = re.compile(r"(?:\bStack\b|المكد[ّ]?س)")
+
+
 _PEDAGOGICAL_L1_2_LOOP_RE = re.compile(r"\bloop\b")
 
 _PEDAGOGICAL_L1_2_STR_SLICE_RE = re.compile(r"&\s*(?:'[a-zA-Z_]\w*\s+)?str\b")
@@ -79,6 +82,7 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
             "const_static": re.compile(r"^##\s+.*(?:const|static|الثوابت)", re.I),
             "arrays": re.compile(r"^#{2,3}\s+.*(?:المصفوفات|Arrays)", re.I),
             "tuples": re.compile(r"^#{2,3}\s+.*(?:الصفوف|الصفّ|Tuples)", re.I),
+            "memory_model": re.compile(r"^##\s+.*(?:\bStack\b|المكد[ّ]?س)", re.I),
             "turbofish": re.compile(r"^##\s+.*(?:Turbofish|::<)", re.I),
             "cargo_run": HOW_TO_RUN_H2_RE,
         },
@@ -171,6 +175,13 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
                 "`{match}` used before the const/static section",
                 check_code=True,
                 check_prose=False,
+            ),
+            _PedagogyGatedRule(
+                "memory_model",
+                _PEDAGOGICAL_L1_1_PREMATURE_STACK_RE,
+                "prose mentions `{match}` before Section 7 introduces Stack vs Heap",
+                check_code=False,
+                check_prose=True,
             ),
             _PedagogyGatedRule(
                 "turbofish",

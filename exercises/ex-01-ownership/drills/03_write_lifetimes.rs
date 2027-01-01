@@ -10,12 +10,14 @@ pub fn pick_longer(a: &str, b: &str) -> &str {
 }
 
 pub fn take_prefix(input: &mut &str, sep: char) -> &str {
-    if let Some((head, tail)) = input.split_once(sep) {
-        *input = tail;
-        head
-    } else {
-        let rest = *input;
-        *input = "";
-        rest
+    let source = *input;
+    for (idx, ch) in source.char_indices() {
+        if ch == sep {
+            let (head, rest) = source.split_at(idx);
+            *input = &rest[ch.len_utf8()..];
+            return head;
+        }
     }
+    *input = "";
+    source
 }
