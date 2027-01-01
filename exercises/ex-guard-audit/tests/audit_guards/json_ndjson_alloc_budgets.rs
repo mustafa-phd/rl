@@ -6,8 +6,9 @@ use std::rc::Rc;
 use ex_guard_audit::batch_render::{BatchItemOutput, JsonFinding, render_batch_json};
 use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{
-    ParsedSource, audit_contains_key_before_insert, audit_non_clone_secret,
-    audit_ttl_store_hygiene, audit_unbounded_capacity,
+    ParsedSource, audit_contains_key_before_insert, audit_csp_policy, audit_level_hygiene,
+    audit_non_clone_secret, audit_plaintext_and_ssrf, audit_ttl_store_hygiene,
+    audit_unbounded_capacity,
 };
 use rl_alloc_counter::AllocDelta;
 
@@ -247,5 +248,90 @@ pub(super) fn check_hotpath_zero_clone_audit_budgets() {
     assert!(
         ttl.iter().any(|f| f.kind == "ttl_try_new_unwrap_expect"),
         "expected ttl_try_new_unwrap_expect finding, got: {ttl:?}"
+    );
+    check_zero_alloc_sliding_window_and_path_budgets();
+}
+
+fn check_zero_alloc_sliding_window_and_path_budgets() {
+    let plaintext_sample = ParsedSource::parse(
+        r#"
+        pub fn fixtures() -> [&'static str; 4] {
+            [
+                "7:sk_live:4:user:6:secret",
+                "hdr:meta:7:sk_test:3:org:5:token:tail",
+                "a:b:c:d:e:f:g:h:i:j:k:l:m:n:o:p",
+                "7:sk_live:4:user:6",
+            ]
+        }
+        "#,
+    )
+    .expect("parse plaintext sample");
+    let pt_findings = ALLOC.assert_max_allocs(
+        "audit_plaintext_and_ssrf_sliding_window",
+        AllocDelta::new(24, 16),
+        || audit_plaintext_and_ssrf(&audit_ctx(&plaintext_sample)),
+    );
+    let len_prefixed_count = pt_findings
+        .iter()
+        .filter(|f| f.kind == "plaintext_len_prefixed_key")
+        .count();
+    assert_eq!(
+        len_prefixed_count, 2,
+        "expected 2 plaintext_len_prefixed_key findings, got: {pt_findings:?}"
+    );
+
+    let hygiene_sample = ParsedSource::parse(
+        r#"
+        pub async fn enqueue_wait_with_timeout(target: std::time::Instant) {
+            if std::time::Instant::now() >= target {
+                return;
+            }
+            let _ = std::collections::HashMap::<String, u64>::new();
+            let _ = KeyedTtlStore::try_new(8);
+        }
+        "#,
+    )
+    .expect("parse level_hygiene sample");
+    let hygiene_findings = ALLOC.assert_max_allocs(
+        "audit_level_hygiene_zero_vec_paths",
+        AllocDelta::new(128, 16),
+        || audit_level_hygiene(&audit_ctx(&hygiene_sample)),
+    );
+    assert!(
+        hygiene_findings
+            .iter()
+            .any(|f| f.kind == "plain_keyed_ttl_store")
+            && hygiene_findings
+                .iter()
+                .any(|f| f.kind == "unbounded_auth_collection")
+            && !hygiene_findings
+                .iter()
+                .any(|f| f.kind == "level12_enqueue_wait_missing_deadline"),
+        "unexpected level_hygiene findings: {hygiene_findings:?}"
+    );
+
+    let csp_sample = ParsedSource::parse(
+        r#"
+        pub fn build_csp(buf: &mut String, raw_nonce: &str, user_img: &str) -> String {
+            let _ = std::fmt::write(buf, format_args!("ok"));
+            let _ = write!(buf, "default-src 'self'; img-src {}", user_img);
+            format!("default-src 'self'; script-src 'nonce-{}'", raw_nonce)
+        }
+        "#,
+    )
+    .expect("parse csp sample");
+    let csp_findings = ALLOC.assert_max_allocs(
+        "audit_csp_policy_zero_vec_fmt_args",
+        AllocDelta::new(256, 48),
+        || audit_csp_policy(&audit_ctx(&csp_sample)),
+    );
+    assert!(
+        csp_findings
+            .iter()
+            .any(|f| f.kind == "csp_unvalidated_nonce")
+            && csp_findings
+                .iter()
+                .any(|f| f.kind == "csp_directive_injection"),
+        "expected csp findings, got: {csp_findings:?}"
     );
 }

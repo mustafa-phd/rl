@@ -11,7 +11,7 @@ use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_i
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ExprLit, GenericArgument, Item, Lit, PathArguments, Type};
 
-use super::SecurityAuditFinding;
+use super::{SecurityAuditFinding, path_last};
 
 const AUDIT: &str = "plaintext_and_ssrf";
 
@@ -77,10 +77,6 @@ fn push(
         item_name: item_name.into(),
         detail: detail.into(),
     });
-}
-
-fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
 }
 
 pub(super) fn check_h2_downgrade_fn(

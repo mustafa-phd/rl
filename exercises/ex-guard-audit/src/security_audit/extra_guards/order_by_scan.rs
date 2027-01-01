@@ -1,5 +1,7 @@
 //! فحص نصي وللرموز لـ `ORDER BY` داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات).
 
+use super::super::collect_concat_literals_cursor;
+
 pub(super) fn skip_sql_ws_and_comments(mut s: &str) -> &str {
     loop {
         let trimmed = s.trim_start();
@@ -39,39 +41,6 @@ pub(super) fn contains_order_by_ws(s: &str) -> bool {
         }
     }
     false
-}
-
-pub(super) fn collect_concat_literals_cursor(
-    mut cursor: syn::buffer::Cursor<'_>,
-    out: &mut String,
-) {
-    while !cursor.eof() {
-        if let Some((lit, next)) = cursor.literal() {
-            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-            {
-                out.push_str(&ls.value());
-            }
-            cursor = next;
-        } else if let Some((id, next)) = cursor.ident() {
-            if id == "concat"
-                && let Some((p, after_bang)) = next.punct()
-                && p.as_char() == '!'
-                && let Some((inner, _, _, after_group)) = after_bang.any_group()
-            {
-                collect_concat_literals_cursor(inner, out);
-                cursor = after_group;
-                continue;
-            }
-            cursor = next;
-        } else if let Some((inner, _, _, next)) = cursor.any_group() {
-            collect_concat_literals_cursor(inner, out);
-            cursor = next;
-        } else if let Some((_, next)) = cursor.token_tree() {
-            cursor = next;
-        } else {
-            break;
-        }
-    }
 }
 
 pub(super) fn format_macro_has_order_by_interpolation(mac: &syn::Macro) -> bool {

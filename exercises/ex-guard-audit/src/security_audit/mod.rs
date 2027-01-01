@@ -109,6 +109,43 @@ pub struct SecurityAuditFinding {
     pub detail: String,
 }
 
+pub(super) fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
+    path.segments.last().map(|s| &s.ident)
+}
+
+pub(super) fn collect_concat_literals_cursor(
+    mut cursor: syn::buffer::Cursor<'_>,
+    out: &mut String,
+) {
+    while !cursor.eof() {
+        if let Some((lit, next)) = cursor.literal() {
+            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
+            {
+                out.push_str(&ls.value());
+            }
+            cursor = next;
+        } else if let Some((id, next)) = cursor.ident() {
+            if id == "concat"
+                && let Some((p, after_bang)) = next.punct()
+                && p.as_char() == '!'
+                && let Some((inner, _, _, after_group)) = after_bang.any_group()
+            {
+                collect_concat_literals_cursor(inner, out);
+                cursor = after_group;
+                continue;
+            }
+            cursor = next;
+        } else if let Some((inner, _, _, next)) = cursor.any_group() {
+            collect_concat_literals_cursor(inner, out);
+            cursor = next;
+        } else if let Some((_, next)) = cursor.token_tree() {
+            cursor = next;
+        } else {
+            break;
+        }
+    }
+}
+
 /// Wraps `crate::safety::audit_safe_unsafe_fn_trampolines_for_parsed` as a `SecurityAuditFinding` audit.
 #[must_use]
 pub fn audit_safe_unsafe_fn_trampoline(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
