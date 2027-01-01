@@ -23,7 +23,7 @@ pub use manifest::{
     ManifestSnippetSpec, ManifestWrapper, SnippetManifest, emit_snippet_modules_from_manifest,
     parse_snippet_manifest,
 };
-pub use visibility::promote_pub_crate;
+pub use visibility::{hoist_macro_exports_for_include, promote_pub_crate};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -399,63 +399,98 @@ pub fn write_module(out_dir: &Path, file_name: &str, content: &str) {
     });
 }
 
+fn emit_single_snippet(
+    lessons_dir: &Path,
+    out_dir: &Path,
+    lesson_cache: &mut BTreeMap<String, String>,
+    index_file: &mut String,
+    manifest: &mut String,
+    idx: usize,
+    spec: SnippetSpec<'_>,
+) {
+    let md = lesson_cache
+        .entry(spec.lesson_file.to_owned())
+        .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file));
+    let raw = if spec.first_match {
+        extract_first_rust_block_str(md, spec.required_needles, spec.module_name)
+    } else {
+        extract_rust_block_str(md, spec.required_needles, spec.module_name)
+    };
+    let fingerprint = snippet_fingerprint(raw);
+    let body = if spec.strip_tokio_main {
+        strip_tokio_main(raw).to_owned()
+    } else {
+        raw.to_owned()
+    };
+    let transformed = apply_replacements(body, spec.replacements);
+    let wrapped = apply_wrapper_with_promotion(
+        transformed,
+        spec.wrapper,
+        spec.auto_pub_crate,
+        spec.module_name,
+    );
+    let (final_source, hoisted_macros) = if matches!(
+        spec.wrapper,
+        SnippetWrapper::Module | SnippetWrapper::ModuleAndRunFrom(_)
+    ) {
+        hoist_macro_exports_for_include(&wrapped)
+    } else {
+        (wrapped, Vec::new())
+    };
+    let file_name = format!("{}.rs", spec.module_name);
+    write_module(out_dir, &file_name, &final_source);
+
+    if spec.wrapper != SnippetWrapper::RawOnly {
+        index_file.push_str("#[allow(dead_code, unused_imports, unused_variables, clippy::all)]\n");
+        index_file.push_str("mod ");
+        index_file.push_str(spec.module_name);
+        index_file.push_str(" {\n    include!(concat!(env!(\"OUT_DIR\"), \"/");
+        index_file.push_str(&file_name);
+        index_file.push_str("\"));\n}\n");
+        for macro_name in &hoisted_macros {
+            index_file.push_str("#[allow(unused_imports)]\npub(crate) use ");
+            index_file.push_str(spec.module_name);
+            index_file.push_str("::");
+            index_file.push_str(macro_name);
+            index_file.push_str(";\n");
+        }
+        index_file.push('\n');
+    }
+
+    if idx > 0 {
+        manifest.push_str(",\n");
+    }
+    manifest.push_str("    {\"module_name\": \"");
+    manifest.push_str(&json_escape(spec.module_name));
+    manifest.push_str("\", \"lesson_file\": \"");
+    manifest.push_str(&json_escape(spec.lesson_file));
+    manifest.push_str("\", \"block_fingerprint\": \"");
+    manifest.push_str(&fingerprint);
+    manifest.push_str("\", \"wrapper\": \"");
+    manifest.push_str(spec.wrapper.as_manifest_kind());
+    manifest.push_str("\"}");
+}
+
 /// يستخرج جميع الوحدات الموصوفة في `specs` داخل `out_dir` ويولّد ملف التضمين الموحّد
 /// `lesson_snippets_gen.rs` وملف الفهرس `lesson_snippets_manifest.json` مع إصدار
 /// `cargo::rerun-if-changed=` لكل ملف درس فريد.
 pub fn emit_snippet_modules(lessons_dir: &Path, out_dir: &Path, specs: &[SnippetSpec<'_>]) {
     emit_rerun_if_changed("build.rs");
 
-    let mut lesson_cache: BTreeMap<&str, String> = BTreeMap::new();
+    let mut lesson_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut index_file = String::new();
     let mut manifest = String::from("{\n  \"schema_version\": 1,\n  \"snippets\": [\n");
 
-    for (idx, spec) in specs.iter().enumerate() {
-        let md = lesson_cache
-            .entry(spec.lesson_file)
-            .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file));
-        let raw = if spec.first_match {
-            extract_first_rust_block_str(md, spec.required_needles, spec.module_name)
-        } else {
-            extract_rust_block_str(md, spec.required_needles, spec.module_name)
-        };
-        let fingerprint = snippet_fingerprint(raw);
-        let body = if spec.strip_tokio_main {
-            strip_tokio_main(raw).to_owned()
-        } else {
-            raw.to_owned()
-        };
-        let transformed = apply_replacements(body, spec.replacements);
-        let wrapped = apply_wrapper_with_promotion(
-            transformed,
-            spec.wrapper,
-            spec.auto_pub_crate,
-            spec.module_name,
+    for (idx, &spec) in specs.iter().enumerate() {
+        emit_single_snippet(
+            lessons_dir,
+            out_dir,
+            &mut lesson_cache,
+            &mut index_file,
+            &mut manifest,
+            idx,
+            spec,
         );
-        let file_name = format!("{}.rs", spec.module_name);
-        write_module(out_dir, &file_name, &wrapped);
-
-        if spec.wrapper != SnippetWrapper::RawOnly {
-            index_file
-                .push_str("#[allow(dead_code, unused_imports, unused_variables, clippy::all)]\n");
-            index_file.push_str("mod ");
-            index_file.push_str(spec.module_name);
-            index_file.push_str(" {\n    include!(concat!(env!(\"OUT_DIR\"), \"/");
-            index_file.push_str(&file_name);
-            index_file.push_str("\"));\n}\n\n");
-        }
-
-        if idx > 0 {
-            manifest.push_str(",\n");
-        }
-        manifest.push_str("    {\"module_name\": \"");
-        manifest.push_str(&json_escape(spec.module_name));
-        manifest.push_str("\", \"lesson_file\": \"");
-        manifest.push_str(&json_escape(spec.lesson_file));
-        manifest.push_str("\", \"block_fingerprint\": \"");
-        manifest.push_str(&fingerprint);
-        manifest.push_str("\", \"wrapper\": \"");
-        manifest.push_str(spec.wrapper.as_manifest_kind());
-        manifest.push_str("\"}");
     }
 
     manifest.push_str("\n  ]\n}\n");
@@ -468,32 +503,17 @@ pub(crate) fn emit_manifest_specs(
     out_dir: &Path,
     specs: &[ManifestSnippetSpec],
 ) {
-    let mut lesson_cache: BTreeMap<&str, String> = BTreeMap::new();
+    let mut lesson_cache: BTreeMap<String, String> = BTreeMap::new();
     let mut index_file = String::new();
     let mut manifest = String::from("{\n  \"schema_version\": 1,\n  \"snippets\": [\n");
 
     for (idx, spec) in specs.iter().enumerate() {
-        let md = lesson_cache
-            .entry(spec.lesson_file())
-            .or_insert_with(|| read_lesson_with_rerun(lessons_dir, spec.lesson_file()));
         let needle_refs: Vec<&str> = spec.required_needles().iter().map(String::as_str).collect();
-        let raw = if spec.first_match() {
-            extract_first_rust_block_str(md, &needle_refs, spec.module_name())
-        } else {
-            extract_rust_block_str(md, &needle_refs, spec.module_name())
-        };
-        let fingerprint = snippet_fingerprint(raw);
-        let body = if spec.strip_tokio_main() {
-            strip_tokio_main(raw).to_owned()
-        } else {
-            raw.to_owned()
-        };
         let repl_refs: Vec<(&str, &str)> = spec
             .replacements()
             .iter()
             .map(|(f, t)| (f.as_str(), t.as_str()))
             .collect();
-        let transformed = apply_replacements(body, &repl_refs);
         let wrapper = match spec.wrapper() {
             ManifestWrapper::Module => SnippetWrapper::Module,
             ManifestWrapper::RunFn => SnippetWrapper::RunFn,
@@ -509,37 +529,25 @@ pub(crate) fn emit_manifest_specs(
             },
             ManifestWrapper::RawOnly => SnippetWrapper::RawOnly,
         };
-        let wrapped = apply_wrapper_with_promotion(
-            transformed,
+        let borrowed = SnippetSpec {
+            module_name: spec.module_name(),
+            lesson_file: spec.lesson_file(),
+            required_needles: &needle_refs,
+            strip_tokio_main: spec.strip_tokio_main(),
+            auto_pub_crate: spec.auto_pub_crate(),
+            replacements: &repl_refs,
             wrapper,
-            spec.auto_pub_crate(),
-            spec.module_name(),
+            first_match: spec.first_match(),
+        };
+        emit_single_snippet(
+            lessons_dir,
+            out_dir,
+            &mut lesson_cache,
+            &mut index_file,
+            &mut manifest,
+            idx,
+            borrowed,
         );
-        let file_name = format!("{}.rs", spec.module_name());
-        write_module(out_dir, &file_name, &wrapped);
-
-        if wrapper != SnippetWrapper::RawOnly {
-            index_file
-                .push_str("#[allow(dead_code, unused_imports, unused_variables, clippy::all)]\n");
-            index_file.push_str("mod ");
-            index_file.push_str(spec.module_name());
-            index_file.push_str(" {\n    include!(concat!(env!(\"OUT_DIR\"), \"/");
-            index_file.push_str(&file_name);
-            index_file.push_str("\"));\n}\n\n");
-        }
-
-        if idx > 0 {
-            manifest.push_str(",\n");
-        }
-        manifest.push_str("    {\"module_name\": \"");
-        manifest.push_str(&json_escape(spec.module_name()));
-        manifest.push_str("\", \"lesson_file\": \"");
-        manifest.push_str(&json_escape(spec.lesson_file()));
-        manifest.push_str("\", \"block_fingerprint\": \"");
-        manifest.push_str(&fingerprint);
-        manifest.push_str("\", \"wrapper\": \"");
-        manifest.push_str(wrapper.as_manifest_kind());
-        manifest.push_str("\"}");
     }
 
     manifest.push_str("\n  ]\n}\n");

@@ -14,11 +14,15 @@ import pathlib
 import re
 from typing import Dict, List, Tuple
 
-from verifier.rust_audit import get_rust_symbol_index
+from verifier.rust_audit import get_rust_symbol_index, lex_rust2024_via_audit
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS,
+    TOMLDecodeError,
+    load_manifest,
     snapshot_is_dir,
+    snapshot_is_file,
     snapshot_iter_files,
+    snapshot_iterdir,
     snapshot_read_text,
     snapshot_rel_posix,
 )
@@ -55,6 +59,7 @@ _TOP_LEVEL_PRIVATE_DEF_RE = re.compile(
     r"^(?:async\s+)?def\s+(_(?!_)[A-Za-z0-9_]+)\s*\(",
     re.MULTILINE,
 )
+_INNER_CFG_FEATURE_RE = re.compile(r"#!\s*\[\s*cfg\s*\([^]]*\bfeature\s*=")
 
 
 def check_python_test_function_line_caps(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -171,13 +176,63 @@ def check_cross_subpackage_private_helpers(
             )
 
 
+def check_ex_guard_audit_test_feature_gates(repo_root: pathlib.Path, errors: List[str]) -> None:
+    """Fail if any top-level `exercises/ex-guard-audit/tests/*.rs` lacks a `cli` feature gate."""
+    crate_dir = repo_root / "exercises" / "ex-guard-audit"
+    manifest_path = crate_dir / "Cargo.toml"
+    tests_dir = crate_dir / "tests"
+    if not snapshot_is_file(manifest_path) or not snapshot_is_dir(tests_dir):
+        return
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, TOMLDecodeError) as exc:
+        rel_manifest = snapshot_rel_posix(manifest_path, repo_root)
+        errors.append(
+            f"{rel_manifest}:1: verifier-meta-lint: failed to parse `ex-guard-audit/Cargo.toml` ({exc})"
+        )
+        return
+
+    manifest_gated: set[str] = set()
+    test_entries = manifest.get("test", [])
+    if isinstance(test_entries, list):
+        for entry in test_entries:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            req_feats = entry.get("required-features")
+            if (
+                isinstance(name, str)
+                and isinstance(req_feats, list)
+                and any(isinstance(feat, str) and feat.strip() for feat in req_feats)
+            ):
+                manifest_gated.add(name)
+
+    for rs_file in sorted(snapshot_iterdir(tests_dir)):
+        if not snapshot_is_file(rs_file) or rs_file.suffix != ".rs":
+            continue
+        stem = rs_file.stem
+        if stem in manifest_gated:
+            continue
+        masked = lex_rust2024_via_audit(snapshot_read_text(rs_file)).masked_code
+        if _INNER_CFG_FEATURE_RE.search(masked):
+            continue
+        rel = snapshot_rel_posix(rs_file, repo_root)
+        errors.append(
+            f"{rel}:1: verifier-meta-lint: integration test `{stem}` in `exercises/ex-guard-audit/tests/` "
+            "must declare `[[test]]` with `required-features = [\"cli\"]` in "
+            "`exercises/ex-guard-audit/Cargo.toml` (or gate itself with `#![cfg(feature = ...)]`) "
+            "so `cargo clippy -p ex-guard-audit --no-default-features --all-targets` cannot regress"
+        )
+
+
 def run_meta_lint_hygiene_checks(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Run all anti-regression hygiene guards (test caps, snippet roots, helper dedup)."""
+    """Run all anti-regression hygiene guards (test caps, snippet roots, helper dedup, feature gates)."""
     check_python_test_function_line_caps(repo_root, errors)
     check_rust_test_function_line_caps(repo_root, errors)
     check_lesson_snippets_root_caps(repo_root, errors)
     check_cross_subpackage_private_helpers(verifier_dir, repo_root, errors)
+    check_ex_guard_audit_test_feature_gates(repo_root, errors)

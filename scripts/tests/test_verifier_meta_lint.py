@@ -574,6 +574,39 @@ class VerifierMetaLintTests(unittest.TestCase):
             verify_verifier_meta_lint(root, errors)
             self.assertEqual(errors, [])
 
+    def test_ex_guard_audit_test_feature_gates_rejects_ungated_and_commented_tests(self) -> None:
+        from verifier.meta_lint_hygiene import check_ex_guard_audit_test_feature_gates
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate = root / "exercises" / "ex-guard-audit"
+            tests_dir = crate / "tests"
+            tests_dir.mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "ex-guard-audit"\nversion = "0.1.0"\n\n'
+                '[[test]]\nname = "gated_in_manifest"\nrequired-features = ["cli"]\n',
+                encoding="utf-8",
+            )
+            (tests_dir / "gated_in_manifest.rs").write_text(
+                "#[test]\nfn ok() {}\n", encoding="utf-8"
+            )
+            (tests_dir / "gated_in_source.rs").write_text(
+                '#! [cfg(feature = "cli")]\n#[test]\nfn ok() {}\n', encoding="utf-8"
+            )
+            (tests_dir / "missing_gate.rs").write_text(
+                "#[test]\nfn oops() {}\n", encoding="utf-8"
+            )
+            (tests_dir / "commented_gate.rs").write_text(
+                '// #![cfg(feature = "cli")]\n#[test]\nfn fake() {}\n', encoding="utf-8"
+            )
+            errors: list[str] = []
+            check_ex_guard_audit_test_feature_gates(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("missing_gate.rs", joined)
+            self.assertIn("commented_gate.rs", joined)
+            self.assertNotIn("gated_in_manifest.rs", joined)
+            self.assertNotIn("gated_in_source.rs", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

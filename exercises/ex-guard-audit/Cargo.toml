@@ -50,7 +50,15 @@ name = "security_bypasses"
 required-features = ["cli"]
 
 [[test]]
+name = "slsa_gate_wave48"
+required-features = ["cli"]
+
+[[test]]
 name = "soundness_regressions"
+required-features = ["cli"]
+
+[[test]]
+name = "unbounded_struct_fields"
 required-features = ["cli"]
 
 [[bin]]

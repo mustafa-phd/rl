@@ -1,4 +1,3 @@
-#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 3 ومسار `principal-judgment/` عبر `rl-snippet-harness`.
 
 use level_03_core_lib::{FixedClock, filter_lines, is_expired, parse_port, percent};
