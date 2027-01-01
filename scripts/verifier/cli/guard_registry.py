@@ -53,6 +53,12 @@ from verifier.markdown_checks import (
     verify_curriculum_snippet_harness_coverage,
     verify_level08_level12_repo_regression_guards,
 )
+from verifier.markdown_checks.public_api_export_parity import verify_shared_crate_public_api_export_parity
+from verifier.markdown_checks.readme_symbol_location import verify_level_readme_symbol_locations
+from verifier.markdown_checks.structure_rules import (
+    verify_shared_primitive_crates_parity,
+    verify_workspace_production_module_parity,
+)
 from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.security_checks import (
     verify_bft_no_hardcoded_safety_preserved,
@@ -293,6 +299,29 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
         verify_curriculum_snippet_harness_coverage,
         include_in_full_repo=False,
     ),
+    RepoGuardSpec(
+        "verify_level_readme_symbol_locations",
+        verify_level_readme_symbol_locations,
+        include_in_full_repo=False,
+    ),
+    RepoGuardSpec(
+        "verify_shared_crate_public_api_export_parity",
+        verify_shared_crate_public_api_export_parity,
+        requires_dir="examples",
+        include_in_full_repo=False,
+    ),
+    RepoGuardSpec(
+        "verify_shared_primitive_crates_parity",
+        verify_shared_primitive_crates_parity,
+        requires_dir="examples",
+        requires_file="README.md",
+        include_in_full_repo=False,
+    ),
+    RepoGuardSpec(
+        "verify_workspace_production_module_parity",
+        verify_workspace_production_module_parity,
+        include_in_full_repo=False,
+    ),
 )
 
 REPO_GUARD_BY_NAME: Dict[str, RepoGuardSpec] = {spec.name: spec for spec in REPO_GUARD_REGISTRY}
@@ -344,6 +373,10 @@ def build_full_repo_guard_tasks(
     tasks: List[Callable[[List[str]], None]] = []
     for spec in REPO_GUARD_REGISTRY:
         if not spec.include_in_full_repo:
+            continue
+        if spec.requires_dir is not None and not snapshot_is_dir(repo_root / spec.requires_dir):
+            continue
+        if spec.requires_file is not None and not snapshot_is_file(repo_root / spec.requires_file):
             continue
 
         def _make_task(bound_spec: RepoGuardSpec) -> Callable[[List[str]], None]:

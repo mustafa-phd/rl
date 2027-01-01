@@ -26,6 +26,12 @@ _CSP_PREFILTER_MARKERS = (
     "script-src",
     "style-src",
     "frame-ancestors",
+    "object-src",
+    "base-uri",
+    "connect-src",
+    "img-src",
+    "'unsafe-inline'",
+    "'unsafe-eval'",
     "nonce-",
 )
 
