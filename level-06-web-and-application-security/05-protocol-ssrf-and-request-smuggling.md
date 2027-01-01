@@ -333,7 +333,7 @@ async fn send_pinned_https_request(
 
 ### أ) حارس ترويسات التأطير (`check_h1_framing` — `RFC 9112`)
 
-نتحقق من أن كل اسم ترويسة مكوّن حصريًا من بايتات `RFC 9110 tchar` (دون مسافات قبل `:`)، ونشذّب فقط فراغات `OWS` (`[' ', '\t']`) بدل `.trim()` (لأن `.trim()` يبتلع محارف تحكم أخرى)، ونرفض بايتات التحكم داخل القيم، ونمنع اجتماع `Content-Length` مع `Transfer-Encoding`:
+نتحقق من أن كل اسم ترويسة مكوّن حصريًا من بايتات `RFC 9110 tchar` (دون مسافات قبل `:`)، ونشذّب فقط فراغات (`OWS` — `[' ', '\t']`) بدل `.trim()` (لأن `.trim()` يبتلع محارف تحكم أخرى)، ونرفض بايتات التحكم داخل القيم، ونمنع اجتماع `Content-Length` مع `Transfer-Encoding`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -775,7 +775,7 @@ fn protocol_smuggling_guards_reject_h1_and_h2_desync() {
 
 - **تحليل المضيف والمنفذ (`host.rs`) والسياسات (`policy.rs`):** تفحص [`examples/authority-primitives/src/host.rs`](../examples/authority-primitives/src/host.rs) أسماء النطاقات والمنافذ (`ValidatedDnsName` و`AuthorityHost` و`parse_authority_host_and_port`)، وتحدّد [`examples/authority-primitives/src/policy.rs`](../examples/authority-primitives/src/policy.rs) سياسات القبول المختومة (`AuthorityPolicy` و`HostHeader` و`HttpsUrl` و`HttpOrigin`).
 - **السلطة المستعارة والمملوكة (`authority.rs` و`owned.rs`):** تغلّف [`examples/authority-primitives/src/authority.rs`](../examples/authority-primitives/src/authority.rs) التحليل الصفري النسخ (`ValidatedAuthority`)، وتوفّر [`examples/authority-primitives/src/owned.rs`](../examples/authority-primitives/src/owned.rs) نظيره المملوك (`OwnedAuthority`).
-- **مرشّح `SSRF` وأصول `CORS` ومُصدر HTTPS:** تعزل [`ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) فحص `is_safe_ssrf_ip`، وتضبط [`cors.rs`](../examples/authority-primitives/src/cors.rs) سياسة الأصول، وتفرض [`issuer.rs`](../examples/authority-primitives/src/issuer.rs) مطابقة مُصدر HTTPS الحرفية الحساسة لحالة الأحرف (`HttpsIssuer`).
+- **مرشّح `SSRF` وسياسة مشاركة الموارد عبر الأصول (`CORS`) ومُصدر HTTPS:** تعزل [`ssrf.rs`](../examples/authority-primitives/src/ssrf.rs) فحص `is_safe_ssrf_ip`، وتضبط [`cors.rs`](../examples/authority-primitives/src/cors.rs) سياسة الأصول، وتفرض [`issuer.rs`](../examples/authority-primitives/src/issuer.rs) مطابقة مُصدر HTTPS الحرفية الحساسة لحالة الأحرف (`HttpsIssuer`).
 
 ---
 

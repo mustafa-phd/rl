@@ -158,7 +158,7 @@
 
 #### التفويض والدفاع عبر المتصفح (6.2 – 6.3)
 
-4. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR`/`BOLA` وكسر تفويض الوظيفة `BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد البيانات الوصفية `EXIF`
+4. [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md) — `IDOR` وكسر التفويض على مستوى الكائن (`BOLA`) وكسر تفويض الوظيفة `BFLA`، لوحات الإدارة، عزل `tenant_id`، `Mass Assignment` (`#[serde(deny_unknown_fields)]`)، تصدير `CSV`، تسريب الأسرار (`Secret<T>`)، `.env`/`.git`، وتجريد البيانات الوصفية `EXIF`
 5. [6.2ب نماذج التفويض المتقدّمة ومحرّكات السياسات (`RBAC`، `ABAC`، `ReBAC` & `Policy Engines`)](level-06-web-and-application-security/02b-rbac-abac-rebac-and-policy-engines.md) — إغلاق `BFLA` بالرفض الافتراضي، نماذج التحكم بالوصول المبني على الأدوار (`RBAC`) والسمات (`ABAC`) والعلاقات (`ReBAC`)، محرّكات السياسات (`Cedar`/`OPA`)، ومحاذاة الأمان على مستوى الصف (`PostgreSQL RLS`)
 6. [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md) — `Form`/`JSON`/`Login` CSRF، `CSRF → ATO`، `CSWSH`، رمز `HMAC-Signed Session-Bound Double-Submit`، `SameSite`، `Fetch Metadata`، `CORS` الصارم، و`frame-ancestors 'none'`
 
@@ -178,7 +178,7 @@
 2. [7.2 الترادف ونموذج Stacked/Tree Borrows](level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md) — `noalias`، Provenance وواجهات **Strict Provenance** (`addr`/`with_addr`/`map_addr`/`without_provenance`)، `&raw mut`، و `UnsafeCell<T>`
 3. [7.3 التكامل مع C و ABI](level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md) — الواجهة الثنائية للتطبيق (`unsafe extern "C"` و`#[repr(C)]`)، `CStr`/`CString`، المقابض المعتمة (`OpaqueHandle`)، فك ترميز التعداد بـ `TryFrom`، ردود النداء (`Option<extern "C" fn>`)، و`catch_unwind`
 4. [7.4 المخصصات المخصصة والتحقق بـ Miri](level-07-unsafe-ffi-and-miri/04-custom-allocators-and-miri.md) — `GlobalAlloc`، `Layout`، `MaybeUninit`، وكشف السلوك غير المعرّف (`UB`) بـ `cargo miri`
-5. [7.5 فاحصات الذاكرة والخيوط (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة (`Core Dumps`)](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — فاحصات الذاكرة والخيوط في خلفية المترجم `LLVM` عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
+5. [7.5 فاحصات الذاكرة والخيوط (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة (`Core Dumps`)](level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) — فاحصات الذاكرة والخيوط في بنية التحسين الخلفية (`LLVM`) عبر FFI، `tracing`/`tracing-subscriber`، و Core Dumps
 6. [7.6 قواعد `unsafe` و FFI والمتانة في إصدار Rust 2024](level-07-unsafe-ffi-and-miri/06-rust-2024-edition-features.md) — `unsafe extern "C"` (`safe fn`/`unsafe fn`)، سمات `#[unsafe(no_mangle|export_name|link_section)]`، `unsafe_op_in_unsafe_fn`، `static_mut_refs` و `&raw`، `std::env::set_var`/`remove_var`، وارتداد النوع `!`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 7](level-07-unsafe-ffi-and-miri/README.md) · المشروع المرجعي: [`examples/level-07-unsafe-miri/`](examples/level-07-unsafe-miri/) · مختبر البداية: [`exercises/ex-07-unsafe-ffi/`](exercises/ex-07-unsafe-ffi/)

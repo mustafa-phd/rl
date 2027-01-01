@@ -639,7 +639,7 @@ fn mfa_typestate_rotates_and_redacts() {
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 
-> **توزيع المرجعيات:** يمتلك هذا القسم مصفوفة هجمات `JWT`؛ بينما يمتلك [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير **`JWKS`** (مفاتيح `JSON` العامة) وإلغاء `jti`، ويمتلك [9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) صيغ التوقيع `JWS` والتشفير `JWE` وتأطير `PAE` ومقارنة `JWT` مقابل الرموز الأمنية `PASETO v4`.
+> **توزيع المرجعيات:** يمتلك هذا القسم مصفوفة هجمات `JWT`؛ بينما يمتلك [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير **`JWKS`** (مفاتيح `JSON` العامة) وإلغاء `jti`، ويمتلك [9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) صيغ التوقيع (`JWS`) والتشفير (`JWE`) وتأطير `PAE` ومقارنة `JWT` مقابل الرموز الأمنية (`PASETO v4`).
 
 قبل قراءة الجدول، تذكّر أن ترويسة `JWT` (`Header`) قادمة من العميل وغير موثوقة قبل التحقق من التوقيع؛ وتحتوي حقولًا مثل `alg` (الخوارزمية)، و`kid` (معرّف المفتاح)، و`jku`/`x5u` (روابط جلب المفاتيح)، و`typ` (نوع الرمز)، و`crit` (الامتدادات الحرجة)، بينما تحمل الحمولة ادعاءات زمنية مثل `exp` (الانتهاء) و`nbf` (ليس قبل) و`iat` (وقت الإصدار):
 

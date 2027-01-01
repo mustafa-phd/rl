@@ -1,6 +1,6 @@
 # 11.3 النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM` / `TPM` / `PKCS#11`)
 
-تشفير الاتصال عبر الشبكة ببروتوكولات حديثة مثل **`TLS 1.3`** (عبر حزمة `rustls`) وبروتوكول النقل السريع المشفّر (**`QUIC`** فوق بروتوكول حزم البيانات الخفيف `UDP` عبر `quinn`) و **`Noise`** (عبر `snow`) يحمي البيانات أثناء انتقالها، لكن إبقاء المفتاح الخاص داخل ذاكرة العملية (`RAM`) يظل نقطة ضعف قاتلة عند أي تسرّب ذاكرة.
+تشفير الاتصال عبر الشبكة ببروتوكول أمان طبقة النقل (**`TLS 1.3`** عبر حزمة `rustls`) وبروتوكول النقل السريع المشفّر (**`QUIC`** فوق بروتوكول حزم البيانات الخفيف `UDP` عبر `quinn`) و **`Noise`** (عبر `snow`) يحمي البيانات أثناء انتقالها، لكن إبقاء المفتاح الخاص داخل ذاكرة العملية (`RAM`) يظل نقطة ضعف قاتلة عند أي تسرّب ذاكرة.
 
 الحل المؤسسي هو حبس المفتاح داخل شريحة عتادية — مثل **وحدة أمن العتاد (`HSM` — Hardware Security Module)** أو **وحدة المنصة الموثوقة (`TPM 2.0` — Trusted Platform Module)** — والتعامل معه من Rust عبر **مقبض توقيع معتم (`Opaque Handle`)** لا يحوي أي بايتات سرّية.
 
@@ -314,7 +314,7 @@ println!("pattern={NOISE_XX_PATTERN} bytes={}", frame.len());
 
 | التقنية / الحزمة | الدور الأمني | متى تختارها؟ |
 | --- | --- | --- |
-| **`rustls`** (`TLS 1.3`) | نقل TCP موثَّق بلا C/OpenSSL مع واجهة `SigningKey` لـ HSM | خوادم HTTPS وخدمات الاستدعاء البعيد `gRPC` وmTLS الإنتاجية |
+| **`rustls`** (`TLS 1.3`) | نقل TCP موثَّق بلا C/OpenSSL مع واجهة `SigningKey` لـ HSM | خوادم HTTPS وخدمات الاستدعاء البعيد (`gRPC`) وmTLS الإنتاجية |
 | **`quinn`** (`QUIC`) | نقل فوق UDP مشفّر بـ TLS 1.3 بلا اختناق رأس الطابور (HoL Blocking) مع `CID` | الشبكات المتقلبة وHTTP/3 والكمون المنخفض |
 | **`snow`** (`Noise`) | مصافحات خفيفة بلا X.509 (`Noise_XX`/`IK`/`NK`) | شبكات الند للند (`P2P`)، أنفاق VPN، وخدمات مقترنة |
 | **`cryptoki` / `tss-esapi`** | توقيع وفك تشفير داخل `HSM` (`PKCS#11`) أو `TPM 2.0` | مفاتيح الجذر `Root CA`، هويات الأجهزة، ومفاتيح TLS |
@@ -430,7 +430,7 @@ println!("{ok} | {bad}");
 
 ستطبع **`true | false`**؛ تثبيت المفتاح العام بمقارنة ثابتة الزمن يُسقط هجوم الرجل في المنتصف (`MITM`) فورًا.
 
-> **تنبيه إنتاجي:** طيّ العملية البتّية الحصرية (`XOR`/`OR`) اليدوي تعليمي فقط لأن محرّك التحسين `LLVM` قد يُحسّنه إلى `memcmp`؛ في الإنتاج استخدم `subtle::ConstantTimeEq` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
+> **تنبيه إنتاجي:** طيّ العملية البتّية الحصرية (`XOR`/`OR`) اليدوي تعليمي فقط لأن محرّك التحسين (`LLVM`) قد يُحسّنه إلى `memcmp`؛ في الإنتاج استخدم `subtle::ConstantTimeEq` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
 </details>
 
@@ -511,7 +511,7 @@ fn enforces_signing_rate_limit() {
 
 وللمخازن المملوكة في الإنتاج استخدم `zeroize::Zeroizing` (مثل `SecretMaterial` في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
 
-أما تفاصيل اشتقاق مفاتيح `AEAD` والالتزام الرباعي `CMT-4` في عقد `SealedEnvelope` فراجعها في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+أما تفاصيل اشتقاق مفاتيح `AEAD` والالتزام الرباعي (`CMT-4`) في عقد `SealedEnvelope` فراجعها في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ### 3. مجمّع جلسات `PKCS#11` (`Session Pool`)، فخّ `fork()`، ونموذج تهديد `Signing Oracle`
 

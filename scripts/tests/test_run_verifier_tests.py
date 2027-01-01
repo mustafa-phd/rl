@@ -523,7 +523,7 @@ class TestStrictDefaultsAndPerformanceGuardrails(unittest.TestCase):
             # Properly glossed first mention must pass cleanly.
             good_text = (
                 "# درس حول Miri\n\n"
-                "في هذا القسم نستخدم مجمّع LLVM لتحويل الشيفرة الوسيطة.\n\n"
+                "في هذا القسم نستخدم مجمّع الشيفرة (`LLVM`) لتحويل الشيفرة الوسيطة.\n\n"
                 "**المصادر:** Ed25519\n"
             )
             lesson.write_text(good_text, encoding="utf-8")

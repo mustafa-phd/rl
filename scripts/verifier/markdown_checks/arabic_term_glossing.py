@@ -114,6 +114,8 @@ def _verify_glossary_manifest_parity(
             )
             continue
         seen_tracked.add(term)
+        term_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
+        term_re_ci = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", re.IGNORECASE)
         for raw_stem in entry.get("gloss_stems", []):
             norm_stem = normalize_arabic_diacritics(str(raw_stem)).strip()
             if norm_stem in BANNED_GENERIC_GLOSS_STEMS:
@@ -121,7 +123,11 @@ def _verify_glossary_manifest_parity(
                     f"glossary.json: glossary-parity lint: tracked term `{term}` uses banned generic "
                     f"gloss_stem `{raw_stem}`; replace with a domain-specific Arabic gloss phrase"
                 )
-        term_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
+            if term_re_ci.search(norm_stem):
+                errors.append(
+                    f"glossary.json: glossary-parity lint: tracked term `{term}` uses tautological "
+                    f"gloss_stem `{raw_stem}` containing the English term itself; replace with a pure Arabic gloss phrase"
+                )
         matched_rows = [r for r in rows if term_re.search(r["display"])]
         if not matched_rows:
             errors.append(
@@ -234,6 +240,7 @@ def _is_first_use_glossed(
     term_pattern: Optional[re.Pattern[str]] = None,
     searchable_line: Optional[str] = None,
     proximity_radius: int = _GLOSS_PROXIMITY_RADIUS,
+    require_local_gloss: bool = True,
 ) -> bool:
     """Check whether a tracked acronym has an inline Arabic gloss within a bounded proximity window."""
     raw = prose_lines[idx][1]
@@ -287,7 +294,10 @@ def _is_first_use_glossed(
                 ]
                 norm_win = " ".join(normalize_arabic_diacritics(win).split())
                 if any(stem in norm_win for stem in norm_stems):
-                    return True
+                    if not require_local_gloss or _has_local_arabic_gloss(
+                        masked, match.start(), match.end()
+                    ):
+                        return True
             return False
 
     normalized_window = " ".join(normalize_arabic_diacritics(masked).split())
@@ -401,6 +411,7 @@ def verify_first_use_term_glossing(
                     term_pattern=spec.pattern,
                     searchable_line=searchable,
                     proximity_radius=proximity_radius,
+                    require_local_gloss=is_lesson,
                 )
                 if glossed:
                     if in_appendix:

@@ -383,7 +383,7 @@ class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
                 "- " + ("b" * 610) + "\n\n"
                 "| الهجوم | الحماية |\n"
                 "|---|---|\n"
-                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بالتشفير المصادَق `AEAD` (`AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n\n"
+                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بالتشفير المصادَق (`AEAD` — `AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n\n"
                 "- **حظر `AES-CBC` وتعطيل `heapdump`:** استبدل `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وعطّل `actuator` و `pprof` في الإنتاج."
             )
             closing = "- " + ("t" * 410) + "\n- خلاصة ثانية قصيرة.\n"

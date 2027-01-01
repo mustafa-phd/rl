@@ -148,6 +148,46 @@ class ArabicCalqueHygieneTests(unittest.TestCase):
         )
         self.assertEqual(_lint_markdown(safe), [])
 
+    def test_volatile_register_calque_rejects_hardware_and_allows_power_volatile_ram(self) -> None:
+        bad = (
+            "# 10.2 العتاد وسجلات MMIO\n\n"
+            "قراءة وكتابة متطايرة لسجل UART عبر `read_volatile`.\n"
+            "نغلف سجل عتاد `HwReg<u32>` للوصول المتطاير في MMIO.\n"
+            "تضمن `write_volatile` مسح المفتاح بكتابة متطايرة عبر `zeroize`.\n"
+        )
+        errs = _lint_markdown(bad, rel_name="level-10-os-nostd-and-ebpf/02-demo.md")
+        self.assertEqual(len(errs), 3, f"Expected 3 volatile-register-calque errors, got: {errs}")
+        for err in errs:
+            self.assertIn("(volatile-register-calque)", err)
+
+        safe = (
+            "# 4.5ب الطوابير الدائمة\n\n"
+            "تضيع المهام المخزّنة في الذاكرة المتطايرة (`RAM`) إذا انقطع التيار الكهربائي.\n"
+            "يستخدم المشغّل قراءة وكتابة عتادية لا يحذفها المترجم (`read_volatile`/`write_volatile`).\n"
+            "لا تقل قراءة متطايرة عند شرح سجلات العتاد، واستخدم قراءة عتادية صريحة بدلًا من ذلك.\n"
+        )
+        self.assertEqual(_lint_markdown(safe, rel_name="level-04-concurrency-and-tokio/05b-demo.md"), [])
+
+    def test_compiler_calque_rejects_sink_calques_and_allows_open_drain_and_banking(self) -> None:
+        bad = (
+            "# حزم الأمثلة\n\n"
+            "ترسل الوحدة الأحداث إلى مصرف تدقيق `AuditSink` لتسجيلها.\n"
+            "يُفرّغ المعالج السجلات داخل مصرف `EventSink` محلي.\n"
+        )
+        errs = _lint_markdown(bad, rel_name="examples/README.md")
+        self.assertEqual(len(errs), 2, f"Expected 2 compiler-calque errors for Sink, got: {errs}")
+        for err in errs:
+            self.assertIn("(compiler-calque)", err)
+
+        safe = (
+            "# سياقات صحيحة\n\n"
+            "يُضبط الدبوس في وضع مفتوح المصرف (`Open-Drain`) على ناقل `I2C`.\n"
+            "يحمي القفل رصيد الحساب المصرفي أثناء التحويل.\n"
+            "ترسل الوحدة الأحداث إلى وجهة تدقيق (`AuditSink`) ومصبّ أحداث (`EventSink`).\n"
+            "لا تقل مصرف عند ترجمة `Sink`، واستخدم وجهة إخراج أو مصبّ أحداث بدلًا من ذلك.\n"
+        )
+        self.assertEqual(_lint_markdown(safe, rel_name="examples/README.md"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

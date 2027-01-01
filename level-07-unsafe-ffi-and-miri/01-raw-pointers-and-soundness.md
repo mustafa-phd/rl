@@ -146,7 +146,7 @@ println!("nums={nums:?}");
 
 نحتاج أحيانًا إلى حجز مساحة على المكدّس دون تهيئة مزدوجة، بينما يُحدث مجرد إنشاء `&mut [u8]` فوق بايتات غير مهيّأة سلوكًا غير معرّف (`UB`) فوريًا حتى بلا قراءة.
 
-في آلة Rust المجرّدة والتمثيل الوسيط لمترجم `LLVM` (`LLVM IR`)، البايت غير المهيّأ ليس رقمًا عشوائيًا بل مقعد محجوز عليه لافتة «تحت الصيانة» (`undef`/`poison`)؛ الجلوس عليه (`&mut [u8]`) ممنوع فورًا، بينما يعمل `MaybeUninit<T>` كسياج أمان يتيح لك بناء المقعد (`write`) قبل إزالة اللافتة (`assume_init`)، لكنه لا يُشغّل `Drop` تلقائيًا فيسرّب ذاكرة `String` إذا تُرك مهيّأً داخله.
+في آلة Rust المجرّدة والتمثيل الوسيط لبنية التحسين (`LLVM` / `LLVM IR`)، البايت غير المهيّأ ليس رقمًا عشوائيًا بل مقعد محجوز عليه لافتة «تحت الصيانة» (`undef`/`poison`)؛ الجلوس عليه (`&mut [u8]`) ممنوع فورًا، بينما يعمل `MaybeUninit<T>` كسياج أمان يتيح لك بناء المقعد (`write`) قبل إزالة اللافتة (`assume_init`)، لكنه لا يُشغّل `Drop` تلقائيًا فيسرّب ذاكرة `String` إذا تُرك مهيّأً داخله.
 
 | الواجهة في `MaybeUninit<T>` | هل هي `unsafe`؟ | الدلالة ومتى تستخدمها |
 | --- | --- | --- |
@@ -207,7 +207,7 @@ println!("prefix={}", std::str::from_utf8(initialized).unwrap());
 
 تقتصر `from_raw_parts` على البادئة `0..copy_len` التي كُتبت فيها بايتات مهيّأة عبر `slot.write(byte)` وتترك الذيل `copy_len..` غير ملموس؛ وبفضل `[const { MaybeUninit::uninit() }; 16]` تُبنى المصفوفة على المكدّس دون اشتراط `Copy` ودون أي `UB`.
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت مُفسّر كشف السلوك غير المعرّف **Miri** في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
+> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت مُفسّر كشف السلوك غير المعرّف (**`Miri`**) في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss): تفكيك مؤشّر خام خارج `unsafe`

@@ -238,12 +238,35 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
             r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?مُ?صَ?رّ?ِ?ف(?=$|[^\u0621-\u064A])"
         ),
         guidance=(
-            "inconsistent compiler term `مصرف`; use `المترجم` or `المُجمّع` (`Compiler`) consistently"
+            "inconsistent compiler/sink calque `مصرف`; use `المترجم` / `المُجمّع` (`Compiler`) "
+            "or `وجهة إخراج` / `مصبّ تدقيق` / `مُجمِّع أحداث` (`Sink`) instead"
         ),
         allow_context=re.compile(
-            r"(?:مفتوح\s+المصرف|Open-Drain|بنك|مالي|حساب\s+مصرفي|[A-Za-z0-9_]*Sink\b)"
+            rf"(?:{ARABIC_TERM_QUOTE_ALLOW_RE.pattern}|مفتوح\s+المصرف|Open-Drain|بنك|مالي|حساب\s+مصرفي)"
         ),
         scope=SCOPE_MARKDOWN_PROSE,
+    ),
+    ContextAwareCalqueRule(
+        name="volatile-register-calque",
+        pattern=re.compile(
+            r"(?:(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?متطاير(?:ة|ا|ين|ون|ان|ت(?:ين|ان))?(?=$|[^\u0621-\u064A])"
+            r".*(?:\bMMIO\b|\bUART\b|\bHwReg\b|\bVolatileReg\b|\bread_volatile\b|\bwrite_volatile\b|\bzeroize\w*\b|\bZeroize\w*\b|\bRMW\b|"
+            r"سجل|سجلات|قراءة|كتابة|وصول|تصفير|مؤشر|مؤشرات|الذري))"
+            r"|(?:(?:\bMMIO\b|\bUART\b|\bHwReg\b|\bVolatileReg\b|\bread_volatile\b|\bwrite_volatile\b|\bzeroize\w*\b|\bZeroize\w*\b|\bRMW\b|"
+            r"سجل|سجلات|قراءة|كتابة|وصول|تصفير|مؤشر|مؤشرات|الذري)"
+            r".*(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?متطاير(?:ة|ا|ين|ون|ان|ت(?:ين|ان))?(?=$|[^\u0621-\u064A]))"
+        ),
+        guidance=(
+            "misleading literal calque `متطاير`/`متطايرة` for non-elidable hardware/zeroize access; "
+            "use natural Arabic `قراءة/كتابة عتادية لا يحذفها المترجم` / `وصول عتادي صريح` / "
+            "`تصفير لا يحذفه المترجم` (`volatile`) instead"
+        ),
+        allow_context=re.compile(
+            rf"(?:{ARABIC_TERM_QUOTE_ALLOW_RE.pattern}|"
+            r"(?:ال)?ذاكرة\s+(?:ال)?متطايرة|(?:ال)?حالة\s+(?:ال)?متطايرة|RAM\s+متطايرة|انقطع\s+التيار)"
+        ),
+        scope=SCOPE_MARKDOWN_PROSE,
+        match_raw_inline_code=True,
     ),
     ContextAwareCalqueRule(
         name="mutex-calque",
