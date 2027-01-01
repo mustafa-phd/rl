@@ -61,7 +61,7 @@ cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 24 اختبارًا فاشلًا عمدًا + 12 اختبار توثيق `compile_fail`، الإجمالي 36 اختبارًا)
 
 - الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **24 اختبار بداية فاشلًا عمدًا** + **12 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **36 اختبارًا** عبر `cargo test`) مقسّمةً إلى مسارات واضحة حتى تختبر كل نمط نوعي بمعزل قبل بناء خط النشر الكامل:
-  - **التمارين الأساسية (18 اختبارًا للدروس `2.1`–`2.7`):** في [`src/lib.rs`](../exercises/ex-02-typestate/src/lib.rs) للتدرّب على `Newtype` وآلات الحالة المختومة وتصميم السمات والمكرّرات الكسولة.
+  - **التمارين الأساسية (18 اختبارًا للدروس `2.1`–`2.7`):** في [`src/lib.rs`](../exercises/ex-02-typestate/src/lib.rs) للتدرّب على `Newtype` وآلات الحالة المختومة وتصميم السمات والمكرّرات الكسولة، مع جسر حجب الأسرار الصفري النسخ عبر `Cow<'a, str>` في [`src/redaction.rs`](../exercises/ex-02-typestate/src/redaction.rs) (`redact_secret_cow` و`parse_and_redact_record` عبر المراحل الأربع لحجب `key=value` وJSON ومخططات المصادقة).
   - **تدريبات تشخيص المترجم (5 ملفات):** في [`drills/`](../exercises/ex-02-typestate/drills/) يفحصها `drills_compile_and_pass` عبر سائق خارجي مملوك للاختبار لمنع التحايل.
   - **مشروع المرحلة وميزانية التخصيص (5 اختبارات):** 4 اختبارات في [`src/milestone.rs`](../exercises/ex-02-typestate/src/milestone.rs) لتوحيد الأنماط كلها في خط نشر وتدقيق متكامل، واختبار تكامل في [`tests/allocation_budgets.rs`](../exercises/ex-02-typestate/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الساخنة.
 

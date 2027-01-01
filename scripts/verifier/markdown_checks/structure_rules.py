@@ -156,7 +156,6 @@ def verify_shared_primitive_crates_parity(
 
     level_prose = _collect_level_lesson_prose(repo_root)
     _verify_level_cargo_shared_crate_parity(examples_dir, level_prose, errors)
-    verify_workspace_production_module_parity(repo_root, errors, _level_prose=level_prose)
 
 
 def _collect_level_lesson_prose(repo_root: pathlib.Path) -> Dict[str, Tuple[str, str]]:

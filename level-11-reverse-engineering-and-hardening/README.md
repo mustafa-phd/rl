@@ -50,17 +50,17 @@
 cargo test --manifest-path examples/Cargo.toml -p level-11-security
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 30 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **30 اختبارًا فاشلًا عمدًا** (19 وحدة و11 تكامل) وتعتمد محليًا على `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing` (مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **31 اختبارًا فاشلًا عمدًا** (19 وحدة و12 تكامل) وتعتمد محليًا على `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing` (مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
   - **12 تمرينًا أساسيًا:**
     - في [`src/symbol_and_vtable.rs`](../exercises/ex-11-hardening/src/symbol_and_vtable.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `recover_stripped_vault_key`) وفي [`src/cgroup.rs`](../exercises/ex-11-hardening/src/cgroup.rs) (`CgroupV2::try_admit`).
     - في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `IsolationPolicy`، `Artifact::verify`، و`parse_traceparent`/`child_traceparent`).
   - **3 اختبارات للنقل الآمن وحصة توقيع `HSM` (درس 11.3)** في [`src/hsm_transport.rs`](../exercises/ex-11-hardening/src/hsm_transport.rs) (`HsmKeyHandle`، `HsmQuotaVault`، `TransportHandshakePolicy`، و`verify_noise_peer_pin`).
   - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها اختبار التكامل `drills_compile_and_pass` في [`exercises/ex-11-hardening/tests/drills.rs`](../exercises/ex-11-hardening/tests/drills.rs) عبر `rustc --edition 2024 -D warnings`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
-  - **9 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` والتصفير أثناء `panic unwind`، وتدقّق `Artifact::verify` و`lookup_policy_flag` و`dispatch_with_secret`.
-  - **اختبار ميزانية التخصيص** في [`exercises/ex-11-hardening/tests/allocation_budgets.rs`](../exercises/ex-11-hardening/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الحرجة (لتكتمل اختبارات التكامل الـ 11 مع `drills_compile_and_pass`).
+  - **10 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` والتصفير أثناء `panic unwind`، وتدقّق `Artifact::verify` و`lookup_policy_flag` و`dispatch_with_secret`.
+  - **اختبار ميزانية التخصيص** في [`exercises/ex-11-hardening/tests/allocation_budgets.rs`](../exercises/ex-11-hardening/tests/allocation_budgets.rs) للتحقّق من التخصيص الصفري على المسارات الحرجة (لتكتمل اختبارات التكامل الـ 12 مع `drills_compile_and_pass`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
@@ -81,7 +81,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 30 (19 وحدة تشمل التمارين الأساسية الـ 12 واختبارات `hsm_transport.rs` الـ 3 واختبارات `milestone.rs` الأربعة، بالإضافة إلى 11 اختبار تكامل تشمل `drills_compile_and_pass` واختبارات `tests/hardening_structural.rs` و`tests/allocation_budgets.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
+- [ ] تجتاز جميع الاختبارات الـ 31 (19 وحدة تشمل التمارين الأساسية الـ 12 واختبارات `hsm_transport.rs` الـ 3 واختبارات `milestone.rs` الأربعة، بالإضافة إلى 12 اختبار تكامل تشمل `drills_compile_and_pass` واختبارات `tests/hardening_structural.rs` و`tests/allocation_budgets.rs`) واختبارات `compile_fail` في `ex-11-hardening`.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-11-hardening/drills/` (`E0423`/`E0308`، `#[repr(C)]` و`unsafe_op_in_unsafe_fn`، `E0515`، `E0382`، و`E0594`).
 - [ ] تحلّل بصمات رموز Rust وتخطيط `vtable` وتفسّر أثر `CFI` و `PIE` على استغلال الثغرات.
 - [ ] تشرح كيف يمنع `array_index_mask_nospec` تسريب الذاكرة عبر التنفيذ التخميني (`Spectre v1`).

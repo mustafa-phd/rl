@@ -217,9 +217,11 @@ def _error_matches_scope(
     if "level-06" in norm_levels and any(hint in prefix for hint in LEVEL06_SHARED_CRATE_HINTS):
         return True
     if prefix in ("exercises/README.md", "examples/README.md"):
-        if any(f"`{crate}`" in err for crate in scoped_crates):
+        if any(f"`{crate}`" in err or f"'{crate}'" in err for crate in scoped_crates):
             return True
-        if "level-06" in norm_levels and any(f"`{hint}`" in err for hint in LEVEL06_SHARED_CRATE_HINTS):
+        if "level-06" in norm_levels and any(
+            f"`{hint}`" in err or f"'{hint}'" in err for hint in LEVEL06_SHARED_CRATE_HINTS
+        ):
             return True
         return False
     if LEVEL_DIR_NUM_RE.match(prefix):
