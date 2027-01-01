@@ -9,19 +9,13 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import ASSERT_MACRO_RE, skip_balanced_delims, split_top_level_commas_paired
 from verifier.core.rust_text_helpers import scan_to_top_level_semi
 from verifier.core.shared_patterns import RUST_IDENT_WORD_RE as _IDENT_RE
-from verifier.rust_audit import (
-    extract_fn_decl_and_body_spans,
-    lex_rust2024_via_audit,
-    symbol_index_via_audit,
-)
-
+from verifier.rust_audit import extract_fn_decl_and_body_spans, lex_rust2024_via_audit, symbol_index_via_audit
 from .helpers.snippet_literal_expr import is_pure_literal_expr as _is_pure_literal_expr
 from .helpers.snippet_reachability import (
     blank_unreachable_body_spans as _blank_unreachable_body_spans,
     check_bool_expr_tautology as _check_bool_expr_tautology,
     compute_fn_mod_paths as _compute_fn_mod_paths,
-    normalize_ws as _normalize_ws,
-    strip_outer_parens as _strip_outer_parens,
+    normalize_ws as _normalize_ws, strip_outer_parens as _strip_outer_parens,
 )
 
 _LET_HEAD_RE = re.compile(r"\blet\s+(?:mut\s+)?([^=;{}]+?)(?::\s*([^=;{}]+))?=")
@@ -48,23 +42,21 @@ _LOCAL_CLOSURE_LET_RE = re.compile(
     r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=\s*(?:async\s+)?(?:move\s+)?\|"
 )
 _STD_PATH_PREFIXES = frozenset({
-    "std", "core", "alloc", "Self", "self", "super", "crate",
-    "Option", "Result", "Vec", "String", "Box", "Arc", "Rc", "Cell", "RefCell",
-    "Duration", "Instant", "ErrorKind", "Ordering", "IpAddr", "Ipv4Addr", "Ipv6Addr",
-    "SocketAddr", "TcpListener", "TcpStream", "UdpSocket", "Path", "PathBuf",
-    "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Cow", "Pin", "PhantomData",
-    "u8", "u16", "u32", "u64", "u128", "usize",
-    "i8", "i16", "i32", "i64", "i128", "isize",
-    "f32", "f64", "bool", "char", "str",
+    "std", "core", "alloc", "Self", "self", "super", "crate", "Option", "Result", "Vec", "String",
+    "Box", "Arc", "Rc", "Cell", "RefCell", "Duration", "Instant", "ErrorKind", "Ordering", "IpAddr",
+    "Ipv4Addr", "Ipv6Addr", "SocketAddr", "TcpListener", "TcpStream", "UdpSocket", "Path", "PathBuf",
+    "HashMap", "HashSet", "BTreeMap", "BTreeSet", "VecDeque", "Cow", "Pin", "PhantomData", "u8",
+    "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
+    "bool", "char", "str",
 })
 _KNOWN_ASSERT_HELPERS = frozenset({"assert_std_snippet_compile_fails"})
 _DELIM_CLOSE = {"(": ")", "[": "]", "{": "}"}
 _RUST_KEYWORDS = frozenset({
-    "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "extern",
-    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
-    "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
-    "unsafe", "use", "where", "while", "Some", "None", "Ok", "Err", "matches", "assert",
-    "assert_eq", "assert_ne", "vec", "format", "println",
+    "as", "async", "await", "break", "const", "continue", "crate", "else", "enum", "extern", "false",
+    "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
+    "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+    "where", "while", "Some", "None", "Ok", "Err", "matches", "assert", "assert_eq", "assert_ne",
+    "vec", "format", "println",
 })
 
 
@@ -81,9 +73,7 @@ _FnKey = Tuple[str, str, int, int]
 
 
 def _check_tautology(
-    macro_name: str,
-    checked_raw: Tuple[str, ...],
-    checked_masked: Tuple[str, ...],
+    macro_name: str, checked_raw: Tuple[str, ...], checked_masked: Tuple[str, ...],
 ) -> Tuple[bool, str]:
     """Return `(is_tautology, reason)` for a parsed assertion macro invocation."""
     if not checked_raw:
@@ -116,10 +106,7 @@ def _blank_comment_spans(raw_text: str, comment_spans: Sequence[object]) -> str:
 
 
 def _extract_assertions(
-    raw_body: str,
-    masked_body: str,
-    *,
-    comments_stripped: bool = False,
+    raw_body: str, masked_body: str, *, comments_stripped: bool = False,
 ) -> List[_ParsedAssertion]:
     """Parse all `assert!`/`assert_eq!`/`assert_ne!` invocations inside a function body."""
     raw_clean = (
@@ -197,19 +184,33 @@ def _find_run_unit_vars(masked_body: str) -> Set[str]:
     return set(_LET_RUN_BIND_RE.findall(masked_body))
 
 
+_MATCHES_MACRO_RE = re.compile(r"^matches\s*!\s*([(\[{])")
+
+
 def _vacuous_run_unit_reason(a: _ParsedAssertion, run_unit_vars: Set[str]) -> Optional[str]:
-    if a.macro_name != "assert_eq" or len(a.checked_args_raw) < 2:
+    is_run = lambda expr: bool(_RUN_CALL_EXPR_RE.fullmatch(expr) or expr in run_unit_vars)
+    if a.macro_name == "assert_eq" and len(a.checked_args_raw) >= 2:
+        lhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[0]))
+        rhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[1]))
+        other = rhs if lhs in ("", "()") else (lhs if rhs in ("", "()") else None)
+        if other is not None and is_run(other):
+            return f"vacuous `::run()` unit comparison `assert_eq!({lhs or '()'}, {rhs or '()'})`"
         return None
-    lhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[0]))
-    rhs = _strip_outer_parens(_normalize_ws(a.checked_args_raw[1]))
-    if lhs in ("", "()"):
-        other = rhs
-    elif rhs in ("", "()"):
-        other = lhs
-    else:
+    if a.macro_name != "assert" or not a.checked_args_raw:
         return None
-    if _RUN_CALL_EXPR_RE.fullmatch(other) or other in run_unit_vars:
-        return f"vacuous `::run()` unit comparison `assert_eq!({lhs or '()'}, {rhs or '()'})`"
+    expr = _strip_outer_parens(_normalize_ws(a.checked_args_raw[0]))
+    if "==" in expr and expr.count("==") == 1:
+        lhs, rhs = (_strip_outer_parens(p.strip()) for p in expr.split("==", 1))
+        other = rhs if lhs in ("", "()") else (lhs if rhs in ("", "()") else None)
+        if other is not None and is_run(other):
+            return f"vacuous `::run()` unit comparison `assert!({expr})`"
+    if (m := _MATCHES_MACRO_RE.match(expr)) is not None:
+        end_after = skip_balanced_delims(expr, m.end() - 1, m.group(1), _DELIM_CLOSE[m.group(1)])
+        if end_after == len(expr):
+            inner = expr[m.end() : end_after - 1]
+            parts = [p[0] for p in split_top_level_commas_paired(inner, inner)]
+            if len(parts) >= 2 and is_run(_strip_outer_parens(parts[0])) and _strip_outer_parens(parts[1]) in ("", "()", "_"):
+                return f"vacuous `::run()` unit match `assert!({expr})`"
     return None
 
 
@@ -463,12 +464,8 @@ def _find_local_closure_only_assertions(
 
 
 def verify_snippet_assertions(
-    crate_rel: str,
-    test_rel: str,
-    test_files_raw: Sequence[str],
-    declared_non_raw_specs: Sequence[str],
-    declared_raw_specs: Sequence[str],
-    errors: List[str],
+    crate_rel: str, test_rel: str, test_files_raw: Sequence[str],
+    declared_non_raw_specs: Sequence[str], declared_raw_specs: Sequence[str], errors: List[str],
 ) -> None:
     """Verify every extracted `SnippetSpec` has a non-trivial behavioral assertion in a test fn."""
     if not declared_non_raw_specs and not declared_raw_specs:

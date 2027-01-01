@@ -632,21 +632,19 @@ pub fn hkdf_extract_and_expand(
     ikm: &[u8; 64],
     context: &[u8],
     ciphertext: &[u8],
-) -> Zeroizing<[u8; 32]> {
+) -> Option<Zeroizing<[u8; 32]>> {
     let mut prk = Zeroizing::new([0u8; 32]);
     let mut okm = Zeroizing::new([0u8; 32]);
 
     // المرحلة 1: HKDF-Extract — PRK = HMAC-SHA256(salt, IKM)
-    let mut extractor = Hmac::<Sha256>::new_from_slice(HYBRID_HKDF_SALT)
-        .expect("fixed HKDF salt is valid");
+    let mut extractor = Hmac::<Sha256>::new_from_slice(HYBRID_HKDF_SALT).ok()?;
     extractor.update(ikm);
     FixedOutput::finalize_into(extractor, (&mut *prk).into());
 
     // المرحلة 2: HKDF-Expand — OKM = HMAC-SHA256(PRK, info || 0x01)
-    let mut expander = Hmac::<Sha256>::new_from_slice(&prk[..])
-        .expect("32-byte PRK is valid");
-    let context_len = u64::try_from(context.len()).expect("context length fits in u64");
-    let ciphertext_len = u64::try_from(ciphertext.len()).expect("ciphertext length fits in u64");
+    let mut expander = Hmac::<Sha256>::new_from_slice(&prk[..]).ok()?;
+    let context_len = u64::try_from(context.len()).ok()?;
+    let ciphertext_len = u64::try_from(ciphertext.len()).ok()?;
     expander.update(&HYBRID_SUITE_ID.to_be_bytes());
     expander.update(&context_len.to_be_bytes());
     expander.update(context);
@@ -655,7 +653,7 @@ pub fn hkdf_extract_and_expand(
     expander.update(&[0x01]);
     FixedOutput::finalize_into(expander, (&mut *okm).into());
 
-    okm
+    Some(okm)
 }
 ```
 

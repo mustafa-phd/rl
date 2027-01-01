@@ -377,8 +377,8 @@ class TestLevel09LexerGuardRegressions(unittest.TestCase):
         self.assertTrue(any("level09-no-unwrap lint" in e for e in errors_body), errors_body)
 
         md_nearmiss = (
-            "```rust\n"
-            "// ❌ documented Near-Miss block starts with marker on first line\n"
+            "```rust,compile_fail\n"
+            "// ❌ documented Near-Miss block marked with explicit compile_fail fence token\n"
             "let _ = Some(1).unwrap();\n"
             "```\n"
         )

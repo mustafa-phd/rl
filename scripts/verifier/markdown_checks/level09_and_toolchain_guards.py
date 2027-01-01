@@ -11,9 +11,8 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 import re
-from typing import Dict, List, Set, Tuple, Optional
+from typing import Dict, List, Sequence, Set, Tuple, Optional
 
-from verifier.concept_manifest import UNWRAP_CALL_RE
 from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.core import (
     CodeBlock,
@@ -50,9 +49,12 @@ _UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&
 _EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
 _FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(verify_program|verify)\s*\(")
 _VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
-_VERIFY_LEN_CHECK_RE = re.compile(r"\.len\s*\(\s*\)")
-_VERIFY_OPCODE_CHECK_RE = re.compile(r"\b(?:decode|match|while|for)\b|\.get\s*\(")
-_UNWRAP_CALL_RE = UNWRAP_CALL_RE
+_VERIFY_LEN_CHECK_RE = re.compile(
+    r"(?:\.len\s*\(\s*\)\s*(?:<=?|>=?)|(?:<=?|>=?)\s*[A-Za-z_][A-Za-z0-9_]*\.len\s*\(\s*\))"
+)
+_VERIFY_OPCODE_CHECK_RE = re.compile(r"\b(?:decode(?:_[A-Za-z0-9_]+)?|match|while|for)\b")
+_VERIFY_SELF_CTOR_RE = re.compile(r"\bSelf\s*[({]")
+_UNWRAP_OR_EXPECT_CALL_RE = re.compile(r"\.\s*(?:unwrap\s*\(\s*\)|expect\s*\()")
 _JWT_SATURATING_SUB_RE = re.compile(
     r"\b(?:[a-z_][a-z0-9_]*\.)?exp\s*\.\s*saturating_sub\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?iat\s*\)"
 )
@@ -70,7 +72,7 @@ _HKDF_ZEROIZE_NEGATION_RE = re.compile(
     r"(?:لا\s+تعرّ?ف|لا\s+توفّ?ر|لا\s+تملك|أما\s+حزمة\s+`?hkdf`?|does\s+not\s+(?:define|have)|has\s+no)",
     re.IGNORECASE,
 )
-_COMPILE_FAIL_HINT_RE = re.compile(r"//\s*❌")
+_EXEMPT_NEGATIVE_INFO_TOKENS = frozenset({"compile_fail", "runtime_fail", "ignore", "no_run"})
 _FN_VALIDATE_LEASE_RE = re.compile(r"\bfn\s+validate_lease\b")
 _CALL_CHECK_BOUNDS_RE = re.compile(r"(?<!fn\s)\bcheck_bounds\s*\(")
 _LEASE_FIVE_GATES = ("Inverted", "Future", "Expired", "Inactive", "TtlCap")
@@ -78,7 +80,9 @@ _STRUCT_KEK_HANDLE_RE = re.compile(r"\bstruct\s+KekHandle\b")
 _PUB_KEK_HANDLE_FIELD_RE = re.compile(
     r"\bpub(?:\s*\([^)]*\))?\s+(?:slot_id|key_version)\s*:(?!:)"
 )
-_CASE_SENSITIVE_APP_PREFIX_RE = re.compile(r'\.\s*strip_prefix\s*\(\s*"application/"\s*\)')
+_CASE_SENSITIVE_APP_PREFIX_RE = re.compile(
+    r'\.\s*strip_prefix\s*\(\s*"application/"\s*,?\s*\)', re.DOTALL
+)
 _ZEROIZE_ON_DROP_IMPL_PROSE_RE = re.compile(r"\bimpl\s+ZeroizeOnDrop\b")
 _ZEROIZE_WIPING_CLAIM_RE = re.compile(
     r"(?:مسح|تصفير|\bwipes?\b|\bzeroizes?\b|\bclears?\b)",
@@ -221,12 +225,8 @@ def _strip_verify_producer_bodies(code: str) -> str:
 
 
 def _is_exempt_negative_block(block: CodeBlock) -> bool:
-    """Return True only for explicit `compile_fail`/`runtime_fail` or leading Near-Miss blocks."""
-    lowered = {tok.lower() for tok in block.info_tokens}
-    if "compile_fail" in lowered or "runtime_fail" in lowered:
-        return True
-    first_non_empty = next((ln.strip() for ln in block.body.splitlines() if ln.strip()), "")
-    return bool(_COMPILE_FAIL_HINT_RE.match(first_non_empty))
+    """Return True only when fence info tokens mark a non-compiled or expected-fail block."""
+    return bool(_EXEMPT_NEGATIVE_INFO_TOKENS.intersection(tok.lower() for tok in block.info_tokens))
 
 
 def _check_hkdf_zeroize_claims(rel: str, lines: Tuple[str, ...], errors: List[str]) -> None:
@@ -323,17 +323,29 @@ def _check_kek_handle_privacy(
             )
 
 
-def _check_typ_case_insensitive(rel: str, block: CodeBlock, errors: List[str]) -> None:
-    """Reject case-sensitive `.strip_prefix(\"application/\")` in Level 9 RFC 9068 snippets."""
-    for raw_line in block.body.splitlines():
-        if raw_line.lstrip().startswith("//"):
-            continue
-        if _CASE_SENSITIVE_APP_PREFIX_RE.search(raw_line):
-            errors.append(
-                f"{rel}:{block.line_no}: level09-typ-case-insensitive lint: strip the optional "
-                '`application/` prefix using ASCII case-insensitive matching per RFC 9068 §2.1'
-            )
-            return
+def _blank_comments_preserve_strings(body: str, comment_spans: Sequence[object]) -> str:
+    """Replace lexed comment spans with spaces while keeping string literals intact."""
+    if not comment_spans:
+        return body
+    chars = list(body)
+    n = len(chars)
+    for cspan in comment_spans:
+        for idx in range(int(getattr(cspan, "start", 0)), min(int(getattr(cspan, "end", 0)), n)):
+            if chars[idx] not in ("\n", "\r"):
+                chars[idx] = " "
+    return "".join(chars)
+
+
+def _check_typ_case_insensitive(
+    rel: str, block: CodeBlock, comment_spans: Sequence[object], errors: List[str]
+) -> None:
+    """Reject case-sensitive `.strip_prefix(\"application/\")` across single/multiline chains."""
+    uncommented = _blank_comments_preserve_strings(block.body, comment_spans)
+    if _CASE_SENSITIVE_APP_PREFIX_RE.search(uncommented):
+        errors.append(
+            f"{rel}:{block.line_no}: level09-typ-case-insensitive lint: strip the optional "
+            '`application/` prefix using ASCII case-insensitive matching per RFC 9068 §2.1'
+        )
 
 
 def verify_level09_security_helper_and_vm_invariants(
@@ -348,10 +360,13 @@ def verify_level09_security_helper_and_vm_invariants(
     parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
     _check_hkdf_zeroize_claims(rel, parsed.lines, errors)
     _check_zeroize_on_drop_prose(rel, parsed, errors)
-    rust_blocks = [
-        (block, lex_rust2024_via_audit(block.body).masked_code)
-        for block in parsed.rust_blocks if not _is_exempt_negative_block(block)
+    lexed_blocks = [
+        (block, lex.masked_code, lex.comment_spans)
+        for block in parsed.rust_blocks
+        if not _is_exempt_negative_block(block)
+        for lex in (lex_rust2024_via_audit(block.body),)
     ]
+    rust_blocks = [(b, masked) for b, masked, _ in lexed_blocks]
     if not rust_blocks:
         return
 
@@ -394,7 +409,7 @@ def verify_level09_security_helper_and_vm_invariants(
                     )
 
     is_level09 = rel.startswith(_L09_DIR_PREFIX)
-    for block, code_only in rust_blocks:
+    for block, code_only, comment_spans in lexed_blocks:
         if _UNGUARDED_BYTECODE_LOOP_RE.search(code_only) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
             code_only
         ):
@@ -403,10 +418,14 @@ def verify_level09_security_helper_and_vm_invariants(
                 "`while ip < code.len() && ip < N` silently skips trailing bytecode without "
                 "explicitly rejecting `code.len() > N`"
             )
+        has_verified_prog = "VerifiedProgram" in code_only
         for match in _FN_VERIFY_PRODUCER_RE.finditer(code_only):
             fn_name = match.group(1)
             fn_body = extract_fn_body(code_only, match.end(), already_masked=True)
-            if _VERIFIED_PROGRAM_CTOR_RE.search(fn_body):
+            constructs_vp = bool(_VERIFIED_PROGRAM_CTOR_RE.search(fn_body)) or (
+                has_verified_prog and bool(_VERIFY_SELF_CTOR_RE.search(fn_body))
+            )
+            if constructs_vp:
                 if not (
                     _VERIFY_LEN_CHECK_RE.search(fn_body)
                     and _VERIFY_OPCODE_CHECK_RE.search(fn_body)
@@ -421,10 +440,10 @@ def verify_level09_security_helper_and_vm_invariants(
                 f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
                 "construction bypasses static verification; obtain it from `verify_program`/`verify`"
             )
-        if is_level09 and _UNWRAP_CALL_RE.search(code_only):
+        if is_level09 and _UNWRAP_OR_EXPECT_CALL_RE.search(code_only):
             errors.append(
-                f"{rel}:{block.line_no}: level09-no-unwrap lint: `.unwrap()` is disallowed in "
-                "non-`compile_fail` Level 9 Rust blocks; propagate errors or use `let ... else`"
+                f"{rel}:{block.line_no}: level09-no-unwrap lint: `.unwrap()` / `.expect(...)` is "
+                "disallowed in compiled Level 9 Rust blocks; propagate errors or use `let ... else`"
             )
         if _JWT_SATURATING_SUB_RE.search(code_only) and not _JWT_IAT_LT_EXP_RE.search(code_only):
             errors.append(
@@ -439,7 +458,7 @@ def verify_level09_security_helper_and_vm_invariants(
                 )
             _check_lease_five_gates(rel, block, code_only, errors)
             _check_kek_handle_privacy(rel, block, code_only, errors)
-            _check_typ_case_insensitive(rel, block, errors)
+            _check_typ_case_insensitive(rel, block, comment_spans, errors)
 
 
 def _skip_optional_generics(code: str, pos: int) -> int:
