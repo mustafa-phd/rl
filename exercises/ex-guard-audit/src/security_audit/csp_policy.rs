@@ -131,7 +131,11 @@ impl CspBlockVisitor<'_> {
         }
     }
 
-    fn format_args_all_validated(&self, fmt_val: &str, fmt_args: &[&Expr]) -> bool {
+    fn format_args_all_validated<'a>(
+        &self,
+        fmt_val: &str,
+        fmt_args: impl IntoIterator<Item = &'a Expr>,
+    ) -> bool {
         let mut named_args: HashMap<String, &Expr> = HashMap::new();
         for arg in fmt_args {
             if let Expr::Assign(ea) = unwrap_expr_parens_groups(arg)
@@ -154,7 +158,11 @@ impl CspBlockVisitor<'_> {
         true
     }
 
-    fn audit_format_call(&mut self, fmt_lit: &syn::LitStr, fmt_args: &[&Expr]) {
+    fn audit_format_call<'a>(
+        &mut self,
+        fmt_lit: &syn::LitStr,
+        fmt_args: impl IntoIterator<Item = &'a Expr>,
+    ) {
         let fmt_val = fmt_lit.value();
         if !is_csp_text(&fmt_val) {
             return;
@@ -201,8 +209,7 @@ impl CspBlockVisitor<'_> {
                         ..
                     })) = args.first()
                     {
-                        let rest: Vec<&Expr> = args.iter().skip(1).collect();
-                        self.audit_format_call(fmt_lit, &rest);
+                        self.audit_format_call(fmt_lit, args.iter().skip(1));
                     }
                 }
                 "write" | "writeln" => {
@@ -221,8 +228,7 @@ impl CspBlockVisitor<'_> {
                                 contains_ascii_case_insensitive(&fmt_val, "nonce-"),
                             );
                         }
-                        let rest: Vec<&Expr> = args.iter().skip(2).collect();
-                        self.audit_format_call(fmt_lit, &rest);
+                        self.audit_format_call(fmt_lit, args.iter().skip(2));
                     }
                 }
                 "concat" => {

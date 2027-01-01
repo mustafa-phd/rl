@@ -144,13 +144,11 @@ fn is_webauthn_creds_ctor_expr(mut expr: &Expr) -> bool {
     let Expr::Path(ep) = call.func.as_ref() else {
         return false;
     };
-    let segs: Vec<_> = ep.path.segments.iter().collect();
-    if segs.len() < 2 {
+    let mut rev = ep.path.segments.iter().rev();
+    let (Some(last), Some(prev)) = (rev.next(), rev.next()) else {
         return false;
-    }
-    let last = ident_to_owned_stripped(&segs[segs.len() - 1].ident);
-    let prev = &segs[segs.len() - 2];
-    if last != "try_new" || !ident_eq_raw(&prev.ident, "KeyedTtlStore") {
+    };
+    if !ident_eq_raw(&last.ident, "try_new") || !ident_eq_raw(&prev.ident, "KeyedTtlStore") {
         return false;
     }
     matches!(prev.arguments, PathArguments::None) || path_is_webauthn_creds_args(&prev.arguments)
@@ -499,12 +497,13 @@ fn check_path_hygiene(
     findings: &mut Vec<SecurityAuditFinding>,
     keyed_ttl_locs: &mut Vec<(usize, usize)>,
 ) {
-    let segs: Vec<_> = p.segments.iter().collect();
-    for (i, seg) in segs.iter().enumerate() {
+    let mut segs = p.segments.iter().peekable();
+    while let Some(seg) = segs.next() {
+        let next_seg = segs.peek().copied();
         with_stripped_ident(&seg.ident, |name| {
             if name == "KeyedTtlStore" {
                 let has_generics = matches!(seg.arguments, PathArguments::AngleBracketed(_));
-                let next_is_ctor = segs.get(i + 1).is_some_and(|n| {
+                let next_is_ctor = next_seg.is_some_and(|n| {
                     with_stripped_ident(&n.ident, |next| KEYED_TTL_CTORS.contains(&next))
                 });
                 if has_generics || next_is_ctor {
@@ -522,7 +521,7 @@ fn check_path_hygiene(
             let is_std_col = UNBOUNDED_STD_COLLECTIONS.contains(&name);
             let is_alias = col_aliases.contains(name);
             if is_std_col
-                && (matches!(seg.arguments, PathArguments::AngleBracketed(_)) || i + 1 < segs.len())
+                && (matches!(seg.arguments, PathArguments::AngleBracketed(_)) || next_seg.is_some())
             {
                 push_finding(
                     findings,

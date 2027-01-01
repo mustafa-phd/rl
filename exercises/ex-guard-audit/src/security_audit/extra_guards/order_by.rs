@@ -1,7 +1,7 @@
 //! فحص استيفاء `ORDER BY` الديناميكي داخل `format!` و`format_args!` و`write!` و`writeln!` (مع `concat!` والتعليقات المضمّنة).
 
+use super::order_by_scan::contains_order_by_ws;
 pub(super) use super::order_by_scan::format_macro_has_order_by_interpolation;
-use super::order_by_scan::{collect_concat_literals_cursor, contains_order_by_ws};
 pub(super) use crate::security::format_macro::macro_is_format;
 pub(super) use ex_ast_core::index::collect_full_path_use_aliases;
 
@@ -14,7 +14,7 @@ use ex_ast_core::shared::{
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
 
-use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::{SecurityAuditFinding, collect_concat_literals_cursor};
 
 fn is_screaming_const_ident(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_uppercase())

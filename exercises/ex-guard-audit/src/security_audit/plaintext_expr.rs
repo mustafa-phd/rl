@@ -4,11 +4,11 @@ use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_i
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, ExprLit, GenericArgument, Lit, Type};
 
-use super::SecurityAuditFinding;
 use super::plaintext_and_ssrf::{
     SsrfState, check_format_macro, expr_is_digest_field_or_var, expr_is_secret_var,
-    is_plaintext_digest_literal, is_plaintext_len_prefixed_key, path_last, push,
+    is_plaintext_digest_literal, is_plaintext_len_prefixed_key, push,
 };
+use super::{SecurityAuditFinding, path_last};
 
 pub(super) fn emit_ssrf_findings(s: &SsrfState, out: &mut Vec<SecurityAuditFinding>) {
     let flags = format!(

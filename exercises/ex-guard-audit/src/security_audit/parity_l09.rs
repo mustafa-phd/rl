@@ -9,7 +9,7 @@ use ex_ast_core::shared::{
 use quote::ToTokens;
 use syn::{Expr, FnArg, GenericArgument, Pat, PathArguments, ReturnType, Type};
 
-use super::SecurityAuditFinding;
+use super::{SecurityAuditFinding, path_last};
 
 const AUDIT: &str = "parity_and_bounds";
 
@@ -27,10 +27,6 @@ fn push(
         item_name: item_name.into(),
         detail: detail.into(),
     });
-}
-
-fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
 }
 
 pub(super) fn check_l09_vm_indexing(

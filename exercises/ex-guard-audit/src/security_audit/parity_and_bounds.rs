@@ -7,11 +7,11 @@ use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, with_stripped_i
 use quote::ToTokens;
 use syn::{BinOp, Expr, GenericParam, Item, TypeParamBound, Visibility};
 
-use super::SecurityAuditFinding;
 use super::parity_l09::{
     check_fn_sig_parity, check_l09_impl_methods, check_l09_vm_indexing,
     check_token_primitives_passthrough,
 };
+use super::{SecurityAuditFinding, path_last};
 
 const AUDIT: &str = "parity_and_bounds";
 
@@ -29,10 +29,6 @@ fn push(
         item_name: item_name.into(),
         detail: detail.into(),
     });
-}
-
-fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
 }
 
 fn is_single_ident(expr: &Expr, target: &str) -> bool {

@@ -14,7 +14,8 @@ use ex_ast_core::shared::{
 use syn::{Block, Expr, ImplItem, Item, Lit, Pat, Stmt, Type};
 
 use super::super::{
-    SecurityAuditFinding, contains_ascii_case_insensitive, impl_is_from_request_parts, visit_impls,
+    SecurityAuditFinding, collect_concat_literals_cursor, contains_ascii_case_insensitive,
+    impl_is_from_request_parts, visit_impls,
 };
 
 const RAW_IDENTITY_HEADERS: &[&str] = &["x-user-id", "x-tenant-id", "x-role"];
@@ -31,36 +32,6 @@ fn match_raw_headers_in_str(text: &str, out: &mut HashSet<&'static str>) {
     for &hdr in RAW_IDENTITY_HEADERS {
         if contains_ascii_case_insensitive(text, hdr) {
             out.insert(hdr);
-        }
-    }
-}
-
-fn collect_concat_literals_cursor(mut cursor: syn::buffer::Cursor<'_>, out: &mut String) {
-    while !cursor.eof() {
-        if let Some((lit, next)) = cursor.literal() {
-            if let Ok(ls) = syn::parse2::<syn::LitStr>(proc_macro2::TokenTree::Literal(lit).into())
-            {
-                out.push_str(&ls.value());
-            }
-            cursor = next;
-        } else if let Some((id, next)) = cursor.ident() {
-            if id == "concat"
-                && let Some((p, after_bang)) = next.punct()
-                && p.as_char() == '!'
-                && let Some((inner, _, _, after_group)) = after_bang.any_group()
-            {
-                collect_concat_literals_cursor(inner, out);
-                cursor = after_group;
-                continue;
-            }
-            cursor = next;
-        } else if let Some((inner, _, _, next)) = cursor.any_group() {
-            collect_concat_literals_cursor(inner, out);
-            cursor = next;
-        } else if let Some((_, next)) = cursor.token_tree() {
-            cursor = next;
-        } else {
-            break;
         }
     }
 }

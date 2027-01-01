@@ -10,12 +10,12 @@ use syn::{
     Visibility,
 };
 
-use super::SecurityAuditFinding;
 use super::plaintext_expr::{emit_ssrf_findings, inspect_plaintext_expr};
 use super::preauth_and_ssrf::{
     check_h2_downgrade_fn, check_preauth_error_items, check_rebac_check_access,
     collect_heap_aliases, is_test_only_event,
 };
+use super::{SecurityAuditFinding, path_last};
 
 const AUDIT: &str = "plaintext_and_ssrf";
 
@@ -35,16 +35,20 @@ pub(super) fn push(
     });
 }
 
-pub(super) fn path_last(path: &syn::Path) -> Option<&syn::Ident> {
-    path.segments.last().map(|s| &s.ident)
-}
-
 pub(super) fn is_plaintext_len_prefixed_key(s: &str) -> bool {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() < 6 {
-        return false;
-    }
-    for w in parts.windows(6) {
+    let mut w = [""; 6];
+    let mut filled = 0usize;
+    for part in s.split(':') {
+        if filled < 6 {
+            w[filled] = part;
+            filled += 1;
+            if filled < 6 {
+                continue;
+            }
+        } else {
+            w.copy_within(1..6, 0);
+            w[5] = part;
+        }
         if !w[0].is_empty()
             && w[0].bytes().all(|b| b.is_ascii_digit())
             && matches!(w[1], "sk_live" | "sk_test")

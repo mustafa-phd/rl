@@ -161,10 +161,13 @@ fn is_instant_now_call(expr: &Expr) -> bool {
         Expr::Group(g) => is_instant_now_call(&g.expr),
         Expr::Call(c) => {
             if let Expr::Path(ep) = c.func.as_ref() {
-                let segs: Vec<_> = ep.path.segments.iter().collect();
-                segs.len() >= 2
-                    && ident_eq_raw(&segs[segs.len() - 2].ident, "Instant")
-                    && ident_eq_raw(&segs[segs.len() - 1].ident, "now")
+                let mut rev = ep.path.segments.iter().rev();
+                matches!(
+                    (rev.next(), rev.next()),
+                    (Some(last), Some(prev))
+                        if ident_eq_raw(&prev.ident, "Instant")
+                            && ident_eq_raw(&last.ident, "now")
+                )
             } else {
                 false
             }
