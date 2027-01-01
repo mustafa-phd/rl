@@ -2,7 +2,7 @@
 
 فوق طبقة النقل تعيش طبقة التطبيق التي يتعامل معها المستخدم يوميًا: تطوّر **بروتوكول نقل النص الفائق (`HTTP`)** من تأطير نصي بسيط (`HTTP/1.1`) إلى إطارات ثنائية متعددة التدفقات (`HTTP/2`) ثم فوق بروتوكول النقل السريع المشفّر `QUIC` (`HTTP/3`)، وأمام خوادمك يقف **الوسيط العكسي (`Reverse Proxy`)** و**موازن الأحمال (`Load Balancer`)** لتطهير الترويسات وتوزيع الحمل وعزل العقد المتعثرة.
 
-**خريطة الدرس:** فحص `Content-Length` وفق RFC 9110 في 8 أسطر ← بروتوكول `HTTP/1.1` وتهريب `CL.TE / TE.CL` ← `HTTP/2` (`HPACK` وصدّ Rapid Reset) و`HTTP/3` فوق `QUIC` (`QPACK`) ← الوسيط العكسي وتحصين ترويسات القفزة الواحدة (Hop-by-Hop) وحدود `Forwarded` ← موازنة الطبقة الرابعة (`L4/DSR`) مقابل الطبقة السابعة وخوارزمية `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** فحص `Content-Length` وفق RFC 9110 في 8 أسطر ← بروتوكول `HTTP/1.1` وتهريب `CL.TE / TE.CL` ← `HTTP/2` (`HPACK` وصدّ Rapid Reset) و`HTTP/3` فوق `QUIC` (`QPACK`) ← الوسيط العكسي وتحصين ترويسات القفزة الواحدة (Hop-by-Hop) وحدود `Forwarded` ← موازنة الطبقة الرابعة (`L4/DSR`) مقابل الطبقة السابعة وخوارزمية `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← ملحق التحصين الإنتاجي (وحارس `Rapid Reset`).
 
 ## البوابة الأولى: فرض قاعدة `1*DIGIT` على `Content-Length` (`RFC 9110`)
 
@@ -60,88 +60,29 @@ println!("clean={clean_ows:?} vtab_digits={vtab_is_digits}");
 
 ## 2. `HTTP/2`: الإطارات الثنائية، ضغط `HPACK`، وصدّ هجوم `Rapid Reset`
 
-**المشكلة:** حلّ `HTTP/2` حجب التطبيق بتعدد التدفقات و**ضغط الترويسات (`HPACK`)**، لكنه بقي عرضة لهجوم **إعادة التعيين السريع (`Rapid Reset`)** حيث يفتح المهاجم تدفقًا ثم يلغيه فورًا بإطار إعادة تعيين التدفق (`RST_STREAM`) ليتحايل على سقف التدفقات المتزامنة. وفي التنفيذ البرمجي لحارس الاتصال تنشأ ثلاثة أخطاء خفية لا تقل خطورة:
-1. اشتقاق `Clone` على حارس الاتصال يُضاعف ميزانية التدفقات والإلغاءات لاتصال واحد.
-2. الاعتماد على أزواج يدوية (`open` ثم `complete`) يُسرّب فتحات التدفق عند أي عودة مبكرة بعامل `?` أو ذعر (`panic!`).
-3. طرح طوابع زمنية خام (`now_sec`) دون ساعة رتيبة يسمح لتراجع ساعة النظام (`Clock Rollback`) بإطالة نافذة الإلغاء أو تصفيرها.
+**المشكلة:** حلّ `HTTP/2` حجب التطبيق في `HTTP/1.1` بتقسيم الاتصال إلى إطارات ثنائية متداخلة على تدفقات متزامنة مع **ضغط الترويسات (`HPACK`)**، لكنه بقي عرضة لهجوم **إعادة التعيين السريع (`Rapid Reset`)** حيث يفتح المهاجم تدفقًا ثم يلغيه فورًا بإطار إعادة تعيين التدفق (`RST_STREAM`) ليتحايل على سقف التدفقات المتزامنة ويُنهك الخادم بالمعالجة المتكررة.
 
-**التشبيه:** يشبه `Rapid Reset` شخصًا يطلب وجبة ثم يلغيها في الثانية نفسها مئة ألف مرة: عدد الطاولات المشغولة يبقى صفرًا، لكن المطبخ ينهار من ضغط التحضير والإلغاء. ولحماية المطبخ نصدر بطاقة طاولة غير قابلة للاستنساخ (`!Clone`) تُعاد تلقائيًا للصندوق بمجرد مغادرة الزبون — حتى لو غادر فجأة — ونراقب عدد الإلغاءات بساعة لا تعود للخلف أبدًا.
+**التشبيه:** يشبه `Rapid Reset` شخصًا يطلب وجبة ثم يلغيها في الثانية نفسها مئة ألف مرة: عدد الطاولات المشغولة يبقى صفرًا، لكن المطبخ ينهار من ضغط التحضير والإلغاء.
 
-**أين ينكسر التشبيه:** نطبّق ذلك في Rust بثلاث آليات متكاملة بصفر تخصيص على الكومة:
-- **حارس اتصال فريد (`!Clone`):** يحتفظ `Http2ResetGuard` في [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) بعدّاد التدفقات النشطة داخل `Cell<u32>`، فيتيح فتح عدة تدفقات متزامنة عبر مرجع مشترك `&self` دون السماح باستنساخ ميزانية الاتصال.
-- **تصريح ملكية مرتبط بعمر الكائن (`Http2StreamGuard<'a>`):** في الملف المرجعي نفسه [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs)، يكون غير قابل للاستنساخ (`!Clone`) ويطبّق `Drop` لإنقاص العدّاد تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو فكّ المكدّس عند الذعر، مع دالة مستهلِكة بالقيمة `reset(self, now_sec)` تحرّر الفتحة مرة واحدة فقط وتمنع الإنقاص المزدوج.
-- **علامة مائية رتيبة (`MonotonicWatermark`):** تُثبّت أي طابع زمني متراجع عند أعلى ثانية مرصودة (`max(last_seen, now_sec)`)، فيظل عدّاد `RST_STREAM` حصينًا ويطلق إطار **`GOAWAY`** فور تجاوز السقف.
-
-نبدأ ببنية حارس الاتصال `ConnResetGuard` وتصريح الملكية `StreamPermit<'a>` غير القابل للاستنساخ، مع `Drop` الذي يُنقص العدّاد تلقائيًا عند خروج التدفق، ونافذة زمنية رتيبة (`window_start` و`window_secs`) تُصفّر عدّاد الإلغاءات عند انقضاء النافذة وتصمد أمام تراجع الساعة والفيض عبر `saturating_add(1)`:
+**أين ينكسر التشبيه:** لا يكفي تقييد عدد التدفقات المفتوحة في اللحظة الواحدة (`MAX_CONCURRENT_STREAMS`)، بل يجب أيضًا فرض سقف زمني لإطارات `RST_STREAM` داخل نافذة متجددة؛ وفور تجاوز السقف يُغلق الخادم الاتصال بإطار **`GOAWAY`** مع رمز `ENHANCE_YOUR_CALM`.
 
 ```rust
-use std::cell::Cell;
-struct ConnResetGuard {
-    max_streams: u32,
-    active: Cell<u32>,
-    max_resets: u32,
-    window_secs: u64,
-    last_sec: Cell<u64>,
-    window_start: Cell<Option<u64>>,
-    resets: Cell<u32>,
+fn exceeds_rapid_reset_budget(resets_in_window: u32, max_resets: u32) -> bool {
+    resets_in_window > max_resets
 }
-struct StreamPermit<'a> {
-    guard: &'a ConnResetGuard,
-    released: bool,
-}
-impl ConnResetGuard {
-    fn open(&self) -> Option<StreamPermit<'_>> {
-        let cur = self.active.get();
-        if cur >= self.max_streams {
-            return None;
-        }
-        self.active.set(cur + 1);
-        Some(StreamPermit { guard: self, released: false })
-    }
-}
-impl StreamPermit<'_> {
-    fn reset(mut self, raw_now_sec: u64) -> bool {
-        self.released = true;
-        self.guard.active.set(self.guard.active.get().saturating_sub(1));
-        let now = self.guard.last_sec.get().max(raw_now_sec);
-        self.guard.last_sec.set(now);
-        let start = self.guard.window_start.get();
-        if start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs) {
-            self.guard.window_start.set(Some(now));
-            self.guard.resets.set(0);
-        }
-        let count = self.guard.resets.get().saturating_add(1);
-        self.guard.resets.set(count);
-        count > self.guard.max_resets
-    }
-}
-impl Drop for StreamPermit<'_> {
-    fn drop(&mut self) {
-        if !self.released {
-            self.guard.active.set(self.guard.active.get().saturating_sub(1));
-        }
-    }
-}
-let guard = ConnResetGuard {
-    max_streams: 2, active: Cell::new(0), max_resets: 1, window_secs: 10,
-    last_sec: Cell::new(0), window_start: Cell::new(None), resets: Cell::new(0),
-};
-let first = guard.open().unwrap();
-let second = guard.open().unwrap();
-drop(first); // يفرّغ Drop الفتحة تلقائيًا
-let goaway_1 = second.reset(100);
-let goaway_2 = guard.open().unwrap().reset(50); // تراجع الساعة يُثبّت عند 100 ولا يصفّر النافذة
-let goaway_next_win = guard.open().unwrap().reset(110); // انقضاء window_secs يفتح نافذة جديدة
-println!("active={} g1={goaway_1} g2={goaway_2} next={goaway_next_win}", guard.active.get());
-// active=0 g1=false g2=true next=false
+
+let normal_cancel = exceeds_rapid_reset_budget(3, 10);
+let flood_cancel = exceeds_rapid_reset_budget(11, 10);
+println!("normal_goaway={normal_cancel} flood_goaway={flood_cancel}");
+// normal_goaway=false flood_goaway=true
 ```
 
-**لماذا يمنع تخصيص الموارد المرتبط بعمر الكائن (`RAII`) مع `!Clone` ونافذة `MonotonicWatermark` التسريب والالتفاف معًا؟**
-لأن ربط فتحة التدفق بدورة حياة `StreamPermit` يجعل نسيان الإغلاق أو التسريب عند `?` أو الذعر مستحيلًا، وضبط `self.released = true` داخل `reset(self, ...)` يمنع الإنقاص المزدوج عند انتهاء الدالة.
+**لماذا نراقب معدل إطارات `RST_STREAM` إلى جانب سقف التدفقات المتزامنة؟**
+الإلغاء العرضي من متصفح عادي (`normal_cancel`) يظل داخل الميزانية المسموحة دون قطع الجلسة، أما تجاوز سقف الإلغاءات داخل النافذة الزمنية (`flood_cancel`) فيُطلق `GOAWAY` فورًا قبل استنزاف وحدة المعالجة.
 
-وفي الوقت نفسه، يُثبّت `now` (المحسوب عبر `last_sec.get().max(raw_now_sec)`) أي تراجع في الساعة عند أعلى ثانية مرصودة كي لا يتمكّن المهاجم من تصفير `resets` قبل بلوغ `self.guard.window_secs`، بينما يعالج التعبير `start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs)` فتح النافذة الأولى (`None`) أو انقضاء النافذة الحالية ليبدأ عدّادًا جديدًا بأمان مع `saturating_add(1)` لمنع فيض العدّاد.
+ولرؤية التنفيذ الإنتاجي الكامل الذي يمنع استنساخ الميزانية (`!Clone`) وتسرّب فتحات التدفق عبر تخصيص الموارد المرتبط بعمر الكائن (`RAII` و`Drop`) وتراجع الساعة (`MonotonicWatermark`)، راجع القسم الاختياري `ConnResetGuard` في **ملحق التحصين الإنتاجي** آخر الدرس.
 
-ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
+كما يمكنك مراجعة التنفيذ المرجعي الكامل في [`examples/level-20-network-edge/src/http_edge/h2_reset.rs`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs).
 
 ---
 
@@ -389,5 +330,79 @@ println!(
 - **صدّ `HTTP/2 Rapid Reset`:** حدّد `MAX_CONCURRENT_STREAMS` (مثل `100`–`256`) وطبّق سقفًا لإطارات `RST_STREAM` وإطارات التحكم غير المنتجة، مع إنهاء الاتصال بـ `ENHANCE_YOUR_CALM`.
 - **تقييد `Forwarded` و`Hop-by-Hop`:** جرّد ترويسات القفزة الواحدة القياسية قبل حقن الترويسات الأمنية، وامنع رموز `Connection` غير الموثوقة من حذف أي ترويسة محمية، واحتفظ بقائمة نطاقات التوجيه بين النطاقات بلا فئات (`CIDR`) صريحة للوسطاء الموثوقين فقط.
 - **توازن وتصريف آمن:** اربط `Graceful Draining` بإشارة `SIGTERM` وأرسل `Connection: close` أو `GOAWAY` لإنهاء الجلسات بهدوء دون أخطاء `502`.
+
+### تحصين إنتاجي (اختياري): حارس `Rapid Reset` بملكية `RAII` ونافذة زمنية رتيبة (`ConnResetGuard`)
+
+عند بناء حارس `HTTP/2 Rapid Reset` للإنتاج (امتدادًا لميكانيكا القسم 2)، تنشأ ثلاثة أخطاء خفية نغلقها في Rust بصفر تخصيص على الكومة. أوّلها حارس اتصال فريد (`!Clone`): يحتفظ `ConnResetGuard` بعدّاد التدفقات النشطة داخل `Cell<u32>`، فيتيح فتح تدفقات متزامنة عبر `&self` دون السماح باستنساخ ميزانية الاتصال ومضاعفتها.
+
+وثانيها تصريح ملكية مرتبط بعمر الكائن (`StreamPermit<'a>`): غير قابل للاستنساخ ويطبّق `Drop` لتحرير الفتحة تلقائيًا عند الخروج الطبيعي أو العودة المبكرة بـ `?` أو الذعر، بينما تستهلكه `reset(self, raw_now_sec)` بالقيمة وتضبط `self.released = true` لمنع الإنقاص المزدوج.
+
+وثالثها نافذة زمنية رتيبة (`MonotonicWatermark`): تُثبّت أي تراجع في ساعة النظام عند أعلى ثانية مرصودة (`last_sec.get().max(raw_now_sec)`) كي لا يستطيع المهاجم تصفير عدّاد `RST_STREAM` قبل انقضاء `window_secs`.
+
+```rust
+use std::cell::Cell;
+struct ConnResetGuard {
+    max_streams: u32,
+    active: Cell<u32>,
+    max_resets: u32,
+    window_secs: u64,
+    last_sec: Cell<u64>,
+    window_start: Cell<Option<u64>>,
+    resets: Cell<u32>,
+}
+struct StreamPermit<'a> {
+    guard: &'a ConnResetGuard,
+    released: bool,
+}
+impl ConnResetGuard {
+    fn open(&self) -> Option<StreamPermit<'_>> {
+        let cur = self.active.get();
+        if cur >= self.max_streams {
+            return None;
+        }
+        self.active.set(cur + 1);
+        Some(StreamPermit { guard: self, released: false })
+    }
+}
+impl StreamPermit<'_> {
+    fn reset(mut self, raw_now_sec: u64) -> bool {
+        self.released = true;
+        self.guard.active.set(self.guard.active.get().saturating_sub(1));
+        let now = self.guard.last_sec.get().max(raw_now_sec);
+        self.guard.last_sec.set(now);
+        let start = self.guard.window_start.get();
+        if start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs) {
+            self.guard.window_start.set(Some(now));
+            self.guard.resets.set(0);
+        }
+        let count = self.guard.resets.get().saturating_add(1);
+        self.guard.resets.set(count);
+        count > self.guard.max_resets
+    }
+}
+impl Drop for StreamPermit<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            self.guard.active.set(self.guard.active.get().saturating_sub(1));
+        }
+    }
+}
+let guard = ConnResetGuard {
+    max_streams: 2, active: Cell::new(0), max_resets: 1, window_secs: 10,
+    last_sec: Cell::new(0), window_start: Cell::new(None), resets: Cell::new(0),
+};
+let first = guard.open().unwrap();
+let second = guard.open().unwrap();
+drop(first); // يفرّغ Drop الفتحة تلقائيًا
+let goaway_1 = second.reset(100);
+let goaway_2 = guard.open().unwrap().reset(50); // تراجع الساعة يُثبّت عند 100 ولا يصفّر النافذة
+let goaway_next_win = guard.open().unwrap().reset(110); // انقضاء window_secs يفتح نافذة جديدة
+println!("active={} g1={goaway_1} g2={goaway_2} next={goaway_next_win}", guard.active.get());
+// active=0 g1=false g2=true next=false
+```
+
+يعالج التعبير `start.is_none_or(|win| now.saturating_sub(win) >= self.guard.window_secs)` فتح النافذة الأولى (`None`) أو انقضاء النافذة الحالية ليبدأ عدّادًا جديدًا بأمان مع `saturating_add(1)` لمنع فيض العدّاد.
+
+ويطبّق [`Http2ResetGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) و[`Http2StreamGuard`](../examples/level-20-network-edge/src/http_edge/h2_reset.rs) هذا التصميم الكامل مع [`MonotonicWatermark`](../examples/ttl-store/src/clock.rs) بصفر تخصيص على الكومة في جميع مسارات الفتح والإسقاط وإعادة التعيين.
 
 **المصادر:** [RFC 9110 (HTTP Semantics)](https://datatracker.ietf.org/doc/html/rfc9110)، [RFC 9112 (HTTP/1.1)](https://datatracker.ietf.org/doc/html/rfc9112)، [RFC 9113 (HTTP/2)](https://datatracker.ietf.org/doc/html/rfc9113)، [RFC 9114 (HTTP/3)](https://datatracker.ietf.org/doc/html/rfc9114)، [RFC 7239 (Forwarded)](https://datatracker.ietf.org/doc/html/rfc7239) | **السابق:** [20.3 بروتوكولات النقل الحديثة](03-transport-tcp-udp-and-quic.md) | **التالي:** [20.5 أمان طبقة النقل والتشفير ما بعد الكمّي والأنفاق المشفّرة](05-tls-pqc-and-tunnels.md) | **الدليل:** [دليل المستوى](./README.md)
