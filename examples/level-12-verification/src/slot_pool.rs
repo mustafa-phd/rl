@@ -1,14 +1,15 @@
-//! حوض خانات بشريحة كومة متصلة واحدة (`SlabStorage` / `SlotPool`) ومقبض فهرس خطّي حصري (`SlotIndex`)
-//! ومقبض استئجار تلقائي ملموس (`FrameLease`) دون كائنات سمات (`dyn`) وبنسخ حمولة وحيد.
+//! حوض خانات آمن تمامًا يخصّص مسبقًا مقابض [`Box<FrameSlot>`] مملوكة (`SlotPool`)
+//! ومقبض استئجار تلقائي ملموس (`FrameLease`) دون كائنات سمات (`dyn`) ودون أي `unsafe`
+//! وبنسخ حمولة وحيد.
 //!
-//! يخصص [`SlabStorage`] شريحة متصلة واحدة `Box<[UnsafeCell<FrameSlot>]>` عند بدء التشغيل
-//! بحمولة مضمّنة `[u8; MAX_PAYLOAD_LEN]` داخل كل خانة بدل التغليف المزدوج (`2 * N` تخصيصات)
-//! وبدل تغليف كل خانة بـ `Mutex`، بينما يحمل [`RingQueue`](crate::queue::RingQueue) فهارس
-//! [`SlotIndex`] خطّية (4 بايتات، ليست `Copy` ولا `Clone`) وتنسخ المهام المنتِجة حمولاتها مرةً
-//! واحدةً خارج قفل قائمة الخانات الحرة وقفل الطابور الحلقي، ثم يستعير [`FrameLease`] الخانة
-//! مباشرةً للقراءة فقط دون نسخة ثانية ودون `worker_scratch` أو تخصيص كومة احتياطي.
+//! يخصّص [`SlotPool::new`] عدد `slot_count` من الخانات المملوكة `Box<FrameSlot>` مرةً واحدةً
+//! عند بدء التشغيل بحمولة مضمّنة `[u8; MAX_PAYLOAD_LEN]` داخل كل خانة بدل التغليف المزدوج
+//! (`2 * N` تخصيصات) وبدل تغليف كل خانة بـ `Mutex`، بينما يحمل
+//! [`RingQueue`](crate::queue::RingQueue) مقابض `Box<FrameSlot>` مباشرةً (8 بايتات، ملكية
+//! حصرية يفرضها مدقّق الاستعارة وقت الترجمة) وتنسخ المهام المنتِجة حمولاتها مرةً واحدةً خارج قفل
+//! قائمة الخانات الحرة وقفل الطابور الحلقي، ثم يمتلك [`FrameLease`] الخانة مباشرةً للقراءة فقط
+//! بصفر نسخ إضافية وبصفر تخصيصات كومة في المسار الساخن.
 
-use std::cell::UnsafeCell;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -51,112 +52,38 @@ impl FrameSlot {
     }
 }
 
-/// فهرس خانة مضغوط (4 بايتات) يُنقل بالملكية الخطّية الحصرية (ليس `Copy` ولا `Clone`)
-/// لعنونة خانة محددة داخل [`SlabStorage`] ونقلها عبر `RingQueue` وقائمة الخانات الحرة.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct SlotIndex(u32);
-
-impl SlotIndex {
-    fn new(index: usize) -> Self {
-        Self(index as u32)
-    }
-
-    fn as_usize(&self) -> usize {
-        self.0 as usize
-    }
-}
-
-/// مخزن شريحة متصلة واحدة (`Box<[UnsafeCell<FrameSlot>]>`) يخصص جميع الخانات `N + 1`
-/// في تخصيص كومة متصل واحد عند بدء التشغيل بدل `2 * (N + 1)` تخصيصات متفرقة،
-/// ويعتمد على الملكية الخطّية الحصرية لـ [`SlotIndex`] لإلغاء أقفال الخانات الفردية
-/// والنسخة الثانية للحمولة.
-pub(crate) struct SlabStorage {
-    slots: Box<[UnsafeCell<FrameSlot>]>,
-}
-
-// SAFETY: `FrameSlot` is `Send + Sync` (pure POD fields: `FrameKind`, `u32`, `usize`, `[u8; 1024]`).
-// `SlabStorage` never yields `&mut FrameSlot` or `&FrameSlot` without borrowing a unique linear
-// `SlotIndex` token (`!Copy`, `!Clone`) minted once per slot index in `SlotPool::new`. Every
-// cross-thread handoff of a `SlotIndex` passes through `state: Mutex<PoolState>` or
-// `queue: Mutex<RingQueue<SlotIndex, N>>`, establishing release-acquire happens-before ordering
-// between producer writes (`with_slot_mut`), worker reads (`slot_ref`), and subsequent reuse.
-#[allow(unsafe_code)]
-unsafe impl Sync for SlabStorage {}
-
-impl SlabStorage {
-    /// تخصيص شريحة متصلة واحدة تتسع لـ `slot_count` خانة.
-    pub(crate) fn new(slot_count: usize) -> Self {
-        assert!(
-            slot_count <= u32::MAX as usize,
-            "SlabStorage slot_count exceeds u32::MAX"
-        );
-        let mut slots = Vec::with_capacity(slot_count);
-        for _ in 0..slot_count {
-            slots.push(UnsafeCell::new(FrameSlot::empty()));
-        }
-        Self {
-            slots: slots.into_boxed_slice(),
-        }
-    }
-
-    /// تنفيذ كتابة حصرية على الخانة المعنونة بـ `slot` دون حيازة أي قفل عام للقائمة أو الطابور.
-    #[allow(unsafe_code)]
-    fn with_slot_mut<F>(&self, slot: &mut SlotIndex, fill: F)
-    where
-        F: FnOnce(&mut FrameSlot),
-    {
-        if let Some(cell) = self.slots.get(slot.as_usize()) {
-            // SAFETY: `SlotIndex` is linear (`!Copy`, `!Clone`) and minted once per index `< slots.len()`;
-            // holding `&mut SlotIndex` acquired via `free_slots` Mutex guarantees exclusive, synchronized access.
-            let slot_mut = unsafe { &mut *cell.get() };
-            fill(slot_mut);
-        }
-    }
-
-    /// استعارة الخانة المعنونة بـ `slot` للقراءة فقط مباشرةً من الشريحة المتصلة بصفر نسخ.
-    #[allow(unsafe_code)]
-    fn slot_ref(&self, slot: &SlotIndex) -> Option<&FrameSlot> {
-        let cell = self.slots.get(slot.as_usize())?;
-        // SAFETY: `FrameLease` owns the unique linear `SlotIndex` transferred through `RingQueue` Mutex
-        // (release-acquire), so no writer can touch this in-bounds slot concurrently while `&FrameSlot` lives.
-        Some(unsafe { &*cell.get() })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.slots.len()
-    }
-}
-
 /// الحالة المتزامنة الموحّدة لحوض الخانات وسعة الطابور داخل قفل واحد لمنع أي نافذة
-/// حجز عابرة بين `reserved_len` وقائمة الفهارس الحرة `free_slots`.
+/// حجز عابرة بين `reserved_len` وقائمة الخانات الحرة `free_slots`، مع سقف `max_slots`
+/// يضمن عدم نمو قائمة الخانات الحرة فوق سعتها المخصَّصة عند إعادة أي خانة زائدة.
 pub(crate) struct PoolState {
-    free_slots: Vec<SlotIndex>,
+    // كل خانة مخصَّصة مسبقًا داخل `Box<FrameSlot>` ليُنقَل مؤشرها (8 بايتات) عبر `RingQueue` و`FrameLease`
+    // بصفر تخصيص وبلا نسخ 1 KiB عند السحب والإعادة.
+    #[allow(clippy::vec_box)]
+    free_slots: Vec<Box<FrameSlot>>,
+    max_slots: usize,
     reserved_len: usize,
     queue_capacity: usize,
 }
 
-/// حوض الخانات الملموس (غير مقيّد بـ `const N`) الذي يملك الشريحة المتصلة وحالة الفهارس
-/// وسعة الطابور الموحّدة وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
-/// دون أي `Arc<dyn SlotReleaser>` ودون `worker_scratch` أو نسخ ثانٍ للحمولة.
+/// حوض الخانات الملموس (غير مقيّد بـ `const N`) الذي يملك الخانات المملوكة المخصَّصة مسبقًا
+/// وحالة السعة الموحّدة وإشعار توفر السعة، ليحمل [`FrameLease`] مقبضًا ملموسًا `Arc<SlotPool>`
+/// مع `Option<Box<FrameSlot>>` بحجم `16` بايتًا دون أي `dyn` ودون أي `unsafe`.
 pub(crate) struct SlotPool {
-    slab: SlabStorage,
     state: Mutex<PoolState>,
     space_available: Notify,
 }
 
 impl SlotPool {
-    /// إنشاء حوض خانات بشريحة متصلة واحدة لـ `slot_count` خانة وسقف حجز `queue_capacity`.
+    /// إنشاء حوض خانات يخصّص مسبقًا `slot_count` خانة `Box<FrameSlot>` وسقف حجز `queue_capacity`.
     pub(crate) fn new(slot_count: usize, queue_capacity: usize) -> Arc<Self> {
-        let slab = SlabStorage::new(slot_count);
         let mut free_slots = Vec::with_capacity(slot_count);
-        for idx in 0..slot_count {
-            free_slots.push(SlotIndex::new(idx));
+        for _ in 0..slot_count {
+            free_slots.push(Box::new(FrameSlot::empty()));
         }
         Arc::new(Self {
-            slab,
             state: Mutex::new(PoolState {
                 free_slots,
+                max_slots: slot_count,
                 reserved_len: 0,
                 queue_capacity,
             }),
@@ -170,10 +97,10 @@ impl SlotPool {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// حجز سعة طابور وسحب فهرس خانة حر في عملية ذرّية واحدة تحت قفل `PoolState`.
-    /// لا يُعدَّل `reserved_len` ولا يُسحب أي فهرس إلا عند تحقق `reserved_len < queue_capacity`
+    /// حجز سعة طابور وسحب خانة `Box<FrameSlot>` حرة في عملية ذرّية واحدة تحت قفل `PoolState`.
+    /// لا يُعدَّل `reserved_len` ولا تُسحب أي خانة إلا عند تحقق `reserved_len < queue_capacity`
     /// وتوفّر خانة حرة في آنٍ واحد.
-    pub(crate) fn try_acquire_reserved(&self) -> Option<SlotIndex> {
+    pub(crate) fn try_acquire_reserved(&self) -> Option<Box<FrameSlot>> {
         let mut state = self.lock_state();
         if state.reserved_len >= state.queue_capacity {
             return None;
@@ -183,20 +110,7 @@ impl SlotPool {
         Some(slot)
     }
 
-    /// نسخ الحمولة داخل الشريحة المتصلة مرةً واحدةً خارج قفل حوض الخانات وقفل الطابور الحلقي.
-    pub(crate) fn write_slot<F>(&self, slot: &mut SlotIndex, fill: F)
-    where
-        F: FnOnce(&mut FrameSlot),
-    {
-        self.slab.with_slot_mut(slot, fill);
-    }
-
-    /// قراءة الخانة المملوكة لمقبض استئجار مباشر من الشريحة المتصلة بصفر نسخ وبلا قفل.
-    fn read_slot(&self, slot: &SlotIndex) -> Option<&FrameSlot> {
-        self.slab.slot_ref(slot)
-    }
-
-    /// تحرير حجز سعة طابور واحد عند إخراج العامل لفهرس من `RingQueue`،
+    /// تحرير حجز سعة طابور واحد عند إخراج العامل لخانة من `RingQueue`،
     /// مع إيقاظ منتِج واحد فقط عندما تتوفر سعة طابور وخانة حرة معًا.
     pub(crate) fn release_capacity(&self) {
         let should_notify = {
@@ -209,35 +123,51 @@ impl SlotPool {
         }
     }
 
-    /// إعادة فهرس الخانة إلى قائمة الفهارس الحرة عند إسقاط [`FrameLease`]،
-    /// مع إيقاظ منتِج واحد فقط عندما تكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
-    pub(crate) fn release(&self, slot: SlotIndex) {
-        let should_notify = {
+    /// إعادة خانة `Box<FrameSlot>` إلى قائمة الخانات الحرة عند إسقاط [`FrameLease`]،
+    /// مع إسقاط أي خانة زائدة خارج القفل إذا بلغت القائمة سقف `max_slots`، وإيقاظ منتِج واحد
+    /// فقط عندما تُعاد الخانة وتكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
+    pub(crate) fn release(&self, slot: Box<FrameSlot>) {
+        let (should_notify, excess) = {
             let mut state = self.lock_state();
-            state.free_slots.push(slot);
-            state.reserved_len < state.queue_capacity
+            if state.free_slots.len() < state.max_slots {
+                state.free_slots.push(slot);
+                (state.reserved_len < state.queue_capacity, None)
+            } else {
+                (false, Some(slot))
+            }
         };
+        drop(excess);
         if should_notify {
             self.space_available.notify_one();
         }
     }
 
     /// التراجع الذرّي لحارس الإدراج عند الذعر أو الإغلاق أو فشل النشر:
-    /// يُنقص `reserved_len` ويعيد `SlotIndex` إلى قائمة الفهارس الحرة ويوقظ منتِجًا واحدًا.
-    pub(crate) fn release_reserved_slot(&self, slot: SlotIndex) {
-        let should_notify = {
+    /// يُنقص `reserved_len` ويعيد `Box<FrameSlot>` إلى قائمة الخانات الحرة (أو يسقطها خارج القفل
+    /// عند بلوغ سقف `max_slots`) ويوقظ منتِجًا واحدًا عند توفر سعة وخانة حرة معًا.
+    pub(crate) fn release_reserved_slot(&self, slot: Box<FrameSlot>) {
+        let (should_notify, excess) = {
             let mut state = self.lock_state();
             state.reserved_len = state.reserved_len.saturating_sub(1);
-            state.free_slots.push(slot);
-            state.reserved_len < state.queue_capacity
+            let excess = if state.free_slots.len() < state.max_slots {
+                state.free_slots.push(slot);
+                None
+            } else {
+                Some(slot)
+            };
+            (
+                state.reserved_len < state.queue_capacity && !state.free_slots.is_empty(),
+                excess,
+            )
         };
+        drop(excess);
         if should_notify {
             self.space_available.notify_one();
         }
     }
 
     /// بناء مقبض استئجار ملموس (`FrameLease`) للعامل بصفر نسخ وبصفر أقفال وبصفر تخصيصات كومة.
-    pub(crate) fn materialize_lease(self: &Arc<Self>, slot: SlotIndex) -> FrameLease {
+    pub(crate) fn materialize_lease(self: &Arc<Self>, slot: Box<FrameSlot>) -> FrameLease {
         FrameLease {
             slot: Some(slot),
             pool: Arc::clone(self),
@@ -276,28 +206,26 @@ impl SlotPool {
 
     #[cfg(test)]
     pub(crate) fn slab_len(&self) -> usize {
-        self.slab.len()
+        self.lock_state().max_slots
     }
 }
 
 /// مقبض استئجار تلقائي (RAII) ملموس لخانة إطار مخصَّصة مسبقًا (`<= 24` بايتًا) دون `dyn` ودون نسخة ثانية.
 ///
-/// يستعير الحمولة مباشرةً من الشريحة المتصلة [`SlabStorage`] بصفر نسخ وبصفر تخصيصات كومة
-/// حتى عند تزامن جميع المقابض (`N + 1`) معًا، ويعيد `SlotIndex` تلقائيًا إلى [`SlotPool`]
-/// عند إسقاطه (`Drop`) فور انتهاء `handler(frame).await` أو حتى عند حدوث `panic!`.
+/// يمتلك `Box<FrameSlot>` مباشرةً بصفر نسخ وبصفر تخصيصات كومة حتى عند تزامن جميع المقابض
+/// (`N + 1`) معًا، ويعيد الخانة تلقائيًا إلى [`SlotPool`] عند إسقاطه (`Drop`) فور انتهاء
+/// `handler(frame).await` أو حتى عند حدوث `panic!`.
 pub struct FrameLease {
-    slot: Option<SlotIndex>,
+    slot: Option<Box<FrameSlot>>,
     pool: Arc<SlotPool>,
 }
 
-const _: () = assert!(std::mem::size_of::<SlotIndex>() == 4);
 const _: () = assert!(std::mem::size_of::<FrameLease>() <= 24);
 const _: () = assert!(std::mem::size_of::<FrameLease>() <= 32);
 
 impl FrameLease {
     fn slot_ref(&self) -> Option<&FrameSlot> {
-        let slot = self.slot.as_ref()?;
-        self.pool.read_slot(slot)
+        self.slot.as_deref()
     }
 
     /// نوع الإطار.
@@ -311,7 +239,7 @@ impl FrameLease {
         self.slot_ref().map_or(0, |slot| slot.seq)
     }
 
-    /// استعارة شريحة الحمولة للقراءة فقط مباشرةً من الشريحة المتصلة (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
+    /// استعارة شريحة الحمولة للقراءة فقط مباشرةً من الخانة المملوكة (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
     pub fn payload(&self) -> &[u8] {
         self.slot_ref().map_or(&[], FrameSlot::payload)
     }
@@ -351,16 +279,16 @@ mod tests {
     use crate::queue::RingQueue;
     use std::thread;
 
-    /// Pure-std concurrency test runnable under `cargo +nightly miri test --lib slot_pool`:
+    /// Pure-std concurrency test runnable under Miri or standard `cargo test`:
     /// verifies concurrent producer writes, worker multi-lease overlap, and `Drop` reuse
-    /// across threads with zero UB or data races.
+    /// across threads with exclusive `Box<FrameSlot>` ownership.
     #[test]
-    fn slab_storage_concurrent_multi_lease_overlap_is_sound() {
+    fn owned_box_pool_concurrent_multi_lease_overlap_is_sound() {
         const CAP: usize = 3;
         const ROUNDS: u32 = 12;
 
         let pool = SlotPool::new(CAP + 1, CAP);
-        let queue = Mutex::new(RingQueue::<SlotIndex, CAP>::new());
+        let queue = Mutex::new(RingQueue::<Box<FrameSlot>, CAP>::new());
 
         thread::scope(|s| {
             let prod_pool = Arc::clone(&pool);
@@ -378,7 +306,7 @@ mod tests {
                     let payload = [fill_byte; 64];
                     let frame_ref =
                         FrameRef::new(FrameKind::Telemetry, seq, &payload).expect("valid FrameRef");
-                    prod_pool.write_slot(&mut slot, |dst| dst.write_from(frame_ref));
+                    slot.write_from(frame_ref);
 
                     let mut pending = Some(slot);
                     loop {
@@ -420,7 +348,7 @@ mod tests {
                         seen += 1;
 
                         // Keep two leases alive simultaneously before releasing the oldest,
-                        // proving overlapping reads on distinct slots + concurrent producer reuse.
+                        // proving overlapping reads on distinct owned slots + concurrent reuse.
                         if active.len() >= 2 {
                             for live in &active {
                                 let b = (live.seq() as u8).wrapping_mul(17).wrapping_add(3);
@@ -494,5 +422,71 @@ mod tests {
         pool.release_reserved_slot(s3);
         assert_eq!(pool.reserved_len(), 0);
         assert_eq!(pool.free_slots_len(), 2);
+    }
+
+    #[test]
+    fn cross_pool_slot_transfer_cannot_alias_or_exceed_max_slots() {
+        let pool_a = SlotPool::new(2, 2);
+        let pool_b = SlotPool::new(2, 2);
+
+        // 1) Releasing a foreign slot into a full pool drops the excess instead of growing past max_slots.
+        let mut from_a = pool_a.try_acquire_reserved().expect("acquire from pool_a");
+        let frame_a = FrameRef::new(FrameKind::Command, 11, b"from-pool-a").expect("valid frame");
+        from_a.write_from(frame_a);
+        pool_a.release_capacity();
+        pool_b.release(from_a);
+        assert_eq!(pool_b.free_slots_len(), 2);
+        assert_eq!(pool_a.free_slots_len(), 1);
+
+        // 2) Rolling back a foreign slot into a full pool also respects max_slots.
+        let from_a_2 = pool_a
+            .try_acquire_reserved()
+            .expect("second acquire from pool_a");
+        pool_b.release_reserved_slot(from_a_2);
+        assert_eq!(pool_b.free_slots_len(), 2);
+        assert_eq!(pool_b.reserved_len(), 0);
+        assert_eq!(pool_a.free_slots_len(), 0);
+
+        // 3) Concurrent leases across two independent pools remain strictly disjoint (no aliasing).
+        let pool_c = SlotPool::new(2, 2);
+        let pool_d = SlotPool::new(2, 2);
+        thread::scope(|s| {
+            let c = Arc::clone(&pool_c);
+            let d = Arc::clone(&pool_d);
+            let t1 = s.spawn(move || {
+                let mut slot = c.try_acquire_reserved().expect("acquire c");
+                let frame =
+                    FrameRef::new(FrameKind::Telemetry, 101, &[0xAAu8; 32]).expect("frame c");
+                slot.write_from(frame);
+                c.release_capacity();
+                let lease = c.materialize_lease(slot);
+                assert_eq!(lease.seq(), 101);
+                assert_eq!(lease.payload(), &[0xAAu8; 32]);
+                lease
+            });
+            let t2 = s.spawn(move || {
+                let mut slot = d.try_acquire_reserved().expect("acquire d");
+                let frame =
+                    FrameRef::new(FrameKind::Telemetry, 202, &[0x55u8; 32]).expect("frame d");
+                slot.write_from(frame);
+                d.release_capacity();
+                let lease = d.materialize_lease(slot);
+                assert_eq!(lease.seq(), 202);
+                assert_eq!(lease.payload(), &[0x55u8; 32]);
+                lease
+            });
+            let lease_c = t1.join().expect("thread c");
+            let lease_d = t2.join().expect("thread d");
+            assert_eq!(lease_c.payload(), &[0xAAu8; 32]);
+            assert_eq!(lease_d.payload(), &[0x55u8; 32]);
+            assert_ne!(lease_c.payload().as_ptr(), lease_d.payload().as_ptr());
+            drop(lease_c);
+            drop(lease_d);
+        });
+
+        assert_eq!(pool_c.free_slots_len(), 2);
+        assert_eq!(pool_d.free_slots_len(), 2);
+        assert_eq!(pool_c.reserved_len(), 0);
+        assert_eq!(pool_d.reserved_len(), 0);
     }
 }
