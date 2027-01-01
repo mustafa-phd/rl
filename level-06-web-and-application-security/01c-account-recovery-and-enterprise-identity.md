@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** هجوم استهلاك رابط الاسترداد على `GET` وإغلاقه بخطوتين في `Axum` ← فصل أغراض الرموز بـ `ActionTicket<K>` ← إبطال التذكرة السابقة (`Supersede`) ← استهلاك `MfaReset` ورفع `epoch` الجلسة ← ثغرات الاسترداد وتسميم `Host` و`CVE-2026-55075` ← نمط `Selector + Hashed Validator` لرموز «تذكّرني» ← ملحق التحصين المتقدّم للهوية المؤسسية و`M2M`.
 
-- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: مصادقة الويب `WebAuthn` وتجزئة كلمات المرور `Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: مصادقة الويب (`WebAuthn`) وتجزئة كلمات المرور (`Argon2id`) ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` ([`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)) و`RememberMeStore` ([`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)) و`OAuthMixUpGuard` ([`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs)).
 - **الأسرار والبدائيات المشتركة:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs) و[`ttl-store`](../examples/ttl-store/src/lib.rs) قبل تطبيق تمارين المختبر في القسم 5 أدناه.
 
@@ -282,7 +282,7 @@ assert_eq!(
 
 إذا غيّر الضحية كلمة مروره أو أعاد تعيين `MFA` بعد اختراق وبقيت جلسات المهاجم القديمة صالحة، يظل المهاجم داخل الحساب.
 
-رفع `epoch` يشبه تغيير قفل الباب الرئيسي بعد فقدان مفتاح: كل نسخة قديمة تتوقف عن الفتح في اللحظة نفسها دون تعقّب مكانها؛ غير أن رموز الويب `JWT` عديمة الحالة تتطلب فحص `epoch` في ذاكرة تخزين مؤقت مركزية سريعة وإلا بقيت الرموز صالحة حتى انتهاء `exp`:
+رفع `epoch` يشبه تغيير قفل الباب الرئيسي بعد فقدان مفتاح: كل نسخة قديمة تتوقف عن الفتح في اللحظة نفسها دون تعقّب مكانها؛ غير أن رموز الويب (`JWT`) عديمة الحالة تتطلب فحص `epoch` في ذاكرة تخزين مؤقت مركزية سريعة وإلا بقيت الرموز صالحة حتى انتهاء `exp`:
 
 ```rust
 use std::collections::{HashMap, HashSet};
@@ -380,7 +380,7 @@ assert!(!consumed_tickets.contains("ticket-max"));
 
 بناء رابط الاسترداد من ترويسة `Host` أو قبول `email_verified` المفقود أو غير المنطقي (`CVE-2026-55075`) عند ربط حسابات بروتوكول الهوية المفتوحة (`OIDC`) فوق بروتوكول التفويض القياسي (`OAuth 2.0`) بالبريد يسمح بسرقة رابط الاسترداد أو الاستيلاء الفوري على الحساب.
 
-بناء رابط الاسترداد من ترويسة `Host` يشبه ساعي بريد يكتب عنوان المرسل الذي يمليه عليه شخص غريب على المغلف، فيذهب المفتاح البديل إلى بيت المحتال! ولتحصين هذا المسار نولّد الرمز عبر مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`)، ونخزّن تجزئة `SHA-256` فقط بمهلة `10–15` دقيقة، ونربط الهويات بثنائية `(iss, sub)` مع **مطابقة `iss` حرفيًا وبحساسية لحالة الأحرف (`==`)**.
+بناء رابط الاسترداد من ترويسة `Host` يشبه ساعي بريد يكتب عنوان المرسل الذي يمليه عليه شخص غريب على المغلف، فيذهب المفتاح البديل إلى بيت المحتال! ولتحصين هذا المسار نولّد الرمز عبر مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`)، ونخزّن تجزئة (`SHA-256`) فقط بمهلة `10–15` دقيقة، ونربط الهويات بثنائية `(iss, sub)` مع **مطابقة `iss` حرفيًا وبحساسية لحالة الأحرف (`==`)**.
 
 تذكّر أيضًا أن روابط الاسترداد السحرية وحدها لا تقاوم وكيل التصيّد العكسي (`Evilginx`) الذي يعيد كتابة ترويسة `Origin`؛ لذا تتطلب العمليات الحساسة بعد الاسترداد ربطًا تشفيريًا عبر `WebAuthn` أو بروتوكول أمان طبقة النقل المتبادل (`mTLS`).
 

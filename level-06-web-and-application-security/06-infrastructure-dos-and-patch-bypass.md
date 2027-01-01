@@ -273,7 +273,7 @@ assert_eq!(critical_ext[0].value, "strict=1");
 | متجه `DoS` | كيف يُسقط الخدمة؟ | الدفاع المعماري في Rust |
 | --- | --- | --- |
 | **الانهيار على مدخلات الشبكة (`Panics`)** | `unwrap()` أو الفهرسة المباشرة `s[i]` على إطار مبتور | `.get()` و`split_at_checked` وحظر `unwrap_used` بـ Clippy |
-| **`HashDoS`** | مفاتيح مصمَّمة للتصادم ترفع الكلفة إلى `O(n²)` | `std::collections::HashMap` يستخدم **`SipHash-1-3`** (لا `FxHashMap`) |
+| **حجب الخدمة بتصادم التجزئة (`HashDoS`)** | مفاتيح مصمَّمة للتصادم ترفع الكلفة إلى `O(n²)` | `std::collections::HashMap` يستخدم **`SipHash-1-3`** (لا `FxHashMap`) |
 | **قنابل فك الضغط (`Zip Bombs`)** | `10 KiB` تتمدد إلى `10 GiB` فتسقط بـ `OOMKilled` | `Read::take(MAX)` + `StreamingInflationGuard` + `RequestBodyLimitLayer` |
 | **التخصيص غير المحدود** | `Vec::with_capacity(user_len)` يسبب نفاد الذاكرة (`OOM`) فوريًا | سقف `user_len.min(MAX_CAP)` قبل `with_capacity` |
 | **`Slowloris` و`HTTP/2 Flood`** | مقابس بطيئة أو `Rapid Reset` (`CVE-2023-44487`) أو `h2` (`CVE-2024-28182`) | `http1_header_read_timeout` + تحديث `h2`/`hyper` + `TimeoutLayer` |

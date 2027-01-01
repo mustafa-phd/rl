@@ -151,7 +151,7 @@ impl kani::Arbitrary for PacketHeader {
 
 يجمع تنفيذ `kani::Arbitrary` ثوابت الترويسة (`version` في `{1, 2}` و`payload_len <= 1400`) في موضع مركزي واحد بدل تشتيت شروط `assume` عبر الحزم.
 
-ثم نستدعي `kani::any()` مباشرةً في حزمة البرهان للتحقق من سقف `MTU`:
+ثم نستدعي `kani::any()` مباشرةً في حزمة البرهان للتحقق من سقف أقصى وحدة نقل (`MTU`):
 
 ```rust
 // [أداة: يتطلب cargo-kani و PacketHeader أعلاه — شغّله عبر `cargo kani`]
@@ -199,7 +199,7 @@ let _ = naive_midpoint(2_147_483_648, 2_147_483_648); // يفيض ويطلق pan
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **ما معنى «محدود» (`Bounded`)؟** يفكّ Kani الحلقات حتى `#[kani::unwind(N)]`؛ فإن انتهت الحلقة ضمن `N - 1` لفة فالبرهان كامل 100%، وإن لم تنتهِ يُحذّرك (`unwinding assertion failed`) كي لا تُخدع ببرهان ناقص.
-- **ما الذي لا يفحصه Kani في كود `unsafe`؟** لا يتحقق Kani افتراضيًا من قواعد **الاستعارة المتداخلة (`Stacked Borrows` / `Tree Borrows`)** ولا من **سباقات البيانات متعددة الخيوط (`Data Races`)**؛ لذلك يقرن المهندسون **Kani** بمُفسّر Rust الرسمي **Miri** عند تدقيق `unsafe`.
+- **ما الذي لا يفحصه Kani في كود `unsafe`؟** لا يتحقق Kani افتراضيًا من قواعد **الاستعارة المتداخلة (`Stacked Borrows` / `Tree Borrows`)** ولا من **سباقات البيانات متعددة الخيوط (`Data Races`)**؛ لذلك يقرن المهندسون **Kani** بمُفسّر Rust الرسمي (**`Miri`**) عند تدقيق `unsafe`.
 
 ## خطأ شائع
 
@@ -261,7 +261,7 @@ println!("snap_to_step properties verified");
 
 ### 1. خط أنابيب `MIR -> GotoC -> CBMC` وقراءة حالات التقرير
 
-عند تشغيل `cargo kani`، يترجم المترجم شيفرة Rust عبر التمثيل الوسيط `MIR` (*Mid-level Intermediate Representation*) إلى `GotoC`، ثم يفكّ محرّك **`CBMC`** (*C Bounded Model Checker*) الحلقات حتى حدّ `unwind(N)` ويسلّم المعادلة المنطقية لمحرك SAT مثل **`CaDiCaL`** أو **`Kissat`**:
+عند تشغيل `cargo kani`، يترجم المترجم شيفرة Rust عبر التمثيل الوسيط (`MIR` — *Mid-level Intermediate Representation*) إلى `GotoC`، ثم يفكّ محرّك **`CBMC`** (*C Bounded Model Checker*) الحلقات حتى حدّ `unwind(N)` ويسلّم المعادلة المنطقية لمحرك SAT مثل **`CaDiCaL`** أو **`Kissat`**:
 
 ```text
   Rust Source (#[kani::proof])

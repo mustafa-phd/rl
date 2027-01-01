@@ -146,6 +146,7 @@ _CONTEXT_CALQUE_RULE_STEMS: dict[str, tuple[str, ...]] = {
     "thread-wire-calque": ("سلك", "أسلاك", "اسلاك"),
     "wrapper-calque": ("غلاف", "مغلف"),
     "compiler-calque": ("مصرف",),
+    "volatile-register-calque": ("متطاير",),
     "mutex-calque": ("قفل",),
     "sanitizer-medical-calque": ("معقم", "مطهر"),
     "closure-shutdown-calque": ("إغلاق", "اغلاق"),

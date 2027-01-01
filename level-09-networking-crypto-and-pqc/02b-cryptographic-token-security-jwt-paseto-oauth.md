@@ -2,7 +2,7 @@
 
 أمان رموز المصادقة لا يتحقّق بمجرّد توقيع حزمة `JSON`؛ بل يرتكز على **صيغة النقل الشبكية (`Wire Format`) الصارمة وتثبيت الخوارزمية خارج الترويسة**، و**التأطير المسبوق بالطول (`PAE` — Pre-Authentication Encoding)** للقضاء على غموض اللصق، مع **المقارنة ثابتة الزمن** لبصمات **مفتاح إثبات لتبادل الشيفرة (`PKCE S256` — Proof Key for Code Exchange)** والتحقق الإلزامي من المطالبات الزمنية (`exp`، `nbf`، و`iat`).
 
-**خريطة الدرس:** تشغيل مثال `PASETO v4.local` (رموز أمنية مستقلة عن المنصة) ← صيغة النقل لـ **توقيع وتشفير كائنات JSON (`JOSE` — JSON Object Signing and Encryption)** وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` برموز الويب `JWT` ← `PKCE S256` وبصمات الهوية المفتوحة `OIDC` ← الرموز المقيَّدة بالمرسل عبر إثبات الحيازة (`DPoP`) والتوثيق المتبادل (`mTLS`) وملف `at+jwt` ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل مثال الرموز الأمنية المستقلة عن المنصة (`PASETO v4.local`) ← صيغة **توقيع وتشفير كائنات JSON (`JOSE`)** وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` برموز الويب (`JWT`) ← `PKCE S256` وبصمات الهوية المفتوحة (`OIDC`) ← الرموز المقيَّدة بالمرسل عبر إثبات الحيازة (`DPoP`) والتوثيق المتبادل (`mTLS`) وملف `at+jwt` ← ملحق التحصين الإنتاجي.
 
 ## برنامجك الأول: ختم رمز `PASETO v4.local` وفتحه ورفض التلاعب
 
@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 **حدود الملكية والمختبر العملي المرافق:**
 - **نطاق `9.2ب`:** يمتلك صيغة النقل الشبكية للرموز التشفيرية وتأطير `PAE` (رموز JSON الموقّعة `JWS` والمشفّرة `JWE` ضمن `JOSE`، و`PASETO v4`، و`PKCE S256`/`DPoP`/`mTLS`).
-- **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT` وبروتوكول التفويض `OAuth`.
+- **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT` وبروتوكول التفويض (`OAuth`).
 - **التنفيذ والمختبر:** استكشف التنفيذ الكامل في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/))، وطبّق تمارين البداية في [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs).
 
 ## 1. صيغة النقل الشبكية لـ `JOSE` (`JWT` / `JWS` / `JWE`) وتثبيت الخوارزمية
@@ -69,7 +69,7 @@ println!("pinned algorithm guard verified");
 
 ### خطأ قريب (Near-Miss): منع خلط مفاتيح `RS256 -> HS256` وقت الترجمة
 
-تغليف المفاتيح بـ `Newtype` يجعل تمرير مفتاح `RSA` عام إلى مُحقِّق التوقيع المتماثل `HMAC` خطأ ترجمة مستحيل الوقوع:
+تغليف المفاتيح بـ `Newtype` يجعل تمرير مفتاح `RSA` عام إلى مُحقِّق التوقيع المتماثل (`HMAC`) خطأ ترجمة مستحيل الوقوع:
 
 ```rust
 // ❌ تمرير مفتاح RSA عام إلى مُحقِّق HMAC-SHA256 يفشل وقت الترجمة بفضل Newtype!
@@ -163,7 +163,7 @@ PAE (Injective, LE64 length-prefixed):
   +--------------+--------------+-------+--------------+-------+
 ```
 
-في **`PASETO`** (*Platform-Agnostic Security Tokens*) تُلغى مرونة التفاوض الخوارزمي جذريًا: `v4.local` للتشفير المتماثل (`XChaCha20` + `BLAKE2b-256` بمفتاحَي التشفير والمصادقة فوق `PAE`)، و `v4.public` لتوقيع Ed25519 فوق `PAE`.
+في **`PASETO`** (*Platform-Agnostic Security Tokens*) تُلغى مرونة التفاوض الخوارزمي جذريًا: `v4.local` للتشفير المتماثل (`XChaCha20` + `BLAKE2b-256` بمفتاحَي التشفير والمصادقة فوق `PAE`)، و `v4.public` لتوقيع المنحنى الإهليلجي (`Ed25519`) فوق `PAE`.
 
 يبرهن المثال التالي ترميز `encode_pae` القياسي بـ `u64` (`Little-Endian`) مع فحص الفيضان (`checked_mul`/`checked_add`)، مطابقًا للمخطط أعلاه ولتنفيذ `pae_encode` في الحزمة المرافقة [`examples/token-primitives/src/hmac.rs`](../examples/token-primitives/src/hmac.rs):
 
@@ -237,7 +237,7 @@ println!("v4.public split ok: msg_len={} sig_len={}", msg.len(), sig.len());
 
 شيفرة التفويض (`authorization_code`) يمكن اعتراضها واستبدالها برمز وصول من جهاز آخر ما لم يربط العميل الشيفرة ببصمة **`PKCE S256`** ويتحقّق الخادم من البصمات بزمن ثابت.
 
-يعمل **`PKCE S256`** مثل **إيصال أمانات مشفَّر**: يُسلّم العميل بصمة `SHA-256` لكلمة سرّ عابرة (`code_verifier`) عند بدء الطلب، ولا يُصرف له الرمز إلا إذا قدّم الكلمة الأصلية التي تطابق البصمة بزمن ثابت. غير أن حدود هذه الحماية تقتصر على مرحلة تبادل الشيفرة فقط، ولا تمنع سرقة `access_token` بعد صرفه عند وجود **حقن شيفرة عبر المواقع (`XSS` — Cross-Site Scripting)**:
+يعمل **`PKCE S256`** مثل **إيصال أمانات مشفَّر**: يُسلّم العميل بصمة التجزئة (`SHA-256`) لكلمة سرّ عابرة (`code_verifier`) عند بدء الطلب، ولا يُصرف له الرمز إلا إذا قدّم الكلمة الأصلية التي تطابق البصمة بزمن ثابت. غير أن حدود هذه الحماية تقتصر على مرحلة تبادل الشيفرة فقط، ولا تمنع سرقة `access_token` بعد صرفه عند وجود **حقن شيفرة عبر المواقع (`XSS` — Cross-Site Scripting)**:
 
 ```rust
 // [خارجي: يتطلب sha2 و subtle و zeroize و token-primitives في مساحة العمل]
@@ -256,7 +256,7 @@ fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
 }
 ```
 
-**لماذا نفرض قيود `RFC 7636 §4.1` والمقارنة ثابتة الزمن؟** تقبل `verify_pkce_s256` طول `43..=128` وأحرف `ASCII` غير محجوزة فقط وترفض `plain`، ثم تحسب `SHA-256` وBase64URL داخل `Zeroizing` وتقارن عبر `ConstantTimeEq`.
+**لماذا نفرض قيود `RFC 7636 §4.1` والمقارنة ثابتة الزمن؟** تقبل `verify_pkce_s256` طول `43..=128` وأحرف ترميز (`ASCII`) غير محجوزة فقط وترفض `plain`، ثم تحسب `SHA-256` وBase64URL داخل `Zeroizing` وتقارن عبر `ConstantTimeEq`.
 
 طابق التنفيذ المرجعي الكامل في [`examples/token-primitives/src/pkce.rs`](../examples/token-primitives/src/pkce.rs).
 

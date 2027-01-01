@@ -1,6 +1,6 @@
 # 12.4 تصميم الثوابت الموجَّه بالبرهان (`Proof-Oriented Invariant Design`)
 
-التحقق الصوري لا يُضاف كملصق في آخر يوم قبل الإطلاق؛ بل يُبنى منذ السطر الأول عبر **تصميم موجَّه بالبرهان**: حوّل الشروط الرياضية إلى **أنواع صريحة** لا تُنشأ إلا عبر بوابة فحص واحدة، واعزل **النواة المنطقية النقية** عن الشبكة والقرص. حينها يفرض مترجم Rust نصف براهينك مجانًا، وتبرهن أداة فحص النماذج المحدود **Kani** أو **Verus** النصف الباقي في ثوانٍ!
+التحقق الصوري لا يُضاف كملصق في آخر يوم قبل الإطلاق؛ بل يُبنى منذ السطر الأول عبر **تصميم موجَّه بالبرهان**: حوّل الشروط الرياضية إلى **أنواع صريحة** لا تُنشأ إلا عبر بوابة فحص واحدة، واعزل **النواة المنطقية النقية** عن الشبكة والقرص. حينها يفرض مترجم Rust نصف براهينك مجانًا، وتبرهن أداة فحص النماذج المحدود (**`Kani`**) أو **Verus** النصف الباقي في ثوانٍ!
 
 **خريطة الدرس:** برنامج قصير يحرس الفهرس بالنوع ← المعاملات الثابتة وبوابات البناء ← مبدأ «حلّل ولا تتحقق فقط» ← الانتقالات المحروسة بالمُحقّق ← النواة الوظيفية والغلاف التنفيذي ← ملحق التحصين المتقدّم للإنتاج.
 
@@ -98,7 +98,7 @@ assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some(auth::TokenError::I
 assert_eq!(auth::ApiToken::parse("tok_9f2a77bc").expect("valid token").key_id(), "9f2a");
 ```
 
-**لماذا تأمن `key_id()` من `panic!` عند التقطيع `&self.0[4..8]`؟** لأن إخفاء الحقل داخل `mod auth` يجعل `ApiToken::parse` البوابة الوحيدة للبناء، فتُثبت البادئة والطول وترميز ASCII مرةً واحدةً ويحمل النوع هذا الضمان لكل مستدعٍ لاحق.
+**لماذا تأمن `key_id()` من `panic!` عند التقطيع `&self.0[4..8]`؟** لأن إخفاء الحقل داخل `mod auth` يجعل `ApiToken::parse` البوابة الوحيدة للبناء، فتُثبت البادئة والطول وترميز المحارف (`ASCII`) مرةً واحدةً ويحمل النوع هذا الضمان لكل مستدعٍ لاحق.
 
 ---
 
@@ -246,7 +246,7 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 
 ## خطأ شائع
 
-> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `RegisterId<BANKS>` يحذف فحص الحدود في محرّك التحسين **LLVM** تلقائيًا.
+> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `RegisterId<BANKS>` يحذف فحص الحدود في محرّك التحسين (**`LLVM`**) تلقائيًا.
 > **التصحيح:** أي ثابت لا تحرسه **الخصوصية (`private` + وحدة `mod`)** ليس ثابتًا بل أمنية؛ وتحقّق من حذف فحص الحدود في التجميع عبر `cargo asm --release`.
 
 ## توقّع النتيجة
@@ -333,7 +333,7 @@ cargo asm --release my_crate::load_register
 
 **النموذج التهديدي (`Threat Model`)** يحدد قدرات المهاجم وأصول النظام وحدود الثقة (**`TCB` — `Trusted Computing Base`**، أي أصغر مجموعة من الشيفرة يجب الوثوق بصحتها). في بوابات `Typestate` الإنتاجية:
 - أي وسم خطّي مثل `key.wrapping_add(id.rotate_left(17)) ^ amount.rotate_right(13)` يسقط أمام **تزوير الرسائل المختارة (`Chosen-Message Forgery`)** في $O(1)$.
-- الحل الإنتاجي في `examples/level-12-verification/src/tx.rs` و `exercises/ex-12-invariants/src/lib.rs` هو **`DomainHmacVerifier`** (من `examples/secret-primitives`): مفتاح 32 بايت، وسم `HMAC-SHA256` (`CtDigest32`) مع فصل النطاق (`b"tx-v1"` مقابل `b"transfer-v1"`)، مقارنة ثابتة الزمن، وتصفير متطاير عبر `ZeroizeOnDrop` (لا `black_box` التي قد يحذفها المحسّن):
+- الحل الإنتاجي في `examples/level-12-verification/src/tx.rs` و `exercises/ex-12-invariants/src/lib.rs` هو **`DomainHmacVerifier`** (من `examples/secret-primitives`): مفتاح 32 بايت، وسم `HMAC-SHA256` (`CtDigest32`) مع فصل النطاق (`b"tx-v1"` مقابل `b"transfer-v1"`)، مقارنة ثابتة الزمن، وتصفير لا يحذفه المترجم عبر `ZeroizeOnDrop` (لا `black_box` التي قد يحذفها المحسّن):
 
 ```rust
 // [خارجي: يتطلب secret-primitives بميزة hmac-framing وحزمة zeroize بميزة derive]
@@ -428,7 +428,7 @@ fn main() -> Result<(), HandshakeDemoError> {
 | **1. كل الكود** | `Newtype`، `Sealed Typestate`، `#![forbid(unsafe_code)]` | نجاح `cargo clippy -- -D warnings` | منخفضة جدًا |
 | **2. المنطق والواجهات** | `cargo test` + `proptest` + `cargo-audit`/`cargo-deny` | تقرير اختبارات + `proptest-regressions/` | منخفضة |
 | **3. محلّلات الشبكة** | `cargo-fuzz` (libFuzzer) | سجل تغطية + كوربس بلا أعطال | متوسطة |
-| **4. كتل `unsafe` وواجهة الدوال الأجنبية `FFI`** | مُفسّر Rust الرسمي **Miri** (`cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الترادف (`Aliasing`) | متوسطة |
+| **4. كتل `unsafe` وواجهة الدوال الأجنبية (`FFI`)** | مُفسّر Rust الرسمي (**`Miri`**: `cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الترادف (`Aliasing`) | متوسطة |
 | **5. النواة الحرجة (`TCB`)** | **Kani** (محدود) ← **Verus / Creusot** (استنتاجي) | تقرير `verify_formal.sh --strict` | عالية (محصورة في النواة) |
 
 ---

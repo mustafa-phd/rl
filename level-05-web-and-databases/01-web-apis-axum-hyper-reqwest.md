@@ -15,7 +15,7 @@
 
 *(حدود التشبيه: على عكس مكتب البريد الحقيقي الذي يعالج زبونًا تلو الآخر، يعمل خادم `Axum` بشكل غير متزامن فوق `Tokio` ليخدم آلاف الطلبات المتزامنة معًا دون أن يجمّد أحدها الآخر).*
 
-**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و`Query` ← تبادل `JSON` عبر `serde` ← مشاركة الحالة بـ `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ودور `hyper` في الطبقة السفلى ← أنماط `REST` الإنتاجية (`Idempotency-Key` و`ETag` والترقيم المفتاحي) ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و`Query` ← تبادل `JSON` عبر `serde` ← مشاركة الحالة بـ `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ودور `hyper` في الطبقة السفلى ← أنماط واجهات الويب التمثيلية (`REST`: `Idempotency-Key` و`ETag` والترقيم المفتاحي) ← ملحق التحصين الإنتاجي.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) أساسيات خدمات `HTTP` باستخدام `Axum` و `reqwest` و `hyper` فوق أساسيات `async`/`await` في Rust.
 
@@ -280,7 +280,7 @@ require_send_sync(Rc::new(String::from("cfg"))); // E0277: `Rc<String>` is not S
 
 ## 5. إرسال طلب `HTTP` فعلي بـ `reqwest`
 
-فتح اتصال `TCP` جديد وإجراء مصافحة **أمان طبقة النقل (`TLS` — Transport Layer Security)** من الصفر لكل طلب صادر يستهلك عشرات المللي ثوانٍ ويستنزف منافذ جهازك بسرعة.
+فتح اتصال جديد عبر **بروتوكول التحكم في النقل (`TCP`)** وإجراء مصافحة **أمان طبقة النقل (`TLS` — Transport Layer Security)** من الصفر لكل طلب صادر يستهلك عشرات المللي ثوانٍ ويستنزف منافذ جهازك بسرعة.
 
 الفرق بين إنشاء عميل جديد لكل طلب وإعادة استخدام **`reqwest::Client`** هو الفرق بين شركة تشتري شاحنة جديدة لكل طرد، وشركة تحتفظ بأسطول شاحنات جاهز يعيد استخدام الرحلات المفتوحة. غير أن الشاحنة الشبكية قد تعلّق إلى الأبد إذا توقّف الخادم البعيد عن الرد، ولذلك لا بد من تحديد مهلة زمنية صريحة `timeout` على العميل.
 
@@ -590,7 +590,7 @@ println!("content-type extractor ok");
 - **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 - **بوابة الحزمة وبادئة المسار:** تجمع [`examples/level-05-web-db/src/lib.rs`](../examples/level-05-web-db/src/lib.rs) طبقة البادئة [`web/prefix.rs`](../examples/level-05-web-db/src/web/prefix.rs) (`PrefixLayer` و`PrefixService` و`PrefixError`).
 - **الترقيم المؤشَّري (`pagination.rs`):** ينفّذ [`rest_patterns/pagination.rs`](../examples/level-05-web-db/src/rest_patterns/pagination.rs) الترقيم الآمن عبر `KeysetCursor` و`CursorPage` و`TimelineEvent` و`paginate_keyset` بسقف `MAX_KEYSET_CURSOR_TOKEN_BYTES`.
-- **التكافؤ ووسوم الكيان وCORS:** تصدّر [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) (`RestIdempotencyStore` و`CachedResponse` و`EntityTag` و`EntityTagRef` و`EntityTagStrength` و`EtagListIter`) فوق `FingerprintedIdempotencyStore`، وتفوّض أصول CORS إلى [`authority-primitives`](../examples/authority-primitives/src/lib.rs).
+- **التكافؤ ووسوم الكيان ومشاركة الموارد عبر الأصول (`CORS`):** تصدّر [`rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) (`RestIdempotencyStore` و`CachedResponse` و`EntityTag` و`EntityTagRef` و`EntityTagStrength` و`EtagListIter`) فوق `FingerprintedIdempotencyStore`، وتفوّض أصول `CORS` إلى [`authority-primitives`](../examples/authority-primitives/src/lib.rs).
 
 ---
 

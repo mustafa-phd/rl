@@ -146,9 +146,9 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
 
             glossed_text = (
                 "# 9.1 درس مشروح\n\n"
-                "يولّد محرّك التحسين `LLVM` شيفرة سريعة ويفحصها مُفسّر Rust الرسمي `Miri`.\n"
-                "نستخدم بروتوكول استدعاء الإجراء البعيد `gRPC` مع توقيع `Ed25519` ومولّد أرقام عشوائية `CSPRNG` ورمز مصادقة الرسالة `HMAC`.\n"
-                "يدعم الخادم بروتوكول التفويض `OAuth 2.0` ومعيار مصادقة الويب `WebAuthn` ورموز الويب `JWT` وخوارزمية تجزئة كلمات المرور `Argon2id` ويمنع تزوير الطلبات `SSRF` عبر واجهة الدوال الأجنبية `FFI`.\n\n"
+                "يولّد محرّك التحسين (`LLVM`) شيفرة سريعة ويفحصها مُفسّر Rust الرسمي (`Miri`).\n"
+                "نستخدم بروتوكول استدعاء الإجراء البعيد (`gRPC`) مع توقيع (`Ed25519`) ومولّد أرقام عشوائية (`CSPRNG`) ورمز مصادقة الرسالة (`HMAC`).\n"
+                "يدعم الخادم بروتوكول التفويض (`OAuth 2.0`) ومعيار مصادقة الويب (`WebAuthn`) ورموز الويب (`JWT`) وخوارزمية تجزئة كلمات المرور (`Argon2id`) ويمنع تزوير الطلبات (`SSRF`) عبر واجهة الدوال الأجنبية (`FFI`).\n\n"
                 "في الفقرات اللاحقة يمكن ذكر LLVM وMiri وgRPC وJWT وFFI دون تكرار الشرح.\n\n"
                 "```rust\n"
                 "// Miri / LLVM / HKDF / ML-DSA inside fenced code are ignored\n"
@@ -273,7 +273,7 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
                 joined = "\n".join(errors)
                 self.assertIn(expected_rule, joined, rel)
 
-    def test_compiler_calque_allows_sink_terms_in_examples_readme(self) -> None:
+    def test_compiler_calque_rejects_sink_terms_in_examples_readme(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             readme = root / "examples" / "README.md"
@@ -285,8 +285,15 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
             readme.write_text(mixed_text, encoding="utf-8")
             mixed_errors: list[str] = []
             verify_arabic_terminology_hygiene(readme, mixed_text, root, mixed_errors)
-            self.assertEqual(len(mixed_errors), 1)
-            self.assertIn("compiler-calque", mixed_errors[0])
+            self.assertEqual(len(mixed_errors), 2)
+            for err in mixed_errors:
+                self.assertIn("compiler-calque", err)
+
+            safe_text = "وجهة تدقيق (`AuditSink`) ومصبّ امتدادات (`SpanSink`) صفري الكلفة.\n"
+            readme.write_text(safe_text, encoding="utf-8")
+            safe_errors: list[str] = []
+            verify_arabic_terminology_hygiene(readme, safe_text, root, safe_errors)
+            self.assertEqual(safe_errors, [])
 
     def test_terminology_rules_enforced_in_rust_comments_without_flagging_markdown_only_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -839,11 +846,60 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
         self.assertIn("SOS", PROSE_ACRONYM_EXEMPTIONS)
 
         tracked = {entry.term for entry in TRACKED_GLOSSARY_TERMS}
-        for term in ("PHC", "BOM", "ZWSP", "IHDR", "IIS", "CNAME", "IMDS"):
+        for term in ("PHC", "BOM", "ZWSP", "IHDR", "IIS", "CNAME", "IMDS", "I2C", "GPIO"):
             self.assertIn(
                 term,
                 tracked,
-                f"Missing required Level 6 acronym `{term}` in TRACKED_GLOSSARY_TERMS",
+                f"Missing required tracked acronym `{term}` in TRACKED_GLOSSARY_TERMS",
+            )
+
+    def test_structural_first_use_glossing_rejects_coincidental_stem_without_local_gloss(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Contains a valid gloss_stem ("محرّك التحسين") on the same line,
+            # but NOT structurally bound to `LLVM` via parentheses/dash gloss syntax.
+            coincidental_text = (
+                "# 7.1 اختبار الشرح البنيوي\n\n"
+                "يعمل محرّك التحسين على تسريع الحلقات، وقد يحذف `LLVM` هذه القراءة.\n"
+            )
+            lesson.write_text(coincidental_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, coincidental_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("`LLVM`", bad_errors[0])
+
+            # Structurally bound gloss must pass cleanly.
+            structural_text = (
+                "# 7.1 اختبار الشرح البنيوي\n\n"
+                "قد يحذف محرّك التحسين (`LLVM`) هذه القراءة أثناء البناء.\n"
+            )
+            lesson.write_text(structural_text, encoding="utf-8")
+            good_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, structural_text, root, good_errors)
+            self.assertEqual(good_errors, [])
+
+    def test_glossary_parity_rejects_tautological_gloss_stems(self) -> None:
+        import copy
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = copy.deepcopy(load_glossary_manifest(REPO_ROOT / "glossary.json"))
+            manifest["tracked_terms"][0]["gloss_stems"].append(
+                f"بروتوكول {manifest['tracked_terms'][0]['term']}"
+            )
+            bad_term = manifest["tracked_terms"][0]["term"]
+            (root / "glossary.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+            (root / "GLOSSARY.md").write_text(render_glossary_markdown(manifest), encoding="utf-8")
+
+            errors: list[str] = []
+            verify_glossary_registry_parity(root, errors)
+            self.assertTrue(
+                any("tautological gloss_stem" in err and f"`{bad_term}`" in err for err in errors),
+                f"Expected tautological gloss_stem error for {bad_term}, got: {errors}",
             )
 
 
