@@ -273,11 +273,11 @@ println!("{:?}", pipe::LIVE);
 
 ### خريطة وحدات `level-02-auth-fsm` وأدوات التحقق المشتركة
 
-لتطبيق هذه الثوابت في نظام مصادقة ومهام واقعي دون تضخم ملف واحد، تنقسم حزمة `examples/level-02-auth-fsm/` إلى خمس وحدات إنتاجية متكاملة:
+لتطبيق هذه الثوابت في نظام مصادقة ومهام واقعي دون تضخم ملف واحد، تنقسم حزمة `examples/level-02-auth-fsm/` إلى ست وحدات إنتاجية متكاملة (`audit`، `auth`، `domain`، `incident`، `session`، `task`):
 
 - **نموذج النطاق والهويات:** يعرّف [`examples/level-02-auth-fsm/src/domain.rs`](../examples/level-02-auth-fsm/src/domain.rs) معرّفات `Newtype` (`UserId` و`TaskId`) والأنواع الجبرية (`Role` و`TaskStatus`)، بينما يدير [`examples/level-02-auth-fsm/src/auth.rs`](../examples/level-02-auth-fsm/src/auth.rs) سجل الهويات `AuthStore` مع التسجيل (`register`) والتحقق ثابت الزمن (`verify`).
 - **آلة الحالة المختومة (`session.rs`):** يفرض [`examples/level-02-auth-fsm/src/session.rs`](../examples/level-02-auth-fsm/src/session.rs) انتقالات `Session<Unauthenticated>` إلى `Session<Authenticated>` ثم `Session<Revoked>` عبر السمة المختومة `SessionState`.
-- **المهام والتدقيق:** يجمع [`examples/level-02-auth-fsm/src/task.rs`](../examples/level-02-auth-fsm/src/task.rs) بين `Task` و`TaskRepository` و`TaskIndex`، ويوثّق [`examples/level-02-auth-fsm/src/audit.rs`](../examples/level-02-auth-fsm/src/audit.rs) الأحداث عبر `AuditEvent` و`AuditSink` و`AuditLog`.
+- **المهام والتدقيق:** يجمع [`examples/level-02-auth-fsm/src/task.rs`](../examples/level-02-auth-fsm/src/task.rs) بين `Task` و`TaskRepository` و`TaskIndex`، ويوثّق [`examples/level-02-auth-fsm/src/audit.rs`](../examples/level-02-auth-fsm/src/audit.rs) الأحداث عبر `AuditEvent` و`AuditSink` و`AuditLog`، مع تراجع تدقيق ذريّ في `TaskIndex::insert_with_audit` و`TaskIndex::update_status_with_audit` يمنع ترك مهام شبحية عند امتلاء السجل أو أحداث وهمية عند رفض الفهرس.
 - **سجلّ الحوادث:** ينمذج [`examples/level-02-auth-fsm/src/incident.rs`](../examples/level-02-auth-fsm/src/incident.rs) دورة الحوادث بـ `IncidentId` و`IncidentRecord` و`IncidentSeverity` و`IncidentStatus` و`IncidentStore`.
 - **أدوات الاختبار والقياس المشتركة (`[dev-dependencies]`):** تعتمد اختبارات الحزمة على [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) للتحقق السكوني من سمات التزامن والأخطاء (`assert_send_sync` و`assert_copy_error`)، وعلى [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) لإثبات أن انتقالات `Typestate` لا تفرض تخصيصات كومة إضافية.
 

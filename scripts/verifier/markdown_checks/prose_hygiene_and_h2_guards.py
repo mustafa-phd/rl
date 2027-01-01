@@ -26,6 +26,11 @@ _OWASP_RISK_CODE_RE = re.compile(
     r"^(?:A\d{2}|CICD-SEC-\d+|K\d{2}|API\d+|LLM\d{2}|ASI\d{2})$"
 )
 _ITALIC_META_NOTE_RE = re.compile(r"\*\([^)]*\)\*")
+_PRIMITIVE_PARSE_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])"
+    r"(bool|char|f16|f32|f64|f128|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)"
+    r"::parse\b"
+)
 
 
 def _resolve_rel_posix(
@@ -157,8 +162,34 @@ def verify_h2_numbering_continuity(
         prev_line = line_no
 
 
+def verify_no_primitive_parse_in_prose(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: Optional[str] = None,
+    doc: Optional[ParsedMarkdownDoc] = None,
+) -> None:
+    """Reject nonexistent primitive `::parse` tokens (e.g. `f32::parse`) in Markdown prose."""
+    if "::parse" not in text:
+        return
+    rel = _resolve_rel_posix(file_path, repo_root, rel_posix)
+    prose_lines = doc.non_fenced_lines if doc is not None else strip_fenced_blocks_for_links(text)
+    for line_no, line in prose_lines:
+        if "::parse" not in line:
+            continue
+        for m in _PRIMITIVE_PARSE_RE.finditer(line):
+            prim = m.group(1)
+            errors.append(
+                f"{rel}:{line_no}: primitive-parse-prose lint: primitive `{prim}` has no "
+                f"`{prim}::parse` method in Rust; use `str::parse::<{prim}>()` instead"
+            )
+
+
 __all__ = [
     "verify_h2_numbering_continuity",
+    "verify_no_primitive_parse_in_prose",
     "verify_no_zwnj_in_glossary_json",
     "verify_no_zwnj_in_markdown",
     "verify_owasp_matrix_bilingual_titles",

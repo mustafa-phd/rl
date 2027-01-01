@@ -82,21 +82,13 @@ def _resolve_effective_file_test_counts(
 CHECKLIST_TOTAL_COUNT_RE = re.compile(
     r"^\s*-\s*\[[ xX]\]\s+.*?\bجميع\s+(?:الاختبارات|التمارين)\s+الـ\s*(\d+)\b"
 )
-
-
 INLINE_CONTAINS_TOTAL_RE = re.compile(
     r"\bوتضم\s+(?:\*\*)?(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)\b"
 )
-
-
 INLINE_SUM_TOTAL_RE = re.compile(r"\bالمجموع\s*:\s*(\d+)\b")
-
-
 UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(
     r"(?:\(|:\s*)(\d+)\s+وحدة\s+و\s*(\d+)\s+تكامل(?:\s*\)|[،\s]|$)"
 )
-
-
 PAREN_SUBCOUNT_TERM_RE = re.compile(
     r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?(?:"
     r"\s*(?:"
@@ -107,17 +99,9 @@ PAREN_SUBCOUNT_TERM_RE = re.compile(
     r")"
     r"|^\s*(?:ال)?(?:تمارين|اختبارات)(?:\s+`[^`]+`)?\s+الـ\s*(\d+)\b"
 )
-
-
 PAREN_SUM_PREFIX_RE = re.compile(r"^\s*(?:بمجموع|بإجمالي|مجموع|إجمالي)\s+")
-
-
 PAREN_DRILLS_TERM_RE = re.compile(r"\bdrills/")
-
-
 _LEADING_SUBCOUNT_INT_RE = re.compile(r"^\s*(?:\*\*|`)?\d+")
-
-
 FILE_TEST_SUBCOUNT_CLAIM_RE = re.compile(
     r"(?:"
     r"(?<![\d.])(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين)"
@@ -472,26 +456,32 @@ def _count_crate_compile_fail_doctests(crate_dir: pathlib.Path) -> int:
     return total
 
 
+_LEVEL_README_REL_RE = re.compile(r"^level-\d{2}-[^/]+/README\.md$")
+_LEVEL_LAB_HEADING_RE = re.compile(r"^###\s+مختبر البداية العملي", re.M)
+
+
 def _check_level_readme_compile_fail_counts(
-    member: str,
-    actual_cf_count: int,
-    lvl_rel: str,
-    lvl_text: str,
-    errors: List[str],
+    member: str, actual_cf_count: int, lvl_rel: str, lvl_text: str, errors: List[str],
 ) -> None:
-    """Validate explicit numeric `compile_fail` doctest counts in `level-NN-*/README.md` or crate READMEs,
-    ignoring prose mentions that do not state a numeric count."""
+    """Validate numeric `compile_fail` doctest counts in `level-NN-*/README.md` or crate READMEs."""
+    found_numeric = False
     for line_no, line in strip_fenced_blocks_for_links(lvl_text):
         if "compile_fail" not in line:
             continue
         for m in _README_COMPILE_FAIL_NUMERIC_RE.finditer(line):
+            found_numeric = True
             claimed = int(m.group(1) or m.group(2) or m.group(3))
             if claimed != actual_cf_count:
                 errors.append(
                     f"{lvl_rel}:{line_no}: exercise-compile-fail-count lint: README claims "
-                    f"{claimed} `compile_fail` doctest(s) for '{member}', but `src/` has "
-                    f"{actual_cf_count}"
+                    f"{claimed} `compile_fail` doctest(s) for '{member}', but `src/` has {actual_cf_count}"
                 )
+    if (actual_cf_count > 0 and not found_numeric
+            and _LEVEL_README_REL_RE.match(lvl_rel) and _LEVEL_LAB_HEADING_RE.search(lvl_text)):
+        errors.append(
+            f"{lvl_rel}: exercise-compile-fail-count lint: README omits numeric "
+            f"`compile_fail` doctest count for '{member}' (expected {actual_cf_count})"
+        )
 
 
 def _check_crate_readme_exercise_counts(

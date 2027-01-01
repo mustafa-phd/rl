@@ -23,6 +23,9 @@ from verifier.exercise_checks.exercise_test_counts import (  # noqa: E402
     verify_exercise_test_counts,
     verify_live_cargo_test_inventory,
 )
+from verifier.markdown_checks.prose_hygiene_and_h2_guards import (  # noqa: E402
+    verify_no_primitive_parse_in_prose,
+)
 
 
 def _write(path: pathlib.Path, text: str) -> pathlib.Path:
@@ -268,6 +271,99 @@ class SplitTestCountsSyncGateTests(unittest.TestCase):
                     any("ex-04-atomics" in e and "1 + 2 loom = 3" in e for e in bad_errors),
                     bad_errors,
                 )
+
+    def test_level_readme_missing_compile_fail_count_rejected_when_nonzero_and_ignored_when_zero(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write(
+                root / "exercises" / "Cargo.toml",
+                '[workspace]\nmembers = ["ex-08-demo", "ex-11-demo"]\n',
+            )
+            _write(
+                root / "exercises" / "ex-08-demo" / "Cargo.toml",
+                '[package]\nname = "ex-08-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+            )
+            _write(
+                root / "exercises" / "ex-08-demo" / "src" / "lib.rs",
+                "#[test]\nfn t1() {}\n",
+            )
+            _write(
+                root / "exercises" / "ex-11-demo" / "Cargo.toml",
+                '[package]\nname = "ex-11-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+            )
+            _write(
+                root / "exercises" / "ex-11-demo" / "src" / "lib.rs",
+                "/// ```compile_fail,E0382\n/// let x = 1;\n/// ```\n"
+                "/// ```rust,compile_fail\n/// let y = 2;\n/// ```\n"
+                "pub fn f() {}\n"
+                "#[test]\nfn t1() {}\n",
+            )
+            _write(
+                root / "level-08-demo" / "README.md",
+                "# Level 8\n\n"
+                "### مختبر البداية العملي (`exercises/ex-08-demo` — 1 اختبار فاشل عمدًا)\n",
+            )
+            lvl11 = _write(
+                root / "level-11-demo" / "README.md",
+                "# Level 11\n\n"
+                "### مختبر البداية العملي (`exercises/ex-11-demo` — 1 اختبار فاشل عمدًا)\n\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 1 واختبارات `compile_fail` في `ex-11-demo`.\n",
+            )
+
+            bad_errors: list[str] = []
+            verify_exercise_test_counts(root, bad_errors)
+            self.assertTrue(
+                any(
+                    "level-11-demo/README.md:" in e
+                    and "exercise-compile-fail-count lint" in e
+                    and "expected 2" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+            self.assertFalse(
+                any("level-08-demo/README.md" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            lvl11.write_text(
+                "# Level 11\n\n"
+                "### مختبر البداية العملي (`exercises/ex-11-demo` — 1 اختبار + 2 اختبار توثيق `compile_fail`، الإجمالي 3 اختبارًا)\n\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 3 في `ex-11-demo`.\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_exercise_test_counts(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_no_primitive_parse_in_prose_rejects_prose_and_ignores_fenced_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = _write(
+                root / "level-20-demo" / "02-demo.md",
+                "# Demo\n\n"
+                "لا تعتمد على `f32::parse` أو u64::parse في التحليل.\n\n"
+                "استخدم `str::parse::<f32>()` بدلًا من ذلك.\n\n"
+                "```rust\n"
+                "// f32::parse inside fenced code block is ignored\n"
+                "let _ = \"1.0\".parse::<f32>();\n"
+                "```\n",
+            )
+            errors: list[str] = []
+            verify_no_primitive_parse_in_prose(
+                md, md.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("level-20-demo/02-demo.md:3:" in e and "str::parse::<f32>()" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("level-20-demo/02-demo.md:3:" in e and "str::parse::<u64>()" in e for e in errors),
+                errors,
+            )
 
 
 if __name__ == "__main__":

@@ -108,8 +108,9 @@ from .structure_rules import verify_shared_primitive_crates_parity, verify_works
 from .walkthrough_extra_checks import verify_no_lines_map_while_result_ok
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity
 from .prose_hygiene_and_h2_guards import (
-    verify_h2_numbering_continuity, verify_no_zwnj_in_glossary_json,
-    verify_no_zwnj_in_markdown, verify_owasp_matrix_bilingual_titles,
+    verify_h2_numbering_continuity, verify_no_primitive_parse_in_prose,
+    verify_no_zwnj_in_glossary_json, verify_no_zwnj_in_markdown,
+    verify_owasp_matrix_bilingual_titles,
 )
 from .web_and_level09_guards import (
     verify_axum_curl_response_parity, verify_level09_pedagogy_and_parity_guards,
@@ -190,6 +191,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
     MarkdownRule("let_underscore_drop_myth", "common", _std_doc(verify_let_underscore_drop_myth)),
     MarkdownRule("arabic_terminology_hygiene", "common", _std_doc(verify_arabic_terminology_hygiene)),
     MarkdownRule("no_zwnj_in_markdown", "common", _std_doc(verify_no_zwnj_in_markdown)),
+    MarkdownRule("no_primitive_parse_prose", "common", _std_doc(verify_no_primitive_parse_in_prose)),
     MarkdownRule("scientific_claims", "common", _std_doc(verify_scientific_claims)),
     MarkdownRule("256bit_atoms_myth", "common", _std_doc(verify_256bit_atoms_myth)),
     MarkdownRule("dataloader_new_caching_myth", "common", _std_doc(verify_dataloader_new_caching_myth)),
