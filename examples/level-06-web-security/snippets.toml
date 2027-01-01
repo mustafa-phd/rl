@@ -1057,12 +1057,28 @@ wrapper = "module_and_run_from"
 run_from = "assert_eq!(check_graphql_limits("
 
 [[snippet]]
-module = "l66_infra_dns_iis_caa"
+module = "l66_is_dangling_cname"
 lesson = "06-infrastructure-dos-and-patch-bypass.md"
-needles = ["fn is_dangling_cname(", "fn reject_iis_tilde(", "fn has_critical_unknown_tag("]
+needles = ["fn is_dangling_cname("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert!(is_dangling_cname("
+
+[[snippet]]
+module = "l66_reject_iis_tilde"
+lesson = "06-infrastructure-dos-and-patch-bypass.md"
+needles = ["fn reject_iis_tilde("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "assert!(reject_iis_tilde("
+
+[[snippet]]
+module = "l66_has_critical_unknown_tag"
+lesson = "06-infrastructure-dos-and-patch-bypass.md"
+needles = ["fn has_critical_unknown_tag("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let critical_ext = [CaaRecord"
 
 [[snippet]]
 module = "l67_dispatch_llm_tool"

@@ -809,6 +809,26 @@
           "display": "**OWS**",
           "definition_ar": "المسافات الاختيارية في ترويسات `HTTP` (*Optional Whitespace* — `RFC 9110` §5.6.3)، وتنحصر في المسافة العادية (`SP`) وعلامة الجدولة (`HTAB`) فقط دون غيرهما.",
           "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`BOM`** (علامة ترتيب البايتات)",
+          "definition_ar": "محرف Unicode خفي (`U+FEFF` — *Byte Order Mark*) في بداية النص يحدّد ترتيب البايتات وقد يُستغل لتجاوز فحوصات بادئات الصيغ.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`ZWSP`** (مسافة صفرية العرض)",
+          "definition_ar": "محرف Unicode غير مرئي (`U+200B` — *Zero-Width Space*) يُستخدم لإخفاء بادئات صيغ الجداول أو تمويه النصوص أمام الفحوصات السطحية.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`IHDR`** (مقطع ترويسة الصورة)",
+          "definition_ar": "أول مقطع إلزامي في ملف `PNG` (*Image Header*) يحمل أبعاد الصورة وعمق اللون قبل فك الضغط ويُفحص لمنع فيضان البكسلات.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`IIS`** (خادم الويب `Internet Information Services`)",
+          "definition_ar": "خادم الويب من Microsoft؛ تفعيل أسماء `8.3` القصيرة فيه يعرّض أسماء الملفات المخفية لهجمات تعداد `IIS Tilde (~1)`.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -1335,6 +1355,16 @@
           "display": "**Kani**",
           "definition_ar": "أداة فحص نماذج محدود (`Bounded Model Checking`) من AWS تُثبت رياضيًا خلوّ دوال Rust من الذعر والفيضان على جميع المدخلات الممكنة.",
           "level_link": "[المستوى 12](level-12-formal-verification-and-capstone/README.md)"
+        },
+        {
+          "display": "**`PHC`** (تنسيق سلسلة تجزئة كلمات المرور)",
+          "definition_ar": "تنسيق نصي قياسي لتخزين تجزئات كلمات المرور (*Password Hashing Competition*) يضم الخوارزمية والإصدار والمعاملات والملح والتجزئة في سلسلة واحدة.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
+        },
+        {
+          "display": "**`IMDS`** (خدمة البيانات الوصفية للمثيل السحابي)",
+          "definition_ar": "خدمة البيانات الوصفية للمثيل السحابي (*Instance Metadata Service*) على العنوان المحلي `169.254.169.254` التي تُعد هدفًا رئيسيًا لهجمات `SSRF`.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -1536,6 +1566,11 @@
           "display": "**`ALPN`** (تفاوض بروتوكول طبقة التطبيق)",
           "definition_ar": "امتداد `TLS` يتيح للعميل والخادم الاتفاق على البروتوكول الأعلى (`h2` أو `http/1.1` أو `h3`) أثناء المصافحة دون دورة إضافية.",
           "level_link": "[المستوى 20](level-20-network-edge-and-protocols/README.md)"
+        },
+        {
+          "display": "**`CNAME`** (سجل الاسم المستعار في `DNS`)",
+          "definition_ar": "سجل `DNS` (*Canonical Name*) يُحيل اسم نطاق فرعي إلى اسم نطاق آخر؛ تركه مشيرًا إلى مورد سحابي محذوف يفتح ثغرة الاستيلاء على النطاق الفرعي.",
+          "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)"
         }
       ]
     },
@@ -5604,6 +5639,98 @@
         "التنفيذ الرمزي"
       ],
       "exclude_context": "^\\|\\s*\\*\\*`(?:level-|ex-)|verify_formal\\.sh"
+    },
+    {
+      "term": "PHC",
+      "section": "security_verification",
+      "pattern": "PHC",
+      "definition_ar": "تنسيق نصي قياسي لتخزين تجزئات كلمات المرور (*Password Hashing Competition*) يضم الخوارزمية والإصدار والمعاملات والملح والتجزئة في سلسلة واحدة.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "تنسيق سلسلة تجزئة كلمات المرور القياسي (`PHC`)",
+      "gloss_stems": [
+        "سلسلة تجزئة",
+        "سلسلة التجزئة",
+        "تجزئة كلمات المرور",
+        "صيغة تجزئة"
+      ]
+    },
+    {
+      "term": "BOM",
+      "section": "web_db",
+      "pattern": "BOM",
+      "definition_ar": "محرف Unicode خفي (`U+FEFF` — *Byte Order Mark*) في بداية النص يحدّد ترتيب البايتات وقد يُستغل لتجاوز فحوصات بادئات الصيغ.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "علامة ترتيب البايتات (`BOM`)",
+      "gloss_stems": [
+        "ترتيب البايتات",
+        "علامة ترتيب"
+      ]
+    },
+    {
+      "term": "ZWSP",
+      "section": "web_db",
+      "pattern": "ZWSP",
+      "definition_ar": "محرف Unicode غير مرئي (`U+200B` — *Zero-Width Space*) يُستخدم لإخفاء بادئات صيغ الجداول أو تمويه النصوص أمام الفحوصات السطحية.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "المسافة صفرية العرض (`ZWSP`)",
+      "gloss_stems": [
+        "صفرية العرض",
+        "صفري العرض",
+        "بلا عرض"
+      ]
+    },
+    {
+      "term": "IHDR",
+      "section": "web_db",
+      "pattern": "IHDR",
+      "definition_ar": "أول مقطع إلزامي في ملف `PNG` (*Image Header*) يحمل أبعاد الصورة وعمق اللون قبل فك الضغط ويُفحص لمنع فيضان البكسلات.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "مقطع ترويسة صورة `PNG` (`IHDR`)",
+      "gloss_stems": [
+        "ترويسة صورة",
+        "ترويسة الصورة",
+        "مقطع الترويسة",
+        "ترويسة PNG"
+      ]
+    },
+    {
+      "term": "IIS",
+      "section": "web_db",
+      "pattern": "IIS",
+      "definition_ar": "خادم الويب من Microsoft؛ تفعيل أسماء `8.3` القصيرة فيه يعرّض أسماء الملفات المخفية لهجمات تعداد `IIS Tilde (~1)`.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "خادم الويب `IIS`",
+      "gloss_stems": [
+        "خادم الويب",
+        "خادم IIS",
+        "خدمات معلومات الإنترنت"
+      ],
+      "exclude_context": "06-infrastructure-dos-and-patch-bypass\\.md"
+    },
+    {
+      "term": "CNAME",
+      "section": "network_edge",
+      "pattern": "CNAME",
+      "definition_ar": "سجل `DNS` (*Canonical Name*) يُحيل اسم نطاق فرعي إلى اسم نطاق آخر؛ تركه مشيرًا إلى مورد سحابي محذوف يفتح ثغرة الاستيلاء على النطاق الفرعي.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "سجل الاسم المستعار (`CNAME`)",
+      "gloss_stems": [
+        "اسم مستعار",
+        "الاسم المستعار"
+      ]
+    },
+    {
+      "term": "IMDS",
+      "section": "security_verification",
+      "pattern": "IMDS",
+      "definition_ar": "خدمة البيانات الوصفية للمثيل السحابي (*Instance Metadata Service*) على العنوان المحلي `169.254.169.254` التي تُعد هدفًا رئيسيًا لهجمات `SSRF`.",
+      "level_link": "[المستوى 6](level-06-web-and-application-security/README.md)",
+      "canonical_gloss": "خدمة البيانات الوصفية للمثيل (`IMDS`)",
+      "gloss_stems": [
+        "البيانات الوصفية للمثيل",
+        "بيانات المثيل الوصفية",
+        "خدمة البيانات الوصفية"
+      ]
     }
   ]
 }

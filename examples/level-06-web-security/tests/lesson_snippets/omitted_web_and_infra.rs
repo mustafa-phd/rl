@@ -4,7 +4,8 @@ use crate::{
     l63_cors_credentials_mode, l64_build_pdfinfo_command, l64_crc32_ieee, l64_join_confined_path,
     l64_json_and_log_hygiene, l64_parse_order_clause, l64_welcome_template,
     l65b_normalize_idempotency_key, l65c_check_graphql_limits, l65c_graphql_multiplicative_cost,
-    l65c_safe_path_segment, l66_infra_dns_iis_caa, l67_dispatch_llm_tool,
+    l65c_safe_path_segment, l66_has_critical_unknown_tag, l66_is_dangling_cname,
+    l66_reject_iis_tilde, l67_dispatch_llm_tool,
 };
 
 #[test]
@@ -126,11 +127,13 @@ fn l65b_l65c_l66_and_l67_omitted_security_snippets_behavioral_parity() {
         Err(l65c_check_graphql_limits::GraphqlLimitError::AliasesExceeded)
     );
 
-    l66_infra_dns_iis_caa::run();
-    assert!(l66_infra_dns_iis_caa::is_dangling_cname(
+    l66_is_dangling_cname::run();
+    assert!(l66_is_dangling_cname::is_dangling_cname(
         "dead.azurewebsites.net.",
         &["live.azurewebsites.net"]
     ));
+
+    l66_reject_iis_tilde::run();
     for tilde_probe in [
         "/BACKUP~1.ZIP",
         "/secret%7e1/",
@@ -140,17 +143,19 @@ fn l65b_l65c_l66_and_l67_omitted_security_snippets_behavioral_parity() {
         "/BACKUP\u{FF5E}1.ZIP",
     ] {
         assert_eq!(
-            l66_infra_dns_iis_caa::reject_iis_tilde(tilde_probe),
-            Err(l66_infra_dns_iis_caa::PathProbeError::IisTildeProbe),
+            l66_reject_iis_tilde::reject_iis_tilde(tilde_probe),
+            Err(l66_reject_iis_tilde::PathProbeError::IisTildeProbe),
             "reject_iis_tilde must reject {tilde_probe:?}"
         );
     }
     assert_eq!(
-        l66_infra_dns_iis_caa::reject_iis_tilde("/public/report.pdf"),
+        l66_reject_iis_tilde::reject_iis_tilde("/public/report.pdf"),
         Ok("/public/report.pdf")
     );
-    assert!(!l66_infra_dns_iis_caa::has_critical_unknown_tag(&[
-        l66_infra_dns_iis_caa::CaaRecord {
+
+    l66_has_critical_unknown_tag::run();
+    assert!(!l66_has_critical_unknown_tag::has_critical_unknown_tag(&[
+        l66_has_critical_unknown_tag::CaaRecord {
             flags: 0x80,
             tag: "issuewild",
             value: ";",

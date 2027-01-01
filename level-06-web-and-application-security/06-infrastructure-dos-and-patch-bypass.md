@@ -1,8 +1,8 @@
 # 6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)
 
-حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب **سجل تفويض سلطة الشهادات (`DNS CAA`)** أو تعداد **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
+حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب **سجل تفويض سلطة الشهادات (`DNS CAA`)** أو تعداد أسماء الملفات القصيرة في **خادم الويب `IIS` (`IIS Tilde ~1`)**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/%6detrics` أو `/%4detrics` أو `/health/%2e%2e/metrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
-**خريطة الدرس:** مختبر تسريب `/metrics` عبر تجاوز الرقعة (`Patch Bypass`) في `Axum` ← الاستيلاء على النطاق الفرعي (`Subdomain Takeover`) و`DNS CAA` (RFC 8659) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس قنابل الضغط الموحّد (`StreamingInflationGuard`) ← هزيمة تجاوز الرقعة بتطبيع المقاطع قبل التصنيف ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر تسريب `/metrics` عبر تجاوز الرقعة (`Patch Bypass`) في `Axum` ← الاستيلاء على النطاق الفرعي (`Subdomain Takeover`) ← تعداد أسماء `IIS Tilde (~1)` ← سجلات `DNS CAA` (RFC 8659) ← التوافر (`DoS`) ومحلّل ترميز النوع والطول والقيمة (`TLV`) بلا `panic!` ← حارس قنابل الضغط الموحّد (`StreamingInflationGuard`) ← هزيمة تجاوز الرقعة بتطبيع المقاطع قبل التصنيف ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم.
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز وتصنيف المسار بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs) و[`src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، `detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs).
@@ -130,13 +130,13 @@ curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 
 ---
 
-## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`)، و`IIS Tilde (~1)`، و`DNS CAA`
+## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`) وكشف سجلات `CNAME` المعلّقة
 
-تحدث ثلاث فئات متكررة من ثغرات البنية التحتية قبل وصول الطلب إلى منطق تطبيقك:
+**المشكلة:** ترك **سجل الاسم المستعار (`CNAME`)** في `DNS` يشير إلى مورد سحابي محذوف (مثل `.github.io` أو `.azurewebsites.net`) يتيح لأي مهاجم حجز ذلك الاسم السحابي واستضافة محتوى خبيث تحت نطاقك الرسمي، مع وراثة ثقة ملفات تعريف الارتباط والشهادات.
 
-1. **الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`):** ترك سجل `CNAME` يشير إلى مورد سحابي محذوف (`.github.io` أو `.azurewebsites.net`) يتيح للمهاجم حجز الاسم واستضافة محتوى خبيث على نطاقك الرسمي. احذف سجل `DNS` دائمًا قبل حذف المورد السحابي.
-2. **تعداد أسماء `IIS` القصيرة (`IIS Tilde ~1`):** تفعيل أسماء `8.3` في `IIS` يكشف أول 6 أحرف من الملفات المخفية (`BACKUP~1.ZIP`). نرفض `~` وترميزها النسبي `%7e` وترميزها المزدوج `%257e` وعلامة المدّة كاملة العرض `'\u{FF5E}'` (`～`) على الوكيل العكسي ونعطّل أسماء `8.3`.
-3. **سجلات `DNS CAA` (`RFC 8659`):** تحدّد جهات إصدار الشهادات المخوَّلة (`issue`, `issuewild`, `iodef`). القاعدة الحاسمة هي **الفشل المغلق (`Fail-Closed`)**: أي وسم غير معروف يحمل بتّ الأهمية الحرجة (`flags & 0x80 != 0`) يوقف الإصدار فورًا:
+**النموذج الذهني:** يشبه ذلك الإبقاء على لافتة توجيه رسمية تشير إلى مكتب أخليته، فيستأجر متسلل المكتب نفسه ويستقبل عملاءك باسمك؛ **حدّ التشبيه** أن المنع الحقيقي يتطلب حذف سجل `DNS` قبل حذف المورد السحابي نفسه.
+
+نطبع النقطة الختامية وحالة الأحرف في اسم الهدف ثم نتحقق من وجوده في قائمة الموارد السحابية الفعّالة لاكتشاف أي سجل معلّق مبكرًا:
 
 ```rust
 fn is_dangling_cname(cname_target: &str, live_resources: &[&str]) -> bool {
@@ -149,6 +149,24 @@ fn is_dangling_cname(cname_target: &str, live_resources: &[&str]) -> bool {
             .any(|resource| resource.trim_end_matches('.').eq_ignore_ascii_case(&normalized))
 }
 
+assert!(is_dangling_cname("old-app.github.io.", &["docs.github.io"]));
+assert!(!is_dangling_cname("docs.github.io", &["docs.github.io"]));
+assert!(!is_dangling_cname("docs.github.io", &["docs.github.io."]));
+```
+
+بتطبيع النقطة الختامية (`trim_end_matches('.')`) وحالة الأحرف قبل المقارنة بقائمة الموارد السحابية الفعّالة، تُكتشف سجلات `CNAME` المعلّقة فورًا دون إنذارات كاذبة أو ثغرات اختلاف صياغة.
+
+---
+
+## 2. تعداد أسماء الملفات القصيرة في خادم `IIS` (`IIS Tilde ~1`)
+
+**المشكلة:** تفعيل أسماء `8.3` القصيرة في خادم الويب `IIS` يكشف أول 6 أحرف من أسماء الملفات والمجلدات المخفية (مثل `BACKUP~1.ZIP`) عبر استجابات خطأ متباينة تُمكّن المهاجم من تخمين أسماء النسخ الاحتياطية تدريجيًا.
+
+**آلية الدفاع:** نُغلق هذا المتجه بتعطيل أسماء `8.3` على الخادم ورفض علامة المدّة `~` وترميزها النسبي `%7e` وترميزها المزدوج `%257e` وعلامة المدّة كاملة العرض `'\u{FF5E}'` (`～`) على الوكيل العكسي قبل تمرير المسار.
+
+يعرض المثال التالي فاحص مسار يرفض جميع أشكال محاولات التعداد بما فيها الترميز المزدوج والمحارف كاملة العرض:
+
+```rust
 #[derive(Debug, PartialEq, Eq)]
 enum PathProbeError {
     IisTildeProbe,
@@ -165,6 +183,25 @@ fn reject_iis_tilde(path: &str) -> Result<&str, PathProbeError> {
     Ok(path)
 }
 
+assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
+assert!(reject_iis_tilde("/secret%7e1/").is_err());
+assert!(reject_iis_tilde("/secret%257e1/").is_err());
+assert!(reject_iis_tilde("/BACKUP\u{FF5E}1.ZIP").is_err());
+```
+
+بهذا تُغلق محاولات تعداد أسماء `IIS` القصيرة حتى عند الالتفاف بالترميز المزدوج `%257e` أو محرف `Unicode` كامل العرض `\u{FF5E}` قبل أن يصل الطلب إلى طبقة التطبيق.
+
+---
+
+## 3. سجلات تفويض سلطة الشهادات (`DNS CAA` — `RFC 8659`) وبتّ الأهمية الحرجة
+
+**المشكلة:** تحدّد سجلات `DNS CAA` جهات إصدار الشهادات المخوَّلة لنطاقك عبر الوسوم القياسية (`issue` و`issuewild` و`iodef`)، لكن تجاهل وسم مستقبلي غير معروف قد يُسقط قيدًا أمنيًا جديدًا أضافه مالك النطاق.
+
+**قاعدة الفشل المغلق (`Fail-Closed`):** ينص معيار `RFC 8659` على أنه إذا صادف الفاحص وسمًا غير معروف يحمل بتّ الأهمية الحرجة (`flags & 0x80 != 0`) وجب إيقاف إصدار الشهادة فورًا بدل تجاهله.
+
+تتحقق الدالة التالية من قائمة سجلات `CAA` وترصد أي وسم غير معروف مُعلَّم ببتّ الأهمية الحرجة:
+
+```rust
 struct CaaRecord<'a> {
     flags: u8,
     tag: &'a str,
@@ -180,23 +217,16 @@ fn has_critical_unknown_tag(records: &[CaaRecord<'_>]) -> bool {
     })
 }
 
-assert!(is_dangling_cname("old-app.github.io.", &["docs.github.io"]));
-assert!(!is_dangling_cname("docs.github.io", &["docs.github.io"]));
-assert!(!is_dangling_cname("docs.github.io", &["docs.github.io."]));
-assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
-assert!(reject_iis_tilde("/secret%7e1/").is_err());
-assert!(reject_iis_tilde("/secret%257e1/").is_err());
-assert!(reject_iis_tilde("/BACKUP\u{FF5E}1.ZIP").is_err());
 let critical_ext = [CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
 assert!(has_critical_unknown_tag(&critical_ext));
 assert_eq!(critical_ext[0].value, "strict=1");
 ```
 
-بهذا تُكتشف سجلات `CNAME` المعلّقة قبل أن يستحوذ عليها مهاجم، وتُغلق محاولات تعداد أسماء `IIS` القصيرة حتى عند الالتفاف بالترميز المزدوج `%257e` أو محرف `Unicode` كامل العرض `\u{FF5E}`، ويُفرَض الفشل المغلق (`Fail-Closed`) على أي وسم `CAA` حرج غير معروف وفق `RFC 8659`.
+فحص بتّ الأهمية الحرجة (`0x80`) لأي وسم غير معروف يفرض الفشل المغلق وفق `RFC 8659`، ويمنع إصدار شهادات غير مصرّح بها عند وجود امتدادات سياسية لم يطّلع عليها المدقّق بعد.
 
 ---
 
-## 2. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
+## 4. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
 
 **المشكلة:** فهرسة شريحة قادمة من الشبكة مباشرةً (`frame[..len]`) أو استدعاء `unwrap()` يحوّل إطارًا مبتورًا من 4 بايتات إلى `panic!` يُسقط الخدمة بالكامل.
 
@@ -266,7 +296,7 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 ---
 
-## 3. مثال عملي: حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
+## 5. مثال عملي: حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
 
 **المشكلة:** فك ضغط جسم طلب مضغوط بالكامل في الذاكرة يتيح لملف `10 KiB` أن يتمدد إلى `10 GiB` ويُسقط الحاوية بـ `OOMKilled`.
 
@@ -336,7 +366,7 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 
 ---
 
-## 4. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
+## 6. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
 
 **لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من كلمة `"metrics"` قبل فكّ الترميز النِّسبي وطيّ `Fullwidth Unicode` وتطبيع مقاطع `.`/`..`، فسيُصنَّف كلٌّ من `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` و`/ｍｅｔｒｉｃｓ` خطأً بوصفه `Route::Public`!
 
@@ -414,7 +444,7 @@ assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
 
 ---
 
-## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
+## 7. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
 يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، كما يبني المسار خدمةً جديدة لكل طلب عند استدعاء المعالج؛ لذا نستخدم **`GlobalConcurrencyLimitLayer`** (ذي المؤشّر المشترك `Arc<Semaphore>` بدل `ConcurrencyLimitLayer` المحلي لكل خدمة) مقترنًا بـ **`LoadShedLayer`** و **`HandleErrorLayer`** لردّ `503 Service Unavailable` عند الامتلاء، مع حدود حجم الجسم (`1 MiB`) والمهلة الزمنية (`10s`):
 

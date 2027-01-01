@@ -365,7 +365,7 @@ PROSE_ACRONYM_EXEMPTIONS: frozenset[str] = frozenset(
         "OK", "AND", "OR", "ID", "DB", "JS", "KB", "PR", "QR",
         "UI", "LF", "CL", "KC", "GF", "POST", "CONNECT", "INFO", "ERROR",
         # Binary file-format chunk markers
-        "EOI", "SOS", "IHDR",
+        "EOI", "SOS",
         # Existing slash-joined acronyms in single-file course prose (e.g. CI/CD, SPA/SSR, ROP/JOP/COP)
         "CD", "DSSE", "EDR", "IDS", "IO", "JOP", "LL", "SPA", "SSR",
     }
