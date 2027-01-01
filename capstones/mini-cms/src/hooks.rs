@@ -5,28 +5,20 @@
 
 use std::sync::Arc;
 
+use mini_cms_core::hooks::normalize_forbidden_terms;
 pub use mini_cms_core::hooks::{ContentHook, HookError, PublishHookContext};
 
 /// سجل آمن عبر الخيوط لتنفيذات [`ContentHook`] الأصلية بسقف سعة صريح.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct HookRegistry {
     hooks: Vec<Arc<dyn ContentHook>>,
     max_hooks: usize,
 }
 
-impl Default for HookRegistry {
-    fn default() -> Self {
-        Self::with_max_hooks(Self::DEFAULT_MAX_HOOKS)
-    }
-}
-
 impl HookRegistry {
-    /// السقف الافتراضي لعدد المُعترِضات المسموح بتسجيلها في [`HookRegistry`].
-    const DEFAULT_MAX_HOOKS: usize = 64;
-
-    /// ينشئ سجل مُعترِضات فارغًا بالسقف الافتراضي ([`Self::DEFAULT_MAX_HOOKS`]).
+    /// ينشئ سجل مُعترِضات فارغًا بالسقف الافتراضي (64).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max_hooks(64)
     }
 
     /// ينشئ سجل مُعترِضات فارغًا بسقف سعة صريح (`max_hooks`).
@@ -44,7 +36,7 @@ impl HookRegistry {
 
     /// يسجّل مُعترِض محتوى أصليًا في Rust مع فشل مغلق عند بلوغ `max_hooks`.
     pub fn try_register(&mut self, hook: Arc<dyn ContentHook>) -> Result<(), HookError> {
-        let _ = hook;
+        let _ = (&mut self.hooks, self.max_hooks, hook);
         todo!("المرحلة 5: تحقّق من `self.hooks.len() >= self.max_hooks` ثم أضف المُعترِض")
     }
 
@@ -87,10 +79,7 @@ impl ForbiddenTermHook {
     /// ينشئ مُعترِضًا يحظر أي عنوان أو متن Markdown يحتوي على المصطلحات المحدَّدة (دون حساسية لحالة الأحرف).
     pub fn new(terms: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
-            forbidden_terms: terms
-                .into_iter()
-                .map(|t| t.into().to_ascii_lowercase())
-                .collect(),
+            forbidden_terms: normalize_forbidden_terms(terms),
         }
     }
 }

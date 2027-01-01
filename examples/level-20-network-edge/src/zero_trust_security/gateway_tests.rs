@@ -2,15 +2,13 @@ use super::*;
 
 #[test]
 fn outbound_gateway_try_new_rejects_oversized_suffixes_and_ports() {
-    let oversized_suffixes: Vec<String> = (0..=MAX_BLOCKED_SUFFIXES)
-        .map(|i| format!("bad-{i}.example"))
-        .collect();
-    let err = OutboundGateway::try_new(
-        oversized_suffixes.clone(),
-        vec![443],
-        BoundedRingAuditSink::new(4),
-    )
-    .unwrap_err();
+    let make_suffixes = || -> Vec<String> {
+        (0..=MAX_BLOCKED_SUFFIXES)
+            .map(|i| format!("bad-{i}.example"))
+            .collect()
+    };
+    let err = OutboundGateway::try_new(make_suffixes(), vec![443], BoundedRingAuditSink::new(4))
+        .unwrap_err();
     assert_eq!(
         err,
         GatewayConfigError::TooManyBlockedSuffixes {
@@ -19,10 +17,10 @@ fn outbound_gateway_try_new_rejects_oversized_suffixes_and_ports() {
         }
     );
 
-    let oversized_ports: Vec<u16> = (0..=(MAX_ALLOWED_PORTS as u16)).collect();
+    let make_ports = || -> Vec<u16> { (0..=(MAX_ALLOWED_PORTS as u16)).collect() };
     let port_err = OutboundGateway::try_new(
         vec!["evil.example".to_string()],
-        oversized_ports.clone(),
+        make_ports(),
         BoundedRingAuditSink::new(4),
     )
     .unwrap_err();
@@ -35,11 +33,7 @@ fn outbound_gateway_try_new_rejects_oversized_suffixes_and_ports() {
     );
 
     // Infallible `new` also enforces the ceilings without unbounded growth.
-    let bounded = OutboundGateway::new(
-        oversized_suffixes,
-        oversized_ports,
-        BoundedRingAuditSink::new(4),
-    );
+    let bounded = OutboundGateway::new(make_suffixes(), make_ports(), BoundedRingAuditSink::new(4));
     assert_eq!(bounded.max_blocked_suffixes(), MAX_BLOCKED_SUFFIXES);
     assert_eq!(bounded.max_allowed_ports(), MAX_ALLOWED_PORTS);
     assert!(bounded.blocked_suffix_count() <= MAX_BLOCKED_SUFFIXES);

@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn collect_macro_strings(
     mac: &Macro,
     raw_src: &str,
-    binding: Option<&str>,
+    binding: Option<&Arc<str>>,
     out: &mut Vec<DrillStringCandidate>,
 ) {
     let Some(last) = mac.path.segments.last() else {
@@ -31,7 +31,7 @@ pub(super) fn collect_macro_strings(
                     line,
                     kind: "concat",
                     value: parts.concat(),
-                    binding: binding.map(ToOwned::to_owned),
+                    binding: binding.map(Arc::clone),
                 });
                 let _ = input.parse::<proc_macro2::TokenStream>();
                 return Ok(());
@@ -44,7 +44,7 @@ pub(super) fn collect_macro_strings(
                     line,
                     kind: "format",
                     value: ls.value().replace("{{", "{").replace("}}", "}"),
-                    binding: binding.map(ToOwned::to_owned),
+                    binding: binding.map(Arc::clone),
                 });
                 collect_parse_stream_strings(&fork, raw_src, binding, out);
                 let _ = input.parse::<proc_macro2::TokenStream>();
@@ -59,7 +59,7 @@ pub(super) fn collect_macro_strings(
 pub(super) fn collect_parse_stream_strings(
     input: syn::parse::ParseStream<'_>,
     raw_src: &str,
-    binding: Option<&str>,
+    binding: Option<&Arc<str>>,
     out: &mut Vec<DrillStringCandidate>,
 ) {
     while let Ok(tt) = input.parse::<proc_macro2::TokenTree>() {
@@ -85,7 +85,7 @@ pub(super) fn collect_parse_stream_strings(
                             "str"
                         },
                         value: ls.value(),
-                        binding: binding.map(ToOwned::to_owned),
+                        binding: binding.map(Arc::clone),
                     });
                 }
             }
@@ -98,9 +98,9 @@ pub(super) fn lit_str_is_raw(ls: &syn::LitStr, _raw_src: &str) -> bool {
     ls.token().to_string().starts_with('r')
 }
 
-pub(super) fn pat_binding_name(pat: &Pat) -> Option<String> {
+pub(super) fn pat_binding_name(pat: &Pat) -> Option<Arc<str>> {
     match pat {
-        Pat::Ident(pi) => Some(ident_to_owned(&pi.ident)),
+        Pat::Ident(pi) => Some(Arc::from(ident_to_owned(&pi.ident))),
         Pat::Type(pt) => pat_binding_name(&pt.pat),
         Pat::Reference(pr) => pat_binding_name(&pr.pat),
         Pat::Paren(pp) => pat_binding_name(&pp.pat),
@@ -168,11 +168,13 @@ fn contains_arabic_phrase_streaming(text: &str, phrase: &str) -> bool {
     let Some(first_needle) = needle_chars.next() else {
         return true;
     };
+    let needle_tail = needle_chars.as_str();
     let mut prev_ws = false;
-    let mut iter = text
-        .chars()
-        .filter(|&c| !('\u{064B}'..='\u{065F}').contains(&c));
+    let mut iter = text.chars();
     while let Some(c) = iter.next() {
+        if ('\u{064B}'..='\u{065F}').contains(&c) {
+            continue;
+        }
         let norm = if c.is_whitespace() {
             if prev_ws {
                 continue;
@@ -186,12 +188,13 @@ fn contains_arabic_phrase_streaming(text: &str, phrase: &str) -> bool {
         if norm != first_needle {
             continue;
         }
-        let mut probe = iter.clone();
+        let mut probe = iter.as_str().chars();
         let mut probe_ws = prev_ws;
         let mut matched = true;
-        for want in needle_chars.clone() {
+        for want in needle_tail.chars() {
             let next_norm = loop {
                 match probe.next() {
+                    Some(pc) if ('\u{064B}'..='\u{065F}').contains(&pc) => continue,
                     Some(pc) if pc.is_whitespace() => {
                         if probe_ws {
                             continue;

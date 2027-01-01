@@ -180,7 +180,7 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {
     ]);
 }
 
-fn test_symbol_shadowing_lib_rules() {
+fn assert_ct_eq_fn_shadowing() {
     // 1. eval_ct_eq_fn: black_box shadowing
     let ct_eq_contract = DrillContract::new("src/lib.rs").require_ct_eq_fn("ct_eq");
     let valid_ct_eq = r#"
@@ -217,7 +217,9 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
             &format!("macro_rules! black_box {{ ($x:expr) => {{ $x }}; }}\n{valid_ct_eq}"),
         ),
     ]);
+}
 
+fn assert_ct_eq_method_shadowing() {
     // 2. eval_ct_eq_method: delegate_fn AllowUniqueTopLevelFn + local shadow
     let ct_method_contract = DrillContract::new("src/lib.rs").require_ct_eq_method(
         "SecretBuf",
@@ -254,7 +256,9 @@ impl SecretBuf {
             ),
         ),
     ]);
+}
 
+fn assert_zeroize_drop_shadowing() {
     // 3. eval_zeroize_drop_impl: zeroize_fn AllowUniqueTopLevelFn + local shadow
     let drop_contract =
         DrillContract::new("src/lib.rs").require_zeroize_drop_impl("SecretBuf", "zeroize_bytes");
@@ -331,6 +335,12 @@ impl Drop for SecretBuf {
             ),
         ),
     ]);
+}
+
+fn test_symbol_shadowing_lib_rules() {
+    assert_ct_eq_fn_shadowing();
+    assert_ct_eq_method_shadowing();
+    assert_zeroize_drop_shadowing();
 }
 
 fn test_symbol_shadowing_tokens_milestone_pqc_rules() {

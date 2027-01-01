@@ -20,10 +20,12 @@ fn load_balancer_bounds_virtual_nodes_by_max_virtual_nodes() {
 
 #[test]
 fn load_balancer_try_new_rejects_too_many_backends_fail_closed() {
-    let oversized: Vec<BackendNode> = (0..=MAX_BACKENDS)
-        .map(|i| BackendNode::healthy(format!("node-{i}")))
-        .collect();
-    let err = L7LoadBalancer::try_new(oversized.clone(), 2, 1).unwrap_err();
+    let make_oversized = || -> Vec<BackendNode> {
+        (0..=MAX_BACKENDS)
+            .map(|i| BackendNode::healthy(format!("node-{i}")))
+            .collect()
+    };
+    let err = L7LoadBalancer::try_new(make_oversized(), 2, 1).unwrap_err();
     assert_eq!(
         err,
         HttpEdgeError::TooManyBackends {
@@ -32,7 +34,7 @@ fn load_balancer_try_new_rejects_too_many_backends_fail_closed() {
         }
     );
 
-    let clamped = L7LoadBalancer::new(oversized, 2, 1);
+    let clamped = L7LoadBalancer::new(make_oversized(), 2, 1);
     assert_eq!(clamped.backend_count(), MAX_BACKENDS);
     assert!(clamped.ring_len() <= MAX_RING_ENTRIES);
 }
@@ -40,10 +42,12 @@ fn load_balancer_try_new_rejects_too_many_backends_fail_closed() {
 #[test]
 fn load_balancer_try_new_rejects_ring_entries_ceiling_and_new_clamps() {
     // 256 backends * 512 virtual_nodes = 131_072 > MAX_RING_ENTRIES (65_536)
-    let backends: Vec<BackendNode> = (0..256)
-        .map(|i| BackendNode::healthy(format!("ring-{i}")))
-        .collect();
-    let err = L7LoadBalancer::try_new(backends.clone(), 2, 512).unwrap_err();
+    let make_backends = || -> Vec<BackendNode> {
+        (0..256)
+            .map(|i| BackendNode::healthy(format!("ring-{i}")))
+            .collect()
+    };
+    let err = L7LoadBalancer::try_new(make_backends(), 2, 512).unwrap_err();
     assert_eq!(
         err,
         HttpEdgeError::RingEntriesLimitExceeded {
@@ -52,7 +56,7 @@ fn load_balancer_try_new_rejects_ring_entries_ceiling_and_new_clamps() {
         }
     );
 
-    let clamped = L7LoadBalancer::new(backends, 2, 512);
+    let clamped = L7LoadBalancer::new(make_backends(), 2, 512);
     assert_eq!(clamped.backend_count(), 256);
     assert_eq!(clamped.virtual_nodes(), (MAX_RING_ENTRIES / 256) as u32);
     assert!(clamped.ring_len() <= MAX_RING_ENTRIES);

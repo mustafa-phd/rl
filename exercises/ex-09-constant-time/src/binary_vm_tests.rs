@@ -47,35 +47,23 @@ fn parse_elf64_accepts_valid_little_and_big_endian_headers() {
     ast.assert_non_exhaustive("src/binary_vm.rs", &["ElfError", "VmError"])
         .expect("حارس #[non_exhaustive] على ElfError و VmError");
 
+    let expected_summary = |endianness, phoff, phentsize, phnum| Elf64Summary {
+        endianness,
+        e_type: 3,
+        machine: 0x3E,
+        entry_point: 0x401000,
+        phoff,
+        phentsize,
+        phnum,
+    };
+
     let le_elf = sample_elf64(true, 64, 56, 2, 64 + 56 * 2);
     let summary = parse_elf64_magic_and_class(&le_elf).expect("valid LE ELF64");
-    assert_eq!(
-        summary,
-        Elf64Summary {
-            endianness: Endianness::Little,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 64,
-            phentsize: 56,
-            phnum: 2,
-        }
-    );
+    assert_eq!(summary, expected_summary(Endianness::Little, 64, 56, 2));
 
     let be_elf = sample_elf64(false, 64, 56, 2, 64 + 56 * 2);
     let be_summary = parse_elf64_magic_and_class(&be_elf).expect("valid BE ELF64");
-    assert_eq!(
-        be_summary,
-        Elf64Summary {
-            endianness: Endianness::Big,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 64,
-            phentsize: 56,
-            phnum: 2,
-        }
-    );
+    assert_eq!(be_summary, expected_summary(Endianness::Big, 64, 56, 2));
 
     // ملف ELF64 صالح بلا جدول Program Headers (phnum == 0 && phentsize == 0)
     let no_phdr_elf = sample_elf64(true, 0, 0, 0, 64);
@@ -83,59 +71,27 @@ fn parse_elf64_accepts_valid_little_and_big_endian_headers() {
         parse_elf64_magic_and_class(&no_phdr_elf).expect("valid ELF64 with phnum == 0");
     assert_eq!(
         no_phdr_summary,
-        Elf64Summary {
-            endianness: Endianness::Little,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 0,
-            phentsize: 0,
-            phnum: 0,
-        }
+        expected_summary(Endianness::Little, 0, 0, 0)
     );
 
     // قبول phoff > 64 و phentsize > 56 الصالحَين (لمنع تمرير فحوصات المساواة الصارمة == 64 أو == 56)
     let shifted_phoff_elf = sample_elf64(true, 128, 56, 2, 128 + 56 * 2);
     assert_eq!(
         parse_elf64_magic_and_class(&shifted_phoff_elf),
-        Ok(Elf64Summary {
-            endianness: Endianness::Little,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 128,
-            phentsize: 56,
-            phnum: 2,
-        })
+        Ok(expected_summary(Endianness::Little, 128, 56, 2))
     );
 
     let extended_phentsize_elf = sample_elf64(false, 64, 64, 2, 64 + 64 * 2);
     assert_eq!(
         parse_elf64_magic_and_class(&extended_phentsize_elf),
-        Ok(Elf64Summary {
-            endianness: Endianness::Big,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 64,
-            phentsize: 64,
-            phnum: 2,
-        })
+        Ok(expected_summary(Endianness::Big, 64, 64, 2))
     );
 
     // قبول جدول Program Headers يتجاوز حجمه u16::MAX (64 * 1025 = 65_600 > 65_535) عند توفر البايتات كاملة
     let wide_phdr_elf = sample_elf64(true, 64, 64, 1025, 64 + 64 * 1025);
     assert_eq!(
         parse_elf64_magic_and_class(&wide_phdr_elf),
-        Ok(Elf64Summary {
-            endianness: Endianness::Little,
-            e_type: 3,
-            machine: 0x3E,
-            entry_point: 0x401000,
-            phoff: 64,
-            phentsize: 64,
-            phnum: 1025,
-        })
+        Ok(expected_summary(Endianness::Little, 64, 64, 1025))
     );
 }
 
@@ -343,102 +299,144 @@ fn vm_exec_bounded_traps_gas_stack_overflow_underflow_and_arithmetic() {
     assert_eq!(vm.exec_bounded(&[], 0), Err(VmError::MissingHalt));
 }
 
+fn write_phdr_entry(
+    buf: &mut [u8],
+    le: bool,
+    p_type: u32,
+    p_flags: u32,
+    off: u64,
+    filesz: u64,
+    memsz: u64,
+) {
+    let b32 = if le {
+        u32::to_le_bytes
+    } else {
+        u32::to_be_bytes
+    };
+    let b64 = if le {
+        u64::to_le_bytes
+    } else {
+        u64::to_be_bytes
+    };
+    buf[0..4].copy_from_slice(&b32(p_type));
+    buf[4..8].copy_from_slice(&b32(p_flags));
+    buf[8..16].copy_from_slice(&b64(off));
+    buf[16..24].copy_from_slice(&b64(0x400000u64));
+    buf[32..40].copy_from_slice(&b64(filesz));
+    buf[40..48].copy_from_slice(&b64(memsz));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_phdr_err(
+    base: &[u8],
+    summary: &Elf64Summary,
+    le: bool,
+    slot: usize,
+    p_type: u32,
+    p_flags: u32,
+    off: u64,
+    filesz: u64,
+    memsz: u64,
+    expected: ElfError,
+) {
+    let mut scratch = [0u8; 256];
+    let buf = &mut scratch[..base.len()];
+    buf.copy_from_slice(base);
+    write_phdr_entry(
+        &mut buf[slot..slot + 56],
+        le,
+        p_type,
+        p_flags,
+        off,
+        filesz,
+        memsz,
+    );
+    assert_eq!(validate_elf64_program_headers(buf, summary), Err(expected));
+}
+
 #[test]
 fn validate_elf64_program_headers_enforces_wx_nx_and_segment_bounds() {
     let mut raw = sample_elf64(true, 64, 56, 2, 64 + 56 * 2 + 64);
-    let write_phdr =
-        |buf: &mut [u8], p_type: u32, p_flags: u32, off: u64, filesz: u64, memsz: u64| {
-            buf[0..4].copy_from_slice(&p_type.to_le_bytes());
-            buf[4..8].copy_from_slice(&p_flags.to_le_bytes());
-            buf[8..16].copy_from_slice(&off.to_le_bytes());
-            buf[16..24].copy_from_slice(&0x400000u64.to_le_bytes());
-            buf[32..40].copy_from_slice(&filesz.to_le_bytes());
-            buf[40..48].copy_from_slice(&memsz.to_le_bytes());
-        };
     // Valid PT_LOAD (R|X) + valid PT_GNU_STACK (R|W, no X)
-    write_phdr(&mut raw[64..120], PT_LOAD, PF_R | PF_X, 64 + 112, 32, 64);
-    write_phdr(&mut raw[120..176], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+    write_phdr_entry(&mut raw[64..120], true, PT_LOAD, PF_R | PF_X, 176, 32, 64);
+    write_phdr_entry(&mut raw[120..176], true, PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
 
     let summary = parse_elf64_magic_and_class(&raw).expect("valid ELF64");
     let phdrs = validate_elf64_program_headers(&raw, &summary).expect("valid W^X and NX");
     assert_eq!(phdrs.len(), 2);
 
-    // W^X violation on PT_LOAD
-    let mut wx = raw.clone();
-    write_phdr(
-        &mut wx[64..120],
+    // W^X, NX, filesz > memsz, OOB, وفيضان u64 في p_offset + p_filesz
+    let err = |slot, ty, fl, off, fsz, msz, exp| {
+        check_phdr_err(&raw, &summary, true, slot, ty, fl, off, fsz, msz, exp);
+    };
+    err(
+        64,
         PT_LOAD,
         PF_R | PF_W | PF_X,
-        64 + 112,
+        176,
         32,
         64,
+        ElfError::WritableExecutableSegment,
     );
-    assert_eq!(
-        validate_elf64_program_headers(&wx, &summary),
-        Err(ElfError::WritableExecutableSegment)
-    );
-
-    // Executable stack violation on PT_GNU_STACK
-    let mut exec_stack = raw.clone();
-    write_phdr(
-        &mut exec_stack[120..176],
+    err(
+        120,
         PT_GNU_STACK,
         PF_R | PF_W | PF_X,
         0,
         0,
         0,
+        ElfError::ExecutableStack,
     );
-    assert_eq!(
-        validate_elf64_program_headers(&exec_stack, &summary),
-        Err(ElfError::ExecutableStack)
+    err(
+        64,
+        PT_LOAD,
+        PF_R,
+        176,
+        64,
+        32,
+        ElfError::SegmentFileszExceedsMemsz,
     );
-
-    // p_filesz > p_memsz
-    let mut bad_sz = raw.clone();
-    write_phdr(&mut bad_sz[64..120], PT_LOAD, PF_R, 64 + 112, 64, 32);
-    assert_eq!(
-        validate_elf64_program_headers(&bad_sz, &summary),
-        Err(ElfError::SegmentFileszExceedsMemsz)
+    err(
+        64,
+        PT_LOAD,
+        PF_R,
+        176,
+        1024,
+        1024,
+        ElfError::SegmentOutOfBounds,
     );
-
-    // p_offset + p_filesz out of bounds
-    let mut oob = raw.clone();
-    write_phdr(&mut oob[64..120], PT_LOAD, PF_R, 64 + 112, 1024, 1024);
-    assert_eq!(
-        validate_elf64_program_headers(&oob, &summary),
-        Err(ElfError::SegmentOutOfBounds)
-    );
-
-    // فيضان u64 في p_offset + p_filesz (مع p_filesz <= p_memsz حتى يُفحص الفيضان مباشرة)
-    let mut overflow_seg = raw.clone();
-    write_phdr(
-        &mut overflow_seg[64..120],
+    err(
+        64,
         PT_LOAD,
         PF_R,
         u64::MAX - 15,
         32,
         32,
-    );
-    assert_eq!(
-        validate_elf64_program_headers(&overflow_seg, &summary),
-        Err(ElfError::SegmentOutOfBounds)
+        ElfError::SegmentOutOfBounds,
     );
 }
 
 #[test]
 fn validate_elf64_program_headers_handles_big_endian_headers() {
     let mut be_raw = sample_elf64(false, 64, 56, 2, 64 + 56 * 2 + 64);
-    let write_phdr_be =
-        |buf: &mut [u8], p_type: u32, p_flags: u32, off: u64, filesz: u64, memsz: u64| {
-            buf[0..4].copy_from_slice(&p_type.to_be_bytes());
-            buf[4..8].copy_from_slice(&p_flags.to_be_bytes());
-            buf[8..16].copy_from_slice(&off.to_be_bytes());
-            buf[16..24].copy_from_slice(&0x400000u64.to_be_bytes());
-            buf[32..40].copy_from_slice(&filesz.to_be_bytes());
-            buf[40..48].copy_from_slice(&memsz.to_be_bytes());
-        };
-    write_phdr_be(&mut be_raw[64..120], PT_LOAD, PF_R | PF_X, 64 + 112, 32, 64);
-    write_phdr_be(&mut be_raw[120..176], PT_GNU_STACK, PF_R | PF_W, 0, 0, 0);
+    write_phdr_entry(
+        &mut be_raw[64..120],
+        false,
+        PT_LOAD,
+        PF_R | PF_X,
+        176,
+        32,
+        64,
+    );
+    write_phdr_entry(
+        &mut be_raw[120..176],
+        false,
+        PT_GNU_STACK,
+        PF_R | PF_W,
+        0,
+        0,
+        0,
+    );
 
     let be_summary = parse_elf64_magic_and_class(&be_raw).expect("valid BE ELF64");
     let phdrs = validate_elf64_program_headers(&be_raw, &be_summary).expect("valid BE W^X and NX");
@@ -448,7 +446,7 @@ fn validate_elf64_program_headers_handles_big_endian_headers() {
             Elf64Phdr {
                 p_type: PT_LOAD,
                 p_flags: PF_R | PF_X,
-                p_offset: 64 + 112,
+                p_offset: 176,
                 p_vaddr: 0x400000,
                 p_filesz: 32,
                 p_memsz: 64,
@@ -464,34 +462,38 @@ fn validate_elf64_program_headers_handles_big_endian_headers() {
         ]
     );
 
-    // انتهاك W^X في ترويسة Big-Endian
-    let mut be_wx = be_raw.clone();
-    write_phdr_be(
-        &mut be_wx[64..120],
+    // انتهاك W^X و NX بترتيب Big-Endian
+    let err = |slot, ty, fl, off, fsz, msz, exp| {
+        check_phdr_err(
+            &be_raw,
+            &be_summary,
+            false,
+            slot,
+            ty,
+            fl,
+            off,
+            fsz,
+            msz,
+            exp,
+        );
+    };
+    err(
+        64,
         PT_LOAD,
         PF_R | PF_W | PF_X,
-        64 + 112,
+        176,
         32,
         64,
+        ElfError::WritableExecutableSegment,
     );
-    assert_eq!(
-        validate_elf64_program_headers(&be_wx, &be_summary),
-        Err(ElfError::WritableExecutableSegment)
-    );
-
-    // انتهاك NX في PT_GNU_STACK بترتيب Big-Endian
-    let mut be_exec_stack = be_raw.clone();
-    write_phdr_be(
-        &mut be_exec_stack[120..176],
+    err(
+        120,
         PT_GNU_STACK,
         PF_R | PF_W | PF_X,
         0,
         0,
         0,
-    );
-    assert_eq!(
-        validate_elf64_program_headers(&be_exec_stack, &be_summary),
-        Err(ElfError::ExecutableStack)
+        ElfError::ExecutableStack,
     );
 }
 

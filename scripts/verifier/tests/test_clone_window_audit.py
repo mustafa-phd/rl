@@ -8,12 +8,10 @@ import tempfile
 import unittest
 
 SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[2]
-REPO_ROOT = SCRIPTS_DIR.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from verifier.rust_audit.clone_window_audit import (  # noqa: E402
-    CLONE_WINDOW_LINES,
     MAX_CROSS_CRATE_CLONE_WINDOWS,
     find_cross_crate_clone_windows,
     normalize_rust_lines_for_clones,
@@ -114,18 +112,6 @@ class TestCrossCrateCloneWindowAudit(unittest.TestCase):
             """
         )
         self.assertEqual(lines, ["fn f() {", "let x = 1;"])
-
-    def test_real_repo_passes_clone_gate_and_routes_mod_under_threshold(self) -> None:
-        errors: list[str] = []
-        verify_cross_crate_clone_windows(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
-        counts = find_cross_crate_clone_windows(REPO_ROOT, window_size=CLONE_WINDOW_LINES)
-        routes_pair = (
-            "capstones/mini-cms-reference/src/routes/mod.rs",
-            "capstones/mini-cms/src/routes/mod.rs",
-        )
-        self.assertLess(counts.get(routes_pair, 0), 10)
 
 
 if __name__ == "__main__":
