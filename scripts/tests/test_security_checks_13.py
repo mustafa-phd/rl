@@ -398,17 +398,21 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
             self.assertEqual(payload["schema_version"], 1)
             self.assertEqual(payload["files_audited"], 1)
             findings = payload["findings"]
-            self.assertEqual(len(findings), 3, findings)
+            self.assertEqual(len(findings), 4, findings)
             self.assertEqual(findings[0]["file"], "examples/demo-inline/src/lib.rs")
             self.assertEqual(findings[0]["line"], 4)
             self.assertEqual(findings[0]["kind"], "missing_safety_comment")
             self.assertEqual(findings[1]["file"], "examples/demo-inline/src/lib.rs")
-            self.assertEqual(findings[1]["line"], 10)
-            self.assertEqual(findings[1]["kind"], "missing_safety_comment")
+            self.assertEqual(findings[1]["line"], 9)
+            self.assertEqual(findings[1]["kind"], "missing_safety_doc")
+            self.assertIn("prod_after_cfg_test", findings[1]["detail"])
             self.assertEqual(findings[2]["file"], "examples/demo-inline/src/lib.rs")
-            self.assertEqual(findings[2]["line"], 13)
-            self.assertEqual(findings[2]["kind"], "unsealed_verifier_trait")
-            self.assertEqual(findings[2]["item_name"], "FakeVerifier")
+            self.assertEqual(findings[2]["line"], 10)
+            self.assertEqual(findings[2]["kind"], "missing_safety_comment")
+            self.assertEqual(findings[3]["file"], "examples/demo-inline/src/lib.rs")
+            self.assertEqual(findings[3]["line"], 13)
+            self.assertEqual(findings[3]["kind"], "unsealed_verifier_trait")
+            self.assertEqual(findings[3]["item_name"], "FakeVerifier")
 
             # 2) End-to-end verify_unsafe_code_governance and verify_verifier_sealing_and_secret_derives
             safety_errors: list[str] = []
@@ -438,6 +442,8 @@ class TestExGuardAuditContractAndInlineCfgTestRegression(unittest.TestCase):
                 "    }\n"
                 "}\n"
                 "\n"
+                "/// # Safety\n"
+                "/// Caller upholds pointer validity.\n"
                 "pub unsafe fn prod_documented(p: *const u8) -> u8 {\n"
                 "    // SAFETY: caller upholds pointer validity.\n"
                 "    unsafe { *p }\n"

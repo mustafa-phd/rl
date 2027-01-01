@@ -14,6 +14,9 @@ pub use trampoline::{
     check_safe_unsafe_fn_trampolines,
 };
 
+/// وسم تشخيصي موحّد لمخالفات غياب قسم `# Safety` على العناصر العامة غير الآمنة.
+pub const MISSING_SAFETY_DOC_TAG: &str = "[missing-safety-doc]";
+
 /// محوّل قاعدة `safety` إلى واجهة [`crate::AuditRule`] الموحّدة.
 #[cfg(feature = "cli")]
 #[must_use]
@@ -22,12 +25,19 @@ pub fn audit_safety_rule(
 ) -> Vec<crate::security_audit::SecurityAuditFinding> {
     audit_safety_comments_for_parsed(ctx.raw_src.unwrap_or(""), ctx.parsed)
         .into_iter()
-        .map(|f| crate::security_audit::SecurityAuditFinding {
-            audit: "safety",
-            kind: "missing_safety_comment",
-            line: f.line,
-            item_name: String::new(),
-            detail: f.detail,
+        .map(|f| {
+            let kind = if f.detail.contains(MISSING_SAFETY_DOC_TAG) {
+                "missing_safety_doc"
+            } else {
+                "missing_safety_comment"
+            };
+            crate::security_audit::SecurityAuditFinding {
+                audit: "safety",
+                kind,
+                line: f.line,
+                item_name: String::new(),
+                detail: f.detail,
+            }
         })
         .collect()
 }
@@ -185,6 +195,8 @@ struct LexSpan {
 /// use ex_guard_audit::check_safety_comments_for_unsafe_blocks;
 ///
 /// let ok_src = r#"
+/// /// # Safety
+/// /// `p` must be valid for reads and properly aligned.
 /// pub unsafe fn read_ptr(p: *const u32) -> u32 {
 ///     // SAFETY: المؤشر صالح ومُحاذى وفق عقد الدالة.
 ///     unsafe { core::ptr::read_volatile(p) }
@@ -241,6 +253,7 @@ pub fn audit_safety_comments_for_parsed(
 ) -> Vec<SafetyAuditFinding> {
     let mut findings =
         audit_safe_unsafe_fn_trampolines_for_parsed(parsed, crate::CfgTestPolicy::IncludeTests);
+    collect_missing_safety_doc_findings(parsed.file(), &mut findings);
     let line_ranges = compute_line_ranges(raw_src);
     let (mut sites, scopes) = collect_unsafe_sites_and_scopes(parsed.file(), raw_src, &line_ranges);
 
@@ -397,4 +410,132 @@ fn scan_preceding_line_for_safety(
         }
     }
     (saw_any, saw_safety_comment, code_prefix)
+}
+
+fn line_is_safety_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return false;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let heading = rest.trim();
+    let Some(after) = heading.strip_prefix("Safety") else {
+        return false;
+    };
+    after.is_empty()
+        || after
+            .starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '(' | '-' | '—' | '/'))
+}
+
+fn attrs_have_safety_doc(attrs: &[syn::Attribute]) -> bool {
+    for attr in attrs {
+        if !attr.path().is_ident("doc") {
+            continue;
+        }
+        let syn::Meta::NameValue(nv) = &attr.meta else {
+            continue;
+        };
+        let syn::Expr::Lit(expr_lit) = &nv.value else {
+            continue;
+        };
+        let syn::Lit::Str(lit) = &expr_lit.lit else {
+            continue;
+        };
+        if lit.value().lines().any(line_is_safety_heading) {
+            return true;
+        }
+    }
+    false
+}
+
+fn push_missing_safety_doc(
+    findings: &mut Vec<SafetyAuditFinding>,
+    span: proc_macro2::Span,
+    item_kind: &str,
+    item_name: impl std::fmt::Display,
+) {
+    let start = span.start();
+    let line = start.line.max(1);
+    findings.push(SafetyAuditFinding {
+        line,
+        column: start.column,
+        detail: format!(
+            "{MISSING_SAFETY_DOC_TAG} انتهاك توثيق الأمان (السطر {line}): العنصر العام `{item_kind} {item_name}` يفتقد قسم `# Safety` في التوثيق."
+        ),
+    });
+}
+
+fn collect_missing_safety_doc_findings(file: &syn::File, findings: &mut Vec<SafetyAuditFinding>) {
+    let _ = any_in_file(file, |ev| {
+        match ev {
+            AstEvent::ItemFn(item_fn)
+                if matches!(item_fn.vis, syn::Visibility::Public(_))
+                    && item_fn.sig.unsafety.is_some()
+                    && !attrs_have_safety_doc(&item_fn.attrs) =>
+            {
+                push_missing_safety_doc(
+                    findings,
+                    item_fn.sig.ident.span(),
+                    "pub unsafe fn",
+                    &item_fn.sig.ident,
+                );
+            }
+            AstEvent::ImplItemFn(method)
+                if matches!(method.vis, syn::Visibility::Public(_))
+                    && method.sig.unsafety.is_some()
+                    && !attrs_have_safety_doc(&method.attrs) =>
+            {
+                push_missing_safety_doc(
+                    findings,
+                    method.sig.ident.span(),
+                    "pub unsafe fn",
+                    &method.sig.ident,
+                );
+            }
+            AstEvent::ItemTrait(tr) if matches!(tr.vis, syn::Visibility::Public(_)) => {
+                if tr.unsafety.is_some() && !attrs_have_safety_doc(&tr.attrs) {
+                    push_missing_safety_doc(
+                        findings,
+                        tr.ident.span(),
+                        "pub unsafe trait",
+                        &tr.ident,
+                    );
+                }
+                for item in &tr.items {
+                    if let syn::TraitItem::Fn(method) = item
+                        && method.sig.unsafety.is_some()
+                        && !attrs_have_safety_doc(&method.attrs)
+                    {
+                        push_missing_safety_doc(
+                            findings,
+                            method.sig.ident.span(),
+                            "unsafe fn",
+                            format_args!("{}::{}", tr.ident, method.sig.ident),
+                        );
+                    }
+                }
+            }
+            AstEvent::ItemForeignMod(fm) if fm.unsafety.is_some() => {
+                for item in &fm.items {
+                    if let syn::ForeignItem::Fn(ffn) = item
+                        && matches!(ffn.vis, syn::Visibility::Public(_))
+                        && !attrs_have_safety_doc(&ffn.attrs)
+                    {
+                        push_missing_safety_doc(
+                            findings,
+                            ffn.sig.ident.span(),
+                            "pub unsafe extern fn",
+                            &ffn.sig.ident,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    });
 }

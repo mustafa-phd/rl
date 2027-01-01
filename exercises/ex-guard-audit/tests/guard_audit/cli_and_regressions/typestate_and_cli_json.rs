@@ -237,6 +237,8 @@ pub trait GoodVerifier: sealed::Sealed {
     fn verify(&self) -> bool;
 }
 
+/// # Safety
+/// Caller guarantees pointer validity.
 pub unsafe fn documented(p: *const u8) -> u8 {
     // SAFETY: caller guarantees pointer validity.
     unsafe { *p }

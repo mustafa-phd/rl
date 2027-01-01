@@ -160,6 +160,10 @@ fn oneshot_send_is_unwind_safe_when_payload_drop_panics_after_receiver_drop() {
 fn oneshot_layout_eliminates_sent_flag_and_option_discriminant() {
     assert_eq!(
         std::mem::size_of::<Sender<u64>>(),
+        std::mem::size_of::<Arc<OneShotInner<u64>>>()
+    );
+    assert_eq!(
+        std::mem::size_of::<Sender<u64>>(),
         std::mem::size_of::<Arc<()>>()
     );
     assert!(

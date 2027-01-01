@@ -6,7 +6,7 @@
 use ex_guard_audit::{
     ParsedSource, audit_anti_golfing, audit_constant_time_helpers,
     audit_contains_key_before_insert, audit_foreign_mod_ffi, audit_level11_slsa_gate,
-    audit_mac_verifier_ct, audit_safe_raw_ptr_write, audit_stack_buf_zeroize,
+    audit_mac_verifier_ct, audit_safe_raw_ptr_write, audit_safety_rule, audit_stack_buf_zeroize,
     audit_ttl_store_hygiene,
 };
 
@@ -493,5 +493,92 @@ fn taint_scope_scales_with_many_bindings_and_nested_scopes() {
     assert!(
         !findings.is_empty(),
         "large scope with 256+ bindings must detect outer taint cleanly"
+    );
+}
+
+#[test]
+fn safety_rule_rejects_undocumented_pub_unsafe_items_across_cfg_branches() {
+    let src = ParsedSource::parse(
+        r#"
+        pub unsafe fn free_undoc() {}
+        pub struct S;
+        impl S { pub unsafe fn method_undoc(&self) {} }
+        pub unsafe trait UnsafeTraitUndoc { unsafe fn trait_method_undoc(&self); }
+        unsafe extern "C" {
+            pub fn ffi_undoc(x: u32) -> u32;
+            pub unsafe fn ffi_explicit_undoc(x: u32) -> u32;
+        }
+        #[cfg(target_arch = "aarch64")]
+        pub unsafe fn neon_undoc() {}
+        #[cfg(loom)]
+        pub unsafe trait LoomTraitUndoc {}
+        #[cfg(target_arch = "riscv64")]
+        unsafe extern "C" { pub fn riscv_ffi_undoc(); }
+        "#,
+    )
+    .expect("parse");
+    let findings = audit_safety_rule(&ex_guard_audit::AuditContext::new(&src));
+    let missing: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.kind == "missing_safety_doc")
+        .map(|f| f.detail.as_str())
+        .collect();
+    let expected = [
+        "free_undoc",
+        "method_undoc",
+        "UnsafeTraitUndoc",
+        "UnsafeTraitUndoc::trait_method_undoc",
+        "ffi_undoc",
+        "ffi_explicit_undoc",
+        "neon_undoc",
+        "LoomTraitUndoc",
+        "riscv_ffi_undoc",
+    ];
+    assert_eq!(missing.len(), expected.len(), "got findings: {findings:?}");
+    for name in expected {
+        assert!(
+            missing.iter().any(|detail| detail.contains(name)),
+            "expected missing_safety_doc for `{name}`, got: {missing:?}"
+        );
+    }
+}
+
+#[test]
+fn safety_rule_accepts_documented_pub_unsafe_items_safe_extern_and_private_unsafe() {
+    let src = ParsedSource::parse(
+        r#"
+        /// # Safety
+        /// Caller must uphold invariants.
+        pub unsafe fn free_doc() {}
+        pub struct S;
+        impl S {
+            /// ## Safety
+            /// Caller must uphold method invariants.
+            pub unsafe fn method_doc(&self) {}
+            unsafe fn private_method(&self) {}
+        }
+        /// # Safety
+        /// Implementors must uphold trait invariants.
+        pub unsafe trait UnsafeTraitDoc {
+            /// # Safety
+            /// Caller must uphold trait method invariants.
+            unsafe fn trait_method_doc(&self);
+        }
+        unsafe extern "C" {
+            /// # Safety
+            /// C symbol must be linked and valid.
+            pub fn ffi_doc(x: u32) -> u32;
+            pub safe fn ffi_safe(x: u32) -> u32;
+            fn ffi_private(x: u32) -> u32;
+        }
+        unsafe fn private_free() {}
+        pub(crate) unsafe fn crate_free() {}
+        "#,
+    )
+    .expect("parse");
+    let findings = audit_safety_rule(&ex_guard_audit::AuditContext::new(&src));
+    assert!(
+        findings.iter().all(|f| f.kind != "missing_safety_doc"),
+        "expected no missing_safety_doc, got: {findings:?}"
     );
 }

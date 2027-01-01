@@ -257,6 +257,18 @@ def verify_capstone_manifest_hygiene(
                     f"{rel}: manifest-hygiene lint: [lints.clippy] undocumented_unsafe_blocks must be "
                     f"one of {sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, found {undoc_level!r}"
                 )
+            unsafe_code_entry = rust_lints.get("unsafe_code") if isinstance(rust_lints, dict) else None
+            unsafe_code_level = unsafe_code_entry if isinstance(unsafe_code_entry, str) else (unsafe_code_entry.get("level") if isinstance(unsafe_code_entry, dict) else None)
+            safety_doc_entry = clippy_lints.get("missing_safety_doc") if isinstance(clippy_lints, dict) else None
+            safety_doc_level = safety_doc_entry if isinstance(safety_doc_entry, str) else (safety_doc_entry.get("level") if isinstance(safety_doc_entry, dict) else None)
+            if (
+                unsafe_code_level != "forbid"
+                and safety_doc_level not in ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS
+            ):
+                errors.append(
+                    f"{rel}: manifest-hygiene lint: [lints.clippy] missing_safety_doc must be "
+                    f"one of {sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, found {safety_doc_level!r}"
+                )
 
 
 _CAPSTONE_OWNING_LEVELS: frozenset[str] = frozenset({"level-12"})
