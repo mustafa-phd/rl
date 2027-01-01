@@ -220,7 +220,7 @@ impl SimCluster {
             {
                 let cmd = self.next_command;
                 self.next_command += 1;
-                if let Some(idx) = node.propose(cmd) {
+                if let Ok(idx) = node.propose(cmd) {
                     return Some((id, idx));
                 }
             }
@@ -551,4 +551,47 @@ pub(super) fn run_fault_injection_seed(seed: u64) -> usize {
     }
 
     sim.committed_history.len()
+}
+
+#[test]
+fn raft_node_rejects_log_growth_past_max_log_entries() {
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("raft.rs"))
+        .expect("raft.rs must parse cleanly");
+    ast.assert_non_exhaustive("src/raft.rs", &["RaftError"])
+        .expect("حارس #[non_exhaustive] على RaftError");
+
+    let mut leader = RaftNode::recover_with_max_log(0, 1, InMemoryStorage::new(), 2);
+    assert_eq!(leader.max_log_entries(), 2);
+    assert_eq!(leader.propose(10), Err(RaftError::NotLeader));
+
+    let _ = trigger_node_election(&mut leader, 7);
+    assert_eq!(leader.role(), Role::Leader);
+    assert_eq!(leader.propose(10), Ok(1));
+    assert_eq!(leader.propose(20), Ok(2));
+    assert_eq!(
+        leader.propose(30),
+        Err(RaftError::LogCapacityExceeded { max: 2 })
+    );
+    assert_eq!(leader.last_log_index(), 2);
+
+    let mut follower = RaftNode::recover_with_max_log(1, 3, InMemoryStorage::new(), 1);
+    let reply = follower.handle_append_entries(AppendEntriesArgs {
+        term: 1,
+        leader_id: 0,
+        prev_log_index: 0,
+        prev_log_term: 0,
+        entries: vec![
+            LogEntry {
+                term: 1,
+                command: 1,
+            },
+            LogEntry {
+                term: 1,
+                command: 2,
+            },
+        ],
+        leader_commit: 0,
+    });
+    assert!(!reply.success);
+    assert_eq!(follower.last_log_index(), 0);
 }

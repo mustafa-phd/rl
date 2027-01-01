@@ -45,18 +45,52 @@ pub fn next_splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// متعقّب ثابت أمان الانتخاب (**Election Safety**): قائد واحد على الأكثر في كل دورة (`term`).
+/// السقف الافتراضي لعدد الدورات المتتبَّعة داخل [`ElectionSafetyTracker`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_TRACKED_TERMS: usize = 10_000;
+
+/// أخطاء متعقّب ثابت أمان الانتخاب ([`ElectionSafetyTracker`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElectionSafetyError {
+    /// انتهاك ثابت **Election Safety**: تسجيل قائد مختلف في دورة لها قائد مسجّل مسبقًا.
+    SplitBrain { existing: usize, conflicting: usize },
+    /// تجاوز السقف الأقصى لعدد الدورات المحفوظة في المتعقّب (فشل مغلق).
+    CapacityExceeded { max: usize },
+}
+
+/// متعقّب ثابت أمان الانتخاب (**Election Safety**): قائد واحد على الأكثر في كل دورة (`term`)
+/// وبسقف سعة صارم لعدد الدورات المتتبَّعة.
 ///
 /// يستخدم `BTreeMap` (وليس `HashMap`) للحفاظ على الحتمية الكاملة داخل المحاكي.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ElectionSafetyTracker {
     leaders_by_term: BTreeMap<u64, usize>,
+    max_terms: usize,
+}
+
+impl Default for ElectionSafetyTracker {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_TRACKED_TERMS)
+    }
 }
 
 impl ElectionSafetyTracker {
-    /// أنشئ متعقّبًا فارغًا.
+    /// أنشئ متعقّبًا فارغًا بالسقف الافتراضي ([`DEFAULT_MAX_TRACKED_TERMS`]).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// أنشئ متعقّبًا فارغًا بسقف صريح (`max_terms`) لعدد الدورات المتتبَّعة.
+    pub fn with_capacity(max_terms: usize) -> Self {
+        Self {
+            leaders_by_term: BTreeMap::new(),
+            max_terms,
+        }
+    }
+
+    /// السقف الأقصى لعدد الدورات المحفوظة في المتعقّب.
+    pub const fn max_terms(&self) -> usize {
+        self.max_terms
     }
 
     /// أعد معرّف القائد المسجّل للدورة `term` إن وُجد.
@@ -64,13 +98,21 @@ impl ElectionSafetyTracker {
         self.leaders_by_term.get(&term).copied()
     }
 
-    /// سجّل انتخاب `_node_id` قائدًا في الدورة `_term` مع فرض ثابت **Election Safety**.
+    /// سجّل انتخاب `_node_id` قائدًا في الدورة `_term` مع فرض ثابت **Election Safety** وسقف السعة:
     ///
-    /// - إذا لم يُسجّل قائد بعد لهذه الدورة: خزّن `(_term, _node_id)` وأعد `Ok(())`.
     /// - إذا كان نفس `_node_id` مسجّلًا بالفعل لهذه الدورة: أعد `Ok(())`.
-    /// - إذا وُجد قائد مختلف `existing` في نفس الدورة: أعد `Err((existing, _node_id))` (انقسام قيادة!).
-    pub fn record_leader(&mut self, _term: u64, _node_id: usize) -> Result<(), (usize, usize)> {
-        todo!("افرض ثابت Election Safety دون استبدال القائد المسجّل")
+    /// - إذا وُجد قائد مختلف `existing` في نفس الدورة:
+    ///   أعد `Err(ElectionSafetyError::SplitBrain { existing, conflicting: _node_id })`.
+    /// - إذا كانت الدورة جديدة وبلغ `self.leaders_by_term.len() >= self.max_terms`:
+    ///   أعد `Err(ElectionSafetyError::CapacityExceeded { max: self.max_terms })` بفشل مغلق.
+    /// - وإلا خزّن `(_term, _node_id)` وأعد `Ok(())`.
+    pub fn record_leader(
+        &mut self,
+        _term: u64,
+        _node_id: usize,
+    ) -> Result<(), ElectionSafetyError> {
+        let _ = (&self.leaders_by_term, self.max_terms);
+        todo!("افرض ثابت Election Safety وسقف max_terms بفشل مغلق دون استبدال القائد المسجّل")
     }
 }
 

@@ -33,7 +33,7 @@ fn raft_leader_does_not_commit_previous_term_entry_before_current_term_quorum() 
     assert_eq!(node0.role(), Role::Leader);
     assert_eq!(node0.current_term(), 1);
 
-    assert_eq!(node0.propose(101), Some(1));
+    assert_eq!(node0.propose(101), Ok(1));
     assert_eq!(node0.term_at(1), Some(1));
     assert_eq!(node0.commit_index(), 0);
 
@@ -110,7 +110,7 @@ fn raft_leader_does_not_commit_previous_term_entry_before_current_term_quorum() 
     );
 
     // 4) اقتراح قيد في الدورة الحالية (term 2) ونسخه إلى أغلبية العقد يُلتزم بالقيدين معًا
-    assert_eq!(node0.propose(202), Some(2));
+    assert_eq!(node0.propose(202), Ok(2));
     assert_eq!(node0.term_at(2), Some(2));
     assert_eq!(node0.commit_index(), 0);
 
@@ -160,7 +160,7 @@ fn raft_single_node_elects_immediately_and_commits_proposals() {
     assert_eq!(node.commit_index(), 0);
     assert_eq!(
         node.propose(999),
-        None,
+        Err(RaftError::NotLeader),
         "لا يجوز قبول propose قبل أن تصبح العقدة Leader"
     );
     assert_eq!(node.build_append_entries(0), None);
@@ -193,7 +193,7 @@ fn raft_single_node_elects_immediately_and_commits_proposals() {
         "build_append_entries لقرين خارج النطاق يجب أن يعيد None"
     );
 
-    assert_eq!(node.propose(42), Some(1));
+    assert_eq!(node.propose(42), Ok(1));
     assert_eq!(
         node.commit_index(),
         1,
@@ -211,7 +211,7 @@ fn raft_single_node_elects_immediately_and_commits_proposals() {
         "يجب حفظ الحالة الدائمة عند إلحاق أمر جديد في propose"
     );
 
-    assert_eq!(node.propose(84), Some(2));
+    assert_eq!(node.propose(84), Ok(2));
     assert_eq!(
         node.commit_index(),
         2,

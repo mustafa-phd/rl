@@ -100,6 +100,10 @@ fn bft_quorum_requires_four_nodes_and_computes_n_minus_f() {
 
 #[test]
 fn election_safety_tracker_rejects_split_brain_in_same_term() {
+    let ast = parsed_consensus();
+    ast.assert_non_exhaustive("src/consensus.rs", &["ElectionSafetyError"])
+        .expect("حارس #[non_exhaustive] على ElectionSafetyError");
+
     let mut tracker = ElectionSafetyTracker::new();
     assert_eq!(tracker.leader_for(1), None);
     assert_eq!(tracker.record_leader(1, 2), Ok(()));
@@ -107,11 +111,34 @@ fn election_safety_tracker_rejects_split_brain_in_same_term() {
     // تسجيل نفس القائد مجددًا في نفس الدورة مقبول
     assert_eq!(tracker.record_leader(1, 2), Ok(()));
     // قائد مختلف في نفس الدورة ينتهك Election Safety
-    assert_eq!(tracker.record_leader(1, 4), Err((2, 4)));
+    assert_eq!(
+        tracker.record_leader(1, 4),
+        Err(ElectionSafetyError::SplitBrain {
+            existing: 2,
+            conflicting: 4
+        })
+    );
     assert_eq!(tracker.leader_for(1), Some(2));
     // دورة جديدة تسمح بقائد مختلف
     assert_eq!(tracker.record_leader(2, 4), Ok(()));
     assert_eq!(tracker.leader_for(2), Some(4));
+}
+
+#[test]
+fn election_safety_tracker_rejects_terms_past_max_terms() {
+    let mut tracker = ElectionSafetyTracker::with_capacity(2);
+    assert_eq!(tracker.max_terms(), 2);
+
+    assert_eq!(tracker.record_leader(1, 0), Ok(()));
+    assert_eq!(tracker.record_leader(2, 1), Ok(()));
+    // إعادة تسجيل نفس القائد لدورة قائمة مسموح حتى عند الامتلاء
+    assert_eq!(tracker.record_leader(2, 1), Ok(()));
+    // دورة جديدة ثالثة تتجاوز السقف وتُرفض بفشل مغلق
+    assert_eq!(
+        tracker.record_leader(3, 2),
+        Err(ElectionSafetyError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(tracker.leader_for(3), None);
 }
 
 fn assert_voter_term_log_and_quorum_rules() {

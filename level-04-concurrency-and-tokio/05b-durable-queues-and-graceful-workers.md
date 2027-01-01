@@ -150,7 +150,11 @@ println!("leased_ack_ok job=101 attempt=2");
 
 تجمع هذه البنية بين ضمانين متكاملين: وقت الترجمة، إبقاء `lease_token` خاصًا داخل `LeasedJob` (دون `Copy` أو `Clone`) مع تمرير `JobDelivery` للمعالج يمنع المعالج من تزوير رمز التسييج أو تنفيذ `ack_completed` مرتين. ووقت التشغيل، ترفض المقارنة `leased.lease_token.0 != self.active_token` أي عامل متأخر يحمل مقبضًا قديمًا (`stale_lease`) بعد صدور عقد أحدث (`fresh_lease`).
 
-> **مختبر بداية عملي:** يطبّق التمرين [`exercises/ex-04-atomics/src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) مبدأ التسييج الأفيني نفسه عبر `FencedLeaseTracker` و`FencedLease`.
+وعند الانتقال من خانة واحدة إلى متعقّب يدير آلاف المهام في `HashMap`، يبرز شرط أمان ثالث: **سقف السعة المغلق (`Fail-Closed Capacity Bound`)**.
+
+تجديد عقد لمهمة مسجّلة أصلًا لا يستهلك خانة جديدة، أمّا إدخال معرّف جديد عند امتلاء الجدول فيجب رفضه فورًا بخطأ مكتوب قبل الإدراج منعًا لـ نفاد الذاكرة (`OOM`).
+
+> **مختبر بداية عملي:** يطبّق التمرين [`exercises/ex-04-atomics/src/durable_queue.rs`](../exercises/ex-04-atomics/src/durable_queue.rs) التسييج الأفيني مع سقف السعة (`LeaseClaimError::CapacityExceeded`) عبر `FencedLeaseTracker` و`FencedLease`، ويوسّعه تحدي المرحلة `FencedTaskCoordinator` في [`exercises/ex-04-atomics/src/milestone.rs`](../exercises/ex-04-atomics/src/milestone.rs).
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب يضيع المهام عند الانهيار
 

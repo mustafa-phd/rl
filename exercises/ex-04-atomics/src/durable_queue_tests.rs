@@ -10,8 +10,8 @@ fn parsed_durable_queue() -> ex_guard_kit::ParsedSource {
 #[test]
 fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
     let ast = parsed_durable_queue();
-    ast.assert_non_exhaustive("src/durable_queue.rs", &["LeaseAckError"])
-        .expect("حارس #[non_exhaustive] على LeaseAckError");
+    ast.assert_non_exhaustive("src/durable_queue.rs", &["LeaseAckError", "LeaseClaimError"])
+        .expect("حارس #[non_exhaustive] على LeaseAckError و LeaseClaimError");
 
     let mut tracker = FencedLeaseTracker::new();
     let mut foreign_tracker = FencedLeaseTracker::new();
@@ -60,7 +60,10 @@ fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
     // نجاح العامل الأحدث صاحب المقبض l3 ورفض إعادة التأجير
     assert_eq!(tracker.ack_lease(l3), Ok(()));
     assert!(tracker.is_completed(10));
-    assert_eq!(tracker.claim_lease(10), None);
+    assert_eq!(
+        tracker.claim_lease(10),
+        Err(LeaseClaimError::AlreadyCompleted)
+    );
 
     // تأكيد متأخر لمقبض قديم بعد اكتمال المهمة يعيد AlreadyCompleted
     let l_old = tracker
@@ -78,6 +81,27 @@ fn fenced_lease_rejects_stale_tokens_and_double_ack_across_jobs() {
     // المهمة المستقلة 20 ما زالت قابلة للتأكيد بمقبضها l2
     assert_eq!(tracker.ack_lease(l2), Ok(()));
     assert!(tracker.is_completed(20));
+}
+
+#[test]
+fn fenced_lease_tracker_rejects_new_jobs_past_max_leases() {
+    let mut tracker = FencedLeaseTracker::with_capacity(2);
+    assert_eq!(tracker.max_leases(), 2);
+
+    let l1 = tracker.claim_lease(1).expect("job 1 fits in capacity 2");
+    let _l2 = tracker.claim_lease(2).expect("job 2 fits in capacity 2");
+
+    // تجديد عقد لمهمة قائمة بالفعل لا يستهلك مقعدًا جديدًا
+    let l1_renewed = tracker
+        .claim_lease(1)
+        .expect("renewing existing job 1 must succeed at capacity");
+    assert!(l1_renewed.fencing_token() > l1.fencing_token());
+
+    // مهمة جديدة ثالثة تتجاوز السقف وتُرفض بفشل مغلق
+    assert_eq!(
+        tracker.claim_lease(3),
+        Err(LeaseClaimError::CapacityExceeded { max: 2 })
+    );
 }
 
 #[test]

@@ -224,8 +224,8 @@ def _verify_wave42_raii_and_affine_leases(
             dq_code = lex_rust2024_via_audit(snapshot_read_text(dq_file)).masked_code
             if _has_copy_or_clone(dq_code, dq_idx, "FencedLease"):
                 errors.append(f"{dq_rel}: security-parity lint: affine `FencedLease` must not derive or implement `Copy`/`Clone`")
-            if re.search(r"\bfn\s+claim_lease\b[^{]*->\s*Option\s*<\s*u64\b", dq_code, re.S) or not re.search(r"\bfn\s+claim_lease\b[^{]*->\s*Option\s*<\s*FencedLease\s*>", dq_code, re.S):
-                errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::claim_lease` must return `Option<FencedLease>`, not `Option<u64>`")
+            if re.search(r"\bfn\s+claim_lease\b[^{]*->\s*Option\s*<\s*u64\b", dq_code, re.S) or not re.search(r"\bfn\s+claim_lease\b[^{]*->\s*(?:Option\s*<\s*FencedLease\s*>|Result\s*<\s*FencedLease\s*,)", dq_code, re.S):
+                errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::claim_lease` must return `Option<FencedLease>` or `Result<FencedLease, ...>`, not `Option<u64>`")
             m_ack = re.search(r"\bpub\s+fn\s+ack_lease\s*\(([^)]*)\)", dq_code, re.S)
             if m_ack and ("FencedLease" not in m_ack.group(1) or re.search(r":\s*u64\b", m_ack.group(1))):
                 errors.append(f"{dq_rel}: security-parity lint: `FencedLeaseTracker::ack_lease` must consume `FencedLease`, not raw `u64`")

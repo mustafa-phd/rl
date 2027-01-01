@@ -100,6 +100,8 @@ pub enum DeployError {
     InvalidApprover,
     EmptyRollbackReason,
     DuplicateRelease(ReleaseId),
+    /// تجاوز السقف الأقصى لعدد السجلّات أو البيئات داخل [`ReleaseLedger`] (فشل مغلق ضد `OOM DoS`).
+    CapacityExceeded { resource: &'static str, max: usize },
 }
 
 /// معرّف إصدار موجب مضغوط بفجوة `NonZeroU64` (`size_of::<Option<ReleaseId>>() == 8`).
@@ -304,22 +306,65 @@ pub struct ReleaseRecord {
     pub weight: u32,
 }
 
-/// فهرس إصدارات يجمع `BTreeMap` (للاستعلام المرتّب بالمجال) و `HashMap` (لعدّ الإصدارات لكل بيئة).
-#[derive(Debug, Default)]
+/// السقف الافتراضي لعدد سجلات الإصدارات المحفوظة في [`ReleaseLedger`] لمنع استنزاف الذاكرة (`OOM DoS`).
+pub const DEFAULT_MAX_RELEASES: usize = 10_000;
+
+/// السقف الافتراضي لعدد البيئات المميّزة في عدّاد [`ReleaseLedger`] لمنع هجمات الكاردينالية غير المحدودة.
+pub const DEFAULT_MAX_ENVS: usize = 128;
+
+/// فهرس إصدارات محدود السعة يجمع `BTreeMap` (للاستعلام المرتّب بالمجال) و `HashMap` (لعدّ الإصدارات لكل بيئة).
+#[derive(Debug)]
 pub struct ReleaseLedger {
     records: BTreeMap<ReleaseId, ReleaseRecord>,
     counts_by_env: HashMap<String, usize>,
+    max_records: usize,
+    max_envs: usize,
+}
+
+impl Default for ReleaseLedger {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_RELEASES, DEFAULT_MAX_ENVS)
+    }
 }
 
 impl ReleaseLedger {
+    /// أنشئ فهرس إصدارات فارغًا بالسقوف الافتراضية ([`DEFAULT_MAX_RELEASES`] و [`DEFAULT_MAX_ENVS`]).
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// أدرج تذكرة في حالة `Deployed` فقط داخل السجلّ، وارفض المعرّف المكرر بـ `DeployError::DuplicateRelease`.
+    /// أنشئ فهرس إصدارات فارغًا بسقوف صريحة للسجلّات (`max_records`) والبيئات (`max_envs`) دون تخصيص مسبق مفرط.
+    pub fn with_capacity(max_records: usize, max_envs: usize) -> Self {
+        Self {
+            records: BTreeMap::new(),
+            counts_by_env: HashMap::new(),
+            max_records,
+            max_envs,
+        }
+    }
+
+    /// السقف الأقصى لعدد سجلات الإصدارات في الفهرس.
+    pub const fn max_records(&self) -> usize {
+        self.max_records
+    }
+
+    /// السقف الأقصى لعدد البيئات المميّزة في الفهرس.
+    pub const fn max_envs(&self) -> usize {
+        self.max_envs
+    }
+
+    /// أدرج تذكرة في حالة `Deployed` فقط داخل السجلّ:
+    /// - ارفض المعرّف المكرر بـ `DeployError::DuplicateRelease`.
+    /// - ارفض الإدراج بفشل مغلق (`DeployError::CapacityExceeded { resource: "records", max }`) إذا بلغ `records` السقف `max_records`.
+    /// - ارفض إدخال بيئة جديدة بفشل مغلق (`DeployError::CapacityExceeded { resource: "envs", max }`) إذا لم تكن البيئة موجودة مسبقًا وبلغ `counts_by_env` السقف `max_envs`، دون تعديل `records`.
     pub fn record_deployed(&mut self, _ticket: &DeployTicket<Deployed>) -> Result<(), DeployError> {
-        let _ = (&self.records, &self.counts_by_env);
-        todo!("أدرج السجلّ عبر Entry API وحدّث عدّاد البيئة")
+        let _ = (
+            &self.records,
+            &self.counts_by_env,
+            self.max_records,
+            self.max_envs,
+        );
+        todo!("تحقق من التكرار وسقوف records/envs بفشل مغلق ثم أدرج السجلّ وحدّث عدّاد البيئة")
     }
 
     /// أعد عدد الإصدارات المسجّلة لبيئة معيّنة (`0` إن لم توجد).

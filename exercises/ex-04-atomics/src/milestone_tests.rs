@@ -263,3 +263,29 @@ fn milestone_fenced_quorum_commit_rejects_stale_terms_and_is_deterministic() {
         .collect();
     assert_eq!(keys, vec!["job-a", "job-b"]);
 }
+
+#[test]
+fn milestone_fenced_coordinator_enforces_committed_capacity_bound() {
+    let mut coord = FencedTaskCoordinator::with_capacity(3, 2);
+    assert_eq!(coord.max_committed(), 2);
+
+    assert_eq!(
+        coord.commit_fenced(1, 2, "key-1", 10),
+        Ok(CommitOutcome::Committed)
+    );
+    assert_eq!(
+        coord.commit_fenced(1, 2, "key-2", 20),
+        Ok(CommitOutcome::Committed)
+    );
+    // المفتاح المكرر لا يستهلك سعة جديدة
+    assert_eq!(
+        coord.commit_fenced(1, 2, "key-1", 99),
+        Ok(CommitOutcome::Duplicate)
+    );
+    // مفتاح جديد ثالث يتجاوز السقف ويُرفض بفشل مغلق
+    assert_eq!(
+        coord.commit_fenced(2, 2, "key-3", 30),
+        Err(CoordinatorError::CapacityExceeded { max: 2 })
+    );
+    assert_eq!(coord.committed_entries().len(), 2);
+}

@@ -176,6 +176,62 @@ class TestBoundedSecurityMapsGuard(unittest.TestCase):
             self.assertTrue(any("AuthStore" in e for e in errors), errors)
             self.assertTrue(any("IncidentStore" in e for e in errors), errors)
 
+    def test_unbounded_stateful_struct_fails_and_bounded_or_immutable_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_compliant_tree(root)
+            _write(
+                root,
+                "exercises/ex-04-atomics/src/bounded_ok.rs",
+                (
+                    "use std::collections::{BTreeMap, VecDeque};\n"
+                    "pub struct BoundedTracker {\n"
+                    "    items: BTreeMap<u64, String>,\n"
+                    "    queue: VecDeque<u64>,\n"
+                    "    max_items: usize,\n"
+                    "}\n"
+                    "impl BoundedTracker {\n"
+                    "    pub fn push(&mut self, id: u64, val: String) {\n"
+                    "        self.items.insert(id, val);\n"
+                    "        self.queue.push_back(id);\n"
+                    "    }\n"
+                    "}\n"
+                    "pub struct ImmutableFixture {\n"
+                    "    labels: BTreeMap<u64, String>,\n"
+                    "}\n"
+                    "impl ImmutableFixture {\n"
+                    "    pub fn get(&self, id: u64) -> Option<&str> {\n"
+                    "        self.labels.get(&id).map(String::as_str)\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            )
+            errors: list[str] = []
+            verify_bounded_security_maps_guard(root, errors, scoped_crates={"ex-04-atomics"})
+            self.assertEqual(errors, [])
+
+            _write(
+                root,
+                "exercises/ex-04-atomics/src/unbounded_bad.rs",
+                (
+                    "use std::collections::HashMap;\n"
+                    "pub struct UnboundedLedger {\n"
+                    "    entries: HashMap<String, u64>,\n"
+                    "}\n"
+                    "impl UnboundedLedger {\n"
+                    "    pub fn record(&mut self, k: String, v: u64) {\n"
+                    "        self.entries.insert(k, v);\n"
+                    "    }\n"
+                    "}\n"
+                ),
+            )
+            errors = []
+            verify_bounded_security_maps_guard(root, errors, scoped_crates={"ex-04-atomics"})
+            self.assertTrue(
+                any("UnboundedLedger" in e and "entries" in e for e in errors),
+                f"expected UnboundedLedger struct-field error, got: {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

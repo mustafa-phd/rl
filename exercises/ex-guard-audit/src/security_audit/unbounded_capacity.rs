@@ -1,111 +1,89 @@
-//! قاعدة تدقيق AST لمنع التخصيص المسبق (`with_capacity(<ident>.len())`) قبل التحقق من
-//! سقف أعلى (upper bound) على طول المدخلات غير الموثوقة عبر جميع أنواع المجموعات والحزم.
+//! قاعدة تدقيق AST لمنع التخصيص المسبق غير المقيّد (`with_capacity(<ident>.len())`)
+//! واكتشاف الهياكل الإنتاجية ذات الحالة التي تحتوي على خرائط أو طوابير غير محدودة السعة.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_in_raw, ident_to_owned_stripped, unwrap_expr_parens_groups};
 use syn::spanned::Spanned;
-use syn::{BinOp, Block, Expr, ExprCall, ExprIf, ExprMacro, ImplItem, Item, Stmt, TraitItem, UnOp};
+use syn::{
+    BinOp, Block, Expr, ExprCall, ExprIf, ExprMacro, GenericArgument, ImplItem, Item,
+    PathArguments, Stmt, TraitItem, Type, UnOp,
+};
 
 use super::SecurityAuditFinding;
 
-const COLLECTION_TYPES: &[&str] = &[
-    "HashMap",
-    "BTreeMap",
-    "HashSet",
-    "BTreeSet",
-    "Vec",
-    "VecDeque",
-    "BinaryHeap",
-    "String",
-    "IndexMap",
-    "IndexSet",
-    "FxHashMap",
-    "FxHashSet",
-    "AHashMap",
-    "AHashSet",
-];
-
-const ASSOCIATIVE_TYPES: &[&str] = &[
-    "HashMap",
-    "BTreeMap",
-    "HashSet",
-    "BTreeSet",
-    "IndexMap",
-    "IndexSet",
-    "FxHashMap",
-    "FxHashSet",
-    "AHashMap",
-    "AHashSet",
-];
-
-fn is_associative_collection(ty_name: &str) -> bool {
-    ASSOCIATIVE_TYPES.contains(&ty_name)
+fn match_collection_type(name: &str) -> Option<&'static str> {
+    const ALL: &[&str] = &[
+        "HashMap",
+        "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "Vec",
+        "VecDeque",
+        "BinaryHeap",
+        "String",
+        "IndexMap",
+        "IndexSet",
+        "FxHashMap",
+        "FxHashSet",
+        "AHashMap",
+        "AHashSet",
+    ];
+    ALL.iter().copied().find(|&c| c == name)
 }
 
-fn expr_looks_like_bound_const_or_param(expr: &Expr) -> bool {
+fn expr_last_ident_lower(expr: &Expr) -> Option<String> {
     match unwrap_expr_parens_groups(expr) {
-        Expr::Path(ep) => ep.path.segments.last().is_some_and(|seg| {
-            let lower = ident_to_owned_stripped(&seg.ident).to_ascii_lowercase();
-            !lower.contains("stack")
-                && (lower.starts_with("min_")
-                    || lower.starts_with("max_")
-                    || lower.ends_with("_min")
-                    || lower.ends_with("_max")
-                    || lower == "min"
-                    || lower == "max"
-                    || lower == "limit"
-                    || lower.ends_with("_limit")
-                    || lower.ends_with("_cap")
-                    || lower.ends_with("_bound"))
-        }),
-        Expr::Field(ef) => {
-            if let syn::Member::Named(id) = &ef.member {
-                let lower = ident_to_owned_stripped(id).to_ascii_lowercase();
-                lower.starts_with("min_")
-                    || lower.starts_with("max_")
-                    || lower.ends_with("_min")
-                    || lower.ends_with("_max")
-                    || lower == "limit"
-            } else {
-                false
-            }
-        }
-        _ => false,
-    }
-}
-
-fn extract_len_receiver_ident(expr: &Expr) -> Option<String> {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::MethodCall(mc) if mc.method == "len" && mc.args.is_empty() => {
-            if let Expr::Path(ep) = unwrap_expr_parens_groups(&mc.receiver)
-                && ep.qself.is_none()
-                && let Some(id) = ep.path.get_ident()
-            {
-                return Some(ident_to_owned_stripped(id));
-            }
-            None
-        }
+        Expr::Path(ep) => ep
+            .path
+            .segments
+            .last()
+            .map(|seg| ident_to_owned_stripped(&seg.ident).to_ascii_lowercase()),
+        Expr::Field(ef) => match &ef.member {
+            syn::Member::Named(id) => Some(ident_to_owned_stripped(id).to_ascii_lowercase()),
+            syn::Member::Unnamed(_) => None,
+        },
         _ => None,
     }
 }
 
+fn expr_looks_like_bound_const_or_param(expr: &Expr) -> bool {
+    expr_last_ident_lower(expr).is_some_and(|s| {
+        !s.contains("stack")
+            && (s.starts_with("min_")
+                || s.starts_with("max_")
+                || s.ends_with("_min")
+                || s.ends_with("_max")
+                || s.ends_with("_limit")
+                || s.ends_with("_cap")
+                || s.ends_with("_bound")
+                || matches!(s.as_str(), "min" | "max" | "limit"))
+    })
+}
+
+fn extract_len_receiver_ident(expr: &Expr) -> Option<String> {
+    let Expr::MethodCall(mc) = unwrap_expr_parens_groups(expr) else {
+        return None;
+    };
+    if mc.method != "len" || !mc.args.is_empty() {
+        return None;
+    }
+    let Expr::Path(ep) = unwrap_expr_parens_groups(&mc.receiver) else {
+        return None;
+    };
+    (ep.qself.is_none())
+        .then(|| ep.path.get_ident().map(ident_to_owned_stripped))
+        .flatten()
+}
+
 fn expr_contains_clamp_min(expr: &Expr) -> bool {
     match unwrap_expr_parens_groups(expr) {
-        Expr::MethodCall(mc) if mc.method == "min" => true,
-        Expr::Call(ec) => {
-            if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "min" || s.ident == "clamp")
-            {
-                return true;
-            }
-            false
-        }
+        Expr::MethodCall(mc) => mc.method == "min",
+        Expr::Call(ec) => matches!(
+            unwrap_expr_parens_groups(&ec.func),
+            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "min" || s.ident == "clamp")
+        ),
         _ => false,
     }
 }
@@ -131,25 +109,13 @@ fn extract_unclamped_len_ident(expr: &Expr) -> Option<String> {
 }
 
 fn expr_looks_like_lower_bound(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Path(ep) => ep.path.segments.last().is_some_and(|seg| {
-            let s = ident_to_owned_stripped(&seg.ident).to_ascii_lowercase();
-            s == "min" || s.starts_with("min_") || s.ends_with("_min")
-        }),
-        Expr::Field(ef) => {
-            if let syn::Member::Named(id) = &ef.member {
-                let s = ident_to_owned_stripped(id).to_ascii_lowercase();
-                s == "min" || s.starts_with("min_") || s.ends_with("_min")
-            } else {
-                false
-            }
-        }
-        Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Int(li),
-            ..
-        }) => li.base10_parse::<usize>().is_ok_and(|v| v <= 1),
-        _ => false,
+    if let Some(s) = expr_last_ident_lower(expr) {
+        return s == "min" || s.starts_with("min_") || s.ends_with("_min");
     }
+    matches!(
+        unwrap_expr_parens_groups(expr),
+        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(li), .. }) if li.base10_parse::<usize>().is_ok_and(|v| v <= 1)
+    )
 }
 
 fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut HashSet<String>) {
@@ -159,26 +125,16 @@ fn cond_is_upper_bound_rejection(cond: &Expr, out: &mut HashSet<String>) {
             cond_is_upper_bound_rejection(&eb.right, out);
         }
         Expr::Binary(eb) => {
-            if let Some(id) = extract_len_receiver_ident(&eb.left) {
-                match eb.op {
-                    BinOp::Gt(_) => {
-                        out.insert(id);
-                    }
-                    BinOp::Ge(_) if !expr_looks_like_lower_bound(&eb.right) => {
-                        out.insert(id);
-                    }
-                    _ => {}
-                }
-            } else if let Some(id) = extract_len_receiver_ident(&eb.right) {
-                match eb.op {
-                    BinOp::Lt(_) => {
-                        out.insert(id);
-                    }
-                    BinOp::Le(_) if !expr_looks_like_lower_bound(&eb.left) => {
-                        out.insert(id);
-                    }
-                    _ => {}
-                }
+            if let Some(id) = extract_len_receiver_ident(&eb.left)
+                && (matches!(eb.op, BinOp::Gt(_))
+                    || (matches!(eb.op, BinOp::Ge(_)) && !expr_looks_like_lower_bound(&eb.right)))
+            {
+                out.insert(id);
+            } else if let Some(id) = extract_len_receiver_ident(&eb.right)
+                && (matches!(eb.op, BinOp::Lt(_))
+                    || (matches!(eb.op, BinOp::Le(_)) && !expr_looks_like_lower_bound(&eb.left)))
+            {
+                out.insert(id);
             }
         }
         Expr::Unary(eu) if matches!(eu.op, UnOp::Not(_)) => {
@@ -195,10 +151,10 @@ fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut HashSet<String>) {
             cond_is_upper_bound_acceptance(&eb.right, out);
         }
         Expr::Binary(eb) => {
-            if let Some(id) = extract_len_receiver_ident(&eb.left) {
-                if matches!(eb.op, BinOp::Le(_) | BinOp::Lt(_)) {
-                    out.insert(id);
-                }
+            if let Some(id) = extract_len_receiver_ident(&eb.left)
+                && matches!(eb.op, BinOp::Le(_) | BinOp::Lt(_))
+            {
+                out.insert(id);
             } else if let Some(id) = extract_len_receiver_ident(&eb.right)
                 && matches!(eb.op, BinOp::Ge(_) | BinOp::Gt(_))
             {
@@ -209,15 +165,17 @@ fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut HashSet<String>) {
     }
 }
 
+fn macro_is_exit(mac: &syn::Macro) -> bool {
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|s| ident_in_raw(&s.ident, &["panic", "unreachable", "bail"]))
+}
+
 fn block_always_exits(block: &Block) -> bool {
     block.stmts.iter().any(|stmt| match stmt {
         Stmt::Expr(e, _) => expr_is_exit(e),
-        Stmt::Macro(sm) => sm
-            .mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| ident_in_raw(&s.ident, &["panic", "unreachable", "bail"])),
+        Stmt::Macro(sm) => macro_is_exit(&sm.mac),
         _ => false,
     })
 }
@@ -225,12 +183,7 @@ fn block_always_exits(block: &Block) -> bool {
 fn expr_is_exit(expr: &Expr) -> bool {
     match unwrap_expr_parens_groups(expr) {
         Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Macro(em) => em
-            .mac
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| ident_in_raw(&s.ident, &["panic", "unreachable", "bail"])),
+        Expr::Macro(em) => macro_is_exit(&em.mac),
         Expr::Block(eb) => block_always_exits(&eb.block),
         _ => false,
     }
@@ -246,92 +199,62 @@ fn is_collection_with_capacity_call(ec: &ExprCall) -> Option<(&'static str, Stri
         .iter()
         .map(|s| ident_to_owned_stripped(&s.ident))
         .collect();
-    if segs.len() < 2 || segs.last().map(String::as_str) != Some("with_capacity") {
+    if segs.len() < 2
+        || segs.last().map(String::as_str) != Some("with_capacity")
+        || ec.args.len() != 1
+    {
         return None;
     }
-    let ty_name = segs[segs.len() - 2].as_str();
-    let &matched_ty = COLLECTION_TYPES.iter().find(|&&c| c == ty_name)?;
-    if ec.args.len() != 1 {
-        return None;
-    }
+    let matched_ty = match_collection_type(&segs[segs.len() - 2])?;
     let ident = extract_unclamped_len_ident(&ec.args[0])?;
-    let line = ec.func.span().start().line.max(1);
-    Some((matched_ty, ident, line))
+    Some((matched_ty, ident, ec.func.span().start().line.max(1)))
 }
 
 fn fn_returns_fallible(sig: &syn::Signature) -> bool {
-    let syn::ReturnType::Type(_, ret_ty) = &sig.output else {
-        return false;
-    };
     matches!(
-        ret_ty.as_ref(),
-        syn::Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Result" || s.ident == "Option")
+        &sig.output,
+        syn::ReturnType::Type(_, ret)
+            if matches!(ret.as_ref(), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Result" || s.ident == "Option"))
     )
 }
 
-enum ParamKind {
-    NotParam,
-    Borrowed,
-    OwnedVecOrString,
-    OtherOwned,
-}
-
-fn classify_param(sig: &syn::Signature, ident: &str) -> ParamKind {
+fn classify_param(sig: &syn::Signature, ident: &str) -> Option<bool> {
     for arg in &sig.inputs {
-        let syn::FnArg::Typed(pt) = arg else {
-            continue;
-        };
-        let syn::Pat::Ident(pi) = pt.pat.as_ref() else {
-            continue;
-        };
-        if ident_to_owned_stripped(&pi.ident) != ident {
-            continue;
+        if let syn::FnArg::Typed(pt) = arg
+            && let syn::Pat::Ident(pi) = pt.pat.as_ref()
+            && ident_to_owned_stripped(&pi.ident) == ident
+        {
+            let is_owned_vec_str = matches!(
+                pt.ty.as_ref(),
+                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Vec" || s.ident == "String")
+            );
+            return Some(!is_owned_vec_str);
         }
-        return match pt.ty.as_ref() {
-            syn::Type::Reference(_) => ParamKind::Borrowed,
-            syn::Type::Path(tp)
-                if tp
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "Vec" || s.ident == "String") =>
-            {
-                ParamKind::OwnedVecOrString
-            }
-            _ => ParamKind::OtherOwned,
-        };
     }
-    ParamKind::NotParam
+    None
 }
 
 fn sig_has_max_bound_param(sig: &syn::Signature) -> bool {
     sig.inputs.iter().any(|arg| {
-        if let syn::FnArg::Typed(pt) = arg
-            && let syn::Pat::Ident(pi) = pt.pat.as_ref()
-        {
-            let lower = ident_to_owned_stripped(&pi.ident).to_ascii_lowercase();
-            lower.starts_with("max_")
-                || lower.ends_with("_max")
-                || lower == "max"
-                || lower == "limit"
-                || lower.ends_with("_limit")
-        } else {
-            false
-        }
+        matches!(arg, syn::FnArg::Typed(pt) if matches!(pt.pat.as_ref(), syn::Pat::Ident(pi) if {
+            let s = ident_to_owned_stripped(&pi.ident).to_ascii_lowercase();
+            s.starts_with("max_") || s.ends_with("_max") || s.ends_with("_limit") || matches!(s.as_str(), "max" | "limit")
+        }))
     })
 }
 
 fn record_try_validated_len_args(expr: &Expr, bounded: &mut HashSet<String>) {
-    if let Expr::Try(et) = unwrap_expr_parens_groups(expr) {
-        let args: Vec<&Expr> = match unwrap_expr_parens_groups(&et.expr) {
-            Expr::Call(ec) => ec.args.iter().collect(),
-            Expr::MethodCall(mc) => mc.args.iter().collect(),
-            _ => Vec::new(),
-        };
-        for arg in args {
-            if let Some(id) = extract_len_receiver_ident(arg) {
-                bounded.insert(id);
-            }
+    let Expr::Try(et) = unwrap_expr_parens_groups(expr) else {
+        return;
+    };
+    let args = match unwrap_expr_parens_groups(&et.expr) {
+        Expr::Call(ec) => Some(&ec.args),
+        Expr::MethodCall(mc) => Some(&mc.args),
+        _ => None,
+    };
+    for arg in args.into_iter().flatten() {
+        if let Some(id) = extract_len_receiver_ident(arg) {
+            bounded.insert(id);
         }
     }
 }
@@ -416,24 +339,13 @@ fn scan_expr_for_unbounded_capacity(
         Expr::Call(ec) => {
             if let Some((coll_ty, ident, line)) = is_collection_with_capacity_call(ec)
                 && !bounded.contains(&ident)
+                && let Some(is_non_vec_str_param) = classify_param(sctx.sig, &ident)
             {
-                let param_kind = classify_param(sctx.sig, &ident);
-                let ident_has_len_cmp = sctx.len_cmp_idents.contains(&ident);
-                let has_max_param = sig_has_max_bound_param(sctx.sig);
-                let is_assoc = is_associative_collection(coll_ty);
-                let should_flag = if matches!(param_kind, ParamKind::NotParam) {
-                    false
-                } else if ident_has_len_cmp {
-                    true
-                } else if sctx.is_private_helper {
-                    false
-                } else if has_max_param {
-                    true
-                } else {
-                    is_assoc
-                        && sctx.returns_fallible
-                        && matches!(param_kind, ParamKind::Borrowed | ParamKind::OtherOwned)
-                };
+                let is_assoc = !matches!(coll_ty, "Vec" | "VecDeque" | "BinaryHeap" | "String");
+                let should_flag = sctx.len_cmp_idents.contains(&ident)
+                    || (!sctx.is_private_helper
+                        && (sig_has_max_bound_param(sctx.sig)
+                            || (is_assoc && sctx.returns_fallible && is_non_vec_str_param)));
                 if should_flag {
                     findings.push(SecurityAuditFinding {
                         audit: "unbounded_capacity",
@@ -474,34 +386,27 @@ fn scan_expr_for_unbounded_capacity(
 }
 
 fn collect_len_cmp_idents(block: &Block) -> HashSet<String> {
-    struct LenCmpFinder {
-        idents: HashSet<String>,
-    }
+    struct LenCmpFinder(HashSet<String>);
     impl<'ast> syn::visit::Visit<'ast> for LenCmpFinder {
-        fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        fn visit_expr_binary(&mut self, n: &'ast syn::ExprBinary) {
             if matches!(
-                node.op,
+                n.op,
                 BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_)
             ) {
-                if let Some(id) = extract_len_receiver_ident(&node.left)
-                    && expr_looks_like_bound_const_or_param(&node.right)
-                {
-                    self.idents.insert(id);
-                }
-                if let Some(id) = extract_len_receiver_ident(&node.right)
-                    && expr_looks_like_bound_const_or_param(&node.left)
-                {
-                    self.idents.insert(id);
+                for (a, b) in [(&n.left, &n.right), (&n.right, &n.left)] {
+                    if let Some(id) = extract_len_receiver_ident(a)
+                        && expr_looks_like_bound_const_or_param(b)
+                    {
+                        self.0.insert(id);
+                    }
                 }
             }
-            syn::visit::visit_expr_binary(self, node);
+            syn::visit::visit_expr_binary(self, n);
         }
     }
-    let mut finder = LenCmpFinder {
-        idents: HashSet::new(),
-    };
+    let mut finder = LenCmpFinder(HashSet::new());
     syn::visit::visit_block(&mut finder, block);
-    finder.idents
+    finder.0
 }
 
 fn audit_fn_block(
@@ -511,7 +416,6 @@ fn audit_fn_block(
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let fn_name = ident_to_owned_stripped(&sig.ident);
-    let mut bounded = HashSet::new();
     let sctx = ScanCtx {
         fn_name: &fn_name,
         sig,
@@ -519,34 +423,162 @@ fn audit_fn_block(
         len_cmp_idents: collect_len_cmp_idents(block),
         is_private_helper,
     };
-    scan_block_for_unbounded_capacity(block, &sctx, &mut bounded, findings);
+    scan_block_for_unbounded_capacity(block, &sctx, &mut HashSet::new(), findings);
 }
 
-/// يدقّق جميع الدوال الإنتاجية بحثًا عن استدعاءات `with_capacity(<ident>.len())` على أي نوع مجموعة
-/// دون فحص سقف أعلى مسبق (ويرفض فحوصات الحدّ الأدنى مثل `entries.len() >= MIN_KEYS`).
+fn cell_inner_ty(ty: &Type, allow_opt_box: bool) -> Option<&Type> {
+    let Type::Path(tp) = ty else { return None };
+    let seg = tp.path.segments.last()?;
+    let n = ident_to_owned_stripped(&seg.ident);
+    let ok = matches!(n.as_str(), "RefCell" | "Mutex" | "RwLock")
+        || (allow_opt_box && matches!(n.as_str(), "Option" | "Box"));
+    match (ok, &seg.arguments) {
+        (true, PathArguments::AngleBracketed(ab)) => match ab.args.first() {
+            Some(GenericArgument::Type(inner)) => Some(inner),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn extract_unbounded_collection_type(ty: &Type) -> Option<&'static str> {
+    if let Some(inner) = cell_inner_ty(ty, true) {
+        return extract_unbounded_collection_type(inner);
+    }
+    let Type::Path(tp) = ty else { return None };
+    let m = match_collection_type(&ident_to_owned_stripped(&tp.path.segments.last()?.ident))?;
+    (!matches!(m, "Vec" | "String")).then_some(m)
+}
+
+fn field_is_capacity_bound(field: &syn::Field) -> bool {
+    const EXACT: &[&str] = &[
+        "max", "cap", "capacity", "limit", "limits", "bound", "bounds", "budget", "config",
+        "policy", "cluster_size",
+    ];
+    const SUFFIX: &[&str] = &[
+        "_max", "_cap", "_capacity", "_limit", "_limits", "_bound", "_bounds", "_budget",
+    ];
+    const TY_SUB: &[&str] = &["Config", "Limits", "Policy", "Budget", "Bounded", "Cache", "TtlStore"];
+    if let Some(id) = &field.ident {
+        let s = ident_to_owned_stripped(id).to_ascii_lowercase();
+        if s.starts_with("max_") || EXACT.contains(&s.as_str()) || SUFFIX.iter().any(|x| s.ends_with(x)) {
+            return true;
+        }
+    }
+    matches!(&field.ty, Type::Path(tp) if tp.path.segments.last().is_some_and(|seg| {
+        let t = ident_to_owned_stripped(&seg.ident);
+        TY_SUB.iter().any(|k| t.contains(k))
+    }))
+}
+
+struct StructAuditInfo {
+    is_pub: bool,
+    line: usize,
+    has_bound: bool,
+    unbounded_fields: Vec<(String, &'static str)>,
+    cell_inners: Vec<String>,
+}
+
+fn audit_unbounded_struct_fields(
+    ctx: &crate::AuditContext<'_>,
+    opts: ItemWalkOptions,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let (mut structs, mut mut_structs, mut any_methods) =
+        (HashMap::<String, StructAuditInfo>::new(), HashSet::<String>::new(), HashSet::<String>::new());
+    let skip_test = ctx.skip_cfg_test();
+    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
+        Item::Struct(s) if !(skip_test && ex_ast_core::ast::attrs_is_test_only(&s.attrs)) => {
+            let syn::Fields::Named(named) = &s.fields else { return };
+            let mut info = StructAuditInfo {
+                is_pub: matches!(s.vis, syn::Visibility::Public(_)),
+                line: s.ident.span().start().line.max(1),
+                has_bound: false,
+                unbounded_fields: Vec::new(),
+                cell_inners: Vec::new(),
+            };
+            for f in &named.named {
+                info.has_bound |= field_is_capacity_bound(f);
+                if let Some(coll) = extract_unbounded_collection_type(&f.ty) {
+                    let fname = f.ident.as_ref().map_or_else(String::new, ident_to_owned_stripped);
+                    info.unbounded_fields.push((fname, coll));
+                }
+                if let Some(Type::Path(inner)) = cell_inner_ty(&f.ty, false)
+                    && let Some(seg) = inner.path.segments.last()
+                {
+                    info.cell_inners.push(ident_to_owned_stripped(&seg.ident));
+                }
+            }
+            structs.insert(ident_to_owned_stripped(&s.ident), info);
+        }
+        Item::Impl(imp) if imp.trait_.is_none() => {
+            let Type::Path(tp) = imp.self_ty.as_ref() else { return };
+            let Some(seg) = tp.path.segments.last() else { return };
+            let self_name = ident_to_owned_stripped(&seg.ident);
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                    && let Some(syn::FnArg::Receiver(r)) = m.sig.inputs.first()
+                {
+                    any_methods.insert(self_name.clone());
+                    if r.mutability.is_some() {
+                        mut_structs.insert(self_name.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    let mut cell_bounded: HashMap<String, bool> = HashMap::new();
+    for (outer, info) in &structs {
+        if info.is_pub && any_methods.contains(outer) {
+            for inner in &info.cell_inners {
+                cell_bounded.entry(inner.clone()).and_modify(|b| *b |= info.has_bound).or_insert(info.has_bound);
+            }
+        }
+    }
+    let mut names: Vec<&String> = structs.keys().collect();
+    names.sort();
+    for name in names {
+        let info = &structs[name];
+        if info.unbounded_fields.is_empty() || info.has_bound || name.ends_with("Scratch") {
+            continue;
+        }
+        if (info.is_pub && mut_structs.contains(name)) || cell_bounded.get(name) == Some(&false) {
+            let desc: Vec<String> = info.unbounded_fields.iter().map(|(f, c)| format!("`{f}: {c}`")).collect();
+            findings.push(SecurityAuditFinding {
+                audit: "unbounded_capacity",
+                kind: "unbounded_struct_collection",
+                line: info.line,
+                item_name: name.clone(),
+                detail: format!(
+                    "bounded-security-maps lint: stateful struct `{name}` has unbounded collection field(s) {} without a capacity bound field or bounded wrapper",
+                    desc.join(", ")
+                ),
+            });
+        }
+    }
+}
+
+/// يدقّق الدوال والهياكل الإنتاجية بحثًا عن `with_capacity(<ident>.len())` غير المقيّد
+/// وعن الهياكل ذات الحالة التي تحتوي على خرائط أو طوابير بلا سقف سعة.
 #[must_use]
 pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
     let opts = ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
-    let has_pub_fn = ctx
-        .parsed
-        .file()
-        .items
-        .iter()
-        .any(|it| matches!(it, Item::Fn(of) if !matches!(of.vis, syn::Visibility::Inherited)));
+    let has_pub_fn = ctx.parsed.file().items.iter().any(|it| {
+        matches!(it, Item::Fn(of) if !matches!(of.vis, syn::Visibility::Inherited))
+    });
     let mut findings = Vec::new();
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
         Item::Fn(f) => {
-            let is_priv = matches!(f.vis, syn::Visibility::Inherited) && has_pub_fn;
-            audit_fn_block(&f.sig, &f.block, is_priv, &mut findings);
+            audit_fn_block(&f.sig, &f.block, matches!(f.vis, syn::Visibility::Inherited) && has_pub_fn, &mut findings);
         }
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !(ctx.skip_cfg_test() && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    let is_priv =
-                        matches!(m.vis, syn::Visibility::Inherited) && imp.trait_.is_none();
-                    audit_fn_block(&m.sig, &m.block, is_priv, &mut findings);
+                    audit_fn_block(&m.sig, &m.block, matches!(m.vis, syn::Visibility::Inherited) && imp.trait_.is_none(), &mut findings);
                 }
             }
         }
@@ -562,5 +594,6 @@ pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
         }
         _ => {}
     });
+    audit_unbounded_struct_fields(ctx, opts, &mut findings);
     findings
 }

@@ -295,3 +295,43 @@ fn acid_uncommitted_transaction_rolls_back_on_drop() {
     assert_eq!(log.len(), 1);
     assert_eq!(log.rolled_back_count(), 1);
 }
+
+#[test]
+fn lock_coordinator_enforces_active_tx_and_writer_queue_bounds() {
+    let coord = LockCoordinator::with_limits(5000, 2, 1);
+    assert_eq!(coord.max_active_txs(), 2);
+    assert_eq!(coord.max_waiting_writers(), 1);
+
+    let _r1 = expect_acquired(coord.begin(1, TxBehavior::Deferred));
+    let _w2 = expect_acquired(coord.begin(2, TxBehavior::Immediate));
+    assert_eq!(
+        coord.begin(3, TxBehavior::Deferred).unwrap_err(),
+        DbTxError::TxCapacityExceeded { max: 2 }
+    );
+
+    let _q3 = expect_queued(coord.begin(3, TxBehavior::Immediate));
+    assert_eq!(
+        coord.begin(4, TxBehavior::Immediate).unwrap_err(),
+        DbTxError::WriterQueueFull { max: 1 }
+    );
+    assert_eq!(coord.waiting_writers(), 1);
+}
+
+#[test]
+fn acid_kv_log_enforces_max_entries_and_rolls_back_overflow_batch() {
+    let mut log = AcidKvLog::with_capacity(2);
+    assert_eq!(log.max_entries(), 2);
+
+    assert_eq!(log.insert_batch_atomic(&[("k1", "v1")]), Ok(()));
+    assert_eq!(log.len(), 1);
+
+    // دفعة تتجاوز السقف 2 تتراجع بالكامل دون حفظ جزئي
+    assert_eq!(
+        log.insert_batch_atomic(&[("k2", "v2"), ("k3", "v3")]),
+        Err(DbTxError::KvCapacityExceeded { max: 2 })
+    );
+    assert_eq!(log.get("k2"), None);
+    assert_eq!(log.get("k3"), None);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log.rolled_back_count(), 1);
+}

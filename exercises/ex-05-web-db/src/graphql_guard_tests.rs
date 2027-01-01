@@ -51,8 +51,11 @@ fn query_guard_config_rejects_zero_and_unbounded_limits() {
 fn guard_enforces_introspection_typename_depth_aliases_and_scalar_list_complexity() {
     let ast = ex_guard_kit::ParsedSource::parse(include_str!("graphql_guard.rs"))
         .expect("graphql_guard.rs must parse cleanly");
-    ast.assert_non_exhaustive("src/graphql_guard.rs", &["GraphqlGuardError"])
-        .expect("حارس #[non_exhaustive] على GraphqlGuardError");
+    ast.assert_non_exhaustive(
+        "src/graphql_guard.rs",
+        &["GraphqlGuardError", "BatchLoaderError"],
+    )
+    .expect("حارس #[non_exhaustive] على GraphqlGuardError و BatchLoaderError");
 
     let cfg = QueryGuardConfig::try_new(3, 2, 50, false).expect("valid QueryGuardConfig");
 
@@ -356,7 +359,9 @@ fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
     });
 
     // 6 طلبات تتضمن مكررات ومفتاحًا غائبًا (99) -> استدعاء دفعي واحد فقط
-    let authors = loader.load_many(&[1, 2, 1, 99, 3, 2]);
+    let authors = loader
+        .load_many(&[1, 2, 1, 99, 3, 2])
+        .expect("within default cache capacity");
     assert_eq!(
         authors,
         vec![
@@ -371,7 +376,38 @@ fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
     assert_eq!(loader.batch_calls(), 1);
 
     // استدعاء لاحق للمفاتيح نفسها (بما فيها المفتاح الغائب 99) -> 0 استدعاءات إضافية
-    let cached = loader.load_many(&[1, 99, 3]);
+    let cached = loader
+        .load_many(&[1, 99, 3])
+        .expect("cached keys must not fail");
     assert_eq!(cached, vec![Some("Alice"), None, Some("Carol")]);
+    assert_eq!(loader.batch_calls(), 1);
+}
+
+#[test]
+fn request_batch_loader_rejects_growth_past_max_cache_entries() {
+    let db: HashMap<u64, &'static str> = HashMap::from([(1, "Alice"), (2, "Bob"), (3, "Carol")]);
+    let mut loader = RequestBatchLoader::with_max_cache_entries(
+        |ids: &[u64]| {
+            ids.iter()
+                .filter_map(|id| db.get(id).map(|&name| (*id, name)))
+                .collect()
+        },
+        2,
+    );
+    assert_eq!(loader.max_cache_entries(), 2);
+
+    assert_eq!(
+        loader.load_many(&[1, 2, 1]),
+        Ok(vec![Some("Alice"), Some("Bob"), Some("Alice")])
+    );
+    assert_eq!(loader.cached_len(), 2);
+    assert_eq!(loader.batch_calls(), 1);
+
+    // مفتاح جديد ثالث يتجاوز السقف ويُرفض بفشل مغلق قبل استدعاء batch_fn
+    assert_eq!(
+        loader.load_many(&[3]),
+        Err(BatchLoaderError::CacheCapacityExceeded)
+    );
+    assert_eq!(loader.cached_len(), 2);
     assert_eq!(loader.batch_calls(), 1);
 }
