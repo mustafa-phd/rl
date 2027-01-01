@@ -203,7 +203,7 @@ assert_eq!(key.as_str(), "req:42:ok");
 
 يثبّت الثابت المعمّم `const N: usize` مصفوفة `[u8; N]` على المكدّس وقت الترجمة، فتنسخ `push_str` البايتات داخل السعة المتاحة بصفر تخصيصات كومة، بينما يُتيح تنفيذ `std::fmt::Write` عبر `write_str` استخدام ماكرو `write!(&mut key, ...)` مباشرةً فوق المخزن المكدّسي مع إرجاع `Err(fmt::Error)` عند الامتلاء، وتقرأ `as_str()` الشريحة المكتوبة فقط `&self.buf[..self.len]` كـ `&str` صالح.
 
-وفي الحزم الإنتاجية نُعيد استخدام [`FixedAscii`](../examples/stack-buf-primitives/src/lib.rs) عبر `from_lower_hex` للترميز الست عشري على المكدّس بدل تكرار حلقات `write!` لكل بايت.
+وفي الحزم الإنتاجية نُعيد استخدام [`FixedAscii`](../examples/stack-buf-primitives/src/raw_buf.rs) عبر `from_lower_hex` للترميز الست عشري على المكدّس بدل تكرار حلقات `write!` لكل بايت.
 
 ### ب. مخصّص الساحة (`BumpArena`): تخصيص متزامن عبر `&self` وإعادة ضبط عبر `&mut self`
 

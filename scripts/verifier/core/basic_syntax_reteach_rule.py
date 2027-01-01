@@ -91,13 +91,14 @@ ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS = frozenset({"deny", "forbid"})
 class UnsafeCratePolicy:
     """Explicit per-crate unsafe-code governance policy."""
 
-    allow_lib_root: bool = False
     allowed_submodules: frozenset[str] = frozenset()
     allow_empty_starter_stub: bool = False
 
 
 UNSAFE_CRATE_POLICIES: Dict[str, UnsafeCratePolicy] = {
-    "examples/level-04-loom": UnsafeCratePolicy(allow_lib_root=True),
+    "examples/level-04-loom": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"oneshot"}),
+    ),
     "examples/level-07-unsafe-miri": UnsafeCratePolicy(
         allowed_submodules=frozenset(
             {"c_bridge", "cell", "ffi", "pinned", "raw_box", "tagged_ptr", "uninit"}
@@ -110,9 +111,13 @@ UNSAFE_CRATE_POLICIES: Dict[str, UnsafeCratePolicy] = {
         allowed_submodules=frozenset({"mmio"}),
     ),
     # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
-    "examples/rl-alloc-counter": UnsafeCratePolicy(allow_lib_root=True),
+    "examples/rl-alloc-counter": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"global_alloc"}),
+    ),
     # Holds the audited `volatile_zeroize` and `FixedStr`/`FixedAscii` `from_utf8_unchecked` boundary.
-    "examples/stack-buf-primitives": UnsafeCratePolicy(allow_lib_root=True),
+    "examples/stack-buf-primitives": UnsafeCratePolicy(
+        allowed_submodules=frozenset({"raw_buf"}),
+    ),
     "exercises/ex-07-unsafe-ffi": UnsafeCratePolicy(
         allowed_submodules=frozenset(
             {"edition2024", "ffi", "memory", "milestone", "observability", "pointers"}

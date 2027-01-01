@@ -421,6 +421,26 @@ def verify_workspace_manifest_hygiene(
                 f"{sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, "
                 f"found {undocumented_unsafe_level!r}"
             )
+        unsafe_code_level = (
+            _extract_lint_level(ws_rust_lints.get("unsafe_code"))
+            if isinstance(ws_rust_lints, dict)
+            else None
+        )
+        missing_safety_doc_level = (
+            _extract_lint_level(ws_clippy_lints.get("missing_safety_doc"))
+            if isinstance(ws_clippy_lints, dict)
+            else None
+        )
+        if (
+            unsafe_code_level != "forbid"
+            and missing_safety_doc_level not in ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS
+        ):
+            errors.append(
+                f"{manifest_rel}: manifest-hygiene lint: [workspace.lints.clippy] must set "
+                f"missing_safety_doc to one of "
+                f"{sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, "
+                f"found {missing_safety_doc_level!r}"
+            )
 
         ws_deps_raw = ws_table.get("dependencies")
         ws_deps: Dict[str, object] = ws_deps_raw if isinstance(ws_deps_raw, dict) else {}

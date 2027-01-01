@@ -113,7 +113,7 @@ STARTER_SOLUTION_CLONE_ALLOWLIST: Mapping[Tuple[str, str], int] = {
         "exercises/ex-12-invariants/src/lib.rs",
     ): 16,
     (
-        "examples/stack-buf-primitives/src/lib.rs",
+        "examples/stack-buf-primitives/src/raw_buf.rs",
         "exercises/ex-10-nostd-mmio/src/fixed_buf.rs",
     ): 20,
 }

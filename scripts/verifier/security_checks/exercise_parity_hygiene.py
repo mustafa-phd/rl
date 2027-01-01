@@ -59,7 +59,7 @@ def verify_examples_target_feature_safety(repo_root: pathlib.Path, errors: List[
                         errors.append(f"{rel_posix}:{int(finding.get('line', 1))}: target-feature-safety lint: {finding.get('detail', '')}")
 
 
-ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
+ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/global_alloc.rs"
 
 REQUIRED_ALLOC_BUDGET_EXERCISES = (
     "ex-01-ownership", "ex-02-typestate", "ex-03-errors-and-macros", "ex-04-atomics",

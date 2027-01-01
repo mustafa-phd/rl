@@ -383,6 +383,8 @@ fn safety_trampoline_allows_safe_fn_pointers_and_unsafe_fns() {
         pub fn ok_impl_safe(f: impl Fn(fn(u8) -> u8)) { let _ = f; }
         pub fn ok_dyn_safe(f: &dyn Fn(u32) -> bool) { let _ = f; }
         pub fn ok_cyclic(x: Cyclic) { let _ = x; }
+        /// # Safety
+        /// Caller guarantees `cb` preconditions.
         pub unsafe fn ok_unsafe_fn(cb: DangerCb) { let _ = cb; }
     "#;
     let parsed = ParsedSource::parse(src).expect("parse");

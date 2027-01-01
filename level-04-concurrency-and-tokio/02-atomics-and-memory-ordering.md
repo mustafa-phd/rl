@@ -285,7 +285,7 @@ println!("total={}", counter.load(Ordering::Relaxed));
 
 > **مختبر بداية عملي (`Starter Lab`) وفحص `loom`:**
 > - طبّق `BoundedCounter` و `OnceSignal` و `DropBarrier` في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
-> - جرّب اختبارات `loom` المحدودة للتداخلات في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) عبر `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
+> - جرّب اختبارات `loom` المحدودة للتداخلات في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) و[`examples/level-04-loom/src/oneshot.rs`](../examples/level-04-loom/src/oneshot.rs) عبر `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
 
 ---
 
