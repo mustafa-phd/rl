@@ -33,12 +33,17 @@
 - تأخذ `HmacVault::sign(&self, handle: &VaultKeyRef, message: &[u8])` مرجعًا غير متغيّر `&self` لأنها تقرأ المفتاح دون تعديل حالة.
 - أما **`RateLimitedVault::sign(&mut self, handle: &VaultKeyRef, message: &[u8])`** فتفرض مرجعًا حصريًا متغيّرًا **`&mut self`** لأنها تفحص سقف `max_ops` وترفع العدّاد `self.ops` قبل تفويض التوقيع إلى `self.inner.sign(handle, message)`.
 
-أولًا، نُعرّف الخزنة المعزولة `HmacVault` والمقبض المعتم `VaultKeyRef` بحقول خاصة تمنع التزوير، مع اشتقاق `ZeroizeOnDrop` لتصفير `secret_key` تلقائيًا عند الهدم:
+أولًا، نُعرّف الخزنة المعزولة `HmacVault` والمقبض المعتم `VaultKeyRef` بحقول خاصة تمنع التزوير، مع اشتقاق `ZeroizeOnDrop` لتصفير `secret_key` تلقائيًا عند الهدم. ولا نعيد التوقيع الناتج في غلاف بايتات محلي يشتق `Debug` و`Clone` و`PartialEq`، بل نستورد النوع المعتمد **`secret_primitives::CtDigest32`** الذي يفرض أربع ضمانات أمنية متكاملة:
+- **تصفير تلقائي (`ZeroizeOnDrop`):** يمسح بايتات البصمة من الذاكرة فور خروجها من النطاق.
+- **مقارنة ثابتة الزمن (`ConstantTimeEq`):** ينفّذ `PartialEq` بلا دائرة قصيرة لمنع تسريب الزمن.
+- **حجب في السجلات (`Debug`):** يطبع `CtDigest32([REDACTED])` بدل كشف البايتات الخام.
+- **ملكية أحادية (`!Clone`):** يمنع استنساخ البصمات السرية في نسخ غير خاضعة للتصفير.
 
 ```rust
-// [خارجي: يتطلب حزم hmac و sha2 و zeroize]
+// [خارجي: يتطلب حزم hmac و secret_primitives و sha2 و zeroize]
 mod vault {
     use hmac::{digest::KeyInit, Hmac, Mac};
+    use secret_primitives::CtDigest32;
     use zeroize::ZeroizeOnDrop;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum VaultError {
@@ -51,13 +56,6 @@ mod vault {
     pub struct VaultKeyRef {
         slot_id: u32,
         label: &'static str,
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct CtDigest32([u8; 32]);
-    impl CtDigest32 {
-        pub fn as_bytes(&self) -> &[u8; 32] {
-            &self.0
-        }
     }
     #[derive(ZeroizeOnDrop)]
     pub struct HmacVault {
@@ -82,7 +80,7 @@ mod vault {
             }
             let mac = Hmac::<sha2::Sha256>::new_from_slice(&self.secret_key)
                 .map_err(|_| VaultError::InvalidKeyLength)?;
-            Ok(CtDigest32(mac.chain_update(message).finalize().into_bytes().into()))
+            Ok(CtDigest32::new(mac.chain_update(message).finalize().into_bytes().into()))
         }
     }
 }
