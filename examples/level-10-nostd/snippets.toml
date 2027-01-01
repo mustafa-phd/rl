@@ -16,26 +16,17 @@ needles = ["pub struct BumpAlloc", "unsafe impl GlobalAlloc for BumpAlloc"]
 module = "l101_ext_verify_frame_demo"
 lesson = "01-no-std-and-alloc.md"
 needles = ["fn verify_frame_demo()"]
-replacements = [
-  ["#[test]\nfn verify_frame_demo()", "pub(crate) fn verify_frame_demo() -> usize"],
-  ["assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);", "assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);\n    ok.payload().len()"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l101_sensor_sample"
 lesson = "01-no-std-and-alloc.md"
 needles = ["pub struct SensorSample {", "pub milli_c: i32,"]
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l101_next_aligned_slot"
 lesson = "01-no-std-and-alloc.md"
 needles = ["pub fn next_aligned_slot("]
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l102_batch_ring"
@@ -77,9 +68,6 @@ module = "l102b_i2c_mock"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn read_temp_raw<B: I2c>", "struct MockI2c"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\nfn mock_i2c_reads_temp_and_propagates_nack()", "pub(crate) fn run()"],
-]
 
 [[snippet]]
 module = "l102b_gauge_error"
@@ -90,10 +78,7 @@ needles = ["pub enum GaugeError<S, P> {"]
 module = "l102b_mock_delay"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn delay_ms_10_000_accumulates_full_ten_seconds()"]
-replacements = [
-  ["#[test]\nfn delay_ms_10_000_accumulates_full_ten_seconds()", "pub(crate) fn delay_ms_10_000_accumulates_full_ten_seconds() -> u64"],
-  ["assert_eq!(timer.0, 10_000_000_000);", "assert_eq!(timer.0, 10_000_000_000);\n    timer.0"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l102b_led_low"
@@ -115,10 +100,7 @@ run_from = "let owned: OwnedFd ="
 module = "l103_syscall_allowlist"
 lesson = "03-syscalls-and-sandboxing.md"
 needles = ["const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write];"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> (bool, bool)"],
-  ["println!(\"Read={can_read} | Execve={can_exec}\");", "println!(\"Read={can_read} | Execve={can_exec}\");\n    (can_read, can_exec)"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l103_safe_relative_join"
@@ -201,10 +183,7 @@ return_ty = "([bool; 4], usize)"
 module = "l102_uart_volatile_ctrl"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["const TX_READY: u32 = 1;", "ptr::read_volatile"]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> u32"],
-  ["println!(\"UART CTRL = {val:#06b}\");", "println!(\"UART CTRL = {val:#06b}\");\n    val"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l102b_output_pin_error"
@@ -215,10 +194,7 @@ needles = ["pub enum PinError", "pub fn enable_pin"]
 module = "l102b_activate_alarm"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn activate_alarm", "alarm_high="]
-replacements = [
-  ["fn main()", "pub(crate) fn main() -> bool"],
-  ["println!(\"alarm_high={}\", activate_alarm(false));", "activate_alarm(false)"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l104_ext_inspect_l2_l4"
@@ -230,18 +206,11 @@ module = "l101_stack_log"
 lesson = "01-no-std-and-alloc.md"
 needles = ["pub enum StackLogError", "pub struct StackLog<const N: usize>"]
 auto_pub_crate = true
-replacements = [
-  ["#![no_std]\n", ""],
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l101_append_safe_try_reserve"
 lesson = "01-no-std-and-alloc.md"
 needles = ["pub fn append_safe(buf: &mut Vec<u8>"]
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l101_frame_typestate_sealed"
@@ -254,45 +223,29 @@ module = "l102_spsc_push_from_isr"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub struct SpscRing<const N: usize>", "pub fn push_from_isr<"]
 auto_pub_crate = true
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l102_mmio_word_sealed"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub trait MmioWord: Copy + sealed::Sealed {}"]
 first_match = true
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l102b_ext_opens_valve_above_limit"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["pub struct PressureGauge<S, P> {", "fn opens_valve_only_above_limit()"]
-replacements = [
-  ["#[test]\nfn opens_valve_only_above_limit()", "pub(crate) fn opens_valve_only_above_limit() -> bool"],
-  ["assert!(high.valve.is_open);", "assert!(high.valve.is_open);\n    high.valve.is_open"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l102b_ext_isolates_spi_and_pin_faults"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn isolates_spi_and_pin_faults()"]
-replacements = [
-  ["#[test]\nfn isolates_spi_and_pin_faults()", "pub(crate) fn isolates_spi_and_pin_faults() -> bool"],
-  ["assert_eq!(check_fault_isolation(&mut spi_ok, &mut pin_err, 70), Err(GaugeError::Pin(2)));", "assert_eq!(check_fault_isolation(&mut spi_ok, &mut pin_err, 70), Err(GaugeError::Pin(2)));\n    true"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l101_write_tag"
 lesson = "01-no-std-and-alloc.md"
 needles = ["pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result"]
-replacements = [
-  ["#![cfg_attr(not(feature = \"std\"), no_std)]\n", ""],
-  ["#[cfg(feature = \"alloc\")]\nextern crate alloc;\n", ""],
-]
 
 [[snippet]]
 module = "l102b_spi_mock_tx_order"
@@ -311,10 +264,7 @@ needles = ["pub trait DelayNs {", "fn delay_ms(&mut self, mut ms: u32)"]
 module = "l102b_strobe_latch"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn strobe_latch<P: OutputPin>", "struct MockPin(Vec<bool>);"]
-replacements = [
-  ["#[test]\nfn strobe_latch_emits_high_low_high()", "pub(crate) fn run() -> Vec<bool>"],
-  ["assert_eq!(pin.0, [true, false, true]);", "assert_eq!(pin.0, [true, false, true]);\n    pin.0"],
-]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l103_sandbox_policy_pub"
@@ -333,9 +283,6 @@ module = "l102b_ext_mock_spi"
 lesson = "02b-embedded-hal-drivers.md"
 needles = ["embedded_hal_mock::eh1::spi::{Mock, Transaction as Tx}", "fn reads_sensor_over_mock_spi()"]
 auto_pub_crate = true
-replacements = [
-  ["#[test]\nfn reads_sensor_over_mock_spi()", "pub(crate) fn reads_sensor_over_mock_spi()"],
-]
 
 [[snippet]]
 module = "l103_ext_seccompiler"

@@ -300,9 +300,6 @@ module = "l51_ext_hello_axum"
 lesson = "01-web-apis-axum-hyper-reqwest.md"
 needles = ["async fn health()", "async fn hello(Path(name): Path<String>)"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l51_ext_notes_router"
@@ -351,9 +348,6 @@ module = "l51b_ext_grpc_say_hello"
 lesson = "01b-grpc-tonic-and-tower-middleware.md"
 needles = ["async fn say_hello(request: Request<HelloRequest>)"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l51b_ext_prost_roundtrip"
@@ -375,10 +369,7 @@ module = "l51b_ext_greeter_server"
 lesson = "01b-grpc-tonic-and-tower-middleware.md"
 needles = ["const SAY_HELLO_PATH: &str", "struct GreeterServer;"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-  ["async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_demo() -> Result<(), Box<dyn std::error::Error>>"],
-]
+entrypoint = "run_demo"
 
 [[snippet]]
 module = "l51b_ext_serve_grpc"
@@ -391,9 +382,6 @@ module = "l51c_ext_graphql_axum_ok"
 lesson = "01c-graphql-in-rust-and-security.md"
 needles = ["async fn graphql_handler(", "async fn ok(&self) -> bool"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l51c_ext_graphql_dataloader_handler"
@@ -423,19 +411,13 @@ auto_pub_crate = true
 module = "l52_ext_libsql_in_memory"
 lesson = "02-databases-sqlx-libsql-diesel.md"
 needles = ["libsql::Builder::new_local(\":memory:\")", "INSERT INTO users"]
-replacements = [
-  ["#[tokio::main]", ""],
-  ["async fn main() -> Result<(), Box<dyn std::error::Error>>", "pub(crate) async fn run_in_memory() -> Result<(), Box<dyn std::error::Error>>"],
-]
+entrypoint = "run_in_memory"
 
 [[snippet]]
 module = "l53_ext_axum_me_handler"
 lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
 needles = ["async fn me(State(expires_at): State<u64>"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l53_ext_token_envelope_typestate"
@@ -448,9 +430,6 @@ module = "l53b_ext_axum_orders_handler"
 lesson = "03b-api-keys-and-modern-access-methods.md"
 needles = ["const EXPECTED_KEY: &str", "async fn orders(headers: HeaderMap)"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l53b_ext_key_verifier"
@@ -463,9 +442,6 @@ module = "l54_ext_axum_greet_ammonia"
 lesson = "04-templates-uploads-and-sessions.md"
 needles = ["async fn greet(Query(params): Query<HashMap<String, String>>)"]
 auto_pub_crate = true
-replacements = [
-  ["#[tokio::main]", ""],
-]
 
 [[snippet]]
 module = "l54_ext_ammonia_sanitize_demo"
@@ -569,12 +545,8 @@ run_from = "use oidc_policy::{OidcError, OidcValidationPolicy};"
 module = "l53_refresh_token_rotation"
 lesson = "03-auth-oauth2-oidc-jwt-paseto.md"
 needles = ["let mut cur = \"rt_1\";", "reuse_detected_revoked_all"]
-wrapper = "run_fn_return"
-return_ty = "String"
-return_expr = "out"
-replacements = [
-  ["println!(\"{} | {} | {}\", rotate(\"forged\", \"rt_x\"), rotate(\"rt_1\", \"rt_2\"), rotate(\"rt_1\", \"rt_3\"));", "let out = format!(\"{} | {} | {}\", rotate(\"forged\", \"rt_x\"), rotate(\"rt_1\", \"rt_2\"), rotate(\"rt_1\", \"rt_3\"));"],
-]
+wrapper = "run_fn"
+capture_stdout = true
 
 [[snippet]]
 module = "l53b_parse_key_env_prefix"

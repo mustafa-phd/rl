@@ -43,7 +43,7 @@ fn l101_extracted_bump_alloc_enforces_alignment_and_capacity_bounds() {
 
 #[test]
 fn l101_ext_verify_frame_demo_verifies_secure_frame_typestate() {
-    assert_eq!(l101_ext_verify_frame_demo::verify_frame_demo(), 2);
+    assert!(std::panic::catch_unwind(l101_ext_verify_frame_demo::verify_frame_demo).is_ok());
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn l102_extracted_batch_ring_enforces_power_of_two_capacity() {
 fn l102b_extracted_i2c_driver_reads_temperature_and_propagates_nack() {
     use l102b_i2c_mock::{I2cError, MockI2c, read_temp_raw};
 
-    l102b_i2c_mock::run();
+    l102b_i2c_mock::mock_i2c_reads_temp_and_propagates_nack();
     let mut ok_bus = MockI2c {
         expected_addr: 0x48,
     };
@@ -151,7 +151,10 @@ fn l101_l102_expanded_nostd_and_hal_snippets_execute_cleanly() {
         None
     );
 
-    assert_eq!(l102_uart_volatile_ctrl::main(), 0b0011);
+    assert_eq!(
+        l102_uart_volatile_ctrl::run_captured(),
+        vec!["UART CTRL = 0b0011"]
+    );
     assert_eq!(l102_tx_ready_mask::run(), 0b11);
     let mut reg = l102_hw_reg::HwReg::new(10u32);
     assert_eq!(reg.load(), 10);
@@ -166,18 +169,24 @@ fn l101_l102_expanded_nostd_and_hal_snippets_execute_cleanly() {
     cell.store(99);
     assert_eq!(cell.load(), 99);
 
-    assert!(l102b_activate_alarm::main());
+    assert_eq!(
+        l102b_activate_alarm::run_captured(),
+        vec!["alarm_high=true"]
+    );
     assert_eq!(
         l102b_gauge_error::GaugeError::<u8, u16>::Spi(7),
         l102b_gauge_error::GaugeError::Spi(7)
     );
-    assert_eq!(
-        l102b_mock_delay::delay_ms_10_000_accumulates_full_ten_seconds(),
-        10_000_000_000
+    assert!(
+        std::panic::catch_unwind(l102b_mock_delay::delay_ms_10_000_accumulates_full_ten_seconds)
+            .is_ok()
     );
     assert!(!l102b_led_low::run());
 
-    assert_eq!(l103_syscall_allowlist::main(), (true, false));
+    assert_eq!(
+        l103_syscall_allowlist::run_captured(),
+        vec!["Read=true | Execve=false"]
+    );
     assert_eq!(
         l103_safe_relative_join::run(),
         (Some(String::from("/srv/pub/a.txt")), None)

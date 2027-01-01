@@ -27,6 +27,9 @@ pub struct ManifestSnippetSpec {
     replacements: Vec<(String, String)>,
     wrapper: ManifestWrapper,
     first_match: bool,
+    entrypoint: Option<String>,
+    capture_stdout: bool,
+    standalone: Option<bool>,
 }
 
 impl ManifestSnippetSpec {
@@ -60,6 +63,18 @@ impl ManifestSnippetSpec {
 
     pub fn first_match(&self) -> bool {
         self.first_match
+    }
+
+    pub fn entrypoint(&self) -> Option<&str> {
+        self.entrypoint.as_deref()
+    }
+
+    pub fn capture_stdout(&self) -> bool {
+        self.capture_stdout
+    }
+
+    pub fn standalone(&self) -> Option<bool> {
+        self.standalone
     }
 }
 
@@ -302,6 +317,9 @@ struct RawSnippet {
     return_expr: Option<String>,
     return_ty: Option<String>,
     replacements: Vec<(String, String)>,
+    entrypoint: Option<String>,
+    capture_stdout: bool,
+    standalone: Option<bool>,
 }
 
 impl RawSnippet {
@@ -349,6 +367,13 @@ impl RawSnippet {
                 ));
             }
         };
+        for (from, to) in &self.replacements {
+            if let Some(reason) = crate::attributes::is_forbidden_attr_strip_target(from, to) {
+                return Err(format!(
+                    "snippet `{module_name}` has forbidden replacement ({reason}): `{from}` -> `{to}`"
+                ));
+            }
+        }
         Ok(ManifestSnippetSpec {
             module_name,
             lesson_file,
@@ -358,6 +383,9 @@ impl RawSnippet {
             replacements: self.replacements,
             wrapper,
             first_match: self.first_match,
+            entrypoint: self.entrypoint,
+            capture_stdout: self.capture_stdout,
+            standalone: self.standalone,
         })
     }
 }
@@ -376,6 +404,9 @@ fn apply_snippet_field(raw: &mut RawSnippet, key: &str, val: TomlValue) -> Resul
         ("return_ty", TomlValue::Str(s)) => raw.return_ty = Some(s),
         ("replacements", TomlValue::PairList(p)) => raw.replacements = p,
         ("replacements", TomlValue::StrList(v)) if v.is_empty() => raw.replacements = Vec::new(),
+        ("entrypoint", TomlValue::Str(s)) => raw.entrypoint = Some(s),
+        ("capture_stdout", TomlValue::Bool(b)) => raw.capture_stdout = b,
+        ("standalone", TomlValue::Bool(b)) => raw.standalone = Some(b),
         (k, _) => {
             return Err(format!(
                 "invalid key or value type for `{k}` in [[snippet]]"

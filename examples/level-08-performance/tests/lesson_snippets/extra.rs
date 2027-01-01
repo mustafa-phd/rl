@@ -6,16 +6,27 @@ use super::*;
 
 #[test]
 fn l8_extra_performance_and_simd_snippets() {
-    assert_eq!(l81_padded_vs_compact_header::main(), (24, 16));
+    assert_eq!(
+        l81_padded_vs_compact_header::run_captured(),
+        vec!["C=24B, Rust=16B"]
+    );
     assert_eq!(l81_loose_vs_auto_ring_desc::run(), (24, 16, 7));
 
-    assert_eq!(l82_black_box_wrapping_sum::main(), 333_383_335_000);
+    let black_box_out = l82_black_box_wrapping_sum::run_captured();
+    assert_eq!(black_box_out.len(), 1);
+    assert!(
+        black_box_out[0].starts_with("result=333383335000, elapsed="),
+        "unexpected output: {black_box_out:?}"
+    );
     assert_eq!(
         l82_ext_criterion_sum_squares::sum_squares(&[1, 2, 3, 4]),
         30
     );
 
-    assert_eq!(l83_scratch_buffer_reuse::main(), (18, 32));
+    assert_eq!(
+        l83_scratch_buffer_reuse::run_captured(),
+        vec!["total_bytes=18, cap=32"]
+    );
     assert_eq!(l83_check_line_len::run(), (true, true));
     assert_eq!(l83_vec_clear_keeps_cap::run(), (0, 100));
 
@@ -32,12 +43,15 @@ fn l8_extra_performance_and_simd_snippets() {
     assert_eq!(l83_append_csv::run(), (true, "10,20,30".to_string()));
 
     assert_eq!(
-        l84_as_chunks_autovec::main(),
-        [11, 21, 31, 41, 51, 61, 71, 81, 91, 101]
+        l84_as_chunks_autovec::run_captured(),
+        vec!["first4=[11, 21, 31, 41], tail=[91, 101]"]
     );
     assert_eq!(l84_as_chunks_4::run(), (2, vec![9, 10]));
 
-    assert_eq!(l85_swar_commas_in_word::main(), vec![2, 5]);
+    assert_eq!(
+        l85_swar_commas_in_word::run_captured(),
+        vec!["commas_at=[2, 5]"]
+    );
     assert_eq!(l85_crlf_mask_lines::run(), 2);
     assert_eq!(
         l85_classify_struct_64_portable::run(),

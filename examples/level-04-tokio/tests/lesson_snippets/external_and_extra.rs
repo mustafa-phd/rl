@@ -86,18 +86,6 @@ async fn l4_external_tokio_and_backoff_future_snippets_work_in_process() {
     assert_eq!(pool_permits, 2);
 }
 
-thread_local! {
-    static L4_CAPTURED_LINES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub(super) fn record_l4_line(line: String) {
-    L4_CAPTURED_LINES.with(|buf| buf.borrow_mut().push(line));
-}
-
-pub(super) fn take_l4_lines() -> Vec<String> {
-    L4_CAPTURED_LINES.with(|buf| std::mem::take(&mut *buf.borrow_mut()))
-}
-
 #[test]
 fn l4_full_coverage_sync_atomics_futures_and_consensus() {
     let saved_hook = std::panic::take_hook();
@@ -135,15 +123,14 @@ fn l4_full_coverage_sync_atomics_futures_and_consensus() {
     );
     assert!(pending_timer.lock().unwrap().waker.is_some());
 
-    let _ = take_l4_lines();
     assert_eq!(
-        l44_lazy_async_work::run(),
+        l44_lazy_async_work::run_captured(),
         vec![String::from("انتهى التشغيل")]
     );
 
     assert_eq!(
-        l45_scoped_mutex_guard_send_future::run(),
-        (String::from("Send future verified"), 0)
+        rl_snippet_harness::capture_stdout(l45_scoped_mutex_guard_send_future::run),
+        (0, vec![String::from("Send future verified")])
     );
 
     l45b_lease_types_demo::run();

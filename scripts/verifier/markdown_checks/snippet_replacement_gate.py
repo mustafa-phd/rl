@@ -19,13 +19,12 @@ _FN_DECL_RE = re.compile(
 _STRIP_TOKIO_MAIN_RE = re.compile(r"\.with_strip_tokio_main\s*\(\s*\)")
 _WITH_REPLACEMENTS_RE = re.compile(r"\.with_replacements\s*\(\s*&?\s*\[")
 _PUB_VIS_RE = re.compile(r"\bpub(?:\s*\(\s*crate\s*\))?\s+")
+_FORBIDDEN_ATTR_STRIP_RE = re.compile(
+    r"#!\s*\[\s*(?:forbid\s*\(\s*unsafe_code\s*\)|no_std|cfg_attr\s*\([^]]*\bno_std\b[^]]*\))\s*\]"
+    r"|#\s*\[\s*unsafe\s*\(\s*no_mangle\s*\)\s*\]"
+)
 _ALLOWED_STRIPPED_LINE_RE = re.compile(
-    r"^(?:"
-    r"#!\[(?:no_std|forbid\(unsafe_code\)|cfg_attr\([^]]+\))\]"
-    r"|#\[(?:test|tokio::main|unsafe\(no_mangle\))\]"
-    r"|#\[cfg\(feature\s*=\s*\"alloc\"\)\]"
-    r"|extern\s+crate\s+alloc;"
-    r")$"
+    r"^(?:#\[(?:test|tokio::main)\]|#\[cfg\(feature\s*=\s*\"alloc\"\)\]|extern\s+crate\s+alloc;)$"
 )
 _FN_ENTRYPOINT_FROM_RE = re.compile(
     r"^(?P<test>#\[test\]\s+)?(?P<async>async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
@@ -535,6 +534,8 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
 
 def classify_replacement_violation(from_str: str, to_str: str) -> Optional[str]:
     """Return a violation reason if `(from_str, to_str)` is forbidden, else `None`."""
+    if _FORBIDDEN_ATTR_STRIP_RE.search(from_str) and not _FORBIDDEN_ATTR_STRIP_RE.search(to_str):
+        return "stripping safety/`no_std`/`no_mangle` attribute (harness hoists and verifies these natively)"
     if _is_pure_visibility_upgrade(from_str, to_str):
         return "manual `pub(crate)` visibility-only replacement (use `auto_pub_crate = true` instead)"
     if _is_allowed_attr_strip(from_str, to_str) or _is_allowed_entrypoint_rename(from_str, to_str) or _is_allowed_return_adapter(from_str, to_str):

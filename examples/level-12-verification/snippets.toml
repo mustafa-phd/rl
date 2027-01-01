@@ -79,9 +79,7 @@ module = "l123_overflow_safe_mid"
 lesson = "03-deductive-verification-verus-creusot-prusti.md"
 needles = ["fn binary_search("]
 auto_pub_crate = true
-replacements = [
-  ["fn main()", "pub(crate) fn run()"],
-]
+entrypoint = "run"
 
 [[snippet]]
 module = "l123_midpoint_overflow_guard"
@@ -155,9 +153,6 @@ needles = ["fn parse_header("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "assert!(matches!(parse_header("
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l125_bounded_stack"
@@ -166,9 +161,6 @@ needles = ["struct BoundedStack<T, const N: usize>"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let mut stack: BoundedStack<String, 2> ="
-replacements = [
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l125_unified_state"
@@ -198,10 +190,6 @@ run_from = "let small = Bank([1, 2, 3, 4]);"
 module = "l125_order_state"
 lesson = "05-capstone-principal-systems-architecture.md"
 needles = ["pub mod capstone_gate {", "pub struct Order<S: State>"]
-replacements = [
-  ["#![cfg_attr(not(test), no_std)]\n", ""],
-  ["#![forbid(unsafe_code)]\n", ""],
-]
 
 [[snippet]]
 module = "l125_shutdown_phase"
@@ -248,9 +236,7 @@ module = "l124_ext_handshake_verifier_demo"
 lesson = "04-proof-oriented-invariant-design.md"
 needles = ["use level_12_verification::handshake::{Authenticated, HandshakeVerifier, Session};"]
 auto_pub_crate = true
-replacements = [
-  ["fn main() -> Result<(), HandshakeDemoError>", "pub(crate) fn demo() -> Result<(), HandshakeDemoError>"],
-]
+entrypoint = "demo"
 
 [[snippet]]
 module = "l125_admit_frame"
@@ -274,10 +260,7 @@ auto_pub_crate = true
 module = "l121_endian_shrinker"
 lesson = "01-property-based-testing-proptest.md"
 needles = ["let enc = u32::to_be_bytes;", "shrunk minimal counterexample={hi}"]
-replacements = [
-  ["fn main() {", "pub(crate) fn run() -> (u32, String) {"],
-  ["println!(\"pass=0, fail=1000 -> shrunk minimal counterexample={hi}\");", "let out = format!(\"pass=0, fail=1000 -> shrunk minimal counterexample={hi}\");\n    println!(\"{out}\");\n    (hi, out)"],
-]
+capture_stdout = true
 
 [[snippet]]
 module = "l121_ring_model_check"
@@ -291,9 +274,6 @@ return_ty = "(usize, usize, u8)"
 module = "l124_handshake_session_size"
 lesson = "04-proof-oriented-invariant-design.md"
 needles = ["pub mod handshake {", "pub struct Session<P: Phase>"]
-replacements = [
-  ["#![no_std]\n", ""],
-]
 
 [[snippet]]
 module = "l125_frame_slice_payload"

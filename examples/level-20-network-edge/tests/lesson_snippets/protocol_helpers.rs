@@ -148,7 +148,10 @@ fn l203_extracted_early_data_status_enforces_rfc8470_425_on_mutating_methods() {
 
 #[test]
 fn l203_extracted_transport_core_snippets_verify_handshake_cwnd_and_streams() {
-    assert_eq!(l203_tcp_handshake_isn::main(), ((5_000, 1_001), true));
+    assert_eq!(
+        l203_tcp_handshake_isn::run_captured(),
+        vec!["syn_ack=(5000, 1001) established=true"]
+    );
     assert_eq!(l203_cwnd_reno_vs_cubic::run(), (50, 70));
     assert_eq!(l203_quic_stream_deliverable::run(), 1);
 }
