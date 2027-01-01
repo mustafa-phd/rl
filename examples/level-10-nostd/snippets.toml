@@ -56,6 +56,7 @@ return_ty = "u32"
 module = "l102_hw_reg"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub struct HwReg<T>(core::cell::UnsafeCell<T>);", "pub const fn new(init: T)"]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l102_volatile_byte"
@@ -249,23 +250,9 @@ needles = ["pub mod frame {", "pub struct SecureFrame<'a, S: FrameState>"]
 auto_pub_crate = true
 
 [[snippet]]
-module = "l102_hw_reg_update"
-lesson = "02-mmio-volatile-and-interrupts.md"
-needles = ["pub struct HwReg<T>(core::cell::UnsafeCell<T>);", "pub fn update<"]
-auto_pub_crate = true
-
-[[snippet]]
 module = "l102_spsc_push_from_isr"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub struct SpscRing<const N: usize>", "pub fn push_from_isr<"]
-replacements = [
-  ["#![no_std]\n", ""],
-]
-
-[[snippet]]
-module = "l102_spsc_pop_in_main"
-lesson = "02-mmio-volatile-and-interrupts.md"
-needles = ["pub struct SpscRing<const N: usize>", "pub fn pop_in_main<"]
 auto_pub_crate = true
 replacements = [
   ["#![no_std]\n", ""],
@@ -335,14 +322,6 @@ lesson = "03-syscalls-and-sandboxing.md"
 needles = ["pub enum Syscall {", "pub struct SandboxPolicy {"]
 wrapper = "module_and_run_from"
 run_from = "let policy = SandboxPolicy::WORKER_STRICT;"
-
-[[snippet]]
-module = "l103_sandbox_policy_run"
-lesson = "03-syscalls-and-sandboxing.md"
-needles = ["enum Syscall {", "let policy = SandboxPolicy::WORKER_STRICT;"]
-wrapper = "run_fn_return"
-return_expr = "(policy.check(Syscall::Read).is_ok(), policy.check(Syscall::Execve).is_err())"
-return_ty = "(bool, bool)"
 
 [[snippet]]
 module = "l102b_ext_read_id"

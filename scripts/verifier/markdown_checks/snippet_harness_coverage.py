@@ -206,30 +206,30 @@ def _is_external_crate_block(raw_block: str) -> bool:
     return first_effective is not None and first_effective.startswith("// [خارجي:")
 
 
-def _extract_rust_blocks(md_text: str, md_file: Optional[pathlib.Path] = None) -> List[Tuple[str, bool]]:
-    """Extract `(raw_block_text, is_runnable)` pairs for every ```rust / ```rust,lib block."""
+def _extract_rust_blocks(
+    md_text: str, md_file: Optional[pathlib.Path] = None, *, with_lines: bool = False
+) -> List[Tuple]:
+    """Extract `(raw_block, is_runnable[, start_line])` for every ```rust / ```rust,lib block."""
     if md_file is not None:
-        blocks: List[Tuple[str, bool]] = []
+        blocks: List[Tuple] = []
         for blk in get_parsed_markdown_doc(md_file, md_text).code_blocks:
             if blk.info.strip() not in ("rust", "rust,lib"):
                 continue
-            first_effective = _first_effective_line(blk.body.splitlines())
             raw_block = blk.body if (not blk.body or blk.body.endswith("\n")) else (blk.body + "\n")
-            blocks.append((raw_block, _is_runnable_block(first_effective)))
+            runnable = _is_runnable_block(_first_effective_line(blk.body.splitlines()))
+            blocks.append((raw_block, runnable, blk.line_no) if with_lines else (raw_block, runnable))
         return blocks
-    blocks = []
-    in_rust = False
-    buf: List[str] = []
-    for line in md_text.splitlines():
+    blocks, in_rust, start_line, buf = [], False, 1, []
+    for line_no, line in enumerate(md_text.splitlines(), 1):
         stripped = line.strip()
         if not in_rust:
             if stripped in ("```rust", "```rust,lib"):
-                in_rust = True
-                buf = []
+                in_rust, start_line, buf = True, line_no, []
         elif stripped == "```":
             in_rust = False
             raw_block = "\n".join(buf) + ("\n" if buf else "")
-            blocks.append((raw_block, _is_runnable_block(_first_effective_line(buf))))
+            runnable = _is_runnable_block(_first_effective_line(buf))
+            blocks.append((raw_block, runnable, start_line) if with_lines else (raw_block, runnable))
         else:
             buf.append(line)
     return blocks
@@ -245,21 +245,44 @@ def _resolve_covered_block_fingerprints(
         if spec.raw_only or not spec.needles:
             continue
         lesson_name = pathlib.PurePosixPath(spec.lesson_arg).name
-        lesson_blocks = blocks_by_lesson.get(lesson_name)
-        if not lesson_blocks:
-            continue
         matches = [
-            (raw_block, is_runnable)
-            for raw_block, is_runnable in lesson_blocks
-            if all(needle in raw_block for needle in spec.needles)
+            (raw, runnable)
+            for raw, runnable in blocks_by_lesson.get(lesson_name, ())
+            if all(needle in raw for needle in spec.needles)
         ]
-        if not matches:
-            continue
-        selected = matches[0] if spec.first_match else (matches[0] if len(matches) == 1 else None)
-        if selected is None or not selected[1]:
-            continue
-        covered_by_lesson[lesson_name].add(_snippet_fingerprint(selected[0]))
+        selected = matches[0] if matches and (spec.first_match or len(matches) == 1) else None
+        if selected is not None and selected[1]:
+            covered_by_lesson[lesson_name].add(_snippet_fingerprint(selected[0]))
     return covered_by_lesson
+
+
+def _find_duplicate_snippet_extractions(
+    specs: Sequence[_ParsedSnippetSpec],
+    blocks_with_lines: Dict[str, List[Tuple[str, bool, int]]],
+    source_rel: str,
+    errors: List[str],
+) -> None:
+    """Emit a lint error when two snippet specs extract the same `(lesson, start_line)` block."""
+    seen: Dict[Tuple[str, int], str] = {}
+    for spec in specs:
+        if spec.raw_only or not spec.needles:
+            continue
+        lesson_name = pathlib.PurePosixPath(spec.lesson_arg).name
+        matches = [
+            (runnable, start_line)
+            for raw, runnable, start_line in blocks_with_lines.get(lesson_name, ())
+            if all(needle in raw for needle in spec.needles)
+        ]
+        selected = matches[0] if matches and (spec.first_match or len(matches) == 1) else None
+        if selected is None or not selected[0]:
+            continue
+        key = (lesson_name, selected[1])
+        first = seen.setdefault(key, spec.name)
+        if first != spec.name:
+            errors.append(
+                f"{source_rel}:{spec.line_no or 1}: snippet-harness-coverage lint: duplicate snippet "
+                f"extraction for `{lesson_name}:{selected[1]}` by `{spec.name}` (already extracted by `{first}`)"
+            )
 
 
 def _strip_rust_comments(code: str) -> str:
@@ -445,10 +468,15 @@ def _verify_track_snippet_coverage(
             f"lesson(s) without `rl-snippet-harness` coverage: {', '.join(missing_lessons)}"
         )
 
+    blocks_with_lines = {
+        lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf, with_lines=True) for lf in lesson_files
+    }
     blocks_by_lesson = {
-        lf.name: _extract_rust_blocks(snapshot_read_text(lf), md_file=lf) for lf in lesson_files
+        name: [(raw, runnable) for raw, runnable, _ in blks] for name, blks in blocks_with_lines.items()
     }
     covered_by_lesson = _resolve_covered_block_fingerprints(parsed_specs, blocks_by_lesson)
+    spec_source_rel = f"{crate_rel}/snippets.toml" if manifest_text is not None else f"{crate_rel}/build.rs"
+    _find_duplicate_snippet_extractions(parsed_specs, blocks_with_lines, spec_source_rel, errors)
     non_host_by_lesson = audit_track_non_host_entries(
         track_dir.name,
         test_rel,

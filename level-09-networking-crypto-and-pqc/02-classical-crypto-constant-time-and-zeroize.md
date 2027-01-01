@@ -603,7 +603,7 @@ pub fn open_in_place(
 
 وفق **Bellare & Hoang (EUROCRYPT 2022)**، يعني الالتزام الأحادي (**`CMT-1`**) الالتزام بالمفتاح $K$ وحده (بحيث يتعذّر فكّ النص المشفّر نفسه تحت مفتاحين مختلفين $K_1 \neq K_2$)، بينما يعني الالتزام الرباعي (**`CMT-4`**) الالتزام بالمدخلات الأربعة مجتمعةً: المفتاح $K$ والرقم غير المتكرر (`Nonce`) $N$ والبيانات المرتبطة $A$ والنص الواضح $M$.
 
-وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) يُشتق وسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)` ويُربط داخل البيانات المرتبطة المهيكلة (`AAD`: `slot_id`، `key_version`، `record_id`، `wrapped_dek`) مع وسم مصادقة النص المشفّر لتحقيق هذا الالتزام.
+وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs)، تستخلص `HKDF-SHA256` مفتاحًا وسيطًا من `(dek, nonce)`، ثم توسّع منه مفتاح تشفير فرعيًّا مستقلًا `enc_key` وتوسّع وسم التزام `key_commitment` (`32` بايتًا) مباشرةً فوق `slot_id` و`key_version` و`record_id` و`wrapped_dek` لتحقيق `CMT-4`، قبل ربطه داخل `AAD` عند التشفير.
 
 كما نعزل `SecretKey` كغلاف سرّي محمي بـ `ZeroizeOnDrop` (ومعرَّف في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) كاسم مستعار `pub type SecretKey = DomainSecretKey<32, ...>`) ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
@@ -629,7 +629,7 @@ pub trait KekProvider: Send + Sync {
 }
 ```
 
-**لماذا نوسم `KmsError` بـ `#[non_exhaustive]` ونقيّد `KekProvider: Send + Sync`؟** يصفّر `SecretKey` بايتاته حتميًا عبر `ZeroizeOnDrop` بلا `Debug`، ويُبقي `KekHandle` حقليه خاصين دون سرّ خام، بينما يتيح `#[non_exhaustive]` توسعة `KmsError` ويسمح `Send + Sync` بمشاركة المزوّد عبر `Arc<dyn KekProvider>` داخل `FixedBuf<1024>`.
+**لماذا نوسم `KmsError` بـ `#[non_exhaustive]` ونقيّد `KekProvider: Send + Sync`؟** يصفّر `SecretKey` بايتاته عبر `ZeroizeOnDrop` ويطبّق `Debug` محجوبًا يطبع `SecretKey([REDACTED])`، ويُبقي `KekHandle` حقليه خاصين؛ كما يتيح `#[non_exhaustive]` توسعة `KmsError`، ويسمح `Send + Sync` بمشاركة المزوّد عبر `Arc<dyn KekProvider>` بين المهام، بينما تكتب `wrap_dek_into` المفتاح المغلّف داخل `FixedBuf<1024>` بلا تخصيص كومة.
 
 تتكوّن البيانات المرتبطة المهيكلة (`AAD` بنمط `Wrap-Before-Encrypt`) من بادئة ثابتة بطول **59 بايتًا** (`19` لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment`)، يتبعها حقلان مسبوقان بالطول (**`Length-Prefixed`**): طول `record_id` (`8` بايتات `Big-Endian`) متبوعًا ببايتاته، ثم طول `wrapped_dek` (`8` بايتات `Big-Endian`) متبوعًا ببايتاته، بإجمالي عبء ثابت قدره **75 بايتًا**.
 

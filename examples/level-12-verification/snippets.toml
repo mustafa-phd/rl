@@ -37,6 +37,7 @@ run_from = "assert_eq!(checked_decoded_len("
 module = "l121_verify_trace"
 lesson = "01-property-based-testing-proptest.md"
 needles = ["pub fn verify_trace<const N: usize>("]
+auto_pub_crate = true
 
 [[snippet]]
 module = "l121_ext_proptest_boundary_u32"
@@ -217,12 +218,6 @@ needles = ["fn vec_and_valid_index()", "fn distinct_sorted_pair()"]
 auto_pub_crate = true
 
 [[snippet]]
-module = "l121_ext_op_enum_strategy"
-lesson = "01-property-based-testing-proptest.md"
-needles = ["pub enum Op {", "fn op_strategy() -> impl Strategy<Value = Op>"]
-auto_pub_crate = true
-
-[[snippet]]
 module = "l121_ext_valid_port_strategy"
 lesson = "01-property-based-testing-proptest.md"
 needles = ["fn valid_port() -> impl Strategy<Value = u16>"]
@@ -262,15 +257,6 @@ module = "l125_admit_frame"
 lesson = "05-capstone-principal-systems-architecture.md"
 needles = ["enum AdmitError {", "fn admit_frame("]
 auto_pub_crate = true
-
-[[snippet]]
-module = "l125_ext_capstone_gate_hmac"
-lesson = "05-capstone-principal-systems-architecture.md"
-needles = ["pub mod capstone_gate {", "pub fn sign(&self, seq: u64, amt: u32)"]
-replacements = [
-  ["#![cfg_attr(not(test), no_std)]", ""],
-  ["#![forbid(unsafe_code)]", ""],
-]
 
 [[snippet]]
 module = "l125_ext_spawn_contract"
