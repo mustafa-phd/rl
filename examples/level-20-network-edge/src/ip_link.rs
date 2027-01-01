@@ -412,7 +412,8 @@ impl DhcpLease {
 pub struct DhcpLeaseTable {
     free_v4: VecDeque<Ipv4Addr>,
     free_v6: VecDeque<Ipv6Addr>,
-    leases: BoundedTtlStore<Arc<str>, DhcpLease>,
+    leases_v4: BoundedTtlStore<Arc<str>, DhcpLease>,
+    leases_v6: BoundedTtlStore<Arc<str>, DhcpLease>,
     clock: MonotonicWatermark,
 }
 
@@ -429,11 +430,11 @@ impl DhcpLeaseTable {
                 }
             }
         }
-        let max_leases = free_v4.len() + free_v6.len();
         Self {
+            leases_v4: BoundedTtlStore::new(free_v4.len(), OverflowPolicy::RejectOnFull),
+            leases_v6: BoundedTtlStore::new(free_v6.len(), OverflowPolicy::RejectOnFull),
             free_v4,
             free_v6,
-            leases: BoundedTtlStore::new(max_leases, OverflowPolicy::RejectOnFull),
             clock: MonotonicWatermark::new(),
         }
     }
@@ -445,32 +446,18 @@ impl DhcpLeaseTable {
         }
     }
 
-    fn pop_free_for_mode(&mut self, mode: DhcpMode) -> Result<IpAddr, IpLinkError> {
-        let (chosen, other) = match mode {
-            DhcpMode::Ipv4Dora => (
-                self.free_v4.pop_front().map(IpAddr::V4),
-                self.free_v6.front().copied().map(IpAddr::V6),
-            ),
-            DhcpMode::Ipv6SarrStateful | DhcpMode::Ipv6SlaacStateless => (
-                self.free_v6.pop_front().map(IpAddr::V6),
-                self.free_v4.front().copied().map(IpAddr::V4),
-            ),
-        };
-        chosen.ok_or_else(|| {
-            other.map_or(IpLinkError::DhcpPoolExhausted, |ip| {
-                IpLinkError::DhcpAddressFamilyMismatch { ip, mode }
-            })
-        })
-    }
-
     fn evict_expired(&mut self, now_secs: u64) {
-        let free_v4 = &mut self.free_v4;
-        let free_v6 = &mut self.free_v6;
-        self.leases
-            .prune_expired_with(now_secs, |_, lease| match lease.ip {
-                IpAddr::V4(v4) => free_v4.push_back(v4),
-                IpAddr::V6(v6) => free_v6.push_back(v6),
-            });
+        let (free_v4, free_v6) = (&mut self.free_v4, &mut self.free_v6);
+        self.leases_v4.prune_expired_with(now_secs, |_, lease| {
+            if let IpAddr::V4(v4) = lease.ip {
+                free_v4.push_back(v4);
+            }
+        });
+        self.leases_v6.prune_expired_with(now_secs, |_, lease| {
+            if let IpAddr::V6(v6) = lease.ip {
+                free_v6.push_back(v6);
+            }
+        });
     }
 
     pub fn allocate(
@@ -486,7 +473,11 @@ impl DhcpLeaseTable {
             .try_deadline(lease_secs)
             .map_err(|_| IpLinkError::ClockOverflow)?
             .as_unix();
-        if let Some(existing) = self.leases.get_live(client_id, effective_now) {
+        let existing = self
+            .leases_v4
+            .get_live(client_id, effective_now)
+            .or_else(|| self.leases_v6.get_live(client_id, effective_now));
+        if let Some(existing) = existing {
             if !mode.matches_ip(existing.ip) {
                 return Err(IpLinkError::DhcpAddressFamilyMismatch {
                     ip: existing.ip,
@@ -495,8 +486,12 @@ impl DhcpLeaseTable {
             }
             let now = pending.commit();
             self.evict_expired(now);
-            let mut occ = self
-                .leases
+            let store = if mode == DhcpMode::Ipv4Dora {
+                &mut self.leases_v4
+            } else {
+                &mut self.leases_v6
+            };
+            let mut occ = store
                 .occupied_entry(client_id)
                 .ok_or(IpLinkError::DhcpPoolExhausted)?;
             let generation = occ.update_expiry(Some(expires_at));
@@ -506,43 +501,45 @@ impl DhcpLeaseTable {
             lease.generation = generation;
             return Ok(lease.issue_handle(generation));
         }
-        let (mut has_free, mut other) = if mode == DhcpMode::Ipv4Dora {
+        let (has_free, req_leases, other_free, other_leases) = if mode == DhcpMode::Ipv4Dora {
             (
                 !self.free_v4.is_empty(),
+                &self.leases_v4,
                 self.free_v6.front().copied().map(IpAddr::V6),
+                &self.leases_v6,
             )
         } else {
             (
                 !self.free_v6.is_empty(),
+                &self.leases_v6,
                 self.free_v4.front().copied().map(IpAddr::V4),
+                &self.leases_v4,
             )
         };
-        if !has_free
-            && self
-                .leases
+        let has_reusable = has_free
+            || req_leases
                 .earliest_live_expiry()
-                .is_some_and(|exp| exp <= effective_now)
-        {
-            for lease in self
-                .leases
-                .values()
-                .filter(|l| l.expires_at <= effective_now)
-            {
-                if mode.matches_ip(lease.ip) {
-                    has_free = true;
-                    break;
-                }
-                other.get_or_insert(lease.ip);
-            }
-        }
-        if !has_free {
+                .is_some_and(|exp| exp <= effective_now);
+        if !has_reusable {
+            let other = other_free.or_else(|| {
+                other_leases
+                    .earliest_live_expiry()
+                    .is_some_and(|exp| exp <= effective_now)
+                    .then(|| other_leases.values().next().map(|l| l.ip))
+                    .flatten()
+            });
             return Err(other.map_or(IpLinkError::DhcpPoolExhausted, |ip| {
                 IpLinkError::DhcpAddressFamilyMismatch { ip, mode }
             }));
         }
         let now = pending.commit();
         self.evict_expired(now);
-        let chosen = self.pop_free_for_mode(mode)?;
+        let chosen = if mode == DhcpMode::Ipv4Dora {
+            self.free_v4.pop_front().map(IpAddr::V4)
+        } else {
+            self.free_v6.pop_front().map(IpAddr::V6)
+        }
+        .ok_or(IpLinkError::DhcpPoolExhausted)?;
         let shared_id: Arc<str> = Arc::from(client_id);
         let stored = DhcpLease {
             client_id: Arc::clone(&shared_id),
@@ -551,17 +548,16 @@ impl DhcpLeaseTable {
             expires_at,
             generation: 0,
         };
-        let generation = match self
-            .leases
-            .insert(Arc::clone(&shared_id), stored, expires_at, now)
-        {
-            Ok(generation) => generation,
-            Err(_) => {
-                self.push_free(chosen);
-                return Err(IpLinkError::DhcpPoolExhausted);
-            }
+        let store = if mode == DhcpMode::Ipv4Dora {
+            &mut self.leases_v4
+        } else {
+            &mut self.leases_v6
         };
-        if let Some(mut occ) = self.leases.occupied_entry(client_id) {
+        let Ok(generation) = store.insert(Arc::clone(&shared_id), stored, expires_at, now) else {
+            self.push_free(chosen);
+            return Err(IpLinkError::DhcpPoolExhausted);
+        };
+        if let Some(mut occ) = store.occupied_entry(client_id) {
             occ.get_mut().generation = generation;
         }
         Ok(DhcpLease {
@@ -575,7 +571,11 @@ impl DhcpLeaseTable {
 
     /// يُحرّر عقد `DHCP` باستهلاك مقبضه المختوم بالملكية والتحقق من تطابق الجيل والعنوان.
     pub fn release(&mut self, lease: DhcpLease) -> bool {
-        let Some(occ) = self.leases.occupied_entry(lease.client_id()) else {
+        let store = match lease.ip {
+            IpAddr::V4(_) => &mut self.leases_v4,
+            IpAddr::V6(_) => &mut self.leases_v6,
+        };
+        let Some(occ) = store.occupied_entry(lease.client_id()) else {
             return false;
         };
         if occ.generation() != lease.generation || occ.get().ip != lease.ip {
@@ -588,7 +588,9 @@ impl DhcpLeaseTable {
 
     pub fn active_lease(&self, client_id: &str, now_secs: u64) -> Option<&DhcpLease> {
         let effective_now = self.clock.current().map_or(now_secs, |wm| wm.max(now_secs));
-        self.leases.get_live(client_id, effective_now)
+        self.leases_v4
+            .get_live(client_id, effective_now)
+            .or_else(|| self.leases_v6.get_live(client_id, effective_now))
     }
 }
 

@@ -287,7 +287,7 @@ pub struct EquivocationEvidence {
 /// مع إخلاء الجولات القديمة (`prune_before_view`) ورفض مغلق عند امتلاء السقف.
 #[derive(Debug, Clone)]
 pub struct EquivocationDetector {
-    seen_votes: BTreeMap<(ReplicaId, View, Phase), BlockId>,
+    seen_votes: BTreeMap<(View, ReplicaId, Phase), BlockId>,
     evidences: Vec<EquivocationEvidence>,
     flagged_byzantine: BTreeSet<ReplicaId>,
     max_seen_votes: usize,
@@ -340,7 +340,7 @@ impl EquivocationDetector {
     /// يفحص صوتًا واردًا ويعيد `Ok(Some(EquivocationEvidence))` فور رصد تصويت متعارض،
     /// أو يرفض مغلقًا بخطأ سعة مكتوب دون توسيع الذاكرة عند بلوغ أي سقف.
     pub fn observe(&mut self, vote: &Vote) -> Result<Option<EquivocationEvidence>, BftError> {
-        let key = (vote.voter, vote.view, vote.phase);
+        let key = (vote.view, vote.voter, vote.phase);
         if let Some(&first_block) = self.seen_votes.get(&key) {
             if first_block != vote.block_id {
                 if self.evidences.len() >= self.max_evidences {
@@ -380,7 +380,9 @@ impl EquivocationDetector {
     /// يزيل جميع الأصوات المسجّلة في جولات أقدم تمامًا من `min_view` ويعيد عدد المدخلات المحذوفة.
     pub fn prune_before_view(&mut self, min_view: View) -> usize {
         let before = self.seen_votes.len();
-        self.seen_votes.retain(|&(_, view, _), _| view >= min_view);
+        self.seen_votes = self
+            .seen_votes
+            .split_off(&(min_view, ReplicaId::new(0), Phase::Prepare));
         before - self.seen_votes.len()
     }
 
