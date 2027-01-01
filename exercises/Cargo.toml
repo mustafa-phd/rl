@@ -33,6 +33,7 @@ ex-ast-core = { path = "ex-ast-core" }
 ex-guard-audit = { path = "ex-guard-audit" }
 ex-guard-kit = { path = "ex-guard-kit" }
 graphql-guard-primitives = { path = "../examples/graphql-guard-primitives" }
+idempotency-primitives = { path = "../examples/idempotency-primitives" }
 loom = "0.7"
 proc-macro2 = "1"
 quote = "1"

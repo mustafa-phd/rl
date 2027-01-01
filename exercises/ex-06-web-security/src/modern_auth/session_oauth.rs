@@ -55,12 +55,15 @@ impl RememberMeStore {
         Self::try_with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
     }
 
-    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_records: usize) -> Result<Self, RememberMeError> {
-        Ok(Self {
-            records: MonotonicKeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
-                .map_err(|_| RememberMeError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [records],
+            policy: OverflowPolicy::RejectOnFull,
+            error: RememberMeError,
+            rng_err: RememberMeError::RngUnavailable,
+        );
+        len(self.records);
+        is_empty(self.records);
     }
 
     /// يُصدر ملف تعريف ارتباط `selector:validator` داخل [`SecretString`] بمهلة الصلاحية الافتراضية
@@ -127,16 +130,6 @@ impl RememberMeStore {
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         todo!("أكمل RememberMeStore::prune_expired وفق المواصفة")
     }
-
-    /// يعيد العدد الإجمالي للسجلات المخزّنة حاليًا.
-    pub fn len(&self) -> usize {
-        self.records.len()
-    }
-
-    /// يعيد `true` إذا كان المخزن فارغًا.
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
 }
 
 // ============================================================================
@@ -189,15 +182,14 @@ impl OAuthMixUpGuard {
         Self::try_with_capacity(DEFAULT_MAX_PENDING_OAUTH_STATES)
     }
 
-    /// ينشئ حارسًا جديدًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_states: usize) -> Result<Self, OAuthMixUpError> {
-        Ok(Self {
-            pending_states: MonotonicKeyedTtlStore::try_new(
-                max_states,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| OAuthMixUpError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [pending_states],
+            policy: OverflowPolicy::RejectOnFull,
+            error: OAuthMixUpError,
+            rng_err: OAuthMixUpError::RngUnavailable,
+        );
+        len(self.pending_states as pending_states_len);
     }
 
     /// يسجّل بداية تدفق `OAuth` بمهلة الصلاحية الافتراضية بربط `state` بـ `session_id`
@@ -256,10 +248,5 @@ impl OAuthMixUpGuard {
     /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         todo!("أكمل OAuthMixUpGuard::prune_expired وفق المواصفة")
-    }
-
-    /// يعيد عدد حالات `OAuth` المعلّقة المخزّنة حاليًا.
-    pub fn pending_states_len(&self) -> usize {
-        self.pending_states.len()
     }
 }

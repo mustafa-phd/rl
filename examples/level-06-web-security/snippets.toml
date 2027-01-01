@@ -345,10 +345,10 @@ auto_pub_crate = true
 [[snippet]]
 module = "l61b_record_totp_step"
 lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
-needles = ["fn record_totp_step(", "candidate_slot.abs_diff(now_slot) > clock_skew"]
+needles = ["fn record_step(", "candidate_slot.abs_diff(now_slot) > clock_skew"]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let mut high_water = HashMap::new();"
+run_from = "assert_eq!(verify_totp_flow(Ok([5u8; 32])), Ok(()));"
 
 [[snippet]]
 module = "l61c_ext_vuln_recover"

@@ -160,6 +160,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.safe_raw_ptr_write_guard': ('verify_safe_raw_ptr_write_code', 'verify_safe_raw_ptr_write_markdown_guard', 'verify_safe_raw_ptr_write_repo_guard'),
     '.primitive_facade_guard': ('verify_primitive_facade_guard',),
     '.primitives_boilerplate_guard': ('verify_primitives_boilerplate_guard',),
+    '.shadowed_primitives_guard': ('CANONICAL_PRIMITIVE_OWNERS', 'verify_shadowed_primitives_guard'),
     '.level06_crate_hygiene': ('verify_level06_crate_hygiene',),
     '.level12_backpressure_guard': ('verify_level12_backpressure_guard',),
     '.level11_vault_guard': ('verify_level11_vault_guard',),

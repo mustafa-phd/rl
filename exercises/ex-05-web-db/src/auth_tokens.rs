@@ -423,8 +423,8 @@ pub enum SignedTokenError {
     Revoked(JtiRevocationError),
 }
 
-/// يحسب بصمة MAC تشفيرية أحادية الاتجاه (32 بايت) بصفر تبعيات خارجية (يمكن الاستعانة بـ
-/// `crate::rest_patterns::StreamingSha256`) تغطي **جميع** مطالبات [`TokenClaims`]
+/// يحسب بصمة MAC تشفيرية أحادية الاتجاه (32 بايت) باستخدام
+/// `secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed` تغطي **جميع** مطالبات [`TokenClaims`]
 /// (`sub`, `jti`, جميع عناصر `roles`، و`exp`) بترميز مسبوق الطول (`PAE`) ومربوطة بالمفتاح `key`.
 ///
 /// **الثوابت الأمنية:** أي تعديل على الهوية (بما فيها عناوين البريد مثل `alice@example.com`) أو `jti`

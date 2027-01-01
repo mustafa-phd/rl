@@ -142,27 +142,17 @@ impl RecoveryService {
         Self::try_with_capacity(DEFAULT_MAX_RECOVERY_ENTRIES)
     }
 
-    /// ينشئ خدمة استرداد فارغة بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_entries: usize) -> Result<Self, RecoveryError> {
-        Ok(Self {
-            used_tokens: MonotonicKeyedTtlStore::try_new(max_entries, OverflowPolicy::RejectOnFull)
-                .map_err(|_| RecoveryError::RngUnavailable)?,
-            active_email_verifies: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-            active_password_resets: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-            session_versions: MonotonicKeyedTtlStore::try_new(
-                max_entries,
-                OverflowPolicy::RejectOnFull,
-            )
-            .map_err(|_| RecoveryError::RngUnavailable)?,
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [used_tokens, active_email_verifies, active_password_resets, session_versions],
+            policy: OverflowPolicy::RejectOnFull,
+            error: RecoveryError,
+            rng_err: RecoveryError::RngUnavailable,
+        );
+        len(self.used_tokens as used_tokens_len);
+        len(self.active_email_verifies as active_email_verifies_len);
+        len(self.active_password_resets as active_password_resets_len);
+        len(self.session_versions as session_versions_len);
     }
 
     /// يعيد إصدار الجلسة الحالي للمستخدم (الافتراضي `1`).
@@ -173,26 +163,6 @@ impl RecoveryService {
     /// يقلّم السجلات المنتهية صلاحيتها عند اللحظة `now_unix` عبر مخازن الرموز النشطة والمستهلَكة.
     pub fn prune_expired(&mut self, _now_unix: u64) -> usize {
         todo!("أكمل RecoveryService::prune_expired وفق المواصفة")
-    }
-
-    /// يعيد عدد الرموز المستهلَكة المتتبَّعة حاليًا.
-    pub fn used_tokens_len(&self) -> usize {
-        self.used_tokens.len()
-    }
-
-    /// يعيد عدد رموز تفعيل البريد النشطة حاليًا.
-    pub fn active_email_verifies_len(&self) -> usize {
-        self.active_email_verifies.len()
-    }
-
-    /// يعيد عدد رموز إعادة تعيين كلمة المرور النشطة حاليًا.
-    pub fn active_password_resets_len(&self) -> usize {
-        self.active_password_resets.len()
-    }
-
-    /// يعيد عدد سجلات `session_version` المتتبَّعة حاليًا.
-    pub fn session_versions_len(&self) -> usize {
-        self.session_versions.len()
     }
 
     /// يُصدر رمزًا مقصورًا على [`EmailVerifyScope`] بصيغة `ev:{user_id}:{trimmed_id}` بمهلة افتراضية.

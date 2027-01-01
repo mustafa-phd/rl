@@ -90,6 +90,9 @@ def _verify_ex05_raii_drop_guards(ex05_src: pathlib.Path, repo_root: pathlib.Pat
             not imp.in_cfg_test and not imp.in_fn_body and imp.trait_name == "Drop"
             and imp.self_ty.split("<", 1)[0].rsplit("::", 1)[-1].strip() == guard_ty
             for imp in sym_idx.impls
+        ) or (
+            guard_ty == "IdempotencyLease" and "idempotency_primitives::IdempotencyLease" in snapshot_read_text(target)
+            and not any(not st.in_cfg_test and st.name == "IdempotencyLease" for st in sym_idx.structs)
         )
         if not has_drop:
             errors.append(

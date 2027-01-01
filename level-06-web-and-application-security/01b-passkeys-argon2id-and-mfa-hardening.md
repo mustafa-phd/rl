@@ -418,7 +418,9 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 وكما في `WebAuthnVerifier::try_new` و`TotpMaxSkew::try_new`، يبني [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) (وتمرينه في [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)) مخزن `MonotonicKeyedTtlStore` بمفتاح تعمية طازج من نظام التشغيل.
 
-ونظرًا لأن هذا المفتاح يُسحَب من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، لا يوفّر الحارس باني `new()` يبتلع الفشل عبر `.expect(...)`، بل يفرض `try_new` و`try_with_capacity` لإرجاع `TotpError::RngUnavailable` بفشل مغلق عبر `?`:
+ولأن مخازن المصادقة تشترك في ثوابت السعة والعلامة المائية، يفوّض الحارس دوال `try_with_capacity` و`watermark` و`prune_expired` و`len` و`is_empty` عبر ماكرو [`delegate_monotonic_ttl_store!`](../examples/ttl-store/src/keyed/delegate.rs) في حزمة `ttl-store` بدل نسخها يدويًا بين الملفات.
+
+ونظرًا لأن مفتاح التعمية يُسحَب من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، لا يوفّر الحارس باني `new()` يبتلع الفشل عبر `.expect(...)`، بل يفرض `try_new` و`try_with_capacity` لإرجاع `TotpError::RngUnavailable` بفشل مغلق عبر `?`:
 
 ```rust
 use std::collections::HashMap;

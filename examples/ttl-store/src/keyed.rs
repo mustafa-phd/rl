@@ -82,6 +82,7 @@
 //!    مملوكًا ولا تسقط قيود `Send`/`Sync` غير المقصودة على [`KeyBlinder`] أو [`KeyedTtlStore`].
 
 mod blinder;
+mod delegate;
 mod staged;
 mod store;
 
@@ -91,4 +92,5 @@ pub use self::blinder::{BlindedKey, DomainTag, KeyBlinder, KeyDomain, KeyInput, 
 pub use self::staged::StagedTtlOp;
 pub use self::store::{KeyedTtlStore, MonotonicKeyedTtlStore};
 pub use crate::define_key_domains;
+pub use crate::delegate_monotonic_ttl_store;
 pub use zeroize::ZeroizeOnDrop;

@@ -104,13 +104,17 @@ impl RememberMeStore {
         Self::try_with_capacity(DEFAULT_MAX_REMEMBER_ME_RECORDS)
     }
 
-    /// ينشئ مخزنًا فارغًا بسقف سعة صريح (فشل مغلق عند الامتلاء) دون `panic!`.
-    pub fn try_with_capacity(max_records: usize) -> Result<Self, RememberMeError> {
-        Ok(Self {
-            records: MonotonicKeyedTtlStore::try_new(max_records, OverflowPolicy::RejectOnFull)
-                .map_err(|_| RememberMeError::RngUnavailable)?,
-            user_sessions: HashMap::new(),
-        })
+    ttl_store::delegate_monotonic_ttl_store! {
+        try_with_capacity(
+            fields: [records],
+            extra: { user_sessions: HashMap::new() },
+            policy: OverflowPolicy::RejectOnFull,
+            error: RememberMeError,
+            rng_err: RememberMeError::RngUnavailable,
+        );
+        watermark(self.records);
+        len(self.records);
+        is_empty(self.records);
     }
 
     fn remove_from_user_index(
@@ -297,22 +301,6 @@ impl RememberMeStore {
                 Self::remove_from_user_index(user_sessions, record.user_id, key);
             },
         )
-    }
-
-    /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    #[inline]
-    pub fn watermark(&self) -> Option<u64> {
-        self.records.watermark()
-    }
-
-    /// يعيد العدد الإجمالي للسجلات المخزّنة حاليًا.
-    pub fn len(&self) -> usize {
-        self.records.len()
-    }
-
-    /// يعيد `true` إذا كان المخزن فارغًا.
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
     }
 }
 

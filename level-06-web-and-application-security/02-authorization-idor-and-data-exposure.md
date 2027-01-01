@@ -653,7 +653,7 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 ### 3. منع تسريب الأسرار والملفات الاحتياطية وبيانات `EXIF` الجغرافية
 
 - **تصديرات آمنة وحدود الفحص المعجمي:** بثّ الملفات بعد التحقق من `owner_id` و`tenant_id` مع سقف ترقيم (`limit.min(50)`)؛ وضد الروابط الرمزية وسباق وقت الفحص إلى وقت الاستخدام (`TOCTOU`) اعتمد على **`openat2(RESOLVE_BENEATH)`** أو حزمة **`cap-std`**.
-- **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
+- **الأسرار والملفات النقطية:** أعد استخدام الغلاف القانوني [`Secret`](../examples/secret-primitives/src/wrappers.rs) من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) بدل إعادة تعريف نسخة محلية في كل وحدة — لأن توحيد `ZeroizeOnDrop` وحجب `Debug`/`Display` ومنع `==` في حزمة واحدة يمنع انحراف ضمانات التصفير عبر التمارين والخدمات — وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
 - **التنفيذ المرجعي لتجريد `EXIF`:** نفوّض تجريد `APP1/EXIF` الكامل إلى [`strip_jpeg_exif_metadata`](../examples/level-06-web-security/src/injection/jpeg.rs) الذي يتحقق من علامة بداية الصورة وجميع المقاطع والأبعاد ونهاية الصورة في تمريرة أولى دون حجز ذاكرة للمدخلات المرفوضة، ويحافظ على بيانات المسح وحشو `0xFF 0x00` وعلامات `RST0..=RST7` ويرفض البايتات الزائدة بعد النهاية (`0xD9`):
 
 ```rust

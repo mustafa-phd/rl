@@ -8,7 +8,8 @@ publish.workspace = true
 
 [dependencies]
 graphql-guard-primitives.workspace = true
-secret-primitives.workspace = true
+idempotency-primitives.workspace = true
+secret-primitives = { workspace = true, features = ["hmac-framing"] }
 ttl-store = { workspace = true, features = ["keyed"] }
 zeroize.workspace = true
 
