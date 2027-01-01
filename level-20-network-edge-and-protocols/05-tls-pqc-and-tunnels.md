@@ -19,16 +19,16 @@
 لإغلاق هذه الثغرات في وقت الترجمة، نمثّل الإصدار بتعداد صريح (`TlsVersion`)، ونقارن الذيل بزمن ثابت (تراكم `XOR` على جميع البايتات الثمانية دون خروج مبكر، وهو ما توفّره `secret_primitives::constant_time_eq` في الإنتاج)، ونُعيد **شاهد مصافحة مختومًا أُحادي الاستهلاك** لا تُبنى الجلسة إلا بعد استهلاكه:
 
 ```rust
-fn main() {
+mod handshake {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum TlsVersion {
+    pub enum TlsVersion {
         Tls11OrOlder,
         Tls12,
         Tls13,
     }
 
-    const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
-    const TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
+    pub const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+    pub const TLS11_SENTINEL: [u8; 8] = *b"DOWNGRD\x00";
 
     fn ct_eq_8(lhs: &[u8], rhs: &[u8; 8]) -> bool {
         let mut diff = 0u8;
@@ -38,11 +38,17 @@ fn main() {
         std::hint::black_box(diff) == 0
     }
 
-    struct VerifiedHandshake {
+    pub struct VerifiedHandshake {
         version: TlsVersion,
     }
 
-    fn verify_downgrade(version: TlsVersion, random: &[u8; 32]) -> Option<VerifiedHandshake> {
+    impl VerifiedHandshake {
+        pub fn version(&self) -> TlsVersion {
+            self.version
+        }
+    }
+
+    pub fn verify_downgrade(version: TlsVersion, random: &[u8; 32]) -> Option<VerifiedHandshake> {
         if version == TlsVersion::Tls13 {
             return Some(VerifiedHandshake { version });
         }
@@ -52,14 +58,18 @@ fn main() {
         }
         Some(VerifiedHandshake { version })
     }
+}
 
+fn main() {
     let mut forged = [0x42u8; 32];
-    forged[24..32].copy_from_slice(&TLS12_SENTINEL);
-    let blocked_12 = verify_downgrade(TlsVersion::Tls12, &forged).is_none();
+    forged[24..32].copy_from_slice(&handshake::TLS12_SENTINEL);
+    let blocked_12 = handshake::verify_downgrade(handshake::TlsVersion::Tls12, &forged).is_none();
     let mut forged_11 = [0x42u8; 32];
-    forged_11[24..32].copy_from_slice(&TLS11_SENTINEL);
-    let blocked_11 = verify_downgrade(TlsVersion::Tls11OrOlder, &forged_11).is_none();
-    let ok = verify_downgrade(TlsVersion::Tls13, &forged).map(|witness| witness.version);
+    forged_11[24..32].copy_from_slice(&handshake::TLS11_SENTINEL);
+    let blocked_11 =
+        handshake::verify_downgrade(handshake::TlsVersion::Tls11OrOlder, &forged_11).is_none();
+    let ok = handshake::verify_downgrade(handshake::TlsVersion::Tls13, &forged)
+        .map(|witness| witness.version());
     println!("blocked_12={blocked_12} blocked_11={blocked_11} tls13_witness={ok:?}");
     // blocked_12=true blocked_11=true tls13_witness=Some(Tls13)
 }

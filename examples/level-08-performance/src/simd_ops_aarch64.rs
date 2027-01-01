@@ -98,9 +98,9 @@ pub(crate) fn load_i32x4(src: &[i32; 4]) -> int32x4_t {
 /// تخزين `int32x4_t` في مرجع مصفوفة حصرية `&mut [i32; 4]` (16 بايت).
 #[target_feature(enable = "neon")]
 #[inline]
-pub(crate) fn store_i32x4(dst: &mut [i32; 4], v: int32x4_t) {
+pub(crate) fn store_i32x4(dst: &mut [i32; 4], vec: int32x4_t) {
     // SAFETY: `dst` مرجع حصري صالح للكتابة بطول `[i32; 4]` (16 بايت).
-    unsafe { vst1q_s32(dst.as_mut_ptr(), v) };
+    unsafe { vst1q_s32(dst.as_mut_ptr(), vec) };
 }
 
 /// تحميل 8 عناصر `i32` من `&[i32; 8]` إلى متجهَين `int32x4_t`.
@@ -114,10 +114,10 @@ pub(crate) fn load_i32x8(src: &[i32; 8]) -> (int32x4_t, int32x4_t) {
 /// تخزين متجهَين `int32x4_t` في مرجع مصفوفة حصرية `&mut [i32; 8]`.
 #[target_feature(enable = "neon")]
 #[inline]
-pub(crate) fn store_i32x8(dst: &mut [i32; 8], v: (int32x4_t, int32x4_t)) {
+pub(crate) fn store_i32x8(dst: &mut [i32; 8], vecs: (int32x4_t, int32x4_t)) {
     let (halves, _) = dst.as_chunks_mut::<4>();
-    store_i32x4(&mut halves[0], v.0);
-    store_i32x4(&mut halves[1], v.1);
+    store_i32x4(&mut halves[0], vecs.0);
+    store_i32x4(&mut halves[1], vecs.1);
 }
 
 /// اختزال 4 متجهات مقارنة NEON (كل منها 16 بايت `0xFF`/`0x00`) إلى قناع `u64` واحد (64 بت).

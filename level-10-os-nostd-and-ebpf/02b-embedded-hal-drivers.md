@@ -26,7 +26,8 @@ fn activate_alarm<P: OutputPin>(mut pin: P) -> P {
     pin
 }
 fn main() {
-    println!("alarm_high={}", activate_alarm(false)); // alarm_high=true
+    println!("alarm_high={}", activate_alarm(false));
+    // alarm_high=true
 }
 ```
 

@@ -70,16 +70,16 @@ pub enum Http1BodyFraming {
     Chunked,
 }
 
-fn is_http_tchar(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+fn is_http_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }
 
-const fn is_http_field_value_byte(b: u8) -> bool {
-    matches!(b, b'\t' | 0x20..=0x7E)
+const fn is_http_field_value_byte(byte: u8) -> bool {
+    matches!(byte, b'\t' | 0x20..=0x7E)
 }
 
-fn trim_ows(s: &str) -> &str {
-    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+fn trim_ows(input: &str) -> &str {
+    input.trim_matches(|ch| matches!(ch, ' ' | '\t'))
 }
 
 fn validate_header_pair(header_index: usize, name: &str, value: &str) -> Result<(), HttpEdgeError> {
@@ -107,7 +107,7 @@ pub fn validate_http1_framing(headers: &[(&str, &str)]) -> Result<Http1BodyFrami
             has_chunked = true;
         } else if raw_name.eq_ignore_ascii_case("content-length") {
             let trimmed = trim_ows(raw_value);
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
                 return Err(HttpEdgeError::InvalidContentLength { header_index });
             }
             let parsed = trimmed
@@ -195,7 +195,7 @@ impl ReverseProxySanitizer {
         for (name, val) in incoming {
             if HOP_BY_HOP_HEADERS
                 .iter()
-                .any(|h| name.eq_ignore_ascii_case(h))
+                .any(|header| name.eq_ignore_ascii_case(header))
             {
                 continue;
             }
@@ -366,12 +366,12 @@ impl L7LoadBalancer {
     }
 
     fn hash_key(label: &str, replica: u32) -> u64 {
-        let mut h = Sha256::new();
-        h.update(b"level20-consistent-ring-v1:");
-        h.update(label.as_bytes());
-        h.update(b"#");
-        h.update(replica.to_be_bytes());
-        let digest = h.finalize();
+        let mut hasher = Sha256::new();
+        hasher.update(b"level20-consistent-ring-v1:");
+        hasher.update(label.as_bytes());
+        hasher.update(b"#");
+        hasher.update(replica.to_be_bytes());
+        let digest = hasher.finalize();
         u64::from_be_bytes([
             digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
         ])
@@ -379,15 +379,15 @@ impl L7LoadBalancer {
 
     fn insert_backend_into_ring(&mut self, idx: usize) {
         let id = &self.backends[idx].id;
-        for v in 0..self.virtual_nodes {
-            self.ring.insert(Self::hash_key(id, v), idx);
+        for replica in 0..self.virtual_nodes {
+            self.ring.insert(Self::hash_key(id, replica), idx);
         }
     }
 
     fn remove_backend_from_ring(&mut self, idx: usize) {
         let id = &self.backends[idx].id;
-        for v in 0..self.virtual_nodes {
-            let key = Self::hash_key(id, v);
+        for replica in 0..self.virtual_nodes {
+            let key = Self::hash_key(id, replica);
             if let btree_map::Entry::Occupied(entry) = self.ring.entry(key)
                 && *entry.get() == idx
             {
@@ -490,7 +490,7 @@ impl L7LoadBalancer {
             .range(target..)
             .next()
             .or_else(|| self.ring.iter().next())
-            .map(|(_, &i)| i)
+            .map(|(_, &idx)| idx)
             .ok_or(HttpEdgeError::NoHealthyBackend)?;
         Ok(&self.backends[idx])
     }
@@ -507,18 +507,18 @@ impl L7LoadBalancer {
             0
         } else {
             let mixed = seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
-            let mut b = (mixed as usize) % healthy_count;
-            if b == pick_a {
-                b = (b + 1) % healthy_count;
+            let mut second_pick = (mixed as usize) % healthy_count;
+            if second_pick == pick_a {
+                second_pick = (second_pick + 1) % healthy_count;
             }
-            b
+            second_pick
         };
-        let a = &self.backends[self.healthy_indices[pick_a]];
-        let b = &self.backends[self.healthy_indices[pick_b]];
-        if a.inflight <= b.inflight {
-            Ok(a)
+        let first = &self.backends[self.healthy_indices[pick_a]];
+        let second = &self.backends[self.healthy_indices[pick_b]];
+        if first.inflight <= second.inflight {
+            Ok(first)
         } else {
-            Ok(b)
+            Ok(second)
         }
     }
 }

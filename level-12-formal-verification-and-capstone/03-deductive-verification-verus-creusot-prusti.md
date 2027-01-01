@@ -537,17 +537,17 @@ fn is_even(num: u32) -> bool {
 #[ensures(result == num * 2 && is_even(result))]
 pub fn double_checked(num: u32) -> u32 {
     let mut acc = 0u32;
-    let mut i = 0u32;
-    while i < num {
-        body_invariant!(i <= num && acc == i * 2);
+    let mut step = 0u32;
+    while step < num {
+        body_invariant!(step <= num && acc == step * 2);
         acc += 2;
-        i += 1;
+        step += 1;
     }
     acc
 }
 ```
 
-**كيف يثبت `Prusti` زوجية الناتج دون فيضان؟** تجعل السمة `#[pure]` الدالة `is_even` قابلةً للاستدعاء داخل `#[ensures]`، بينما يمنع الشرط المسبق `num <= 10_000` فيضان `num * 2` داخل `u32` ويربط `body_invariant!(i <= num && acc == i * 2)` العدّاد بالمجموع حتى انتهاء الحلقة (`i == num`).
+**كيف يثبت `Prusti` زوجية الناتج دون فيضان؟** تجعل السمة `#[pure]` الدالة `is_even` قابلةً للاستدعاء داخل `#[ensures]`، بينما يمنع الشرط المسبق `num <= 10_000` فيضان `num * 2` داخل `u32` ويربط `body_invariant!(step <= num && acc == step * 2)` العدّاد بالمجموع حتى انتهاء الحلقة (`step == num`).
 
 ### 4. مصفوفة اختيار أداة التحقق وأوامر التشغيل الموحّدة (`verify_formal.sh`)
 

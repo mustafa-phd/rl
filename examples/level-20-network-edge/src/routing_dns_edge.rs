@@ -202,21 +202,21 @@ pub fn validate_rpki_roa(prefix: Ipv4Cidr, origin_asn: u32, roas: &[RoaRecord]) 
     }
 }
 
-fn cmp_bgp_without_med(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
-    b.local_pref
-        .cmp(&a.local_pref)
-        .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
-        .then_with(|| a.origin.cmp(&b.origin))
-        .then_with(|| a.peer_id.cmp(&b.peer_id))
+fn cmp_bgp_without_med(lhs: &BgpRoute, rhs: &BgpRoute) -> std::cmp::Ordering {
+    rhs.local_pref
+        .cmp(&lhs.local_pref)
+        .then_with(|| lhs.as_path.len().cmp(&rhs.as_path.len()))
+        .then_with(|| lhs.origin.cmp(&rhs.origin))
+        .then_with(|| lhs.peer_id.cmp(&rhs.peer_id))
 }
 
-fn cmp_bgp_within_neighbor_as(a: &BgpRoute, b: &BgpRoute) -> std::cmp::Ordering {
-    b.local_pref
-        .cmp(&a.local_pref)
-        .then_with(|| a.as_path.len().cmp(&b.as_path.len()))
-        .then_with(|| a.origin.cmp(&b.origin))
-        .then_with(|| a.med.cmp(&b.med))
-        .then_with(|| a.peer_id.cmp(&b.peer_id))
+fn cmp_bgp_within_neighbor_as(lhs: &BgpRoute, rhs: &BgpRoute) -> std::cmp::Ordering {
+    rhs.local_pref
+        .cmp(&lhs.local_pref)
+        .then_with(|| lhs.as_path.len().cmp(&rhs.as_path.len()))
+        .then_with(|| lhs.origin.cmp(&rhs.origin))
+        .then_with(|| lhs.med.cmp(&rhs.med))
+        .then_with(|| lhs.peer_id.cmp(&rhs.peer_id))
 }
 
 fn select_best_bgp_path_inner<'a, F>(
@@ -230,7 +230,7 @@ where
     let Some(first) = candidates.first() else {
         return Err(RoutingEdgeError::NoEligibleBgpPath);
     };
-    if candidates.iter().any(|r| r.prefix != first.prefix) {
+    if candidates.iter().any(|route| route.prefix != first.prefix) {
         return Err(RoutingEdgeError::MixedBgpPrefixes);
     }
 
@@ -291,14 +291,15 @@ where
         }
     };
     if let Some(map) = overflow {
-        map.into_values().for_each(|(i, r)| consider(i, r));
+        map.into_values()
+            .for_each(|(idx, route)| consider(idx, route));
     } else {
         stack[..stack_len]
             .iter()
             .flatten()
-            .for_each(|&(_, i, r)| consider(i, r));
+            .for_each(|&(_, idx, route)| consider(idx, route));
     }
-    best.map(|(_, r)| r)
+    best.map(|(_, route)| route)
         .ok_or(RoutingEdgeError::NoEligibleBgpPath)
 }
 
@@ -455,7 +456,10 @@ pub fn decode_dns_qname_into<'a>(
         let slice = packet
             .get(offset + 1..end)
             .ok_or(RoutingEdgeError::DnsTruncated { offset })?;
-        if slice.iter().any(|&b| b == b'.' || b < 0x20 || b == 0x7F) {
+        if slice
+            .iter()
+            .any(|&byte| byte == b'.' || byte < 0x20 || byte == 0x7F)
+        {
             return Err(RoutingEdgeError::InvalidDnsLabel);
         }
         let _ = std::str::from_utf8(slice).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
@@ -493,7 +497,7 @@ fn parse_directive_u64(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     let unquoted = trimmed
         .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
+        .and_then(|inner| inner.strip_suffix('"'))
         .unwrap_or(trimmed);
     unquoted.parse::<u64>().ok()
 }
@@ -513,51 +517,53 @@ pub struct CacheDirectives {
 
 impl CacheDirectives {
     pub fn parse(header: &str) -> Self {
-        let mut d = Self::default();
+        let mut directives = Self::default();
         let mut stale_while_revalidate: Option<u64> = None;
         let bytes = header.as_bytes();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b',') {
-                i += 1;
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b',') {
+                idx += 1;
             }
-            let start = i;
+            let start = idx;
             let mut in_quotes = false;
             let mut escaped = false;
-            while i < bytes.len() {
-                match bytes[i] {
+            while idx < bytes.len() {
+                match bytes[idx] {
                     _ if escaped => escaped = false,
                     b'\\' if in_quotes => escaped = true,
                     b'"' => in_quotes = !in_quotes,
                     b',' if !in_quotes => break,
                     _ => {}
                 }
-                i += 1;
+                idx += 1;
             }
-            let part = header[start..i].trim();
-            if i < bytes.len() && bytes[i] == b',' {
-                i += 1;
+            let part = header[start..idx].trim();
+            if idx < bytes.len() && bytes[idx] == b',' {
+                idx += 1;
             }
-            let (name, val) = part
-                .split_once('=')
-                .map_or((part, None), |(k, v)| (k.trim(), Some(v.trim())));
+            let (name, val) = part.split_once('=').map_or((part, None), |(key, value)| {
+                (key.trim(), Some(value.trim()))
+            });
             if name.eq_ignore_ascii_case("no-store") {
-                d.no_store = true;
+                directives.no_store = true;
             } else if name.eq_ignore_ascii_case("no-cache") {
-                d.no_cache = true;
+                directives.no_cache = true;
             } else if name.eq_ignore_ascii_case("must-revalidate") {
-                d.must_revalidate = true;
+                directives.must_revalidate = true;
             } else if name.eq_ignore_ascii_case("proxy-revalidate") {
-                d.proxy_revalidate = true;
+                directives.proxy_revalidate = true;
             } else if name.eq_ignore_ascii_case("private") {
-                d.private = true;
+                directives.private = true;
             } else if name.eq_ignore_ascii_case("max-age") {
                 if let Some(parsed) = val.and_then(parse_directive_u64) {
-                    d.max_age = Some(d.max_age.map_or(parsed, |prev| prev.min(parsed)));
+                    directives.max_age =
+                        Some(directives.max_age.map_or(parsed, |prev| prev.min(parsed)));
                 }
             } else if name.eq_ignore_ascii_case("s-maxage") {
                 if let Some(parsed) = val.and_then(parse_directive_u64) {
-                    d.s_maxage = Some(d.s_maxage.map_or(parsed, |prev| prev.min(parsed)));
+                    directives.s_maxage =
+                        Some(directives.s_maxage.map_or(parsed, |prev| prev.min(parsed)));
                 }
             } else if name.eq_ignore_ascii_case("stale-while-revalidate")
                 && let Some(parsed) = val.and_then(parse_directive_u64)
@@ -566,8 +572,8 @@ impl CacheDirectives {
                     Some(stale_while_revalidate.map_or(parsed, |prev| prev.min(parsed)));
             }
         }
-        d.stale_while_revalidate = stale_while_revalidate.unwrap_or(0);
-        d
+        directives.stale_while_revalidate = stale_while_revalidate.unwrap_or(0);
+        directives
     }
 
     pub fn effective_edge_ttl(&self) -> Option<u64> {

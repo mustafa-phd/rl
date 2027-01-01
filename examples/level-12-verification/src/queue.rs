@@ -168,48 +168,48 @@ mod verification {
         const CAP: usize = 3;
         const STEPS: usize = 6;
 
-        let mut q = RingQueue::<u16, CAP>::new();
+        let mut queue = RingQueue::<u16, CAP>::new();
         let mut oracle = [0u16; CAP];
         let mut oracle_len: usize = 0;
         let mut head_wrapped = false;
         let mut tail_wrapped = false;
 
-        assert!(q.check_invariants());
+        assert!(queue.check_invariants());
 
         for _ in 0..STEPS {
             let op: SymbolicQueueOp = kani::any();
             match op {
-                SymbolicQueueOp::Push(v) => {
-                    let prev_tail = q.tail;
-                    let res = q.try_push(v);
+                SymbolicQueueOp::Push(val) => {
+                    let prev_tail = queue.tail;
+                    let res = queue.try_push(val);
                     if oracle_len < CAP {
-                        oracle[oracle_len] = v;
+                        oracle[oracle_len] = val;
                         oracle_len += 1;
                         assert_eq!(res, Ok(()));
-                        if prev_tail == CAP - 1 && q.tail == 0 {
+                        if prev_tail == CAP - 1 && queue.tail == 0 {
                             tail_wrapped = true;
                         }
                     } else {
-                        assert_eq!(res, Err(v));
+                        assert_eq!(res, Err(val));
                     }
                 }
                 SymbolicQueueOp::Pop => {
-                    let prev_head = q.head;
+                    let prev_head = queue.head;
                     let expected = if oracle_len == 0 {
                         None
                     } else {
                         let front = oracle[0];
-                        let mut i = 1;
-                        while i < oracle_len {
-                            oracle[i - 1] = oracle[i];
-                            i += 1;
+                        let mut idx = 1;
+                        while idx < oracle_len {
+                            oracle[idx - 1] = oracle[idx];
+                            idx += 1;
                         }
                         oracle_len -= 1;
                         Some(front)
                     };
-                    let popped = q.try_pop();
+                    let popped = queue.try_pop();
                     assert_eq!(popped, expected);
-                    if popped.is_some() && prev_head == CAP - 1 && q.head == 0 {
+                    if popped.is_some() && prev_head == CAP - 1 && queue.head == 0 {
                         head_wrapped = true;
                     }
                 }
@@ -219,15 +219,15 @@ mod verification {
                     } else {
                         Some(oracle[0])
                     };
-                    assert_eq!(q.peek().copied(), expected);
+                    assert_eq!(queue.peek().copied(), expected);
                 }
             }
 
-            assert!(q.check_invariants());
-            assert_eq!(q.len(), oracle_len);
-            assert!(q.len() <= CAP);
-            assert_eq!(q.is_empty(), oracle_len == 0);
-            assert_eq!(q.is_full(), oracle_len == CAP);
+            assert!(queue.check_invariants());
+            assert_eq!(queue.len(), oracle_len);
+            assert!(queue.len() <= CAP);
+            assert_eq!(queue.is_empty(), oracle_len == 0);
+            assert_eq!(queue.is_full(), oracle_len == CAP);
         }
 
         kani::cover!(head_wrapped, "RingQueue head wrap-around is reachable");
@@ -238,22 +238,23 @@ mod verification {
     /// ولا تستدعي مُغلق `try_push_with`.
     #[kani::proof]
     fn prove_ring_queue_zero_capacity_safe() {
-        let mut q = RingQueue::<u8, 0>::new();
-        let x: u8 = kani::any();
+        let mut queue = RingQueue::<u8, 0>::new();
+        let item: u8 = kani::any();
         let mut called = false;
-        assert!(q.check_invariants());
-        assert_eq!(q.try_push(x), Err(x));
+        assert!(queue.check_invariants());
+        assert_eq!(queue.try_push(item), Err(item));
         assert!(
-            q.try_push_with(|| {
-                called = true;
-                x
-            })
-            .is_err()
+            queue
+                .try_push_with(|| {
+                    called = true;
+                    item
+                })
+                .is_err()
         );
         assert!(!called);
-        assert_eq!(q.try_pop(), None);
-        assert_eq!(q.peek(), None);
-        assert!(q.check_invariants());
+        assert_eq!(queue.try_pop(), None);
+        assert_eq!(queue.peek(), None);
+        assert!(queue.check_invariants());
     }
 
     /// برهان صوري: `try_push_with` لا يستدعي المُغلق عند الامتلاء ويحفظ الثوابت وترتيب FIFO عبر الالتفاف.
@@ -263,7 +264,7 @@ mod verification {
         const CAP: usize = 3;
         const STEPS: usize = 6;
 
-        let mut q = RingQueue::<u16, CAP>::new();
+        let mut queue = RingQueue::<u16, CAP>::new();
         let mut oracle = [0u16; CAP];
         let mut oracle_len: usize = 0;
         let mut skipped_when_full = false;
@@ -272,19 +273,19 @@ mod verification {
         for _ in 0..STEPS {
             let push_op: bool = kani::any();
             if push_op {
-                let v: u16 = kani::any();
-                let prev_tail = q.tail;
+                let val: u16 = kani::any();
+                let prev_tail = queue.tail;
                 let mut called = false;
-                let res = q.try_push_with(|| {
+                let res = queue.try_push_with(|| {
                     called = true;
-                    v
+                    val
                 });
                 if oracle_len < CAP {
-                    oracle[oracle_len] = v;
+                    oracle[oracle_len] = val;
                     oracle_len += 1;
                     assert!(res.is_ok());
                     assert!(called);
-                    if prev_tail == CAP - 1 && q.tail == 0 {
+                    if prev_tail == CAP - 1 && queue.tail == 0 {
                         tail_wrapped = true;
                     }
                 } else {
@@ -297,19 +298,19 @@ mod verification {
                     None
                 } else {
                     let front = oracle[0];
-                    let mut i = 1;
-                    while i < oracle_len {
-                        oracle[i - 1] = oracle[i];
-                        i += 1;
+                    let mut idx = 1;
+                    while idx < oracle_len {
+                        oracle[idx - 1] = oracle[idx];
+                        idx += 1;
                     }
                     oracle_len -= 1;
                     Some(front)
                 };
-                assert_eq!(q.try_pop(), expected);
+                assert_eq!(queue.try_pop(), expected);
             }
 
-            assert!(q.check_invariants());
-            assert_eq!(q.len(), oracle_len);
+            assert!(queue.check_invariants());
+            assert_eq!(queue.len(), oracle_len);
         }
 
         kani::cover!(

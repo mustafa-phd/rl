@@ -117,8 +117,8 @@ pub fn eq_mask_u64(word: u64, target: u8) -> u8 {
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
     const MOVEMASK_MAGIC: u64 = 0x0002_0408_1020_4081;
 
-    let x = word ^ (LO * u64::from(target));
-    let has_zero = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
+    let xored = word ^ (LO * u64::from(target));
+    let has_zero = !(((xored & MASK_7F) + MASK_7F) | xored | MASK_7F);
     (has_zero.wrapping_mul(MOVEMASK_MAGIC) >> 56) as u8
 }
 

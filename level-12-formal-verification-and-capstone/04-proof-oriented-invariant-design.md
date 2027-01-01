@@ -221,7 +221,8 @@ assert_eq!(quota.bounds(), (0, 100));
 let mut audit_log = Vec::new();
 assert!(apply_effect(quota.request(60), 60, &mut audit_log));
 assert!(!apply_effect(quota.request(50), 50, &mut audit_log));
-println!("shell logged {} events", audit_log.len()); // shell logged 2 events
+println!("shell logged {} events", audit_log.len());
+// shell logged 2 events
 ```
 
 تغلق خصوصية `used` و`limit` داخل `mod core_quota` أي تعديل خارجي يكسر الثابت `used <= limit`، وتمنع `checked_add` الفيضان قبل فحص السقف؛ فتبقى النواة جاهزةً فورًا للبرهان بـ Kani و`proptest` بينما تقتصر مهمة `apply_effect` على تسجيل الأثر الجانبي.

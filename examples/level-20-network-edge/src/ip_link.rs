@@ -164,20 +164,20 @@ pub enum Ipv6Class {
 
 /// يصنّف عنوان `IPv6` (بما فيها `fe80::/10` و`fc00::/7` و`::ffff:0:0/96` و`2001:db8::/32`).
 pub fn classify_ipv6(ip: Ipv6Addr) -> Ipv6Class {
-    let s = ip.segments();
+    let segs = ip.segments();
     if ip.is_unspecified() {
         Ipv6Class::Unspecified
     } else if ip.is_loopback() {
         Ipv6Class::Loopback
     } else if ip.is_multicast() {
         Ipv6Class::Multicast
-    } else if (s[0] & 0xFFC0) == 0xFE80 {
+    } else if (segs[0] & 0xFFC0) == 0xFE80 {
         Ipv6Class::LinkLocal
-    } else if (s[0] & 0xFE00) == 0xFC00 {
+    } else if (segs[0] & 0xFE00) == 0xFC00 {
         Ipv6Class::UniqueLocal
     } else if ip.to_ipv4_mapped().is_some() {
         Ipv6Class::Ipv4Mapped
-    } else if s[0] == 0x2001 && s[1] == 0x0DB8 {
+    } else if segs[0] == 0x2001 && segs[1] == 0x0DB8 {
         Ipv6Class::Documentation
     } else {
         Ipv6Class::GlobalUnicast

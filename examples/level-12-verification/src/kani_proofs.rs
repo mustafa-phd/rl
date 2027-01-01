@@ -10,14 +10,14 @@ use crate::{
 /// برهان صوري على كل أزواج `(u32, u32)`: لا فيضان، وتطابق دقيق مع مرجع `u64` وتبديلية.
 #[kani::proof]
 fn prove_safe_midpoint_all_u32() {
-    let a: u32 = kani::any();
-    let b: u32 = kani::any();
-    let m = safe_midpoint(a, b);
-    let expected = ((u64::from(a) + u64::from(b)) / 2) as u32;
-    assert_eq!(m, expected);
-    assert!(m >= a.min(b));
-    assert!(m <= a.max(b));
-    assert_eq!(m, safe_midpoint(b, a));
+    let lhs: u32 = kani::any();
+    let rhs: u32 = kani::any();
+    let mid = safe_midpoint(lhs, rhs);
+    let expected = ((u64::from(lhs) + u64::from(rhs)) / 2) as u32;
+    assert_eq!(mid, expected);
+    assert!(mid >= lhs.min(rhs));
+    assert!(mid <= lhs.max(rhs));
+    assert_eq!(mid, safe_midpoint(rhs, lhs));
 }
 
 /// برهان صوري على `clamp_u32` مع تقييد الشرط المسبق عبر `kani::assume`.
@@ -28,22 +28,22 @@ fn prove_clamp_u32() {
     let hi: u32 = kani::any();
     kani::assume(lo <= hi);
 
-    let r = clamp_u32(val, lo, hi);
-    assert!(r >= lo && r <= hi);
+    let clamped = clamp_u32(val, lo, hi);
+    assert!(clamped >= lo && clamped <= hi);
     if val < lo {
-        assert_eq!(r, lo);
+        assert_eq!(clamped, lo);
     } else if val > hi {
-        assert_eq!(r, hi);
+        assert_eq!(clamped, hi);
     } else {
-        assert_eq!(r, val);
+        assert_eq!(clamped, val);
     }
 }
 
 /// برهان صوري على خاصية الرحلة الكاملة لكل قيم `u32`.
 #[kani::proof]
 fn prove_u32_codec_roundtrip() {
-    let x: u32 = kani::any();
-    assert_eq!(decode_u32(encode_u32(x)), x);
+    let value: u32 = kani::any();
+    assert_eq!(decode_u32(encode_u32(value)), value);
 }
 
 /// برهان صوري مع حلقة محدودة (`#[kani::unwind(9)]`) على جمع شريحة 8 بايتات.
@@ -51,14 +51,14 @@ fn prove_u32_codec_roundtrip() {
 #[kani::unwind(9)]
 fn prove_bounded_sum() {
     let arr: [u8; 8] = kani::any();
-    let n: usize = kani::any();
-    kani::assume(n <= arr.len());
+    let count: usize = kani::any();
+    kani::assume(count <= arr.len());
 
     let mut sum: u16 = 0;
-    for &byte in arr.iter().take(n) {
+    for &byte in arr.iter().take(count) {
         sum += u16::from(byte);
     }
-    assert!(sum <= (n as u16) * 255);
+    assert!(sum <= (count as u16) * 255);
 }
 
 /// برهان عقد دالة `clamp_u32` عبر `#[kani::proof_for_contract]`.

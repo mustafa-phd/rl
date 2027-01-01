@@ -351,9 +351,9 @@ impl<'a> VerifiedProgram<'a> {
                     ip = next_ip;
                 }
                 DecodedInstr::Add => {
-                    let b = stack.pop()?;
-                    let a = stack.pop()?;
-                    stack.push(a.checked_add(b).ok_or(VmError::IntOverflow)?)?;
+                    let rhs = stack.pop()?;
+                    let lhs = stack.pop()?;
+                    stack.push(lhs.checked_add(rhs).ok_or(VmError::IntOverflow)?)?;
                     ip = next_ip;
                 }
                 DecodedInstr::PushI64(imm) => {
@@ -361,25 +361,25 @@ impl<'a> VerifiedProgram<'a> {
                     ip = next_ip;
                 }
                 DecodedInstr::Sub => {
-                    let b = stack.pop()?;
-                    let a = stack.pop()?;
-                    stack.push(a.checked_sub(b).ok_or(VmError::IntOverflow)?)?;
+                    let rhs = stack.pop()?;
+                    let lhs = stack.pop()?;
+                    stack.push(lhs.checked_sub(rhs).ok_or(VmError::IntOverflow)?)?;
                     ip = next_ip;
                 }
                 DecodedInstr::Mul => {
-                    let b = stack.pop()?;
-                    let a = stack.pop()?;
-                    stack.push(a.checked_mul(b).ok_or(VmError::IntOverflow)?)?;
+                    let rhs = stack.pop()?;
+                    let lhs = stack.pop()?;
+                    stack.push(lhs.checked_mul(rhs).ok_or(VmError::IntOverflow)?)?;
                     ip = next_ip;
                 }
                 DecodedInstr::Div => {
-                    let b = stack.pop()?;
-                    let a = stack.pop()?;
-                    if b == 0 {
+                    let rhs = stack.pop()?;
+                    let lhs = stack.pop()?;
+                    if rhs == 0 {
                         return Err(VmError::DivisionByZero);
                     }
                     // checked_div يلتقط فخ i64::MIN / -1 دون SIGFPE أو panic!
-                    stack.push(a.checked_div(b).ok_or(VmError::IntOverflow)?)?;
+                    stack.push(lhs.checked_div(rhs).ok_or(VmError::IntOverflow)?)?;
                     ip = next_ip;
                 }
                 DecodedInstr::Jmp(target) => {
