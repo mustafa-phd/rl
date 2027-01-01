@@ -42,8 +42,17 @@ unsafe extern "C" {
     /// يعيد `offsetof(CFrameHeader, flags)` كما حسبه مترجم C.
     pub safe fn c_frame_header_offset_flags() -> usize;
     /// يحسب مجموع تحقق الحقول داخل C (يعيد `-1` إذا كان `hdr == NULL`).
+    ///
+    /// # Safety
+    /// - يجب أن يكون `hdr` إما مؤشرًا فارغًا (`NULL`) أو مؤشرًا صالحًا للقراءة ومُحاذيًا
+    ///   لقيمة [`CFrameHeader`] مهيّأة بالكامل طوال مدة الاستدعاء.
     pub unsafe fn c_frame_header_checksum(hdr: *const CFrameHeader) -> i32;
     /// يجمع بايتات شريحة قادمة من Rust داخل حلقة C (يعيد `-1` عند `ptr == NULL && len > 0`).
+    ///
+    /// # Safety
+    /// - عند `len > 0` وكون `ptr` غير فارغ، يجب أن يشير `ptr` إلى `len` بايتًا متصلًا
+    ///   ومهيّأً وصالحًا للقراءة ضمن كائن ذاكرة واحد طوال مدة الاستدعاء، وألا يتجاوز `len`
+    ///   حدود الكائن المُخصَّص.
     pub unsafe fn c_sum_bytes(ptr: *const u8, len: usize) -> i32;
 }
 

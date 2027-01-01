@@ -97,6 +97,10 @@ class TestUnsafeCodeGovernancePart1(unittest.TestCase):
             loom_src = root / "examples" / "level-04-loom" / "src"
             loom_src.mkdir(parents=True)
             (loom_src / "lib.rs").write_text(
+                "mod oneshot;\n",
+                encoding="utf-8",
+            )
+            (loom_src / "oneshot.rs").write_text(
                 "#[cfg(target_arch = \"aarch64\")]\n"
                 "pub fn neon_bad(p: *const u8) -> u8 {\n"
                 "    unsafe { *p }\n"
@@ -127,7 +131,7 @@ class TestUnsafeCodeGovernancePart1(unittest.TestCase):
             errors: list[str] = []
             verify_course.verify_unsafe_code_governance(root, errors)
             self.assertEqual(len(errors), 1)
-            self.assertIn("examples/level-04-loom/src/lib.rs:3", errors[0])
+            self.assertIn("examples/level-04-loom/src/oneshot.rs:3", errors[0])
             self.assertIn("// SAFETY:", errors[0])
 
     def test_example_link_symbol_parity_catches_stale_symbols_and_follows_workspace_path_deps(

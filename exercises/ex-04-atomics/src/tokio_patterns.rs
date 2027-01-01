@@ -22,6 +22,7 @@
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics tokio_patterns::
 //! ```
 
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -54,19 +55,67 @@ pub enum BlockingTaskError {
     Panicked,
 }
 
+/// السقف الأعلى لعدد مهام الحجب المتزامنة المسموح بها في [`BoundedBlockingExecutor`]
+/// لمنع استنزاف مجمّع خيوط الحجب والذاكرة عند تمرير إعدادات غير مقيّدة.
+pub const MAX_CONCURRENT_TASKS: usize = 1_024;
+
+/// أخطاء تهيئة [`BoundedBlockingExecutor`] بأسلوب الفشل المغلق (`Fail-Closed`).
+///
+/// يرفض المنشئ [`BoundedBlockingExecutor::try_new`] القيم الصفرية أو التي تتجاوز
+/// [`MAX_CONCURRENT_TASKS`] بإرجاع خطأ مكتوب بدل الذعر في وقت التشغيل.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutorConfigError {
+    /// سقف التزامن المطلوب يساوي صفرًا فلا يمكن تشغيل أي مهمة حاجبة.
+    ZeroConcurrency,
+    /// سقف التزامن المطلوب يتجاوز الحد الأقصى [`MAX_CONCURRENT_TASKS`].
+    ConcurrencyTooLarge { requested: usize, max: usize },
+}
+
+impl fmt::Display for ExecutorConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::ZeroConcurrency => write!(f, "max_concurrent must be at least 1"),
+            Self::ConcurrencyTooLarge { requested, max } => {
+                write!(
+                    f,
+                    "max_concurrent {requested} exceeds maximum allowed {max}"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExecutorConfigError {}
+
 /// منفّذ مهام حاجبة محدود السعة ينقل `OwnedSemaphorePermit` إلى داخل إغلاق `spawn_blocking`.
+///
+/// يفرض المنشئ [`Self::try_new`] التحقق المغلق ضمن النطاق `1..=MAX_CONCURRENT_TASKS`
+/// قبل إنشاء الـ `Semaphore` المشترك.
 #[derive(Clone, Debug)]
 pub struct BoundedBlockingExecutor {
     semaphore: Arc<Semaphore>,
 }
 
 impl BoundedBlockingExecutor {
-    /// أنشئ منفّذًا بسقف `max_concurrent` مهمة حاجبة متزامنة (يجب أن يكون `>= 1`).
-    pub fn new(max_concurrent: usize) -> Self {
-        assert!(max_concurrent >= 1, "max_concurrent must be at least 1");
-        Self {
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+    /// أنشئ منفّذًا بسقف `max_concurrent` مهمة حاجبة متزامنة ضمن `1..=MAX_CONCURRENT_TASKS`.
+    ///
+    /// يفشل هذا المنشئ مغلقًا دون ذعر: يعيد [`ExecutorConfigError::ZeroConcurrency`] إذا كانت
+    /// القيمة صفرًا، ويعيد [`ExecutorConfigError::ConcurrencyTooLarge`] إذا تجاوزت السقف
+    /// [`MAX_CONCURRENT_TASKS`].
+    pub fn try_new(max_concurrent: usize) -> Result<Self, ExecutorConfigError> {
+        if max_concurrent == 0 {
+            return Err(ExecutorConfigError::ZeroConcurrency);
         }
+        if max_concurrent > MAX_CONCURRENT_TASKS {
+            return Err(ExecutorConfigError::ConcurrencyTooLarge {
+                requested: max_concurrent,
+                max: MAX_CONCURRENT_TASKS,
+            });
+        }
+        Ok(Self {
+            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+        })
     }
 
     /// عدد التصاريح المتاحة حاليًا.

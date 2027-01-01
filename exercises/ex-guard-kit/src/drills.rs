@@ -99,14 +99,20 @@ pub struct TempDirGuard {
     path: PathBuf,
 }
 impl TempDirGuard {
+    /// ينشئ مجلدًا مؤقتًا فريدًا لترجمة التدريبات ويعيد خطأ الإدخال/الإخراج بدل الذعر.
+    pub fn try_new(prefix: &str) -> std::io::Result<Self> {
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let ns = SystemTime::now().duration_since(UNIX_EPOCH);
+        let ns = ns.map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("{prefix}_{}_{ns}_{seq}", std::process::id()));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
     pub fn new(prefix: &str) -> Self {
         let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let ns = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let p = std::env::temp_dir().join(format!("{prefix}_{}_{ns}_{seq}", std::process::id()));
-        fs::create_dir_all(&p).expect("إنشاء مجلد مؤقت لترجمة التدريبات");
-        Self { path: p }
+        let path = std::env::temp_dir().join(format!("{prefix}_{}_{seq}", std::process::id()));
+        let _ = fs::create_dir_all(&path);
+        Self { path }
     }
     pub fn path(&self) -> &Path {
         &self.path

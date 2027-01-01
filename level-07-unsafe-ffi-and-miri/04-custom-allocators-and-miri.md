@@ -405,7 +405,7 @@ assert!(panicked.is_err() && drops.get() == 1);
 3. **إعادة تطبيق `alloc_zeroed` و`realloc`:** عند تغليف `System` (مثل `CountingAllocator`) فوّض `alloc_zeroed` و`realloc` مباشرةً إلى `System` بدل الاعتماد على التنفيذ الافتراضي الأبطأ.
 4. **ممنوع إعادة الدخول (`Re-entrancy`) داخل `alloc`/`dealloc`:** يُحظر أي تخصيص (`Vec`, `String`, `format!`, `println!`, `backtrace`, `tracing`) أو قفل غير قابل لإعادة الدخول داخل المخصّص وإلا وقع فيضان مكدّس أو جمود فوري؛ استخدم `handle_alloc_error(layout)` عند نفاد الذاكرة.
 
-- **توحيد عدّاد التخصيص عبر الدورة:** توحّد الحزمة المشتركة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) تنفيذ `CountingAllocator` فوق `System` مع عدّادات محلية للخيط (`AllocStats` و`AllocDelta` و`assert_zero_allocs`).
+- **توحيد عدّاد التخصيص عبر الدورة:** توحّد الحزمة المشتركة [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (مع عزل `unsafe impl GlobalAlloc` في [`examples/rl-alloc-counter/src/global_alloc.rs`](../examples/rl-alloc-counter/src/global_alloc.rs)) تنفيذ `CountingAllocator` فوق `System` مع عدّادات محلية للخيط (`AllocStats` و`AllocDelta` و`assert_zero_allocs`).
 - **بوابة المستوى 7 والاختبارات الحتمية:** تجمع [`examples/level-07-unsafe-miri/src/lib.rs`](../examples/level-07-unsafe-miri/src/lib.rs) وحدات المستوى السابع (`c_bridge` و`cell` و`ffi` و`pinned` و`raw_box` و`tagged_ptr` و`uninit`) مع الاعتماد في `[dev-dependencies]` على [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`) تحت `Miri`.
 
 ---

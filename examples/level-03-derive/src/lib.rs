@@ -165,6 +165,15 @@ impl Parse for RouteTable {
     }
 }
 
+const ALLOWED_HTTP_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
+
+fn resolve_http_method(ident: &Ident) -> Option<&'static str> {
+    ALLOWED_HTTP_METHODS
+        .iter()
+        .copied()
+        .find(|&method| ident == method)
+}
+
 /// ماكرو دالّي (`#[proc_macro]`) يحوّل جدول توجيه `METHOD "/path" => handler;` إلى دالة `match` صفرية التكلفة.
 #[proc_macro]
 pub fn route_table(input: TokenStream) -> TokenStream {
@@ -173,19 +182,13 @@ pub fn route_table(input: TokenStream) -> TokenStream {
     let mut seen = HashSet::with_capacity(table.entries.len());
 
     for entry in &table.entries {
-        let method_str: &'static str = match entry.method.to_string().as_str() {
-            "GET" => "GET",
-            "POST" => "POST",
-            "PUT" => "PUT",
-            "DELETE" => "DELETE",
-            _ => {
-                return syn::Error::new_spanned(
-                    &entry.method,
-                    "طريقة HTTP غير مدعومة (المسموح: GET, POST, PUT, DELETE)",
-                )
-                .to_compile_error()
-                .into();
-            }
+        let Some(method_str) = resolve_http_method(&entry.method) else {
+            return syn::Error::new_spanned(
+                &entry.method,
+                "طريقة HTTP غير مدعومة (المسموح: GET, POST, PUT, DELETE)",
+            )
+            .to_compile_error()
+            .into();
         };
         let path_val = entry.path.value();
         if !path_val.starts_with('/') {
@@ -213,4 +216,29 @@ pub fn route_table(input: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_http_method_matches_allowed_idents_without_string_alloc() {
+        for &expected in ALLOWED_HTTP_METHODS {
+            let ident: Ident = syn::parse_str(expected).expect("valid HTTP method ident");
+            assert_eq!(resolve_http_method(&ident), Some(expected));
+        }
+        assert_eq!(
+            resolve_http_method(&syn::parse_str::<Ident>("TRACE").unwrap()),
+            None
+        );
+        assert_eq!(
+            resolve_http_method(&syn::parse_str::<Ident>("get").unwrap()),
+            None
+        );
+        assert_eq!(
+            resolve_http_method(&syn::parse_str::<Ident>("r#GET").unwrap()),
+            None
+        );
+    }
 }

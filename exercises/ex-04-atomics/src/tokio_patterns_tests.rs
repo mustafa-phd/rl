@@ -9,8 +9,11 @@ fn parsed_tokio_patterns() -> ex_guard_kit::ParsedSource {
 #[tokio::test]
 async fn select_frame_or_interrupt_preserves_partial_bytes_on_interrupt_and_drop() {
     let ast = parsed_tokio_patterns();
-    ast.assert_non_exhaustive("src/tokio_patterns.rs", &["BlockingTaskError"])
-        .expect("حارس #[non_exhaustive] على BlockingTaskError");
+    ast.assert_non_exhaustive(
+        "src/tokio_patterns.rs",
+        &["BlockingTaskError", "ExecutorConfigError"],
+    )
+    .expect("حارس #[non_exhaustive] على BlockingTaskError و ExecutorConfigError");
 
     let (chunk_tx, mut chunk_rx) = mpsc::channel(8);
     let (int_tx, mut int_rx) = mpsc::channel(4);
@@ -60,9 +63,26 @@ async fn select_frame_or_interrupt_preserves_partial_bytes_on_interrupt_and_drop
     );
 }
 
+#[test]
+fn bounded_blocking_executor_try_new_validates_bounds_without_panicking() {
+    assert_eq!(
+        BoundedBlockingExecutor::try_new(0).err(),
+        Some(ExecutorConfigError::ZeroConcurrency)
+    );
+    assert_eq!(
+        BoundedBlockingExecutor::try_new(MAX_CONCURRENT_TASKS + 1).err(),
+        Some(ExecutorConfigError::ConcurrencyTooLarge {
+            requested: MAX_CONCURRENT_TASKS + 1,
+            max: MAX_CONCURRENT_TASKS,
+        })
+    );
+    let exec = BoundedBlockingExecutor::try_new(4).expect("valid concurrency");
+    assert_eq!(exec.available_permits(), 4);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_blocking_keeps_permit_held_when_outer_future_is_cancelled() {
-    let executor = BoundedBlockingExecutor::new(1);
+    let executor = BoundedBlockingExecutor::try_new(1).expect("valid concurrency");
     assert_eq!(executor.available_permits(), 1);
 
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();

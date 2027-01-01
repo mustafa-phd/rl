@@ -1,4 +1,6 @@
 use super::*;
+use core::fmt::Write;
+use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 
 fn hash_of<T: Hash>(value: &T) -> u64 {
@@ -64,18 +66,18 @@ fn fixed_str_clear_then_clear_zeroize_wipes_entire_backing_array() {
     text.push_str("SECRET99").unwrap();
     text.clear();
     assert!(text.is_empty());
-    assert_eq!(text.buf.backing_data(), b"SECRET99");
+    assert_eq!(text.backing_data(), b"SECRET99");
 
     text.clear_zeroize();
     assert!(text.is_empty());
-    assert_eq!(text.buf.backing_data(), &[0u8; 8]);
+    assert_eq!(text.backing_data(), &[0u8; 8]);
 
     text.push_str("SECRET99").unwrap();
     text.clear();
     text.push_str("ok").unwrap();
     text.clear_zeroize();
     assert!(text.is_empty());
-    assert_eq!(text.buf.backing_data(), &[0u8; 8]);
+    assert_eq!(text.backing_data(), &[0u8; 8]);
 }
 
 #[test]
@@ -271,7 +273,7 @@ fn stack_scratch_clear_zeroize_wipes_prior_secret_and_resets_initialized_len() {
     assert_eq!(scratch.initialized_len(), 0);
 
     // Verify the backing bytes [0..12] were actually zeroed by volatile_zeroize.
-    for slot in &scratch.buf[..12] {
+    for slot in &scratch.backing_buf()[..12] {
         // SAFETY: clear_zeroize() wrote 0u8 via volatile_zeroize to every byte in [0..12].
         assert_eq!(unsafe { slot.assume_init() }, 0u8);
     }

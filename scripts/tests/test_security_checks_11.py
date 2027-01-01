@@ -268,8 +268,13 @@ class TestSingleGlobalAllocHarness(unittest.TestCase):
             harness_src.mkdir(parents=True)
             (harness_src / "lib.rs").write_text(
                 "#![deny(unsafe_op_in_unsafe_fn)]\n"
+                "mod global_alloc;\n"
+                "pub struct CountingAllocator;\n",
+                encoding="utf-8",
+            )
+            (harness_src / "global_alloc.rs").write_text(
                 "use std::alloc::{GlobalAlloc, Layout, System};\n"
-                "pub struct CountingAllocator;\n"
+                "use crate::CountingAllocator;\n"
                 "// SAFETY: delegates all allocations and deallocations directly to std::alloc::System.\n"
                 "unsafe impl GlobalAlloc for CountingAllocator {\n"
                 "    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {\n"

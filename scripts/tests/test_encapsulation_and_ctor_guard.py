@@ -144,6 +144,127 @@ mod tests {
         errors = self._run_on_code("examples/sample/src/tagged.rs", code)
         self.assertEqual(errors, [])
 
+    def test_rejects_assert_and_unwrap_across_all_three_trees(self) -> None:
+        cases = [
+            (
+                "examples/sample/src/lib.rs",
+                """
+pub struct ExAssert { n: usize }
+impl ExAssert {
+    pub fn new(n: usize) -> Self {
+        assert!(n > 0);
+        Self { n }
+    }
+}
+""",
+                "assert!",
+            ),
+            (
+                "exercises/ex-demo/src/lib.rs",
+                """
+pub struct ExAssertEq { n: usize }
+impl ExAssertEq {
+    pub fn new(n: usize) -> Self {
+        assert_eq!(n, 4);
+        Self { n }
+    }
+}
+""",
+                "assert_eq!",
+            ),
+            (
+                "capstones/mini-cms/src/lib.rs",
+                """
+pub struct CapUnwrap { n: usize }
+impl CapUnwrap {
+    pub fn new(raw: Option<usize>) -> Self {
+        Self { n: raw.unwrap() }
+    }
+}
+""",
+                ".unwrap()",
+            ),
+            (
+                "capstones/mini-cms-reference/src/lib.rs",
+                """
+pub struct CapExpect { n: usize }
+impl CapExpect {
+    pub fn new(raw: Option<usize>) -> Self {
+        Self { n: raw.expect("present") }
+    }
+}
+""",
+                ".expect()",
+            ),
+        ]
+        for rel_path, code, needle in cases:
+            with self.subTest(rel_path=rel_path, needle=needle):
+                errors = self._run_on_code(rel_path, code)
+                self.assertEqual(len(errors), 1, f"unexpected errors for {rel_path}: {errors}")
+                self.assertIn(needle, errors[0])
+
+    def test_todo_policy_allows_starter_crates_and_rejects_examples_and_reference(self) -> None:
+        code = """
+pub struct Starter { n: usize }
+impl Starter {
+    pub fn try_new(n: usize) -> Result<Self, &'static str> {
+        let _ = n;
+        todo!("learner implements constructor")
+    }
+}
+"""
+        self.assertEqual(self._run_on_code("exercises/ex-demo/src/lib.rs", code), [])
+        self.assertEqual(self._run_on_code("capstones/mini-cms/src/lib.rs", code), [])
+
+        ex_errors = self._run_on_code("examples/sample/src/lib.rs", code)
+        self.assertEqual(len(ex_errors), 1)
+        self.assertIn("todo!", ex_errors[0])
+
+        ref_errors = self._run_on_code("capstones/mini-cms-reference/src/lib.rs", code)
+        self.assertEqual(len(ref_errors), 1)
+        self.assertIn("todo!", ref_errors[0])
+
+    def test_rejects_unbounded_allocations_and_accepts_bounded_fallible_ctors(self) -> None:
+        unbounded_vec = """
+pub struct Buf { data: Vec<u8> }
+impl Buf {
+    pub fn new(frame_len: usize) -> Self {
+        Self { data: Vec::with_capacity(frame_len) }
+    }
+}
+"""
+        vec_errors = self._run_on_code("exercises/ex-demo/src/buf.rs", unbounded_vec)
+        self.assertEqual(len(vec_errors), 1)
+        self.assertIn("Vec::with_capacity", vec_errors[0])
+
+        unbounded_collect = """
+pub struct Ring { slots: Box<[usize]> }
+impl Ring {
+    pub fn new(capacity: usize) -> Self {
+        let slots: Vec<usize> = (0..capacity).map(|i| i).collect();
+        Self { slots: slots.into_boxed_slice() }
+    }
+}
+"""
+        collect_errors = self._run_on_code("exercises/ex-demo/src/ring.rs", unbounded_collect)
+        self.assertEqual(len(collect_errors), 1)
+        self.assertIn(".collect()", collect_errors[0])
+
+        bounded_ok = """
+pub const MAX_CAP: usize = 1024;
+pub struct BoundedRing { slots: Box<[usize]> }
+impl BoundedRing {
+    pub fn try_new(capacity: usize) -> Result<Self, &'static str> {
+        if capacity == 0 || capacity > MAX_CAP {
+            return Err("invalid");
+        }
+        let slots: Vec<usize> = (0..capacity).map(|i| i).collect();
+        Ok(Self { slots: slots.into_boxed_slice() })
+    }
+}
+"""
+        self.assertEqual(self._run_on_code("exercises/ex-demo/src/bounded.rs", bounded_ok), [])
+
 
 if __name__ == "__main__":
     unittest.main()

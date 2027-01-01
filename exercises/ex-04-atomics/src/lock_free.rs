@@ -13,8 +13,45 @@
 //! RUSTFLAGS="--cfg loom" cargo test --profile loom --manifest-path exercises/Cargo.toml -p ex-04-atomics lock_free::
 //! ```
 
+use std::fmt;
+
 #[allow(unused_imports)]
 use crate::sync::{AtomicUsize, Ordering};
+
+/// الحد الأدنى لسعة [`LockFreeRingQueue`] حتى يتميّز رقم تسلسل الجاهزية للقراءة (`pos + 1`)
+/// عن رقم تسلسل إعادة التدوير (`pos + capacity`).
+pub const MIN_RING_CAPACITY: usize = 2;
+
+/// السقف الأعلى لسعة [`LockFreeRingQueue`] لمنع تخصيص شريحة خانات ضخمة غير مقيّدة (`OOM DoS`).
+pub const MAX_RING_CAPACITY: usize = 65_536;
+
+/// أخطاء التحقق عند إنشاء [`LockFreeRingQueue`] بأسلوب الفشل المغلق (`Fail-Closed`).
+///
+/// يرفض المنشئ [`LockFreeRingQueue::try_new`] السعات الأصغر من [`MIN_RING_CAPACITY`]
+/// أو الأكبر من [`MAX_RING_CAPACITY`] بخطأ مكتوب بدل الذعر في وقت التشغيل.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingQueueError {
+    /// السعة المطلوبة أقل من الحد الأدنى [`MIN_RING_CAPACITY`].
+    CapacityTooSmall { requested: usize, min: usize },
+    /// السعة المطلوبة تتجاوز السقف الأقصى [`MAX_RING_CAPACITY`] لحماية الذاكرة.
+    CapacityTooLarge { requested: usize, max: usize },
+}
+
+impl fmt::Display for RingQueueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::CapacityTooSmall { requested, min } => {
+                write!(f, "ring capacity {requested} is smaller than minimum {min}")
+            }
+            Self::CapacityTooLarge { requested, max } => {
+                write!(f, "ring capacity {requested} exceeds maximum allowed {max}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RingQueueError {}
 
 struct Slot {
     sequence: AtomicUsize,
@@ -35,22 +72,39 @@ pub struct LockFreeRingQueue {
 }
 
 impl LockFreeRingQueue {
-    /// أنشئ طابورًا حلقيًا خاليًا من الأقفال بسعة `capacity` (يجب أن تكون `capacity >= 2` حتى يتميّز
-    /// تسلسل الجاهزية للقراءة `pos + 1` عن تسلسل إعادة التدوير `pos + capacity`).
-    pub fn new(capacity: usize) -> Self {
-        assert!(capacity >= 2, "capacity must be at least 2");
+    /// أنشئ طابورًا حلقيًا خاليًا من الأقفال بسعة `capacity` ضمن النطاق المغلق
+    /// `MIN_RING_CAPACITY..=MAX_RING_CAPACITY`.
+    ///
+    /// - يفشل المنشئ مغلقًا دون ذعر: يعيد [`RingQueueError::CapacityTooSmall`] إذا كانت
+    ///   `capacity < MIN_RING_CAPACITY` (لتفادي تداخل تسلسل الجاهزية `pos + 1` مع تسلسل إعادة
+    ///   التدوير `pos + capacity`)، ويعيد [`RingQueueError::CapacityTooLarge`] إذا تجاوزت
+    ///   `capacity` السقف [`MAX_RING_CAPACITY`].
+    /// - لا يخصّص شريحة الخانات (`Box<[Slot]>`) إلا بعد التحقق من السقف الأعلى للذاكرة.
+    pub fn try_new(capacity: usize) -> Result<Self, RingQueueError> {
+        if capacity < MIN_RING_CAPACITY {
+            return Err(RingQueueError::CapacityTooSmall {
+                requested: capacity,
+                min: MIN_RING_CAPACITY,
+            });
+        }
+        if capacity > MAX_RING_CAPACITY {
+            return Err(RingQueueError::CapacityTooLarge {
+                requested: capacity,
+                max: MAX_RING_CAPACITY,
+            });
+        }
         let slots: Vec<Slot> = (0..capacity)
             .map(|i| Slot {
                 sequence: AtomicUsize::new(i),
                 value: AtomicUsize::new(0),
             })
             .collect();
-        Self {
+        Ok(Self {
             slots: slots.into_boxed_slice(),
             capacity,
             enqueue_pos: AtomicUsize::new(0),
             dequeue_pos: AtomicUsize::new(0),
-        }
+        })
     }
 
     /// السعة الثابتة للطابور.

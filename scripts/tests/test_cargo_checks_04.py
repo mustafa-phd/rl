@@ -38,7 +38,8 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
             root = pathlib.Path(tmp)
             loom_src = root / "examples" / "level-04-loom" / "src"
             loom_src.mkdir(parents=True)
-            (loom_src / "lib.rs").write_text(src, encoding="utf-8")
+            (loom_src / "lib.rs").write_text("mod oneshot;\n", encoding="utf-8")
+            (loom_src / "oneshot.rs").write_text(src, encoding="utf-8")
             (root / "examples" / "Cargo.toml").write_text(
                 '[workspace]\nresolver = "3"\nmembers = ["level-04-loom"]\n',
                 encoding="utf-8",
@@ -82,7 +83,8 @@ class TestConsolidatedStdlibParserGuardrailsPart1(unittest.TestCase):
                     root = pathlib.Path(tmp)
                     loom_src = root / "examples" / "level-04-loom" / "src"
                     loom_src.mkdir(parents=True)
-                    (loom_src / "lib.rs").write_text(src, encoding="utf-8")
+                    (loom_src / "lib.rs").write_text("mod oneshot;\n", encoding="utf-8")
+                    (loom_src / "oneshot.rs").write_text(src, encoding="utf-8")
                     (root / "examples" / "Cargo.toml").write_text(
                         '[workspace]\nresolver = "3"\nmembers = ["level-04-loom"]\n',
                         encoding="utf-8",

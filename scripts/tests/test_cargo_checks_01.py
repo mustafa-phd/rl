@@ -163,7 +163,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             '[workspace.lints.rust]\n'
             'unsafe_op_in_unsafe_fn = "deny"\n\n'
             '[workspace.lints.clippy]\n'
-            'undocumented_unsafe_blocks = "deny"\n',
+            'undocumented_unsafe_blocks = "deny"\n'
+            'missing_safety_doc = "deny"\n',
             encoding="utf-8",
         )
         (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
@@ -191,7 +192,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             '[workspace.lints.rust]\n'
             'unsafe_op_in_unsafe_fn = "deny"\n\n'
             '[workspace.lints.clippy]\n'
-            'undocumented_unsafe_blocks = "deny"\n',
+            'undocumented_unsafe_blocks = "deny"\n'
+            'missing_safety_doc = "deny"\n',
             encoding="utf-8",
         )
         (root / "exercises" / "ex-01" / "Cargo.toml").write_text(
@@ -419,7 +421,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 '[workspace.lints.rust]\n'
                 'unsafe_op_in_unsafe_fn = "deny"\n\n'
                 '[workspace.lints.clippy]\n'
-                'undocumented_unsafe_blocks = "deny"\n',
+                'undocumented_unsafe_blocks = "deny"\n'
+                'missing_safety_doc = "deny"\n',
                 encoding="utf-8",
             )
             (root / "exercises" / "ex-02").mkdir(parents=True)
@@ -435,7 +438,8 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 '[workspace.lints.rust]\n'
                 'unsafe_op_in_unsafe_fn = "deny"\n\n'
                 '[workspace.lints.clippy]\n'
-                'undocumented_unsafe_blocks = "deny"\n',
+                'undocumented_unsafe_blocks = "deny"\n'
+                'missing_safety_doc = "deny"\n',
                 encoding="utf-8",
             )
             self._write_duplicate_workspace_dep_fixtures(root, centralized=False)

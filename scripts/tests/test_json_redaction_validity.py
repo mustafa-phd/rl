@@ -33,18 +33,22 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
     def test_allowed_unsafe_submodules_covers_every_allowed_unsafe_crate(self) -> None:
         self.assertEqual(frozenset(ALLOWED_UNSAFE_SUBMODULES.keys()), ALLOWED_UNSAFE_CRATES)
         self.assertEqual(frozenset(UNSAFE_CRATE_POLICIES.keys()), ALLOWED_UNSAFE_CRATES)
+        self.assertFalse(hasattr(UnsafeCratePolicy, "allow_lib_root"))
         self.assertEqual(
-            {k for k, p in UNSAFE_CRATE_POLICIES.items() if p.allow_lib_root},
-            {
-                "examples/level-04-loom",
-                "examples/rl-alloc-counter",
-                "examples/stack-buf-primitives",
-            },
+            UNSAFE_CRATE_POLICIES["examples/level-04-loom"].allowed_submodules,
+            frozenset({"oneshot"}),
+        )
+        self.assertEqual(
+            UNSAFE_CRATE_POLICIES["examples/rl-alloc-counter"].allowed_submodules,
+            frozenset({"global_alloc"}),
+        )
+        self.assertEqual(
+            UNSAFE_CRATE_POLICIES["examples/stack-buf-primitives"].allowed_submodules,
+            frozenset({"raw_buf"}),
         )
         self.assertNotIn("exercises/ex-04-atomics", UNSAFE_CRATE_POLICIES)
         self.assertNotIn("exercises/ex-09-constant-time", UNSAFE_CRATE_POLICIES)
         ex10_policy = UNSAFE_CRATE_POLICIES["exercises/ex-10-nostd-mmio"]
-        self.assertFalse(ex10_policy.allow_lib_root)
         self.assertEqual(ex10_policy.allowed_submodules, frozenset({"mmio"}))
         self.assertTrue(ex10_policy.allow_empty_starter_stub)
 
@@ -52,7 +56,6 @@ class SubmoduleUnsafeGovernanceTests(unittest.TestCase):
         synthetic_crate = "exercises/ex-synthetic-empty-submods"
         patched_policies = dict(UNSAFE_CRATE_POLICIES)
         patched_policies[synthetic_crate] = UnsafeCratePolicy(
-            allow_lib_root=False,
             allowed_submodules=frozenset(),
             allow_empty_starter_stub=True,
         )

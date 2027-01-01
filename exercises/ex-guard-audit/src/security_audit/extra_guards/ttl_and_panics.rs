@@ -260,7 +260,7 @@ fn seg_resolves_to_option_or_result(
     })
 }
 
-fn path_panic_fn(
+pub(super) fn path_panic_fn(
     ep: &syn::ExprPath,
     resolver: &LocalTypeResolver<'_>,
     walk_ctx: &ItemWalkContext<'_>,
@@ -332,66 +332,71 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
                 });
             }
         };
-    walk_expanded_nodes_with_ctx(parsed, skip_cfg_test, &mut |node, walk_ctx| match node {
-        WalkNode::Expr(Expr::MethodCall(mc)) => {
-            let matched = with_stripped_ident(&mc.method, |name| match name {
-                "unwrap" => Some(("prod_unwrap", "unwrap")),
-                "unwrap_err" => Some(("prod_unwrap", "unwrap_err")),
-                "unwrap_unchecked" => Some(("prod_unwrap", "unwrap_unchecked")),
-                "expect" => Some(("prod_expect", "expect")),
-                "expect_err" => Some(("prod_expect", "expect_err")),
-                _ => None,
-            });
-            if let Some((kind, method_name)) = matched {
-                push_unique(
-                    line_of(mc.method.span()),
-                    kind,
-                    method_name,
-                    method_name.to_owned(),
-                    "production panic-prone method call".to_owned(),
-                );
+    walk_expanded_nodes_with_ctx(
+        parsed,
+        skip_cfg_test,
+        true,
+        &mut |node, walk_ctx| match node {
+            WalkNode::Expr(Expr::MethodCall(mc)) => {
+                let matched = with_stripped_ident(&mc.method, |name| match name {
+                    "unwrap" => Some(("prod_unwrap", "unwrap")),
+                    "unwrap_err" => Some(("prod_unwrap", "unwrap_err")),
+                    "unwrap_unchecked" => Some(("prod_unwrap", "unwrap_unchecked")),
+                    "expect" => Some(("prod_expect", "expect")),
+                    "expect_err" => Some(("prod_expect", "expect_err")),
+                    _ => None,
+                });
+                if let Some((kind, method_name)) = matched {
+                    push_unique(
+                        line_of(mc.method.span()),
+                        kind,
+                        method_name,
+                        method_name.to_owned(),
+                        "production panic-prone method call".to_owned(),
+                    );
+                }
             }
-        }
-        WalkNode::Expr(Expr::Call(ec)) => {
-            if let Expr::Path(ep) = ec.func.as_ref()
-                && let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx)
-            {
-                push_unique(
-                    line,
-                    kind,
-                    method_name,
-                    method_name.to_owned(),
-                    "production panic-prone UFCS call".to_owned(),
-                );
+            WalkNode::Expr(Expr::Call(ec)) => {
+                if let Expr::Path(ep) = ec.func.as_ref()
+                    && let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx)
+                {
+                    push_unique(
+                        line,
+                        kind,
+                        method_name,
+                        method_name.to_owned(),
+                        "production panic-prone UFCS call".to_owned(),
+                    );
+                }
             }
-        }
-        WalkNode::Expr(Expr::Path(ep)) => {
-            if let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx) {
-                push_unique(
-                    line,
-                    kind,
-                    method_name,
-                    method_name.to_owned(),
-                    "production panic-prone function value".to_owned(),
-                );
+            WalkNode::Expr(Expr::Path(ep)) => {
+                if let Some((line, kind, method_name)) = path_panic_fn(ep, resolver, walk_ctx) {
+                    push_unique(
+                        line,
+                        kind,
+                        method_name,
+                        method_name.to_owned(),
+                        "production panic-prone function value".to_owned(),
+                    );
+                }
             }
-        }
-        WalkNode::Macro(mac) => {
-            if let Some(last) = mac.path.segments.last()
-                && let Some(resolved) = walk_ctx
-                    .use_table
-                    .resolved_ident_target(&last.ident, PANIC_MACROS)
-            {
-                push_unique(
-                    line_of(last.ident.span()),
-                    "prod_panic_macro",
-                    resolved,
-                    format!("{resolved}!"),
-                    format!("production `{resolved}!` macro call"),
-                );
+            WalkNode::Macro(mac) => {
+                if let Some(last) = mac.path.segments.last()
+                    && let Some(resolved) = walk_ctx
+                        .use_table
+                        .resolved_ident_target(&last.ident, PANIC_MACROS)
+                {
+                    push_unique(
+                        line_of(last.ident.span()),
+                        "prod_panic_macro",
+                        resolved,
+                        format!("{resolved}!"),
+                        format!("production `{resolved}!` macro call"),
+                    );
+                }
             }
-        }
-        _ => {}
-    });
+            _ => {}
+        },
+    );
     findings
 }

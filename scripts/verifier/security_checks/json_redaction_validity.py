@@ -434,8 +434,7 @@ def _verify_allowed_unsafe_crate_submodules(
             continue
         if sym_idx.crate_attrs.forbid_unsafe_code:
             continue
-        if not policy.allow_lib_root:
-            _verify_lib_root_has_no_unsafe(root_file, root_rel, crate_rel, sym_idx, errors)
+        _verify_lib_root_has_no_unsafe(root_file, root_rel, crate_rel, sym_idx, errors)
         _verify_mod_tree_forbid_unsafe(
             root_file, "", allowed_submodules, crate_rel, repo_root, errors, visited
         )
@@ -497,6 +496,10 @@ def verify_unsafe_code_governance(
             errors.append(
                 f"{file_rel}:{line_no}: unsafe-governance lint: safe function accepts an "
                 f"'unsafe fn' parameter (trampoline bypass): {detail}"
+            )
+        elif kind == "missing_safety_doc":
+            errors.append(
+                f"{file_rel}:{line_no}: unsafe-governance lint: {detail or 'public unsafe item is missing a `# Safety` doc section'}"
             )
         elif kind == "missing_safety_comment":
             errors.append(
