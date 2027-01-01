@@ -396,12 +396,6 @@ impl fmt::Debug for TotpReplayGuard {
     }
 }
 
-impl Default for TotpReplayGuard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl TotpReplayGuard {
     /// ينشئ حارسًا جديدًا بالسعة الافتراضية ([`DEFAULT_MAX_TOTP_REPLAY_ENTRIES`]) دون `panic!`.
     pub fn try_new() -> Result<Self, TotpError> {
@@ -417,11 +411,6 @@ impl TotpReplayGuard {
             )
             .map_err(|_| TotpError::RngUnavailable)?,
         })
-    }
-
-    /// ينشئ حارسًا جديدًا بالسعة الافتراضية (يفضّل في الإنتاج استخدام [`TotpReplayGuard::try_new`]).
-    pub fn new() -> Self {
-        Self::try_new().expect("OS CSPRNG unavailable while initializing TotpReplayGuard")
     }
 
     /// يعيد آخر خطوة زمنية مقبولة للمستخدم إن وجدت.

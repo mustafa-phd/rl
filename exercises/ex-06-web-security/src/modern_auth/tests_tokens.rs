@@ -175,7 +175,7 @@ fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens()
 #[test]
 fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
     let skew = TotpMaxSkew::DEFAULT;
-    let mut guard = TotpReplayGuard::new();
+    let mut guard = TotpReplayGuard::try_new().expect("TotpReplayGuard::try_new");
     assert_eq!(guard.accept_step(7, 58_000_100, 58_000_100, skew), Ok(()));
     assert_eq!(
         guard.accept_step(7, u64::MAX, 58_000_100, skew),
@@ -214,11 +214,11 @@ fn totp_replay_guard_rejects_same_older_and_out_of_window_steps() {
 
     // Run 0 and u64::MAX boundary checks on fresh instances so the monotonic watermark
     // does not conflict across unrelated timelines.
-    let mut zero_guard = TotpReplayGuard::new();
+    let mut zero_guard = TotpReplayGuard::try_new().expect("TotpReplayGuard::try_new");
     assert_eq!(zero_guard.accept_step(9, 0, 0, skew), Ok(()));
     assert_eq!(zero_guard.last_accepted_step(9), Some(0));
 
-    let mut max_guard = TotpReplayGuard::new();
+    let mut max_guard = TotpReplayGuard::try_new().expect("TotpReplayGuard::try_new");
     assert_eq!(max_guard.accept_step(10, u64::MAX, u64::MAX, skew), Ok(()));
     assert_eq!(max_guard.last_accepted_step(10), Some(u64::MAX));
 

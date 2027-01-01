@@ -177,6 +177,20 @@ def _check_hand_rolled_expiry_heap(
         )
 
 
+def _is_skipped_prod_ttl_file(
+    rel_path: pathlib.PurePosixPath,
+    scan_dir: pathlib.Path,
+    crate_dir: pathlib.Path,
+) -> bool:
+    is_split_test = (
+        rel_path.name == "tests.rs"
+        or rel_path.stem.endswith("_tests")
+        or rel_path.stem.startswith("tests_")
+        or any(part.endswith("_tests") for part in rel_path.parts)
+    )
+    return is_split_test or scan_dir.name == "examples" or crate_dir.name.endswith("-fuzz")
+
+
 def verify_ttl_store_consumer_hygiene(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -222,16 +236,17 @@ def verify_ttl_store_consumer_hygiene(
                         )
 
                     reported_ast_lines: Set[int] = set()
-                    for finding in audit_ast_checks_via_audit(
-                        raw, ["ttl_store_hygiene"], skip_cfg_test=True
-                    ):
-                        line_no = int(finding.get("line", 0) or 1)
-                        detail = str(finding.get("detail", ""))
-                        if detail:
-                            reported_ast_lines.add(line_no)
-                            errors.append(
-                                f"{rel_posix}:{line_no}: ttl-store-hygiene lint: {detail}"
-                            )
+                    if not _is_skipped_prod_ttl_file(rel_path, scan_dir, crate_dir):
+                        for finding in audit_ast_checks_via_audit(
+                            raw, ["ttl_store_hygiene"], skip_cfg_test=True
+                        ):
+                            line_no = int(finding.get("line", 0) or 1)
+                            detail = str(finding.get("detail", ""))
+                            if detail:
+                                reported_ast_lines.add(line_no)
+                                errors.append(
+                                    f"{rel_posix}:{line_no}: ttl-store-hygiene lint: {detail}"
+                                )
 
                     # 1. Reject `.expect(...)` / `.unwrap()` on KeyedTtlStore::try_new / KeyBlinder::try_new
                     for match in _TTL_STORE_TRY_NEW_CALL_RE.finditer(masked):

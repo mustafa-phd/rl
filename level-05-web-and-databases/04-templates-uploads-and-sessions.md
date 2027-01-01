@@ -182,7 +182,14 @@ fn rotate_on_login(
     sessions.insert(new_session_id.into(), username.into());
 }
 
-let mut sessions = HashMap::from([("pre_a1".into(), "guest".into())]);
+fn try_new_session_store(
+    os_csprng: Result<[u8; 32], ()>,
+) -> Result<([u8; 32], HashMap<String, String>), CookieError> {
+    let blinding_key = os_csprng.map_err(|()| CookieError::EmptyValue)?;
+    Ok((blinding_key, HashMap::from([("pre_a1".into(), "guest".into())])))
+}
+
+let (_key, mut sessions) = try_new_session_store(Ok([9u8; 32])).unwrap();
 rotate_on_login(&mut sessions, "pre_a1", "post_b9", "sara");
 let valid_header = build_set_cookie("post_b9").unwrap();
 let split_attempt = build_set_cookie("post_b9\r\nSet-Cookie: admin=1");
@@ -215,6 +222,10 @@ assert!(valid_header.starts_with("__Host-session=post_b9; Path=/; HttpOnly; Secu
 - **فصل `KeyBlinder` خارج القفل ([`registry.rs`](../examples/session-primitives/src/registry.rs) — `BlindedSessionRegistry`):** يوفّر `try_split_with_capacity` لفصل `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` مع واجهات `*_blinded` (`register_blinded` و`rotate_blinded` و`verify_blinded` و`verify_status_blinded` و`revoke_blinded`) دون تشغيل التشفير داخل القفل.
 - **التمريرة الأحادية والذاكرة الآمنة ([`registry.rs`](../examples/session-primitives/src/registry.rs)):** ينفّذ `verify_status` تعمية واحدة وبحثًا واحدًا، وتنفّذ `rotate_with_ttl` عمليتَي تعمية على الأكثر، مع علامة مائية زمنية رتيبة وحجب `Debug` وتصفير عند الإسقاط (`ZeroizeOnDrop`).
 - **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `SessionAuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة دون تكرار التغليف عبر الحزم.
+
+لأن `KeyBlinder` و`MonotonicKeyedTtlStore` يسحبان مفتاح تعمية عشوائيًا بـ `256-bit` من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في نظام التشغيل عند البناء، يجب أن تبقى تهيئة مخزن الجلسات قابلة للفشل حصريًا عبر `try_new` و`try_with_capacity` بلا باني `new()` مسبِّب للذعر.
+
+فكّر في الأمر كإقلاع خزينة بنكية تحتاج مفتاحًا عشوائيًا طازجًا من مصدر إنتروبيا النظام: إذا تعذّر التوليد لا نختار مفتاحًا ثابتًا (فشل مفتوح) ولا نفجّر الخادم بـ `.expect(...)`، بل نعيد `Err(RngUnavailable)` عبر `?` ليقف الإقلاع بفشل مغلق كما في [`ServerSessionStore::try_new`](../exercises/ex-05-web-db/src/web_forms.rs) و`BlindedSessionRegistry::try_split_with_capacity`.
 
 ---
 

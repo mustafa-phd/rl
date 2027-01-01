@@ -292,39 +292,36 @@ auth::delete_user(&raw); // ❌ E0308: expected &TokenEnvelope<Checked>, found &
 
 **الحل الإلزامي:** ثبّت الخوارزمية على الخادم (`Algorithm::EdDSA`) وتحقق من `iss` و `aud` و `exp` و `nbf`؛ وعند تحديث `JWKS` افحص `entries.len() > max_keys` قبل `HashMap::with_capacity` لرفض الحمولات المتضخمة بـ `TooManyKeys` دون مسح اللقطة السابقة. راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) لمصفوفة الهجمات.
 
-### إلغاء رموز `JWT` بصفر تخصيصات (`Borrowed-Claim Revocation`)
+### إلغاء رموز `JWT` بصفر تخصيصات وتهيئة المخزن بفشل مغلق (`try_new`)
 
-**المشكلة:** إذا خصّص الخادم سلاسل المطالبات (`sub` و `iss` و `aud` و `jti`) على الكومة (`Heap`) قبل فحص قائمة إلغاء `jti`، يستطيع مهاجم إغراقه برموز ملغاة لإرهاق مخصّص الذاكرة.
+**المشكلة:** إذا خصّص الخادم سلاسل المطالبات على الكومة قبل فحص قائمة إلغاء `jti`، أُرهِق المخصّص برموز ملغاة. وإذا وفّر مخزن الإلغاء باني `::new()` يستدعي `Self::try_new().expect(...)`، فإن تعذّر مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) عند الإقلاع يُسقط الخادم بذعرٍ بدل الفشل المغلق.
 
-**التشبيه:** الفحص المستعار يشبه **حارس بوابة يقرأ رقم البطاقة من غلافها الشفاف مباشرةً** ويقارنه بقائمة الممنوعين قبل نسخ بيانات الزائر في دفتر السجل؛ ويتوقف التشبيه لأن الخادم يتحقق أولًا من التوقيع التشفيري للرمز قبل قراءة أي مطالبة داخل الحمولة.
+**التشبيه:** الفحص المستعار يشبه **حارس بوابة يقرأ رقم البطاقة من غلافها الشفاف** قبل التسجيل، وتهيئة مخزن بمفاتيح مُعمّاة تشبه **إقفال الخزنة بمفتاح عشوائي طازج من نظام التشغيل**: عند غياب الإنتروبيا نعيد `Err(RngUnavailable)` عبر `?` لا `panic!`؛ وحدود التشبيه أن التوقيع يُفحَص أولًا.
 
-بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
+بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) وننشئ المخزن حصريًا عبر `try_new` (كما في `RevocationList::try_new` وتمرين [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs)):
 
 ```rust,lib
 #[derive(Debug, PartialEq, Eq)]
 pub enum RevocationError {
+    RngUnavailable,
     Revoked,
 }
-pub struct ClaimsRef<'a> {
-    pub sub: &'a str,
-    pub jti: &'a str,
-}
-pub struct Claims {
-    pub sub: String,
-    pub jti: String,
-}
-pub fn check_revoked(claims: ClaimsRef<'_>, denied_jti: &str) -> Result<Claims, RevocationError> {
-    if claims.jti == denied_jti {
-        return Err(RevocationError::Revoked);
+pub struct RevocationGuard(String);
+impl RevocationGuard {
+    pub fn try_new(rng: Result<[u8; 32], ()>, denied_jti: &str) -> Result<Self, RevocationError> {
+        let _blinding_key = rng.map_err(|()| RevocationError::RngUnavailable)?;
+        Ok(Self(denied_jti.to_owned()))
     }
-    Ok(Claims {
-        sub: claims.sub.to_owned(),
-        jti: claims.jti.to_owned(),
-    })
+    pub fn check_revoked(&self, sub: &str, jti: &str) -> Result<String, RevocationError> {
+        if jti == self.0 {
+            return Err(RevocationError::Revoked);
+        }
+        Ok(sub.to_owned())
+    }
 }
 ```
 
-استعارة الحقول في `ClaimsRef<'a>` تفصل فحص الإلغاء عن تخصيص الذاكرة: يُرفض الرمز الملغى بـ `Err(RevocationError::Revoked)` بصفر تخصيصات، ولا يُستدعى `.to_owned()` إلا بعد اجتياز الفحص (كما في `verify_jwt_hs256_with_claims_hook` داخل `token-primitives`).
+الجمع بين `RevocationGuard::try_new` (لتمرير `RngUnavailable` بـ `?` دون `new()` مسبِّب للذعر) واستعارة المطالبات (`sub`/`jti` كما في `verify_jwt_hs256_with_claims_hook`) يضمن إقلاعًا بفشل مغلق ورفضًا للرموز الملغاة بصفر تخصيصات.
 
 هذا يقودنا لسؤال منطقي: **أليس هناك صيغة رموز حديثة تُغلق باب ثغرات `alg` من الأساس بدل أن تطلب من كل مطوّر أن يتذكر تثبيتها؟**
 
@@ -585,10 +582,10 @@ assert_eq!(check_scope(&["orders:read", "orders:write"], "orders:write"), Ok(())
 - **تدوير المفاتيح (`auth/jwks.rs`):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwkAlgorithm` و`JwksProvider` و`JwksVerifier` و`JwksError` و`MAX_JWKS_KEYS` و`MonotonicClock` و`SystemMonotonicClock` وثابت `SUPPORTED_ALGORITHMS`) مع فرض سقف `max_keys` قبل `HashMap::with_capacity`.
 - **توقيع `JWT` والتحقق من `OIDC`:** يتولى [`auth/oidc.rs`](../examples/level-05-web-db/src/auth/oidc.rs) (`OidcIdClaims`) والتحقق في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256`) مع تفويض `verify_jwt_hs256` إلى [`examples/token-primitives/src/jwt/verify.rs`](../examples/token-primitives/src/jwt/verify.rs).
 - **إعادة تصدير `PASETO`:** تعرّف [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) ثابت `PASETO_LOCAL_NONCE_LEN` وتعيد تصدير `seal_paseto_v4_local` و`open_paseto_v4_local` من [`examples/token-primitives/src/paseto/local.rs`](../examples/token-primitives/src/paseto/local.rs).
-- **وحدات `PKCE` والإلغاء:** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`) وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore` وسقف `DEFAULT_MAX_REVOCATION_ENTRIES`).
+- **وحدات `PKCE` والإلغاء:** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`) وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore` و`DEFAULT_MAX_REVOCATION_ENTRIES`).
 - **بوابة `Typestate`:** تحكم [`auth/typestate.rs`](../examples/level-05-web-db/src/auth/typestate.rs) انتقالات `AuthToken` عبر `TokenState` و`TokenClaims` و`Unverified` و`Verified` و`UnverifiedToken` و`VerifiedToken` (أحادي الملكية `!Clone`).
 - **حزم البدائيات المشتركة:** تفوّض الحزمة التوقيع إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)، وتصفير الأسرار إلى [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs)، ومخزن الإلغاء (`BoundedTtlStore` و`Clock` و`FutureDeadline`) إلى [`examples/ttl-store/src/lib.rs`](../examples/ttl-store/src/lib.rs).
-- **تمارين البداية:** طبّق التحقّق العملي في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
+- **تمارين البداية:** طبّق [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (`try_new`).
 
 ---
 

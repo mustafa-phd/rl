@@ -379,12 +379,6 @@ impl ServerSessionStore {
         })
     }
 
-    /// ينشئ مخزن جلسات خادمي فارغ بمدة صلاحية `ttl_secs` (تُضبط على `1` كحد أدنى).
-    pub fn new(ttl_secs: u64) -> Self {
-        Self::try_new(ttl_secs)
-            .expect("OS CSPRNG unavailable while initializing ServerSessionStore")
-    }
-
     /// يعيد عدد الجلسات النشطة المخزَّنة حاليًا.
     pub fn len(&self) -> usize {
         self.entries.len()
