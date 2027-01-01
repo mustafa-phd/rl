@@ -2,7 +2,7 @@
 //! وفصل أخطاء ما قبل `rename` عن فشل `dir.sync_all` بعدها مع حفظ `wal_bytes` طالما بقي `.wal` على القرص.
 
 use super::state::StoreInner;
-use super::types::{CompactionPolicy, JobId, JobRecord, JobStatus, StoreError};
+use super::types::{CompactionHealth, CompactionPolicy, JobId, JobRecord, JobStatus, StoreError};
 use super::wal::{
     BinaryReader, crc32_ieee, instant_to_epoch_ms, parent_dir_or_current, persistence_err,
     push_len_prefixed_str, remove_wal_after_checkpoint, try_epoch_ms_to_instant, try_now_epoch_ms,
@@ -98,6 +98,7 @@ pub(super) struct DiskCommitState {
     pub(super) wal_entries: usize,
     pub(super) wal_bytes: u64,
     pub(super) scratch: CheckpointScratch,
+    pub(super) compaction_health: CompactionHealth,
 }
 
 /// ترويسة بيانات لقطة نقطة التحقّق المستخرَجة تحت قفل `std::sync::Mutex` لترميزها خارجه.

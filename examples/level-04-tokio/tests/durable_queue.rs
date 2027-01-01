@@ -2,10 +2,10 @@
 //! اختبارات التكامل العامة لطابور المهام الدائم (`DurableJobStore`) ومجمّع العمّال المحدود.
 
 use level_04_tokio::durable_queue::{
-    CompactionPolicy, DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobDelivery,
-    JobError, JobId, JobStatus, LeaseToken, LeasedJob, NonZeroDuration, PoolTermination,
-    StoreError, WorkerPoolConfig, WorkerPoolConfigError, WorkerRunReport, full_jitter_backoff,
-    run_bounded_worker_pool,
+    CompactionHealth, CompactionPolicy, DeadLetterOutcome, DurableJobStore, EnqueueOutcome,
+    FailOutcome, JobDelivery, JobError, JobId, JobStatus, LeaseToken, LeasedJob, NonZeroDuration,
+    PoolTermination, StoreError, WorkerPoolConfig, WorkerPoolConfigError, WorkerRunReport,
+    full_jitter_backoff, run_bounded_worker_pool,
 };
 use std::ffi::OsString;
 use std::future::Future;
@@ -430,6 +430,19 @@ impl TempDirGuard {
             .await
             .unwrap();
     }
+
+    #[cfg(unix)]
+    async fn set_dir_only_readonly(&self, readonly: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Arc::clone(&self.path);
+        tokio::task::spawn_blocking(move || {
+            let mode = if readonly { 0o555 } else { 0o755 };
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))
+                .expect("update test directory permissions");
+        })
+        .await
+        .unwrap();
+    }
 }
 
 impl Drop for TempDirGuard {
@@ -459,6 +472,8 @@ fn assert_single_persistence_error(report: &WorkerRunReport) {
     ));
 }
 
+#[path = "durable_queue/compaction_resilience_tests.rs"]
+mod compaction_resilience_tests;
 #[path = "durable_queue/fencing_and_wakeup_tests.rs"]
 mod fencing_and_wakeup_tests;
 #[path = "durable_queue/lifecycle_tests.rs"]

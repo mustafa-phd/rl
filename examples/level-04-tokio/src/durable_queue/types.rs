@@ -390,6 +390,30 @@ pub enum StoreError {
     PostRenameDirSync(String),
 }
 
+/// حالة صحة ضغط نقاط التحقّق (`Checkpoint Compaction`) للمخزن الدائم.
+///
+/// تُسجَّل أخطاء الضغط التلقائي اللاحق لتثبيت `WAL` هنا دون إسقاط نتيجة المعاملة الملتزَم بها،
+/// مع عتبات تهدئة (`Retry Cooldown`) تمنع تكرار ترميز اللقطة عند كل كتابة لاحقة أثناء العطل،
+/// وتُمسح تلقائيًا فور نجاح ضغط لاحق أو استدعاء [`super::DurableJobStore::sync_to_disk`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CompactionHealth {
+    /// آخر خطأ وقع أثناء ضغط نقطة التحقّق، أو `None` إذا كان آخر ضغط سليمًا.
+    pub last_error: Option<StoreError>,
+    /// عدد حالات فشل الضغط المتتالية منذ آخر ضغط ناجح.
+    pub consecutive_failures: usize,
+    /// عتبة عدد سجلات `WAL` المطلوبة قبل إعادة محاولة الضغط التلقائي بعد فشل سابق (`0` عند السلامة).
+    pub next_retry_wal_entries: usize,
+    /// عتبة حجم ملف `WAL` بالبايت المطلوبة قبل إعادة محاولة الضغط التلقائي بعد فشل سابق (`0` عند السلامة).
+    pub next_retry_wal_bytes: u64,
+}
+
+impl CompactionHealth {
+    /// يعيد `true` عندما لا يوجد خطأ ضغط معلّق ولم تُسجَّل إخفاقات متتالية.
+    pub const fn is_healthy(&self) -> bool {
+        self.last_error.is_none() && self.consecutive_failures == 0
+    }
+}
+
 /// أخطاء التحقق عند بناء [`WorkerPoolConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
