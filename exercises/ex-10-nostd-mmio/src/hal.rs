@@ -155,7 +155,3 @@ pub fn pulse_reset_with_delay<P: OutputPin, D: DelayNs>(
 ) -> Result<(), P::Error> {
     todo!("نفّذ نبضة إعادة الضبط الزمنية باستخدام DelayNs::delay_ms")
 }
-
-#[cfg(test)]
-#[path = "hal_tests.rs"]
-mod tests;

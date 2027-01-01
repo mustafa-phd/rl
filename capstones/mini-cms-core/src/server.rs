@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use axum::ServiceExt;
@@ -88,4 +89,50 @@ where
         .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
+}
+
+/// Shared end-to-end bootstrap for Mini-CMS server binaries: initializes tracing, loads
+/// [`ServerConfig`], builds the application service via `build_service`, and serves with
+/// `shutdown`.
+pub async fn run_cms_server<BuildFut, BuildFn, ShutdownFut>(
+    build_service: BuildFn,
+    shutdown: ShutdownFut,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    BuildFn: FnOnce(ServerConfig) -> BuildFut,
+    BuildFut: Future<Output = Result<ConcurrencyLimit<Router>, Box<dyn std::error::Error>>>,
+    ShutdownFut: Future<Output = ()> + Send + 'static,
+{
+    init_tracing();
+    let cfg = ServerConfig::from_env();
+    let bind_addr = cfg.bind_addr().to_string();
+    let service = build_service(cfg).await?;
+    serve_cms(&bind_addr, service, shutdown).await
+}
+
+/// Shared regression test helper verifying that a `SIGINT` (`ctrl_c`) registration error does
+/// not trigger immediate shutdown while `SIGTERM` (`terminate`) still completes gracefully.
+pub async fn assert_ctrl_c_error_waits_for_terminate<F, Fut>(shutdown_with: F)
+where
+    F: FnOnce(std::future::Ready<std::io::Result<()>>, tokio::sync::oneshot::Receiver<()>) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let mut shutdown = Box::pin(shutdown_with(
+        std::future::ready(Err(std::io::Error::other("SIGINT unsupported"))),
+        rx,
+    ));
+
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut shutdown).await;
+    assert!(
+        early.is_err(),
+        "ctrl_c registration failure must not trigger immediate server shutdown"
+    );
+
+    let _ = tx.send(());
+    let completed = tokio::time::timeout(Duration::from_millis(200), shutdown).await;
+    assert!(
+        completed.is_ok(),
+        "shutdown must still complete when SIGTERM fires"
+    );
 }

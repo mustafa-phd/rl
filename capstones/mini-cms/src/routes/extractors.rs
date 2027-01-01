@@ -1,14 +1,16 @@
 //! مستخرجات Axum للحالة النمطية التي تفرض التحقق من CSRF المقترن بالجلسة وصلاحيات RBAC
 //! وقت الترجمة (`CsrfActor` و`AuthorizedActor<C>` و`CsrfAuthorizedActor<C>`) — قوالب البدء للمرحلة 5.
 //!
-//! تُعاد تصدير الأساسيات المشتركة ([`ClientSourceIp`] و[`EditScope`] و[`PolicyActor`]
-//! و[`Capability`] وعلامات القدرات الخمس) من [`mini_cms_core::extractors`].
+//! تُعاد تصدير الأغلفة والأساسيات المشتركة من [`mini_cms_core::extractors`] بينما تبقى
+//! عقود الاستخراج الخاصة بالمرحلة 5 معزولة هنا كقوالب `todo!()`.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
-use axum::extract::{FromRef, FromRequest, FromRequestParts, Request};
+use axum::extract::{FromRef, Request};
 use axum::http::request::Parts;
+use mini_cms_core::extractors::{
+    ExtractAuthorizedActor, ExtractCsrfActor, ExtractCsrfAuthorizedActor, ValidateJsonPayload,
+};
 use serde::de::DeserializeOwned;
 
 use crate::auth::{Action, AuthContext, AuthenticatedActor, Role};
@@ -20,10 +22,22 @@ pub use mini_cms_core::extractors::{
     ClientSourceIp, EditScope, PolicyActor,
 };
 
-mod sealed {
-    pub trait Sealed {}
-    impl<C: super::Capability> Sealed for C {}
-}
+/// مستخرج Axum يثبت أن المستدعي يملك ملف تعريف ارتباط جلسة صالحًا وترويسة `x-csrf-token` مطابقة مقترنة بالجلسة.
+pub type CsrfActor = mini_cms_core::extractors::CsrfActor<AuthenticatedActor>;
+
+/// مستخرج Axum يثبت أن المستدعي مصادَق عليه ويحمل القدرة `C`.
+pub type AuthorizedActor<C> = mini_cms_core::extractors::AuthorizedActor<AuthenticatedActor, C>;
+
+/// مستخرج Axum يثبت أن المستدعي مصادَق عليه واجتاز فحص CSRF ويحمل القدرة `C`.
+pub type CsrfAuthorizedActor<C> =
+    mini_cms_core::extractors::CsrfAuthorizedActor<AuthenticatedActor, C>;
+
+/// علامة محلية لمحقّق JSON في قالب البدء (المرحلة 5).
+pub struct StarterJsonValidator;
+
+/// مستخرج طلب JSON يحوّل أخطاء التحقق النطاقية (مثل [`crate::db::Slug`] غير الصالح)
+/// وJSON الفاسد إلى [`CmsError::BadRequest`] (`400 Bad Request`).
+pub type ValidatedJson<T> = mini_cms_core::extractors::ValidatedJson<T, StarterJsonValidator>;
 
 impl PolicyActor for AuthenticatedActor {
     fn can_create_post(&self) -> bool {
@@ -53,27 +67,13 @@ impl PolicyActor for AuthenticatedActor {
     }
 }
 
-/// مستخرج Axum يثبت أن المستدعي يملك ملف تعريف ارتباط جلسة صالحًا وترويسة `x-csrf-token` مطابقة مقترنة بالجلسة.
-#[derive(Debug)]
-pub struct CsrfActor {
-    actor: AuthenticatedActor,
-}
-
-impl CsrfActor {
-    pub fn actor(&self) -> &AuthenticatedActor {
-        &self.actor
-    }
-}
-
-impl<S> FromRequestParts<S> for CsrfActor
+impl<S> ExtractCsrfActor<S> for AuthenticatedActor
 where
     AuthContext: FromRef<S>,
     Arc<CsrfProtector>: FromRef<S>,
     S: Send + Sync,
 {
-    type Rejection = CmsError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn extract_csrf_actor(parts: &mut Parts, state: &S) -> Result<Self, CmsError> {
         let _ = (parts, state);
         todo!(
             "المرحلة 5: استخرج `AuthenticatedActor` وتحقّق من ترويسة `x-csrf-token` المقترنة بالجلسة"
@@ -81,96 +81,43 @@ where
     }
 }
 
-/// مستخرج Axum يثبت أن المستدعي مصادَق عليه ويحمل القدرة `C`.
-#[derive(Debug)]
-pub struct AuthorizedActor<C: sealed::Sealed + Capability> {
-    actor: AuthenticatedActor,
-    projection: C::Projection,
-    _cap: PhantomData<fn() -> C>,
-}
-
-impl<C: sealed::Sealed + Capability> AuthorizedActor<C> {
-    pub fn actor(&self) -> &AuthenticatedActor {
-        &self.actor
-    }
-
-    pub fn projection(&self) -> &C::Projection {
-        &self.projection
-    }
-}
-
-impl<S, C> FromRequestParts<S> for AuthorizedActor<C>
+impl<S> ExtractAuthorizedActor<S> for AuthenticatedActor
 where
     AuthContext: FromRef<S>,
-    C: sealed::Sealed + Capability,
     S: Send + Sync,
 {
-    type Rejection = CmsError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn extract_authorized_actor<C: Capability>(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<(Self, C::Projection), CmsError> {
         let _ = (parts, state);
         todo!("المرحلة 5: استخرج `AuthenticatedActor` وأسقط القدرة عبر `C::project(&actor)`")
     }
 }
 
-/// مستخرج Axum يثبت أن المستدعي مصادَق عليه واجتاز فحص CSRF ويحمل القدرة `C`.
-#[derive(Debug)]
-pub struct CsrfAuthorizedActor<C: sealed::Sealed + Capability> {
-    actor: AuthenticatedActor,
-    projection: C::Projection,
-    _cap: PhantomData<fn() -> C>,
-}
-
-impl<C: sealed::Sealed + Capability> CsrfAuthorizedActor<C> {
-    pub fn actor(&self) -> &AuthenticatedActor {
-        &self.actor
-    }
-
-    pub fn projection(&self) -> &C::Projection {
-        &self.projection
-    }
-}
-
-impl<S, C> FromRequestParts<S> for CsrfAuthorizedActor<C>
+impl<S> ExtractCsrfAuthorizedActor<S> for AuthenticatedActor
 where
     AuthContext: FromRef<S>,
     Arc<CsrfProtector>: FromRef<S>,
-    C: sealed::Sealed + Capability,
     S: Send + Sync,
 {
-    type Rejection = CmsError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+    async fn extract_csrf_authorized_actor<C: Capability>(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<(Self, C::Projection), CmsError> {
         let _ = (parts, state);
         todo!("المرحلة 5: استخرج `CsrfActor` وأسقط القدرة عبر `C::project(csrf_actor.actor())`")
     }
 }
 
-/// مستخرج طلب JSON يحوّل أخطاء التحقق النطاقية (مثل [`crate::db::Slug`] غير الصالح)
-/// وJSON الفاسد إلى [`CmsError::BadRequest`] (`400 Bad Request`).
-#[derive(Debug)]
-pub struct ValidatedJson<T>(T);
-
-impl<T> ValidatedJson<T> {
-    /// يستعير الحمولة المفكّكة المحقَّقة.
-    pub fn get(&self) -> &T {
-        &self.0
-    }
-
-    /// يستهلك المستخرج ويعيد الحمولة المفكّكة المحقَّقة.
-    pub fn into_inner(self) -> T {
-        self.0
-    }
-}
-
-impl<S, T> FromRequest<S> for ValidatedJson<T>
+impl<S> ValidateJsonPayload<S> for StarterJsonValidator
 where
-    T: DeserializeOwned,
     S: Send + Sync,
 {
-    type Rejection = CmsError;
-
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+    async fn extract_validated_json<T: DeserializeOwned>(
+        req: Request,
+        state: &S,
+    ) -> Result<T, CmsError> {
         let _ = (req, state);
         todo!(
             "المرحلة 5: فكّ ترميز متن JSON وحوّل إخفاقات التحقق النطاقية إلى `CmsError::BadRequest`"

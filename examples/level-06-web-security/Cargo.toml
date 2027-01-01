@@ -39,7 +39,7 @@ regex = { workspace = true }
 reqwest = { workspace = true }
 rl-alloc-counter = { workspace = true }
 rl-snippet-harness = { workspace = true }
-rl-test-utils = { workspace = true, features = ["media-fixtures", "zeroize"] }
+rl-test-utils = { workspace = true, features = ["axum", "media-fixtures", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tower = { workspace = true, features = ["limit", "load-shed", "util"] }

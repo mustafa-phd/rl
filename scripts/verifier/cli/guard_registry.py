@@ -86,6 +86,7 @@ from verifier.security_checks import (
     verify_unsafe_code_governance,
     verify_verifier_sealing_and_secret_derives,
 )
+from verifier.rust_audit.clone_window_audit import verify_cross_crate_clone_windows
 from verifier.security_checks.capstone_duplication_guard import verify_capstone_duplication_guard
 from verifier.security_checks.guard_stack_hygiene import verify_guard_stack_hygiene
 from verifier.snapshot import snapshot_is_dir, snapshot_is_file
@@ -214,6 +215,7 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_safe_raw_ptr_write_repo_guard", verify_safe_raw_ptr_write_repo_guard),
     RepoGuardSpec("verify_guard_stack_hygiene", verify_guard_stack_hygiene),
     RepoGuardSpec("verify_capstone_duplication_guard", verify_capstone_duplication_guard, requires_dir="capstones"),
+    RepoGuardSpec("verify_cross_crate_clone_windows", verify_cross_crate_clone_windows),
     RepoGuardSpec("verify_primitive_facade_guard", verify_primitive_facade_guard),
     RepoGuardSpec("verify_primitives_boilerplate_guard", verify_primitives_boilerplate_guard),
     RepoGuardSpec("verify_level06_crate_hygiene", verify_level06_crate_hygiene, levels=frozenset({"level-06"})),

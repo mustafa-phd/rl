@@ -333,6 +333,7 @@ version = "0.1.0"
 dependencies = [
  "ex-guard-kit",
  "rl-alloc-counter",
+ "rl-test-utils",
 ]
 
 [[package]]

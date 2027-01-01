@@ -10,9 +10,10 @@
 
 لهذا صُمِّمت مساحة العمل [`capstones/Cargo.toml`](../Cargo.toml) على ثلاث حزم متكاملة ذات حدود واضحة:
 
-1. **النواة المشتركة (`capstones/mini-cms-core/`):** تملك البنية التحتية غير المرحلية المشتركة بين الحزمتين:
+1. **النواة المشتركة (`capstones/mini-cms-core/`):** تملك البنية التحتية غير المرحلية المشتركة بين الحزمتين بصفتها مصدر الحقيقة الوحيد:
    - الأخطاء والنماذج: تعداد [`CmsError`](../mini-cms-core/src/error.rs) ونماذج النطاق المُتحقَّق منها ([`Slug`](../mini-cms-core/src/models.rs)، `ContentRecord`، `PublicPostView`، `UserAuthRecord`، `UserIdentity`).
-   - نقاط التوسيع والحالة والخادم: السمة [`ContentHook`](../mini-cms-core/src/hooks.rs)، حاوية [`SharedAppState`](../mini-cms-core/src/state.rs)، علامات القدرات المغلقة [`Capability`](../mini-cms-core/src/extractors.rs)، ومساعدات [`routes.rs`](../mini-cms-core/src/routes.rs) و[`server.rs`](../mini-cms-core/src/server.rs).
+   - عقود الويب والمستخلصات: استجابة [`LoginResponse`](../mini-cms-core/src/routes.rs) المحجوبة ودالة `request_id_from_headers` وجدول المسارات الموحّد (`CmsRouteHandlers` و`build_cms_router` و`define_cms_router!`)، مع أغلفة المستخلصات النوعية وعلامات القدرات المغلقة في [`extractors.rs`](../mini-cms-core/src/extractors.rs) ومساعدات اختبار `Axum` المشتركة في `examples/rl-test-utils/src/axum_helpers.rs`.
+   - نقاط التوسيع والحالة وتشغيل الخادم: السمة [`ContentHook`](../mini-cms-core/src/hooks.rs)، حاوية [`SharedAppState`](../mini-cms-core/src/state.rs)، وإعدادات تشغيل الخادم والإيقاف السلس المشتركة (`ServerConfig` و`run_cms_server` في [`server.rs`](../mini-cms-core/src/server.rs)).
 2. **حزمة البداية التعليمية (`capstones/mini-cms/`):** هذا المجلد نفسه؛ تعيد تصدير الأنواع المشتركة من `mini-cms-core` عبر المسارات العامة نفسها حتى تُترجَم جميع ملفات اختبارات التكامل السبعة في [`capstones/mini-cms-tests/`](../mini-cms-tests/) دون تعديل، بينما تبقى تطبيقات المراحل الخمس محصورة بدقة داخل دوال `todo!("Stage N: ...")` دون أي تسريب للحل المرجعي.
 3. **الحل المرجعي الكامل (`capstones/mini-cms-reference/`):** [`capstones/mini-cms-reference/README.md`](../mini-cms-reference/README.md) يعتمد على النواة المشتركة `mini-cms-core` نفسها، ويضم التنفيذ الكامل والمحصّن لجميع المراحل الخمس بحيث تجتاز جميع الاختبارات السبعة للمقارنة والمراجعة بعد المحاولة.
 

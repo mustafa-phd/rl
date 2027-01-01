@@ -152,14 +152,29 @@ pub fn validate_landlock_rel_path(path: &str) -> Result<LandlockRelPath<'_>, Pat
 }
 
 #[cfg(test)]
-pub(crate) fn assert_control_char_path_rejected(forged: &str) {
-    assert_eq!(
-        validate_landlock_rel_path(forged),
-        Err(PathError::ControlChar),
-        "يجب رفض محرف التحكّم أو التمويه البصري في المسار: {forged:?}"
+mod tests {
+    rl_test_utils::define_level10_sandbox_conformance_helpers!(
+        sandbox = super,
+        fixed_str = crate::fixed_buf::FixedStr,
     );
-}
 
-#[cfg(test)]
-#[path = "sandbox_tests.rs"]
-mod tests;
+    #[test]
+    fn seccomp_filter_checks_audit_arch_before_nr_and_defaults_to_kill() {
+        run_seccomp_conformance();
+    }
+
+    #[test]
+    fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
+        let ast = ex_guard_kit::ParsedSource::parse(include_str!("sandbox.rs"))
+            .expect("sandbox.rs must parse cleanly");
+        ast.assert_non_exhaustive("src/sandbox.rs", &["PathError"])
+            .expect("حارس #[non_exhaustive] على PathError");
+        ast.assert_newtype_private("src/sandbox.rs", "LandlockRelPath")
+            .expect("حارس خصوصية الحقل الداخلي في LandlockRelPath");
+        assert_eq!(
+            validate_landlock_rel_path("pub/rlo\u{202E}txt.exe"),
+            Err(PathError::ControlChar)
+        );
+        run_landlock_conformance();
+    }
+}

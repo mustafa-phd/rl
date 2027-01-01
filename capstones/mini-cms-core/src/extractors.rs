@@ -3,11 +3,14 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
+use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
+use serde::de::DeserializeOwned;
 
 use crate::error::CmsError;
 
@@ -202,6 +205,172 @@ impl Capability for CanReadAuditLogs {
 
     fn project<A: PolicyActor>(actor: &A) -> Option<Self::Projection> {
         actor.can_read_audit_logs().then_some(())
+    }
+}
+
+/// Stage-implemented extraction contract for [`CsrfActor`].
+pub trait ExtractCsrfActor<S>: Sized + Send {
+    fn extract_csrf_actor(
+        parts: &mut Parts,
+        state: &S,
+    ) -> impl Future<Output = Result<Self, CmsError>> + Send;
+}
+
+/// Stage-implemented extraction contract for [`AuthorizedActor`].
+pub trait ExtractAuthorizedActor<S>: PolicyActor + Sized + Send {
+    fn extract_authorized_actor<C: Capability>(
+        parts: &mut Parts,
+        state: &S,
+    ) -> impl Future<Output = Result<(Self, C::Projection), CmsError>> + Send;
+}
+
+/// Stage-implemented extraction contract for [`CsrfAuthorizedActor`].
+pub trait ExtractCsrfAuthorizedActor<S>: PolicyActor + Sized + Send {
+    fn extract_csrf_authorized_actor<C: Capability>(
+        parts: &mut Parts,
+        state: &S,
+    ) -> impl Future<Output = Result<(Self, C::Projection), CmsError>> + Send;
+}
+
+/// Stage-implemented JSON boundary extraction contract for [`ValidatedJson`].
+pub trait ValidateJsonPayload<S> {
+    fn extract_validated_json<T: DeserializeOwned>(
+        req: Request,
+        state: &S,
+    ) -> impl Future<Output = Result<T, CmsError>> + Send;
+}
+
+/// Axum extractor proving the caller has a valid session cookie AND a matching
+/// session-bound `x-csrf-token` header.
+#[derive(Debug)]
+pub struct CsrfActor<A> {
+    actor: A,
+}
+
+impl<A> CsrfActor<A> {
+    pub fn actor(&self) -> &A {
+        &self.actor
+    }
+
+    pub fn into_actor(self) -> A {
+        self.actor
+    }
+}
+
+impl<S, A> FromRequestParts<S> for CsrfActor<A>
+where
+    A: ExtractCsrfActor<S>,
+    S: Send + Sync,
+{
+    type Rejection = CmsError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let actor = A::extract_csrf_actor(parts, state).await?;
+        Ok(Self { actor })
+    }
+}
+
+/// Axum extractor proving the caller is authenticated AND holds capability `C`.
+#[derive(Debug)]
+pub struct AuthorizedActor<A, C: Capability> {
+    actor: A,
+    projection: C::Projection,
+    _cap: PhantomData<fn() -> C>,
+}
+
+impl<A, C: Capability> AuthorizedActor<A, C> {
+    pub fn actor(&self) -> &A {
+        &self.actor
+    }
+
+    pub fn projection(&self) -> &C::Projection {
+        &self.projection
+    }
+}
+
+impl<S, A, C> FromRequestParts<S> for AuthorizedActor<A, C>
+where
+    A: ExtractAuthorizedActor<S>,
+    C: Capability,
+    S: Send + Sync,
+{
+    type Rejection = CmsError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (actor, projection) = A::extract_authorized_actor::<C>(parts, state).await?;
+        Ok(Self {
+            actor,
+            projection,
+            _cap: PhantomData,
+        })
+    }
+}
+
+/// Axum extractor proving the caller is authenticated, passed session-bound CSRF verification,
+/// AND holds capability `C`.
+#[derive(Debug)]
+pub struct CsrfAuthorizedActor<A, C: Capability> {
+    actor: A,
+    projection: C::Projection,
+    _cap: PhantomData<fn() -> C>,
+}
+
+impl<A, C: Capability> CsrfAuthorizedActor<A, C> {
+    pub fn actor(&self) -> &A {
+        &self.actor
+    }
+
+    pub fn projection(&self) -> &C::Projection {
+        &self.projection
+    }
+}
+
+impl<S, A, C> FromRequestParts<S> for CsrfAuthorizedActor<A, C>
+where
+    A: ExtractCsrfAuthorizedActor<S>,
+    C: Capability,
+    S: Send + Sync,
+{
+    type Rejection = CmsError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let (actor, projection) = A::extract_csrf_authorized_actor::<C>(parts, state).await?;
+        Ok(Self {
+            actor,
+            projection,
+            _cap: PhantomData,
+        })
+    }
+}
+
+/// JSON request extractor that maps domain deserialization failures and malformed JSON
+/// to [`CmsError::BadRequest`] (`400 Bad Request`).
+#[derive(Debug)]
+pub struct ValidatedJson<T, M = ()>(T, PhantomData<fn() -> M>);
+
+impl<T, M> ValidatedJson<T, M> {
+    /// Borrows the validated deserialized payload.
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+
+    /// Consumes the extractor and returns the validated deserialized payload.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<S, T, M> FromRequest<S> for ValidatedJson<T, M>
+where
+    T: DeserializeOwned,
+    M: ValidateJsonPayload<S>,
+    S: Send + Sync,
+{
+    type Rejection = CmsError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let value = M::extract_validated_json::<T>(req, state).await?;
+        Ok(Self(value, PhantomData))
     }
 }
 
