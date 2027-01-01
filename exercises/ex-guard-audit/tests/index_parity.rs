@@ -334,3 +334,59 @@ fn unified_lexical_scope_shadowing() {
         "Drop impl that only touches a shadowed local must still be flagged"
     );
 }
+
+#[test]
+fn extracts_public_inherent_methods_fallible_ctors_consts_and_types() {
+    let src = r#"
+        pub const DEFAULT_MAX_RULES: usize = 1024;
+        const INTERNAL_LIMIT: usize = 16;
+
+        pub struct Policy { max: usize }
+        pub enum PolicyError { Full }
+
+        impl Policy {
+            pub const MIN_RULES: usize = 1;
+            pub fn try_with_max(max: usize) -> Result<Self, PolicyError> {
+                if max == 0 { return Err(PolicyError::Full); }
+                Ok(Self { max })
+            }
+            pub fn try_register(&mut self, id: usize) -> Result<(), PolicyError> {
+                let _ = (self.max, id);
+                Ok(())
+            }
+            fn private_helper(&self) -> usize { self.max }
+        }
+
+        impl Default for Policy {
+            fn default() -> Self { Self { max: DEFAULT_MAX_RULES } }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            pub const TEST_ONLY: usize = 99;
+            pub struct TestHelper;
+            impl TestHelper {
+                pub fn try_new() -> Option<Self> { Some(Self) }
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse(src).expect("valid Rust source");
+    let idx = ex_guard_audit::extract_symbol_index(&parsed, 0);
+
+    let methods: Vec<&str> = idx
+        .public_inherent_methods()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(methods, vec!["try_with_max", "try_register"]);
+
+    let ctors: Vec<&str> = idx
+        .public_fallible_constructors()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(ctors, vec!["try_with_max"]);
+
+    let consts: Vec<&str> = idx.public_consts().map(|c| c.name.as_str()).collect();
+    assert_eq!(consts, vec!["DEFAULT_MAX_RULES", "MIN_RULES"]);
+
+    assert_eq!(idx.public_types(), vec!["Policy", "PolicyError"]);
+}

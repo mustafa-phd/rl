@@ -52,7 +52,10 @@ from .curriculum_pedagogy import (
 from .details_spacing import verify_details_spacing
 from .index_and_manifest import verify_bibliography_parity, verify_index_and_manifest_parity
 from .lesson_code_block import verify_external_snippet_hygiene, verify_lesson_code_block_governance
-from .lesson_code_invariants import verify_lesson_code_invariants
+from .lesson_code_invariants import (
+    verify_crate_lesson_manifest_coverage,
+    verify_lesson_code_invariants,
+)
 from .lesson_nav_chain import verify_lesson_nav_chain
 from .lesson_readme_backlink import (
     verify_lesson_readme_backlink, verify_upper_lesson_intra_duplication_and_guards,
@@ -531,32 +534,25 @@ MARKDOWN_REPO_RULE_REGISTRY: Tuple[RepoMarkdownRule, ...] = (
 # Shared helper / table submodules under `scripts/verifier/markdown_checks/` delegated by registered rule modules.
 MARKDOWN_HELPER_MODULES: Dict[str, str] = {
     "arabic_glossary_registry": "arabic_term_glossing, arabic_prose_coverage, let_underscore_drop, parity_rules",
+    "crate_lesson_manifest": "lesson_code_invariants",
     "level01_02_pedagogy_tables": "pedagogical_ordering, short_fn_main",
     "level06_appendix_guards": "level06_snippet_security",
     "level10_extra_guardrails": "level10_parity_guardrails",
     "rust_line_delims": "rust_block_length",
+    "rust_public_api_ast": "lesson_code_invariants, public_api_export_parity",
     "snippet_assertion_gate": "snippet_harness_coverage",
     "snippet_replacement_gate": "snippet_harness_coverage",
     "walkthrough_intro_and_single_word": "walkthrough_identifiers",
 }
 
 __all__ = [
-    "MARKDOWN_HELPER_MODULES",
-    "MARKDOWN_REPO_RULE_REGISTRY",
-    "MARKDOWN_RULE_REGISTRY",
-    "MarkdownRule",
-    "MarkdownRuleContext",
-    "RepoMarkdownRule",
-    "dispatch_markdown_rules",
-    "dispatch_repo_markdown_rules",
+    "MARKDOWN_HELPER_MODULES", "MARKDOWN_REPO_RULE_REGISTRY", "MARKDOWN_RULE_REGISTRY",
+    "MarkdownRule", "MarkdownRuleContext", "RepoMarkdownRule",
+    "dispatch_markdown_rules", "dispatch_repo_markdown_rules",
 ]
 
 
-def dispatch_markdown_rules(
-    ctx: MarkdownRuleContext,
-    *,
-    include_block_rules: bool = False,
-) -> None:
+def dispatch_markdown_rules(ctx: MarkdownRuleContext, *, include_block_rules: bool = False) -> None:
     """Execute all declarative Markdown rules matching `ctx`'s document scope."""
     active_scopes = {"common"}
     if include_block_rules:

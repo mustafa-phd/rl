@@ -164,10 +164,14 @@ assert_eq!(run_schedule(42), run_schedule(42));
   - **ساعة النبضات المشتركة (`ttl-store`):** تعيد `sim_kernel.rs` تصدير سمة النبضات الرتيبة `TickClock` (`now(&self) -> u64`) من [`examples/ttl-store/src/clock.rs`](../examples/ttl-store/src/clock.rs) لعزل نبضات المحاكاة الحتمية، بدل الساعة الجدارية القابلة للفشل `Clock`.
 - **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs) (`LogEntry` و`LogPayload` و`PreVoteRequest` و`RequestVote` و`Rpc`).
   - **الانتخاب والنسخ:** يدير [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) `start_pre_vote` و`begin_read_fence`، ويتولى [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) `on_tick` و`handle_rpc`.
-- **الإجماع البيزنطي (`bft_dst`):** يدير [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عنقود `BftCluster` وحدّ `MIN_NODES` وتمرير سقوف الكاشف عبر `try_new` و`try_new_with_detector_limits`.
-- **أنواع رسائل الإجماع البيزنطي:** تفصل [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) أنواع `ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate`.
-  - **كاشف الازدواجية:** يعرّف [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) `EquivocationDetector` (`DEFAULT_MAX_SEEN_VOTES` و`DEFAULT_MAX_EVIDENCES` و`EquivocationEvidence`) ومفتاح `seen_votes` `(View, ReplicaId, Phase)` لتقليم `prune_before_view` بـ `split_off` (`O(log N + K)`).
-  - **حالة النسخة (`replica.rs`):** يعرّف [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) `BftReplica` و`ReplicaBehavior` و`ViewOutcome` و`InlineQcs` و`InlineQcsIntoIter`.
+
+#### وحدات الإجماع البيزنطي (`bft_dst`)
+
+- **إدارة العنقود (`bft_dst.rs`):** يدير [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عنقود `BftCluster` وحدّ `MIN_NODES` وتمرير سقوف الكاشف عبر `try_new` و`try_new_with_detector_limits`.
+- **أنواع رسائل الإجماع (`bft_dst/types.rs`):** تفصل [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) أنواع `ReplicaId` و`View` و`BlockId` و`Phase` و`Proposal` و`Vote` و`QuorumCertificate`.
+- **كاشف الازدواجية (`EquivocationDetector`):** يفرض سقفَي `DEFAULT_MAX_SEEN_VOTES` و`DEFAULT_MAX_EVIDENCES` و`EquivocationEvidence` مع مفتاح `seen_votes` لتقليم `prune_before_view` بـ `split_off` بزمن `O(log N + K)`.
+- **حالة النسخة (`bft_dst/replica.rs`):** تعرّف [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) أنواع `BftReplica` و`ReplicaBehavior` و`ViewOutcome` و`InlineQcs` و`InlineQcsIntoIter`.
+- **التحقّق غير المشروط من `justify_qc`:** عند استدعاء `vote_prepare` تتحقّق النسخة من أي شهادة نصاب مرفقة `justify_qc` بلا شرط قبل فحص `locked_qc`، فتفحص مطابقة العنقود بـ `matches_cluster` ورتابة الجولة وتطابق الكتلة لمنع تمرير شهادة مزوّرة.
 
 ---
 

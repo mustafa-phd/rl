@@ -65,6 +65,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.lesson_code_invariants': (
         'LESSON_CODE_INVARIANTS',
         'LessonCodeInvariant',
+        'verify_crate_lesson_manifest_coverage',
         'verify_lesson_code_invariants',
     ),
     '.snippet_harness_coverage': (
