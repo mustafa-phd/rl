@@ -93,8 +93,6 @@ ALLOWED_UNSAFE_CRATES = frozenset(
         "examples/level-07-unsafe-miri",
         "examples/level-08-performance",
         "examples/level-10-nostd",
-        # Holds the narrow, Miri-verified `UnsafeCell` `SlabStorage` gated by linear `SlotIndex` in `slot_pool`.
-        "examples/level-12-verification",
         # Holds the single audited `unsafe impl GlobalAlloc for CountingAllocator` dev-only harness.
         "examples/rl-alloc-counter",
         # Holds the audited `volatile_zeroize` and `FixedStr`/`FixedAscii` `from_utf8_unchecked` boundary.
