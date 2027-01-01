@@ -15,8 +15,14 @@ import pathlib
 import re
 from typing import List, Optional, Set
 
-from verifier.rust_audit import extract_fn_body
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit,
+    crate_id_for_rs_path,
+    extract_fn_body,
+    is_structural_only_rs_file,
+)
 from verifier.snapshot import (
+    RUST_WORKSPACE_ROOTS,
     snapshot_is_dir,
     snapshot_is_file,
     snapshot_iter_rs_files,
@@ -24,7 +30,7 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
-from .rust_scan_utils import line_number_at, strip_comments_and_cfg_test
+from .rust_scan_utils import strip_comments_and_cfg_test
 
 __all__ = ("verify_bounded_security_maps_guard",)
 
@@ -56,13 +62,51 @@ def _is_test_file_name(name: str) -> bool:
     return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
 
 
-def _has_preceding_len_ceiling(prod_code: str, ident: str, call_offset: int) -> bool:
-    window_start = max(0, call_offset - 600)
-    prefix = prod_code[window_start:call_offset]
-    ceiling_pat = re.compile(
-        rf"\b{re.escape(ident)}\.len\s*\(\s*\)\s*(?:>|>=|<=)\s*[A-Za-z_][A-Za-z0-9_]*\b"
-    )
-    return ceiling_pat.search(prefix) is not None
+def _rs_path_matches_scoped_crates(
+    rel_posix: str,
+    scoped_crates: Optional[Set[str]],
+) -> bool:
+    if scoped_crates is None:
+        return True
+    parts = pathlib.PurePosixPath(rel_posix).parts
+    return any(part in scoped_crates for part in parts)
+
+
+def _check_unbounded_with_capacity_ast(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    scoped_crates: Optional[Set[str]] = None,
+) -> None:
+    """Run AST-level `unbounded_capacity` check across all workspace crates and collection types."""
+    for root_name in RUST_WORKSPACE_ROOTS:
+        root_dir = repo_root / root_name
+        if not snapshot_is_dir(root_dir):
+            continue
+        for rs_path in snapshot_iter_rs_files(root_dir):
+            if _is_test_file_name(rs_path.name):
+                continue
+            rel_posix = snapshot_rel_posix(rs_path, repo_root)
+            if "/tests/" in f"/{rel_posix}" or "/benches/" in f"/{rel_posix}":
+                continue
+            if not _rs_path_matches_scoped_crates(rel_posix, scoped_crates):
+                continue
+            if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_path, repo_root)):
+                continue
+            raw_text = snapshot_read_text(rs_path)
+            if "with_capacity" not in raw_text:
+                continue
+            findings = audit_ast_checks_via_audit(
+                raw_text,
+                ("unbounded_capacity",),
+                skip_cfg_test=True,
+                repo_root=repo_root,
+            )
+            for finding in findings:
+                if finding.get("kind") == "unbounded_with_capacity":
+                    line_no = int(finding.get("line", 1))
+                    detail = str(finding.get("detail", ""))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
 
 
 def _check_level05_jwks_bounds(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -89,23 +133,6 @@ def _check_level05_jwks_bounds(repo_root: pathlib.Path, errors: List[str]) -> No
                 errors.append(
                     f"{_L5_JWKS_REL}:1: bounded-security-maps lint: `build_validated_jwks_map` must check "
                     "`entries.len() > max_keys` before calling `HashMap::with_capacity(entries.len())`"
-                )
-
-    auth_dir = repo_root / _L5_AUTH_DIR_REL
-    if not snapshot_is_dir(auth_dir):
-        return
-    for rs_path in snapshot_iter_rs_files(auth_dir):
-        if _is_test_file_name(rs_path.name):
-            continue
-        prod_code = strip_comments_and_cfg_test(snapshot_read_text(rs_path))
-        rel_posix = snapshot_rel_posix(rs_path, repo_root)
-        for match in _UNTRUSTED_WITH_CAPACITY_RE.finditer(prod_code):
-            ident = match.group(1)
-            if not _has_preceding_len_ceiling(prod_code, ident, match.start()):
-                line_no = line_number_at(prod_code, match.start())
-                errors.append(
-                    f"{rel_posix}:{line_no}: bounded-security-maps lint: untrusted "
-                    f"`HashMap::with_capacity({ident}.len())` must be preceded by an upper ceiling check"
                 )
 
 
@@ -196,7 +223,8 @@ def verify_bounded_security_maps_guard(
     *,
     scoped_crates: Optional[Set[str]] = None,
 ) -> None:
-    """Enforce fail-closed capacity bounds across Level 2 and Level 5 security maps."""
+    """Enforce fail-closed capacity bounds across workspace crates and security maps."""
+    _check_unbounded_with_capacity_ast(repo_root, errors, scoped_crates=scoped_crates)
     if scoped_crates is None or "level-05-web-db" in scoped_crates:
         _check_level05_jwks_bounds(repo_root, errors)
     if scoped_crates is None or "ex-05-web-db" in scoped_crates:

@@ -131,9 +131,9 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "typestate_builder_option", "token_issuer_secret", "invariant_zeroize_guard",
     "app_state_and_order_by", "primitive_policy_enums", "ttl_store_hygiene", "prod_panics",
     "stack_buf_zeroize", "level11_traceparent", "level11_empty_signer", "level11_vault_xor",
-    "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy", "safe_raw_ptr_write",
-    "discarded_audit_log", "anti_golfing", "ebpf_unchecked_data_add", "extern_c_catch_unwind",
-    "transport_typestate",
+    "level11_slsa_gate", "canonical_ed25519_key", "newtype_privacy", "non_clone_secret",
+    "csp_policy", "safe_raw_ptr_write", "discarded_audit_log", "anti_golfing",
+    "ebpf_unchecked_data_add", "extern_c_catch_unwind", "transport_typestate",
 )
 
 
@@ -143,6 +143,7 @@ _RS_ONLY_AST_CHECKS: Tuple[str, ...] = (
     "contains_key_before_insert",
     "generic_zeroize_on_drop",
     "primitives_boilerplate",
+    "unbounded_capacity",
 )
 
 _RS_BATCH_CHECKS: Tuple[str, ...] = (

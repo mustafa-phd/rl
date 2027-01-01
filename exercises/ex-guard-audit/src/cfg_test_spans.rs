@@ -5,19 +5,130 @@ use std::collections::BTreeSet;
 
 use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only};
 use ex_ast_core::shared::{attrs_have_test_fn_attr, item_attrs as item_attrs_slice};
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, File, ImplItem, Item, TraitItem};
+use syn::{Attribute, File, ImplItem, Item, Meta, Token, TraitItem};
+
+fn parse_cfg_attr_args(attr: &Attribute) -> Option<(Meta, Vec<Meta>)> {
+    if !attr.path().is_ident("cfg_attr") {
+        return None;
+    }
+    attr.parse_args_with(|input: syn::parse::ParseStream<'_>| {
+        let pred = input.parse::<Meta>()?;
+        let mut metas = Vec::new();
+        while input.peek(Token![,]) {
+            let _ = input.parse::<Token![,]>()?;
+            if input.is_empty() {
+                break;
+            }
+            metas.push(input.parse::<Meta>()?);
+        }
+        Ok((pred, metas))
+    })
+    .ok()
+}
+
+fn cfg_pred_mentions_test(pred: &Meta) -> bool {
+    match pred {
+        Meta::Path(p) => p.is_ident("test"),
+        Meta::List(ml)
+            if ml.path.is_ident("all") || ml.path.is_ident("any") || ml.path.is_ident("not") =>
+        {
+            let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            nested.iter().any(cfg_pred_mentions_test)
+        }
+        _ => false,
+    }
+}
+
+fn cfg_pred_is_unconditionally_true(pred: &Meta) -> bool {
+    let Meta::List(ml) = pred else {
+        return false;
+    };
+    let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) else {
+        return false;
+    };
+    if ml.path.is_ident("all") {
+        nested.iter().all(cfg_pred_is_unconditionally_true)
+    } else if ml.path.is_ident("any") {
+        nested.iter().any(cfg_pred_is_unconditionally_true)
+    } else if ml.path.is_ident("not") {
+        nested.len() == 1
+            && matches!(&nested[0], Meta::List(inner) if inner.path.is_ident("any") && inner.tokens.is_empty())
+    } else {
+        false
+    }
+}
+
+fn meta_is_test_attr(meta: &Meta) -> bool {
+    if meta
+        .path()
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "test")
+    {
+        return true;
+    }
+    if meta.path().is_ident("cfg")
+        && let Meta::List(ml) = meta
+        && let Ok(pred) = ml.parse_args::<Meta>()
+    {
+        return cfg_pred_mentions_test(&pred);
+    }
+    if meta.path().is_ident("cfg_attr")
+        && let Meta::List(ml) = meta
+        && let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+    {
+        let mut iter = nested.iter();
+        if let Some(pred) = iter.next() {
+            return cfg_pred_mentions_test(pred) || iter.any(meta_is_test_attr);
+        }
+    }
+    false
+}
+
+fn meta_is_unconditional_test_attr(meta: &Meta) -> bool {
+    if meta
+        .path()
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "test")
+    {
+        return true;
+    }
+    if meta.path().is_ident("cfg_attr")
+        && let Meta::List(ml) = meta
+        && let Ok(nested) = ml.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+    {
+        let mut iter = nested.iter();
+        if let Some(pred) = iter.next() {
+            return cfg_pred_is_unconditionally_true(pred)
+                && iter.any(meta_is_unconditional_test_attr);
+        }
+    }
+    false
+}
+
+fn attrs_is_unconditional_cfg_attr_test(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        parse_cfg_attr_args(attr).is_some_and(|(pred, metas)| {
+            cfg_pred_is_unconditionally_true(&pred)
+                && metas.iter().any(meta_is_unconditional_test_attr)
+        })
+    })
+}
 
 fn attrs_have_any_test_or_cfg_test(attrs: &[Attribute]) -> bool {
     attrs_is_test_only(attrs)
         || attrs_have_test_fn_attr(attrs)
         || attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg_attr")
-                && attr.meta.require_list().is_ok_and(|list| {
-                    let s = list.tokens.to_string();
-                    s.contains("test")
-                })
+            parse_cfg_attr_args(attr).is_some_and(|(pred, metas)| {
+                cfg_pred_mentions_test(&pred) || metas.iter().any(meta_is_test_attr)
+            })
         })
 }
 
@@ -87,7 +198,7 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
     impl<'ast> Visit<'ast> for CfgTestSpanCollector<'_> {
         fn visit_item(&mut self, item: &'ast Item) {
             let attrs = item_attrs_slice(item);
-            let is_test = attrs_is_test_only(attrs);
+            let is_test = attrs_is_test_only(attrs) || attrs_is_unconditional_cfg_attr_test(attrs);
             if attrs_have_any_test_or_cfg_test(attrs) {
                 self.has_test_attr = true;
             }
@@ -114,7 +225,8 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
                 ImplItem::Macro(m) => &m.attrs,
                 _ => &[],
             };
-            let is_test = attrs_is_test_only(ii_attrs);
+            let is_test =
+                attrs_is_test_only(ii_attrs) || attrs_is_unconditional_cfg_attr_test(ii_attrs);
             if attrs_have_any_test_or_cfg_test(ii_attrs) {
                 self.has_test_attr = true;
             }
@@ -133,7 +245,8 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
                 TraitItem::Macro(m) => &m.attrs,
                 _ => &[],
             };
-            let is_test = attrs_is_test_only(ti_attrs);
+            let is_test =
+                attrs_is_test_only(ti_attrs) || attrs_is_unconditional_cfg_attr_test(ti_attrs);
             if attrs_have_any_test_or_cfg_test(ti_attrs) {
                 self.has_test_attr = true;
             }
@@ -147,7 +260,8 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
 
     let char_line_starts = compute_char_line_starts(raw_src);
     let total_chars = raw_src.chars().count();
-    let file_is_test = attrs_is_test_only(&file.attrs);
+    let file_is_test =
+        attrs_is_test_only(&file.attrs) || attrs_is_unconditional_cfg_attr_test(&file.attrs);
     let file_has_test_attr = attrs_have_any_test_or_cfg_test(&file.attrs);
     if file_is_test || attrs_has_cfg_ident(&file.attrs, "kani") {
         let spans = if total_chars > 0 {

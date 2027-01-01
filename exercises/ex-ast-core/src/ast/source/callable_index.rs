@@ -114,8 +114,9 @@ impl CallableRef<'_> {
         match self.kind {
             CallableKind::FreeFn => !self.is_public,
             CallableKind::InherentMethod => !self.is_public && self.owner.is_some(),
-            CallableKind::TraitImplMethod => true,
-            CallableKind::TraitDefaultMethod | CallableKind::NestedFn => false,
+            CallableKind::TraitImplMethod
+            | CallableKind::TraitDefaultMethod
+            | CallableKind::NestedFn => true,
         }
     }
 }

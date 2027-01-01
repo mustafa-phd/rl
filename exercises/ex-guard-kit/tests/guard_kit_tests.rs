@@ -483,10 +483,46 @@ fn check_bound_closure_and_spectre_mask_dataflow_hardening() {
 }
 
 #[cfg(feature = "taint")]
+fn check_nested_macro_and_wrapped_closure_reachability() {
+    use ex_guard_kit::{ParsedSource, count_reachable_calls_in_source};
+
+    let nested_macro_src = r#"
+    pub fn entry() {
+        outer_macro!(inner_macro!(target_sink()));
+    }
+    "#;
+    let parsed_macro = ParsedSource::parse(nested_macro_src).expect("parse nested macro sample");
+    let entry_macro = parsed_macro.fn_body("entry").expect("entry body");
+    assert_eq!(
+        count_reachable_calls_in_source(&parsed_macro, &entry_macro, "target_sink"),
+        1,
+        "count_reachable_calls_in_source must count depth-2 ReachableEvent::Macro calls"
+    );
+
+    let closures_src = r#"
+    pub fn entry() {
+        let local_cb = || { target_sink(); };
+        local_cb();
+        let boxed_cb = Box::new(|| { target_sink(); });
+        boxed_cb();
+        let _never_called = || { target_sink(); };
+    }
+    "#;
+    let parsed_closures = ParsedSource::parse(closures_src).expect("parse closures sample");
+    let entry_closures = parsed_closures.fn_body("entry").expect("entry body");
+    assert_eq!(
+        count_reachable_calls_in_source(&parsed_closures, &entry_closures, "target_sink"),
+        2,
+        "invoked local and wrapped closures must be counted while uncalled closures are skipped"
+    );
+}
+
+#[cfg(feature = "taint")]
 fn check_reachability_and_loop_early_exit_hardening() {
     check_reachable_private_helper_bodies_hardening();
     check_loop_early_exit_dfs_hardening();
     check_bound_closure_and_spectre_mask_dataflow_hardening();
+    check_nested_macro_and_wrapped_closure_reachability();
 }
 
 fn main() {

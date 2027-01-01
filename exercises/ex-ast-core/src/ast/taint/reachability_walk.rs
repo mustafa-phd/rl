@@ -11,9 +11,8 @@
 
 use std::collections::HashSet;
 
-use syn::{Block, Expr, ExprClosure, Item, Pat, Stmt};
+use syn::{Block, Expr, ExprClosure, Item, Stmt};
 
-use super::super::aliases::ident_eq;
 use super::super::collect_pat_idents;
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::const_eval::{
@@ -23,6 +22,7 @@ use super::const_eval::{
 };
 use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
+use super::reachability_closures::{ClosureFrame, ClosureParent};
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
     LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
@@ -39,159 +39,6 @@ pub enum ReachableEvent<'ast> {
     Expr(&'ast Expr),
     Stmt(&'ast Stmt),
     Macro(&'ast syn::Macro),
-}
-
-struct ClosureParent<'a> {
-    parent: Option<&'a ClosureParent<'a>>,
-    bindings: &'a [(String, Option<&'a ExprClosure>)],
-}
-
-impl<'a> ClosureParent<'a> {
-    fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.parent.is_none_or(Self::is_empty)
-    }
-
-    fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<&'a ExprClosure>> {
-        if let Some((_, closure)) = self
-            .bindings
-            .iter()
-            .rev()
-            .find(|(name, _)| ident_eq(ident, name))
-        {
-            return Some(*closure);
-        }
-        self.parent.and_then(|p| p.lookup(ident))
-    }
-}
-
-struct ClosureFrame<'p, 'ast> {
-    parent: Option<&'p ClosureParent<'p>>,
-    bindings: Vec<(String, Option<&'ast ExprClosure>)>,
-    scope_mark: usize,
-}
-
-impl<'p, 'ast> ClosureFrame<'p, 'ast> {
-    fn new(parent: Option<&'p ClosureParent<'p>>) -> Self {
-        Self {
-            parent,
-            bindings: Vec::new(),
-            scope_mark: 0,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.parent.is_none_or(ClosureParent::is_empty)
-    }
-
-    fn lookup_closure(&self, ident: &proc_macro2::Ident) -> Option<&'ast ExprClosure>
-    where
-        'p: 'ast,
-    {
-        if let Some((_, closure)) = self
-            .bindings
-            .iter()
-            .rev()
-            .find(|(name, _)| ident_eq(ident, name))
-        {
-            return *closure;
-        }
-        self.parent.and_then(|p| p.lookup(ident)).flatten()
-    }
-
-    fn resolve_bound_closure(&self, mut expr: &'ast Expr) -> Option<&'ast ExprClosure>
-    where
-        'p: 'ast,
-    {
-        loop {
-            match unwrap_expr_and_single_tail_block(expr) {
-                Expr::Closure(closure) => return Some(closure),
-                Expr::Reference(er) => expr = &er.expr,
-                Expr::Path(ep) if ep.qself.is_none() => {
-                    return ep.path.get_ident().and_then(|id| self.lookup_closure(id));
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    fn shadow_pat_closures(&mut self, pat: &Pat) {
-        if self.is_empty() {
-            return;
-        }
-        let mut names = Vec::new();
-        collect_pat_idents(pat, &mut names);
-        for name in names {
-            self.bindings.push((name, None));
-        }
-    }
-
-    fn bind_pat_closures(&mut self, pat: &Pat, init: Option<&'ast Expr>)
-    where
-        'p: 'ast,
-    {
-        match pat {
-            Pat::Type(pt) => self.bind_pat_closures(&pt.pat, init),
-            Pat::Paren(pp) => self.bind_pat_closures(&pp.pat, init),
-            Pat::Reference(pr) => self.bind_pat_closures(&pr.pat, init),
-            Pat::Ident(pi) => {
-                let bound = init.and_then(|e| self.resolve_bound_closure(e));
-                if bound.is_some() || !self.is_empty() {
-                    let name = crate::shared::ident_to_owned(&pi.ident);
-                    self.bindings.push((name, bound));
-                }
-                if let Some((_, subpat)) = &pi.subpat {
-                    self.shadow_pat_closures(subpat);
-                }
-            }
-            Pat::Tuple(pt) => {
-                if let Some(Expr::Tuple(et)) = init.map(unwrap_expr_and_single_tail_block) {
-                    for (idx, elem_pat) in pt.elems.iter().enumerate() {
-                        self.bind_pat_closures(elem_pat, et.elems.get(idx));
-                    }
-                } else {
-                    self.shadow_pat_closures(pat);
-                }
-            }
-            _ => self.shadow_pat_closures(pat),
-        }
-    }
-
-    fn assign_closure(&mut self, lhs: &Expr, rhs: &'ast Expr)
-    where
-        'p: 'ast,
-    {
-        let Expr::Path(ep) = unwrap_expr_and_single_tail_block(lhs) else {
-            return;
-        };
-        if ep.qself.is_some() {
-            return;
-        }
-        let Some(ident) = ep.path.get_ident() else {
-            return;
-        };
-        let bound = self.resolve_bound_closure(rhs);
-        if bound.is_none() && self.is_empty() {
-            return;
-        }
-        if let Some(idx) = self
-            .bindings
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, (name, _))| ident_eq(ident, name))
-            .map(|(idx, _)| idx)
-        {
-            if idx >= self.scope_mark || bound.is_some() {
-                self.bindings[idx].1 = bound;
-            } else {
-                self.bindings
-                    .push((crate::shared::ident_to_owned(ident), None));
-            }
-        } else if bound.is_some() || !self.is_empty() {
-            self.bindings
-                .push((crate::shared::ident_to_owned(ident), bound));
-        }
-    }
 }
 
 struct WalkShared {

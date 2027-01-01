@@ -14,6 +14,7 @@ mod non_volatile_ptr_receiver;
 mod non_volatile_write;
 mod provenance;
 mod reachability;
+mod reachability_closures;
 mod reachability_helpers;
 mod reachability_loops;
 mod reachability_walk;

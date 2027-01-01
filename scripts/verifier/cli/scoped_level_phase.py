@@ -16,6 +16,7 @@ from verifier.core import (
     LEVEL_DIR_NUM_RE,
     Stats,
     normalize_level_prefixes,
+    parse_workspace_members,
     rustc_worker_count,
 )
 from verifier.exercise_checks import (
@@ -48,6 +49,7 @@ from verifier.snapshot import (
     snapshot_iter_rs_entries,
     snapshot_iterdir,
     snapshot_read_text,
+    snapshot_rel_posix,
 )
 
 from .guard_registry import REPO_GUARD_BY_NAME, run_scoped_registered_guards
@@ -64,18 +66,31 @@ def _matching_exercise_crate_dirs(
     repo_root: pathlib.Path,
     only_levels: Optional[Set[str]],
 ) -> List[pathlib.Path]:
-    """Return `exercises/ex-XX-*` directories matching `only_levels`."""
+    """Return `exercises/` workspace member directories (including nested crates) matching `only_levels`."""
     exercises_dir = repo_root / "exercises"
     if not only_levels or not snapshot_is_dir(exercises_dir):
         return []
     norm_levels = normalize_level_prefixes(only_levels)
+    ws_manifest = exercises_dir / "Cargo.toml"
+    members = parse_workspace_members(ws_manifest) if snapshot_is_file(ws_manifest) else []
+    candidate_dirs = (
+        [exercises_dir / member for member in members]
+        if members
+        else list(snapshot_iterdir(exercises_dir))
+    )
     matched: List[pathlib.Path] = []
-    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
-        if not snapshot_is_dir(crate_dir):
+    seen: Set[pathlib.Path] = set()
+    for crate_dir in sorted(candidate_dirs):
+        if crate_dir in seen or not snapshot_is_dir(crate_dir):
             continue
-        m = EX_CRATE_LEVEL_RE.match(crate_dir.name)
-        if m and f"level-{int(m.group(1)):02d}" in norm_levels:
-            matched.append(crate_dir)
+        rel_posix = snapshot_rel_posix(crate_dir, exercises_dir)
+        rel_parts = pathlib.PurePosixPath(rel_posix).parts if rel_posix else (crate_dir.name,)
+        for part in rel_parts:
+            m = EX_CRATE_LEVEL_RE.match(part)
+            if m and f"level-{int(m.group(1)):02d}" in norm_levels:
+                matched.append(crate_dir)
+                seen.add(crate_dir)
+                break
     return matched
 
 

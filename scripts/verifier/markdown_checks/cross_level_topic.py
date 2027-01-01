@@ -101,7 +101,7 @@ def _derive_prose_stems(pattern: re.Pattern[str]) -> Optional[Tuple[str, ...]]:
         try:
             parsed = _re_parser.parse(pattern.pattern, pattern.flags)
             stems = _extract_node_stems(parsed)
-        except Exception:
+        except re.error:
             stems = None
     _DERIVED_TOPIC_STEMS_CACHE[key] = stems
     return stems

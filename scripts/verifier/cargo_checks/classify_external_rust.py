@@ -320,7 +320,7 @@ def resolve_examples_workspace_externs(
     harness_lock_mtime = harness_lockfile.stat().st_mtime_ns if snapshot_is_file(harness_lockfile) else 0
     pkg_key = tuple(sorted(packages)) if packages is not None else None
     feat_key = tuple(sorted(harness_features)) if harness_features is not None else None
-    cache_key = (str(manifest), lock_mtime ^ harness_lock_mtime, bool(need_rlib), pkg_key, feat_key)
+    cache_key = (str(manifest), (lock_mtime, harness_lock_mtime), bool(need_rlib), pkg_key, feat_key)
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
