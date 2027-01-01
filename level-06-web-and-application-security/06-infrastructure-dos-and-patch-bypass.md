@@ -574,6 +574,7 @@ assert!(!is_ca_authorized("letsencrypt.org", &[(0x80, "unknownext", "1")]));
 
 - **عزل خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`) ([`blocking.rs`](../capstones/mini-cms/src/blocking.rs)):** يغلّف `BoundedBlockingExecutor` حقل `Arc<Semaphore>` خاصًا وينقل `OwnedSemaphorePermit` إلى داخل `spawn_blocking` ليبقى التصريح محجوزًا حتى انتهاء العمل ولو أُلغي الطلب الخارجي.
 - **إسقاطات أقل صلاحية ([`models.rs`](../capstones/mini-cms-core/src/models.rs)):** يعرض `PublicPostView` و`PublicPostLookup` أعمدة القراءة العامة فقط دون `password_hash`، بينما يُحصَر `UserAuthRecord` في الدخول مع حجب `Debug`، وتُكمِل `UserIdentity` و`Slug` و`SlugLookup` و`ContentKind` و`ContentStatus` و`ContentRecord` و`RevisionRecord` و`MediaRecord` و`AuditLogRecord` و`StackEtag` (`ETAG_STACK_CAPACITY`) عقود المجال.
+- **حدود الاستعلام المقيّدة ([`query_limit.rs`](../capstones/mini-cms-core/src/query_limit.rs)):** يمنع النوع `QueryLimit` الاستعلامات غير المحدودة عبر التحقق من أن حجم الصفحة يقع ضمن `1..=MAX` قبل ربط جملة `LIMIT`.
 - **القدرات النوعية ([`extractors.rs`](../capstones/mini-cms-core/src/extractors.rs) و[`routes/extractors.rs`](../capstones/mini-cms/src/routes/extractors.rs)):** تُسقِط `CanEditPost` (`EditScope`) و`CanCreatePost` و`CanPublishPost` و`CanUploadMedia` و`CanReadAuditLogs` فوق `PolicyActor` و`ClientSourceIp` و`RateLimitSink` التفويضَ إلى أنواع، مع `ValidatedJson` و`AuthorizedActor` و`CsrfActor` و`CsrfAuthorizedActor`.
 
 #### ب) ترويسات الأمان والتوافر وحماية المسارات

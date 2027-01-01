@@ -2,7 +2,7 @@
 
 use crate::db::CmsStore;
 use crate::db::models::{
-    ContentKind, ContentRecord, PublicPostLookup, RevisionRecord, Slug, SlugLookup,
+    ContentKind, ContentRecord, PublicPostLookup, QueryLimit, RevisionRecord, Slug, SlugLookup,
 };
 use crate::error::CmsError;
 use crate::templates::PostSummaryItem;
@@ -83,10 +83,18 @@ impl CmsStore {
         todo!("المرحلة 1: استعلم عن سجل المحتوى في `contents` عبر المعرّف")
     }
 
-    /// يعرض جميع المراجعات غير القابلة للتعديل لعنصر محتوى مرتّبة من الأقدم إلى الأحدث.
-    pub async fn list_revisions(&self, content_id: &str) -> Result<Vec<RevisionRecord>, CmsError> {
-        let _ = content_id;
-        todo!("المرحلة 1: استرجع قائمة المراجعات الخاصة بـ `content_id` مرتّبة تصاعديًا")
+    /// يعرض صفحة محدودة من المراجعات غير القابلة للتعديل لعنصر محتوى مرتّبة من الأقدم إلى الأحدث
+    /// عبر حدّ صفوف محقَّق (`QueryLimit<200>`) ومؤشر مفتاح اختياري (`after_rowid`).
+    pub async fn list_revisions(
+        &self,
+        content_id: &str,
+        limit: QueryLimit<200>,
+        after_rowid: Option<i64>,
+    ) -> Result<Vec<RevisionRecord>, CmsError> {
+        let _ = (content_id, limit, after_rowid);
+        todo!(
+            "المرحلة 1: استرجع صفحة محدودة من مراجعات `content_id` عبر `(?2 IS NULL OR rowid > ?2)` و`LIMIT ?3`"
+        )
     }
 
     /// يجلب أحدث مراجعة لعنصر محتوى.

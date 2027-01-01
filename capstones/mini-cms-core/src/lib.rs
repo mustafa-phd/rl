@@ -14,6 +14,7 @@ pub mod error;
 pub mod extractors;
 pub mod hooks;
 pub mod models;
+pub mod query_limit;
 pub mod routes;
 pub mod server;
 pub mod state;

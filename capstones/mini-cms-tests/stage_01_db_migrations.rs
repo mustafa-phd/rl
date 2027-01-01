@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use mini_cms::db::{CmsStore, ContentKind, ContentStatus, Slug, SlugLookup};
+use mini_cms::db::{CmsStore, ContentKind, ContentStatus, QueryLimit, Slug, SlugLookup};
 use mini_cms::error::CmsError;
 use tempfile::tempdir;
 
@@ -189,7 +189,10 @@ async fn append_only_revisions_optimistic_locking_and_rollback() {
         })
     ));
 
-    let revisions = store.list_revisions(draft.id()).await.unwrap();
+    let revisions = store
+        .list_revisions(draft.id(), QueryLimit::try_new(200).unwrap(), None)
+        .await
+        .unwrap();
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[0].id, rev1.id);
     assert_eq!(revisions[1].id, rev2.id);
@@ -268,6 +271,67 @@ async fn slug_rename_records_301_redirect_and_rejects_sql_injection() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn list_revisions_enforces_query_limit_and_keyset_pagination() {
+    assert!(matches!(
+        QueryLimit::<200>::try_new(0),
+        Err(CmsError::BadRequest(_))
+    ));
+    assert!(matches!(
+        QueryLimit::<200>::try_new(201),
+        Err(CmsError::BadRequest(_))
+    ));
+
+    let store = CmsStore::open_in_memory().await.unwrap();
+    let (draft, rev1) = store
+        .create_draft(
+            ContentKind::Post,
+            Slug::try_new("paginated-revisions").unwrap(),
+            "author-1",
+            "Rev 1",
+            "Body 1",
+        )
+        .await
+        .unwrap();
+    let (v2, rev2) = store
+        .append_revision(draft.id(), "author-1", "Rev 2", "Body 2", 1, None)
+        .await
+        .unwrap();
+    let (_v3, rev3) = store
+        .append_revision(
+            draft.id(),
+            "author-1",
+            "Rev 3",
+            "Body 3",
+            v2.version(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let page_size = QueryLimit::<200>::try_new(2).unwrap();
+    let page1 = store
+        .list_revisions(draft.id(), page_size, None)
+        .await
+        .unwrap();
+    assert_eq!(page1.len(), 2);
+    assert_eq!(page1[0].id, rev1.id);
+    assert_eq!(page1[1].id, rev2.id);
+
+    let page2 = store
+        .list_revisions(draft.id(), page_size, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2[0].id, rev3.id);
+
+    let empty = store
+        .list_revisions(draft.id(), page_size, Some(3))
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
 }
 
 #[test]

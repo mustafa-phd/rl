@@ -140,6 +140,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.bounded_security_maps': ('verify_bounded_security_maps_guard',),
     '.csp_policy_guard': ('verify_csp_policy_guard',),
     '.encapsulation_and_ctor_guard': ('verify_encapsulation_and_ctor_guard',),
+    '.capstone_safety_guard': ('verify_capstone_safety_guard',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(
