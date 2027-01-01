@@ -55,17 +55,18 @@ fn l121_extracted_proptest_and_model_snippets_preserve_invariants() {
         Err(l121_checked_decoded_len::RleDecodeError::OutputTooLarge)
     );
 
+    use l121_verify_trace::Op;
     assert_eq!(
         l121_verify_trace::verify_trace::<3>(&[
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(4),
-            None,
-            Some(5),
-            None,
-            None,
-            None,
+            Op::Push(1),
+            Op::Push(2),
+            Op::Push(3),
+            Op::Push(4),
+            Op::Pop,
+            Op::Push(5),
+            Op::Pop,
+            Op::Pop,
+            Op::Pop,
         ]),
         ()
     );
@@ -155,11 +156,21 @@ fn l124_extracted_invariant_design_snippets_enforce_privacy_and_pure_transitions
     );
 
     l124_quota_state::run();
-    let mut q = l124_quota_state::QuotaState::new(100);
-    assert_eq!(q.request(40), l124_quota_state::Effect::Allow(60));
-    assert_eq!(q.request(60), l124_quota_state::Effect::Allow(0));
-    assert_eq!(q.request(1), l124_quota_state::Effect::Reject);
-    assert_eq!(q.request(u32::MAX), l124_quota_state::Effect::Reject);
+    let mut q = l124_quota_state::core_quota::QuotaState::new(100);
+    assert_eq!(q.bounds(), (0, 100));
+    assert_eq!(
+        q.request(40),
+        l124_quota_state::core_quota::Effect::Allow(60)
+    );
+    assert_eq!(
+        q.request(60),
+        l124_quota_state::core_quota::Effect::Allow(0)
+    );
+    assert_eq!(q.request(1), l124_quota_state::core_quota::Effect::Reject);
+    assert_eq!(
+        q.request(u32::MAX),
+        l124_quota_state::core_quota::Effect::Reject
+    );
 
     l124_closed_interval::run();
     let iv = l124_closed_interval::interval::ClosedInterval::new(10, 25).expect("valid interval");
@@ -357,11 +368,6 @@ fn l12_companion_crate_parity_and_expanded_verification_snippets() {
     assert_eq!(bank.capacity(), 4);
     assert_eq!(l124_bank_slot::parse_slot(2, 4), Some(2));
     assert_eq!(l124_bank_slot::parse_slot(4, 4), None);
-    l124_core_quota::run();
-    assert_eq!(
-        l124_core_quota::core_quota::QuotaState::new(50).bounds(),
-        (0, 50)
-    );
     let pending = l125_order_state::capstone_gate::Order::new(7, 250);
     assert_eq!((pending.seq(), pending.amt()), (7, 250));
 

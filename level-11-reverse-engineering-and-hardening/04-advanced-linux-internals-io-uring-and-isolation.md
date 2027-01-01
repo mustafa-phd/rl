@@ -69,13 +69,13 @@ fn main() {
 | **آلية التنفيذ** | النواة تُعلم بالجاهزية ثم يستدعي التطبيق `read`/`write` | التطبيق يُسلّم الطلب والمخزن في `SQ` والنواة تعيد النتيجة في `CQ` |
 | **ملفات القرص (`Disk I/O`)** | `epoll_ctl` يرفض الملفات العادية بـ `EPERM` (تعتمد على Thread Pool) | غير متزامن حقيقي للملفات والمقابس معًا عبر `SQ`/`CQ` |
 | **ملكية المخزن (`Buffer`)** | مرجع مستعار `&mut [u8]` يكفي | **نقل الملكية (`Ownership-Passing`) إلزامي** |
-| **إلغاء `Future::drop`** | آمن فوريًا لعدم وجود كتابة خلفية | مع مرجع مستعار يسبّب **`Use-After-Free`** فوريًا! |
+| **إسقاط `Future` ملغى (`Drop::drop`)** | آمن فوريًا لعدم وجود كتابة خلفية | مع مرجع مستعار يسبّب **`Use-After-Free`** فوريًا! |
 
 **لماذا يصبح نقل الملكية شرطًا للسلامة في `io_uring`؟** يكتب التطبيق أوصاف `SQE` في `SQ` ويُعلم النواة بدفعة واحدة عبر `io_uring_enter`، فتكتب النواة في الخلفية وتُعيد النتائج (`CQE`) في `CQ` بصفر استدعاءات نظام؛ لذا يمنع `Ownership-Passing` تحرير المخزن قبل الإتمام.
 
 ---
 
-## 2. لماذا يسبّب `Future::drop` ثغرة الاستخدام بعد التحرير (`UAF`) وكيف تحلّها `tokio-uring`؟
+## 2. لماذا يسبّب إسقاط `Future` ملغى (`Drop::drop`) ثغرة الاستخدام بعد التحرير (`UAF`) وكيف تحلّها `tokio-uring`؟
 
 **المشكلة:** إذا أُلغي `Future` في `io_uring` (بسبب `timeout` أو `select!`) وحُرّر مخزن مكدس `&mut [u8]`، تواصل النواة الكتابة عبر `DMA` في ذاكرة محرّرة (`Use-After-Free`).
 
@@ -145,14 +145,14 @@ fn read_with_uring() -> std::io::Result<()> {
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum QuotaError {
+enum MemoryQuotaError {
     MemoryLimitExceeded,
 }
 
-fn check_quota(used: u64, delta: u64, limit: u64) -> Result<u64, QuotaError> {
+fn check_quota(used: u64, delta: u64, limit: u64) -> Result<u64, MemoryQuotaError> {
     used.checked_add(delta)
         .filter(|&total| total <= limit)
-        .ok_or(QuotaError::MemoryLimitExceeded)
+        .ok_or(MemoryQuotaError::MemoryLimitExceeded)
 }
 
 let ok = check_quota(8192, 1024, 65_536);
@@ -161,7 +161,7 @@ println!("ok={ok:?} | overflow={overflow:?}");
 // ok=Ok(9216) | overflow=Err(MemoryLimitExceeded)
 ```
 
-**كيف تمنع `checked_add` و`filter` التجاوز والفيضان؟** يوقف `checked_add(delta)` التفاف `u64::MAX`، ويتحقّق `filter(|&total| total <= limit)` من السقف قبل تحويل الفشل بـ `ok_or(QuotaError::MemoryLimitExceeded)` (المقابل لـ `ENOMEM`) إلى خطأ نطاق واضح دون تعديل الحالة.
+**كيف تمنع `checked_add` و`filter` التجاوز والفيضان؟** يوقف `checked_add(delta)` التفاف `u64::MAX`، ويتحقّق `filter(|&total| total <= limit)` من السقف قبل تحويل الفشل بـ `ok_or(MemoryQuotaError::MemoryLimitExceeded)` (المقابل لـ `ENOMEM`) إلى خطأ نطاق واضح دون تعديل الحالة.
 
 ---
 

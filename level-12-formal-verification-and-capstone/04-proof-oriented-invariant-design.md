@@ -168,87 +168,63 @@ assert!(gate.verify(gate::Handshaking, &[0x5A; 16]).is_err()); // رفض الو�
 
 **التشبيه:** يشبه ذلك الفصل بين القاضي الذي يحكم استنادًا إلى ملف القضية فقط (**النواة الوظيفية — `Functional Core`**) وبين كاتب الضبط الذي يرسل الإشعارات ويوثّق السجلات (**الغلاف التنفيذي — `Imperative Shell`**). **حدود التشبيه:** يضمن هذا الفصل برهنة النواة بسرعة، لكن الغلاف التنفيذي ما يزال يحتاج اختبارات تكامل للشبكة والقرص.
 
-نبدأ ببناء **النواة الوظيفية النقية** `QuotaState` التي تحرس الثابت `used <= limit` وتُرجع قرارًا صرفًا (`Effect`) بلا أي I/O:
+تجمع الشيفرة التالية **النواة الوظيفية النقية (`mod core_quota`)** التي تغلق `used` و`limit` وتحرس الثابت `used <= limit` بـ `checked_add` لتُعيد قرارًا صرفًا (`Effect`) بلا أي I/O، مع **الغلاف التنفيذي الرقيق (`apply_effect`)** الذي يترجم `Effect` فقط إلى سجل تدقيق:
 
 ```rust
 mod core_quota {
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Effect {
+        Allow(u32),
+        Reject,
+    }
+
     pub struct QuotaState {
         used: u32,
         limit: u32,
     }
+
     impl QuotaState {
         pub fn new(limit: u32) -> Self {
             Self { used: 0, limit }
         }
+
         pub fn bounds(&self) -> (u32, u32) {
             (self.used, self.limit)
         }
-    }
-}
-assert_eq!(core_quota::QuotaState::new(100).bounds(), (0, 100));
-```
 
-تُغلق خصوصية `used` و`limit` داخل `mod core_quota` أي تعديل عشوائي من الخارج قد يكسر الثابت `used <= limit`.
-
-ثم تنفّذ `request` فحص الجمع المحمي `checked_add` وتعيد قرار `Effect` صرفًا:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum Effect {
-    Allow(u32),
-    Reject,
-}
-
-struct QuotaState {
-    used: u32,
-    limit: u32,
-}
-
-impl QuotaState {
-    fn new(limit: u32) -> Self {
-        Self { used: 0, limit }
-    }
-
-    fn request(&mut self, cost: u32) -> Effect {
-        let next_used = self
-            .used
-            .checked_add(cost)
-            .filter(|&updated| updated <= self.limit);
-        match next_used {
-            Some(updated) => {
-                self.used = updated;
-                Effect::Allow(self.limit - updated)
+        pub fn request(&mut self, cost: u32) -> Effect {
+            let next_used = self
+                .used
+                .checked_add(cost)
+                .filter(|&updated| updated <= self.limit);
+            match next_used {
+                Some(updated) => {
+                    self.used = updated;
+                    Effect::Allow(self.limit - updated)
+                }
+                None => Effect::Reject,
             }
-            None => Effect::Reject,
         }
     }
 }
 
-let mut quota = QuotaState::new(100);
-assert_eq!(quota.request(60), Effect::Allow(40));
-```
-
-تمنع `checked_add` الفيضان قبل فحص `updated <= self.limit` وتُعيد قرارًا صرفًا (`Effect`) بلا أي إدخال أو إخراج، فتصبح النواة جاهزةً فورًا لـ Kani و`proptest`. بعدها ينفّذ **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الأثر الجانبي استنادًا إلى `Effect` فقط:
-
-```rust
-enum Effect {
-    Allow(u32),
-    Reject,
-}
-fn apply_effect(eff: Effect, cost: u32, log: &mut Vec<String>) -> bool {
+fn apply_effect(eff: core_quota::Effect, cost: u32, log: &mut Vec<String>) -> bool {
     log.push(match eff {
-        Effect::Allow(rem) => format!("ALLOW cost={cost} rem={rem}"),
-        Effect::Reject => format!("DENY cost={cost}"),
+        core_quota::Effect::Allow(rem) => format!("ALLOW cost={cost} rem={rem}"),
+        core_quota::Effect::Reject => format!("DENY cost={cost}"),
     });
-    matches!(eff, Effect::Allow(_))
+    matches!(eff, core_quota::Effect::Allow(_))
 }
+
+let mut quota = core_quota::QuotaState::new(100);
+assert_eq!(quota.bounds(), (0, 100));
 let mut audit_log = Vec::new();
-assert!(apply_effect(Effect::Allow(40), 60, &mut audit_log));
-assert!(!apply_effect(Effect::Reject, 50, &mut audit_log));
+assert!(apply_effect(quota.request(60), 60, &mut audit_log));
+assert!(!apply_effect(quota.request(50), 50, &mut audit_log));
 println!("shell logged {} events", audit_log.len()); // shell logged 2 events
 ```
 
-تقتصر مهمة `apply_effect` على ترجمة `Effect` إلى سجل تدقيق بلا أي منطق حصص، فيبقى البرهان الصوري محصورًا في النواة الصغيرة بينما يُفحص الغلاف باختبارات تكامل سريعة.
+تغلق خصوصية `used` و`limit` داخل `mod core_quota` أي تعديل خارجي يكسر الثابت `used <= limit`، وتمنع `checked_add` الفيضان قبل فحص السقف؛ فتبقى النواة جاهزةً فورًا للبرهان بـ Kani و`proptest` بينما تقتصر مهمة `apply_effect` على تسجيل الأثر الجانبي.
 
 ### خطأ قريب (Near-Miss)
 
@@ -396,7 +372,7 @@ impl KeyedTxVerifier {
 
 يجمع المثال التالي بين إغلاق السمات (`mod sealed` و `PhantomData<fn() -> P>` كما في المستوى 2) وبين الانتقال المحروس بالوسم في القسم 3:
 
-نبدأ ببناء وحدة `pub mod handshake` مع `mod sealed` وعلامات المراحل صفرية الحجم (`Disconnected(())` / `Handshaking(())` / `Authenticated(())`)، والتحقّق وقت الترجمة من أن `size_of::<Session<Authenticated>>() == 16` بايت بلا أي كلفة إضافية:
+تبني وحدة `pub mod handshake` التالية سمة `Phase` المختومة عبر `mod sealed` مع علامات المراحل صفرية الحجم (`Disconnected(())` / `Handshaking(())` / `Authenticated(())`) والهيكل `Session<P: Phase>` بعلامة `PhantomData<fn() -> P>`، مع إثبات وقت الترجمة أن حجمه `16` بايتًا بالضبط:
 
 ```rust
 #![no_std]
@@ -412,23 +388,6 @@ pub mod handshake {
     impl sealed::Sealed for Disconnected {}
     impl sealed::Sealed for Handshaking {}
     impl sealed::Sealed for Authenticated {}
-}
-```
-
-تمنع الوحدة الخاصة `sealed` تنفيذ `Phase` خارجيًا، كما يمنع الحقل الخاص `()` إنشاء المراحل الثلاث من الخارج مع بقائها صفرية الحجم.
-
-وفوق سمة `Phase` المختومة، يحمل الهيكل `Session<P>` حقلَي `sid` و `nonce` مع علامة `PhantomData<fn() -> P>` صفرية الحجم (`16` بايتًا بالضبط):
-
-```rust
-#![no_std]
-pub mod handshake {
-    mod sealed {
-        pub trait Sealed {}
-    }
-    pub trait Phase: sealed::Sealed {}
-    pub struct Authenticated(());
-    impl sealed::Sealed for Authenticated {}
-    impl Phase for Authenticated {}
     pub struct Session<P: Phase> {
         _meta: [u64; 2],
         _phase: core::marker::PhantomData<fn() -> P>,
@@ -437,7 +396,7 @@ pub mod handshake {
 }
 ```
 
-يُثبت التأكيد السكوني `const _: () = assert!(...)` أن علامة الحالة `PhantomData<fn() -> P>` لا تضيف بايتًا واحدًا فوق حقلَي `u64` مع بقاء المراحل مختومةً ضد التزوير الخارجي.
+تمنع الوحدة الخاصة `sealed` تنفيذ `Phase` خارجيًا، كما يمنع الحقل الخاص `()` إنشاء المراحل الثلاث من الخارج، ويُثبت التأكيد السكوني `const _: () = assert!(...)` أن علامة الحالة `PhantomData<fn() -> P>` لا تضيف بايتًا واحدًا فوق حقلَي `u64`.
 
 ثم نطبّق الانتقال المحروس `try_authenticate` عبر مدقّق المصافحة المملوك للخادم (`HandshakeVerifier` في [`src/handshake.rs`](../examples/level-12-verification/src/handshake.rs)) الذي يحسب وسم `HMAC-SHA256` داخليًا فوق `(sid, nonce)`، فينقل `Session<Handshaking>` إلى `Session<Authenticated>` فقط عند تطابق الوسم ويرفض الوسم الصفري والمزوَّر مع إعادة `Err(self)`:
 

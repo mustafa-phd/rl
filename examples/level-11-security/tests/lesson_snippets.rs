@@ -88,7 +88,7 @@ fn l113_extracted_pinned_key_verifier_accepts_exact_match_and_rejects_mismatch()
 
 #[test]
 fn l114_extracted_io_uring_and_isolation_snippets_enforce_atomic_bounds() {
-    use l114_check_quota::{QuotaError as CheckQuotaError, check_quota};
+    use l114_check_quota::{MemoryQuotaError as CheckQuotaError, check_quota};
     use l114_collect_bounded_syscalls::{SyscallListError, collect_bounded_syscalls};
     use l114_container_quota::{ContainerQuota, QuotaError as ContainerQuotaError};
     use l114_io_uring_sim::{CqEntry, IoUringSim};
@@ -197,8 +197,7 @@ fn l115_extracted_observability_snippets_propagate_trace_context() {
         "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
     );
     assert!(child_tp.ends_with("-01"));
-    l115_encode_dsse_pae::run();
-    let pae = l115_encode_dsse_pae::encode_dsse_pae(
+    let pae = l115_ext_verify_and_decode::encode_dsse_pae(
         "application/vnd.in-toto+json",
         b"artifact=edge-gw;slsa=v1",
     );
@@ -313,7 +312,9 @@ fn l115_ext_verify_and_decode_rejects_payload_substitution() {
 #[test]
 fn l115_ext_slsa_verifier_uses_big_endian_dsse_pae_framing() {
     use ed25519_dalek::{Signer as _, SigningKey};
-    use l115_ext_slsa_verifier::{ProvenanceError, SlsaVerifier, encode_canonical_fields};
+    use l115_ext_slsa_verifier::{
+        SlsaError as ProvenanceError, SlsaVerifier, encode_canonical_fields,
+    };
 
     let pae = encode_canonical_fields(&["edge-gw", "e3b0", "gha"]);
     let expected_prefix = b"DSSEv1 28 application/vnd.in-toto+json ";

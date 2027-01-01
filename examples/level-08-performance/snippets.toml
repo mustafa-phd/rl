@@ -305,18 +305,23 @@ needles = ["use zeroize::{Zeroize, ZeroizeOnDrop};", "struct SessionKey([u8; 32]
 auto_pub_crate = true
 
 [[snippet]]
-module = "l83_stack_buf_write"
-lesson = "03-zero-allocation-and-hot-paths.md"
-needles = ["pub struct StackBuf<const N: usize> {", "impl<const N: usize> Write for StackBuf<N>"]
-auto_pub_crate = true
-
-[[snippet]]
 module = "l83_bump_cursor_cell"
 lesson = "03-zero-allocation-and-hot-paths.md"
 needles = ["struct BumpCursor {", "fn reserve_bytes(&self, len: usize)"]
 wrapper = "run_fn_return"
 return_expr = "(bump.reserve_bytes(65), bump.used())"
 return_ty = "(Option<usize>, usize)"
+
+[[snippet]]
+module = "l83_append_csv"
+lesson = "03-zero-allocation-and-hot-paths.md"
+needles = ["fn append_csv(buf: &mut String, items: &[u32])"]
+wrapper = "run_fn_return"
+return_expr = "(buf.capacity() == initial_cap, buf)"
+return_ty = "(bool, String)"
+replacements = [
+  ["#![forbid(unsafe_code)]\n", ""],
+]
 
 [[snippet]]
 module = "l84_as_chunks_autovec"

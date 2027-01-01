@@ -491,30 +491,27 @@ def _check_basic_syntax_reteach(
 
 
 _UPPER_INTRA_GATE_LEVELS = frozenset({
-    "level-10-os-nostd-and-ebpf", "level-12-formal-verification-and-capstone", "level-20-network-edge-and-protocols",
+    "level-07-unsafe-ffi-and-miri", "level-08-performance-profiling-simd", "level-09-networking-crypto-and-pqc",
+    "level-10-os-nostd-and-ebpf", "level-11-reverse-engineering-and-hardening", "level-12-formal-verification-and-capstone",
+    "level-20-network-edge-and-protocols", "principal-judgment",
 })
 _INTRA_TYPE_DEF_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(struct|enum|trait)\s+([A-Za-z_]\w*)\b", re.M)
 _INTRA_TOP_FN_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s+([A-Za-z_]\w*)\b", re.M)
 _INTRA_DEF_IGNORE = frozenset({"main", "new", "default", "from", "into", "drop", "fmt", "Sealed", "run"})
-_LEGACY_REDEF_EXEMPT_FILES = frozenset({
-    "level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md", "level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md",
-    "level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md",
-    "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md",
-    "level-12-formal-verification-and-capstone/04-proof-oriented-invariant-design.md",
-})
-_LEGACY_REDEF_EXEMPT_SYMS = {
-    "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md": frozenset({"PoolState", "RollbackGuard"}),
-}
+_LEGACY_REDEF_EXEMPT_FILES: frozenset[str] = frozenset()
+_LEGACY_REDEF_EXEMPT_SYMS: Dict[str, frozenset[str]] = {}
 _QUIC_IMPL_CHALLENGED_RE = re.compile(r"\bimpl\s+QuicPathMigration\s*<\s*PathChallenged\s*>\s*\{")
 _QUIC_RET_VALIDATED_RE = re.compile(r"->\s*(?:Result\s*<\s*)?QuicPathMigration\s*<\s*PathValidated\s*>")
 _SPI_READ_SENSOR_SIG_RE = re.compile(r"\bfn\s+read_sensor_reg\b[^{]*")
+_SEALED_TRAIT_DEF_RE = re.compile(r"\btrait\s+Sealed\b")
+_SEALED_TRAIT_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bSealed\s+for\b")
 
 
 def _section_and_details_state(doc: ParsedMarkdownDoc) -> Tuple[List[int], List[Tuple[int, int]]]:
     sec_lines, details_ranges, open_ln = [], [], None
     for ln, raw in doc.non_fenced_lines:
         s = raw.lstrip()
-        if s.startswith("## ") or s.startswith("### "):
+        if s.startswith("## "):
             sec_lines.append(ln)
         if "<details" in s and open_ln is None:
             open_ln = ln
@@ -530,7 +527,7 @@ def verify_upper_lesson_intra_duplication_and_guards(
     file_path: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
     *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
-    """Enforce intra-lesson anti-duplication (Levels 10, 12, 20) and L20.3 QUIC / L10.2b SPI regression guards."""
+    """Enforce intra-lesson anti-duplication (Levels 7-12, 20, principal-judgment) and upper-lesson regression guards."""
     active_snap = get_active_snapshot(repo_root)
     rel = rel_posix or (active_snap.rel_posix(file_path) if active_snap is not None else snapshot_rel_posix(file_path, repo_root))
     rel_path = pathlib.PurePosixPath(rel)
@@ -540,6 +537,9 @@ def verify_upper_lesson_intra_duplication_and_guards(
     parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     h2_lines, details_ranges = _section_and_details_state(parsed)
     exempt_syms = _LEGACY_REDEF_EXEMPT_SYMS.get(rel, frozenset())
+    for ln, raw in parsed.non_fenced_lines:
+        if "Future::drop" in raw:
+            errors.append(f"{rel}:{ln}: future-drop-misnomer lint: `Future` has no `drop` method; refer to `Drop::drop` for a cancelled `Future`")
 
     blocks_data: List[Tuple[int, int, bool, int, frozenset[Tuple[str, ...]], Set[Tuple[str, str]]]] = []
     for block in parsed.code_blocks:
@@ -547,6 +547,8 @@ def verify_upper_lesson_intra_duplication_and_guards(
         if not tokens or tokens[0] != "rust" or "ignore" in tokens or classify_block(block)[0] in ("compile_fail", "runtime_fail"):
             continue
         masked = lex_rust2024_via_audit(block.body).masked_code
+        if _SEALED_TRAIT_DEF_RE.search(masked) and not _SEALED_TRAIT_IMPL_RE.search(masked):
+            errors.append(f"{rel}:{block.line_no}: uninhabited-sealed-trait lint: block defines `trait Sealed` without any `impl Sealed for ...`, leaving bounded types uninhabited")
         line_count, _, _, shingles = _get_cached_block_shingle_data(block.body, shingle_cache)
         defs = {(k, n) for k, n in _INTRA_TYPE_DEF_RE.findall(masked) if n not in _INTRA_DEF_IGNORE}
         defs |= {("fn", n) for n in _INTRA_TOP_FN_RE.findall(masked) if n not in _INTRA_DEF_IGNORE}
@@ -558,23 +560,16 @@ def verify_upper_lesson_intra_duplication_and_guards(
             for m in _QUIC_IMPL_CHALLENGED_RE.finditer(masked):
                 tail = masked[m.end() : m.end() + 600]
                 if _QUIC_RET_VALIDATED_RE.search(tail) and "ct_eq_8" not in tail and "ConstantTimeEq" not in tail:
-                    errors.append(
-                        f"{rel}:{block.line_no}: quic-path-migration-bypass lint: `QuicPathMigration<PathChallenged>` "
-                        "must not return `QuicPathMigration<PathValidated>` without token verification"
-                    )
-        if rel == "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md":
-            if (sig_m := _SPI_READ_SENSOR_SIG_RE.search(masked)) is not None:
-                sig = sig_m.group(0)
-                has_ops = all(op in masked for op in ("Operation::Write", "Operation::DelayNs", "Operation::Read"))
-                if re.search(r"\b_reg\s*:", sig) or "Result<" not in sig or not has_ops:
-                    errors.append(
-                        f"{rel}:{block.line_no}: spi-read-sensor-reg-stub lint: `read_sensor_reg` snippet "
-                        "must use `reg: u8`, return `Result<...>`, and exercise `Operation::Write`/`DelayNs`/`Read`"
-                    )
+                    errors.append(f"{rel}:{block.line_no}: quic-path-migration-bypass lint: `QuicPathMigration<PathChallenged>` must not return `QuicPathMigration<PathValidated>` without token verification")
+        if rel == "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md" and (sig_m := _SPI_READ_SENSOR_SIG_RE.search(masked)) is not None:
+            sig = sig_m.group(0)
+            has_ops = all(op in masked for op in ("Operation::Write", "Operation::DelayNs", "Operation::Read"))
+            if re.search(r"\b_reg\s*:", sig) or "Result<" not in sig or not has_ops:
+                errors.append(f"{rel}:{block.line_no}: spi-read-sensor-reg-stub lint: `read_sensor_reg` snippet must use `reg: u8`, return `Result<...>`, and exercise `Operation::Write`/`DelayNs`/`Read`")
 
     for i, (line_a, sec_a, det_a, cnt_a, sh_a, defs_a) in enumerate(blocks_data):
         if i + 1 < len(blocks_data):
-            line_b, sec_b, det_b, _, _, defs_b = blocks_data[i + 1]
+            line_b, sec_b, _, _, _, defs_b = blocks_data[i + 1]
             shared = sorted((k, n) for (k, n) in (defs_a & defs_b) if n not in exempt_syms)
             if sec_a == sec_b and shared and rel not in _LEGACY_REDEF_EXEMPT_FILES:
                 names = ", ".join(f"`{k} {n}`" for k, n in shared[:4])

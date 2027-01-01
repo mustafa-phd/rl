@@ -158,8 +158,9 @@ for i in 0..3 {
 
 ```rust
 #![forbid(unsafe_code)]
+use std::fmt::{self, Write};
 
-struct StackBuf<const N: usize> {
+pub struct StackBuf<const N: usize> {
     buf: [u8; N],
     len: usize,
 }
@@ -184,13 +185,23 @@ impl<const N: usize> StackBuf<N> {
     }
 }
 
+impl<const N: usize> Write for StackBuf<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.push_str(text) {
+            Ok(())
+        } else {
+            Err(fmt::Error)
+        }
+    }
+}
+
 let mut key = StackBuf::<32>::new();
 assert!(key.push_str("req:42:"));
-assert!(key.push_str("ok"));
+write!(&mut key, "ok").expect("fits in stack buffer");
 assert_eq!(key.as_str(), "req:42:ok");
 ```
 
-يثبّت الثابت المعمّم `const N: usize` مصفوفة `[u8; N]` على المكدّس وقت الترجمة، فتنسخ `push_str` البايتات داخل السعة المتاحة بصفر تخصيصات كومة، بينما تقرأ `as_str()` الشريحة المكتوبة فقط `&self.buf[..self.len]` كـ `&str` صالح *(والتنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه)*.
+يثبّت الثابت المعمّم `const N: usize` مصفوفة `[u8; N]` على المكدّس وقت الترجمة، فتنسخ `push_str` البايتات داخل السعة المتاحة بصفر تخصيصات كومة، بينما يُتيح تنفيذ `std::fmt::Write` عبر `write_str` استخدام ماكرو `write!(&mut key, ...)` مباشرةً فوق المخزن المكدّسي مع إرجاع `Err(fmt::Error)` عند الامتلاء، وتقرأ `as_str()` الشريحة المكتوبة فقط `&self.buf[..self.len]` كـ `&str` صالح.
 
 وفي الحزم الإنتاجية نُعيد استخدام [`FixedAscii`](../examples/stack-buf-primitives/src/lib.rs) عبر `from_lower_hex` للترميز الست عشري على المكدّس بدل تكرار حلقات `write!` لكل بايت.
 
@@ -462,33 +473,7 @@ assert_eq!(sum_u64_ilp4(&data), 5050);
 - **فكّ الحلقات (`Loop Unrolling`):** يقلّل عبء العدّاد والقفزات، لكن المبالغة فيه (`16×`/`32×`) تُغرق السجلات (`Register Spilling`) وتُخرج الحلقة من `uOp Cache` / `L1 I-Cache` فتحوّلها إلى `Frontend Bound`.
 - **توقّفات تمرير الكتابة إلى القراءة (`Store-to-Load Forwarding Stalls`):** عند قراءة عنوان كُتب لتوّه، يمرّره المعالج من `Store Buffer` خلال ~4–5 دورات؛ لكن القراءة الأعرض من الكتابة السابقة أو المتداخلة جزئيًا (كتابة أربعة `u8` ثم قراءتها كـ `u64`) تُفشل التمرير وتوقف خط الأنابيب **`~10–15+` دورة**. طابق عرض الكتابة مع عرض القراءة دائمًا.
 
-### 4. تطبيق `std::fmt::Write` على `StackBuf<const N: usize>`
-
-لإتاحة ماكرو `write!(&mut key, ...)` مباشرةً فوق مخزن المكدّس بصفر تخصيصات، نطبّق سمة `std::fmt::Write`:
-
-```rust,lib
-use std::fmt::{self, Write};
-
-pub struct StackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> Write for StackBuf<N> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.len + text.len() > N {
-            return Err(fmt::Error);
-        }
-        self.buf[self.len..self.len + text.len()].copy_from_slice(text.as_bytes());
-        self.len += text.len();
-        Ok(())
-    }
-}
-```
-
-تتحقق `write_str` من السعة الثابتة `N` فتُرجع `Err(fmt::Error)` عند الامتلاء بدل تجاوز الحدود، وتنسخ البايتات إلى المصفوفة المكدّسية لتُتيح استخدام `write!` مباشرةً فوق `StackBuf` بصفر تخصيصات كومة.
-
-### 5. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة
+### 4. التنفيذ السليم لمخصّص الساحة (`alloc_from` و `BumpArena`) دون كسر السلامة
 
 **المشكلة:** قبول دالة آمنة (`fn`) مؤشرًا خامًا مثل `NonNull<u8>` وسعةً `cap` يسمح لأي مستدعٍ بتمرير مؤشر معلَّق وإحداث **خطأ تجزئة (`SIGSEGV`) أو سلوك غير معرّف (`UB`)** بلا `unsafe`.
 

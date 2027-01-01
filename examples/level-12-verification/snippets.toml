@@ -129,10 +129,10 @@ wrapper = "raw_only"
 [[snippet]]
 module = "l124_quota_state"
 lesson = "04-proof-oriented-invariant-design.md"
-needles = ["struct QuotaState", "fn request("]
+needles = ["mod core_quota {", "pub fn request("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let mut quota = QuotaState::new("
+run_from = "let mut quota = core_quota::QuotaState::new("
 
 [[snippet]]
 module = "l124_closed_interval"
@@ -175,7 +175,7 @@ lesson = "05-capstone-principal-systems-architecture.md"
 needles = ["struct PoolState", "struct UnifiedSlotPool", "fn try_enqueue("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let pool = UnifiedSlotPool"
+run_from = "let rollback = Mutex::new("
 
 [[snippet]]
 module = "l121_check_sort_properties"
@@ -192,14 +192,6 @@ needles = ["struct Bank<const N: usize>", "fn parse_slot("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let small = Bank([1, 2, 3, 4]);"
-
-[[snippet]]
-module = "l124_core_quota"
-lesson = "04-proof-oriented-invariant-design.md"
-needles = ["mod core_quota {", "pub fn bounds("]
-auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "assert_eq!(core_quota::QuotaState::new("
 
 [[snippet]]
 module = "l125_order_state"
@@ -227,13 +219,7 @@ auto_pub_crate = true
 [[snippet]]
 module = "l121_ext_op_enum_strategy"
 lesson = "01-property-based-testing-proptest.md"
-needles = ["enum Op {", "fn op_strategy() -> impl Strategy<Value = Op>"]
-auto_pub_crate = true
-
-[[snippet]]
-module = "l121_ext_ring_proptest_macro"
-lesson = "01-property-based-testing-proptest.md"
-needles = ["fn op_strategy() -> impl Strategy<Value = Option<u8>>", "fn ring_buffer_matches_model("]
+needles = ["pub enum Op {", "fn op_strategy() -> impl Strategy<Value = Op>"]
 auto_pub_crate = true
 
 [[snippet]]
@@ -280,7 +266,7 @@ auto_pub_crate = true
 [[snippet]]
 module = "l125_ext_capstone_gate_hmac"
 lesson = "05-capstone-principal-systems-architecture.md"
-needles = ["pub mod capstone_gate {", "pub fn sign_order("]
+needles = ["pub mod capstone_gate {", "pub fn sign(&self, seq: u64, amt: u32)"]
 replacements = [
   ["#![cfg_attr(not(test), no_std)]", ""],
   ["#![forbid(unsafe_code)]", ""],

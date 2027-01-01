@@ -74,11 +74,7 @@ println!("ctrl={ctrl:#04b}");
 
 **تشبيه ملموس وحدوده:** تخيّل مفتاح تشغيل مغلّفًا بغطاء أمان: بدل لمس الأسلاك العارية (`ptr::*_volatile`) في كل مكان، تضغط على زرّين واضحَين (`load` و`store`) يعتني الغطاء بتفاصيلهما. **أين ينكسر التشبيه؟** بفضل `#[repr(transparent)]` لا يضيف الغلاف بايتًا واحدًا فوق `T` ولا أي كلفة وقت تشغيل.
 
-### أ) تعريف `HwReg<T>` وعمليتَي `load` و`store`
-
-**التشبيه:** `HwReg<T>` كصندوق عدّاد كهربائي مغلق بباب زجاجي (`load` للقراءة ومفتاح `&mut self` لـ `store`) يخفي أسلاك `volatile` العارية خلف واجهة آمنة؛ وينكسر التشبيه في أن `#[repr(transparent)]` يلغي أي وزن إضافي في الذاكرة.
-
-نعزل القراءة والكتابة المتطايرة داخل `HwReg<T>` مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة الحصرية:
+نعزل القراءة والكتابة المتطايرة ودورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** داخل غلاف **`HwReg<T>`** مع قيد `T: Copy` (لأن `read_volatile` ينسخ البتّات خامًا) و`&mut self` للكتابة والتعديل الحصريين (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
 
 ```rust,lib
 #[repr(transparent)]
@@ -95,36 +91,13 @@ impl<T: Copy> HwReg<T> {
         // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
         unsafe { core::ptr::write_volatile(self.0.get(), val) };
     }
-}
-```
-
-**لماذا نغلّف `UnsafeCell<T>` بـ `#[repr(transparent)]`؟** يضمن التخطيط الشفاف مطابقة حجم `HwReg<T>` لـ `T` بصفر حشو، وتنفّذ `load(&self)` قراءة متطايرة آمنة بينما تفرض `store(&mut self, val)` وصولًا حصريًا عند الكتابة.
-
-### ب) دورة القراءة-التعديل-الكتابة (`RMW` عبر `update`)
-
-**التشبيه:** دالة `update` كفني يقرأ لوحة مفاتيح كاملة، يقلّب مفتاحًا واحدًا فقط، ثم يعيد تثبيت اللوحة دون إطفاء بقية الدوائر؛ وينكسر التشبيه إذا تدخلت مقاطعة بين القراءة والكتابة دون قسم حرج.
-
-لتعديل بتّات محددة دون مسح بقية السجل، نضيف دالة **`update`** التي تنفّذ دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** باستخدام `load` و`store` (ونشرح في ملحق التحصين كيف نغلق صلاحيات القراءة/الكتابة بالأنواع في `HwCell<T, M>`):
-
-```rust,lib
-#[repr(transparent)]
-pub struct HwReg<T>(core::cell::UnsafeCell<T>);
-impl<T: Copy> HwReg<T> {
-    pub fn load(&self) -> T {
-        // SAFETY: مؤشّر `UnsafeCell<T>` محاذٍ وصالح لقراءة `T: Copy` متطايرة.
-        unsafe { core::ptr::read_volatile(self.0.get()) }
-    }
-    pub fn store(&mut self, val: T) {
-        // SAFETY: `&mut self` يضمن حصرية الكتابة المتطايرة في `UnsafeCell<T>`.
-        unsafe { core::ptr::write_volatile(self.0.get(), val) }
-    }
     pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
         self.store(f(self.load()))
     }
 }
 ```
 
-**لماذا تتطلّب دورة التعديل `update(&mut self, f)`؟** تقرأ الدالة القيمة الحالية بـ `self.load()` وتطبّق القناع `f` (مثل `(val | 0b0110) & !0b0010`) ثم تكتب النتيجة بـ `self.store(...)` خلف وصول حصري `&mut self` لمنع تداخل الكتابات.
+**لماذا نغلّف `UnsafeCell<T>` بـ `#[repr(transparent)]` ونجمع `load` و`store` و`update`؟** يضمن التخطيط الشفاف مطابقة حجم `HwReg<T>` لـ `T` بصفر حشو، وتنفّذ `load(&self)` قراءة متطايرة آمنة بينما تفرض `store(&mut self, val)` و`update(&mut self, f)` وصولًا حصريًا عند تعديل البتّات (مثل `(val | 0b0110) & !0b0010`) لمنع تداخل الكتابات.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` مع السمتين العامتين المختومتين `AccessMode` و`MmioWord` (المختومة داخليًا عبر `sealed::SealedWord` في الوحدة الخاصة `mod sealed`) بأوضاع الوصول (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -206,13 +179,9 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 **تشبيه ملموس وحدوده:** تخيّل حزامًا ناقلًا دائريًا بـ `N` خانة: عامل واحد فقط (`ISR` — المنتِج الوحيد) يضع الطرود ويحرّك مؤشّر الذيل `tail`، وعامل واحد فقط (الحلقة الرئيسية — المستهلِك الوحيد) يأخذ الطرود ويحرّك مؤشّر الرأس `head`. **أين ينكسر التشبيه؟** لأن المعالج يعيد ترتيب القراءات والكتابات، نستخدم ترتيب `Release` عند نشر التحديث و`Acquire` عند قراءته، ونجعل `N` قوةً للعدد 2 ليصبح الالتفاف قناعًا رخيصًا (`& (N - 1)`).
 
-### أ) تهيئة `SpscRing<N>` بإثبات وقت الترجمة (`const { assert!(...) }`) ودفع البايت (`push_from_isr`)
-
-**التشبيه:** كتلة `const { assert!(N.is_power_of_two()) }` كفحص أبعاد الترس في المصنع قبل تركيبه في الساعة؛ أي سعة غير صالحة تُرفض وقت الترجمة لا أثناء تشغيل `ISR`. وينكسر التشبيه في أن قناع `& (N - 1)` يعتمد على بقاء السعة ثابتةً طول عمر البرنامج.
-
 قبل كتابة أي بايت، نضمن **وقت الترجمة** أن السعة `N` قوة للعدد 2 حتى يكون القناع `& (N - 1)` صحيحًا رياضيًا دائمًا. وضع `assert!(N.is_power_of_two())` وحده داخل `pub const fn new()` **لا يكفي**؛ لأن استدعاء `const fn` من كود تشغيل عادي ينفّذ الفحص وقت التشغيل ويسبّب `panic!`.
 
-لذلك نستخدم كتلة **`const { assert!(N.is_power_of_two()); }`** (كتلة `const` المضمّنة في Rust 2024) التي تُقيَّم حتمًا أثناء الترجمة حتى للمستدعين وقت التشغيل، ثم يكتب `ISR` البايت في الخانة `tail & (N - 1)` أولًا وينشر `tail + 1` بترتيب `Release`:
+لذلك نستخدم كتلة **`const { assert!(N.is_power_of_two()); }`** (كتلة `const` المضمّنة في Rust 2024) التي تُقيَّم حتمًا أثناء الترجمة، ثم نجمع طرفَي الطابور في وحدة واحدة: يدفع `ISR` عبر `push_from_isr` بترتيب `Release`، وتسحب الحلقة الرئيسية عبر `pop_in_main` بترتيب `Acquire` ثم تنشر `head + 1` بترتيب `Release`:
 
 ```rust,lib
 #![no_std]
@@ -244,25 +213,7 @@ pub fn push_from_isr<const N: usize>(ring: &SpscRing<N>, byte: u8) -> Result<(),
     ring.buf[tail & (N - 1)].store(byte, Relaxed);
     Ok(ring.tail.store(tail.wrapping_add(1), Release))
 }
-```
 
-**لماذا نضع `assert!` داخل كتلة `const { ... }` ونُبقي الحقول خاصة؟** تفرض الكتلة المضمّنة تقييم `N.is_power_of_two()` وقت الترجمة لكل مستدعٍ فترفض `SpscRing::<3>::new()` قبل التشغيل، ويمنع إبقاء `buf` و`head` و`tail` خاصةً أي مستدعٍ خارجي من بناء الهيكل مباشرةً وتجاوز فحص `new()`، بينما تهيّئ `[const { AtomicU8::new(0) }; N]` المصفوفة الذرّية بلا كومة.
-
-**ولماذا نستخدم `wrapping_sub` و`Release` عند دفع البايت؟** يكتشف `tail.wrapping_sub(head) == N` الامتلاء بدقة حتى بعد التفاف العداد، وتضمن كتابة البايت أولًا ثم نشر `tail.wrapping_add(1)` بترتيب `Release` أن يرى المستهلِك البيانات كاملةً قبل تقدّم المؤشّر.
-
-### ب) سحب البايت في الحلقة الرئيسية (`pop_in_main`)
-
-**التشبيه:** سحب البايت بترتيب `Acquire` ثم تحديث `head` بـ `Release` يشبه استلام الطرد من النافذة بعد رؤية إشارة الجاهزية ثم إعادة المفتاح للمرسل؛ وينكسر التشبيه إذا شارك مستهلِك ثانٍ الحلقة نفسها دون قفل.
-
-تقرأ الحلقة الرئيسية `tail` بترتيب **`Acquire`** (لتضمن رؤية البايت الذي نشره `ISR`)، ثم تسحب البايت وتنشر `head` بـ **`Release`**:
-
-```rust,lib
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-pub struct SpscRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
 pub fn pop_in_main<const N: usize>(ring: &SpscRing<N>) -> Option<u8> {
     let head = ring.head.load(Relaxed);
     let tail = ring.tail.load(Acquire);
@@ -275,7 +226,9 @@ pub fn pop_in_main<const N: usize>(ring: &SpscRing<N>) -> Option<u8> {
 }
 ```
 
-**كيف يكتمل التزامن في `pop_in_main` دون أقفال؟** عند تساوي `head == tail` تعود `None` فورًا، وإلا تقرأ البايت بعد تحميل `tail` بترتيب `Acquire` ثم تحرّر الخانة بنشر `head + 1` بـ `Release` (وتقسّم حزم الإنتاج مثل `heapless::spsc::Queue` الملكية إلى `Producer` و`Consumer` بـ `!Clone` لفرض قيد `SPSC` وقت الترجمة).
+**لماذا نجمع `const { assert!(...) }` مع `Acquire`/`Release` في تعريف واحد لـ `SpscRing<N>`؟** تفرض الكتلة المضمّنة تقييم `N.is_power_of_two()` وقت الترجمة لكل مستدعٍ فترفض `SpscRing::<3>::new()` قبل التشغيل، ويمنع إبقاء الحقول خاصةً تجاوز فحص `new()`.
+
+يكتشف `tail.wrapping_sub(head) == N` الامتلاء بدقة حتى بعد التفاف العداد، وتضمن كتابة البايت أولًا ثم نشر `tail` بـ `Release` أن يرى المستهلِك في `pop_in_main` البيانات كاملةً بعد تحميل `tail` بـ `Acquire` قبل تحرير الخانة بنشر `head + 1` بـ `Release` (وتقسّم `heapless::spsc::Queue` الملكية إلى `Producer` و`Consumer` بـ `!Clone`).
 
 ---
 
@@ -330,67 +283,13 @@ unsafe {
 
 ## تحدي
 
-ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` يضمّ `fn len(&self) -> usize` (عبر `wrapping_sub` بترتيب `Acquire`) و`fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت ثم نشر `head` بترتيب `Release`؛ واختبره عبر الالتفاف (`N = 4` من `head = 3` إلى `tail = 7`، والنسخة الكاملة مع `push` في الملحق).
+ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` يضمّ `const fn new()` (مع إثبات `N.is_power_of_two()` وقت الترجمة) و`fn len(&self) -> usize` (عبر `wrapping_sub` بترتيب `Acquire`) و`fn push(&self, byte: u8) -> Result<(), u8>` و`fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت ثم نشر `head` بترتيب `Release`؛ واختبره عبر الالتفاف (`N = 4` بعد دفع وسحب يعبران حدّ المصفوفة).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::Acquire};
-struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
-impl<const N: usize> BatchRing<N> {
-    fn len(&self) -> usize {
-        self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire))
-    }
-}
-let ring = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
-assert_eq!(ring.len(), 4);
-assert_eq!(ring.buf[0].load(Acquire), b'D');
-```
-
-**لماذا نستخدم `wrapping_sub` لحساب طول الطابور؟** يحسب `tail.load(Acquire).wrapping_sub(head.load(Acquire))` عدد العناصر المتاحة بدقة حتى عبر حدود الالتفاف، وبصفر `unsafe` فوق المصفوفة الذرّية.
-
-ثم نضيف الدالة `BatchRing::drain_to(&self, dst: &mut [u8]) -> usize` على الهيكل نفسه لسحب الدفعة عبر حدود الالتفاف بعملية `Release` واحدة:
-
-```rust,lib
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-pub struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
-impl<const N: usize> BatchRing<N> {
-    pub fn drain_to(&self, dst: &mut [u8]) -> usize {
-        let head = self.head.load(Relaxed);
-        let count = self.tail.load(Acquire).wrapping_sub(head).min(dst.len());
-        (0..count).for_each(|i| dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed));
-        if count > 0 {
-            self.head.store(head.wrapping_add(count), Release);
-        }
-        count
-    }
-}
-```
-
-**لماذا نُصدر عملية `Release` واحدة للدفعة كلها؟** تنسخ `drain_to` حتى `count` بايت عبر الالتفاف `head.wrapping_add(i) & (N - 1)` ثم تنشر `self.head` مرة واحدة بـ `Release` عند `count > 0`؛ فمع `head = 3` و`tail = 7` فوق `b"DEFC"` تفرّغ `b"CDEF"` وتقدّم `head` إلى `7`.
-
-</details>
-
----
-
-## ملحق: التحصين المتقدّم للإنتاج
-
-### 1. الطابور الحلقي الكامل `BatchRing<const N: usize>` مع `push` والتفريغ الدفعي
-
-يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `BatchRing::push(&self, byte: u8)` داخل `impl<const N: usize> BatchRing<N>` واحد متماسك لإتمام دورة المنتج والمستهلِك الخالية من الأقفال عبر حدود الالتفاف:
-
-```rust,lib
-#![no_std]
-use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::*};
 
 pub struct BatchRing<const N: usize> {
     buf: [AtomicU8; N],
@@ -408,6 +307,10 @@ impl<const N: usize> BatchRing<N> {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire))
+    }
+
     pub fn push(&self, byte: u8) -> Result<(), u8> {
         let tail = self.tail.load(Relaxed);
         let head = self.head.load(Acquire);
@@ -418,16 +321,45 @@ impl<const N: usize> BatchRing<N> {
         self.tail.store(tail.wrapping_add(1), Release);
         Ok(())
     }
+
+    pub fn drain_to(&self, dst: &mut [u8]) -> usize {
+        let head = self.head.load(Relaxed);
+        let count = self.tail.load(Acquire).wrapping_sub(head).min(dst.len());
+        (0..count).for_each(|i| dst[i] = self.buf[head.wrapping_add(i) & (N - 1)].load(Relaxed));
+        if count > 0 {
+            self.head.store(head.wrapping_add(count), Release);
+        }
+        count
+    }
 }
+
+let ring = BatchRing::<4>::new();
+for &byte in b"ABC" {
+    assert_eq!(ring.push(byte), Ok(()));
+}
+let mut first = [0u8; 3];
+assert_eq!(ring.drain_to(&mut first), 3);
+assert_eq!(&first, b"ABC");
+for &byte in b"CDEF" {
+    assert_eq!(ring.push(byte), Ok(()));
+}
+assert_eq!(ring.len(), 4);
+let mut wrapped = [0u8; 4];
+assert_eq!(ring.drain_to(&mut wrapped), 4);
+assert_eq!(&wrapped, b"CDEF");
 ```
 
-**كيف يعمل هذا التصميم ولماذا يحفظ الثابت؟**
+**كيف يحفظ `BatchRing<N>` الثوابت عبر حدود الالتفاف بصفر `unsafe`؟** تفرض كتلة `const { assert!(N.is_power_of_two()) }` أن تكون السعة قوةً للعدد `2` وقت الترجمة، كما يمنع إبقاء الحقول خاصةً تجاوز `new()`.
 
-إبقاء الحقول `buf` و`head` و`tail` خاصةً يُلزم كل مستدعٍ بالمرور عبر المنشئ العام `BatchRing::new`، حيث تفرض كتلة `const { assert!(N.is_power_of_two()); }` أن تكون السعة `N` قوة للعدد `2` وقت الترجمة كي يظل القناع `tail & (N - 1)` صحيحًا دون قسمة باقٍ، وتُهيّئ المصفوفة الذرّية `[const { AtomicU8::new(0) }; N]` وفهرسَي `head` و`tail` بلا أي تخصيص على الكومة.
+تحسب `len` و`push` الامتلاء عبر `wrapping_sub`، فيما تنسخ `drain_to` الدفعة عبر القناع `head.wrapping_add(i) & (N - 1)` وتنشر `self.head` بعملية `Release` واحدة عند `count > 0`، فيفرّغ الاختبار `b"CDEF"` بدقة عبر التفاف المؤشّر.
 
-أما دالة المنتج `BatchRing::push` فتقرأ `head` بترتيب `Acquire` وتفحص امتلاء الطابور عبر `tail.wrapping_sub(head) == N` قبل كتابة البايت، ثم تنشر تقدّم `self.tail` بترتيب `Release` ليضمن أن يرى المستهلِك في `drain_to` البايت المكتوب قبل ملاحظة الفهرس الجديد.
+</details>
 
-### 2. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
+---
+
+## ملحق: التحصين المتقدّم للإنتاج
+
+### 1. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
 
 بناء مرجع عادي (`&T` أو `&mut T`) مباشرةً على **عنوان `MMIO` فيزيائي حقيقي** يُعدّ **سلوكًا غير معرّف (`UB`)**؛ لأن قواعد **تشارك المؤشرات (`Aliasing`)** في Rust/`LLVM` (**`noalias`** و **`dereferenceable`**) تفترض أن الذاكرة خلف `&T` ثابتة لا تتغيّر خارجيًا وخلف `&mut T` حصرية للبرنامج وحده، ما يبيح للمحسّن القراءة التخمينية فوق سجل عتادي قد تُمسح حالته بمجرد قراءته (**Clear-on-Read**).
 
@@ -437,11 +369,11 @@ impl<const N: usize> BatchRing<N> {
 | **لماذا يعمل بأمان؟** | `UnsafeCell<T>` يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا | يتفادى إطلاق `noalias`/`dereferenceable` على عنوان العتاد، فتُنفَّذ كل قراءة وكتابة حصريًا عبر `read_volatile`/`write_volatile` |
 | **متى تستخدمه؟** | اختبارات الوحدة ومحاكاة السجلات في `RAM` على جهاز التطوير | برامج تشغيل العتاد الفعلية عند عناوين فيزيائية ثابتة (مثل `0x4000_0000 as *mut u32`) |
 
-لذلك نحتفظ على العتاد الفعلي بمؤشّر خام `*mut T` داخل غلاف **`MmioReg<T>`** مقيّد بسمة مختومة **`MmioWord`** تحصر `T` في كلمات صحيحة غير موقّعة (`u8`/`u16`/`u32`/`u64`) يكون كل نمط بتّات فيها صالحًا؛ فلو قُبلت أنواع ذات **فجوات قيم (`Niches`)** مثل `bool` أو `char` أو `NonZeroU32` وقرأ `read_volatile` بتّات عتادية غير صالحة لوقع **UB فوريًا**:
+لذلك نحتفظ على العتاد الفعلي بمؤشّر خام `*mut T` داخل غلاف **`MmioReg<T>`** بتخطيط شفاف `#[repr(transparent)]` ومقيّد بسمة مختومة **`MmioWord`** تحصر `T` في كلمات صحيحة غير موقّعة (`u8`/`u16`/`u32`/`u64`) يكون كل نمط بتّات فيها صالحًا؛ فلو قُبلت أنواع ذات **فجوات قيم (`Niches`)** مثل `bool` أو `char` أو `NonZeroU32` لوقع **UB فوريًا**.
 
-أولًا، نحصر أنواع كلمات السجلات المسموح بها في سمة مختومة `MmioWord` تشمل الكلمات الصحيحة غير الموقّعة فقط:
+نجمع الختم وتنفيذات الكلمات والغلاف في وحدة قانونية واحدة حتى تكون `MmioWord` مأهولةً بالكامل في النطاق نفسه مع `MmioReg<T: MmioWord>`:
 
-```rust
+```rust,lib
 #![no_std]
 mod sealed {
     pub trait Sealed {}
@@ -450,23 +382,13 @@ mod sealed {
     impl Sealed for u32 {}
     impl Sealed for u64 {}
 }
+
 /// أنواع كلمات السجلات المسموح بها في `MmioReg` (كل نمط بتّات صالح، بلا فجوات قيم).
 pub trait MmioWord: Copy + sealed::Sealed {}
 impl MmioWord for u8 {}
 impl MmioWord for u16 {}
 impl MmioWord for u32 {}
 impl MmioWord for u64 {}
-```
-
-**لماذا نغلق `MmioWord` بسمة مختومة؟** تمنع الوحدة الخاصة `sealed` تطبيق `MmioWord` على أنواع ذات فجوات قيم مثل `bool` أو `char`، ما يضمن أن أي نمط بتّات عائد من العتاد عبر `read_volatile` يمثّل قيمة Rust صالحة بلا سلوك غير معرّف قبل بناء `MmioReg<T>`.
-
-ثانيًا، نعرّف الغلاف `MmioReg<T: MmioWord>` الذي يحتفظ بمؤشّر خام `*mut T` بتخطيط شفاف `#[repr(transparent)]` ويفرض قيد `T: MmioWord` على البنية والمنشئ `from_addr` ودوال القراءة والكتابة والتعديل (`read` و`write` و`modify`) معًا:
-
-```rust,lib
-mod sealed {
-    pub trait Sealed {}
-}
-pub trait MmioWord: Copy + sealed::Sealed {}
 
 #[repr(transparent)]
 pub struct MmioReg<T: MmioWord>(*mut T);
@@ -493,13 +415,13 @@ impl<T: MmioWord> MmioReg<T> {
 }
 ```
 
-**لماذا نجمع `T: MmioWord` و`#[repr(transparent)]` مع `*mut T` بدل `&mut T`؟** يحفظ `#[repr(transparent)]` التمثيل الخام بحجم `*mut T` دون إطلاق افتراضات `noalias`/`dereferenceable` على عنوان العتاد، ويُلزم المنشئ غير الآمن `from_addr` المستدعي بإثبات صلاحية العنوان الفيزيائي ومحاذاته وحصريته.
+**لماذا نجمع `MmioWord` وتنفيذات `u8..u64` مع `MmioReg<T: MmioWord>`؟** تمنع الوحدة الخاصة `sealed` تطبيق `MmioWord` على أنواع ذات فجوات قيم مثل `bool` أو `char` مع إبقائها مأهولةً بالكلمات الصحيحة غير الموقّعة (`u8`/`u16`/`u32`/`u64`) في النطاق نفسه.
 
-ومع بقاء قيد `T: MmioWord` على كل دوال `MmioReg<T>`، تضمن `read` أن أي بتّات تعيدها `read_volatile` تمثّل قيمة Rust صالحة بلا فجوات قيم، وتُجبر `write` المحسّن على إصدار كتابة متطايرة حصرية عبر `&mut self`، فيما تجمع `modify` دورة `RMW` بأمان خلف `&mut self`.
+ويحفظ `#[repr(transparent)]` التمثيل الخام بحجم `*mut T` دون إطلاق افتراضات `noalias`/`dereferenceable` على عنوان العتاد، فيما يُلزم `from_addr` المستدعي بإثبات صلاحية العنوان الفيزيائي ومحاذاته وحصريته، وتضمن `read`/`write`/`modify` وصولًا متطايرًا سليمًا خلف `&mut self`.
 
 - **أغلفة الصلاحيات المقيّدة بالأنواع (`ReadOnly` / `WriteOnly` / `ReadWrite`):** توفّر حزم **tock-registers** و **volatile** (ومثال [`mmio.rs`](../examples/level-10-nostd/src/mmio.rs)) أوضاع وصول مختومة لمنع الكتابة في سجل قراءة-فقط أو قراءة سجل كتابة-فقط أو **Clear-on-Read** / **الكتابة بـ 1 للمسح (W1C — Write-1-to-Clear)** وقت الترجمة.
 
-### 3. أوضاع الوصول المختومة وقت الترجمة (`HwCell<T, M>` و `mod sealed`)
+### 2. أوضاع الوصول المختومة وقت الترجمة (`HwCell<T, M>` و `mod sealed`)
 
 لتطوير غلاف `HwReg<T>` البسيط إلى غلاف يمنع الكتابة في سجل قراءة-فقط (`RoCell`) أو قراءة سجل كتابة-فقط (`WoCell`) **وقت الترجمة بصفر بايت إضافي**، نغلق أوضاع الوصول خلف وحدة خاصة **`mod sealed`** ونربط الوضع بالهيكل عبر `PhantomData<fn() -> M>`:
 
@@ -569,7 +491,7 @@ impl<T: MmioWord, M> HwCell<T, M> {
 
 راجع التنفيذ الكامل في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
-### 4. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
+### 3. سجلّات حجب المقاطعات (`PRIMASK`/`BASEPRI`) وقيد `Cortex-M0` (`LDREX`/`STREX`)
 
 على معالجات ARM Cortex-M، يعتمد تنفيذ الأقسام الحرجة والذرّيات على تفاصيل معمارية المعالج الدقيقة:
 
@@ -577,7 +499,7 @@ impl<T: MmioWord, M> HwCell<T, M> {
 - **`BASEPRI` / أولويات متحكم المقاطعات `NVIC`:** يحجب فقط المقاطعات التي تساوي أو تقل أولويتها عن عتبة محددة، فيُبقي المقاطعات فائقة الحساسية للزمن الحقيقي تعمل بزمن استجابة صفري. *(يتوفر `BASEPRI` على ARMv7-M وARMv8-M Mainline مثل Cortex-M3/M4/M7/M33، ولا يوجد على Cortex-M0/M0+/M23 التي تعتمد على `PRIMASK`.)*
 - **قيد `Cortex-M0`/`M0+` (`thumbv6m-none-eabi`):** تفتقر ARMv6-M إلى تعليمات الحصر العتادي **`LDREX`/`STREX`** (فلا تدعم **المقارنة والاستبدال الذرّية `CAS`** أو `fetch_add` عتاديًا)، لكنها تدعم `load` و `store` الذرّيتين مباشرةً — ولذلك يعمل طابور `SpscRing` أعلاه بكفاءة وأمان كاملين على `Cortex-M0`/`M0+`.
 
-### 5. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
+### 4. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 
 تنقل وحدة `DMA` البيانات مباشرةً بين المحيطيات و`RAM` — وغالبًا **دون المرور بـ `D-Cache`** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الذاكرة المخبأة:
 

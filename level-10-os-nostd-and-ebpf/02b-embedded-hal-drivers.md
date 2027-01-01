@@ -130,17 +130,19 @@ pub enum GaugeError<S, P> {
 
 ### ب) محاكاة `MockSpi` و `MockValve` واختبار العتبة
 
-**التشبيه:** `MockSpi` و`MockValve` كقابسَي اختبار مخبريين يُركَّبان مكان المستشعر والصمّام الحقيقيين ليعيدا قراءات مضبوطة ويسجّلا استجابة المشغّل دون لمس العتاد؛ وينكسر التشبيه في أن المحاكي لا يكشف أخطاء التوقيت الكهربائي الفيزيائي على اللوحة.
+**التشبيه:** `MockSpi` و`MockValve` كقابسَي اختبار مخبريين يُركَّبان مكان المستشعر والصمّام الحقيقيين ليعيدا قراءات مضبوطة دون لمس العتاد؛ وينكسر التشبيه في أن المحاكي لا يكشف أخطاء التوقيت الكهربائي الفيزيائي على اللوحة.
 
-نعرّف **`PressureGauge<S, P>`** مع المحاكيَين **`MockSpi`** (`impl SpiDevice`) و **`MockValve`** (`impl OutputPin`) مرة واحدة فوق `level_10_nostd::hal`، ونختبر فتح الصمّام فقط عند تجاوز الحدّ المسموح:
+نعرّف **`PressureGauge<S, P>`** مع المحاكيَين **`MockSpi`** و **`MockValve`** مرةً واحدةً فوق `level_10_nostd::hal` ونختبر فتح الصمّام فقط عند تجاوز العتبة:
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
+
 pub struct PressureGauge<S, P> {
     pub spi: S,
     pub valve: P,
 }
+
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
     pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
@@ -151,9 +153,8 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
         Ok(rx[1])
     }
 }
-pub struct MockSpi {
-    pub reading: Result<u8, u8>,
-}
+
+pub struct MockSpi { pub reading: Result<u8, u8> }
 impl SpiDevice for MockSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), u8> {
@@ -164,9 +165,8 @@ impl SpiDevice for MockSpi {
         }
     }
 }
-pub struct MockValve {
-    pub is_open: bool,
-}
+
+pub struct MockValve { pub is_open: bool }
 impl OutputPin for MockValve {
     type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
@@ -178,6 +178,7 @@ impl OutputPin for MockValve {
         Ok(())
     }
 }
+
 #[test]
 fn opens_valve_only_above_limit() {
     let mut safe = PressureGauge {
@@ -186,6 +187,7 @@ fn opens_valve_only_above_limit() {
     };
     assert_eq!(safe.sample_and_flag(70), Ok(60));
     assert!(!safe.valve.is_open);
+
     let mut high = PressureGauge {
         spi: MockSpi { reading: Ok(80) },
         valve: MockValve { is_open: false },
@@ -195,69 +197,63 @@ fn opens_valve_only_above_limit() {
 }
 ```
 
-**ماذا يثبت هذا الاختبار الحتمي؟** عند قراءة `60` تحت الحدّ `70` يبقى الصمّام مغلقًا، وعند `80` يُفتح فورًا عبر `set_high()` على المحاكي دون تغيير حرف واحد في شيفرة المشغّل.
+**قراءة ما تحقق في هذا الاختبار (المسار الطبيعي ومسار العتبة):**
+- عند القراءة `60` (تحت الحدّ `70`) تُعيد `sample_and_flag` القيمة `Ok(60)` ويبقى `safe.valve.is_open == false` لأن الدالة لم تستدعِ `set_high()`.
+- عند القراءة `80` (فوق الحدّ `70`) يُفعَّل صمّام التنفيس عبر `self.valve.set_high()` فتنتقل حالة `high.valve.is_open` إلى `true` دون لمس أي عتاد حقيقي.
+- لاحظ أن `PressureGauge<S, P>` يظل معمّمًا على السمات (`SpiDevice` و `OutputPin`) فيُصرَّف بتوزيع ساكن (`Static Dispatch`) صفر-تكلفة عند ربطه لاحقًا بالعتاد الفعلي.
 
-### ج) حقن الأعطال وعزل خطأ `SPI` عن خطأ `Pin`
+### ج) حقن الأعطال وعزل `GaugeError::Spi` عن `GaugeError::Pin`
 
-**التشبيه:** حقن عطل محكوم في المحاكي يشبه فصل سلك المستشعر عمدًا على طاولة الفحص للتأكد من أن لوحة الإنذار تميّز عطل الناقل عن عطل الصمّام؛ وينكسر التشبيه في أن الاختبار البرمجي يعيد النتيجة نفسها حتميًا في كل تشغيل.
-
-نضيف الآن حقل حقن العطل `fail_err: Option<u8>` إلى `MockValve` لاختبار مسارَي **`GaugeError::Spi`** و **`GaugeError::Pin`** عبر `PressureGauge::sample_and_flag()`:
+للتحقّق من عزل أعطال الناقل عن أعطال دبوس الصمّام دون إعادة تعريف `PressureGauge` أو `MockSpi`، نبني دالة حقن أعطال مع محاكيَي عطل مخصّصَين (`FaultSpi` و`FaultValve`) ونثبت التمييز بين `GaugeError::Spi` و`GaugeError::Pin`:
 
 ```rust
 // [خارجي: يتطلب حزمة مساحة العمل level-10-nostd]
 use level_10_nostd::hal::{DriverError as GaugeError, OutputPin, SpiDevice};
-pub struct PressureGauge<S, P> {
-    pub spi: S,
-    pub valve: P,
-}
-impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
-        let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
-        if rx[1] > max {
-            self.valve.set_high().map_err(GaugeError::Pin)?;
-        }
-        Ok(rx[1])
-    }
-}
-struct MockSpi(Result<u8, u8>);
-impl SpiDevice for MockSpi {
+
+struct FaultSpi(Result<u8, u8>);
+impl SpiDevice for FaultSpi {
     type Error = u8;
     fn transfer(&mut self, rx: &mut [u8], _tx: &[u8]) -> Result<(), u8> {
         self.0.map(|val| rx[1] = val)
     }
 }
-struct MockValve {
-    fail_err: Option<u8>,
-}
-impl OutputPin for MockValve {
+
+struct FaultValve(u8);
+impl OutputPin for FaultValve {
     type Error = u8;
     fn set_high(&mut self) -> Result<(), u8> {
-        if let Some(err) = self.fail_err {
-            return Err(err);
-        }
-        Ok(())
+        Err(self.0)
     }
     fn set_low(&mut self) -> Result<(), u8> {
         Ok(())
     }
 }
+
+fn check_fault_isolation<S: SpiDevice, P: OutputPin>(
+    spi: &mut S,
+    valve: &mut P,
+    max: u8,
+) -> Result<u8, GaugeError<S::Error, P::Error>> {
+    let mut rx = [0u8; 2];
+    spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+    if rx[1] > max {
+        valve.set_high().map_err(GaugeError::Pin)?;
+    }
+    Ok(rx[1])
+}
+
 #[test]
 fn isolates_spi_and_pin_faults() {
-    let mut spi_fault = PressureGauge {
-        spi: MockSpi(Err(1)),
-        valve: MockValve { fail_err: Some(2) },
-    };
-    assert_eq!(spi_fault.sample_and_flag(70), Err(GaugeError::Spi(1)));
-    let mut pin_fault = PressureGauge {
-        spi: MockSpi(Ok(80)),
-        valve: MockValve { fail_err: Some(2) },
-    };
-    assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));
+    let mut spi_err = FaultSpi(Err(1));
+    let mut pin_err = FaultValve(2);
+    assert_eq!(check_fault_isolation(&mut spi_err, &mut pin_err, 70), Err(GaugeError::Spi(1)));
+
+    let mut spi_ok = FaultSpi(Ok(80));
+    assert_eq!(check_fault_isolation(&mut spi_ok, &mut pin_err, 70), Err(GaugeError::Pin(2)));
 }
 ```
 
-**لماذا نختبر مسارَي العطل بشكل منفصل؟** عند حقن عطل الناقل `Err(1)` يعود `Err(GaugeError::Spi(1))` فورًا قبل لمس الدبوس، وعند نجاح القراءة (`Ok(80)`) وفشل الدبوس (`Err(2)`) يُغلّف العطل في `Err(GaugeError::Pin(2))` بدقة.
+**ماذا يثبت هذان الاختباران الحتميان؟** عند قراءة `60` تحت الحدّ `70` يبقى الصمّام مغلقًا، وعند `80` يُفتح فورًا عبر `set_high()`؛ وعند حقن عطل الناقل `Err(1)` يعود `Err(GaugeError::Spi(1))` فورًا قبل لمس الصمّام، بينما يعزل عطل الدبوس (`Err(2)`) الخطأ في `Err(GaugeError::Pin(2))` بدقة.
 - **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية (`TempSensor` و`I2cTempSensor`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و`pulse_reset` في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 ---

@@ -51,15 +51,15 @@ fn l10_nostd_and_mmio_extra_snippets() {
     assert_eq!(l102_spsc_pop_in_main::pop_in_main(&pop_ring), None);
 
     // BatchRing len & drain_to
-    assert_eq!(l102_batch_ring_len::run(), (4, b'D'));
-    let drain_ring = l102_batch_ring_drain_to::BatchRing {
-        buf: b"ABCD".map(AtomicU8::new),
-        head: AtomicUsize::new(1),
-        tail: AtomicUsize::new(4),
-    };
+    let drain_ring = l102_batch_ring::BatchRing::<4>::new();
+    for byte in *b"ABCD" {
+        assert!(drain_ring.push(byte).is_ok());
+    }
+    assert_eq!(drain_ring.len(), 4);
     let mut out = [0u8; 4];
-    assert_eq!(drain_ring.drain_to(&mut out), 3);
-    assert_eq!(&out[..3], b"BCD");
+    assert_eq!(drain_ring.drain_to(&mut out), 4);
+    assert_eq!(&out, b"ABCD");
+    assert_eq!(drain_ring.len(), 0);
 
     // MmioWord sealed trait
     fn check_mmio_word<T: l102_mmio_word_sealed::MmioWord>() -> usize {

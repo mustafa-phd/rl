@@ -25,13 +25,7 @@ fn l121_l122_l124_external_and_extra_snippets_verify_invariants() {
         op,
         l121_ext_op_enum_strategy::Op::Push(_) | l121_ext_op_enum_strategy::Op::Pop
     ));
-
-    let opt_op = l121_ext_ring_proptest_macro::op_strategy()
-        .new_tree(&mut runner)
-        .expect("opt op tree")
-        .current();
-    l121_ext_ring_proptest_macro::verify_trace::<4>(&[opt_op]);
-    assert!(opt_op.is_none() || opt_op.is_some());
+    l121_ext_op_enum_strategy::verify_trace::<4>(&[op]);
 
     let port = l121_ext_valid_port_strategy::valid_port()
         .new_tree(&mut runner)
@@ -80,7 +74,7 @@ async fn l125_external_capstone_gate_and_tokio_notify_invariants() {
 
     let key = [7u8; 32];
     let gate = l125_ext_capstone_gate_hmac::capstone_gate::ServerGate::new(key);
-    let sig = l125_ext_capstone_gate_hmac::sign_order(&key, 1, 60);
+    let sig = gate.sign(1, 60);
     let auth = gate
         .verify(
             l125_ext_capstone_gate_hmac::capstone_gate::Order::new(1, 60),

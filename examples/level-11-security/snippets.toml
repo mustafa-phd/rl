@@ -147,15 +147,6 @@ lesson = "05-supply-chain-sbom-slsa-and-observability.md"
 needles = ["pub fn parse_span_link("]
 
 [[snippet]]
-module = "l115_encode_dsse_pae"
-lesson = "05-supply-chain-sbom-slsa-and-observability.md"
-needles = ["fn encode_dsse_pae(payload_type: &str", "fn main()"]
-auto_pub_crate = true
-replacements = [
-  ["fn main()", "pub(crate) fn run()"],
-]
-
-[[snippet]]
 module = "l113_noise_pin"
 lesson = "03-secure-transport-and-hardware-keys.md"
 needles = ["mod noise_pin"]
@@ -180,8 +171,11 @@ auto_pub_crate = true
 [[snippet]]
 module = "l115_ext_verify_and_decode"
 lesson = "05-supply-chain-sbom-slsa-and-observability.md"
-needles = ["fn verify_and_decode<'a>(", "fn demo_verify_before_parse()"]
+needles = ["fn verify_and_decode<'a>(", "fn main()"]
 auto_pub_crate = true
+replacements = [
+  ["fn main()", "pub(crate) fn demo_verify_before_parse()"],
+]
 
 [[snippet]]
 module = "l115_ext_slsa_verifier"
@@ -217,7 +211,7 @@ needles = ["pub struct RateLimitedVault {"]
 [[snippet]]
 module = "l113_ext_hmac_vault_verify"
 lesson = "03-secure-transport-and-hardware-keys.md"
-needles = ["fn compute_mac(", "fn verify("]
+needles = ["fn sign_and_verify_demo("]
 auto_pub_crate = true
 
 [[snippet]]

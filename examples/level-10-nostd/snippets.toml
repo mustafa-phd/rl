@@ -41,9 +41,8 @@ replacements = [
 module = "l102_batch_ring"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub struct BatchRing<const N: usize>", "pub fn push("]
-replacements = [
-  ["#![no_std]\n", ""],
-]
+wrapper = "module_and_run_from"
+run_from = "let ring = BatchRing::<4>::new();"
 
 [[snippet]]
 module = "l102_tx_ready_mask"
@@ -268,20 +267,9 @@ module = "l102_spsc_pop_in_main"
 lesson = "02-mmio-volatile-and-interrupts.md"
 needles = ["pub struct SpscRing<const N: usize>", "pub fn pop_in_main<"]
 auto_pub_crate = true
-
-[[snippet]]
-module = "l102_batch_ring_len"
-lesson = "02-mmio-volatile-and-interrupts.md"
-needles = ["struct BatchRing<const N: usize>", "let ring = BatchRing { buf: b\"DEFC\""]
-wrapper = "run_fn_return"
-return_expr = "(ring.len(), ring.buf[0].load(Acquire))"
-return_ty = "(usize, u8)"
-
-[[snippet]]
-module = "l102_batch_ring_drain_to"
-lesson = "02-mmio-volatile-and-interrupts.md"
-needles = ["pub struct BatchRing<const N: usize>", "pub fn drain_to("]
-auto_pub_crate = true
+replacements = [
+  ["#![no_std]\n", ""],
+]
 
 [[snippet]]
 module = "l102_mmio_word_sealed"
@@ -307,7 +295,7 @@ lesson = "02b-embedded-hal-drivers.md"
 needles = ["fn isolates_spi_and_pin_faults()"]
 replacements = [
   ["#[test]\nfn isolates_spi_and_pin_faults()", "pub(crate) fn isolates_spi_and_pin_faults() -> bool"],
-  ["assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));", "assert_eq!(pin_fault.sample_and_flag(70), Err(GaugeError::Pin(2)));\n    true"],
+  ["assert_eq!(check_fault_isolation(&mut spi_ok, &mut pin_err, 70), Err(GaugeError::Pin(2)));", "assert_eq!(check_fault_isolation(&mut spi_ok, &mut pin_err, 70), Err(GaugeError::Pin(2)));\n    true"],
 ]
 
 [[snippet]]
@@ -345,6 +333,8 @@ replacements = [
 module = "l103_sandbox_policy_pub"
 lesson = "03-syscalls-and-sandboxing.md"
 needles = ["pub enum Syscall {", "pub struct SandboxPolicy {"]
+wrapper = "module_and_run_from"
+run_from = "let policy = SandboxPolicy::WORKER_STRICT;"
 
 [[snippet]]
 module = "l103_sandbox_policy_run"
