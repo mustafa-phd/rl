@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::shared::{ident_eq_raw, with_stripped_ident};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+use ex_ast_core::shared::{ident_eq_raw, unwrap_expr, with_stripped_ident};
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Member};
 
@@ -12,6 +13,141 @@ use super::guard_hygiene_extra::{
     has_unquoted_json_redacted, is_self_clone, is_single_ident_expr, path_last_ident, push,
     scan_macro_for_raw_auth_header, scan_macro_for_unquoted_redacted,
 };
+
+fn path_is_o1_refcount_type(path: &syn::Path) -> bool {
+    path.segments.iter().any(|seg| {
+        with_stripped_ident(&seg.ident, |name| {
+            matches!(name, "Arc" | "Rc" | "Bytes" | "HeaderValue")
+        })
+    })
+}
+
+fn is_o1_refcount_clone_receiver(expr: &Expr) -> bool {
+    match unwrap_expr(expr) {
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Path(ep) if path_is_o1_refcount_type(&ep.path))
+        }
+        Expr::MethodCall(mc) => is_o1_refcount_clone_receiver(&mc.receiver),
+        _ => false,
+    }
+}
+
+fn scan_loop_block_to_string(
+    fn_name: &str,
+    body: &syn::Block,
+    seen: &mut HashSet<(usize, usize)>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    walk_block_prod_prunable(body, false, |ev, _| {
+        if let AstEvent::Expr(Expr::MethodCall(mc)) = ev
+            && mc.args.is_empty()
+            && ident_eq_raw(&mc.method, "to_string")
+        {
+            let start = mc.method.span().start();
+            if seen.insert((start.line, start.column)) {
+                push(
+                    findings,
+                    "loop_to_string",
+                    start.line,
+                    fn_name,
+                    "per-iteration `.to_string()` inside loop",
+                );
+            }
+        }
+        WalkAction::Continue
+    });
+}
+
+pub(super) fn scan_fn_hot_audit(
+    fn_name: &str,
+    block: &syn::Block,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let mut get_ref_count = 0usize;
+    let mut first_get_ref_line = 0usize;
+    let mut has_insert_and_get_ref = false;
+    let mut has_contains_or_ensure = false;
+    let mut seen_loop_to_string: HashSet<(usize, usize)> = HashSet::new();
+
+    walk_block_prod_prunable(block, false, |ev, _| {
+        match ev {
+            AstEvent::Expr(Expr::ForLoop(fl)) => {
+                scan_loop_block_to_string(fn_name, &fl.body, &mut seen_loop_to_string, findings);
+            }
+            AstEvent::Expr(Expr::While(w)) => {
+                scan_loop_block_to_string(fn_name, &w.body, &mut seen_loop_to_string, findings);
+            }
+            AstEvent::Expr(Expr::Loop(l)) => {
+                scan_loop_block_to_string(fn_name, &l.body, &mut seen_loop_to_string, findings);
+            }
+            AstEvent::Expr(Expr::MethodCall(mc)) => {
+                with_stripped_ident(&mc.method, |mname| {
+                    let line = mc.method.span().start().line;
+                    match mname {
+                        "clone" if mc.args.is_empty() => match unwrap_expr(&mc.receiver) {
+                            Expr::Index(_) => push(
+                                findings,
+                                "indexed_hot_clone",
+                                line,
+                                fn_name,
+                                "indexed hot-path `.clone()`",
+                            ),
+                            recv @ (Expr::Call(_) | Expr::MethodCall(_))
+                                if !is_o1_refcount_clone_receiver(recv) =>
+                            {
+                                push(
+                                    findings,
+                                    "chained_hot_clone",
+                                    line,
+                                    fn_name,
+                                    "chained hot-path `.clone()`",
+                                );
+                            }
+                            _ => {}
+                        },
+                        "get_ref" => {
+                            if get_ref_count == 0 {
+                                first_get_ref_line = line;
+                            }
+                            get_ref_count += 1;
+                        }
+                        "insert_and_get_ref" => has_insert_and_get_ref = true,
+                        "contains_key" | "ensure_cached" => has_contains_or_ensure = true,
+                        _ => {}
+                    }
+                });
+            }
+            _ => {}
+        }
+        WalkAction::Continue
+    });
+
+    if fn_name == "get_or_insert_ref_with" && get_ref_count >= 2 {
+        push(
+            findings,
+            "dataloader_double_probe",
+            first_get_ref_line,
+            fn_name,
+            "multiple `get_ref` probes inside `get_or_insert_ref_with`",
+        );
+    } else if fn_name == "load_one" && get_ref_count >= 1 && has_insert_and_get_ref {
+        push(
+            findings,
+            "dataloader_double_probe",
+            first_get_ref_line,
+            fn_name,
+            "separate `get_ref` and `insert_and_get_ref` probes inside `load_one`",
+        );
+    } else if fn_name == "load_many_refs_into" && has_contains_or_ensure && get_ref_count >= 1 {
+        push(
+            findings,
+            "dataloader_double_probe",
+            first_get_ref_line,
+            fn_name,
+            "separate `contains_key`/`ensure_cached` and `get_ref` probes inside `load_many_refs_into`",
+        );
+    }
+}
 
 fn inspect_method_call(
     mc: &syn::ExprMethodCall,
