@@ -555,6 +555,7 @@ def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: Lis
         if not (snapshot_is_dir(entry) and LEVEL_DIR_NUM_RE.match(entry.name) and snapshot_is_file(readme)):
             continue
         lvl_rel = snapshot_rel_posix(readme, repo_root)
+        checked_l4_tokio_counts = False
         for line_no, line in strip_fenced_blocks_for_links(snapshot_read_text(readme)):
             crates = [m.group(1) for m in _EXAMPLE_PATH_REF_RE.finditer(line) if m.group(1) in members]
             if len(set(crates)) != 1:
@@ -568,6 +569,8 @@ def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: Lis
                 continue
             actual_tests, actual_docs = cache.setdefault(crate_name, count_example_crate_tests_static(crate_dir))
             actual_total = actual_tests + actual_docs
+            if crate_name == "level-04-tokio" and (unit_matches or total_matches or stated_tests is not None):
+                checked_l4_tokio_counts = True
             if stated_files is not None:
                 actual_files = file_cache.setdefault(crate_name, count_example_crate_rs_files(crate_dir))
                 if stated_files != actual_files:
@@ -584,4 +587,7 @@ def verify_level_readme_example_test_counts(repo_root: pathlib.Path, errors: Lis
                 c_total = int(m.group(1))
                 if c_total != actual_total:
                     errors.append(f"{lvl_rel}:{line_no}: example-test-count lint: README claims {c_total} combined test(s) for `examples/{crate_name}`, but disk has {actual_total} ({actual_tests} + {actual_docs} doctests)")
+        if entry.name == "level-04-concurrency-and-tokio" and "level-04-tokio" in members and not checked_l4_tokio_counts:
+            actual_tests, actual_docs = cache.setdefault("level-04-tokio", count_example_crate_tests_static(repo_root / "examples" / "level-04-tokio"))
+            errors.append(f"{lvl_rel}: example-test-count lint: README must declare exact test counts for `examples/level-04-tokio` (actual: {actual_tests} test(s), {actual_docs} doctest(s), {actual_tests + actual_docs} total)")
 

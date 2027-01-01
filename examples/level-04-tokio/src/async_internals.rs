@@ -196,21 +196,22 @@ impl Future for TimerFuture {
     }
 }
 
-struct ReadySignal(std_mpsc::Sender<()>);
+struct ReadySignal(std_mpsc::SyncSender<()>);
 
 impl Wake for ReadySignal {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(());
+        let _ = self.0.try_send(());
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        let _ = self.0.send(());
+        let _ = self.0.try_send(());
     }
 }
 
-/// منفّذ استطلاع أحادي المهمة بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء انتظار `Poll::Pending`).
+/// منفّذ استطلاع أحادي المهمة بصفر `unsafe` وبصفر دوران نشط (`0% CPU` أثناء انتظار `Poll::Pending`)
+/// مع قناة إيقاظ محدودة السعة (`sync_channel(1)`) تدمج الإشعارات المتكررة دون نمو غير محدود.
 pub fn block_on_reactor<F: Future>(fut: F) -> F::Output {
-    let (tx, rx) = std_mpsc::channel();
+    let (tx, rx) = std_mpsc::sync_channel(1);
     let waker = Waker::from(Arc::new(ReadySignal(tx)));
     let mut cx = Context::from_waker(&waker);
     let mut fut = std::pin::pin!(fut);

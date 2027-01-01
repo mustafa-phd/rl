@@ -43,6 +43,8 @@ _L2_AUTH_REL = "examples/level-02-auth-fsm/src/auth.rs"
 _L2_DOMAIN_REL = "examples/level-02-auth-fsm/src/domain.rs"
 _L2_INCIDENT_REL = "examples/level-02-auth-fsm/src/incident.rs"
 _L4_BFT_TYPES_REL = "examples/level-04-tokio/src/bft_dst/types.rs"
+_L4_BFT_REPLICA_REL = "examples/level-04-tokio/src/bft_dst/replica.rs"
+_L4_ASYNC_INTERNALS_REL = "examples/level-04-tokio/src/async_internals.rs"
 _L20_WARP_REL = "examples/level-20-network-edge/src/tls_pqc_tunnels.rs"
 
 _UNTRUSTED_WITH_CAPACITY_RE = re.compile(
@@ -53,6 +55,8 @@ _MAX_IDENTITIES_FIELD_RE = re.compile(r"\bmax_identities\s*:\s*usize\b")
 _MAX_INCIDENTS_FIELD_RE = re.compile(r"\bmax_incidents\s*:\s*usize\b")
 _MAX_SEEN_VOTES_FIELD_RE = re.compile(r"\bmax_seen_votes\s*:\s*usize\b")
 _MAX_EVIDENCES_FIELD_RE = re.compile(r"\bmax_evidences\s*:\s*usize\b")
+_MAX_VOTED_IN_FIELD_RE = re.compile(r"\bmax_voted_in\s*:\s*usize\b")
+_MAX_COMMITTED_FIELD_RE = re.compile(r"\bmax_committed\s*:\s*usize\b")
 _CAPACITY_VARIANT_RE = re.compile(r"\b(?:CapacityExceeded|TooManyKeys)\b")
 _JWKS_CEILING_CHECK_RE = re.compile(r"\bentries\.len\s*\(\s*\)\s*>\s*(?:max_keys|MAX_JWKS_KEYS)\b")
 _AUTH_CEILING_CHECK_RE = re.compile(
@@ -66,6 +70,15 @@ _BFT_SEEN_CEILING_RE = re.compile(
 )
 _BFT_EVID_CEILING_RE = re.compile(
     r"\bself\.evidences\.len\s*\(\s*\)\s*>=\s*self\.max_evidences\b"
+)
+_BFT_VOTED_CEILING_RE = re.compile(
+    r"\bself\.voted_in\.len\s*\(\s*\)\s*>=\s*self\.max_voted_in\b"
+)
+_BFT_COMMITTED_CEILING_RE = re.compile(
+    r"\bself\.committed\.len\s*\(\s*\)\s*>=\s*self\.max_committed\b"
+)
+_UNBOUNDED_MPSC_CHANNEL_RE = re.compile(
+    r"\b(?:std::sync::mpsc|std_mpsc|mpsc)::channel\s*(?:::<[^>]*>)?\s*\(\s*\)"
 )
 _WARP_CIDR_CEILING_RE = re.compile(r"\bcidrs\.len\s*\(\s*\)\s*>\s*(?:max_cidrs|MAX_SPLIT_CIDRS)\b")
 
@@ -88,7 +101,6 @@ _STRUCT_FIELD_SKIP_CRATES = frozenset({"ex-ast-core", "ex-guard-audit", "ex-guar
 _STRUCT_FIELD_EXEMPT_FIXTURES = frozenset(
     {
         # Pre-existing deterministic simulation testing (DST) harnesses in examples/
-        ("examples/level-04-tokio/src/bft_dst/replica.rs", "BftReplica"),
         ("examples/level-04-tokio/src/raft_dst/cluster.rs", "SimCluster"),
         ("examples/level-04-tokio/src/raft_dst/node.rs", "RaftNode"),
         # Pre-existing startup/admin policy & topology builders in examples/
@@ -273,46 +285,98 @@ def _check_level02_auth_and_incident_bounds(repo_root: pathlib.Path, errors: Lis
 
 def _check_level04_bft_detector_bounds(repo_root: pathlib.Path, errors: List[str]) -> None:
     bft_path = repo_root / _L4_BFT_TYPES_REL
-    if not snapshot_is_file(bft_path):
-        return
-    bft_code = strip_comments_and_cfg_test(snapshot_read_text(bft_path))
-    if _MAX_SEEN_VOTES_FIELD_RE.search(bft_code) is None:
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_seen_votes: usize`"
-        )
-    if _MAX_EVIDENCES_FIELD_RE.search(bft_code) is None:
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_evidences: usize`"
-        )
-    if "fn prune_before_view" not in bft_code:
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `prune_before_view`"
-        )
-    obs_body = extract_fn_body(bft_code, "observe", already_masked=True)
-    if obs_body is None:
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: missing `EquivocationDetector::observe`"
-        )
-        return
-    seen_m = _BFT_SEEN_CEILING_RE.search(obs_body)
-    seen_ins = obs_body.find("self.seen_votes.insert(")
-    if seen_m is None or (seen_ins != -1 and seen_m.start() > seen_ins):
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
-            "`self.seen_votes.len() >= self.max_seen_votes` before inserting"
-        )
-    evid_m = _BFT_EVID_CEILING_RE.search(obs_body)
-    evid_push = obs_body.find("self.evidences.push(")
-    if evid_m is None or (evid_push != -1 and evid_m.start() > evid_push):
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
-            "`self.evidences.len() >= self.max_evidences` before pushing evidence"
-        )
-    if "SignerSet::MAX_NODES" not in obs_body:
-        errors.append(
-            f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must bound "
-            "`flagged_byzantine` against `SignerSet::MAX_NODES`"
-        )
+    if snapshot_is_file(bft_path):
+        bft_code = strip_comments_and_cfg_test(snapshot_read_text(bft_path))
+        if _MAX_SEEN_VOTES_FIELD_RE.search(bft_code) is None:
+            errors.append(
+                f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_seen_votes: usize`"
+            )
+        if _MAX_EVIDENCES_FIELD_RE.search(bft_code) is None:
+            errors.append(
+                f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `max_evidences: usize`"
+            )
+        if "fn prune_before_view" not in bft_code:
+            errors.append(
+                f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector` must define `prune_before_view`"
+            )
+        obs_body = extract_fn_body(bft_code, "observe", already_masked=True)
+        if obs_body is None:
+            errors.append(
+                f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: missing `EquivocationDetector::observe`"
+            )
+        else:
+            seen_m = _BFT_SEEN_CEILING_RE.search(obs_body)
+            seen_ins = obs_body.find("self.seen_votes.insert(")
+            if seen_m is None or (seen_ins != -1 and seen_m.start() > seen_ins):
+                errors.append(
+                    f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
+                    "`self.seen_votes.len() >= self.max_seen_votes` before inserting"
+                )
+            evid_m = _BFT_EVID_CEILING_RE.search(obs_body)
+            evid_push = obs_body.find("self.evidences.push(")
+            if evid_m is None or (evid_push != -1 and evid_m.start() > evid_push):
+                errors.append(
+                    f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must check "
+                    "`self.evidences.len() >= self.max_evidences` before pushing evidence"
+                )
+            if "SignerSet::MAX_NODES" not in obs_body:
+                errors.append(
+                    f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: `EquivocationDetector::observe` must bound "
+                    "`flagged_byzantine` against `SignerSet::MAX_NODES`"
+                )
+
+    replica_path = repo_root / _L4_BFT_REPLICA_REL
+    if snapshot_is_file(replica_path):
+        rep_code = strip_comments_and_cfg_test(snapshot_read_text(replica_path))
+        if _MAX_VOTED_IN_FIELD_RE.search(rep_code) is None:
+            errors.append(
+                f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica` must define `max_voted_in: usize`"
+            )
+        if _MAX_COMMITTED_FIELD_RE.search(rep_code) is None:
+            errors.append(
+                f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica` must define `max_committed: usize`"
+            )
+        if "fn prune_before_view" not in rep_code:
+            errors.append(
+                f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica` must define `prune_before_view`"
+            )
+        for fn_name in ("vote_prepare", "vote_commit"):
+            fn_body = extract_fn_body(rep_code, fn_name, already_masked=True)
+            if fn_body is None:
+                errors.append(
+                    f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: missing `BftReplica::{fn_name}`"
+                )
+                continue
+            voted_m = _BFT_VOTED_CEILING_RE.search(fn_body)
+            voted_ins = fn_body.find("self.voted_in.insert(")
+            if voted_m is None or (voted_ins != -1 and voted_m.start() > voted_ins):
+                errors.append(
+                    f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica::{fn_name}` must check "
+                    "`self.voted_in.len() >= self.max_voted_in` before inserting into `voted_in`"
+                )
+        obs_commit = extract_fn_body(rep_code, "observe_commit_qc", already_masked=True)
+        if obs_commit is None:
+            errors.append(
+                f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: missing `BftReplica::observe_commit_qc`"
+            )
+        else:
+            comm_m = _BFT_COMMITTED_CEILING_RE.search(obs_commit)
+            comm_ins = obs_commit.find("self.committed.insert(")
+            if comm_m is None or (comm_ins != -1 and comm_m.start() > comm_ins):
+                errors.append(
+                    f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica::observe_commit_qc` must check "
+                    "`self.committed.len() >= self.max_committed` before inserting into `committed`"
+                )
+
+    async_path = repo_root / _L4_ASYNC_INTERNALS_REL
+    if snapshot_is_file(async_path):
+        async_code = strip_comments_and_cfg_test(snapshot_read_text(async_path))
+        if _UNBOUNDED_MPSC_CHANNEL_RE.search(async_code) is not None:
+            errors.append(
+                f"{_L4_ASYNC_INTERNALS_REL}:1: bounded-security-maps lint: unbounded `mpsc::channel()` "
+                "is forbidden in `async_internals.rs`; use bounded `sync_channel(1)` + `try_send(())` "
+                "or `thread::park`/`unpark`"
+            )
 
 
 def _check_level20_warp_policy_bounds(repo_root: pathlib.Path, errors: List[str]) -> None:

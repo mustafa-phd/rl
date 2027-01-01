@@ -35,6 +35,34 @@ from .extract_challenge_requested import (
 )
 
 
+_L1_DRILL_FORBIDDEN_L2_SYNTAX_RE = re.compile(
+    r"\b(?:Option|Some|None|Result)\b|\bif\s+let\b"
+)
+
+
+def verify_level01_drill_pure_syntax(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Forbid Level 2+ syntax (`Option`, `Some`, `None`, `Result`, `if let`) in
+    `exercises/ex-01-ownership/drills/*.rs`."""
+    drills_dir = repo_root / "exercises" / "ex-01-ownership" / "drills"
+    if not snapshot_is_dir(drills_dir):
+        return
+    for drill_file in sorted(snapshot_glob_files(drills_dir, "*.rs")):
+        if not snapshot_is_file(drill_file):
+            continue
+        rel_drill = snapshot_rel_posix(drill_file, repo_root)
+        masked = lex_rust2024_via_audit(snapshot_read_text(drill_file)).masked_code
+        for line_no, code_line in enumerate(masked.splitlines(), 1):
+            for match in _L1_DRILL_FORBIDDEN_L2_SYNTAX_RE.finditer(code_line):
+                errors.append(
+                    f"{rel_drill}:{line_no}: level01-drill-syntax lint: forbidden Level 2+ "
+                    f"construct `{match.group(0).strip()}` in Level 1 drill; "
+                    "rewrite using pure Level 1 syntax"
+                )
+
+
 def verify_cross_level_drill_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -47,6 +75,7 @@ def verify_cross_level_drill_anti_spoilers(
     modules) and fails if any compilable (non-`compile_fail`/non-`runtime_fail`) Rust
     block in that level's lessons defines a colliding drill symbol.
     """
+    verify_level01_drill_pure_syntax(repo_root, errors)
     if level_mappings is None:
         resolved_mappings: Sequence[Tuple[str, str]] = discover_anti_spoiler_level_mappings(
             repo_root, []

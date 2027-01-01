@@ -16,8 +16,9 @@ from verifier.rust_audit import lex_rust2024_via_audit
 
 from .rust_block_length import _HTML_COMMENT_INLINE_RE
 from .bincode_ban_markdown import (
-    _LESSON_01_TARGET_REL, _PEDAGOGICAL_L1_1_PRINTLN_RE,
-    _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE, _PEDAGOGICAL_SHORT_FN_MAIN_RE,
+    _LESSON_01_TARGET_REL, _LESSON_02_TARGET_REL, _LEVEL_01_README_REL,
+    _PEDAGOGICAL_L1_1_PRINTLN_RE, _PEDAGOGICAL_LEVEL_01_CHEAT_SHEET_HEADING_RE,
+    _PEDAGOGICAL_LEVEL_01_README_DEFERRED_CONSTRUCT_RE, _PEDAGOGICAL_SHORT_FN_MAIN_RE,
     _PREDICT_OUTPUT_HEADING_RE,
 )
 from .level01_02_pedagogy_tables import (
@@ -151,6 +152,57 @@ def _check_pedagogical_rust_blocks(
             )
 
 
+_L1_2_MATCHES_PATTERN_OR_RE = re.compile(r"\bmatches!\s*\([^;\n]*\|")
+_L1_2_PATTERN_OR_PROSE_RE = re.compile(
+    r"(?:Pattern\s+OR|نمط\s+الاختيار|`\|`.*(?:أنماط|الأنماط|نمط|الاختيار|أحد))",
+    re.I,
+)
+
+
+def _check_l1_2_pattern_or_before_matches(
+    rel_posix: str,
+    rust_blocks: Sequence[Tuple[int, str, bool, str]],
+    prose_lines: Sequence[Tuple[int, str]],
+    heading_lines: Dict[str, Optional[int]],
+    errors: List[str],
+) -> None:
+    """Require Lesson 1.2 prose to explain pattern-OR `|` before `matches!(..., ... | ...)`."""
+    if rel_posix != _LESSON_02_TARGET_REL:
+        return
+    match_heading = heading_lines.get("match")
+    pattern_or_prose_line: Optional[int] = None
+    first_match_section_prose: Optional[int] = None
+    for line_no, line in prose_lines:
+        if match_heading is not None and line_no <= match_heading:
+            continue
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            if first_match_section_prose is None:
+                first_match_section_prose = line_no
+            if pattern_or_prose_line is None and _L1_2_PATTERN_OR_PROSE_RE.search(line):
+                pattern_or_prose_line = line_no
+                break
+    for block_start, body, _in_predict, _info in rust_blocks:
+        masked_body = lex_rust2024_via_audit(body).masked_code
+        for offset, code_line in enumerate(masked_body.splitlines(), 1):
+            if _L1_2_MATCHES_PATTERN_OR_RE.search(code_line):
+                abs_line = block_start + offset
+                before_match_heading = match_heading is None or abs_line < match_heading
+                has_match_prose_before_block = (
+                    first_match_section_prose is not None
+                    and first_match_section_prose < block_start
+                )
+                if before_match_heading or (
+                    has_match_prose_before_block
+                    and (pattern_or_prose_line is None or abs_line < pattern_or_prose_line)
+                ):
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: `matches!` uses "
+                        "pattern-OR `|` before pattern-OR is explained in Lesson 1.2 prose "
+                        "(distinguish it from bitwise OR `|`)"
+                    )
+
+
 def verify_pedagogical_ordering(
     md_file: pathlib.Path,
     text: str,
@@ -201,7 +253,17 @@ def verify_pedagogical_ordering(
                 f"{rel_posix}:{line_no}: pedagogical-ordering lint: upfront patch cheat-sheet "
                 f"heading `{line.strip()}` is forbidden in Level 1; teach concepts organically without forward-reference cheat sheets"
             )
+        is_l1_scope_disclaimer = (
+            rel_posix == _LEVEL_01_README_REL
+            and line.lstrip().startswith(">")
+            and "توضيح صادق للنطاق" in line
+        )
         for rule in spec.forbidden_prose:
+            if (
+                is_l1_scope_disclaimer
+                and rule.pattern is _PEDAGOGICAL_LEVEL_01_README_DEFERRED_CONSTRUCT_RE
+            ):
+                continue
             for m in rule.pattern.finditer(line):
                 errors.append(
                     f"{rel_posix}:{line_no}: pedagogical-ordering lint: "
@@ -254,6 +316,13 @@ def verify_pedagogical_ordering(
         println_prose_line,
         errors,
         opening_block_line=opening_block_line,
+    )
+    _check_l1_2_pattern_or_before_matches(
+        rel_posix,
+        rust_blocks,
+        prose_lines,
+        heading_lines,
+        errors,
     )
 
 
