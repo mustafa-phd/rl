@@ -95,15 +95,18 @@ def _has_graphql_fragment(text: str) -> bool:
     return False
 
 
-def _has_server_wide_service_builder(text: str) -> bool:
-    for stmt in text.split(";"):
-        sb_idx = stmt.find("ServiceBuilder::new(")
-        if sb_idx == -1:
+def _has_server_wide_service_builder(file_path: pathlib.Path, text: str) -> bool:
+    for block in extract_fenced_blocks(file_path, text):
+        if not block.info_tokens or block.info_tokens[0] != "rust":
             continue
-        cl_idx = stmt.find("ConcurrencyLimitLayer", sb_idx)
-        if cl_idx == -1:
+        if "ServiceBuilder" not in block.body or "ConcurrencyLimitLayer" not in block.body:
             continue
-        if ".service(" in stmt[cl_idx:]:
+        if any(
+            f.get("kind") == "server_wide_service_builder_concurrency_limit"
+            for f in audit_ast_checks_via_audit(
+                block.body, ("hardcoded_past_and_router",), skip_cfg_test=False
+            )
+        ):
             return True
     return False
 
@@ -447,7 +450,7 @@ def verify_level05_pedagogical_security_parity(
             errors.append(
                 f"{rel}: level05-parity lint: must teach real `tower::Layer` / `PrefixLayer`"
             )
-        if not _has_server_wide_service_builder(text):
+        if not _has_server_wide_service_builder(p51b, text):
             errors.append(
                 f"{rel}: level05-parity lint: must include server-wide `ServiceBuilder::new()...ConcurrencyLimitLayer...service(...)` guidance"
             )

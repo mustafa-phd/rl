@@ -395,7 +395,7 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 if isinstance(node.func, ast.Name)
                 else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
             )
-            if fn_name == "audit_ast_checks_via_audit":
+            if fn_name in ("audit_ast_checks_via_audit", "run_rust_policy_checks", "run_batch_rust_policies"):
                 if len(node.args) >= 2:
                     self.consumed_checks.update(_extract_str_sequence_constants(node.args[1]))
                 for kw in node.keywords:

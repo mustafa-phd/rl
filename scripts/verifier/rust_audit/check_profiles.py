@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple
 
 from verifier.snapshot import RUST_WORKSPACE_ROOTS
 
+from .ast_cache import dump_audit_registry
 from .rust_exemption_index import mask_typestate_allow_lines_unified
 
 STRUCTURAL_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index")
@@ -50,45 +51,12 @@ INTERNAL_TOOLING_CRATES: frozenset[str] = frozenset(
     }
 )
 
-# Checks queried on workspace test files (`*/tests/*.rs`, excluding `tests/ui/`).
-_TEST_FILE_SECURITY_CHECKS: Tuple[str, ...] = (
-    "safety",
-    "typestate",
-    "typestate_extra",
-    "security_drift",
-    "jwt",
-    "ct_helpers",
-    "mac_verifier_ct",
-    "auth_boundary",
-    "auth_extractor",
-    "session_auth",
-    "provenance",
-    "from_request_parts",
-    "blocking_in_async",
-    "typestate_builder_option",
-    "app_state_and_order_by",
-    "ttl_store_hygiene",
-    "ttl_and_cookie_extra",
-    "canonical_ed25519_key",
-    "level11_traceparent",
-    "level11_empty_signer",
-    "level11_vault_xor",
-    "level11_slsa_gate",
-    "level_hygiene",
-    "newtype_privacy",
-    "safe_raw_ptr_write",
-    "discarded_audit_log",
-    "api_guard_calls",
-    "safe_unsafe_fn_trampoline",
-    "transport_typestate",
-    "primitives_boilerplate",
-    "fail_closed_clock",
-    "guard_hygiene_extra",
-    "hardcoded_past_and_router",
-    "monotonic_replay",
-    "parity_and_bounds",
-    "plaintext_and_ssrf",
-    "primitive_facade",
+# Checks queried on workspace test files (`*/tests/*.rs`, excluding `tests/ui/`),
+# derived dynamically from `ex-guard-audit --dump-registry`.
+_TEST_FILE_SECURITY_CHECKS: Tuple[str, ...] = tuple(
+    name
+    for name, entry in dump_audit_registry().items()
+    if entry.get("in_test_file_profile") is True
 )
 
 

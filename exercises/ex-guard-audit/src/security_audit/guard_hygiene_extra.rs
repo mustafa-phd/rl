@@ -288,6 +288,30 @@ fn check_attrs_unsafe(attrs: &[syn::Attribute], sink: &mut FindingSink<'_>) {
     }
 }
 
+fn block_has_lbracket_byte_lit(block: &syn::Block) -> bool {
+    let mut found = false;
+    walk_block_prod_prunable(block, false, |ev, _| {
+        if found {
+            return WalkAction::SkipChildren;
+        }
+        let is_lbracket = match ev {
+            AstEvent::Expr(Expr::Lit(ExprLit {
+                lit: Lit::Byte(b), ..
+            })) => b.value() == b'[',
+            AstEvent::Pat(Pat::Lit(pl)) => {
+                matches!(&pl.lit, Lit::Byte(b) if b.value() == b'[')
+            }
+            _ => false,
+        };
+        if is_lbracket {
+            found = true;
+            return WalkAction::SkipChildren;
+        }
+        WalkAction::Continue
+    });
+    found
+}
+
 fn inspect_fn_for_guard_hygiene(
     attrs: &[syn::Attribute],
     sig: &syn::Signature,
@@ -300,6 +324,23 @@ fn inspect_fn_for_guard_hygiene(
     let line = sig.ident.span().start().line;
     if name == "enter_scope" || name == "leave_scope" {
         sink.push("manual_scope_token", line, &name, "manual scope token");
+    }
+    if name == "skip_json_ws" {
+        sink.push("has_skip_json_ws", line, "skip_json_ws", "present");
+    } else if name == "match_auth_scheme" {
+        sink.push(
+            "has_match_auth_scheme",
+            line,
+            "match_auth_scheme",
+            "present",
+        );
+    } else if name == "scan_json_value_end" && block_has_lbracket_byte_lit(block) {
+        sink.push(
+            "has_scan_json_value_end_lbracket",
+            line,
+            "scan_json_value_end",
+            "present",
+        );
     }
     if sig.unsafety.is_some() {
         sink.push(

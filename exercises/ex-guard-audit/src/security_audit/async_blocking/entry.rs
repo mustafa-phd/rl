@@ -22,7 +22,7 @@ pub(super) fn emit_blocking_findings(
     ] {
         if hit {
             findings.push(SecurityAuditFinding {
-                audit: "security",
+                audit: "blocking_in_async",
                 kind: "blocking_in_async",
                 line,
                 item_name: name.to_owned(),

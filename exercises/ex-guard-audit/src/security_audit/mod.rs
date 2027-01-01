@@ -27,6 +27,7 @@ mod csp_policy;
 mod ct_and_headers;
 mod ebpf_and_ffi_guards;
 mod extra_guards;
+mod fn_length_budget;
 mod guard_hygiene_expr;
 mod guard_hygiene_extra;
 mod hygiene_and_primitives;
@@ -74,6 +75,7 @@ pub use extra_guards::{
     audit_primitive_policy_enums, audit_prod_panics, audit_stack_buf_zeroize,
     audit_ttl_store_hygiene,
 };
+pub use fn_length_budget::{FnLengthBudgetRule, audit_fn_length_budget};
 pub use guard_hygiene_extra::{GuardHygieneExtraRule, audit_guard_hygiene_extra};
 pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};
 pub use level_hygiene::audit_level_hygiene;
@@ -328,23 +330,126 @@ const SECURITY_STRUCT_PREFIXES: &[&str] = &[
 ];
 
 const SECURITY_STRUCT_NAMES: &[&str] = &[
+    "ActionTicket",
     "Actor",
     "ActorContext",
+    "AdmittedRequest",
+    "AuthIssuer",
+    "AuthSession",
+    "BoundedFrame",
+    "CanonicalEmail",
+    "CsrfTokenManager",
+    "DispatchReceipt",
     "HardenedRelease",
     "LaunchGate",
-    "NonRootContainer",
-    "AuthIssuer",
-    "SessionIssuer",
     "MfaSession",
-    "StoredPasskey",
-    "AuthSession",
+    "NonRootContainer",
+    "OAuthMixUpGuard",
+    "PaidOrder",
+    "PendingOrder",
+    "PinnedWebhookTarget",
+    "RememberMeStore",
     "ScopedToken",
-    "CanonicalEmail",
-    "AdmittedRequest",
+    "SessionIssuer",
+    "ShippedOrder",
     "SplitJwtParts",
-    "DispatchReceipt",
-    "BoundedFrame",
+    "StaticIssuer",
+    "StoredPasskey",
+    "TenantScoped",
+    "TotpReplayGuard",
+    "WebhookVerifier",
 ];
+
+fn block_checks_self_field_1_gt_0(block: &syn::Block) -> bool {
+    use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+    use syn::{BinOp, Expr, ExprLit, Lit, Member};
+
+    let mut found = false;
+    let _ = walk_block_prod_prunable(block, false, |ev, _| {
+        if let AstEvent::Expr(Expr::Binary(bin)) = ev
+            && matches!(bin.op, BinOp::Gt(_))
+            && let Expr::Field(ef) = bin.left.as_ref()
+            && matches!(ef.base.as_ref(), Expr::Path(ep) if ep.path.is_ident("self"))
+            && matches!(&ef.member, Member::Unnamed(idx) if idx.index == 1)
+            && matches!(
+                bin.right.as_ref(),
+                Expr::Lit(ExprLit { lit: Lit::Int(li), .. }) if li.base10_digits() == "0"
+            )
+        {
+            found = true;
+            return WalkAction::Break;
+        }
+        WalkAction::Continue
+    });
+    found
+}
+
+fn is_unvalidated_pending_order_flow(file: &syn::File) -> bool {
+    file.items.iter().any(|item| {
+        let Item::Mod(m) = item else {
+            return false;
+        };
+        if !matches!(m.vis, Visibility::Public(_))
+            || !ex_ast_core::shared::ident_eq_raw(&m.ident, "order_flow")
+        {
+            return false;
+        }
+        let Some((_, items)) = &m.content else {
+            return false;
+        };
+        let mut has_pending = false;
+        let mut has_paid = false;
+        let mut has_shipped = false;
+        let mut has_fn_new = false;
+        let mut has_valid_pay = false;
+        for inner in items {
+            match inner {
+                Item::Struct(st)
+                    if matches!(st.vis, Visibility::Public(_))
+                        && matches!(st.fields, Fields::Unnamed(_)) =>
+                {
+                    with_stripped_ident(&st.ident, |name| match name {
+                        "PendingOrder" => has_pending = true,
+                        "PaidOrder" => has_paid = true,
+                        "ShippedOrder" => has_shipped = true,
+                        _ => {}
+                    });
+                }
+                Item::Fn(f) if ex_ast_core::shared::ident_eq_raw(&f.sig.ident, "new") => {
+                    has_fn_new = true;
+                }
+                Item::Impl(imp) => {
+                    let is_pending_impl = imp.trait_.is_none()
+                        && last_type_ident(&imp.self_ty)
+                            .is_some_and(|id| ex_ast_core::shared::ident_eq_raw(id, "PendingOrder"));
+                    for member in &imp.items {
+                        if let ImplItem::Fn(mf) = member {
+                            if ex_ast_core::shared::ident_eq_raw(&mf.sig.ident, "new") {
+                                has_fn_new = true;
+                            }
+                            if is_pending_impl
+                                && matches!(mf.vis, Visibility::Public(_))
+                                && ex_ast_core::shared::ident_eq_raw(&mf.sig.ident, "pay")
+                                && matches!(mf.sig.inputs.first(), Some(FnArg::Receiver(r)) if r.reference.is_none())
+                                && matches!(
+                                    &mf.sig.output,
+                                    syn::ReturnType::Type(_, ret_ty)
+                                        if ex_ast_core::shared::type_mentions_ident(ret_ty, "Option")
+                                            && ex_ast_core::shared::type_mentions_ident(ret_ty, "PaidOrder")
+                                )
+                                && block_checks_self_field_1_gt_0(&mf.block)
+                            {
+                                has_valid_pay = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        has_pending && has_paid && has_shipped && !has_fn_new && has_valid_pay
+    })
+}
 
 /// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية الحرجة.
 #[must_use]
@@ -353,6 +458,7 @@ pub fn audit_auth_extractor_encapsulation(
 ) -> Vec<SecurityAuditFinding> {
     let parsed = ctx.parsed;
     let skip_cfg_test = ctx.skip_cfg_test();
+    let allow_pending_order = is_unvalidated_pending_order_flow(parsed.file());
     let mut extractors: HashSet<String> = HashSet::new();
     visit_impls(parsed, skip_cfg_test, &mut |imp, ctx| {
         if impl_is_from_request_parts(imp, ctx.aliases)
@@ -368,14 +474,16 @@ pub fn audit_auth_extractor_encapsulation(
 
     let mut findings = Vec::new();
     visit_structs(parsed, skip_cfg_test, &mut |st, _ctx| {
-        let (is_extractor, is_sec_struct) = with_stripped_ident(&st.ident, |name| {
-            (
-                extractors.contains(name),
-                SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
-                    || SECURITY_STRUCT_NAMES.contains(&name),
-            )
-        });
-        if !is_extractor && !is_sec_struct {
+        let (is_extractor, is_sec_struct, is_exempt_pending) =
+            with_stripped_ident(&st.ident, |name| {
+                (
+                    extractors.contains(name),
+                    SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
+                        || SECURITY_STRUCT_NAMES.contains(&name),
+                    allow_pending_order && name == "PendingOrder",
+                )
+            });
+        if (!is_extractor && !is_sec_struct) || is_exempt_pending {
             return;
         }
         let has_pub_field = match &st.fields {
@@ -397,7 +505,7 @@ pub fn audit_auth_extractor_encapsulation(
                     "security-drift lint: `FromRequestParts` extractor struct `{name}` must not expose `pub` fields; keep inner fields private and expose read-only/consuming accessors instead"
                 );
                 findings.push(SecurityAuditFinding {
-                    audit: "security",
+                    audit: "auth_extractor",
                     kind: "auth_extractor_pub_field",
                     line,
                     item_name: name,
@@ -408,7 +516,7 @@ pub fn audit_auth_extractor_encapsulation(
                     "security-drift lint: public security struct `{name}` must not expose `pub` fields; keep inner fields private to prevent external forgery"
                 );
                 findings.push(SecurityAuditFinding {
-                    audit: "security",
+                    audit: "auth_extractor",
                     kind: "security_struct_pub_field",
                     line,
                     item_name: name,

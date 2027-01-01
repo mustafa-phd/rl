@@ -37,7 +37,6 @@ from verifier.markdown_checks.rust_block_length import (  # noqa: E402
 )
 from verifier.rust_audit.crate_id_for import _RS_ONLY_AST_CHECKS, _SNIPPET_SECURITY_CHECKS  # noqa: E402
 from verifier.rust_audit.lex_rust2024_via import (  # noqa: E402
-    _LEGACY_SECURITY_CHECK_KINDS,
     _filter_cached_findings,
 )
 from verifier.snapshot import RepoSnapshot, use_snapshot  # noqa: E402
@@ -209,14 +208,6 @@ class TestWave26CSeat66Consolidation(unittest.TestCase):
                 [direct],
                 f"_filter_cached_findings dropped direct audit finding for check {chk!r}",
             )
-            for legacy_kind in _LEGACY_SECURITY_CHECK_KINDS.get(chk, ()):
-                legacy = {"audit": "security", "kind": legacy_kind}
-                legacy_matched = _filter_cached_findings([legacy, unrelated], [chk])
-                self.assertEqual(
-                    legacy_matched,
-                    [legacy],
-                    f"_filter_cached_findings dropped legacy kind {legacy_kind!r} for {chk!r}",
-                )
 
     def test_prewarmed_verify_lesson_rust_line_lengths_catches_anti_golfing_identically(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

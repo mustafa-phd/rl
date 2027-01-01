@@ -20,6 +20,7 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import snapshot_rel_posix
 
+from .policy_runner import run_rust_policy_checks
 from .typestate_compliance import (
     _CT_EQ_HELPER_SUBSTRINGS, _CT_HELPER_SUBSTRINGS, _verify_security_drift_code,
 )
@@ -52,12 +53,7 @@ def verify_constant_time_helper_guardrails(
             if "security-drift-lint:" in code
             else code
         )
-        for finding in audit_ast_checks_via_audit(
-            ct_code, ["ct_helpers"], skip_cfg_test=skip_cfg_test
-        ):
-            detail = str(finding.get("detail", ""))
-            if detail:
-                errors.append(f"{loc}: {detail}")
+        run_rust_policy_checks(ct_code, ("ct_helpers",), loc, errors, skip_cfg_test=skip_cfg_test)
 
     if any(tok in code for tok in _MAC_VERIFIER_SUBSTRINGS):
         mac_code = (
@@ -65,19 +61,19 @@ def verify_constant_time_helper_guardrails(
             if "security-drift-lint:" in code
             else code
         )
-        for finding in audit_ast_checks_via_audit(
-            mac_code, ["mac_verifier_ct"], skip_cfg_test=skip_cfg_test
-        ):
-            if (
+        run_rust_policy_checks(
+            mac_code,
+            ("mac_verifier_ct",),
+            loc,
+            errors,
+            skip_cfg_test=skip_cfg_test,
+            predicate=lambda f: not (
                 loc.startswith(_L05_3B_MAC_FIRST_PEDAGOGICAL_PREFIX)
-                and finding.get("item_name") == "verify_mac"
-                and finding.get("kind") != "mac_verifier_short_circuit_ct"
+                and f.get("item_name") == "verify_mac"
+                and f.get("kind") != "mac_verifier_short_circuit_ct"
                 and "KeyStore" in code
-            ):
-                continue
-            detail = str(finding.get("detail", ""))
-            if detail:
-                errors.append(f"{loc}: {detail}")
+            ),
+        )
 
 
 def _is_ct_eq_helper_name(fn_name: str) -> bool:
@@ -126,14 +122,13 @@ def verify_blocking_in_async_guardrails(
     """Reject blocking `std::fs::*`, `std::thread::sleep`, and `std::net::Tcp*` calls inside positive `async fn` bodies."""
     if "async" not in raw_code:
         return
-    for finding in audit_ast_checks_via_audit(
+    run_rust_policy_checks(
         raw_code,
-        ["blocking_in_async"],
+        ("blocking_in_async",),
+        loc,
+        errors,
         skip_cfg_test=skip_cfg_test,
-    ):
-        detail = str(finding.get("detail", ""))
-        if detail:
-            errors.append(f"{loc}: {detail}")
+    )
 
 
 def is_vulnerable_demo_block(block: CodeBlock) -> bool:
@@ -144,13 +139,14 @@ def is_vulnerable_demo_block(block: CodeBlock) -> bool:
     )
 
 
-def _parse_ssrf_summary(detail: str) -> Dict[str, bool]:
-    out: Dict[str, bool] = {}
-    for part in detail.split(";"):
-        if "=" in part:
-            k, v = part.split("=", 1)
-            out[k] = v == "1"
-    return out
+_SSRF_FINDING_KINDS: frozenset[str] = frozenset(
+    {
+        "ssrf_missing_numeric_ip_guard",
+        "ssrf_missing_legacy_ipv4_guard",
+        "ssrf_missing_localhost_subdomain_guard",
+        "ssrf_missing_port_pin_parity",
+    }
+)
 
 
 def verify_ssrf_numeric_ip_pinning_guardrails(
@@ -166,51 +162,16 @@ def verify_ssrf_numeric_ip_pinning_guardrails(
         for tok in ("fetch_webhook", "validate_pinned_webhook_target", "validate_webhook_target", "verify_pinned_url", "resolve")
     ):
         return
-    findings = audit_ast_checks_via_audit(raw_code, ("plaintext_and_ssrf",), skip_cfg_test=skip_cfg_test)
-    summary_raw = next((str(f.get("detail", "")) for f in findings if f.get("kind") == "ssrf_summary"), None)
-    if not summary_raw:
-        return
-    s = _parse_ssrf_summary(summary_raw)
-    is_exercise_stub = loc.startswith("exercises/") and s.get("todo", False)
-    has_fetch_webhook = s.get("fetch", False)
-    has_ssrf_resolve = s.get("res", False) and s.get("http", False)
-    has_validate_pinned = s.get("vpin", False) and not is_exercise_stub
-    has_validate_webhook = s.get("vweb", False) and not is_exercise_stub
-    has_verify_pinned_url = s.get("vurl", False) and not is_exercise_stub
-    if not (
-        has_fetch_webhook
-        or has_ssrf_resolve
-        or has_validate_pinned
-        or has_validate_webhook
-        or has_verify_pinned_url
-    ):
-        return
-    if not s.get("numip", False):
-        errors.append(
-            f"{loc}: security-drift lint: SSRF pinning (`fetch_webhook_safely` / "
-            "`validate_pinned_webhook_target` / `validate_webhook_target` / `verify_pinned_url` / "
-            "`.resolve(...)`) must explicitly reject or validate numeric IP literal hosts "
-            "(e.g., `host.parse::<IpAddr>()` + `is_public_ip` / `Host::Ipv4` / `Host::Ipv6`) "
-            "because numeric IP literals bypass DNS `.resolve()` pinning"
-        )
-    if has_validate_pinned and not s.get("leg4", False):
-        errors.append(
-            f"{loc}: security-drift lint: host-level SSRF pinning (`validate_pinned_webhook_target`) "
-            "must also reject legacy numeric IPv4 encodings (`looks_like_legacy_numeric_ipv4`, "
-            "e.g. hex `0x7f000001`, octal `0177.0.0.1`, or integer `2130706433`)"
-        )
-    if (has_validate_pinned or has_validate_webhook) and not s.get("loc", False):
-        errors.append(
-            f"{loc}: security-drift lint: host-level SSRF validator must reject `*.localhost` "
-            'subdomains (e.g., `ends_with(".localhost")`), not only exact `"localhost"`'
-        )
-    if (
-        has_validate_pinned or has_validate_webhook or has_verify_pinned_url
-    ) and not s.get("port", False):
-        errors.append(
-            f"{loc}: security-drift lint: pinned SSRF helper must verify port parity against "
-            "`pin.port()` / `port_or_known_default()`"
-        )
+    is_exercise_path = loc.startswith("exercises/")
+    run_rust_policy_checks(
+        raw_code,
+        ("plaintext_and_ssrf",),
+        loc,
+        errors,
+        skip_cfg_test=skip_cfg_test,
+        allowed_kinds=_SSRF_FINDING_KINDS,
+        predicate=lambda f: not (is_exercise_path and f.get("item_name") == "todo_stub"),
+    )
 
 
 def verify_h2_downgrade_guardrails(
@@ -224,22 +185,14 @@ def verify_h2_downgrade_guardrails(
     to validate `:method` as an RFC 9110 `tchar` token and parse `:authority`/`host` structurally."""
     if "validate_h2" not in raw_code:
         return
-    for finding in audit_ast_checks_via_audit(
-        raw_code, ("plaintext_and_ssrf",), skip_cfg_test=skip_cfg_test
-    ):
-        kind = str(finding.get("kind", ""))
-        fn_name = str(finding.get("item_name", ""))
-        if kind == "h2_downgrade_missing_tchar":
-            errors.append(
-                f"{loc}: security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles "
-                "`:method` without RFC 9110 `tchar` token validation"
-            )
-        elif kind == "h2_downgrade_missing_authority_parse":
-            errors.append(
-                f"{loc}: security-drift lint: HTTP/2 downgrade validator `{fn_name}` handles "
-                "`:authority` without structural authority/host parsing (`parse_auth` / "
-                "`parse_authority` / `ValidatedAuthority`)"
-            )
+    run_rust_policy_checks(
+        raw_code,
+        ("plaintext_and_ssrf",),
+        loc,
+        errors,
+        skip_cfg_test=skip_cfg_test,
+        allowed_kinds=("h2_downgrade_missing_tchar", "h2_downgrade_missing_authority_parse"),
+    )
 
 
 def _find_word_pos(text: str, word: str, *, case_insensitive: bool = False) -> int:
@@ -389,3 +342,5 @@ _EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
         "WebhookVerifier",
     }
 )
+
+__all__ = ["_EXTRA_SECURITY_STRUCT_NAMES"]

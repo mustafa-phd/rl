@@ -12,14 +12,15 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 from verifier.snapshot import (
-    snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iter_rs_files,
-    snapshot_read_text, snapshot_rel_posix,
+    RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries,
+    snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
 )
 
 from .constant_time_helper import _strip_rust_file_exemptions
 from .from_request_parts import (
     _CANONICAL_ENCODER_FILES, _CANONICAL_NO_PANIC_CRATE_SRC_DIRS, _TTL_STORE_DUP_HMAC_FNS,
 )
+from .policy_runner import run_rust_policy_checks
 
 
 _SSRF_CLASSIFIER_FN_NAMES = frozenset({
@@ -142,15 +143,15 @@ def _check_token_primitives_passthrough_wrappers(
 
 
 def _is_guard_or_exercise_harness_path(rel_posix: str) -> bool:
-    """Return True for `ex-ast-core`, `ex-guard-kit`, `ex-guard-audit`, or `exercises/*/tests/**`."""
-    if not rel_posix.startswith("exercises/") or not rel_posix.endswith(".rs"):
-        return False
+    """Return True for any workspace `.rs` file under `exercises/`, `examples/`, or `capstones/`."""
     parts = rel_posix.split("/")
-    if any(part in ("target", ".git") for part in parts):
-        return False
-    if rel_posix.startswith(("exercises/ex-ast-core/", "exercises/ex-guard-kit/", "exercises/ex-guard-audit/")):
-        return True
-    return len(parts) >= 4 and parts[2] == "tests"
+    return (
+        rel_posix.endswith(".rs")
+        and bool(parts)
+        and parts[0] in RUST_WORKSPACE_ROOTS
+        and not any(part in ("target", ".git") for part in parts)
+        and not ("tests" in parts and "ui" in parts)
+    )
 
 
 def _check_rust_fn_length_budget(
@@ -162,24 +163,23 @@ def _check_rust_fn_length_budget(
     sym_idx: Optional[object] = None,
     masked_code: Optional[str] = None,
 ) -> None:
-    """Reject oversized Rust functions in guard crates and deduplication violations in `ex-guard-audit`."""
+    """Reject oversized Rust functions across workspace crates via `ex-guard-audit` and dedup violations in `ex-guard-audit`."""
     if not _is_guard_or_exercise_harness_path(rel_posix):
         return
-    idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
-    for fn in idx.functions:
-        span_lines = fn.end_line - fn.start_line + 1
-        if span_lines > max_lines:
-            errors.append(
-                f"{rel_posix}:{fn.start_line}: guard-fn-length-budget lint: "
-                f"`fn {fn.name}` spans {span_lines} lines (max {max_lines}); "
-                "split into focused helper functions"
-            )
-    _check_ex_guard_audit_dedup(
-        masked_code if masked_code is not None else raw,
-        rel_posix,
-        idx,
-        errors,
-    )
+    if max_lines == _MAX_GUARD_RUST_FN_LINES:
+        run_rust_policy_checks(raw, ("fn_length_budget",), rel_posix, errors, skip_cfg_test=True, include_line=True)
+    else:
+        idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
+        for fn in idx.functions:
+            span_lines = fn.end_line - fn.start_line + 1
+            if span_lines > max_lines:
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: guard-fn-length-budget lint: "
+                    f"`fn {fn.name}` spans {span_lines} lines (max {max_lines}); split into focused helper functions"
+                )
+    if rel_posix.startswith("exercises/ex-guard-audit/src/"):
+        idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
+        _check_ex_guard_audit_dedup(masked_code if masked_code is not None else raw, rel_posix, idx, errors)
 
 
 def verify_shared_primitive_deduplication(

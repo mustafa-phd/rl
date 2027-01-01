@@ -54,6 +54,19 @@ fn is_router_new(expr: &Expr) -> bool {
     segs.len() >= 2 && segs[segs.len() - 2].ident == "Router" && segs[segs.len() - 1].ident == "new"
 }
 
+fn is_service_builder_new(expr: &Expr) -> bool {
+    let Expr::Call(ec) = expr else {
+        return false;
+    };
+    let Expr::Path(ep) = ec.func.as_ref() else {
+        return false;
+    };
+    let segs = &ep.path.segments;
+    segs.len() >= 2
+        && segs[segs.len() - 2].ident == "ServiceBuilder"
+        && segs[segs.len() - 1].ident == "new"
+}
+
 fn check_test_attrs(attrs: &[syn::Attribute], has_test_attr: &mut bool) {
     for attr in attrs {
         if attr
@@ -107,6 +120,36 @@ fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<Securit
                     kind: "per_route_concurrency_limit",
                     line: line_of(node.method.span()),
                     item_name: "ConcurrencyLimitLayer".to_owned(),
+                    detail: String::new(),
+                });
+            }
+        }
+        if m == "service" {
+            let mut has_concurrency_layer = false;
+            let mut cur = node.receiver.as_ref();
+            let rooted_at_service_builder = loop {
+                match cur {
+                    Expr::Paren(p) => cur = &p.expr,
+                    Expr::MethodCall(inner) => {
+                        if (inner.method == "layer" || inner.method == "layer_fn")
+                            && inner
+                                .args
+                                .iter()
+                                .any(|a| expr_contains_ident(a, "ConcurrencyLimitLayer"))
+                        {
+                            has_concurrency_layer = true;
+                        }
+                        cur = &inner.receiver;
+                    }
+                    other => break is_service_builder_new(other),
+                }
+            };
+            if rooted_at_service_builder && has_concurrency_layer {
+                findings.push(SecurityAuditFinding {
+                    audit: "hardcoded_past_and_router",
+                    kind: "server_wide_service_builder_concurrency_limit",
+                    line: line_of(node.method.span()),
+                    item_name: "ServiceBuilder".to_owned(),
                     detail: String::new(),
                 });
             }

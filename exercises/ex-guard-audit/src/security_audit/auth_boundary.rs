@@ -21,15 +21,6 @@ use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 
 const AUDIT: &str = "auth_boundary";
 
-const EXTRA_AUTH_BOOL_FNS: &[&str] = &[
-    "login",
-    "step_up",
-    "verify_password",
-    "verify_credentials",
-    "verify_totp",
-    "verify_passkey",
-];
-
 fn is_raw_bool_type(ty: &Type) -> bool {
     match ty {
         Type::Group(g) => is_raw_bool_type(&g.elem),
@@ -93,7 +84,7 @@ fn struct_has_raw_bool_field(fields: &Fields) -> bool {
     fields.iter().any(|f| is_raw_bool_type(&f.ty))
 }
 
-fn sig_has_raw_bool_param(sig: &syn::Signature) -> bool {
+pub(super) fn sig_has_raw_bool_param(sig: &syn::Signature) -> bool {
     sig.inputs
         .iter()
         .any(|arg| matches!(arg, FnArg::Typed(pt) if is_raw_bool_type(&pt.ty)))
@@ -316,16 +307,6 @@ fn check_extra_bool_fn(sig: &syn::Signature, sink: &mut FindingSink<'_>) {
     }
     let line = line_of(sig.ident.span());
     with_stripped_ident(&sig.ident, |fn_name| {
-        if EXTRA_AUTH_BOOL_FNS.contains(&fn_name) || fn_name.starts_with("verify_password_") {
-            sink.push(
-                "extra_auth_raw_bool_param",
-                line,
-                fn_name,
-                format!(
-                    "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter; require a sealed cryptographic verifier or capability token instead"
-                ),
-            );
-        }
         if fn_name == "split_jwt_parts" {
             sink.push(
                 "token_split_raw_bool",

@@ -18,7 +18,7 @@ from verifier.rust_audit import (
     symbol_index_via_audit,
 )
 
-from .constant_time_helper import _EXTRA_SECURITY_STRUCT_NAMES
+from .policy_runner import run_rust_policy_checks
 
 register_ast_prewarm_contract(
     AstPrewarmContract(
@@ -39,16 +39,21 @@ register_ast_prewarm_contract(
 def is_unvalidated_pending_order_input(code: str) -> bool:
     """Return True only when `PendingOrder` is an unvalidated input inside `mod order_flow`
     that validates via `pub fn pay(self, ...) -> Option<PaidOrder>` into sealed `PaidOrder`/`ShippedOrder`."""
-    return (
-        "pub mod order_flow" in code
-        and "pub struct PendingOrder(" in code
-        and "fn new(" not in code
-        and "impl PendingOrder" in code
-        and "pub fn pay(self," in code
-        and "Option<PaidOrder>" in code
-        and "self.1 > 0" in code
-        and "pub struct PaidOrder(" in code
-        and "pub struct ShippedOrder(" in code
+    if "PendingOrder" not in code or "order_flow" not in code:
+        return False
+    sym_idx = symbol_index_via_audit(code)
+    has_pub_pending = any(
+        not st.in_cfg_test
+        and st.name == "PendingOrder"
+        and any(f.visibility != "private" for f in st.fields)
+        for st in sym_idx.structs
+    )
+    if not has_pub_pending:
+        return False
+    findings = audit_ast_checks_via_audit(code, ("auth_extractor",), skip_cfg_test=False)
+    return not any(
+        f.get("kind") == "security_struct_pub_field" and f.get("item_name") == "PendingOrder"
+        for f in findings
     )
 
 
@@ -69,37 +74,17 @@ def verify_auth_extractor_encapsulation_guardrails(
 ) -> None:
     """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
     (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`) plus security-critical domain structs."""
-    already_reported: Set[str] = set()
-    for finding in audit_ast_checks_via_audit(
-        code, ["auth_extractor", "auth_boundary"], skip_cfg_test=skip_cfg_test
-    ):
-        audit_name = str(finding.get("audit", ""))
-        kind = str(finding.get("kind", ""))
-        detail = str(finding.get("detail", ""))
-        item_name = str(finding.get("item_name", ""))
-        if audit_name != "auth_boundary" and detail:
-            errors.append(f"{loc}: {detail}")
-            if item_name:
-                already_reported.add(item_name)
-        elif audit_name == "auth_boundary" and kind in _AUTH_BOUNDARY_PROJECTION_KINDS and detail:
-            errors.append(f"{loc}: {detail}")
-
-    sym_idx = symbol_index_via_audit(code)
-    if sym_idx.parse_ok:
-        for st in sym_idx.structs:
-            if (
-                st.in_cfg_test
-                or st.name in already_reported
-                or st.name not in _EXTRA_SECURITY_STRUCT_NAMES
-            ):
-                continue
-            if st.name == "PendingOrder" and is_unvalidated_pending_order_input(code):
-                continue
-            if any(f.visibility != "private" for f in st.fields):
-                errors.append(
-                    f"{loc}: security-drift lint: public security struct `{st.name}` must not "
-                    "expose `pub` fields; keep inner fields private to prevent external forgery"
-                )
+    run_rust_policy_checks(
+        code,
+        ("auth_extractor", "auth_boundary"),
+        loc,
+        errors,
+        skip_cfg_test=skip_cfg_test,
+        predicate=lambda f: (
+            f.get("audit") == "auth_extractor"
+            or str(f.get("kind", "")) in _AUTH_BOUNDARY_PROJECTION_KINDS
+        ),
+    )
 
 
 def verify_session_auth_security_drift_guardrails(
@@ -107,37 +92,26 @@ def verify_session_auth_security_drift_guardrails(
 ) -> None:
     """Detect raw-bool auth/MFA/password transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
-    already_reported_bool_fns: Set[str] = set()
-    findings = audit_ast_checks_via_audit(
-        code, ["session_auth", "auth_boundary"], skip_cfg_test=skip_cfg_test
+    run_rust_policy_checks(
+        code,
+        ("session_auth",),
+        loc,
+        errors,
+        skip_cfg_test=skip_cfg_test,
     )
-    for finding in findings:
-        if finding.get("audit") != "auth_boundary":
-            detail = str(finding.get("detail", ""))
-            if detail:
-                errors.append(f"{loc}: {detail}")
-                if finding.get("kind") == "auth_raw_bool_transition":
-                    already_reported_bool_fns.add(str(finding.get("item_name", "")))
-    for finding in findings:
-        if (
-            finding.get("audit") == "auth_boundary"
-            and finding.get("kind") == "extra_auth_raw_bool_param"
-        ):
-            item_name = str(finding.get("item_name", ""))
-            detail = str(finding.get("detail", ""))
-            if detail and item_name not in already_reported_bool_fns:
-                already_reported_bool_fns.add(item_name)
-                errors.append(f"{loc}: {detail}")
 
 
 def verify_no_self_attesting_provenance_structs(
     code: str, loc: str, errors: List[str], *, skip_cfg_test: bool = False,
 ) -> None:
     """Reject `#[derive(..., Deserialize, ...)]` structs in `examples/` defining `trusted_builder`."""
-    for finding in audit_ast_checks_via_audit(code, ["provenance"], skip_cfg_test=skip_cfg_test):
-        detail = str(finding.get("detail", ""))
-        if detail:
-            errors.append(f"{loc}: {detail}")
+    run_rust_policy_checks(
+        code,
+        ("provenance",),
+        loc,
+        errors,
+        skip_cfg_test=skip_cfg_test,
+    )
 
 
 def verify_app_state_and_order_by_guardrails(

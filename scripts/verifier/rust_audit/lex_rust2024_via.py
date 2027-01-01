@@ -14,7 +14,6 @@ from .rust_comment_span import (
 )
 from .ast_cache import (
     _AstFindingsCacheEntry,
-    _LEGACY_SECURITY_CHECK_KINDS,
     _filter_cached_findings,
     canonical_ast_cache_key_for_check,
     store_ast_findings_by_check,
