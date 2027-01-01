@@ -208,6 +208,65 @@ pub fn attrs_may_have_derive_with_aliases(
     attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MayHold)
 }
 
+/// يعيد رقم السطر (بدءًا من 1) لأول سمة `#[derive(...)]` تطابق `trait_name`
+/// (بما في ذلك عبر `#[cfg_attr(..., derive(...))]`) وفق قطبية `polarity`.
+#[must_use]
+pub fn attrs_derive_line_with_polarity(
+    attrs: &[Attribute],
+    trait_name: &str,
+    polarity: CfgPolarity,
+) -> Option<usize> {
+    let mut found_line = None;
+    for attr in attrs {
+        let _ = any_effective_meta_with_polarity(&attr.meta, polarity, &mut |meta| {
+            let Meta::List(list) = meta else {
+                return false;
+            };
+            if !list.path.is_ident("derive") {
+                return false;
+            }
+            let _ = list.parse_nested_meta(|nested| {
+                if found_line.is_none()
+                    && let Some(seg) = nested.path.segments.last()
+                    && crate::shared::ident_eq_raw(&seg.ident, trait_name)
+                {
+                    found_line = Some(seg.ident.span().start().line.max(1));
+                }
+                Ok(())
+            });
+            found_line.is_some()
+        });
+        if found_line.is_some() {
+            break;
+        }
+    }
+    found_line
+}
+
+/// يتحقق مما إذا كانت السمات تتضمّن `#[derive(...)]` للسمة `trait_name`
+/// (بما في ذلك عبر `#[cfg_attr]`) وفق قطبية `polarity`.
+#[must_use]
+pub fn attrs_have_derive_with_polarity(
+    attrs: &[Attribute],
+    trait_name: &str,
+    polarity: CfgPolarity,
+) -> bool {
+    attrs_derive_line_with_polarity(attrs, trait_name, polarity).is_some()
+}
+
+/// يتحقق مما إذا كانت السمات تتضمّن `#[derive(...)]` لأي سمة ضمن `trait_names`
+/// (بما في ذلك عبر `#[cfg_attr]`) وفق قطبية `polarity`.
+#[must_use]
+pub fn attrs_have_any_derive_with_polarity(
+    attrs: &[Attribute],
+    trait_names: &[&str],
+    polarity: CfgPolarity,
+) -> bool {
+    trait_names
+        .iter()
+        .any(|&name| attrs_have_derive_with_polarity(attrs, name, polarity))
+}
+
 fn attrs_have_derive_with_aliases_polarity(
     attrs: &[Attribute],
     trait_name: &str,

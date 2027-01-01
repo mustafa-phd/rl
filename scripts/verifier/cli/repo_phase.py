@@ -59,29 +59,19 @@ from verifier.exercise_checks.exercise_test_counts import verify_live_cargo_test
 from verifier.markdown_checks import (
     MARKDOWN_REPO_RULE_REGISTRY,
     dispatch_repo_markdown_rules,
-    verify_arabic_terminology_hygiene,
     verify_bincode_ban_markdown,
     verify_course_exclusions,
     verify_excluded_platform_domains,
-    verify_lesson_nav_chain,
-    verify_let_underscore_drop_myth,
     verify_no_duplicate_compile_fail_blocks,
     verify_no_near_duplicate_positive_blocks,
 )
-from verifier.markdown_checks.parity_rules import verify_rust_file_binding_clarity
-from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.rust_audit.lex_rust2024_via import detach_inherited_audit_workers
 from verifier.security_checks import (
     verify_exercise_security_parity,
-    verify_json_redaction_validity,
     verify_level11_vault_guard,
     verify_no_option_unwrap_or_default_in_typestate_builders,
-    verify_policy_struct_encapsulation_guardrails,
-    verify_rust_file_concurrency_limit_per_route,
-    verify_rust_file_security_drift_guardrails,
-    verify_rust_file_typestate_compliance,
 )
-from verifier.snapshot import RUST_POLICY_WORKSPACE_ROOTS, get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import get_active_snapshot, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .guard_registry import build_full_repo_guard_tasks
 
@@ -203,7 +193,7 @@ from .scoped_level_phase import (
     _run_scoped_drill_stub_rejection, _run_scoped_exercise_drills,
     _run_scoped_exercise_parity_checks, _run_scoped_exercise_static_guards,
     _run_scoped_level06_parity_guards, _run_scoped_lockfile_freshness,
-    _run_scoped_markdown_repo_rules,
+    _run_scoped_markdown_repo_rules, run_rust_file_static_guards,
 )
 
 
@@ -233,7 +223,6 @@ def run_scoped_level_phase(
     verify_lesson_walkthrough_consistency(repo_root, errors, lesson_files=lesson_files)
     verify_no_duplicate_compile_fail_blocks(repo_root, errors, lesson_files=lesson_files)
     verify_no_near_duplicate_positive_blocks(repo_root, errors, lesson_files=lesson_files)
-    verify_lesson_nav_chain(repo_root, errors, lesson_files=lesson_files)
 
     norm_levels = normalize_level_prefixes(only_levels) if only_levels else set()
     matching_examples = _matching_example_crate_dirs(repo_root, only_levels)
@@ -299,17 +288,14 @@ def _check_single_policy_extra_file(
     verify_excluded_platform_domains(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
     verify_bincode_ban_markdown(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
     if extra_file.suffix == ".rs":
-        verify_let_underscore_drop_myth(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-        verify_arabic_terminology_hygiene(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-        rel_extra = pathlib.PurePosixPath(rel_extra_posix)
-        if not is_structural_only_rs_file(rel_extra_posix, crate_id_for_rs_path(extra_file, repo_root)):
-            verify_rust_file_typestate_compliance(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-            verify_rust_file_security_drift_guardrails(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-            if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
-                verify_policy_struct_encapsulation_guardrails(extra_text, rel_extra_posix, local_errors)
-        verify_rust_file_binding_clarity(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-        verify_rust_file_concurrency_limit_per_route(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
-        verify_json_redaction_validity(extra_file, extra_text, repo_root, local_errors, rel_posix=rel_extra_posix)
+        run_rust_file_static_guards(
+            extra_file,
+            extra_text,
+            repo_root,
+            local_errors,
+            rel_posix=rel_extra_posix,
+            include_common_policy=False,
+        )
     return local_errors
 
 

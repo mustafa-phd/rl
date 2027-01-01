@@ -9,6 +9,7 @@ mod ast_bypass_regressions {
     pub mod level06_audit_hardening;
     pub mod macros_and_hygiene;
     pub mod typestate_and_stubs;
+    pub mod unified_ast_and_clock_guards;
 }
 
 use std::io::Write;

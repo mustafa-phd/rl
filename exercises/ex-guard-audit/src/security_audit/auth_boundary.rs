@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
@@ -12,26 +14,6 @@ use ex_ast_core::shared::{
 };
 use quote::ToTokens;
 use syn::{Expr, Fields, FnArg, ImplItem, Item, Pat, Stmt, Type, Visibility};
-
-fn has_derive_attr(attrs: &[syn::Attribute], target: &str) -> bool {
-    let mut found = false;
-    for attr in attrs {
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_eq_raw(&s.ident, target))
-                {
-                    found = true;
-                }
-                Ok(())
-            });
-        }
-    }
-    found
-}
 
 use crate::AuditContext;
 use crate::security_audit::SecurityAuditFinding;
@@ -451,7 +433,7 @@ fn check_struct_item(st: &syn::ItemStruct, findings: &mut Vec<SecurityAuditFindi
         if name == "PolicyAuthority" {
             let bad: Vec<&str> = ["Copy", "Clone"]
                 .into_iter()
-                .filter(|t| has_derive_attr(&st.attrs, t))
+                .filter(|t| attrs_have_derive_with_polarity(&st.attrs, t, CfgPolarity::MayHold))
                 .collect();
             if !bad.is_empty() {
                 push_ab(

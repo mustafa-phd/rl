@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
+use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
@@ -136,23 +138,7 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
 }
 
 pub(super) fn has_derive(attrs: &[syn::Attribute], target: &str) -> bool {
-    let mut found = false;
-    for attr in attrs {
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| ident_eq_raw(&s.ident, target))
-                {
-                    found = true;
-                }
-                Ok(())
-            });
-        }
-    }
-    found
+    attrs_have_derive_with_polarity(attrs, target, CfgPolarity::MustHold)
 }
 
 fn is_instant_now_call(expr: &Expr) -> bool {

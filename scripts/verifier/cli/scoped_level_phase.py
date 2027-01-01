@@ -28,6 +28,7 @@ from verifier.exercise_checks import (
     verify_exercise_structural_and_level3_parity,
 )
 from verifier.markdown_checks import (
+    MARKDOWN_REPO_RULE_REGISTRY,
     dispatch_repo_markdown_rules,
     verify_arabic_terminology_hygiene,
     verify_bincode_ban_markdown,
@@ -35,6 +36,7 @@ from verifier.markdown_checks import (
     verify_excluded_platform_domains,
     verify_let_underscore_drop_myth,
 )
+from verifier.markdown_checks.parity_rules import verify_rust_file_binding_clarity
 from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
 from verifier.security_checks import (
     verify_json_redaction_validity,
@@ -228,6 +230,33 @@ def _run_scoped_lockfile_freshness(
     verify_offline_lockfile_drift(repo_root, errors)
 
 
+def run_rust_file_static_guards(
+    rs_file: pathlib.Path,
+    rs_text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    rel_posix: str,
+    include_common_policy: bool = True,
+) -> None:
+    """Run all per-Rust-file static security, encapsulation, binding, and hygiene guards."""
+    if include_common_policy:
+        verify_course_exclusions(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+        verify_excluded_platform_domains(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+        verify_bincode_ban_markdown(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+    verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+    verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+    if not is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
+        verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+        verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+        rel_extra = pathlib.PurePosixPath(rel_posix)
+        if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
+            verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
+    verify_rust_file_binding_clarity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+    verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+    verify_json_redaction_validity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+
+
 def _run_scoped_exercise_static_guards(
     repo_root: pathlib.Path,
     matching_crates: List[pathlib.Path],
@@ -235,31 +264,11 @@ def _run_scoped_exercise_static_guards(
 ) -> None:
     """Run static security, encapsulation, and hygiene guards on `.rs` files in matching crates."""
     for crate_dir in matching_crates:
-        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(crate_dir, repo_root):
+        for rel_posix, rs_file in snapshot_iter_rs_entries(crate_dir, repo_root):
             rs_text = snapshot_read_text(rs_file)
-            rel_posix = _rel_rs_file
-            verify_course_exclusions(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_excluded_platform_domains(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_bincode_ban_markdown(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            if not is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
-                verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-                verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-                rel_extra = pathlib.PurePosixPath(rel_posix)
-                if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
-                    verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
-            verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-            verify_json_redaction_validity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
+            run_rust_file_static_guards(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
 
 
-_SCOPED_MARKDOWN_REPO_RULE_IDS: Tuple[str, ...] = (
-    "prose_acronym_coverage",
-    "glossary_acronym_completeness",
-    "no_zwnj_in_glossary_json",
-    "index_and_manifest_parity",
-    "bibliography_parity",
-)
 _MENTIONED_LEVEL_RE = re.compile(r"\blevel-(\d{1,2})\b")
 
 
@@ -315,15 +324,15 @@ def _run_scoped_markdown_repo_rules(
     scoped_crates: Set[str],
     errors: List[str],
 ) -> None:
-    """Dispatch core repo-level Markdown rules during `--only-level` with scoped filtering."""
+    """Dispatch all registered repo-level Markdown rules during `--only-level` with scoped filtering."""
     raw_errors: List[str] = []
-    for rule_id in _SCOPED_MARKDOWN_REPO_RULE_IDS:
+    for rule in MARKDOWN_REPO_RULE_REGISTRY:
         dispatch_repo_markdown_rules(
             repo_root,
             raw_errors,
             all_files=lesson_files,
             lesson_files=lesson_files,
-            rule_id=rule_id,
+            rule_id=rule.rule_id,
         )
     for err in raw_errors:
         if _error_matches_scope(err, norm_levels, scoped_crates):
