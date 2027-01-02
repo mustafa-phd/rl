@@ -150,6 +150,11 @@ pub(crate) fn build_standalone_source(
                 );
             };
             let (head, tail) = raw.split_at(idx);
+            crate::split::validate_module_head(head, label);
+            format!("{head}\npub fn __rl_standalone_run() {{\n{tail}\n}}\n")
+        }
+        crate::SnippetWrapper::AutoModuleAndRun => {
+            let (head, tail) = crate::split::split_auto_module_and_run(raw, label);
             format!("{head}\npub fn __rl_standalone_run() {{\n{tail}\n}}\n")
         }
     }
@@ -180,7 +185,9 @@ macro_rules! println {
         out.push('\n');
     }
     let call_target = match wrapper {
-        crate::SnippetWrapper::RunFn | crate::SnippetWrapper::ModuleAndRunFrom(_) => Some("run"),
+        crate::SnippetWrapper::RunFn
+        | crate::SnippetWrapper::ModuleAndRunFrom(_)
+        | crate::SnippetWrapper::AutoModuleAndRun => Some("run"),
         crate::SnippetWrapper::Module if has_main && !main_is_async => {
             Some(entrypoint.unwrap_or("main"))
         }

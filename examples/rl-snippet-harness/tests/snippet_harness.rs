@@ -166,3 +166,87 @@ let broken: u32 = \"nope\";
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn auto_module_and_run_splits_leading_items_from_trailing_statements() {
+    let dir = unique_test_temp_dir("rl_snip_unit", "auto_split");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let md = "\
+```rust
+use std::sync::Mutex;
+#[derive(Debug, PartialEq, Eq)]
+struct Slot(u8);
+impl Slot {
+    fn value(&self) -> u8 { self.0 }
+}
+fn wrap(v: u8) -> Box<Slot> { Box::new(Slot(v)) }
+let mk = |v| wrap(v);
+let m = Mutex::new(mk(7));
+assert_eq!(m.lock().unwrap().value(), 7);
+```
+";
+    fs::write(lessons.join("12.md"), md).unwrap();
+
+    let specs = [
+        SnippetSpec::new("auto_slot", "12.md", &["struct Slot(u8);"])
+            .with_auto_pub_crate()
+            .with_auto_module_and_run(),
+    ];
+    emit_snippet_modules(&lessons, &out, &specs);
+
+    let generated = fs::read_to_string(out.join("auto_slot.rs")).unwrap();
+    assert!(generated.contains("pub(crate) struct Slot(pub(crate) u8);"));
+    assert!(generated.contains("pub(crate) fn value(&self)"));
+    assert!(generated.contains("pub(crate) fn wrap("));
+    assert!(generated.contains("pub(crate) fn run() {\nlet mk = |v| wrap(v);"));
+    let head = generated.split("pub(crate) fn run()").next().unwrap();
+    assert!(!head.contains("let mk ="));
+
+    let manifest = fs::read_to_string(out.join("lesson_snippets_manifest.json")).unwrap();
+    assert!(manifest.contains("\"wrapper\": \"auto_module_and_run\""));
+
+    let parsed = rl_snippet_harness::parse_snippet_manifest(
+        "lessons_dir = \".\"\n[[snippet]]\nmodule = \"auto_slot\"\nlesson = \"12.md\"\nneedles = [\"struct Slot(u8);\"]\nwrapper = \"auto_module_and_run\"\n",
+    )
+    .expect("auto_module_and_run manifest parses");
+    assert_eq!(
+        parsed.snippets[0].wrapper(),
+        &rl_snippet_harness::ManifestWrapper::AutoModuleAndRun
+    );
+    assert!(
+        rl_snippet_harness::parse_snippet_manifest(
+            "lessons_dir = \".\"\n[[snippet]]\nmodule = \"bad\"\nlesson = \"12.md\"\nneedles = [\"x\"]\nwrapper = \"auto_module_and_run\"\nrun_from = \"let x\"\n",
+        )
+        .is_err()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[should_panic(expected = "non-item statement found before `run_from` in `stale_marker_mod`")]
+fn module_and_run_from_rejects_let_statement_before_marker() {
+    let dir = unique_test_temp_dir("rl_snip_unit", "stale_marker");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let md = "\
+```rust
+struct Slot(u8);
+let prep = Slot(1);
+let target = prep.0;
+assert_eq!(target, 1);
+```
+";
+    fs::write(lessons.join("12.md"), md).unwrap();
+
+    let specs = [
+        SnippetSpec::new("stale_marker_mod", "12.md", &["struct Slot(u8);"])
+            .with_module_and_run_from("let target ="),
+    ];
+    emit_snippet_modules(&lessons, &out, &specs);
+}

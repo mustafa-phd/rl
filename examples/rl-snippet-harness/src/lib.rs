@@ -18,6 +18,7 @@ mod attributes;
 mod extract;
 mod lexer;
 mod manifest;
+mod split;
 mod standalone;
 mod visibility;
 
@@ -85,6 +86,8 @@ pub enum SnippetWrapper<'a> {
     RunFn,
     /// يُدرَج ما قبل `marker` كعناصر وحدة ويُغلَّف ما يبدأ من `marker` داخل `pub(crate) fn run() { ... }`.
     ModuleAndRunFrom(&'a str),
+    /// يفصل تلقائيًا عبر الماسح اللغوي بين العناصر العليا والجمل التنفيذية اللاحقة داخل `pub(crate) fn run() { ... }`.
+    AutoModuleAndRun,
     /// يُغلَّف المقتطف داخل `pub(crate) fn run() -> return_ty { ...; return_expr }` لتمكين التأكيدات السلوكية.
     RunFnReturn {
         return_expr: &'a str,
@@ -101,6 +104,7 @@ impl SnippetWrapper<'_> {
             Self::Module => "module",
             Self::RunFn => "run_fn",
             Self::ModuleAndRunFrom(_) => "module_and_run",
+            Self::AutoModuleAndRun => "auto_module_and_run",
             Self::RunFnReturn { .. } => "run_fn_return",
             Self::RawOnly => "raw_only",
         }
@@ -155,6 +159,16 @@ fn apply_wrapper_with_promotion(
                 );
             };
             let (head, tail) = source.split_at(idx);
+            split::validate_module_head(head, label);
+            let promoted_head = if auto_pub_crate {
+                promote_pub_crate(head)
+            } else {
+                head.to_owned()
+            };
+            format!("{promoted_head}\npub(crate) fn run() {{\n{tail}\n}}\n")
+        }
+        SnippetWrapper::AutoModuleAndRun => {
+            let (head, tail) = split::split_auto_module_and_run(&source, label);
             let promoted_head = if auto_pub_crate {
                 promote_pub_crate(head)
             } else {
@@ -242,6 +256,12 @@ impl<'a> SnippetSpec<'a> {
     /// يُبقي العناصر قبل `marker` على مستوى الوحدة ويغلّف ما يليها داخل `pub(crate) fn run()`.
     pub const fn with_module_and_run_from(mut self, marker: &'a str) -> Self {
         self.wrapper = SnippetWrapper::ModuleAndRunFrom(marker);
+        self
+    }
+
+    /// يفصل العناصر العليا تلقائيًا عن الجمل التنفيذية اللاحقة ويغلّف الأخيرة داخل `pub(crate) fn run()`.
+    pub const fn with_auto_module_and_run(mut self) -> Self {
+        self.wrapper = SnippetWrapper::AutoModuleAndRun;
         self
     }
 
@@ -356,7 +376,9 @@ fn emit_single_snippet(
         );
         let (hoisted_src, macros) = if matches!(
             spec.wrapper,
-            SnippetWrapper::Module | SnippetWrapper::ModuleAndRunFrom(_)
+            SnippetWrapper::Module
+                | SnippetWrapper::ModuleAndRunFrom(_)
+                | SnippetWrapper::AutoModuleAndRun
         ) {
             hoist_macro_exports_for_include(&wrapped)
         } else {
@@ -476,6 +498,7 @@ pub(crate) fn emit_manifest_specs(
             ManifestWrapper::ModuleAndRunFrom(marker) => {
                 SnippetWrapper::ModuleAndRunFrom(marker.as_str())
             }
+            ManifestWrapper::AutoModuleAndRun => SnippetWrapper::AutoModuleAndRun,
             ManifestWrapper::RunFnReturn {
                 return_expr,
                 return_ty,

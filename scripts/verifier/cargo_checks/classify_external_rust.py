@@ -22,7 +22,7 @@ from verifier.rust_audit import (
     should_skip_block,
     symbol_index_via_audit,
 )
-from verifier.snapshot import snapshot_is_file, snapshot_rel_posix, snapshot_resolve
+from verifier.snapshot import snapshot_is_file, snapshot_iterdir, snapshot_read_text, snapshot_rel_posix, snapshot_resolve
 
 from .artifact_graph import (
     _CargoArtifactCandidate, extract_cargo_json_error_detail, read_cargo_fingerprint_metadata,
@@ -166,6 +166,23 @@ def classify_external_rust_block(
     return None
 
 
+def _build_artifact_commands(
+    manifest: pathlib.Path, *, need_rlib: bool, packages: Optional[Sequence[str]], features: Optional[Sequence[str]],
+) -> List[List[str]]:
+    """Build cargo commands resolving lib/proc-macro/dev-dep artifacts without integration tests."""
+    feat = (["--no-default-features", *(["--features", ",".join(features)] if features else [])] if features is not None else [])
+    pkg_args = [a for p in (packages or ()) for a in ("--package", p)]
+    cmds = [["cargo", "build" if need_rlib else "check", "--locked", "--manifest-path", str(manifest), "--message-format=json", *feat, *pkg_args]]
+    has_dev = lambda p: snapshot_is_file(p / "Cargo.toml") and "[dev-dependencies]" in snapshot_read_text(p / "Cargo.toml")
+    is_lib_dev = lambda pkg: has_dev(manifest.parent / pkg) and (snapshot_is_file(manifest.parent / pkg / "src" / "lib.rs") or "[lib]" in snapshot_read_text(manifest.parent / pkg / "Cargo.toml"))
+    dev_pkgs = [p for p in packages if is_lib_dev(p)] if packages else []
+    need_ws_dev = (not packages) and (has_dev(manifest.parent) or any(has_dev(d) for d in snapshot_iterdir(manifest.parent)))
+    if dev_pkgs or need_ws_dev:
+        extra = ["test", "--locked", "--manifest-path", str(manifest), "--no-run", "--lib"] if need_rlib else ["check", "--locked", "--manifest-path", str(manifest), "--profile", "test", "--lib"]
+        cmds.append(["cargo", *extra, "--message-format=json", *feat, *(a for p in dev_pkgs for a in ("--package", p))])
+    return cmds
+
+
 def _collect_cargo_artifacts(
     manifest: pathlib.Path,
     *,
@@ -176,25 +193,16 @@ def _collect_cargo_artifacts(
     packages: Optional[Sequence[str]] = None,
     features: Optional[Sequence[str]] = None,
 ) -> None:
-    """Run `cargo check/build --locked` on `manifest` and record compiler artifacts."""
-    cargo_subcmd = "build" if need_rlib else "check"
-    cmd = [
-        "cargo", cargo_subcmd, "--locked", "--manifest-path", str(manifest),
-        "--all-targets", "--message-format=json",
-    ]
-    if features is not None:
-        cmd.append("--no-default-features")
-        if features:
-            cmd.extend(["--features", ",".join(features)])
-    if packages:
-        for pkg in packages:
-            cmd.extend(["--package", pkg])
-    res = sys.modules["verifier.cargo_checks"].subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    if res.returncode != 0:
-        detail = extract_cargo_json_error_detail(res.stdout, res.stderr)
-        raise RuntimeError(f"failed to build {manifest.parent.name}/ workspace artifacts: {detail}")
+    """Run `cargo` on `manifest` (lib/proc-macro targets, skipping integration tests) and record artifacts."""
+    stdout_chunks: List[str] = []
+    for cmd in _build_artifact_commands(manifest, need_rlib=need_rlib, packages=packages, features=features):
+        res = sys.modules["verifier.cargo_checks"].subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if res.returncode != 0:
+            detail = extract_cargo_json_error_detail(res.stdout, res.stderr)
+            raise RuntimeError(f"failed to build {manifest.parent.name}/ workspace artifacts: {detail}")
+        stdout_chunks.append(res.stdout)
 
-    for line in res.stdout.splitlines():
+    for line in "\n".join(stdout_chunks).splitlines():
         if not line.strip():
             continue
         try:
