@@ -1,4 +1,7 @@
-use ex_guard_kit::{ParsedSource, check_safety_comments_for_unsafe_blocks};
+use ex_guard_kit::{
+    DrillContract, ParsedSource, SealedTypestateWitnessSpec,
+    check_safety_comments_for_unsafe_blocks,
+};
 
 pub fn run() {
     test_secret_arg_flow_prunes_dead_branches_and_unpolled_async();
@@ -7,6 +10,8 @@ pub fn run() {
     test_safety_comments_for_cfg_attr_unsafe();
     test_fn_body_mut_ref_to_lifetime_ref_param();
     test_pat_binds_ident_subpat();
+    sealed_typestate_with_witness_accepts_valid_and_rejects_clone_bypass();
+    forbid_calls_and_private_encapsulated_struct_enforce_invariants();
 }
 
 fn test_secret_arg_flow_prunes_dead_branches_and_unpolled_async() {
@@ -341,4 +346,77 @@ fn test_pat_binds_ident_subpat() {
         ex_guard_kit::ast::pat_binds_ident(&pat, "black_box"),
         "pat_binds_ident must detect subpat bindings like `alias @ black_box`"
     );
+}
+
+fn sealed_typestate_with_witness_accepts_valid_and_rejects_clone_bypass() {
+    let contract = DrillContract::sealed_typestate_with_witness(SealedTypestateWitnessSpec {
+        file_name: "preset_test.rs",
+        state_markers: &["Draft", "Approved"],
+        state_trait: ("Stage", "sealed::Sealed"),
+        container_type: "Ticket",
+        container_fields: &["id", "_stage"],
+        witness_type: "Permit",
+        witness_fields: &["0"],
+        transition_method: "approve",
+        entry_fn: "run_flow",
+        entry_calls: &["issue_permit", "new", "approve"],
+    });
+
+    let valid = r#"
+#![forbid(unsafe_code)]
+pub mod flow {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait Stage: sealed::Sealed {}
+    pub struct Draft(());
+    pub struct Approved(());
+    impl sealed::Sealed for Draft {}
+    impl sealed::Sealed for Approved {}
+    impl Stage for Draft {}
+    impl Stage for Approved {}
+    pub struct Permit(());
+    pub fn issue_permit() -> Permit { Permit(()) }
+    pub struct Ticket<S: Stage> { id: u32, _stage: PhantomData<fn() -> S> }
+    impl Ticket<Draft> {
+        pub fn new(id: u32) -> Self { Self { id, _stage: PhantomData } }
+        pub fn approve(self, _p: Permit) -> Ticket<Approved> {
+            Ticket { id: self.id, _stage: PhantomData }
+        }
+    }
+}
+pub fn run_flow() -> flow::Ticket<flow::Approved> {
+    let p = flow::issue_permit();
+    flow::Ticket::new(1).approve(p)
+}
+"#;
+    assert!(contract.verify(valid).is_ok());
+
+    let clone_bypass = valid.replace(
+        "pub struct Permit(());",
+        "#[derive(Clone)]\npub struct Permit(());",
+    );
+    assert!(contract.verify(&clone_bypass).is_err());
+}
+
+fn forbid_calls_and_private_encapsulated_struct_enforce_invariants() {
+    let contract = DrillContract::new("preset_helper.rs")
+        .forbid_unsafe_attr()
+        .private_encapsulated_struct("Token", &["0"])
+        .forbid_calls(&["clone", "to_owned"])
+        .forbid_copy_clone("Token");
+
+    let valid = r#"
+#![forbid(unsafe_code)]
+pub mod gate {
+    pub struct Token(u64);
+    pub fn make(v: u64) -> Token { Token(v) }
+}
+"#;
+    assert!(contract.verify(valid).is_ok());
+
+    let pub_field_bypass = valid.replace("Token(u64)", "Token(pub u64)");
+    assert!(contract.verify(&pub_field_bypass).is_err());
+
+    let clone_call_bypass = valid.replace("Token(v)", "let _ = v.clone(); Token(v)");
+    assert!(contract.verify(&clone_call_bypass).is_err());
 }

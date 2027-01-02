@@ -507,6 +507,98 @@ class ExGuardAuditHygieneFastTests(unittest.TestCase):
             verify_guard_stack_hygiene(root, errors)
             self.assertEqual(errors, [])
 
+    def test_guard_stack_hygiene_rejects_cfg_test_in_ex_guard_kit_and_synthetic_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            kit_toml = root / "exercises" / "ex-guard-kit" / "Cargo.toml"
+            kit_src = root / "exercises" / "ex-guard-kit" / "src" / "presets.rs"
+            synth_lib_toml = root / "exercises" / "ex-synthetic-lib" / "Cargo.toml"
+            synth_lib_src = root / "exercises" / "ex-synthetic-lib" / "src" / "lib.rs"
+            synth_bin_toml = root / "exercises" / "ex-synthetic-bin" / "Cargo.toml"
+            synth_bin_src = root / "exercises" / "ex-synthetic-bin" / "src" / "main.rs"
+            omitted_toml = root / "exercises" / "ex-default-tests" / "Cargo.toml"
+            omitted_src = root / "exercises" / "ex-default-tests" / "src" / "lib.rs"
+
+            for path in (
+                kit_src,
+                synth_lib_src,
+                synth_bin_src,
+                omitted_src,
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+
+            kit_toml.write_text(
+                '[package]\nname = "ex-guard-kit"\nversion = "0.1.0"\n\n[lib]\ntest = false\n',
+                encoding="utf-8",
+            )
+            kit_src.write_text(
+                "pub fn ok() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn dead() {}\n}\n",
+                encoding="utf-8",
+            )
+            synth_lib_toml.write_text(
+                '[package]\nname = "ex-synthetic-lib"\nversion = "0.1.0"\n\n[lib]\ntest = false\n',
+                encoding="utf-8",
+            )
+            synth_lib_src.write_text(
+                'pub fn ok() {}\n\n#[cfg(all(test, feature = "extra"))]\nmod dead_tests {\n    #[test]\n    fn dead() {}\n}\n',
+                encoding="utf-8",
+            )
+            synth_bin_toml.write_text(
+                '[package]\nname = "ex-synthetic-bin"\nversion = "0.1.0"\n\n'
+                '[[bin]]\nname = "ex-synthetic-bin"\npath = "src/main.rs"\ntest = false\n',
+                encoding="utf-8",
+            )
+            synth_bin_src.write_text(
+                "fn main() {}\n\n#[cfg(test)]\nmod bin_tests {\n    #[test]\n    fn dead() {}\n}\n",
+                encoding="utf-8",
+            )
+            omitted_toml.write_text(
+                '[package]\nname = "ex-default-tests"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            omitted_src.write_text(
+                "pub fn ok() {}\n\n#[cfg(test)]\nmod active_tests {\n    #[test]\n    fn ok_test() {}\n}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_guard_stack_hygiene(root, errors)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(
+                any(
+                    "exercises/ex-guard-kit/src/presets.rs:3:" in e
+                    and "`exercises/ex-guard-kit/src/`" in e
+                    and "`exercises/ex-guard-kit/Cargo.toml`" in e
+                    and "`exercises/ex-guard-kit/tests/`" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "exercises/ex-synthetic-lib/src/lib.rs:3:" in e
+                    and "`exercises/ex-synthetic-lib/src/`" in e
+                    and "`exercises/ex-synthetic-lib/Cargo.toml`" in e
+                    and "`exercises/ex-synthetic-lib/tests/`" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "exercises/ex-synthetic-bin/src/main.rs:3:" in e
+                    and "`exercises/ex-synthetic-bin/src/`" in e
+                    and "`exercises/ex-synthetic-bin/Cargo.toml`" in e
+                    and "`exercises/ex-synthetic-bin/tests/`" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertFalse(
+                any("ex-default-tests" in e for e in errors),
+                errors,
+            )
+
     def test_primitives_boilerplate_audit_skips_cfg_test_and_flags_impl_items(self) -> None:
         cfg_only = (
             "#[cfg(test)]\n"

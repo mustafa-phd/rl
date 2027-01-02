@@ -18,7 +18,7 @@ Enforces four permanent invariants across `exercises/`:
 from __future__ import annotations
 
 import pathlib
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
@@ -31,6 +31,7 @@ from verifier.snapshot import (
     load_manifest,
     snapshot_is_dir,
     snapshot_is_file,
+    snapshot_iter_manifests,
     snapshot_iter_rs_files,
     snapshot_read_text,
     snapshot_rel_posix,
@@ -39,10 +40,6 @@ from verifier.snapshot import (
 from .guard_walker_boundaries import verify_guard_walker_boundaries
 from .hot_clone_guard import verify_hot_clone_guard
 from .rust_scan_utils import line_number_at
-
-_EX_GUARD_AUDIT_SRC_PREFIX = "exercises/ex-guard-audit/src/"
-_EX_GUARD_AUDIT_BIN_SRC_PREFIX = "exercises/ex-guard-audit/src/bin/"
-_EX_GUARD_AUDIT_CARGO_TOML = "exercises/ex-guard-audit/Cargo.toml"
 
 _ALLOWED_SCOPE_FILE = "exercises/ex-ast-core/src/ast/scope.rs"
 _ALLOWED_IDENT_TO_STRING_FILE = "exercises/ex-ast-core/src/shared/ident.rs"
@@ -96,24 +93,37 @@ def _extract_quoted_repo_paths(lit_text: str) -> List[Tuple[int, str]]:
     return results
 
 
-def _ex_guard_audit_harnesses_disabled(repo_root: pathlib.Path) -> Tuple[bool, bool]:
-    """Return `(lib_test_disabled, bin_test_disabled)` from `exercises/ex-guard-audit/Cargo.toml`."""
-    cargo_toml = repo_root / _EX_GUARD_AUDIT_CARGO_TOML
-    if not snapshot_is_file(cargo_toml):
-        return (True, True)
-    try:
-        manifest = load_manifest(cargo_toml)
-    except (OSError, ValueError):
-        return (True, True)
-    lib_section = manifest.get("lib")
-    lib_disabled = isinstance(lib_section, dict) and lib_section.get("test") is False
-    bin_sections = manifest.get("bin")
-    bin_disabled = (
-        isinstance(bin_sections, list)
-        and bool(bin_sections)
-        and all(isinstance(entry, dict) and entry.get("test") is False for entry in bin_sections)
-    )
-    return (lib_disabled, bin_disabled)
+def _disabled_test_harnesses_by_crate(
+    repo_root: pathlib.Path,
+    exercises_dir: pathlib.Path,
+) -> Dict[str, Tuple[bool, bool, bool]]:
+    """Map each `exercises/<crate>` dir name to `(lib_disabled, bin_disabled, has_lib)`."""
+    harnesses: Dict[str, Tuple[bool, bool, bool]] = {}
+    for cargo_toml in sorted(snapshot_iter_manifests(exercises_dir)):
+        rel_posix = snapshot_rel_posix(cargo_toml, repo_root)
+        parts = pathlib.PurePosixPath(rel_posix).parts
+        if len(parts) != 3 or parts[0] != "exercises" or parts[2] != "Cargo.toml":
+            continue
+        crate_dir = parts[1]
+        try:
+            manifest = load_manifest(cargo_toml)
+        except (OSError, ValueError):
+            continue
+        lib_section = manifest.get("lib")
+        lib_disabled = isinstance(lib_section, dict) and lib_section.get("test") is False
+        bin_sections = manifest.get("bin")
+        bin_disabled = (
+            isinstance(bin_sections, list)
+            and bool(bin_sections)
+            and all(isinstance(entry, dict) and entry.get("test") is False for entry in bin_sections)
+        )
+        if not lib_disabled and not bin_disabled:
+            continue
+        has_lib = isinstance(lib_section, dict) or snapshot_is_file(
+            cargo_toml.parent / "src" / "lib.rs"
+        )
+        harnesses[crate_dir] = (lib_disabled, bin_disabled, has_lib)
+    return harnesses
 
 
 def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> None:
@@ -125,7 +135,7 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
     verify_guard_walker_boundaries(repo_root, errors)
     verify_hot_clone_guard(repo_root, errors)
 
-    lib_tests_disabled, bin_tests_disabled = _ex_guard_audit_harnesses_disabled(repo_root)
+    disabled_harnesses = _disabled_test_harnesses_by_crate(repo_root, exercises_dir)
 
     for rs_path in sorted(snapshot_iter_rs_files(exercises_dir)):
         rel_posix = snapshot_rel_posix(rs_path, repo_root)
@@ -144,25 +154,34 @@ def verify_guard_stack_hygiene(repo_root: pathlib.Path, errors: List[str]) -> No
             and rel_posix != _ALLOWED_IDENT_TO_STRING_FILE
         )
         check_test_paths = rel_posix.startswith(_GUARD_TEST_PATH_PREFIXES)
-        is_ex_guard_src = rel_posix.startswith(_EX_GUARD_AUDIT_SRC_PREFIX)
-        is_ex_guard_bin_src = rel_posix.startswith(_EX_GUARD_AUDIT_BIN_SRC_PREFIX)
-        check_dead_cfg_test = is_ex_guard_src and (
-            bin_tests_disabled if is_ex_guard_bin_src else lib_tests_disabled
-        )
+        dead_cfg_crate: str | None = None
+        if len(rel_parts) >= 4 and rel_parts[0] == "exercises" and rel_parts[2] == "src":
+            crate_harness = disabled_harnesses.get(rel_parts[1])
+            if crate_harness is not None:
+                lib_disabled, bin_disabled, has_lib = crate_harness
+                is_bin_src = (
+                    (not has_lib)
+                    or rel_parts[3] == "bin"
+                    or (len(rel_parts) == 4 and rel_parts[3] == "main.rs")
+                )
+                if bin_disabled if is_bin_src else lib_disabled:
+                    dead_cfg_crate = rel_parts[1]
+        check_dead_cfg_test = dead_cfg_crate is not None
         if not check_scope and not check_ident and not check_test_paths and not check_dead_cfg_test:
             continue
 
         text = snapshot_read_text(rs_path)
-        if check_dead_cfg_test and "cfg" in text and "test" in text:
+        if check_dead_cfg_test and dead_cfg_crate is not None and "cfg" in text and "test" in text:
             if count_inline_cfg_test_lines_via_audit(text) > 0:
+                crate_rel = f"exercises/{dead_cfg_crate}"
                 for span_start, span_end in get_cfg_test_spans_via_audit(text):
                     if "test" not in text[span_start:span_end]:
                         continue
                     line_no = line_number_at(text, span_start)
                     errors.append(
                         f"{rel_posix}:{line_no}: forbidden `#[cfg(test)]` under "
-                        "`exercises/ex-guard-audit/src/` while `exercises/ex-guard-audit/Cargo.toml` "
-                        "sets `test = false`; move unit tests into `exercises/ex-guard-audit/tests/`."
+                        f"`{crate_rel}/src/` while `{crate_rel}/Cargo.toml` "
+                        f"sets `test = false`; move unit tests into `{crate_rel}/tests/`."
                     )
         has_scope_token = check_scope and ("enter_scope" in text or "leave_scope" in text)
         has_ident_to_string = check_ident and "ident" in text and "to_string" in text
