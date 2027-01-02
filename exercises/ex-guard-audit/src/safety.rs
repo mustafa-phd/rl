@@ -23,22 +23,28 @@ pub const MISSING_SAFETY_DOC_TAG: &str = "[missing-safety-doc]";
 pub fn audit_safety_rule(
     ctx: &crate::AuditContext<'_>,
 ) -> Vec<crate::security_audit::SecurityAuditFinding> {
-    audit_safety_comments_for_parsed(ctx.raw_src.unwrap_or(""), ctx.parsed)
+    let mut combined: Vec<(usize, usize, &'static str, String)> =
+        audit_safety_comments_for_parsed(ctx.raw_src.unwrap_or(""), ctx.parsed)
+            .into_iter()
+            .map(|f| (f.line, f.column, "missing_safety_comment", f.detail))
+            .chain(
+                audit_missing_safety_docs_for_parsed(ctx.parsed)
+                    .into_iter()
+                    .map(|f| (f.line, f.column, "missing_safety_doc", f.detail)),
+            )
+            .collect();
+    combined.sort_by_key(|&(line, col, kind, _)| (line, col, kind));
+    combined
         .into_iter()
-        .map(|f| {
-            let kind = if f.detail.contains(MISSING_SAFETY_DOC_TAG) {
-                "missing_safety_doc"
-            } else {
-                "missing_safety_comment"
-            };
-            crate::security_audit::SecurityAuditFinding {
+        .map(
+            |(line, _, kind, detail)| crate::security_audit::SecurityAuditFinding {
                 audit: "safety",
                 kind,
-                line: f.line,
+                line,
                 item_name: String::new(),
-                detail: f.detail,
-            }
-        })
+                detail,
+            },
+        )
         .collect()
 }
 
@@ -191,12 +197,13 @@ struct LexSpan {
 /// لإصدار Rust 2024، فلا ينخدع بـ `// SAFETY:` أو `#[cfg(test)]` داخل السلاسل النصية
 /// (`"..."`, `b"..."`, `c"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`) أو السلاسل متعددة الأسطر.
 ///
+/// يقتصر هذا الفحص على تعليقات `// SAFETY:` وبوابات `unsafe fn`؛ ولتدقيق قسم `# Safety` على
+/// العناصر العامة غير الآمنة استخدم [`check_missing_safety_docs`] أو [`audit_missing_safety_docs_for_parsed`].
+///
 /// ```
 /// use ex_guard_audit::check_safety_comments_for_unsafe_blocks;
 ///
 /// let ok_src = r#"
-/// /// # Safety
-/// /// `p` must be valid for reads and properly aligned.
 /// pub unsafe fn read_ptr(p: *const u32) -> u32 {
 ///     // SAFETY: المؤشر صالح ومُحاذى وفق عقد الدالة.
 ///     unsafe { core::ptr::read_volatile(p) }
@@ -245,7 +252,8 @@ pub struct SafetyAuditFinding {
 }
 
 /// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` ومن خلو الدوال الآمنة من بوابات
-/// `unsafe fn` اعتمادًا على شجرة [`ParsedSource`] المحلَّلة مسبقًا ويعيد جميع المخالفات مرتّبة.
+/// `unsafe fn` اعتمادًا على شجرة [`ParsedSource`] المحلَّلة مسبقًا ويعيد جميع المخالفات مرتّبة
+/// (دون فرض قسم `# Safety` على العناصر العامة غير الآمنة؛ لذلك استخدم [`audit_missing_safety_docs_for_parsed`]).
 #[must_use]
 pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
@@ -253,7 +261,6 @@ pub fn audit_safety_comments_for_parsed(
 ) -> Vec<SafetyAuditFinding> {
     let mut findings =
         audit_safe_unsafe_fn_trampolines_for_parsed(parsed, crate::CfgTestPolicy::IncludeTests);
-    collect_missing_safety_doc_findings(parsed.file(), &mut findings);
     let line_ranges = compute_line_ranges(raw_src);
     let (mut sites, scopes) = collect_unsafe_sites_and_scopes(parsed.file(), raw_src, &line_ranges);
 
@@ -294,6 +301,35 @@ pub fn check_safety_comments_for_parsed(
         return Err(first.detail);
     }
     Ok(())
+}
+
+/// يدقّق وجود قسم `# Safety` لجميع العناصر العامة غير الآمنة اعتمادًا على شجرة [`ParsedSource`]
+/// المحلَّلة مسبقًا ويعيد جميع المخالفات مرتّبة بترتيب الأسطر والأعمدة.
+#[must_use]
+pub fn audit_missing_safety_docs_for_parsed(parsed: &ParsedSource) -> Vec<SafetyAuditFinding> {
+    let mut findings = Vec::new();
+    collect_missing_safety_doc_findings(parsed.file(), &mut findings);
+    findings.sort_by_key(|f| (f.line, f.column));
+    findings
+}
+
+/// يتحقق من وجود قسم `# Safety` لجميع العناصر العامة غير الآمنة اعتمادًا على شجرة [`ParsedSource`]
+/// المحلَّلة مسبقًا دون إعادة استدعاء `syn::parse_file`.
+pub fn check_missing_safety_docs_for_parsed(parsed: &ParsedSource) -> Result<(), String> {
+    if let Some(first) = audit_missing_safety_docs_for_parsed(parsed)
+        .into_iter()
+        .next()
+    {
+        return Err(first.detail);
+    }
+    Ok(())
+}
+
+/// يتحقق من وجود قسم `# Safety` لجميع العناصر العامة غير الآمنة في شيفرة الإنتاج
+/// (بعد تجريد عناصر `#[cfg(test)]` على مستوى الـ AST).
+pub fn check_missing_safety_docs(raw_src: &str) -> Result<(), String> {
+    let parsed = ParsedSource::parse(raw_src)?;
+    check_missing_safety_docs_for_parsed(&parsed)
 }
 
 use ex_ast_core::shared::{compute_line_ranges, line_col_to_byte};
@@ -538,4 +574,19 @@ fn collect_missing_safety_doc_findings(file: &syn::File, findings: &mut Vec<Safe
         }
         false
     });
+}
+
+#[cfg(all(test, feature = "cli"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_safety_rule_emits_both_comment_and_doc_findings_for_same_file() {
+        let raw = "pub unsafe fn both_missing(p: *const u32) -> u32 { unsafe { *p } }\n";
+        let parsed = ParsedSource::parse_preserving_tests(raw).expect("parse");
+        let ctx = crate::AuditContext::new(&parsed).with_raw_src(raw);
+        let findings = audit_safety_rule(&ctx);
+        assert!(findings.iter().any(|f| f.kind == "missing_safety_comment"));
+        assert!(findings.iter().any(|f| f.kind == "missing_safety_doc"));
+    }
 }
