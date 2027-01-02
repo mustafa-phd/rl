@@ -117,7 +117,7 @@ hmac = { version = "0.13", features = ["zeroize"], optional = true }
 pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"], optional = true }
 jsonwebtoken = { version = "10", features = ["rust_crypto"], optional = true }
 miette = { version = "7", features = ["fancy"], optional = true }
-opentelemetry_sdk = { version = "0.32", optional = true }
+opentelemetry_sdk = { version = "0.28", optional = true }
 prost = { version = "0.13", optional = true }
 proptest = { version = "1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
