@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed25519-dalek = { workspace = true }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }
+sha2 = { workspace = true }
 stack-buf-primitives = { workspace = true }
 zeroize.workspace = true
 
