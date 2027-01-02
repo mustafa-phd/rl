@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rl_snippet_harness::{
     capture_stdout, detect_and_strip_no_mangle_for_in_process, emit_snippet_modules_from_manifest,
-    extract_inner_attributes, parse_snippet_manifest, record_stdout_line, rewrite_main_entrypoint,
-    verify_standalone_crate_result,
+    extract_inner_attributes, is_forbidden_attr_strip_target, parse_snippet_manifest,
+    record_stdout_line, rewrite_main_entrypoint, verify_standalone_crate_result,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -173,4 +173,108 @@ fn rewrites_main_entrypoint_and_captures_stdout_lines_per_thread() {
     });
     assert_eq!(ret, 7);
     assert_eq!(lines, vec!["line-1", "line-2"]);
+}
+
+#[test]
+fn rejects_non_empty_commented_and_weakened_attribute_strip_bypasses() {
+    let bypass_cases = [
+        ("#![forbid(unsafe_code)]", ""),
+        ("#![forbid(unsafe_code)]", "// stripped"),
+        ("#![forbid(unsafe_code)]", ";"),
+        ("#![forbid(unsafe_code)]", "// #![forbid(unsafe_code)]"),
+        ("#![forbid(unsafe_code)]", "/* #![forbid(unsafe_code)] */"),
+        ("#![forbid(unsafe_code)]", "#![allow(unsafe_code)]"),
+        ("#![forbid(unsafe_code)]", "#![deny(unsafe_code)]"),
+        ("#![no_std]", ""),
+        ("#![no_std]", "// stripped"),
+        ("#![no_std]", ";"),
+        ("#![no_std]", "/* #![no_std] */"),
+        ("#![no_std]", "const S: &str = \"#![no_std]\";"),
+        ("#![cfg_attr(not(test), no_std)]", "// stripped"),
+        ("#![cfg_attr(not(test), no_std)]", "/* #![no_std] */"),
+        ("#[unsafe(no_mangle)]", ""),
+        ("#[unsafe(no_mangle)]", "// stripped"),
+        ("#[unsafe(no_mangle)]", ";"),
+        ("#[unsafe(no_mangle)]", "/* #[unsafe(no_mangle)] */"),
+        ("#[no_mangle]", "// stripped"),
+        (
+            "#![no_std]\n#![forbid(unsafe_code)]",
+            "#![no_std]\n#![allow(unsafe_code)]",
+        ),
+        (
+            "#[unsafe(no_mangle)]\npub extern \"C\" fn a() {}\n#[unsafe(no_mangle)]\npub extern \"C\" fn b() {}",
+            "#[unsafe(no_mangle)]\npub extern \"C\" fn a() {}\npub extern \"C\" fn b() {}",
+        ),
+    ];
+
+    for (from, to) in bypass_cases {
+        assert!(
+            is_forbidden_attr_strip_target(from, to).is_some(),
+            "expected forbidden strip rejection for `{from}` -> `{to}`"
+        );
+    }
+
+    let manifest_bypasses = [
+        r##"["#![forbid(unsafe_code)]", "// stripped"]"##,
+        r##"["#![forbid(unsafe_code)]", "#![allow(unsafe_code)]"]"##,
+        r##"["#![no_std]", "/* #![no_std] */"]"##,
+        r##"["#![cfg_attr(not(test), no_std)]", ";"]"##,
+        r##"["#[unsafe(no_mangle)]", "// stripped"]"##,
+    ];
+    for case in manifest_bypasses {
+        let toml = format!(
+            "lessons_dir = \"lessons\"\n\n[[snippet]]\nmodule = \"bad\"\nlesson = \"01.md\"\nneedles = [\"fn x\"]\nreplacements = [{case}]\n"
+        );
+        let err = parse_snippet_manifest(&toml)
+            .expect_err(&format!("manifest must reject bypass {case}"));
+        assert!(
+            err.contains("forbidden replacement"),
+            "unexpected error for {case}: {err}"
+        );
+    }
+}
+
+#[test]
+fn allows_replacements_that_preserve_all_protected_attributes() {
+    let valid_cases = [
+        (
+            "#![forbid(unsafe_code)]\nfn demo() {}",
+            "#![forbid(unsafe_code)]\npub(crate) fn demo() {}",
+        ),
+        (
+            "#![no_std]\n#![forbid(unsafe_code)]",
+            "#![no_std]\n#![forbid(unsafe_code)]\n// preserved",
+        ),
+        (
+            "#![cfg_attr(not(test), no_std)]",
+            "#![cfg_attr(not(test), no_std)]\n#![allow(dead_code)]",
+        ),
+        (
+            "#[unsafe(no_mangle)]\npub extern \"C\" fn f() {}",
+            "#[unsafe(no_mangle)]\n#[inline(never)]\npub extern \"C\" fn f() {}",
+        ),
+        ("fn plain() {}", "pub(crate) fn plain() {}"),
+    ];
+
+    for (from, to) in valid_cases {
+        assert_eq!(
+            is_forbidden_attr_strip_target(from, to),
+            None,
+            "expected valid replacement `{from}` -> `{to}`"
+        );
+    }
+
+    let ok_manifest = r##"
+lessons_dir = "lessons"
+
+[[snippet]]
+module = "ok"
+lesson = "01.md"
+needles = ["fn demo"]
+replacements = [
+  ["#![forbid(unsafe_code)]\nfn demo()", "#![forbid(unsafe_code)]\npub(crate) fn demo()"],
+]
+"##;
+    parse_snippet_manifest(ok_manifest)
+        .expect("manifest must allow replacement that preserves `#![forbid(unsafe_code)]`");
 }

@@ -97,33 +97,86 @@ pub(crate) fn skip_to_semicolon(tokens: &[Token], mut i: usize) -> usize {
     tokens.len()
 }
 
-fn skip_field_tail(tokens: &[Token], mut i: usize, close: char) -> usize {
+pub(crate) enum HeaderScanControl {
+    Continue,
+    SkipGroup,
+    Stop(usize),
+}
+
+fn is_return_arrow_gt(tokens: &[Token], idx: usize) -> bool {
+    idx > 0
+        && tokens[idx].is_punct('>')
+        && tokens[idx - 1].is_punct('-')
+        && tokens[idx - 1].end == tokens[idx].start
+}
+
+pub(crate) fn scan_generic_header(
+    tokens: &[Token],
+    mut i: usize,
+    mut on_top_level: impl FnMut(usize) -> HeaderScanControl,
+) -> usize {
     let mut angle_depth = 0usize;
     while i < tokens.len() {
-        if tokens[i].is_punct('(') {
-            i = skip_balanced(tokens, i, '(', ')');
-            continue;
-        }
-        if tokens[i].is_punct('[') {
-            i = skip_balanced(tokens, i, '[', ']');
-            continue;
-        }
-        if tokens[i].is_punct('{') {
-            i = skip_balanced(tokens, i, '{', '}');
-            continue;
-        }
         if tokens[i].is_punct('<') {
             angle_depth += 1;
-        } else if tokens[i].is_punct('>') {
-            angle_depth = angle_depth.saturating_sub(1);
-        } else if angle_depth == 0 && tokens[i].is_punct(',') {
-            return i + 1;
-        } else if angle_depth == 0 && tokens[i].is_punct(close) {
-            return i;
+            i += 1;
+            continue;
         }
-        i += 1;
+        if tokens[i].is_punct('>') {
+            if !is_return_arrow_gt(tokens, i) {
+                angle_depth = angle_depth.saturating_sub(1);
+            }
+            i += 1;
+            continue;
+        }
+        if angle_depth > 0 {
+            if tokens[i].is_punct('(') {
+                i = skip_balanced(tokens, i, '(', ')');
+                continue;
+            }
+            if tokens[i].is_punct('[') {
+                i = skip_balanced(tokens, i, '[', ']');
+                continue;
+            }
+            if tokens[i].is_punct('{') {
+                i = skip_balanced(tokens, i, '{', '}');
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        match on_top_level(i) {
+            HeaderScanControl::Continue => i += 1,
+            HeaderScanControl::SkipGroup => {
+                i = if tokens[i].is_punct('(') {
+                    skip_balanced(tokens, i, '(', ')')
+                } else if tokens[i].is_punct('[') {
+                    skip_balanced(tokens, i, '[', ']')
+                } else if tokens[i].is_punct('{') {
+                    skip_balanced(tokens, i, '{', '}')
+                } else {
+                    i + 1
+                };
+            }
+            HeaderScanControl::Stop(result) => return result,
+        }
     }
     tokens.len()
+}
+
+fn skip_field_tail(tokens: &[Token], i: usize, close: char) -> usize {
+    scan_generic_header(tokens, i, |idx| {
+        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') || tokens[idx].is_punct('{') {
+            return HeaderScanControl::SkipGroup;
+        }
+        if tokens[idx].is_punct(',') {
+            return HeaderScanControl::Stop(idx + 1);
+        }
+        if tokens[idx].is_punct(close) {
+            return HeaderScanControl::Stop(idx);
+        }
+        HeaderScanControl::Continue
+    })
 }
 
 fn promote_struct_fields(
@@ -155,39 +208,33 @@ fn promote_struct_fields(
     end_idx
 }
 
-fn handle_struct_item(
-    src: &str,
-    tokens: &[Token],
-    mut i: usize,
-    insertions: &mut Vec<usize>,
-) -> usize {
-    let mut angle_depth = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct('<') {
-            angle_depth += 1;
-            i += 1;
-            continue;
+fn handle_struct_item(src: &str, tokens: &[Token], i: usize, insertions: &mut Vec<usize>) -> usize {
+    let mut seen_where = false;
+    scan_generic_header(tokens, i, |idx| {
+        if tokens[idx].is_ident(src, "where") {
+            seen_where = true;
+            return HeaderScanControl::Continue;
         }
-        if tokens[i].is_punct('>') {
-            angle_depth = angle_depth.saturating_sub(1);
-            i += 1;
-            continue;
+        if tokens[idx].is_punct('{') {
+            return HeaderScanControl::Stop(promote_struct_fields(
+                src, tokens, idx, '}', insertions,
+            ));
         }
-        if angle_depth == 0 {
-            if tokens[i].is_punct('{') {
-                return promote_struct_fields(src, tokens, i, '}', insertions);
+        if tokens[idx].is_punct('(') {
+            if seen_where {
+                return HeaderScanControl::SkipGroup;
             }
-            if tokens[i].is_punct('(') {
-                let after_tuple = promote_struct_fields(src, tokens, i, ')', insertions);
-                return skip_to_semicolon(tokens, after_tuple);
-            }
-            if tokens[i].is_punct(';') {
-                return i + 1;
-            }
+            let after_tuple = promote_struct_fields(src, tokens, idx, ')', insertions);
+            return HeaderScanControl::Stop(skip_to_semicolon(tokens, after_tuple));
         }
-        i += 1;
-    }
-    tokens.len()
+        if tokens[idx].is_punct('[') {
+            return HeaderScanControl::SkipGroup;
+        }
+        if tokens[idx].is_punct(';') {
+            return HeaderScanControl::Stop(idx + 1);
+        }
+        HeaderScanControl::Continue
+    })
 }
 
 pub(crate) fn is_fn_item_start(src: &str, tokens: &[Token], mut i: usize) -> bool {
@@ -225,50 +272,26 @@ fn is_promotable_use(src: &str, tokens: &[Token], use_idx: usize) -> bool {
     true
 }
 
-fn handle_impl_block(
-    src: &str,
-    tokens: &[Token],
-    mut i: usize,
-    insertions: &mut Vec<usize>,
-) -> usize {
-    let mut angle_depth = 0usize;
+fn handle_impl_block(src: &str, tokens: &[Token], i: usize, insertions: &mut Vec<usize>) -> usize {
     let mut seen_where = false;
     let mut is_trait_impl = false;
-    while i < tokens.len() {
-        if tokens[i].is_punct('<') {
-            angle_depth += 1;
-            i += 1;
-            continue;
+    scan_generic_header(tokens, i, |idx| {
+        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') {
+            return HeaderScanControl::SkipGroup;
         }
-        if tokens[i].is_punct('>') {
-            angle_depth = angle_depth.saturating_sub(1);
-            i += 1;
-            continue;
-        }
-        if tokens[i].is_punct('(') {
-            i = skip_balanced(tokens, i, '(', ')');
-            continue;
-        }
-        if tokens[i].is_punct('[') {
-            i = skip_balanced(tokens, i, '[', ']');
-            continue;
-        }
-        if angle_depth == 0 {
-            if tokens[i].is_ident(src, "where") {
-                seen_where = true;
-            } else if !seen_where && tokens[i].is_ident(src, "for") {
-                is_trait_impl = true;
-            } else if tokens[i].is_punct('{') {
-                let end = skip_balanced(tokens, i, '{', '}');
-                if !is_trait_impl {
-                    walk_inherent_impl(src, tokens, i + 1, end.saturating_sub(1), insertions);
-                }
-                return end;
+        if tokens[idx].is_ident(src, "where") {
+            seen_where = true;
+        } else if !seen_where && tokens[idx].is_ident(src, "for") {
+            is_trait_impl = true;
+        } else if tokens[idx].is_punct('{') {
+            let end = skip_balanced(tokens, idx, '{', '}');
+            if !is_trait_impl {
+                walk_inherent_impl(src, tokens, idx + 1, end.saturating_sub(1), insertions);
             }
+            return HeaderScanControl::Stop(end);
         }
-        i += 1;
-    }
-    tokens.len()
+        HeaderScanControl::Continue
+    })
 }
 
 fn walk_inherent_impl(

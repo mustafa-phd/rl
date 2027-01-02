@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rl_snippet_harness::{
     ManifestWrapper, emit_snippet_modules_from_manifest, parse_snippet_manifest, promote_pub_crate,
+    verify_standalone_crate_result,
 };
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -345,6 +346,150 @@ fn manifest_emission_reexports_hoisted_macros_at_crate_root() {
 
     let gen_rs = fs::read_to_string(out.join("lesson_snippets_gen.rs")).expect("read gen");
     assert!(gen_rs.contains("pub(crate) use l34_my_tag::my_tag;"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn promotes_structs_and_impls_with_closure_return_arrow_bounds() {
+    let src = r#"
+struct Wrapper<F: Fn() -> (u8, u8)> {
+    inner: F,
+    tag: u8,
+}
+
+struct TupleWrapper<F: Fn() -> (u8, u8), G>(F, G);
+
+struct WhereWrapper<F>
+where
+    F: Fn(u8) -> (u8, u8),
+{
+    callback: F,
+}
+
+struct CallbackHolder {
+    handler: Box<dyn Fn(u8, u8) -> (u8, u8)>,
+    count: usize,
+}
+
+impl<F: Fn() -> (u8, u8)> Wrapper<F> {
+    fn invoke(&self) -> (u8, u8) {
+        (self.inner)()
+    }
+}
+
+impl<F: Fn() -> (u8, u8), G: for<'a> From<&'a str>> TupleWrapper<F, G> {
+    fn tag_value(&self) -> &G {
+        &self.1
+    }
+}
+
+trait Runner {
+    fn run_pair(&self) -> (u8, u8);
+}
+
+impl<F: Fn() -> (u8, u8)> Runner for Wrapper<F> {
+    fn run_pair(&self) -> (u8, u8) {
+        (self.inner)()
+    }
+}
+"#;
+    let out = promote_pub_crate(src);
+    assert!(out.contains("pub(crate) struct Wrapper<F: Fn() -> (u8, u8)> {"));
+    assert!(out.contains("    pub(crate) inner: F,"));
+    assert!(out.contains("    pub(crate) tag: u8,"));
+    assert!(!out.contains("-> (pub(crate)"));
+    assert!(out.contains(
+        "pub(crate) struct TupleWrapper<F: Fn() -> (u8, u8), G>(pub(crate) F, pub(crate) G);"
+    ));
+    assert!(out.contains("    F: Fn(u8) -> (u8, u8),\n{\n    pub(crate) callback: F,"));
+    assert!(out.contains("    pub(crate) handler: Box<dyn Fn(u8, u8) -> (u8, u8)>,"));
+    assert!(out.contains("    pub(crate) count: usize,"));
+    assert!(out.contains("impl<F: Fn() -> (u8, u8)> Wrapper<F> {\n    pub(crate) fn invoke("));
+    assert!(out.contains(
+        "impl<F: Fn() -> (u8, u8), G: for<'a> From<&'a str>> TupleWrapper<F, G> {\n    pub(crate) fn tag_value("
+    ));
+    assert!(out.contains("impl<F: Fn() -> (u8, u8)> Runner for Wrapper<F> {\n    fn run_pair("));
+    assert!(!out.contains("pub(crate) fn run_pair"));
+
+    verify_standalone_crate_result("closure_bounds_promote", &out, &[])
+        .expect("promoted closure-bound structs and impls must compile cleanly");
+}
+
+#[test]
+fn splits_auto_module_and_run_and_validates_head_with_closure_bounds() {
+    let dir = temp_dir("closure_split");
+    let lessons = dir.join("lessons");
+    let out = dir.join("out");
+    fs::create_dir_all(&lessons).expect("create lessons dir");
+    fs::create_dir_all(&out).expect("create out dir");
+
+    let snippet = r#"```rust
+struct Wrapper<F: Fn() -> (u8, u8)> {
+    inner: F,
+}
+
+impl<F: Fn() -> (u8, u8)> Wrapper<F> {
+    fn call(&self) -> (u8, u8) {
+        (self.inner)()
+    }
+}
+
+fn invoke<F: Fn() -> (u8, u8)>(f: F) -> (u8, u8) {
+    f()
+}
+
+let w = Wrapper { inner: || (3, 4) };
+let pair = invoke(|| w.call());
+assert_eq!(pair, (3, 4));
+```
+"#;
+    fs::write(lessons.join("01-closures.md"), snippet).expect("write lesson");
+
+    let manifest_path = dir.join("snippets.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+lessons_dir = "lessons"
+
+[[snippet]]
+module = "auto_closure_bounds"
+lesson = "01-closures.md"
+needles = ["struct Wrapper", "let w = Wrapper"]
+auto_pub_crate = true
+wrapper = "auto_module_and_run"
+
+[[snippet]]
+module = "marked_closure_bounds"
+lesson = "01-closures.md"
+needles = ["struct Wrapper", "let w = Wrapper"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let w = Wrapper"
+"#,
+    )
+    .expect("write manifest");
+
+    emit_snippet_modules_from_manifest(&dir, &manifest_path, &out);
+
+    for module_file in ["auto_closure_bounds.rs", "marked_closure_bounds.rs"] {
+        let generated = fs::read_to_string(out.join(module_file)).expect("read generated module");
+        let run_pos = generated
+            .find("pub(crate) fn run()")
+            .expect("generated module must contain run()");
+        let invoke_pos = generated
+            .find("pub(crate) fn invoke<F: Fn() -> (u8, u8)>")
+            .expect("generated module must promote fn invoke before run()");
+        let let_pos = generated
+            .find("let w = Wrapper")
+            .expect("generated module must keep executable statement");
+        assert!(
+            invoke_pos < run_pos && run_pos < let_pos,
+            "expected split between items and statements in {module_file}:\n{generated}"
+        );
+        verify_standalone_crate_result(module_file.trim_end_matches(".rs"), &generated, &[])
+            .expect("generated closure-bound module must compile cleanly");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
