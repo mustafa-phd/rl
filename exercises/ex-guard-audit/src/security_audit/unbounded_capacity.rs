@@ -5,7 +5,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{
-    ident_to_owned_stripped, unwrap_expr_parens_groups, unwrap_type_parens_groups,
+    ident_eq_raw, ident_to_owned_stripped, unwrap_expr_parens_groups, unwrap_type_parens_groups,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -16,7 +17,7 @@ use syn::{
 
 use super::SecurityAuditFinding;
 
-mod bounds;
+pub(crate) mod bounds;
 mod struct_fields;
 
 use bounds::{
@@ -47,36 +48,33 @@ fn match_collection_type(name: &str) -> Option<&'static str> {
 }
 
 fn is_collection_with_capacity_call(ec: &ExprCall) -> Option<(&'static str, CapacityArg, usize)> {
+    if ec.args.len() != 1 {
+        return None;
+    }
     let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
         return None;
     };
-    let segs: Vec<String> = ep
-        .path
-        .segments
-        .iter()
-        .map(|s| ident_to_owned_stripped(&s.ident))
-        .collect();
-    if segs.len() < 2
-        || segs.last().map(String::as_str) != Some("with_capacity")
-        || ec.args.len() != 1
-    {
+    let mut rev = ep.path.segments.iter().rev();
+    let (Some(last), Some(prev)) = (rev.next(), rev.next()) else {
+        return None;
+    };
+    if !ident_eq_raw(&last.ident, "with_capacity") {
         return None;
     }
-    let matched_ty = match_collection_type(&segs[segs.len() - 2])?;
+    let matched_ty = with_stripped_ident(&prev.ident, match_collection_type)?;
     let cap_arg = extract_unclamped_capacity_arg(&ec.args[0])?;
     Some((matched_ty, cap_arg, ec.func.span().start().line.max(1)))
 }
 
 fn is_collection_reserve_call(mc: &ExprMethodCall) -> Option<(&'static str, CapacityArg, usize)> {
-    let method = ident_to_owned_stripped(&mc.method);
-    let sink = match method.as_str() {
-        "reserve" => "reserve",
-        "reserve_exact" => "reserve_exact",
-        _ => return None,
-    };
     if mc.args.len() != 1 {
         return None;
     }
+    let sink = with_stripped_ident(&mc.method, |method| match method {
+        "reserve" => Some("reserve"),
+        "reserve_exact" => Some("reserve_exact"),
+        _ => None,
+    })?;
     let cap_arg = extract_unclamped_capacity_arg(&mc.args[0])?;
     Some((sink, cap_arg, mc.method.span().start().line.max(1)))
 }

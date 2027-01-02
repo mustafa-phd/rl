@@ -14,6 +14,7 @@ use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, ImplItem, Item, Pat, Stmt, TraitItem};
 
 use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::helpers::{expr_single_ident, is_instant_now_call, pat_is_ok_or_some};
 
 const DURATION_IDENT_NAMES: &[&str] = &[
     "lease_duration",
@@ -197,20 +198,6 @@ fn pat_is_err_or_wildcard(pat: &Pat) -> bool {
     }
 }
 
-fn is_instant_now_call(expr: &Expr) -> bool {
-    let Expr::Call(ec) = unwrap_expr_parens_groups(expr) else {
-        return false;
-    };
-    let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
-        return false;
-    };
-    let segs = &ep.path.segments;
-    segs.len() >= 2
-        && segs[segs.len() - 2].ident == "Instant"
-        && segs[segs.len() - 1].ident == "now"
-        && ec.args.is_empty()
-}
-
 fn is_duration_ctor_call(expr: &Expr) -> bool {
     let Expr::Call(ec) = unwrap_expr_parens_groups(expr) else {
         return false;
@@ -219,20 +206,19 @@ fn is_duration_ctor_call(expr: &Expr) -> bool {
         return false;
     };
     let segs = &ep.path.segments;
-    if segs.len() < 2 || segs[segs.len() - 2].ident != "Duration" {
+    if segs.len() < 2 || !ident_eq_raw(&segs[segs.len() - 2].ident, "Duration") {
         return false;
     }
-    matches!(
-        ident_to_owned_stripped(&segs[segs.len() - 1].ident).as_str(),
-        "from_millis" | "from_secs" | "from_micros" | "from_nanos" | "new"
+    ident_in_raw(
+        &segs[segs.len() - 1].ident,
+        &[
+            "from_millis",
+            "from_secs",
+            "from_micros",
+            "from_nanos",
+            "new",
+        ],
     )
-}
-
-fn expr_single_ident(expr: &Expr) -> Option<String> {
-    let Expr::Path(ep) = unwrap_expr_parens_groups(expr) else {
-        return None;
-    };
-    ep.path.get_ident().map(ident_to_owned_stripped)
 }
 
 fn block_has_checked_add(block: &syn::Block, skip_cfg_test: bool) -> bool {
@@ -286,18 +272,6 @@ fn check_wal_fn(
             },
             detail: String::new(),
         });
-    }
-}
-
-fn pat_is_ok_or_some(pat: &Pat) -> bool {
-    match pat {
-        Pat::TupleStruct(pts) => {
-            path_last_ident_eq(&pts.path, "Ok") || path_last_ident_eq(&pts.path, "Some")
-        }
-        Pat::Or(po) => po.cases.iter().any(pat_is_ok_or_some),
-        Pat::Paren(pp) => pat_is_ok_or_some(&pp.pat),
-        Pat::Reference(pr) => pat_is_ok_or_some(&pr.pat),
-        _ => false,
     }
 }
 
@@ -407,13 +381,11 @@ fn check_clock_expr(
             {
                 let left_id = expr_single_ident(&node.left);
                 let right_id = expr_single_ident(&node.right);
-                let flagged = left_id.as_deref() == Some("now_instant")
+                let flagged = left_id.is_some_and(|id| ident_eq_raw(id, "now_instant"))
                     || is_instant_now_call(&node.left)
                     || is_duration_ctor_call(&node.right)
-                    || (left_id.as_deref() == Some("now")
-                        && right_id
-                            .as_deref()
-                            .is_some_and(|r| DURATION_IDENT_NAMES.contains(&r)));
+                    || (left_id.is_some_and(|id| ident_eq_raw(id, "now"))
+                        && right_id.is_some_and(|id| ident_in_raw(id, DURATION_IDENT_NAMES)));
                 if flagged {
                     findings.push(SecurityAuditFinding {
                         audit: "fail_closed_clock",

@@ -250,14 +250,63 @@ pub(super) fn type_is_refcell_vec_string(
     )
 }
 
-pub(super) fn pat_simple_ident(pat: &Pat) -> Option<String> {
+pub(crate) fn pat_ident_ref(pat: &Pat) -> Option<&syn::Ident> {
     match pat {
-        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
-        Pat::Reference(r) => pat_simple_ident(&r.pat),
-        Pat::Type(t) => pat_simple_ident(&t.pat),
-        Pat::Paren(p) => pat_simple_ident(&p.pat),
+        Pat::Ident(pi) => Some(&pi.ident),
+        Pat::Reference(r) => pat_ident_ref(&r.pat),
+        Pat::Type(t) => pat_ident_ref(&t.pat),
+        Pat::Paren(p) => pat_ident_ref(&p.pat),
         _ => None,
     }
+}
+
+pub(crate) fn pat_ident_name(pat: &Pat) -> Option<String> {
+    pat_ident_ref(pat).map(ident_to_owned_stripped)
+}
+
+pub(super) fn pat_simple_ident(pat: &Pat) -> Option<String> {
+    pat_ident_ref(pat).map(ex_ast_core::shared::ident_to_owned)
+}
+
+pub(crate) fn pat_is_ok_or_some(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(pts) => pts
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| ex_ast_core::shared::ident_in_raw(&s.ident, &["Ok", "Some"])),
+        Pat::Or(po) => po.cases.iter().any(pat_is_ok_or_some),
+        Pat::Paren(pp) => pat_is_ok_or_some(&pp.pat),
+        Pat::Reference(pr) => pat_is_ok_or_some(&pr.pat),
+        _ => false,
+    }
+}
+
+pub(crate) fn expr_single_ident(expr: &syn::Expr) -> Option<&syn::Ident> {
+    let syn::Expr::Path(ep) = ex_ast_core::shared::unwrap_expr_parens_groups(expr) else {
+        return None;
+    };
+    if ep.qself.is_some() {
+        return None;
+    }
+    ep.path.get_ident()
+}
+
+pub(crate) fn is_instant_now_call(expr: &syn::Expr) -> bool {
+    let syn::Expr::Call(ec) = ex_ast_core::shared::unwrap_expr_parens_groups(expr) else {
+        return false;
+    };
+    let syn::Expr::Path(ep) = ex_ast_core::shared::unwrap_expr_parens_groups(&ec.func) else {
+        return false;
+    };
+    let mut rev = ep.path.segments.iter().rev();
+    ec.args.is_empty()
+        && matches!(
+            (rev.next(), rev.next()),
+            (Some(last), Some(prev))
+                if ex_ast_core::shared::ident_eq_raw(&prev.ident, "Instant")
+                    && ex_ast_core::shared::ident_eq_raw(&last.ident, "now")
+        )
 }
 
 pub(super) fn is_auth_fn_name(name: &str) -> bool {

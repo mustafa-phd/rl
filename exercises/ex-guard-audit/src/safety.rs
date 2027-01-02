@@ -575,18 +575,3 @@ fn collect_missing_safety_doc_findings(file: &syn::File, findings: &mut Vec<Safe
         false
     });
 }
-
-#[cfg(all(test, feature = "cli"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audit_safety_rule_emits_both_comment_and_doc_findings_for_same_file() {
-        let raw = "pub unsafe fn both_missing(p: *const u32) -> u32 { unsafe { *p } }\n";
-        let parsed = ParsedSource::parse_preserving_tests(raw).expect("parse");
-        let ctx = crate::AuditContext::new(&parsed).with_raw_src(raw);
-        let findings = audit_safety_rule(&ctx);
-        assert!(findings.iter().any(|f| f.kind == "missing_safety_comment"));
-        assert!(findings.iter().any(|f| f.kind == "missing_safety_doc"));
-    }
-}

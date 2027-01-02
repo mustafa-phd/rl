@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use ex_ast_core::shared::{ident_to_owned_stripped, unwrap_expr_parens_groups};
 use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprCall, ExprLit, ExprMethodCall, Lit, Local, Pat};
+use syn::{Block, Expr, ExprCall, ExprLit, ExprMethodCall, Lit, Local};
+
+pub(super) use crate::security_audit::helpers::pat_ident_name;
 
 const VALIDATION_HELPER_HINTS: &[&str] = &[
     "is_ascii_alphanumeric",
@@ -18,16 +20,6 @@ const VALIDATION_HELPER_HINTS: &[&str] = &[
     "csp_nonce",
     "encode_nonce",
 ];
-
-pub(super) fn pat_ident_name(pat: &Pat) -> Option<String> {
-    match pat {
-        Pat::Ident(pi) => Some(ident_to_owned_stripped(&pi.ident)),
-        Pat::Type(pt) => pat_ident_name(&pt.pat),
-        Pat::Reference(pr) => pat_ident_name(&pr.pat),
-        Pat::Paren(pp) => pat_ident_name(&pp.pat),
-        _ => None,
-    }
-}
 
 pub(super) fn expr_root_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr_parens_groups(expr) {

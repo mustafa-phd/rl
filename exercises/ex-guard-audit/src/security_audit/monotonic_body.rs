@@ -5,8 +5,10 @@ use std::collections::HashSet;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
-use ex_ast_core::shared::ident_to_owned_stripped;
-use syn::{BinOp, Block, Expr, Pat, Stmt};
+use ex_ast_core::shared::{ident_in_raw, ident_to_owned_stripped};
+use syn::{BinOp, Block, Expr, Stmt};
+
+use super::helpers::pat_ident_name;
 
 const SATURATING_UFCS_TYPES: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i64", "i128", "Duration",
@@ -101,10 +103,7 @@ fn expr_contains_clock_call(expr: &Expr) -> bool {
     let mut found = false;
     let _ = walk_expr_prod_prunable(expr, false, |ev, _| {
         if let AstEvent::Expr(Expr::MethodCall(n)) = ev
-            && matches!(
-                ident_to_owned_stripped(&n.method).as_str(),
-                "observe" | "effective_now" | "current"
-            )
+            && ident_in_raw(&n.method, &["observe", "effective_now", "current"])
         {
             found = true;
             return WalkAction::Break;
@@ -112,15 +111,6 @@ fn expr_contains_clock_call(expr: &Expr) -> bool {
         WalkAction::Continue
     });
     found
-}
-
-fn pat_ident_name(pat: &Pat) -> Option<String> {
-    match pat {
-        Pat::Ident(pi) => Some(ident_to_owned_stripped(&pi.ident)),
-        Pat::Type(pt) => pat_ident_name(&pt.pat),
-        Pat::Paren(pp) => pat_ident_name(&pp.pat),
-        _ => None,
-    }
 }
 
 pub(super) struct BodySummary {

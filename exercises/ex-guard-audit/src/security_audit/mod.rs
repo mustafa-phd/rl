@@ -6,7 +6,7 @@
 //! - منع البنى القابلة لإلغاء التسلسل ذات حقل `trusted_builder` (التصديق الذاتي).
 //! - منع `impl FromRequestParts` من الوثوق بترويسات الهوية الخام دون تحقق `Actor::authenticate`/`AuthIssuer`.
 
-mod helpers;
+pub(crate) mod helpers;
 use helpers::*;
 
 use std::collections::{HashMap, HashSet};

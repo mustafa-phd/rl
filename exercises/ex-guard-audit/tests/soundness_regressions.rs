@@ -582,3 +582,13 @@ fn safety_rule_accepts_documented_pub_unsafe_items_safe_extern_and_private_unsaf
         "expected no missing_safety_doc, got: {findings:?}"
     );
 }
+
+#[test]
+fn audit_safety_rule_emits_both_comment_and_doc_findings_for_same_file() {
+    let raw = "pub unsafe fn both_missing(p: *const u32) -> u32 { unsafe { *p } }\n";
+    let parsed = ParsedSource::parse_preserving_tests(raw).expect("parse");
+    let ctx = ex_guard_audit::AuditContext::new(&parsed).with_raw_src(raw);
+    let findings = audit_safety_rule(&ctx);
+    assert!(findings.iter().any(|f| f.kind == "missing_safety_comment"));
+    assert!(findings.iter().any(|f| f.kind == "missing_safety_doc"));
+}

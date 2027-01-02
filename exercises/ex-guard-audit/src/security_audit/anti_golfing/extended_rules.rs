@@ -12,6 +12,8 @@ use ex_ast_core::shared::{
 };
 use syn::{BinOp, Block, Expr, FnArg, ImplItem, ItemImpl, Pat, Signature, Stmt, Type};
 
+use crate::security_audit::helpers::{expr_single_ident, pat_ident_ref as single_pat_ident};
+
 const ALLOWED_SINGLE_LETTER_NAMES: &[u8] = b"ijknxyz";
 
 fn single_letter_non_allowed(ident: &syn::Ident) -> Option<u8> {
@@ -187,25 +189,6 @@ fn single_body_expr(block: &Block) -> Option<&Expr> {
         },
         _ => None,
     }
-}
-
-fn single_pat_ident(pat: &Pat) -> Option<&syn::Ident> {
-    match pat {
-        Pat::Ident(pi) => Some(&pi.ident),
-        Pat::Type(pt) => single_pat_ident(&pt.pat),
-        Pat::Paren(pp) => single_pat_ident(&pp.pat),
-        _ => None,
-    }
-}
-
-fn expr_single_ident(expr: &Expr) -> Option<&syn::Ident> {
-    let Expr::Path(ep) = unwrap_expr_parens_groups(expr) else {
-        return None;
-    };
-    if ep.qself.is_some() || ep.path.segments.len() != 1 {
-        return None;
-    }
-    Some(&ep.path.segments[0].ident)
 }
 
 fn args_forward_params<'a>(
