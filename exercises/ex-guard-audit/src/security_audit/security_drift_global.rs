@@ -73,24 +73,30 @@ pub(super) fn scan_global_drift(file: &syn::File, skip_cfg_test: bool) -> Global
                 }
             }
             AstEvent::Attribute(attr) => {
-                if attr.path().is_ident("doc")
-                    && out.checked_arith_ord_line.is_none()
-                    && let syn::Meta::NameValue(nv) = &attr.meta
-                    && let Expr::Lit(el) = &nv.value
-                    && let Lit::Str(ls) = &el.lit
+                if out.checked_arith_ord_line.is_none()
+                    && super::any_effective_ident_name_value(
+                        attr,
+                        "doc",
+                        ex_ast_core::ast::cfg::CfgPolarity::MayHold,
+                        &mut |nv| {
+                            if let Expr::Lit(el) = &nv.value
+                                && let Lit::Str(ls) = &el.lit
+                            {
+                                let doc_text = ls.value();
+                                (doc_text.contains("checked_mul(")
+                                    || doc_text.contains("checked_add(")
+                                    || doc_text.contains("checked_sub("))
+                                    && (doc_text.contains("<= Some(")
+                                        || doc_text.contains("< Some(")
+                                        || doc_text.contains("<=Some(")
+                                        || doc_text.contains("<Some("))
+                            } else {
+                                false
+                            }
+                        },
+                    )
                 {
-                    let doc_text = ls.value();
-                    if (doc_text.contains("checked_mul(")
-                        || doc_text.contains("checked_add(")
-                        || doc_text.contains("checked_sub("))
-                        && (doc_text.contains("<= Some(")
-                            || doc_text.contains("< Some(")
-                            || doc_text.contains("<=Some(")
-                            || doc_text.contains("<Some("))
-                    {
-                        out.checked_arith_ord_line =
-                            Some(attr.pound_token.span.start().line.max(1));
-                    }
+                    out.checked_arith_ord_line = Some(attr.pound_token.span.start().line.max(1));
                 }
             }
             AstEvent::ItemFn(node) => {

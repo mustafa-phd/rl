@@ -238,10 +238,13 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
         }
         Item::Static(node) => {
             if !(skip_cfg_test && attrs_is_test_only(&node.attrs))
-                && let Some(attr) = node
-                    .attrs
-                    .iter()
-                    .find(|a| a.path().is_ident("global_allocator"))
+                && let Some(attr) = node.attrs.iter().find(|a| {
+                    super::attr_has_effective_ident(
+                        a,
+                        "global_allocator",
+                        ex_ast_core::ast::cfg::CfgPolarity::MayHold,
+                    )
+                })
             {
                 findings.push(SecurityAuditFinding {
                     audit: "primitives_boilerplate",

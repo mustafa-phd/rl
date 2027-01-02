@@ -157,29 +157,29 @@ fn use_tree_renames_keyed_ttl(tree: &UseTree, sink: &mut FindingSink<'_>) {
 }
 
 fn check_doc_attr_jwt_strict(attr: &syn::Attribute, sink: &mut FindingSink<'_>) {
-    if !attr.path().is_ident("doc") {
-        return;
-    }
-    if let syn::Meta::NameValue(nv) = &attr.meta
-        && let Expr::Lit(ExprLit {
+    let _ = super::any_effective_ident_name_value(attr, "doc", CfgPolarity::MayHold, &mut |nv| {
+        if let Expr::Lit(ExprLit {
             lit: Lit::Str(ls), ..
         }) = &nv.value
-    {
-        let val = ls.value();
-        if let Some(pos) = val.find("JwtValidationPolicy::strict") {
-            let after = val[pos + "JwtValidationPolicy::strict".len()..].trim_start();
-            if after.starts_with('(') {
-                let base_line = line_of(attr.pound_token.span);
-                let extra = val[..pos].matches('\n').count();
-                sink.push(
-                    "removed_jwt_policy_strict_doc",
-                    base_line + extra,
-                    "JwtValidationPolicy::strict",
-                    "",
-                );
+        {
+            let val = ls.value();
+            if let Some(pos) = val.find("JwtValidationPolicy::strict") {
+                let after = val[pos + "JwtValidationPolicy::strict".len()..].trim_start();
+                if after.starts_with('(') {
+                    let base_line = line_of(attr.pound_token.span);
+                    let extra = val[..pos].matches('\n').count();
+                    sink.push(
+                        "removed_jwt_policy_strict_doc",
+                        base_line + extra,
+                        "JwtValidationPolicy::strict",
+                        "",
+                    );
+                    return true;
+                }
             }
         }
-    }
+        false
+    });
 }
 
 fn inspect_struct_hygiene(

@@ -43,12 +43,6 @@ _LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS: Dict[str, int] = {
     "examples/level-02-auth-fsm/tests/lesson_snippets.rs": 230,
     "examples/level-03-core-lib/tests/lesson_snippets.rs": 350,
     "examples/level-04-tokio/tests/lesson_snippets.rs": 176,
-    "examples/level-05-web-db/tests/lesson_snippets.rs": 359,
-    "examples/level-07-unsafe-miri/tests/lesson_snippets.rs": 132,
-    "examples/level-08-performance/tests/lesson_snippets.rs": 202,
-    "examples/level-10-nostd/tests/lesson_snippets.rs": 232,
-    "examples/level-11-security/tests/lesson_snippets.rs": 403,
-    "examples/level-12-verification/tests/lesson_snippets.rs": 389,
 }
 
 _CONSOLIDATED_PRIVATE_HELPERS: frozenset[str] = frozenset({
@@ -147,7 +141,8 @@ def check_rust_test_function_line_caps(repo_root: pathlib.Path, errors: List[str
 
 
 def check_lesson_snippets_root_caps(repo_root: pathlib.Path, errors: List[str]) -> None:
-    """Fail if any `examples/*/tests/lesson_snippets.rs` root exceeds 100 lines."""
+    """Fail if any `examples/*/tests/lesson_snippets.rs` root exceeds 100 lines,
+    or if any `_LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS` entry is stale (already `<= 100` lines)."""
     examples_dir = repo_root / "examples"
     if not snapshot_is_dir(examples_dir):
         return
@@ -156,6 +151,13 @@ def check_lesson_snippets_root_caps(repo_root: pathlib.Path, errors: List[str]) 
             continue
         rel = snapshot_rel_posix(rs_file, repo_root)
         line_count = len(snapshot_read_text(rs_file).splitlines())
+        if rel in _LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS and line_count <= MAX_LESSON_SNIPPETS_ROOT_LINES:
+            errors.append(
+                f"{rel}:1: verifier-meta-lint: stale `_LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS` entry "
+                f"(file now has {line_count} lines <= {MAX_LESSON_SNIPPETS_ROOT_LINES}); "
+                "remove it from `_LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS`"
+            )
+            continue
         cap = _LEGACY_UNSPLIT_SNIPPET_ROOT_CAPS.get(rel, MAX_LESSON_SNIPPETS_ROOT_LINES)
         if line_count > cap:
             errors.append(

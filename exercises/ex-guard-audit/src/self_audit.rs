@@ -449,7 +449,7 @@ non_exhaustive,unsafe,unsafe_code,no_std,proc_macro,proc_macro_derive,\
 proc_macro_attribute,kani,deprecated,target_feature,black_box,wrapping_neg,\
 wrapping_sub,wrapping_add,wrapping_mul,bitand,bitor,bitxor,not,eq,ne,\
 Signer,vec,Vec,Default,to_vec,sign,saturating_add,append_audit_log,\
-drop,ok,is_ok,is_err,clone,ttl_store,keyed,KeyedTtlStore,KeyBlinder";
+drop,ok,is_ok,is_err,clone,ttl_store,keyed,KeyedTtlStore,KeyBlinder,ignore,global_allocator,doc";
 
 fn is_flagged_raw_ident(rel_path: &str, lit: &str) -> bool {
     let exempt = matches!(
