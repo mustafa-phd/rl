@@ -234,7 +234,7 @@ def verify_cross_level_topic_ownership(
 
 
 _HASH_DOS_LOOKUP_O_N2_RE = re.compile(
-    r"(?:البحث|lookup)[^\n]{0,60}O\(\s*1\s*\)[^\n]{0,30}(?:إلى|to|->|→)[^\n]{0,20}O\(\s*n\s*(?:²|\^2)\s*\)",
+    r"(?:البحث|lookup)[^\n]{0,60}(?:O\(\s*1\s*\)[^\n]{0,30})?(?:إلى|to|->|→)[^\n]{0,20}O\(\s*n\s*(?:²|\^2)\s*\)",
     re.I,
 )
 

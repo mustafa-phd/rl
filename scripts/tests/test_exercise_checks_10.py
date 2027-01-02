@@ -426,6 +426,8 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                 "# Demo\n"
                 "- **HashDoS:** يحوّل البحث من `O(1)` إلى `O(n²)` ويشلّ المعالج.\n"
                 "- In `HashDoS`, lookup degrades from O(1) to O(n^2).\n"
+                "- حماية `SipHash-1-3` تمنع تباطؤ البحث إلى `O(n²)`.\n"
+                "- `SipHash-1-3` prevents lookup slowdown to `O(n²)`.\n"
                 "- `Option<Option<bool>>` يستخدم `2` لـ `Some(None)` و `3` لـ `None`!\n"
                 "- `Option<Option<bool>>` has guaranteed discriminant 2 for Some(None).\n",
                 encoding="utf-8",
@@ -434,9 +436,9 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
             verify_course.verify_scientific_claims(
                 bad_md, bad_md.read_text(encoding="utf-8"), root, bad_errors
             )
-            self.assertEqual(len(bad_errors), 4, bad_errors)
+            self.assertEqual(len(bad_errors), 6, bad_errors)
             self.assertEqual(
-                sum("inaccurate HashDoS complexity" in e for e in bad_errors), 2, bad_errors
+                sum("inaccurate HashDoS complexity" in e for e in bad_errors), 4, bad_errors
             )
             self.assertEqual(
                 sum("unverified hardcoded nested niche" in e for e in bad_errors), 2, bad_errors
@@ -447,6 +449,8 @@ class TestCrossLevelPermanentGuardrails(unittest.TestCase):
                 "# Good\n"
                 "- **HashDoS:** يرفع كلفة البحث الواحد من `O(1)` إلى `O(n)` والتكلفة الإجمالية لإدراج `n` مفاتيح إلى `O(n²)`.\n"
                 "- In `HashDoS`, a single lookup degrades from O(1) to O(n), making n colliding keys O(n²).\n"
+                "- تمنع `SipHash-1-3` هجمات `HashDoS` التي تدهور إدراج `n` مفتاحًا متصادمًا إلى `O(n²)`.\n"
+                "- استخدم `VecDeque::pop_front()` بدل `Vec::remove(0)` التي تُحوّل الحلقة من `O(n)` إلى `O(n²)`.\n"
                 "- `Option<Option<bool>>` يظل بحجم 1 بايت باستخدام فجوات `2..=255` وقيمتها الدقيقة غير مضمونة في مواصفة التخطيط.\n"
                 "- `Option<Option<bool>>` uses unused niche values (exact discriminant 2/3 is unspecified by Rust layout guarantees).\n",
                 encoding="utf-8",

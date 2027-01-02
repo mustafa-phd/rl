@@ -315,29 +315,38 @@ println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 
 ## تحدي
 
-اكتب دالة آمنة `checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]>` تمنع فيضان الجمع وتعيد `None` عند تجاوز الحدود دون `panic!`، واختبرها مع `(1, 2)` و`(usize::MAX, 1)`.
+اكتب دالة آمنة `parse_tagged_frame<'a>(frame: &'a [u8]) -> Option<(u8, &'a [u8])>` تفكّك ترويسة إطار ثنائي مكوّنة من بايت وسم (`tag`) يليه طول الحمولة ببايتين بترتيب البايت الأكبر أولًا (`Big-Endian u16`)، ثم تقتطع الحمولة بأمان وتعيد `None` دون `panic!` عند قِصَر الترويسة أو نقص بايتات الحمولة، واختبرها مع إطار سليم وإطار مقطوع وترويسة ناقصة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {
-    let end = offset.checked_add(len)?;
-    buf.get(offset..end)
+fn parse_tagged_frame<'a>(frame: &'a [u8]) -> Option<(u8, &'a [u8])> {
+    let (&tag, after_tag) = frame.split_first()?;
+    let (len_bytes, body) = after_tag.split_at_checked(2)?;
+    let payload_len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+    let payload = body.get(..payload_len)?;
+    Some((tag, payload))
 }
 
-let packet = [0x10u8, 0x20, 0x30, 0x40];
-assert_eq!(checked_slice(&packet, 1, 2), Some(&[0x20, 0x30][..]));
-assert_eq!(checked_slice(&packet, usize::MAX, 1), None);
-println!(
-    "ok={:?}, oob={:?}",
-    checked_slice(&packet, 1, 2),
-    checked_slice(&packet, usize::MAX, 1)
+let valid_frame = [0x07u8, 0x00, 0x02, 0xAA, 0xBB, 0xCC];
+let truncated_frame = [0x07u8, 0x00, 0x05, 0xAA, 0xBB];
+let short_header = [0x07u8, 0x00];
+assert_eq!(
+    parse_tagged_frame(&valid_frame),
+    Some((0x07, &[0xAA, 0xBB][..]))
 );
-// ok=Some([32, 48]), oob=None
+assert_eq!(parse_tagged_frame(&truncated_frame), None);
+assert_eq!(parse_tagged_frame(&short_header), None);
+println!(
+    "valid={:?}, truncated={:?}",
+    parse_tagged_frame(&valid_frame),
+    parse_tagged_frame(&truncated_frame)
+);
+// valid=Some((7, [170, 187])), truncated=None
 ```
 
-يجمع `checked_slice` بين `checked_add` لمنع التفاف `usize::MAX + 1` وبين `buf.get(offset..end)` لفحص حدود المصفوفة، فيعيد `None` بأمان بدل `panic!` أو تجاوز الحدود.
+تعتمد `parse_tagged_frame` على `split_first` و`split_at_checked(2)` لفصل بايت الوسم وبايتي الطول دون فهرسة مباشرة قد تسبّب `panic!`، ثم تحوّل الطول بأمان عبر `u16::from_be_bytes` وتقتطع الحمولة بـ `body.get(..payload_len)`؛ فتُرفض الترويسة الناقصة أو الحمولة المقطوعة بإرجاع `None` فورًا.
 
 </details>
 

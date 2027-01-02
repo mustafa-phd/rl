@@ -162,6 +162,48 @@ class TestLevel07RegressionGuards(unittest.TestCase):
             verify_level07_regression_guards(path, clean_md, root, errors)
             self.assertEqual(errors, [])
 
+    def test_l07_05_rejects_renamed_checked_ffi_slice_spoiler_in_details(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = root / "level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md"
+            header = (
+                "tracing_subscriber::fmt().init();\n"
+                "AddressSanitizer: heap-buffer-overflow\n"
+                "ThreadSanitizer: data race\n"
+            )
+            spoiler_md = (
+                header
+                + "<details>\n<summary>الحل المقترح</summary>\n\n"
+                + "```rust\n"
+                + "fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {\n"
+                + "    let end = offset.checked_add(len)?;\n"
+                + "    buf.get(offset..end)\n"
+                + "}\n"
+                + "```\n\n</details>\n"
+            )
+            errors: list[str] = []
+            verify_level07_regression_guards(path, spoiler_md, root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("anti-spoiler", errors[0])
+            self.assertIn("checked_ffi_slice", errors[0])
+
+            distinct_md = (
+                header
+                + "<details>\n<summary>الحل المقترح</summary>\n\n"
+                + "```rust\n"
+                + "fn parse_tagged_frame<'a>(frame: &'a [u8]) -> Option<(u8, &'a [u8])> {\n"
+                + "    let (&tag, after_tag) = frame.split_first()?;\n"
+                + "    let (len_bytes, body) = after_tag.split_at_checked(2)?;\n"
+                + "    let payload_len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));\n"
+                + "    let payload = body.get(..payload_len)?;\n"
+                + "    Some((tag, payload))\n"
+                + "}\n"
+                + "```\n\n</details>\n"
+            )
+            errors.clear()
+            verify_level07_regression_guards(path, distinct_md, root, errors)
+            self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
