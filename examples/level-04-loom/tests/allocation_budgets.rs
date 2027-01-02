@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(not(loom))]
 #![forbid(unsafe_code)]
 

@@ -60,7 +60,7 @@ pub mod media_fixtures {
         let crc_start = buf.len();
         buf.extend_from_slice(chunk_type);
         buf.extend_from_slice(data);
-        let crc = crc32_ieee(&buf[crc_start..]);
+        let crc = buf.get(crc_start..).map_or(0, crc32_ieee);
         buf.extend_from_slice(&crc.to_be_bytes());
     }
 

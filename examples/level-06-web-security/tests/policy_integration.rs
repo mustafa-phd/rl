@@ -1,8 +1,7 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
-
-//! اختبارات تكاملية لوحدة `policy` (الدرس 6.2ب):
-//! تغطي `PolicyAuthority` وتغليف سمات `ABAC`، وقفل المورد على `Action::Approve`،
-//! واجتياز `RebacGraph` المفهرس بميزانية القفزات الموحّدة وسقف السعة والعقد.
+//! اختبارات تكاملية لوحدة `policy` (الدرس 6.2ب): `PolicyAuthority` وتغليف سمات `ABAC`،
+//! وقفل المورد على `Action::Approve`، واجتياز `RebacGraph` بميزانية القفزات الموحّدة وسقف السعة والعقد.
 
 use level_06_web_security::policy::{
     Action, Capability, Classification, DEFAULT_MAX_TRAVERSAL_DEPTH, EntityRef,

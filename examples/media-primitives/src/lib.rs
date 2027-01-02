@@ -90,7 +90,7 @@ impl MediaFormat {
             Some(Self::Png)
         } else if data.starts_with(jpeg::JPEG_MAGIC) {
             Some(Self::Jpeg)
-        } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) {
             Some(Self::Webp)
         } else if data.starts_with(pdf::PDF_MAGIC) {
             Some(Self::Pdf)

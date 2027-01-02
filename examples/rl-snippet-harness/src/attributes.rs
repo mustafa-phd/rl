@@ -2,7 +2,7 @@
 //! `#[unsafe(no_mangle)]`) بالاعتماد على ماسح الرموز الصفري التبعيات.
 
 use crate::lexer::{Token, tokenize};
-use crate::visibility::skip_balanced;
+use crate::visibility::{skip_balanced, tok_is_ident, tok_is_punct};
 
 /// نتيجة تحليل السمات الداخلية المستخرجة من بداية المقتطف.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,13 +16,13 @@ pub struct ExtractedAttributes {
 }
 
 fn extend_to_line_end(bytes: &[u8], mut end: usize) -> usize {
-    while end < bytes.len() && matches!(bytes[end], b' ' | b'\t') {
+    while matches!(bytes.get(end), Some(b' ' | b'\t')) {
         end += 1;
     }
-    if end < bytes.len() && bytes[end] == b'\r' {
+    if bytes.get(end) == Some(&b'\r') {
         end += 1;
     }
-    if end < bytes.len() && bytes[end] == b'\n' {
+    if bytes.get(end) == Some(&b'\n') {
         end += 1;
     }
     end
@@ -36,22 +36,26 @@ fn apply_removals(src: &str, removals: &[(usize, usize)]) -> String {
     let mut last = 0usize;
     for &(start, end) in removals {
         if start >= last {
-            out.push_str(&src[last..start]);
+            if let Some(chunk) = src.get(last..start) {
+                out.push_str(chunk);
+            }
             last = end;
         }
     }
-    out.push_str(&src[last..]);
+    if let Some(tail) = src.get(last..) {
+        out.push_str(tail);
+    }
     out
 }
 
 fn is_no_std_inner_attr(src: &str, inner_tokens: &[Token]) -> bool {
-    if inner_tokens.is_empty() {
+    let Some(first) = inner_tokens.first() else {
         return false;
-    }
-    if inner_tokens.len() == 1 && inner_tokens[0].is_ident(src, "no_std") {
+    };
+    if inner_tokens.len() == 1 && first.is_ident(src, "no_std") {
         return true;
     }
-    if inner_tokens[0].is_ident(src, "cfg_attr") {
+    if first.is_ident(src, "cfg_attr") {
         return inner_tokens.iter().any(|tok| tok.is_ident(src, "no_std"));
     }
     false
@@ -80,23 +84,31 @@ pub fn extract_inner_attributes(source: &str) -> ExtractedAttributes {
     let mut has_no_std = false;
 
     let mut i = 0usize;
-    while i + 2 < tokens.len()
-        && tokens[i].is_punct('#')
-        && tokens[i + 1].is_punct('!')
-        && tokens[i + 2].is_punct('[')
+    while tok_is_punct(&tokens, i, '#')
+        && tok_is_punct(&tokens, i + 1, '!')
+        && tok_is_punct(&tokens, i + 2, '[')
     {
         let attr_end = skip_balanced(&tokens, i + 2, '[', ']');
-        let inner = &tokens[(i + 3)..attr_end.saturating_sub(1)];
-        let span_start = tokens[i].start;
-        let span_end = tokens[attr_end - 1].end;
-        let raw_attr = source[span_start..span_end].trim().to_owned();
+        if let (Some(inner), Some(start_tok), Some(end_tok)) = (
+            tokens.get((i + 3)..attr_end.saturating_sub(1)),
+            tokens.get(i),
+            attr_end.checked_sub(1).and_then(|idx| tokens.get(idx)),
+        ) {
+            let span_start = start_tok.start;
+            let span_end = end_tok.end;
+            let raw_attr = source
+                .get(span_start..span_end)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
 
-        if is_no_std_inner_attr(source, inner) {
-            has_no_std = true;
-            removals.push((span_start, extend_to_line_end(bytes, span_end)));
-        } else if is_module_hoistable_inner_attr(source, inner) {
-            hoisted_module_attrs.push(raw_attr);
-            removals.push((span_start, extend_to_line_end(bytes, span_end)));
+            if is_no_std_inner_attr(source, inner) {
+                has_no_std = true;
+                removals.push((span_start, extend_to_line_end(bytes, span_end)));
+            } else if is_module_hoistable_inner_attr(source, inner) {
+                hoisted_module_attrs.push(raw_attr);
+                removals.push((span_start, extend_to_line_end(bytes, span_end)));
+            }
         }
         i = attr_end;
     }
@@ -110,14 +122,16 @@ pub fn extract_inner_attributes(source: &str) -> ExtractedAttributes {
 
 fn is_unsafe_no_mangle_attr(src: &str, inner_tokens: &[Token]) -> bool {
     // Matches `#[unsafe(no_mangle)]` or legacy `#[no_mangle]`.
-    if inner_tokens.len() == 1 && inner_tokens[0].is_ident(src, "no_mangle") {
-        return true;
+    match inner_tokens {
+        [only] => only.is_ident(src, "no_mangle"),
+        [t0, t1, t2, t3] => {
+            t0.is_ident(src, "unsafe")
+                && t1.is_punct('(')
+                && t2.is_ident(src, "no_mangle")
+                && t3.is_punct(')')
+        }
+        _ => false,
     }
-    inner_tokens.len() == 4
-        && inner_tokens[0].is_ident(src, "unsafe")
-        && inner_tokens[1].is_punct('(')
-        && inner_tokens[2].is_ident(src, "no_mangle")
-        && inner_tokens[3].is_punct(')')
 }
 
 /// يرصد وجود سمة `#[unsafe(no_mangle)]` على مستوى العناصر، ويعيد `(النص_المضمّن_بدونها, هل_وُجدت)`
@@ -129,14 +143,15 @@ pub fn detect_and_strip_no_mangle_for_in_process(source: &str) -> (String, bool)
     let mut removals: Vec<(usize, usize)> = Vec::new();
     let mut i = 0usize;
 
-    while i < tokens.len() {
-        if tokens[i].is_punct('#') && i + 1 < tokens.len() && tokens[i + 1].is_punct('[') {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct('#') && tok_is_punct(&tokens, i + 1, '[') {
             let attr_end = skip_balanced(&tokens, i + 1, '[', ']');
-            let inner = &tokens[(i + 2)..attr_end.saturating_sub(1)];
-            if is_unsafe_no_mangle_attr(source, inner) {
-                let start = tokens[i].start;
-                let end = extend_to_line_end(bytes, tokens[attr_end - 1].end);
-                removals.push((start, end));
+            if let (Some(inner), Some(end_tok)) = (
+                tokens.get((i + 2)..attr_end.saturating_sub(1)),
+                attr_end.checked_sub(1).and_then(|idx| tokens.get(idx)),
+            ) && is_unsafe_no_mangle_attr(source, inner)
+            {
+                removals.push((tok.start, extend_to_line_end(bytes, end_tok.end)));
             }
             i = attr_end;
             continue;
@@ -150,16 +165,19 @@ pub fn detect_and_strip_no_mangle_for_in_process(source: &str) -> (String, bool)
 
 fn is_tokio_main_attr(src: &str, inner_tokens: &[Token]) -> bool {
     // Matches `#[tokio::main]` and `#[tokio::main(...)]`
-    inner_tokens.len() >= 4
-        && inner_tokens[0].is_ident(src, "tokio")
-        && inner_tokens[1].is_punct(':')
-        && inner_tokens[2].is_punct(':')
-        && inner_tokens[3].is_ident(src, "main")
+    matches!(
+        inner_tokens,
+        [t0, t1, t2, t3, ..]
+            if t0.is_ident(src, "tokio")
+                && t1.is_punct(':')
+                && t2.is_punct(':')
+                && t3.is_ident(src, "main")
+    )
 }
 
 fn is_test_attr(src: &str, inner_tokens: &[Token]) -> bool {
     // Matches `#[test]`
-    inner_tokens.len() == 1 && inner_tokens[0].is_ident(src, "test")
+    matches!(inner_tokens, [only] if only.is_ident(src, "test"))
 }
 
 /// يزيل سمات `#[tokio::main]` و`#[test]` (بناءً على الرموز لا المطابقة النصية) مع الإبقاء على
@@ -173,20 +191,20 @@ pub fn strip_entry_attributes(source: &str, strip_tokio_main: bool, strip_test: 
     let mut removals: Vec<(usize, usize)> = Vec::new();
     let mut i = 0usize;
 
-    while i < tokens.len() {
-        if tokens[i].is_punct('{') {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct('{') {
             i = skip_balanced(&tokens, i, '{', '}');
             continue;
         }
-        if tokens[i].is_punct('#') && i + 1 < tokens.len() && tokens[i + 1].is_punct('[') {
+        if tok.is_punct('#') && tok_is_punct(&tokens, i + 1, '[') {
             let attr_end = skip_balanced(&tokens, i + 1, '[', ']');
-            let inner = &tokens[(i + 2)..attr_end.saturating_sub(1)];
-            if (strip_tokio_main && is_tokio_main_attr(source, inner))
-                || (strip_test && is_test_attr(source, inner))
+            if let (Some(inner), Some(end_tok)) = (
+                tokens.get((i + 2)..attr_end.saturating_sub(1)),
+                attr_end.checked_sub(1).and_then(|idx| tokens.get(idx)),
+            ) && ((strip_tokio_main && is_tokio_main_attr(source, inner))
+                || (strip_test && is_test_attr(source, inner)))
             {
-                let start = tokens[i].start;
-                let end = extend_to_line_end(bytes, tokens[attr_end - 1].end);
-                removals.push((start, end));
+                removals.push((tok.start, extend_to_line_end(bytes, end_tok.end)));
             }
             i = attr_end;
             continue;
@@ -198,12 +216,12 @@ pub fn strip_entry_attributes(source: &str, strip_tokio_main: bool, strip_test: 
 }
 
 fn skip_outer_attrs(tokens: &[Token], mut i: usize) -> usize {
-    while i < tokens.len() && tokens[i].is_punct('#') {
+    while tok_is_punct(tokens, i, '#') {
         let mut next = i + 1;
-        if next < tokens.len() && tokens[next].is_punct('!') {
+        if tok_is_punct(tokens, next, '!') {
             next += 1;
         }
-        if next < tokens.len() && tokens[next].is_punct('[') {
+        if tok_is_punct(tokens, next, '[') {
             i = skip_balanced(tokens, next, '[', ']');
         } else {
             break;
@@ -231,69 +249,72 @@ pub fn rewrite_main_entrypoint(
             break;
         }
         let vis_start = i;
-        let has_vis = tokens[i].is_ident(source, "pub");
+        let has_vis = tok_is_ident(source, &tokens, i, "pub");
         if has_vis {
             i += 1;
-            if i < tokens.len() && tokens[i].is_punct('(') {
+            if tok_is_punct(&tokens, i, '(') {
                 i = skip_balanced(&tokens, i, '(', ')');
             }
         }
         let item_start = i;
         let mut is_async = false;
-        if i < tokens.len() && tokens[i].is_ident(source, "const") {
+        if tok_is_ident(source, &tokens, i, "const") {
             i += 1;
         }
-        if i < tokens.len() && tokens[i].is_ident(source, "async") {
+        if tok_is_ident(source, &tokens, i, "async") {
             is_async = true;
             i += 1;
         }
-        if i < tokens.len() && tokens[i].is_ident(source, "unsafe") {
+        if tok_is_ident(source, &tokens, i, "unsafe") {
             i += 1;
         }
-        if i + 2 < tokens.len()
-            && tokens[i].is_ident(source, "fn")
-            && tokens[i + 1].is_ident(source, "main")
-            && tokens[i + 2].is_punct('(')
+        if tok_is_ident(source, &tokens, i, "fn")
+            && tok_is_ident(source, &tokens, i + 1, "main")
+            && tok_is_punct(&tokens, i + 2, '(')
+            && let (Some(&name_tok), Some(&vis_tok), Some(&item_tok)) = (
+                tokens.get(i + 1),
+                tokens.get(vis_start),
+                tokens.get(item_start),
+            )
         {
-            let name_tok = tokens[i + 1];
             let mut out = String::with_capacity(source.len() + 32);
             let need_vis = !has_vis && (rename_to.is_some() || promote_main);
             if let Some(new_name) = rename_to {
                 if need_vis {
-                    out.push_str(&source[..tokens[vis_start].start]);
+                    out.push_str(source.get(..vis_tok.start).unwrap_or(""));
                     out.push_str("pub(crate) ");
-                    out.push_str(&source[tokens[item_start].start..name_tok.start]);
+                    out.push_str(source.get(item_tok.start..name_tok.start).unwrap_or(""));
                 } else {
-                    out.push_str(&source[..name_tok.start]);
+                    out.push_str(source.get(..name_tok.start).unwrap_or(""));
                 }
                 out.push_str(new_name);
-                out.push_str(&source[name_tok.end..]);
+                out.push_str(source.get(name_tok.end..).unwrap_or(""));
                 return (out, true, is_async);
             }
             if need_vis {
-                out.push_str(&source[..tokens[vis_start].start]);
+                out.push_str(source.get(..vis_tok.start).unwrap_or(""));
                 out.push_str("pub(crate) ");
-                out.push_str(&source[tokens[item_start].start..]);
+                out.push_str(source.get(item_tok.start..).unwrap_or(""));
                 return (out, true, is_async);
             }
             return (source.to_owned(), true, is_async);
         }
 
         // Skip past the current top-level item.
-        while i < tokens.len() {
-            if tokens[i].is_punct('{') {
+        while let Some(tok) = tokens.get(i) {
+            if tok.is_punct('{') {
                 i = skip_balanced(&tokens, i, '{', '}');
                 break;
             }
-            if tokens[i].is_punct('(') {
+            if tok.is_punct('(') {
                 i = skip_balanced(&tokens, i, '(', ')');
                 continue;
             }
-            if tokens[i].is_punct('[') {
+            if tok.is_punct('[') {
                 i = skip_balanced(&tokens, i, '[', ']');
                 continue;
             }
-            if tokens[i].is_punct(';') {
+            if tok.is_punct(';') {
                 i += 1;
                 break;
             }
@@ -313,17 +334,17 @@ struct ProtectedAttrCounts {
 
 fn is_forbid_unsafe_code_attr(src: &str, inner_tokens: &[Token]) -> bool {
     if inner_tokens.len() < 4
-        || !inner_tokens[0].is_ident(src, "forbid")
-        || !inner_tokens[1].is_punct('(')
+        || !tok_is_ident(src, inner_tokens, 0, "forbid")
+        || !tok_is_punct(inner_tokens, 1, '(')
     {
         return false;
     }
     let close_end = skip_balanced(inner_tokens, 1, '(', ')');
     close_end > 2
-        && inner_tokens[close_end - 1].is_punct(')')
-        && inner_tokens[2..(close_end - 1)]
-            .iter()
-            .any(|tok| tok.is_ident(src, "unsafe_code"))
+        && tok_is_punct(inner_tokens, close_end - 1, ')')
+        && inner_tokens
+            .get(2..(close_end - 1))
+            .is_some_and(|args| args.iter().any(|tok| tok.is_ident(src, "unsafe_code")))
 }
 
 fn count_protected_attrs(src: &str) -> ProtectedAttrCounts {
@@ -331,11 +352,13 @@ fn count_protected_attrs(src: &str) -> ProtectedAttrCounts {
     let mut counts = ProtectedAttrCounts::default();
     let mut i = 0usize;
     while i < tokens.len() {
-        if tokens[i].is_punct('#') {
-            if i + 2 < tokens.len() && tokens[i + 1].is_punct('!') && tokens[i + 2].is_punct('[') {
+        if tok_is_punct(&tokens, i, '#') {
+            if tok_is_punct(&tokens, i + 1, '!') && tok_is_punct(&tokens, i + 2, '[') {
                 let end = skip_balanced(&tokens, i + 2, '[', ']');
-                if end > i + 3 && tokens[end - 1].is_punct(']') {
-                    let inner = &tokens[(i + 3)..(end - 1)];
+                if end > i + 3
+                    && tok_is_punct(&tokens, end - 1, ']')
+                    && let Some(inner) = tokens.get((i + 3)..(end - 1))
+                {
                     if is_no_std_inner_attr(src, inner) {
                         counts.no_std += 1;
                     }
@@ -346,13 +369,14 @@ fn count_protected_attrs(src: &str) -> ProtectedAttrCounts {
                 i = end;
                 continue;
             }
-            if i + 1 < tokens.len() && tokens[i + 1].is_punct('[') {
+            if tok_is_punct(&tokens, i + 1, '[') {
                 let end = skip_balanced(&tokens, i + 1, '[', ']');
-                if end > i + 2 && tokens[end - 1].is_punct(']') {
-                    let inner = &tokens[(i + 2)..(end - 1)];
-                    if is_unsafe_no_mangle_attr(src, inner) {
-                        counts.no_mangle += 1;
-                    }
+                if end > i + 2
+                    && tok_is_punct(&tokens, end - 1, ']')
+                    && let Some(inner) = tokens.get((i + 2)..(end - 1))
+                    && is_unsafe_no_mangle_attr(src, inner)
+                {
+                    counts.no_mangle += 1;
                 }
                 i = end;
                 continue;

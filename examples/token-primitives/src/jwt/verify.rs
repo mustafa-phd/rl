@@ -139,7 +139,7 @@ impl<'a> JsonScratchBuf<'a> {
 
     fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Stack { buf, len } => &buf[..*len],
+            Self::Stack { buf, len } => buf.get(..*len).unwrap_or(buf),
             Self::Heap(vec) => vec.as_slice(),
         }
     }
@@ -150,9 +150,9 @@ impl std::io::Write for JsonScratchBuf<'_> {
         match self {
             Self::Stack { buf, len } => {
                 if let Some(end) = len.checked_add(data.len())
-                    && end <= buf.len()
+                    && let Some(dst) = buf.get_mut(*len..end)
                 {
-                    buf[*len..end].copy_from_slice(data);
+                    dst.copy_from_slice(data);
                     *len = end;
                     return Ok(data.len());
                 }
@@ -160,7 +160,9 @@ impl std::io::Write for JsonScratchBuf<'_> {
                     .saturating_add(data.len())
                     .max(buf.len().saturating_mul(2));
                 let mut heap = Zeroizing::new(Vec::with_capacity(cap));
-                heap.extend_from_slice(&buf[..*len]);
+                if let Some(prefix) = buf.get(..*len) {
+                    heap.extend_from_slice(prefix);
+                }
                 heap.extend_from_slice(data);
                 *self = Self::Heap(heap);
                 Ok(data.len())
@@ -192,8 +194,9 @@ fn sign_jws_compact_with_writer<const SIG_LEN: usize, H: Serialize, C: Serialize
     serde_json::to_writer(&mut json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
 
     let all_json = json_buf.as_slice();
-    let header_json = &all_json[..header_json_end];
-    let claims_json = &all_json[header_json_end..];
+    let (header_json, claims_json) = all_json
+        .split_at_checked(header_json_end)
+        .ok_or(JwtError::MalformedToken)?;
     let header_b64_len =
         base64url_encoded_len(header_json.len()).ok_or(JwtError::MalformedToken)?;
     let claims_b64_len =
@@ -210,17 +213,25 @@ fn sign_jws_compact_with_writer<const SIG_LEN: usize, H: Serialize, C: Serialize
         .ok_or(JwtError::MalformedToken)?;
     let mut out = Zeroizing::new(vec![0u8; total_len]);
 
-    base64url_encode_into(header_json, &mut out[..header_b64_len])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-    out[header_b64_len] = b'.';
-    base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
+    let (signing_buf, rest) = out
+        .split_at_mut_checked(signing_input_len)
+        .ok_or(JwtError::MalformedToken)?;
+    let (hdr_dst, claims_part) = signing_buf
+        .split_at_mut_checked(header_b64_len)
+        .ok_or(JwtError::MalformedToken)?;
+    let (dot1, claims_dst) = claims_part
+        .split_first_mut()
+        .ok_or(JwtError::MalformedToken)?;
+    let (dot2, sig_dst) = rest.split_first_mut().ok_or(JwtError::MalformedToken)?;
+
+    base64url_encode_into(header_json, hdr_dst).map_err(|_| JwtError::InvalidBase64Url)?;
+    *dot1 = b'.';
+    base64url_encode_into(claims_json, claims_dst).map_err(|_| JwtError::InvalidBase64Url)?;
 
     let mut sig_bytes = Zeroizing::new([0u8; SIG_LEN]);
-    write_sig(&out[..signing_input_len], &mut sig_bytes);
-    out[signing_input_len] = b'.';
-    base64url_encode_into(sig_bytes.as_slice(), &mut out[signing_input_len + 1..])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
+    write_sig(signing_buf, &mut sig_bytes);
+    *dot2 = b'.';
+    base64url_encode_into(sig_bytes.as_slice(), sig_dst).map_err(|_| JwtError::InvalidBase64Url)?;
 
     String::from_utf8(std::mem::take(&mut *out))
         .map(SecretString::new)

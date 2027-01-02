@@ -27,8 +27,8 @@ pub fn init_hmac_sha256(key: &[u8]) -> HmacSha256 {
         if let Some((digest_slot, _)) = key_block.split_first_chunk_mut::<32>() {
             FixedOutput::finalize_into(hasher, digest_slot.into());
         }
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
+    } else if let Some(dst) = key_block.get_mut(..key.len()) {
+        dst.copy_from_slice(key);
     }
     HmacSha256::new((&*key_block).into())
 }

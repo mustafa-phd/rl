@@ -167,7 +167,9 @@ impl<K, V> HashMapCache<K, V> {
 
 impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
     fn get_ref(&self, key: &K) -> Option<Option<&V>> {
-        self.index.get(key).map(|&s| self.values[s].as_ref())
+        self.index
+            .get(key)
+            .and_then(|&s| self.values.get(s).map(Option::as_ref))
     }
     fn contains_key(&self, key: &K) -> bool {
         self.index.contains_key(key)
@@ -177,7 +179,9 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
         let slot = match self.index.entry(k) {
             HbEntry::Occupied(occ) => {
                 let i = *occ.get();
-                self.values[i] = v;
+                if let Some(slot_val) = self.values.get_mut(i) {
+                    *slot_val = v;
+                }
                 i
             }
             HbEntry::Vacant(vac) if len < self.max_entries => {
@@ -188,7 +192,7 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
             }
             HbEntry::Vacant(_) => return Err(BatchLoaderError::CacheCapacityExceeded),
         };
-        Ok(self.values[slot].as_ref())
+        Ok(self.values.get(slot).and_then(Option::as_ref))
     }
     fn get_or_insert_ref_with<F: FnOnce() -> Option<V>>(
         &mut self,
@@ -209,7 +213,7 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
             }
             HbEntryRef::Vacant(_) => return Err(BatchLoaderError::CacheCapacityExceeded),
         };
-        Ok(self.values[slot].as_ref())
+        Ok(self.values.get(slot).and_then(Option::as_ref))
     }
     fn load_many_refs_with<'a, F>(
         &'a mut self,
@@ -235,7 +239,11 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
         let mut first_miss = None;
         for (idx, key) in keys.iter().enumerate() {
             match self.index.get(key) {
-                Some(&slot) if use_stack => stack_slots[idx] = slot,
+                Some(&slot) if use_stack => {
+                    if let Some(dst) = stack_slots.get_mut(idx) {
+                        *dst = slot;
+                    }
+                }
                 Some(&slot) => heap_slots.push(slot),
                 None => {
                     first_miss = Some(idx);
@@ -244,18 +252,22 @@ impl<K: Eq + Hash, V> DataLoaderCache<K, V> for HashMapCache<K, V> {
             }
         }
         let hit_len = first_miss.unwrap_or(keys.len());
-        if let Some(miss_idx) = first_miss {
-            load_and_insert_missing(self, &keys[miss_idx..], load_missing)?;
+        if let Some(miss_tail) = first_miss.and_then(|miss_idx| keys.get(miss_idx..)) {
+            load_and_insert_missing(self, miss_tail, load_missing)?;
         }
         out.reserve(keys.len().min(self.max_entries));
         let hit_slots = if use_stack {
-            &stack_slots[..hit_len]
+            stack_slots.get(..hit_len).unwrap_or_default()
         } else {
-            &heap_slots[..]
+            heap_slots.as_slice()
         };
-        out.extend(hit_slots.iter().map(|&slot| self.values[slot].as_ref()));
-        if let Some(miss_idx) = first_miss {
-            out.extend(keys[miss_idx..].iter().map(|k| self.get_ref(k).flatten()));
+        out.extend(
+            hit_slots
+                .iter()
+                .map(|&slot| self.values.get(slot).and_then(Option::as_ref)),
+        );
+        if let Some(miss_tail) = first_miss.and_then(|miss_idx| keys.get(miss_idx..)) {
+            out.extend(miss_tail.iter().map(|k| self.get_ref(k).flatten()));
         }
         Ok(())
     }
@@ -416,14 +428,18 @@ impl<F, C> DataLoader<F, C> {
             }
             out.push(None);
             if use_stack {
-                if let Some(&first) = stack_first[..stack_first_len]
+                if let Some(&first) = stack_first
+                    .get(..stack_first_len)
+                    .unwrap_or_default()
                     .iter()
-                    .find(|&&s| &keys[s] == key)
+                    .find(|&&s| keys.get(s) == Some(key))
                 {
-                    stack_dup[stack_dup_len] = (idx, first);
-                    stack_dup_len += 1;
-                } else {
-                    stack_first[stack_first_len] = idx;
+                    if let Some(dst) = stack_dup.get_mut(stack_dup_len) {
+                        *dst = (idx, first);
+                        stack_dup_len += 1;
+                    }
+                } else if let Some(dst) = stack_first.get_mut(stack_first_len) {
+                    *dst = idx;
                     stack_first_len += 1;
                 }
             } else {
@@ -446,7 +462,10 @@ impl<F, C> DataLoader<F, C> {
         }
 
         let (first_slots, dup_slots): (&[usize], &[(usize, usize)]) = if use_stack {
-            (&stack_first[..stack_first_len], &stack_dup[..stack_dup_len])
+            (
+                stack_first.get(..stack_first_len).unwrap_or_default(),
+                stack_dup.get(..stack_dup_len).unwrap_or_default(),
+            )
         } else {
             (
                 heap_first.as_deref().unwrap_or(&[]),
@@ -456,11 +475,27 @@ impl<F, C> DataLoader<F, C> {
         if first_slots.is_empty() {
             return Ok(());
         }
+
+        self.load_missing_slots(keys, first_slots, dup_slots, out)
+    }
+
+    fn load_missing_slots<K, V>(
+        &mut self,
+        keys: &[K],
+        first_slots: &[usize],
+        dup_slots: &[(usize, usize)],
+        out: &mut Vec<Option<V>>,
+    ) -> Result<(), BatchLoaderError>
+    where
+        K: Eq + Hash + Clone,
+        V: Clone,
+        F: FnMut(&[K]) -> HashMap<K, V>,
+        C: DataLoaderCache<K, V>,
+    {
         if first_slots.len() > self.cache.remaining_capacity() {
             out.clear();
             return Err(BatchLoaderError::CacheCapacityExceeded);
         }
-
         let mut batch_res = Ok(());
         let (batch_fn, batch_calls, cache) =
             (&mut self.batch_fn, &mut self.batch_calls, &mut self.cache);
@@ -469,7 +504,11 @@ impl<F, C> DataLoader<F, C> {
             for (key, &first_slot) in owned.zip(first_slots) {
                 let value = loaded.remove(&key);
                 match cache.insert_and_get_ref(key, value) {
-                    Ok(cached_ref) => out[first_slot] = cached_ref.cloned(),
+                    Ok(cached_ref) => {
+                        if let Some(slot) = out.get_mut(first_slot) {
+                            *slot = cached_ref.cloned();
+                        }
+                    }
                     Err(err) => {
                         out.clear();
                         batch_res = Err(err);
@@ -479,26 +518,38 @@ impl<F, C> DataLoader<F, C> {
             }
         };
         if first_slots.len() <= LINEAR_MISSING_DEDUP_LIMIT {
-            let mut miss_refs = [&keys[first_slots[0]]; LINEAR_MISSING_DEDUP_LIMIT];
-            for (dst, &s) in miss_refs.iter_mut().zip(first_slots) {
-                *dst = &keys[s];
+            if let Some(first_key) = first_slots.first().and_then(|&s| keys.get(s)) {
+                let mut miss_refs = [first_key; LINEAR_MISSING_DEDUP_LIMIT];
+                let mut miss_len = 0usize;
+                for &s in first_slots {
+                    if let (Some(dst), Some(k)) = (miss_refs.get_mut(miss_len), keys.get(s)) {
+                        *dst = k;
+                        miss_len += 1;
+                    }
+                }
+                run_with_cloned_refs(
+                    miss_refs.get(..miss_len).unwrap_or_default(),
+                    |slice| {
+                        *batch_calls += 1;
+                        (batch_fn)(slice)
+                    },
+                    &mut insert_loaded,
+                );
             }
-            run_with_cloned_refs(
-                &miss_refs[..first_slots.len()],
-                |slice| {
-                    *batch_calls += 1;
-                    (batch_fn)(slice)
-                },
-                &mut insert_loaded,
-            );
         } else {
-            let missing: Vec<K> = first_slots.iter().map(|&s| keys[s].clone()).collect();
+            let missing: Vec<K> = first_slots
+                .iter()
+                .filter_map(|&s| keys.get(s).cloned())
+                .collect();
             *batch_calls += 1;
             insert_loaded((batch_fn)(&missing), &mut missing.into_iter());
         }
         batch_res?;
         for &(slot_idx, first_slot) in dup_slots {
-            out[slot_idx] = out[first_slot].as_ref().cloned();
+            let cloned = out.get(first_slot).and_then(Option::as_ref).cloned();
+            if let Some(dst) = out.get_mut(slot_idx) {
+                *dst = cloned;
+            }
         }
         Ok(())
     }

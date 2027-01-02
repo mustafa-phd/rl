@@ -83,12 +83,16 @@ fn validate_redirect_percent_layers(initial: &str, is_relative: bool) -> Result<
 
     for _ in 1..MAX_PERCENT_DECODE_LAYERS {
         let next_len = if use_a_as_src {
-            let src = std::str::from_utf8(&buf_a[..cur_len])
-                .map_err(|_| RedirectError::UnsafeRedirect)?;
+            let src = buf_a
+                .get(..cur_len)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or(RedirectError::UnsafeRedirect)?;
             decode_and_check_redirect_layer(src, &mut buf_b, is_relative)?
         } else {
-            let src = std::str::from_utf8(&buf_b[..cur_len])
-                .map_err(|_| RedirectError::UnsafeRedirect)?;
+            let src = buf_b
+                .get(..cur_len)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or(RedirectError::UnsafeRedirect)?;
             decode_and_check_redirect_layer(src, &mut buf_a, is_relative)?
         };
 
@@ -101,9 +105,9 @@ fn validate_redirect_percent_layers(initial: &str, is_relative: bool) -> Result<
 
     // إذا بقي أي `%` بعد 4 طبقات فك، نرفضه كترميز متعدد مشبوه أو مشوّه
     let final_slice = if use_a_as_src {
-        &buf_a[..cur_len]
+        buf_a.get(..cur_len).unwrap_or_default()
     } else {
-        &buf_b[..cur_len]
+        buf_b.get(..cur_len).unwrap_or_default()
     };
     if final_slice.contains(&b'%') {
         return Err(RedirectError::UnsafeRedirect);

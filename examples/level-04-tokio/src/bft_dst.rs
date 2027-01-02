@@ -139,7 +139,7 @@ impl BftCluster {
             if !qc_a.matches_cluster(Phase::Commit, self.quorum_size, node_count) {
                 return false;
             }
-            for qc_b in &commit_qcs[(i + 1)..] {
+            for qc_b in commit_qcs.get((i + 1)..).unwrap_or_default() {
                 if qc_a.view() == qc_b.view() && qc_a.block_id() != qc_b.block_id() {
                     return false;
                 }
@@ -161,7 +161,7 @@ impl BftCluster {
             if replica_a.behavior() != ReplicaBehavior::Honest {
                 continue;
             }
-            for replica_b in &self.replicas[(i + 1)..] {
+            for replica_b in self.replicas.get((i + 1)..).unwrap_or_default() {
                 if replica_b.behavior() != ReplicaBehavior::Honest {
                     continue;
                 }
@@ -323,43 +323,35 @@ impl BftCluster {
         let mut prepare_votes = [SignerSet::new(); 2];
         let node_count = self.replicas.len();
 
-        for (slot, (&proposal, &targets)) in proposals.iter().zip(honest_splits.iter()).enumerate()
+        for ((&proposal, &targets), votes) in proposals
+            .iter()
+            .zip(honest_splits.iter())
+            .zip(prepare_votes.iter_mut())
         {
             for &id in targets {
                 if let Some(replica) = self.replicas.get_mut(id.get())
                     && let Some(vote) =
                         replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
                 {
-                    Self::record_vote(
-                        &mut self.detector,
-                        &mut prepare_votes[slot],
-                        new_equivocations,
-                        &vote,
-                    )?;
+                    Self::record_vote(&mut self.detector, votes, new_equivocations, &vote)?;
                 }
             }
         }
 
         for replica in &mut self.replicas {
             if replica.behavior == ReplicaBehavior::ByzantineEquivocator {
-                for (slot, proposal) in proposals.iter().enumerate() {
+                for (proposal, votes) in proposals.iter().zip(prepare_votes.iter_mut()) {
                     if let Some(vote) =
                         replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
                     {
-                        Self::record_vote(
-                            &mut self.detector,
-                            &mut prepare_votes[slot],
-                            new_equivocations,
-                            &vote,
-                        )?;
+                        Self::record_vote(&mut self.detector, votes, new_equivocations, &vote)?;
                     }
                 }
             }
         }
 
         let mut prepare_qcs = InlineQcs::new();
-        for (slot, proposal) in proposals.iter().enumerate() {
-            let signers = prepare_votes[slot];
+        for (proposal, signers) in proposals.iter().zip(prepare_votes) {
             if signers.len() >= self.quorum_size {
                 prepare_qcs.try_push(QuorumCertificate::try_new(
                     view,
@@ -388,35 +380,29 @@ impl BftCluster {
 
         for qc in prepare_qcs {
             let slot = usize::from(qc.block_id != blocks[0]);
-            for &id in honest_splits[slot] {
-                if let Some(replica) = self.replicas.get_mut(id.get())
-                    && let Some(vote) = replica.vote_commit(qc)
-                {
-                    Self::record_vote(
-                        &mut self.detector,
-                        &mut commit_votes[slot],
-                        new_equivocations,
-                        &vote,
-                    )?;
+            if let Some((&targets, votes)) = honest_splits.get(slot).zip(commit_votes.get_mut(slot))
+            {
+                for &id in targets {
+                    if let Some(replica) = self.replicas.get_mut(id.get())
+                        && let Some(vote) = replica.vote_commit(qc)
+                    {
+                        Self::record_vote(&mut self.detector, votes, new_equivocations, &vote)?;
+                    }
                 }
-            }
-            for replica in &mut self.replicas {
-                if replica.behavior == ReplicaBehavior::ByzantineEquivocator
-                    && let Some(vote) = replica.vote_commit(qc)
-                {
-                    Self::record_vote(
-                        &mut self.detector,
-                        &mut commit_votes[slot],
-                        new_equivocations,
-                        &vote,
-                    )?;
+                for replica in &mut self.replicas {
+                    if replica.behavior == ReplicaBehavior::ByzantineEquivocator
+                        && let Some(vote) = replica.vote_commit(qc)
+                    {
+                        Self::record_vote(&mut self.detector, votes, new_equivocations, &vote)?;
+                    }
                 }
             }
         }
 
         let mut commit_qcs = InlineQcs::new();
-        for (slot, &block_id) in blocks.iter().enumerate() {
-            let signers = commit_votes[slot];
+        for ((&block_id, signers), &targets) in
+            blocks.iter().zip(commit_votes).zip(honest_splits.iter())
+        {
             if signers.len() >= self.quorum_size {
                 let qc = QuorumCertificate::try_new(
                     view,
@@ -426,7 +412,7 @@ impl BftCluster {
                     self.quorum_size,
                     node_count,
                 )?;
-                for &id in honest_splits[slot] {
+                for &id in targets {
                     if let Some(replica) = self.replicas.get_mut(id.get()) {
                         let _ = replica.observe_commit_qc(&qc);
                     }

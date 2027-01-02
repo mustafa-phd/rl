@@ -1,5 +1,6 @@
 //! اختبارات تكامل للواجهة العامة لحزمة `secret-primitives`.
 
+#![cfg(test)]
 use rl_test_utils::assert_zeroize_on_drop;
 use secret_primitives::{
     AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain, AesGcmOutboundNonce,

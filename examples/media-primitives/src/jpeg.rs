@@ -50,19 +50,18 @@ fn is_jpeg_all_metadata_segment(marker: u8) -> bool {
 
 fn scan_jpeg_entropy_data(bytes: &[u8], start: usize) -> Result<usize, MediaValidationError> {
     let mut scan_pos = start;
-    while scan_pos < bytes.len() {
-        if bytes[scan_pos] != 0xFF {
+    while let Some(&b) = bytes.get(scan_pos) {
+        if b != 0xFF {
             scan_pos += 1;
             continue;
         }
         let ff_start = scan_pos;
-        while scan_pos < bytes.len() && bytes[scan_pos] == 0xFF {
+        while bytes.get(scan_pos) == Some(&0xFF) {
             scan_pos += 1;
         }
-        if scan_pos >= bytes.len() {
-            return Err(MediaValidationError::MalformedJpeg);
-        }
-        let next_marker = bytes[scan_pos];
+        let &next_marker = bytes
+            .get(scan_pos)
+            .ok_or(MediaValidationError::MalformedJpeg)?;
         if next_marker == 0x00 || (0xD0..=0xD7).contains(&next_marker) {
             scan_pos += 1;
             continue;
@@ -81,7 +80,7 @@ where
     F: FnMut(JpegPart<'a>),
 {
     limits.check_payload_size(bytes)?;
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+    if bytes.len() < 4 || !bytes.starts_with(&[0xFF, 0xD8]) {
         return Err(MediaValidationError::MalformedJpeg);
     }
 
@@ -89,19 +88,16 @@ where
     let mut dims: Option<(u32, u32)> = None;
     let mut seen_sos = false;
 
-    while pos < bytes.len() {
+    while let Some(&first_byte) = bytes.get(pos) {
         let marker_start = pos;
-        if bytes[pos] != 0xFF {
+        if first_byte != 0xFF {
             return Err(MediaValidationError::MalformedJpeg);
         }
         // Skip consecutive 0xFF fill bytes per ITU-T T.81.
-        while pos < bytes.len() && bytes[pos] == 0xFF {
+        while bytes.get(pos) == Some(&0xFF) {
             pos += 1;
         }
-        if pos >= bytes.len() {
-            return Err(MediaValidationError::MalformedJpeg);
-        }
-        let marker = bytes[pos];
+        let &marker = bytes.get(pos).ok_or(MediaValidationError::MalformedJpeg)?;
         pos += 1;
         if marker == 0x00 || marker == 0xD8 {
             return Err(MediaValidationError::MalformedJpeg);
@@ -111,7 +107,10 @@ where
             let sos_ok = seen_sos || !limits.require_jpeg_sos();
             return if pos == bytes.len() && sos_ok {
                 if let Some(d) = dims {
-                    on_part(JpegPart::Eoi(&bytes[marker_start..pos]));
+                    let eoi = bytes
+                        .get(marker_start..pos)
+                        .ok_or(MediaValidationError::MalformedJpeg)?;
+                    on_part(JpegPart::Eoi(eoi));
                     Ok(d)
                 } else {
                     Err(MediaValidationError::MalformedJpeg)
@@ -121,17 +120,21 @@ where
             };
         }
         if is_standalone_jpeg_marker(marker) {
-            on_part(JpegPart::Standalone(&bytes[marker_start..pos]));
+            let standalone = bytes
+                .get(marker_start..pos)
+                .ok_or(MediaValidationError::MalformedJpeg)?;
+            on_part(JpegPart::Standalone(standalone));
             continue;
         }
 
         let len_end = pos
             .checked_add(2)
             .ok_or(MediaValidationError::MalformedJpeg)?;
-        if len_end > bytes.len() {
-            return Err(MediaValidationError::MalformedJpeg);
-        }
-        let seg_len = usize::from(u16::from_be_bytes([bytes[pos], bytes[pos + 1]]));
+        let len_bytes: [u8; 2] = bytes
+            .get(pos..len_end)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(MediaValidationError::MalformedJpeg)?;
+        let seg_len = usize::from(u16::from_be_bytes(len_bytes));
         let seg_end = pos
             .checked_add(seg_len)
             .ok_or(MediaValidationError::MalformedJpeg)?;
@@ -143,8 +146,12 @@ where
             if seg_len < 8 {
                 return Err(MediaValidationError::MalformedJpeg);
             }
-            let height = u32::from(u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]));
-            let width = u32::from(u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]));
+            let &[h0, h1, w0, w1] = bytes
+                .get(pos + 3..pos + 7)
+                .and_then(|s| <&[u8; 4]>::try_from(s).ok())
+                .ok_or(MediaValidationError::MalformedJpeg)?;
+            let height = u32::from(u16::from_be_bytes([h0, h1]));
+            let width = u32::from(u16::from_be_bytes([w0, w1]));
             if width == 0 || height == 0 {
                 return Err(MediaValidationError::MalformedJpeg);
             }
@@ -157,16 +164,25 @@ where
                 return Err(MediaValidationError::MalformedJpeg);
             }
             let next_marker_pos = scan_jpeg_entropy_data(bytes, seg_end)?;
-            on_part(JpegPart::EntropyScan(&bytes[marker_start..next_marker_pos]));
+            let entropy = bytes
+                .get(marker_start..next_marker_pos)
+                .ok_or(MediaValidationError::MalformedJpeg)?;
+            on_part(JpegPart::EntropyScan(entropy));
             seen_sos = true;
             pos = next_marker_pos;
             continue;
         }
 
+        let raw = bytes
+            .get(marker_start..seg_end)
+            .ok_or(MediaValidationError::MalformedJpeg)?;
+        let payload = bytes
+            .get(pos + 2..seg_end)
+            .ok_or(MediaValidationError::MalformedJpeg)?;
         on_part(JpegPart::Segment {
             marker,
-            raw: &bytes[marker_start..seg_end],
-            payload: &bytes[pos + 2..seg_end],
+            raw,
+            payload,
         });
         pos = seg_end;
     }
@@ -206,7 +222,7 @@ where
     })?;
 
     let mut out = Vec::with_capacity(out_len);
-    out.extend_from_slice(&bytes[..2]);
+    out.extend_from_slice(bytes.get(..2).ok_or(MediaValidationError::MalformedJpeg)?);
     scan_jpeg_markers(bytes, limits, |part| match part {
         JpegPart::Standalone(raw) | JpegPart::EntropyScan(raw) | JpegPart::Eoi(raw) => {
             out.extend_from_slice(raw);

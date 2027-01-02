@@ -81,7 +81,7 @@ impl Future for TwoPhaseStateMachine {
                     *this = Self::Done;
                     return Poll::Ready(out);
                 }
-                Self::Done => panic!("TwoPhaseStateMachine polled after Poll::Ready"),
+                Self::Done => return Poll::Pending,
             }
         }
     }

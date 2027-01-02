@@ -119,8 +119,14 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
     fn line_no(&self) -> usize {
-        self.bytes[..self.pos]
+        self.bytes
+            .get(..self.pos)
+            .unwrap_or(self.bytes)
             .iter()
             .filter(|&&b| b == b'\n')
             .count()
@@ -132,17 +138,17 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_ws_inline(&mut self) {
-        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t') {
+        while matches!(self.peek(), Some(b' ' | b'\t')) {
             self.pos += 1;
         }
     }
 
     fn skip_ws_and_comments(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
+        while let Some(b) = self.peek() {
+            match b {
                 b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
                 b'#' => {
-                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    while self.peek().is_some_and(|c| c != b'\n') {
                         self.pos += 1;
                     }
                 }
@@ -154,18 +160,17 @@ impl<'a> Parser<'a> {
     fn parse_basic_string(&mut self) -> Result<String, String> {
         self.pos += 1; // opening '"'
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
+        while let Some(b) = self.peek() {
             if b == b'"' {
                 self.pos += 1;
                 return Ok(out);
             }
             if b == b'\\' {
                 self.pos += 1;
-                if self.pos >= self.bytes.len() {
+                let Some(esc) = self.peek() else {
                     return Err(self.err("unterminated escape sequence"));
-                }
-                match self.bytes[self.pos] {
+                };
+                match esc {
                     b'n' => out.push('\n'),
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
@@ -178,9 +183,10 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 continue;
             }
-            let ch = self.src[self.pos..]
-                .chars()
-                .next()
+            let ch = self
+                .src
+                .get(self.pos..)
+                .and_then(|s| s.chars().next())
                 .ok_or_else(|| self.err("invalid UTF-8"))?;
             out.push(ch);
             self.pos += ch.len_utf8();
@@ -191,13 +197,17 @@ impl<'a> Parser<'a> {
     fn parse_literal_string(&mut self) -> Result<String, String> {
         self.pos += 1; // opening '\''
         let start = self.pos;
-        while self.pos < self.bytes.len() {
-            if self.bytes[self.pos] == b'\'' {
-                let s = self.src[start..self.pos].to_owned();
+        while let Some(b) = self.peek() {
+            if b == b'\'' {
+                let s = self
+                    .src
+                    .get(start..self.pos)
+                    .ok_or_else(|| self.err("invalid literal string bounds"))?
+                    .to_owned();
                 self.pos += 1;
                 return Ok(s);
             }
-            if self.bytes[self.pos] == b'\n' {
+            if b == b'\n' {
                 return Err(self.err("unterminated literal string"));
             }
             self.pos += 1;
@@ -207,54 +217,52 @@ impl<'a> Parser<'a> {
 
     fn parse_string(&mut self) -> Result<String, String> {
         self.skip_ws_and_comments();
-        if self.pos >= self.bytes.len() {
-            return Err(self.err("expected string"));
-        }
-        match self.bytes[self.pos] {
-            b'"' => self.parse_basic_string(),
-            b'\'' => self.parse_literal_string(),
-            _ => Err(self.err("expected quoted string")),
+        match self.peek() {
+            Some(b'"') => self.parse_basic_string(),
+            Some(b'\'') => self.parse_literal_string(),
+            Some(_) => Err(self.err("expected quoted string")),
+            None => Err(self.err("expected string")),
         }
     }
 
     fn parse_array(&mut self) -> Result<TomlValue, String> {
         self.pos += 1; // '['
         self.skip_ws_and_comments();
-        if self.pos < self.bytes.len() && self.bytes[self.pos] == b']' {
+        if self.peek() == Some(b']') {
             self.pos += 1;
             return Ok(TomlValue::StrList(Vec::new()));
         }
-        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'[' {
+        if self.peek() == Some(b'[') {
             let mut pairs = Vec::new();
             loop {
                 self.skip_ws_and_comments();
-                if self.pos < self.bytes.len() && self.bytes[self.pos] == b']' {
+                if self.peek() == Some(b']') {
                     self.pos += 1;
                     return Ok(TomlValue::PairList(pairs));
                 }
-                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b'[' {
+                if self.peek() != Some(b'[') {
                     return Err(self.err("expected `[from, to]` replacement pair"));
                 }
                 self.pos += 1;
                 let from = self.parse_string()?;
                 self.skip_ws_and_comments();
-                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b',' {
+                if self.peek() != Some(b',') {
                     return Err(self.err("expected `,` in replacement pair"));
                 }
                 self.pos += 1;
                 let to = self.parse_string()?;
                 self.skip_ws_and_comments();
-                if self.pos < self.bytes.len() && self.bytes[self.pos] == b',' {
+                if self.peek() == Some(b',') {
                     self.pos += 1;
                     self.skip_ws_and_comments();
                 }
-                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b']' {
+                if self.peek() != Some(b']') {
                     return Err(self.err("expected `]` closing replacement pair"));
                 }
                 self.pos += 1;
                 pairs.push((from, to));
                 self.skip_ws_and_comments();
-                if self.pos < self.bytes.len() && self.bytes[self.pos] == b',' {
+                if self.peek() == Some(b',') {
                     self.pos += 1;
                 }
             }
@@ -262,13 +270,13 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         loop {
             self.skip_ws_and_comments();
-            if self.pos < self.bytes.len() && self.bytes[self.pos] == b']' {
+            if self.peek() == Some(b']') {
                 self.pos += 1;
                 return Ok(TomlValue::StrList(items));
             }
             items.push(self.parse_string()?);
             self.skip_ws_and_comments();
-            if self.pos < self.bytes.len() && self.bytes[self.pos] == b',' {
+            if self.peek() == Some(b',') {
                 self.pos += 1;
             }
         }
@@ -276,22 +284,26 @@ impl<'a> Parser<'a> {
 
     fn parse_value(&mut self) -> Result<TomlValue, String> {
         self.skip_ws_inline();
-        if self.pos >= self.bytes.len() {
+        let Some(b) = self.peek() else {
             return Err(self.err("expected value"));
-        }
-        match self.bytes[self.pos] {
+        };
+        match b {
             b'"' => Ok(TomlValue::Str(self.parse_basic_string()?)),
             b'\'' => Ok(TomlValue::Str(self.parse_literal_string()?)),
             b'[' => self.parse_array(),
             _ => {
                 let start = self.pos;
-                while self.pos < self.bytes.len()
-                    && (self.bytes[self.pos].is_ascii_alphanumeric()
-                        || self.bytes[self.pos] == b'_')
+                while self
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
                 {
                     self.pos += 1;
                 }
-                match &self.src[start..self.pos] {
+                let raw = self
+                    .src
+                    .get(start..self.pos)
+                    .ok_or_else(|| self.err("invalid value bounds"))?;
+                match raw {
                     "true" => Ok(TomlValue::Bool(true)),
                     "false" => Ok(TomlValue::Bool(false)),
                     other => Err(self.err(format!("unexpected value `{other}`"))),
@@ -302,16 +314,19 @@ impl<'a> Parser<'a> {
 
     fn parse_key(&mut self) -> Result<String, String> {
         let start = self.pos;
-        while self.pos < self.bytes.len()
-            && (self.bytes[self.pos].is_ascii_alphanumeric()
-                || matches!(self.bytes[self.pos], b'_' | b'-'))
+        while self
+            .peek()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
         {
             self.pos += 1;
         }
         if self.pos == start {
             return Err(self.err("expected key"));
         }
-        Ok(self.src[start..self.pos].to_owned())
+        self.src
+            .get(start..self.pos)
+            .map(str::to_owned)
+            .ok_or_else(|| self.err("invalid key bounds"))
     }
 }
 
@@ -468,7 +483,11 @@ pub fn parse_snippet_manifest(src: &str) -> Result<SnippetManifest, String> {
         if parser.pos >= parser.bytes.len() {
             break;
         }
-        if parser.src[parser.pos..].starts_with("[[snippet]]") {
+        if parser
+            .src
+            .get(parser.pos..)
+            .is_some_and(|rest| rest.starts_with("[[snippet]]"))
+        {
             if let Some(raw) = current.take() {
                 snippets.push(raw.into_spec(snippets.len())?);
             }
@@ -478,7 +497,7 @@ pub fn parse_snippet_manifest(src: &str) -> Result<SnippetManifest, String> {
         }
         let key = parser.parse_key()?;
         parser.skip_ws_inline();
-        if parser.pos >= parser.bytes.len() || parser.bytes[parser.pos] != b'=' {
+        if parser.peek() != Some(b'=') {
             return Err(parser.err(format!("expected `=` after key `{key}`")));
         }
         parser.pos += 1;
@@ -508,6 +527,10 @@ pub fn parse_snippet_manifest(src: &str) -> Result<SnippetManifest, String> {
 
 /// يقرأ ملف فهرس `snippets.toml` ويولّد جميع وحدات المقتطفات في `out_dir` مع إصدار
 /// `cargo::rerun-if-changed=` لملف الفهرس وملف `build.rs` وكل ملف درس مشار إليه.
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when snippets.toml cannot be read or parsed"
+)]
 pub fn emit_snippet_modules_from_manifest(
     manifest_dir: &Path,
     manifest_path: &Path,

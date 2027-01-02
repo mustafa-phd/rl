@@ -41,7 +41,7 @@ pub fn safe_utf8_prefix(text: &str, max_bytes: usize) -> &str {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    &text[..end]
+    text.get(..end).unwrap_or("")
 }
 
 /// يتحقق إن كان البايت ASCII صالحًا كجزء من اسم مفتاح غير مقتبس.
@@ -65,18 +65,22 @@ pub fn is_sensitive_key(key: &str) -> bool {
     let mut i = 0;
     while i <= bytes.len() {
         let at_end = i == bytes.len();
-        let is_sep = !at_end && !bytes[i].is_ascii_alphanumeric();
-        let is_camel_split = !at_end
-            && i > seg_start
-            && bytes[i].is_ascii_uppercase()
-            && (bytes[i - 1].is_ascii_lowercase()
-                || (bytes[i - 1].is_ascii_uppercase()
-                    && i + 1 < bytes.len()
-                    && bytes[i + 1].is_ascii_lowercase()));
+        let cur = bytes.get(i).copied();
+        let is_sep = cur.is_some_and(|b| !b.is_ascii_alphanumeric());
+        let is_camel_split = cur.is_some_and(|b| {
+            i > seg_start
+                && b.is_ascii_uppercase()
+                && bytes.get(i - 1).is_some_and(|prev| {
+                    prev.is_ascii_lowercase()
+                        || (prev.is_ascii_uppercase()
+                            && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase))
+                })
+        });
 
         if at_end || is_sep || is_camel_split {
-            if i > seg_start {
-                let seg = &key[seg_start..i];
+            if i > seg_start
+                && let Some(seg) = key.get(seg_start..i)
+            {
                 if is_direct_sensitive_segment(seg) {
                     return true;
                 }

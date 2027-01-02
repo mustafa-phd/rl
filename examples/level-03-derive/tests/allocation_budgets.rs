@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use level_03_derive::{TypeName, audit_call, route_table};

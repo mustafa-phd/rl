@@ -51,8 +51,12 @@ impl MediaPolicy {
         let mut allowed = [MediaFormat::Png; 4];
         let mut allowed_len = 0usize;
         for &format in formats {
-            if !allowed[..allowed_len].contains(&format) {
-                allowed[allowed_len] = format;
+            if !allowed
+                .get(..allowed_len)
+                .is_some_and(|seen| seen.contains(&format))
+                && let Some(slot) = allowed.get_mut(allowed_len)
+            {
+                *slot = format;
                 allowed_len += 1;
             }
         }
@@ -109,7 +113,9 @@ impl MediaPolicy {
 
     /// Returns the deduplicated slice of permitted [`MediaFormat`]s.
     pub fn allowed_formats(&self) -> &[MediaFormat] {
-        &self.allowed[..self.allowed_len]
+        self.allowed
+            .get(..self.allowed_len)
+            .unwrap_or(&self.allowed)
     }
 
     /// Validates an incoming upload against this policy, returning a [`ValidatedMedia`] witness.

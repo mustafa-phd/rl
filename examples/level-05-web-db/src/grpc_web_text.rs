@@ -22,13 +22,10 @@ pub(super) fn exact_base64_decoded_len(block: &[u8]) -> Result<usize, GrpcWebErr
         return Ok(0);
     }
 
-    let last = &block[block.len() - 4..];
-    let padding = match (
-        last[0] == b'=',
-        last[1] == b'=',
-        last[2] == b'=',
-        last[3] == b'=',
-    ) {
+    let Some(&[b0, b1, b2, b3]) = block.last_chunk::<4>() else {
+        return Ok(0);
+    };
+    let padding = match (b0 == b'=', b1 == b'=', b2 == b'=', b3 == b'=') {
         (false, false, false, false) => 0,
         (false, false, false, true) => 1,
         (false, false, true, true) => 2,
@@ -47,9 +44,14 @@ fn exact_grpc_web_text_decoded_len(
     let mut total_decoded = 0usize;
     let mut block_start = 0usize;
 
-    for i in (0..bytes.len()).step_by(4) {
-        if bytes[i..i + 4].contains(&b'=') {
-            let decoded_len = exact_base64_decoded_len(&bytes[block_start..i + 4])?;
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
+        if chunk.contains(&b'=') {
+            let block_end = (chunk_idx + 1) * 4;
+            let block = bytes
+                .get(block_start..block_end)
+                .ok_or(GrpcWebError::InvalidBase64)?;
+            let decoded_len = exact_base64_decoded_len(block)?;
             total_decoded = total_decoded.saturating_add(decoded_len);
             if total_decoded > max_total_bytes {
                 return Err(GrpcWebError::TotalBytesExceeded {
@@ -57,12 +59,12 @@ fn exact_grpc_web_text_decoded_len(
                     max: max_total_bytes,
                 });
             }
-            block_start = i + 4;
+            block_start = block_end;
         }
     }
 
-    if block_start < bytes.len() {
-        let decoded_len = exact_base64_decoded_len(&bytes[block_start..])?;
+    if let Some(tail) = bytes.get(block_start..).filter(|s| !s.is_empty()) {
+        let decoded_len = exact_base64_decoded_len(tail)?;
         total_decoded = total_decoded.saturating_add(decoded_len);
         if total_decoded > max_total_bytes {
             return Err(GrpcWebError::TotalBytesExceeded {
@@ -105,28 +107,36 @@ pub fn decode_grpc_web_text_into<'a>(
 
     let mut block_start = 0usize;
     let mut write_offset = 0usize;
-    for i in (0..bytes.len()).step_by(4) {
-        if bytes[i..i + 4].contains(&b'=') {
-            let block = &bytes[block_start..i + 4];
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for (chunk_idx, chunk) in chunks.iter().enumerate() {
+        if chunk.contains(&b'=') {
+            let block_end = (chunk_idx + 1) * 4;
+            let Some(block) = bytes.get(block_start..block_end) else {
+                buf.clear();
+                return Err(GrpcWebError::InvalidBase64);
+            };
             let decoded_len = exact_base64_decoded_len(block)?;
-            let Ok(decoded) =
-                base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
-            else {
+            let Some(dst) = buf.get_mut(write_offset..write_offset + decoded_len) else {
+                buf.clear();
+                return Err(GrpcWebError::InvalidBase64);
+            };
+            let Ok(decoded) = base64_decode_into(block, dst) else {
                 buf.clear();
                 return Err(GrpcWebError::InvalidBase64);
             };
             debug_assert_eq!(decoded.len(), decoded_len);
             write_offset += decoded_len;
-            block_start = i + 4;
+            block_start = block_end;
         }
     }
 
-    if block_start < bytes.len() {
-        let block = &bytes[block_start..];
+    if let Some(block) = bytes.get(block_start..).filter(|s| !s.is_empty()) {
         let decoded_len = exact_base64_decoded_len(block)?;
-        let Ok(decoded) =
-            base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
-        else {
+        let Some(dst) = buf.get_mut(write_offset..write_offset + decoded_len) else {
+            buf.clear();
+            return Err(GrpcWebError::InvalidBase64);
+        };
+        let Ok(decoded) = base64_decode_into(block, dst) else {
             buf.clear();
             return Err(GrpcWebError::InvalidBase64);
         };

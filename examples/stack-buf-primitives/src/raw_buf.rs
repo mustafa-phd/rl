@@ -8,7 +8,13 @@ use core::ops::{Deref, Range};
 use core::ptr;
 use core::sync::atomic::{Ordering, compiler_fence};
 
-use crate::{BufFull, FixedAsciiError, FixedBuf, HEX_LOWER};
+use crate::{BufFull, FixedAsciiError, FixedBuf};
+
+#[inline]
+const fn lower_hex_nibble(nibble: u8) -> u8 {
+    let n = nibble & 0x0f;
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
+}
 
 /// يصفّر كل بايت في الشريحة `buf` بكتابة متطايرة (`write_volatile`) متبوعة بحاجز مترجم `SeqCst`
 /// لمنع محسّن LLVM من حذف عملية التصفير (**Dead Store Elimination**).
@@ -183,15 +189,14 @@ pub struct FixedAscii<const N: usize> {
 impl<const N: usize> FixedAscii<N> {
     /// يتحقّق من أن جميع بايتات المصفوفة ضمن نطاق ASCII (`0x00..=0x7F`).
     pub const fn from_array(bytes: [u8; N]) -> Result<Self, FixedAsciiError> {
-        let mut i = 0;
-        while i < N {
-            if !bytes[i].is_ascii() {
-                return Err(FixedAsciiError::NonAsciiByte {
-                    index: i,
-                    byte: bytes[i],
-                });
+        let mut rest = bytes.as_slice();
+        let mut index = 0;
+        while let Some((&byte, tail)) = rest.split_first() {
+            if !byte.is_ascii() {
+                return Err(FixedAsciiError::NonAsciiByte { index, byte });
             }
-            i += 1;
+            rest = tail;
+            index += 1;
         }
         Ok(Self { bytes })
     }
@@ -229,12 +234,15 @@ impl<const N: usize> FixedAscii<N> {
             );
         }
         let mut out = [0u8; N];
-        let mut i = 0;
-        while i < IN {
-            let byte = input[i];
-            out[2 * i] = HEX_LOWER[(byte >> 4) as usize];
-            out[2 * i + 1] = HEX_LOWER[(byte & 0x0f) as usize];
-            i += 1;
+        let mut in_rest = input.as_slice();
+        let mut out_rest = out.as_mut_slice();
+        while let (Some((&byte, in_tail)), Some(([hi, lo], out_tail))) =
+            (in_rest.split_first(), out_rest.split_first_chunk_mut::<2>())
+        {
+            *hi = lower_hex_nibble(byte >> 4);
+            *lo = lower_hex_nibble(byte);
+            in_rest = in_tail;
+            out_rest = out_tail;
         }
         Self { bytes: out }
     }
@@ -249,9 +257,9 @@ impl<const N: usize> FixedAscii<N> {
             });
         }
         let mut out = [0u8; N];
-        for (i, &byte) in input.iter().enumerate() {
-            out[2 * i] = HEX_LOWER[(byte >> 4) as usize];
-            out[2 * i + 1] = HEX_LOWER[(byte & 0x0f) as usize];
+        for (&byte, [hi, lo]) in input.iter().zip(out.as_chunks_mut::<2>().0) {
+            *hi = lower_hex_nibble(byte >> 4);
+            *lo = lower_hex_nibble(byte);
         }
         Ok(Self { bytes: out })
     }
@@ -387,17 +395,17 @@ impl<const N: usize> StackScratch<N> {
     /// أو `Err(BufFull)` إذا تجاوز `len` السعة `N`.
     #[inline]
     pub fn init_prefix_zeroed(&mut self, len: usize) -> Result<&mut [u8], BufFull> {
-        if len > N {
+        let Some(prefix) = self.buf.get_mut(..len) else {
             return Err(BufFull);
-        }
-        for slot in &mut self.buf[..len] {
+        };
+        for slot in prefix.iter_mut() {
             slot.write(0u8);
         }
         if len > self.initialized_len {
             self.initialized_len = len;
         }
         // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `0u8` صالحة (`len <= self.initialized_len <= N`).
-        Ok(unsafe { self.buf[..len].assume_init_mut() })
+        Ok(unsafe { prefix.assume_init_mut() })
     }
 
     /// يصفّر كامل الجزء المهيّأ حاليًا `[0..initialized_len]` عبر [`volatile_zeroize`]
@@ -405,9 +413,11 @@ impl<const N: usize> StackScratch<N> {
     pub fn clear_zeroize(&mut self) {
         if self.initialized_len > 0 {
             let len = self.initialized_len;
-            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`).
-            let initialized = unsafe { self.buf[..len].assume_init_mut() };
-            volatile_zeroize(initialized);
+            if let Some(prefix) = self.buf.get_mut(..len) {
+                // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`).
+                let initialized = unsafe { prefix.assume_init_mut() };
+                volatile_zeroize(initialized);
+            }
             self.initialized_len = 0;
         }
     }

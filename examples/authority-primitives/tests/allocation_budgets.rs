@@ -1,3 +1,4 @@
+#![cfg(test)]
 use std::net::Ipv4Addr;
 
 use authority_primitives::{

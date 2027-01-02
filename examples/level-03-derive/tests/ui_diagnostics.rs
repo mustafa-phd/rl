@@ -1,5 +1,6 @@
 //! اختبارات واجهة المترجم (`trybuild`) للتحقق من حالات النجاح ورسائل ومواضع أخطاء `syn::Error::new_spanned`.
 
+#![cfg(test)]
 #[test]
 fn proc_macro_ui_diagnostics() {
     let t = trybuild::TestCases::new();

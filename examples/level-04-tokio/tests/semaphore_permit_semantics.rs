@@ -9,6 +9,7 @@
 //! 4. `BoundedBlockingPool::run_blocking` يُبقي التصريح محجوزًا طوال تنفيذ الإغلاق الحاجب
 //!    ويحرّره عند اكتماله أو حتى عند ذعره (`panic!`).
 
+#![cfg(test)]
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;

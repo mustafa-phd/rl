@@ -34,12 +34,16 @@ where
         let header = bytes
             .get(pos..header_end)
             .ok_or(MediaValidationError::MalformedPng)?;
-        let raw_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let (len_bytes, chunk_type) = header
+            .split_at_checked(4)
+            .ok_or(MediaValidationError::MalformedPng)?;
+        let raw_len = u32::from_be_bytes(
+            <[u8; 4]>::try_from(len_bytes).map_err(|_| MediaValidationError::MalformedPng)?,
+        );
         if raw_len > i32::MAX as u32 {
             return Err(MediaValidationError::MalformedPng);
         }
         let data_len = usize::try_from(raw_len).map_err(|_| MediaValidationError::MalformedPng)?;
-        let chunk_type = &header[4..8];
         if !chunk_type.iter().all(u8::is_ascii_alphabetic) {
             return Err(MediaValidationError::MalformedPng);
         }
@@ -53,13 +57,19 @@ where
         let data = bytes
             .get(header_end..data_end)
             .ok_or(MediaValidationError::MalformedPng)?;
-        let crc_bytes = bytes
+        let crc_bytes: [u8; 4] = bytes
             .get(data_end..chunk_end)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(MediaValidationError::MalformedPng)?;
+        let crc_input = bytes
+            .get(pos + 4..data_end)
+            .ok_or(MediaValidationError::MalformedPng)?;
+        let raw_chunk = bytes
+            .get(pos..chunk_end)
             .ok_or(MediaValidationError::MalformedPng)?;
 
-        let expected_crc = crc32_ieee(&bytes[pos + 4..data_end]);
-        let provided_crc =
-            u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
+        let expected_crc = crc32_ieee(crc_input);
+        let provided_crc = u32::from_be_bytes(crc_bytes);
         if expected_crc != provided_crc {
             return Err(MediaValidationError::MalformedPng);
         }
@@ -68,24 +78,27 @@ where
             if chunk_type != b"IHDR" || data_len != 13 {
                 return Err(MediaValidationError::MalformedPng);
             }
-            let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-            let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+            let &[w0, w1, w2, w3, h0, h1, h2, h3, ..] = data else {
+                return Err(MediaValidationError::MalformedPng);
+            };
+            let width = u32::from_be_bytes([w0, w1, w2, w3]);
+            let height = u32::from_be_bytes([h0, h1, h2, h3]);
             if width == 0 || height == 0 {
                 return Err(MediaValidationError::MalformedPng);
             }
             limits.check_dimensions(width, height)?;
             dims = Some((width, height));
-            on_chunk(chunk_type, &bytes[pos..chunk_end]);
+            on_chunk(chunk_type, raw_chunk);
         } else if chunk_type == b"IHDR" {
             return Err(MediaValidationError::MalformedPng);
         } else if chunk_type == b"IEND" {
             if data_len != 0 || chunk_end != bytes.len() {
                 return Err(MediaValidationError::MalformedPng);
             }
-            on_chunk(chunk_type, &bytes[pos..chunk_end]);
+            on_chunk(chunk_type, raw_chunk);
             return dims.ok_or(MediaValidationError::MalformedPng);
         } else {
-            on_chunk(chunk_type, &bytes[pos..chunk_end]);
+            on_chunk(chunk_type, raw_chunk);
         }
 
         pos = chunk_end;

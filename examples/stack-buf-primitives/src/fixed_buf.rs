@@ -59,40 +59,43 @@ impl<const N: usize> FixedBuf<N> {
     /// يقصّر المخزن إلى الطول `len` (إن كان أصغر من الطول الحالي) مع تصفير الذيل المقطوع
     /// عبر [`volatile_zeroize`].
     pub fn truncate_zeroize(&mut self, len: usize) {
-        if len < self.len {
-            volatile_zeroize(&mut self.data[len..self.len]);
+        if let Some(tail) = self.data.get_mut(len..self.len) {
+            volatile_zeroize(tail);
             self.len = len;
         }
     }
 
     /// يضيف بايتًا واحدًا أو يعيد `Err(BufFull)` عند الامتلاء.
     pub fn push_byte(&mut self, byte: u8) -> Result<(), BufFull> {
-        if self.len >= N {
+        let Some(slot) = self.data.get_mut(self.len) else {
             return Err(BufFull);
-        }
-        self.data[self.len] = byte;
+        };
+        *slot = byte;
         self.len += 1;
         Ok(())
     }
 
     /// ينسخ شريحة بايتات بالكامل أو يرفضها بـ `Err(BufFull)` دون كتابة جزئية.
     pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), BufFull> {
-        if bytes.len() > self.remaining() {
+        let Some(end) = self.len.checked_add(bytes.len()) else {
             return Err(BufFull);
-        }
-        self.data[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        };
+        let Some(dst) = self.data.get_mut(self.len..end) else {
+            return Err(BufFull);
+        };
+        dst.copy_from_slice(bytes);
+        self.len = end;
         Ok(())
     }
 
     /// يعيد شريحة البايتات المكتوبة حاليًا.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.data[..self.len]
+        self.data.get(..self.len).unwrap_or(&self.data)
     }
 
     /// يعيد شريحة قابلة للتعديل للبايتات المكتوبة حاليًا.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
-        &mut self.data[..self.len]
+        self.data.split_at_mut(self.len.min(N)).0
     }
 
     /// يتحقّق صراحةً من صلاحية المحتوى كـ UTF-8 ويعيد `Err(Utf8Error)` عند وجود بايتات غير صالحة.

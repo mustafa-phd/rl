@@ -1,6 +1,7 @@
 //! اختبارات ميزانية التخصيص الصفرية (`rl-alloc-counter`) لمسارات الرفض السريع في
 //! [`DedicatedCpuPool::try_compute`] وتأطير [`read_frame_cancel_safe`] الصفري النسخ.
 
+#![cfg(test)]
 use bytes::BytesMut;
 use level_04_tokio::async_internals::read_frame_cancel_safe;
 use level_04_tokio::bft_dst::{BftCluster, BlockId, Proposal, ReplicaId, View};
@@ -391,17 +392,23 @@ fn assert_raft_invariants_zero_allocs() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(42, 5, faults).expect("valid 5-node Raft cluster");
-    cluster.run_ticks(120);
+    cluster
+        .try_run_ticks(120)
+        .expect("raft invariants must hold");
     let leader = cluster.current_leader().expect("elected Raft leader");
     for cmd in ["op-1", "op-2", "op-3"] {
         assert!(cluster.submit_command(cmd).is_some());
     }
-    cluster.run_ticks(40);
+    cluster
+        .try_run_ticks(40)
+        .expect("raft invariants must hold");
     assert!(cluster.compact_node_log(leader, 2));
     let fence_round = cluster
         .begin_read_fence(leader)
         .expect("leader read fence round");
-    cluster.run_ticks(20);
+    cluster
+        .try_run_ticks(20)
+        .expect("raft invariants must hold");
     assert!(cluster.is_read_fence_confirmed(leader, fence_round));
 
     let raft_res = ALLOC.assert_zero_allocs("SimCluster::verify_invariants", || {

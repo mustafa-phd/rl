@@ -14,16 +14,15 @@ pub const fn hex_digit_value(b: u8) -> Option<u8> {
 /// يتحقّق من أن السلسلة `s` بطول دقيق `expected_len` وأن جميع بايتاتها ست عشرية صغيرة (`0-9`, `a-f`).
 #[inline]
 pub const fn is_lower_hex_len(s: &str, expected_len: usize) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != expected_len {
+    let mut rest = s.as_bytes();
+    if rest.len() != expected_len {
         return false;
     }
-    let mut i = 0;
-    while i < bytes.len() {
-        if !matches!(bytes[i], b'0'..=b'9' | b'a'..=b'f') {
+    while let Some((&b, tail)) = rest.split_first() {
+        if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
             return false;
         }
-        i += 1;
+        rest = tail;
     }
     true
 }
@@ -32,21 +31,19 @@ pub const fn is_lower_hex_len(s: &str, expected_len: usize) -> bool {
 /// وأنها ليست مكوّنة بالكامل من أصفار (`'0'`).
 #[inline]
 pub const fn is_non_zero_lower_hex(s: &str, expected_len: usize) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.len() != expected_len {
+    let mut rest = s.as_bytes();
+    if rest.len() != expected_len {
         return false;
     }
-    let mut i = 0;
     let mut has_non_zero = false;
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some((&b, tail)) = rest.split_first() {
         if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
             return false;
         }
         if b != b'0' {
             has_non_zero = true;
         }
-        i += 1;
+        rest = tail;
     }
     has_non_zero
 }

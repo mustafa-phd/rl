@@ -1,6 +1,7 @@
 //! اختبارات ميزانية التخصيص الصفرية (`rl-alloc-counter`) لمسار تسجيل أحداث التدقيق (`AuditEvent`)
 //! وانتقالات `Session` و `IncidentStore` الساخنة.
 
+#![cfg(test)]
 use level_02_auth_fsm::incident::{IncidentId, IncidentRecord, IncidentSeverity, IncidentStore};
 use level_02_auth_fsm::{
     AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, Role, Session, Task, TaskId, TaskIndex,

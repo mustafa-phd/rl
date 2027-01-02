@@ -256,11 +256,14 @@ impl RaftNode {
         let Some(new_snapshot_term) = self.term_at(up_to_index) else {
             return false;
         };
+        let Some(snapshot_slice) = self.applied.get(..up_to_index) else {
+            return false;
+        };
         let drain_count = up_to_index - self.snapshot_index;
         self.log.drain(..drain_count);
         self.snapshot_index = up_to_index;
         self.snapshot_term = new_snapshot_term;
-        self.snapshot_data = Arc::from(&self.applied[..up_to_index]);
+        self.snapshot_data = Arc::from(snapshot_slice);
         true
     }
 

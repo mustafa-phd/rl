@@ -2,15 +2,23 @@
 
 use crate::lexer::{Token, TokenKind, tokenize};
 
+pub(crate) fn tok_is_punct(tokens: &[Token], idx: usize, ch: char) -> bool {
+    tokens.get(idx).is_some_and(|t| t.is_punct(ch))
+}
+
+pub(crate) fn tok_is_ident(src: &str, tokens: &[Token], idx: usize, kw: &str) -> bool {
+    tokens.get(idx).is_some_and(|t| t.is_ident(src, kw))
+}
+
 pub(crate) fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: char) -> usize {
-    if i >= tokens.len() || !tokens[i].is_punct(open) {
+    if !tok_is_punct(tokens, i, open) {
         return i;
     }
     let mut depth = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct(open) {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct(open) {
             depth += 1;
-        } else if tokens[i].is_punct(close) {
+        } else if tok.is_punct(close) {
             depth -= 1;
             if depth == 0 {
                 return i + 1;
@@ -22,12 +30,12 @@ pub(crate) fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: c
 }
 
 pub(crate) fn skip_attributes(tokens: &[Token], mut i: usize) -> usize {
-    while i < tokens.len() && tokens[i].is_punct('#') {
+    while tok_is_punct(tokens, i, '#') {
         let mut next = i + 1;
-        if next < tokens.len() && tokens[next].is_punct('!') {
+        if tok_is_punct(tokens, next, '!') {
             next += 1;
         }
-        if next < tokens.len() && tokens[next].is_punct('[') {
+        if tok_is_punct(tokens, next, '[') {
             i = skip_balanced(tokens, next, '[', ']');
         } else {
             break;
@@ -37,9 +45,9 @@ pub(crate) fn skip_attributes(tokens: &[Token], mut i: usize) -> usize {
 }
 
 pub(crate) fn skip_visibility(src: &str, tokens: &[Token], i: usize) -> (bool, usize) {
-    if i < tokens.len() && tokens[i].is_ident(src, "pub") {
+    if tok_is_ident(src, tokens, i, "pub") {
         let mut next = i + 1;
-        if next < tokens.len() && tokens[next].is_punct('(') {
+        if tok_is_punct(tokens, next, '(') {
             next = skip_balanced(tokens, next, '(', ')');
         }
         (true, next)
@@ -49,22 +57,22 @@ pub(crate) fn skip_visibility(src: &str, tokens: &[Token], i: usize) -> (bool, u
 }
 
 pub(crate) fn skip_to_item_end(tokens: &[Token], mut i: usize) -> usize {
-    while i < tokens.len() {
-        if tokens[i].is_punct('{') {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct('{') {
             return skip_balanced(tokens, i, '{', '}');
         }
-        if tokens[i].is_punct('(') {
+        if tok.is_punct('(') {
             i = skip_balanced(tokens, i, '(', ')');
             continue;
         }
-        if tokens[i].is_punct('[') {
+        if tok.is_punct('[') {
             i = skip_balanced(tokens, i, '[', ']');
             continue;
         }
-        if tokens[i].is_punct(';') {
+        if tok.is_punct(';') {
             return i + 1;
         }
-        if tokens[i].is_punct('}') {
+        if tok.is_punct('}') {
             return i;
         }
         i += 1;
@@ -73,23 +81,23 @@ pub(crate) fn skip_to_item_end(tokens: &[Token], mut i: usize) -> usize {
 }
 
 pub(crate) fn skip_to_semicolon(tokens: &[Token], mut i: usize) -> usize {
-    while i < tokens.len() {
-        if tokens[i].is_punct('{') {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct('{') {
             i = skip_balanced(tokens, i, '{', '}');
             continue;
         }
-        if tokens[i].is_punct('(') {
+        if tok.is_punct('(') {
             i = skip_balanced(tokens, i, '(', ')');
             continue;
         }
-        if tokens[i].is_punct('[') {
+        if tok.is_punct('[') {
             i = skip_balanced(tokens, i, '[', ']');
             continue;
         }
-        if tokens[i].is_punct(';') {
+        if tok.is_punct(';') {
             return i + 1;
         }
-        if tokens[i].is_punct('}') {
+        if tok.is_punct('}') {
             return i;
         }
         i += 1;
@@ -104,10 +112,13 @@ pub(crate) enum HeaderScanControl {
 }
 
 fn is_return_arrow_gt(tokens: &[Token], idx: usize) -> bool {
-    idx > 0
-        && tokens[idx].is_punct('>')
-        && tokens[idx - 1].is_punct('-')
-        && tokens[idx - 1].end == tokens[idx].start
+    let Some(prev_idx) = idx.checked_sub(1) else {
+        return false;
+    };
+    let (Some(prev), Some(curr)) = (tokens.get(prev_idx), tokens.get(idx)) else {
+        return false;
+    };
+    curr.is_punct('>') && prev.is_punct('-') && prev.end == curr.start
 }
 
 pub(crate) fn scan_generic_header(
@@ -116,13 +127,13 @@ pub(crate) fn scan_generic_header(
     mut on_top_level: impl FnMut(usize) -> HeaderScanControl,
 ) -> usize {
     let mut angle_depth = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct('<') {
+    while let Some(tok) = tokens.get(i) {
+        if tok.is_punct('<') {
             angle_depth += 1;
             i += 1;
             continue;
         }
-        if tokens[i].is_punct('>') {
+        if tok.is_punct('>') {
             if !is_return_arrow_gt(tokens, i) {
                 angle_depth = angle_depth.saturating_sub(1);
             }
@@ -130,29 +141,25 @@ pub(crate) fn scan_generic_header(
             continue;
         }
         if angle_depth > 0 {
-            if tokens[i].is_punct('(') {
+            if tok.is_punct('(') {
                 i = skip_balanced(tokens, i, '(', ')');
-                continue;
-            }
-            if tokens[i].is_punct('[') {
+            } else if tok.is_punct('[') {
                 i = skip_balanced(tokens, i, '[', ']');
-                continue;
-            }
-            if tokens[i].is_punct('{') {
+            } else if tok.is_punct('{') {
                 i = skip_balanced(tokens, i, '{', '}');
-                continue;
+            } else {
+                i += 1;
             }
-            i += 1;
             continue;
         }
         match on_top_level(i) {
             HeaderScanControl::Continue => i += 1,
             HeaderScanControl::SkipGroup => {
-                i = if tokens[i].is_punct('(') {
+                i = if tok.is_punct('(') {
                     skip_balanced(tokens, i, '(', ')')
-                } else if tokens[i].is_punct('[') {
+                } else if tok.is_punct('[') {
                     skip_balanced(tokens, i, '[', ']')
-                } else if tokens[i].is_punct('{') {
+                } else if tok.is_punct('{') {
                     skip_balanced(tokens, i, '{', '}')
                 } else {
                     i + 1
@@ -166,13 +173,16 @@ pub(crate) fn scan_generic_header(
 
 fn skip_field_tail(tokens: &[Token], i: usize, close: char) -> usize {
     scan_generic_header(tokens, i, |idx| {
-        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') || tokens[idx].is_punct('{') {
+        if tok_is_punct(tokens, idx, '(')
+            || tok_is_punct(tokens, idx, '[')
+            || tok_is_punct(tokens, idx, '{')
+        {
             return HeaderScanControl::SkipGroup;
         }
-        if tokens[idx].is_punct(',') {
+        if tok_is_punct(tokens, idx, ',') {
             return HeaderScanControl::Stop(idx + 1);
         }
-        if tokens[idx].is_punct(close) {
+        if tok_is_punct(tokens, idx, close) {
             return HeaderScanControl::Stop(idx);
         }
         HeaderScanControl::Continue
@@ -196,12 +206,15 @@ fn promote_struct_fields(
     let body_end = end_idx.saturating_sub(1);
     while i < body_end {
         i = skip_attributes(tokens, i);
-        if i >= body_end || tokens[i].is_punct(close) {
+        let Some(tok) = tokens.get(i) else {
+            break;
+        };
+        if i >= body_end || tok.is_punct(close) {
             break;
         }
         let (has_vis, after_vis) = skip_visibility(src, tokens, i);
         if !has_vis {
-            insertions.push(tokens[i].start);
+            insertions.push(tok.start);
         }
         i = skip_field_tail(tokens, after_vis, close);
     }
@@ -211,26 +224,26 @@ fn promote_struct_fields(
 fn handle_struct_item(src: &str, tokens: &[Token], i: usize, insertions: &mut Vec<usize>) -> usize {
     let mut seen_where = false;
     scan_generic_header(tokens, i, |idx| {
-        if tokens[idx].is_ident(src, "where") {
+        if tok_is_ident(src, tokens, idx, "where") {
             seen_where = true;
             return HeaderScanControl::Continue;
         }
-        if tokens[idx].is_punct('{') {
+        if tok_is_punct(tokens, idx, '{') {
             return HeaderScanControl::Stop(promote_struct_fields(
                 src, tokens, idx, '}', insertions,
             ));
         }
-        if tokens[idx].is_punct('(') {
+        if tok_is_punct(tokens, idx, '(') {
             if seen_where {
                 return HeaderScanControl::SkipGroup;
             }
             let after_tuple = promote_struct_fields(src, tokens, idx, ')', insertions);
             return HeaderScanControl::Stop(skip_to_semicolon(tokens, after_tuple));
         }
-        if tokens[idx].is_punct('[') {
+        if tok_is_punct(tokens, idx, '[') {
             return HeaderScanControl::SkipGroup;
         }
-        if tokens[idx].is_punct(';') {
+        if tok_is_punct(tokens, idx, ';') {
             return HeaderScanControl::Stop(idx + 1);
         }
         HeaderScanControl::Continue
@@ -238,34 +251,37 @@ fn handle_struct_item(src: &str, tokens: &[Token], i: usize, insertions: &mut Ve
 }
 
 pub(crate) fn is_fn_item_start(src: &str, tokens: &[Token], mut i: usize) -> bool {
-    if i < tokens.len() && tokens[i].is_ident(src, "default") {
+    if tok_is_ident(src, tokens, i, "default") {
         i += 1;
     }
-    if i < tokens.len() && tokens[i].is_ident(src, "const") {
+    if tok_is_ident(src, tokens, i, "const") {
         i += 1;
     }
-    if i < tokens.len() && tokens[i].is_ident(src, "async") {
+    if tok_is_ident(src, tokens, i, "async") {
         i += 1;
     }
-    if i < tokens.len() && tokens[i].is_ident(src, "unsafe") {
+    if tok_is_ident(src, tokens, i, "unsafe") {
         i += 1;
     }
-    if i < tokens.len() && tokens[i].is_ident(src, "extern") {
+    if tok_is_ident(src, tokens, i, "extern") {
         i += 1;
-        if i < tokens.len() && tokens[i].kind == TokenKind::Other {
+        if tokens.get(i).is_some_and(|t| t.kind == TokenKind::Other) {
             i += 1;
         }
     }
-    i < tokens.len() && tokens[i].is_ident(src, "fn")
+    tok_is_ident(src, tokens, i, "fn")
 }
 
 fn is_promotable_use(src: &str, tokens: &[Token], use_idx: usize) -> bool {
     let end = skip_to_semicolon(tokens, use_idx + 1);
     for idx in (use_idx + 1)..end {
-        if tokens[idx].is_punct('*') {
+        if tok_is_punct(tokens, idx, '*') {
             return false;
         }
-        if tokens[idx].is_ident(src, "as") && idx + 1 < end && tokens[idx + 1].is_ident(src, "_") {
+        if tok_is_ident(src, tokens, idx, "as")
+            && idx + 1 < end
+            && tok_is_ident(src, tokens, idx + 1, "_")
+        {
             return false;
         }
     }
@@ -276,14 +292,14 @@ fn handle_impl_block(src: &str, tokens: &[Token], i: usize, insertions: &mut Vec
     let mut seen_where = false;
     let mut is_trait_impl = false;
     scan_generic_header(tokens, i, |idx| {
-        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') {
+        if tok_is_punct(tokens, idx, '(') || tok_is_punct(tokens, idx, '[') {
             return HeaderScanControl::SkipGroup;
         }
-        if tokens[idx].is_ident(src, "where") {
+        if tok_is_ident(src, tokens, idx, "where") {
             seen_where = true;
-        } else if !seen_where && tokens[idx].is_ident(src, "for") {
+        } else if !seen_where && tok_is_ident(src, tokens, idx, "for") {
             is_trait_impl = true;
-        } else if tokens[idx].is_punct('{') {
+        } else if tok_is_punct(tokens, idx, '{') {
             let end = skip_balanced(tokens, idx, '{', '}');
             if !is_trait_impl {
                 walk_inherent_impl(src, tokens, idx + 1, end.saturating_sub(1), insertions);
@@ -310,16 +326,17 @@ fn walk_inherent_impl(
         if item_start >= end {
             break;
         }
+        let Some(tok) = tokens.get(item_start) else {
+            break;
+        };
         if is_fn_item_start(src, tokens, item_start) {
             if !has_vis {
-                insertions.push(tokens[item_start].start);
+                insertions.push(tok.start);
             }
             i = skip_to_item_end(tokens, item_start);
-        } else if tokens[item_start].is_ident(src, "const")
-            || tokens[item_start].is_ident(src, "type")
-        {
+        } else if tok.is_ident(src, "const") || tok.is_ident(src, "type") {
             if !has_vis {
-                insertions.push(tokens[item_start].start);
+                insertions.push(tok.start);
             }
             i = skip_to_semicolon(tokens, item_start);
         } else {
@@ -344,12 +361,14 @@ fn walk_module_items(
         if item_start >= end {
             break;
         }
-        let tok = tokens[item_start];
+        let Some(&tok) = tokens.get(item_start) else {
+            break;
+        };
 
         if tok.is_ident(src, "impl")
             || (tok.is_ident(src, "unsafe")
                 && item_start + 1 < end
-                && tokens[item_start + 1].is_ident(src, "impl"))
+                && tok_is_ident(src, tokens, item_start + 1, "impl"))
         {
             let impl_idx = if tok.is_ident(src, "impl") {
                 item_start + 1
@@ -381,7 +400,7 @@ fn walk_module_items(
             || tok.is_ident(src, "trait")
             || (tok.is_ident(src, "unsafe")
                 && item_start + 1 < end
-                && tokens[item_start + 1].is_ident(src, "trait"))
+                && tok_is_ident(src, tokens, item_start + 1, "trait"))
         {
             if !has_vis {
                 insertions.push(tok.start);
@@ -399,7 +418,7 @@ fn walk_module_items(
         }
 
         if tok.is_ident(src, "const") {
-            let is_anon = item_start + 1 < end && tokens[item_start + 1].is_ident(src, "_");
+            let is_anon = item_start + 1 < end && tok_is_ident(src, tokens, item_start + 1, "_");
             if !has_vis && !is_anon {
                 insertions.push(tok.start);
             }
@@ -411,8 +430,8 @@ fn walk_module_items(
             if !has_vis {
                 insertions.push(tok.start);
             }
-            let mut next = item_start + 2;
-            if next < end && tokens[next].is_punct('{') {
+            let next = item_start + 2;
+            if next < end && tok_is_punct(tokens, next, '{') {
                 let block_end = skip_balanced(tokens, next, '{', '}');
                 walk_module_items(
                     src,
@@ -423,8 +442,7 @@ fn walk_module_items(
                 );
                 i = block_end;
             } else {
-                next = skip_to_semicolon(tokens, item_start + 1);
-                i = next;
+                i = skip_to_semicolon(tokens, item_start + 1);
             }
             continue;
         }
@@ -461,11 +479,15 @@ pub fn promote_pub_crate(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + insertions.len() * 11);
     let mut last = 0usize;
     for pos in insertions {
-        out.push_str(&source[last..pos]);
+        if let Some(chunk) = source.get(last..pos) {
+            out.push_str(chunk);
+        }
         out.push_str("pub(crate) ");
         last = pos;
     }
-    out.push_str(&source[last..]);
+    if let Some(tail) = source.get(last..) {
+        out.push_str(tail);
+    }
     out
 }
 
@@ -481,44 +503,45 @@ pub fn hoist_macro_exports_for_include(source: &str) -> (String, Vec<String>) {
     let mut exported: Vec<String> = Vec::new();
 
     let mut i = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct('{') {
+    while let Some(&tok) = tokens.get(i) {
+        if tok.is_punct('{') {
             i = skip_balanced(&tokens, i, '{', '}');
             continue;
         }
-        if tokens[i].is_punct('(') {
+        if tok.is_punct('(') {
             i = skip_balanced(&tokens, i, '(', ')');
             continue;
         }
-        if tokens[i].is_punct('[') {
+        if tok.is_punct('[') {
             i = skip_balanced(&tokens, i, '[', ']');
             continue;
         }
-        if tokens[i].is_punct('#')
-            && i + 3 < tokens.len()
-            && tokens[i + 1].is_punct('[')
-            && tokens[i + 2].is_ident(source, "macro_export")
+        if tok.is_punct('#')
+            && tok_is_punct(&tokens, i + 1, '[')
+            && tok_is_ident(source, &tokens, i + 2, "macro_export")
         {
             let attr_end = skip_balanced(&tokens, i + 1, '[', ']');
             let after_attrs = skip_attributes(&tokens, attr_end);
-            if after_attrs + 2 < tokens.len()
-                && tokens[after_attrs].is_ident(source, "macro_rules")
-                && tokens[after_attrs + 1].is_punct('!')
-                && tokens[after_attrs + 2].kind == TokenKind::Ident
+            if tok_is_ident(source, &tokens, after_attrs, "macro_rules")
+                && tok_is_punct(&tokens, after_attrs + 1, '!')
+                && let Some(name_tok) = tokens
+                    .get(after_attrs + 2)
+                    .filter(|t| t.kind == TokenKind::Ident)
+                && let Some(close_tok) = attr_end.checked_sub(1).and_then(|idx| tokens.get(idx))
             {
-                let mut remove_end = tokens[attr_end - 1].end;
+                let mut remove_end = close_tok.end;
                 let bytes = source.as_bytes();
-                while remove_end < bytes.len() && matches!(bytes[remove_end], b' ' | b'\t') {
+                while matches!(bytes.get(remove_end), Some(b' ' | b'\t')) {
                     remove_end += 1;
                 }
-                if remove_end < bytes.len() && bytes[remove_end] == b'\r' {
+                if bytes.get(remove_end) == Some(&b'\r') {
                     remove_end += 1;
                 }
-                if remove_end < bytes.len() && bytes[remove_end] == b'\n' {
+                if bytes.get(remove_end) == Some(&b'\n') {
                     remove_end += 1;
                 }
-                removals.push((tokens[i].start, remove_end));
-                exported.push(tokens[after_attrs + 2].text(source).to_owned());
+                removals.push((tok.start, remove_end));
+                exported.push(name_tok.text(source).to_owned());
                 i = after_attrs + 3;
                 continue;
             }
@@ -535,10 +558,14 @@ pub fn hoist_macro_exports_for_include(source: &str) -> (String, Vec<String>) {
     let mut out = String::with_capacity(source.len() + exported.len() * 48);
     let mut last = 0usize;
     for (start, end) in removals {
-        out.push_str(&source[last..start]);
+        if let Some(chunk) = source.get(last..start) {
+            out.push_str(chunk);
+        }
         last = end;
     }
-    out.push_str(&source[last..]);
+    if let Some(tail) = source.get(last..) {
+        out.push_str(tail);
+    }
     if !out.ends_with('\n') {
         out.push('\n');
     }

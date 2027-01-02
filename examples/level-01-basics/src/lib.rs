@@ -25,13 +25,11 @@ pub use redact_primitives::safe_utf8_prefix;
 pub fn split_key_value(line: &str) -> (bool, &str, &str) {
     let bytes = line.as_bytes();
     let mut eq_idx = bytes.len();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'=' {
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'=' {
             eq_idx = i;
             break;
         }
-        i += 1;
     }
     if eq_idx == bytes.len() {
         return (false, "", "");

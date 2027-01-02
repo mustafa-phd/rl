@@ -75,7 +75,9 @@ where
     {
         let hash = hash_key(&self.hasher, key);
         self.index
-            .find(hash, |&idx| self.slots[idx].key.borrow() == key)
+            .find(hash, |&idx| {
+                self.slots.get(idx).is_some_and(|r| r.key.borrow() == key)
+            })
             .copied()
     }
 
@@ -137,14 +139,14 @@ where
 
         match self.index.entry(
             hash,
-            |&idx| slots[idx].key == key,
-            |&idx| hash_key(hasher, &slots[idx].key),
+            |&idx| slots.get(idx).is_some_and(|r| r.key == key),
+            |&idx| slots.get(idx).map_or(0, |r| hash_key(hasher, &r.key)),
         ) {
             TableEntry::Occupied(table_entry) => {
                 if let Some(now_unix) = live_now_unix
-                    && slots[*table_entry.get()]
-                        .expires_at_unix
-                        .is_some_and(|exp| exp <= now_unix)
+                    && slots
+                        .get(*table_entry.get())
+                        .is_some_and(|r| r.expires_at_unix.is_some_and(|exp| exp <= now_unix))
                 {
                     let (idx, vacant) = table_entry.remove();
                     let index = vacant.into_table();
@@ -226,14 +228,14 @@ where
 
         match self.index.entry(
             hash,
-            |&idx| slots[idx].key.borrow() == key,
-            |&idx| hash_key(hasher, &slots[idx].key),
+            |&idx| slots.get(idx).is_some_and(|r| r.key.borrow() == key),
+            |&idx| slots.get(idx).map_or(0, |r| hash_key(hasher, &r.key)),
         ) {
             TableEntry::Occupied(table_entry) => {
                 if let Some(now_unix) = live_now_unix
-                    && slots[*table_entry.get()]
-                        .expires_at_unix
-                        .is_some_and(|exp| exp <= now_unix)
+                    && slots
+                        .get(*table_entry.get())
+                        .is_some_and(|r| r.expires_at_unix.is_some_and(|exp| exp <= now_unix))
                 {
                     let (idx, vacant) = table_entry.remove();
                     let index = vacant.into_table();
@@ -319,7 +321,9 @@ where
         let slots = &mut self.slots;
         let table_entry = self
             .index
-            .find_entry(hash, |&idx| slots[idx].key.borrow() == key)
+            .find_entry(hash, |&idx| {
+                slots.get(idx).is_some_and(|r| r.key.borrow() == key)
+            })
             .ok()?;
         Some(OccupiedTtlEntry {
             table_entry,
@@ -360,7 +364,7 @@ where
         Q: Hash + Eq + ?Sized,
     {
         let idx = self.find_slot(key)?;
-        Some(&self.slots[idx].value)
+        self.slots.get(idx).map(|r| &r.value)
     }
 
     /// يعيد مرجعًا للقيمة فقط إذا كانت حية عند اللحظة `now_unix` (دائمة أو `expires_at_unix > now_unix`).
@@ -370,7 +374,7 @@ where
         Q: Hash + Eq + ?Sized,
     {
         let idx = self.find_slot(key)?;
-        let entry = &self.slots[idx];
+        let entry = self.slots.get(idx)?;
         match entry.expires_at_unix {
             None => Some(&entry.value),
             Some(exp) if exp > now_unix => Some(&entry.value),
@@ -385,7 +389,7 @@ where
         Q: Hash + Eq + ?Sized,
     {
         let idx = self.find_slot(key)?;
-        Some(&mut self.slots[idx].value)
+        self.slots.get_mut(idx).map(|r| &mut r.value)
     }
 
     /// يعيد مكرّرًا على جميع القيم المخزّنة حاليًا (بغض النظر عن الساعة).
@@ -561,14 +565,10 @@ mod tests {
             .unwrap();
 
         let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            store.evict_soonest_matching(|&v| {
-                if v == 1 {
-                    false
-                } else if v == 2 {
-                    panic!("simulated predicate panic on second entry");
-                } else {
-                    true
-                }
+            store.evict_soonest_matching(|&v| match v {
+                1 => false,
+                2 => panic!("simulated predicate panic on second entry"),
+                _ => true,
             });
         }));
         assert!(panic_res.is_err());

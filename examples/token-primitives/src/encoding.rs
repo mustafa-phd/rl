@@ -3,8 +3,14 @@
 use crate::PrimitiveError;
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use sha2::{Digest, Sha256};
-use stack_buf_primitives::{FixedAscii, HEX_LOWER};
+use stack_buf_primitives::FixedAscii;
 pub use stack_buf_primitives::{hex_digit_value, is_lower_hex_len, is_non_zero_lower_hex};
+
+#[inline]
+const fn lower_hex_nibble(nibble: u8) -> u8 {
+    let n = nibble & 0x0F;
+    if n < 10 { b'0' + n } else { b'a' + (n - 10) }
+}
 
 /// يرمّز شريحة بايتات بترميز `Base64` القياسي المبطَّن (RFC 4648 §4).
 pub fn base64_encode(input: &[u8]) -> String {
@@ -22,13 +28,12 @@ pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, P
         .len()
         .checked_mul(2)
         .ok_or(PrimitiveError::MalformedToken)?;
-    if dst.len() < required {
-        return Err(PrimitiveError::MalformedToken);
-    }
-    let out = &mut dst[..required];
-    for (idx, &b) in bytes.iter().enumerate() {
-        out[idx * 2] = HEX_LOWER[(b >> 4) as usize];
-        out[idx * 2 + 1] = HEX_LOWER[(b & 0x0F) as usize];
+    let out = dst
+        .get_mut(..required)
+        .ok_or(PrimitiveError::MalformedToken)?;
+    for (&b, [hi, lo]) in bytes.iter().zip(out.as_chunks_mut::<2>().0) {
+        *hi = lower_hex_nibble(b >> 4);
+        *lo = lower_hex_nibble(b);
     }
     std::str::from_utf8(out).map_err(|_| PrimitiveError::MalformedToken)
 }
@@ -44,8 +49,8 @@ pub fn try_hex_encode(bytes: &[u8]) -> Result<String, PrimitiveError> {
     out.try_reserve_exact(cap)
         .map_err(|_| PrimitiveError::MalformedToken)?;
     for &b in bytes {
-        out.push(HEX_LOWER[(b >> 4) as usize] as char);
-        out.push(HEX_LOWER[(b & 0x0F) as usize] as char);
+        out.push(lower_hex_nibble(b >> 4) as char);
+        out.push(lower_hex_nibble(b) as char);
     }
     Ok(out)
 }

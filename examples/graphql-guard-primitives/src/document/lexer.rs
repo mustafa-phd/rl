@@ -91,10 +91,13 @@ impl<'a, 'p> LexerState<'a, 'p> {
     fn scan_block_string(&mut self) -> Result<(), GraphQlGuardError> {
         self.idx += 3;
         let mut closed = false;
-        while self.idx < self.bytes.len() {
-            if self.bytes[self.idx..].starts_with(b"\\\"\"\"") {
+        while let Some(rest) = self.bytes.get(self.idx..) {
+            if rest.is_empty() {
+                break;
+            }
+            if rest.starts_with(b"\\\"\"\"") {
                 self.idx += 4;
-            } else if self.bytes[self.idx..].starts_with(b"\"\"\"") {
+            } else if rest.starts_with(b"\"\"\"") {
                 self.idx += 3;
                 closed = true;
                 break;
@@ -112,10 +115,10 @@ impl<'a, 'p> LexerState<'a, 'p> {
     fn scan_string(&mut self) -> Result<(), GraphQlGuardError> {
         self.idx += 1;
         let mut closed = false;
-        while self.idx < self.bytes.len() {
-            if self.bytes[self.idx] == b'\\' {
+        while let Some(&b) = self.bytes.get(self.idx) {
+            if b == b'\\' {
                 self.idx += 2;
-            } else if self.bytes[self.idx] == b'"' {
+            } else if b == b'"' {
                 self.idx += 1;
                 closed = true;
                 break;
@@ -218,13 +221,18 @@ impl<'a, 'p> LexerState<'a, 'p> {
     #[inline]
     fn scan_ident(&mut self) -> Result<(), GraphQlGuardError> {
         let start = self.idx;
-        while self.idx < self.bytes.len()
-            && (self.bytes[self.idx].is_ascii_alphanumeric() || self.bytes[self.idx] == b'_')
+        while self
+            .bytes
+            .get(self.idx)
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_')
         {
             self.idx += 1;
         }
-        let ident = std::str::from_utf8(&self.bytes[start..self.idx])
-            .map_err(|_| GraphQlGuardError::Malformed)?;
+        let raw = self
+            .bytes
+            .get(start..self.idx)
+            .ok_or(GraphQlGuardError::Malformed)?;
+        let ident = std::str::from_utf8(raw).map_err(|_| GraphQlGuardError::Malformed)?;
         if self.policy.introspection() == IntrospectionPolicy::Disabled
             && is_blocked_introspection_field(ident)
         {
@@ -236,12 +244,15 @@ impl<'a, 'p> LexerState<'a, 'p> {
     #[inline]
     fn scan_int(&mut self) -> Result<(), GraphQlGuardError> {
         let start = self.idx;
-        while self.idx < self.bytes.len() && self.bytes[self.idx].is_ascii_digit() {
+        while self.bytes.get(self.idx).is_some_and(u8::is_ascii_digit) {
             self.idx += 1;
         }
         let tok = if self.collect_tokens {
-            let num_str = std::str::from_utf8(&self.bytes[start..self.idx])
-                .map_err(|_| GraphQlGuardError::Malformed)?;
+            let raw = self
+                .bytes
+                .get(start..self.idx)
+                .ok_or(GraphQlGuardError::Malformed)?;
+            let num_str = std::str::from_utf8(raw).map_err(|_| GraphQlGuardError::Malformed)?;
             let val = num_str.parse::<usize>().unwrap_or(usize::MAX);
             Some(GqlToken::Int(val))
         } else {
@@ -269,18 +280,23 @@ pub(super) fn scan_and_tokenize<'a>(
 
     let mut lexer = LexerState::new(query, policy, collect_tokens);
 
-    while lexer.idx < lexer.bytes.len() {
-        match lexer.bytes[lexer.idx] {
+    while let Some(&b) = lexer.bytes.get(lexer.idx) {
+        match b {
             b' ' | b'\t' | b'\r' | b'\n' | b',' => lexer.idx += 1,
             b'#' => {
-                while lexer.idx < lexer.bytes.len()
-                    && lexer.bytes[lexer.idx] != b'\n'
-                    && lexer.bytes[lexer.idx] != b'\r'
+                while lexer
+                    .bytes
+                    .get(lexer.idx)
+                    .is_some_and(|&ch| ch != b'\n' && ch != b'\r')
                 {
                     lexer.idx += 1;
                 }
             }
-            b'"' if lexer.bytes[lexer.idx..].starts_with(b"\"\"\"") => {
+            b'"' if lexer
+                .bytes
+                .get(lexer.idx..)
+                .is_some_and(|rest| rest.starts_with(b"\"\"\"")) =>
+            {
                 lexer.scan_block_string()?;
             }
             b'"' => lexer.scan_string()?,
@@ -301,7 +317,11 @@ pub(super) fn scan_and_tokenize<'a>(
                 lexer.emit(Some(GqlToken::Dollar))?;
                 lexer.idx += 1;
             }
-            b'.' if lexer.bytes[lexer.idx..].starts_with(b"...") => {
+            b'.' if lexer
+                .bytes
+                .get(lexer.idx..)
+                .is_some_and(|rest| rest.starts_with(b"...")) =>
+            {
                 lexer.emit(Some(GqlToken::Spread))?;
                 lexer.idx += 3;
             }

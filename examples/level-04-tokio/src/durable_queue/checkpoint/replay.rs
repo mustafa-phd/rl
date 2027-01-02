@@ -20,7 +20,10 @@ use tokio::time::Instant;
 fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0usize;
     while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
+        let Some(tail) = buf.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(tail) {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -208,11 +211,12 @@ fn read_wal_frame<R: Read>(
 
     let body_start = WAL_FRAME_LEN_BYTES;
     let body_end = body_start + frame_len;
-    let crc_bytes: [u8; 4] = frame_buf[body_end..body_end + WAL_FRAME_CRC_BYTES]
-        .try_into()
-        .map_err(|_| persistence_err("failed reading WAL frame crc32"))?;
+    let crc_bytes: [u8; 4] = frame_buf
+        .get(body_end..body_end + WAL_FRAME_CRC_BYTES)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| persistence_err("failed reading WAL frame crc32"))?;
     let stored_crc = u32::from_le_bytes(crc_bytes);
-    let computed_crc = crc32_ieee(&frame_buf[..body_end]);
+    let computed_crc = crc32_ieee(frame_buf.get(..body_end).unwrap_or_default());
     if stored_crc != computed_crc {
         if has_trailing_bytes(reader, wal_path)? {
             return Err(persistence_err(format!(
@@ -304,7 +308,10 @@ fn replay_wal_file(
                 body_range,
                 frame_end,
             } => {
-                let sequenced = decode_wal_body(&frame_buf[body_range])?;
+                let body = frame_buf
+                    .get(body_range)
+                    .ok_or_else(|| persistence_err("WAL frame body range out of bounds"))?;
+                let sequenced = decode_wal_body(body)?;
                 if sequenced.wal_seq > inner.wal_seq.current() {
                     inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
                     inner.wal_seq.advance_past(sequenced.wal_seq);

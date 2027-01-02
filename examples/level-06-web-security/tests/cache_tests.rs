@@ -1,5 +1,6 @@
 //! اختبارات تطبيع مفتاح التخزين المؤقت وسياسة التسميم/الخداع وحدود الاستعلام والمسار.
 
+#![cfg(test)]
 use level_06_web_security::protocol::{
     CacheError, CacheKeyPolicy, CacheKeyRequest, DEFAULT_MAX_CACHE_PATH_BYTES,
     DEFAULT_MAX_CACHE_QUERY_BYTES, DEFAULT_MAX_CACHE_QUERY_PAIRS, ProxyTrust,

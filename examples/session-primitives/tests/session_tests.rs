@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};

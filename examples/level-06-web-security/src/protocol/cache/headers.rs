@@ -40,7 +40,7 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
     let mut flags = CacheControlFlags::default();
     let mut i = 0;
 
-    while i < bytes.len() && is_http_ows(bytes[i]) {
+    while bytes.get(i).is_some_and(|&b| is_http_ows(b)) {
         i += 1;
     }
 
@@ -50,7 +50,7 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
 
     loop {
         let name_start = i;
-        while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+        while bytes.get(i).is_some_and(|&b| is_valid_http_token_byte(b)) {
             i += 1;
         }
         if i == name_start {
@@ -58,17 +58,17 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
         }
         let name = &raw[name_start..i];
 
-        let has_value = if i < bytes.len() && bytes[i] == b'=' {
+        let has_value = if bytes.get(i) == Some(&b'=') {
             i += 1;
-            if i == bytes.len() {
+            let Some(&first_val) = bytes.get(i) else {
                 return Err(CacheError::CachePolicyViolation);
-            }
+            };
 
-            if bytes[i] == b'"' {
+            if first_val == b'"' {
                 i += 1;
                 let mut closed = false;
-                while i < bytes.len() {
-                    match bytes[i] {
+                while let Some(&b) = bytes.get(i) {
+                    match b {
                         b'\\' => {
                             i += 1;
                             if i >= bytes.len() {
@@ -91,7 +91,7 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
                 }
             } else {
                 let val_start = i;
-                while i < bytes.len() && is_valid_http_token_byte(bytes[i]) {
+                while bytes.get(i).is_some_and(|&b| is_valid_http_token_byte(b)) {
                     i += 1;
                 }
                 if i == val_start {
@@ -123,7 +123,7 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
             flags.has_public_or_max_age = true;
         }
 
-        while i < bytes.len() && is_http_ows(bytes[i]) {
+        while bytes.get(i).is_some_and(|&b| is_http_ows(b)) {
             i += 1;
         }
 
@@ -131,9 +131,9 @@ fn parse_cache_control(raw: &str) -> Result<CacheControlFlags, CacheError> {
             break;
         }
 
-        if bytes[i] == b',' {
+        if bytes.get(i) == Some(&b',') {
             i += 1;
-            while i < bytes.len() && is_http_ows(bytes[i]) {
+            while bytes.get(i).is_some_and(|&b| is_http_ows(b)) {
                 i += 1;
             }
             if i == bytes.len() {

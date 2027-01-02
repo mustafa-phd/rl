@@ -28,7 +28,7 @@ const MAX_QUOTED_KEY_BYTES: usize = 256;
 
 /// يتخطّى المسافات الأفقية (بما فيها مسافات Unicode دون عبور `\n` أو `\r`) لسجلات KV.
 fn skip_horizontal_ws(input: &str, mut idx: usize) -> usize {
-    while let Some(ch) = input[idx..].chars().next() {
+    while let Some(ch) = input.get(idx..).and_then(|s| s.chars().next()) {
         if ch.is_whitespace() && ch != '\n' && ch != '\r' {
             idx += ch.len_utf8();
         } else {
@@ -41,7 +41,10 @@ fn skip_horizontal_ws(input: &str, mut idx: usize) -> usize {
 /// يتخطّى المسافات البيضاء المسموحة في RFC 8259 لـ JSON (`' '`, `'\t'`, `'\n'`, `'\r'`).
 fn skip_json_ws(input: &str, mut idx: usize) -> usize {
     let bytes = input.as_bytes();
-    while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b'\n' | b'\r') {
+    while bytes
+        .get(idx)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
         idx += 1;
     }
     idx
@@ -52,14 +55,17 @@ fn skip_json_ws(input: &str, mut idx: usize) -> usize {
 fn scan_quoted_end_checked(input: &str, start: usize, quote: u8) -> (usize, bool) {
     let bytes = input.as_bytes();
     let mut i = start + 1;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' && i + 1 < bytes.len() {
             // نتقدّم بحرف UTF-8 كامل بعد `\` حتى يبقى المؤشر دائمًا على حدّ حرف صالح.
-            let next_len = input[i + 1..].chars().next().map_or(1, char::len_utf8);
+            let next_len = input
+                .get(i + 1..)
+                .and_then(|s| s.chars().next())
+                .map_or(1, char::len_utf8);
             i += 1 + next_len;
             continue;
         }
-        if bytes[i] == quote {
+        if b == quote {
             return (i + 1, true);
         }
         i += 1;
@@ -80,43 +86,42 @@ fn scan_quoted_end(input: &str, start: usize, quote: u8) -> usize {
 /// يفشل بأمان (Fail-Closed) بإرجاع `input.len()` عند الحاويات غير المغلقة أو المتعارضة أو العميقة جدًا.
 fn scan_json_value_end(input: &str, val_start: usize) -> usize {
     let bytes = input.as_bytes();
-    if val_start >= bytes.len() {
+    let Some(&first) = bytes.get(val_start) else {
         return bytes.len();
-    }
+    };
 
-    match bytes[val_start] {
+    match first {
         b'"' => scan_quoted_end(input, val_start, b'"'),
         b'{' | b'[' => {
             let mut expected_close = [0u8; MAX_JSON_NESTING_DEPTH];
             let mut depth = 0usize;
             let mut i = val_start;
 
-            while i < bytes.len() {
-                match bytes[i] {
-                    b'"' => {
-                        i = scan_quoted_end(input, i, b'"');
-                    }
+            while let Some(&b) = bytes.get(i) {
+                match b {
+                    b'"' => i = scan_quoted_end(input, i, b'"'),
                     b'{' | b'[' => {
-                        if depth == MAX_JSON_NESTING_DEPTH {
+                        let Some(slot) = expected_close.get_mut(depth) else {
                             return bytes.len();
-                        }
-                        expected_close[depth] = if bytes[i] == b'{' { b'}' } else { b']' };
+                        };
+                        *slot = if b == b'{' { b'}' } else { b']' };
                         depth += 1;
                         i += 1;
                     }
                     b'}' | b']' => {
-                        if depth == 0 || expected_close[depth - 1] != bytes[i] {
+                        let Some(prev_depth) = depth.checked_sub(1) else {
+                            return bytes.len();
+                        };
+                        if expected_close.get(prev_depth) != Some(&b) {
                             return bytes.len();
                         }
-                        depth -= 1;
+                        depth = prev_depth;
                         i += 1;
                         if depth == 0 {
                             return i;
                         }
                     }
-                    _ => {
-                        i += 1;
-                    }
+                    _ => i += 1,
                 }
             }
 
@@ -143,15 +148,18 @@ fn match_auth_scheme(input: &str, pos: usize) -> Option<(AuthScheme, usize)> {
         ("Token", AuthScheme::SingleToken),
         ("Digest", AuthScheme::Digest),
     ];
-    let rest = &input[pos..];
+    let rest = input.get(pos..)?;
     for &(scheme, kind) in SCHEMES {
         if rest.len() > scheme.len()
-            && rest.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+            && rest
+                .as_bytes()
+                .get(..scheme.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
         {
             let after_scheme = pos + scheme.len();
             let after_ws = skip_horizontal_ws(input, after_scheme);
             if after_ws > after_scheme && after_ws < input.len() {
-                let next_ch = input[after_ws..].chars().next()?;
+                let next_ch = input.get(after_ws..)?.chars().next()?;
                 if !matches!(
                     next_ch,
                     '\n' | '\r' | '=' | ':' | ';' | '&' | ')' | ']' | '}' | ','
@@ -170,7 +178,7 @@ fn match_auth_scheme(input: &str, pos: usize) -> Option<(AuthScheme, usize)> {
 fn scan_digest_param(input: &str, start: usize) -> Option<(usize, bool)> {
     let bytes = input.as_bytes();
     let mut i = start;
-    while i < bytes.len() && is_key_byte(bytes[i]) {
+    while bytes.get(i).is_some_and(|&b| is_key_byte(b)) {
         i += 1;
     }
     if i == start {
@@ -178,28 +186,29 @@ fn scan_digest_param(input: &str, start: usize) -> Option<(usize, bool)> {
     }
 
     let eq_pos = skip_horizontal_ws(input, i);
-    if eq_pos >= bytes.len() || bytes[eq_pos] != b'=' {
+    if bytes.get(eq_pos) != Some(&b'=') {
         return None;
     }
 
     let val_start = skip_horizontal_ws(input, eq_pos + 1);
-    if val_start >= bytes.len()
-        || matches!(
-            bytes[val_start],
-            b'\n' | b'\r' | b';' | b'&' | b')' | b']' | b'}' | b','
-        )
-    {
+    let Some(&val_byte) = bytes.get(val_start) else {
+        return Some((val_start, false));
+    };
+    if matches!(
+        val_byte,
+        b'\n' | b'\r' | b';' | b'&' | b')' | b']' | b'}' | b','
+    ) {
         return Some((val_start, false));
     }
 
-    if matches!(bytes[val_start], b'"' | b'\'') {
-        let (end, closed) = scan_quoted_end_checked(input, val_start, bytes[val_start]);
+    if matches!(val_byte, b'"' | b'\'') {
+        let (end, closed) = scan_quoted_end_checked(input, val_start, val_byte);
         return Some((end, !closed));
     }
 
     // قيمة غير مقتبسة داخل معامل Digest (مثل `algorithm=SHA-256` أو `nc=00000001` أو `qop=auth`).
     let mut cur = val_start;
-    for (rel, ch) in input[val_start..].char_indices() {
+    for (rel, ch) in input.get(val_start..)?.char_indices() {
         if ch.is_whitespace() || matches!(ch, ',' | ';' | '&' | ')' | ']' | '}' | '"' | '\'') {
             return Some((val_start + rel, false));
         }
@@ -220,7 +229,7 @@ fn scan_digest_params_end(input: &str, start: usize) -> Option<usize> {
 
     loop {
         let after_ws = skip_horizontal_ws(input, end);
-        if after_ws >= bytes.len() || bytes[after_ws] != b',' {
+        if bytes.get(after_ws) != Some(&b',') {
             break;
         }
         let next_start = skip_horizontal_ws(input, after_ws + 1);
@@ -245,26 +254,14 @@ fn scan_auth_credential(
     scheme: AuthScheme,
     cred_start: usize,
 ) -> (usize, &'static str) {
-    let bytes = input.as_bytes();
-    if cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'') {
-        let vq = bytes[cred_start];
-        let end = scan_quoted_end(input, cred_start, vq);
-        let rep = if vq == b'"' {
-            "\"[REDACTED]\""
-        } else {
-            "'[REDACTED]'"
-        };
-        (end, rep)
-    } else if scheme == AuthScheme::Digest {
+    if scheme == AuthScheme::Digest
+        && !matches!(input.as_bytes().get(cred_start), Some(b'"' | b'\''))
+    {
         let end = scan_digest_params_end(input, cred_start)
             .unwrap_or_else(|| scan_unquoted_value_end(input, cred_start, false));
-        (end, "[REDACTED]")
-    } else {
-        (
-            scan_unquoted_value_end(input, cred_start, false),
-            "[REDACTED]",
-        )
+        return (end, "[REDACTED]");
     }
+    scan_quoted_or_unquoted_value(input, cred_start)
 }
 
 /// يمسح نهاية قيمة غير مقتبسة.
@@ -274,7 +271,10 @@ fn scan_auth_credential(
 ///   ولا تُوقف القيمة إلا عند الفاصلة المتبوعة بمسافة بيضاء (مثل `token: val, region=eu`) أو عند
 ///   المسافات البيضاء أو فواصل الحاويات (`;`, `&`, `)`, `]`, `}`, `"`, `'`).
 fn scan_unquoted_value_end(input: &str, val_start: usize, is_json_context: bool) -> usize {
-    for (rel, ch) in input[val_start..].char_indices() {
+    let Some(tail) = input.get(val_start..) else {
+        return input.len();
+    };
+    for (rel, ch) in tail.char_indices() {
         let abs = val_start + rel;
         if ch.is_whitespace() || matches!(ch, ';' | '&' | ')' | ']' | '}' | '"' | '\'') {
             return abs;
@@ -283,10 +283,9 @@ fn scan_unquoted_value_end(input: &str, val_start: usize, is_json_context: bool)
             if is_json_context {
                 return abs;
             }
-            let after_comma = abs + 1;
-            if input[after_comma..]
-                .chars()
-                .next()
+            if input
+                .get(abs + 1..)
+                .and_then(|s| s.chars().next())
                 .is_some_and(char::is_whitespace)
             {
                 return abs;
@@ -325,7 +324,11 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
                     *truncated = true;
                     s.floor_char_boundary(rem)
                 };
-                out[*len..*len + fit].copy_from_slice(&s.as_bytes()[..fit]);
+                if let (Some(dst), Some(src)) =
+                    (out.get_mut(*len..*len + fit), s.as_bytes().get(..fit))
+                {
+                    dst.copy_from_slice(src);
+                }
                 *len += fit;
             }
         }
@@ -333,14 +336,18 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
 
     #[inline]
     fn emit(&mut self, copy_until: usize, val_end: usize, replacement: &str) {
-        self.push_str(&self.input[self.last_copied..copy_until]);
+        if let Some(chunk) = self.input.get(self.last_copied..copy_until) {
+            self.push_str(chunk);
+        }
         self.push_str(replacement);
         self.last_copied = val_end;
     }
 
     #[inline]
     fn emit_compact_sep(&mut self, key_end: usize, sep: u8, val_end: usize, replacement: &str) {
-        self.push_str(&self.input[self.last_copied..key_end]);
+        if let Some(chunk) = self.input.get(self.last_copied..key_end) {
+            self.push_str(chunk);
+        }
         let mut sep_buf = [0u8; 4];
         self.push_str((sep as char).encode_utf8(&mut sep_buf));
         self.push_str(replacement);
@@ -351,7 +358,9 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
     fn finish_cow(self) -> Cow<'a, str> {
         match self.target {
             RedactionTarget::Heap(Some(mut buf)) => {
-                buf.push_str(&self.input[self.last_copied..]);
+                if let Some(tail) = self.input.get(self.last_copied..) {
+                    buf.push_str(tail);
+                }
                 Cow::Owned(buf)
             }
             _ => Cow::Borrowed(self.input),
@@ -360,9 +369,14 @@ impl<'a, 'out> RedactionWriter<'a, 'out> {
 
     #[inline]
     fn finish_stack(mut self) -> &'out str {
-        self.push_str(&self.input[self.last_copied..]);
+        if let Some(tail) = self.input.get(self.last_copied..) {
+            self.push_str(tail);
+        }
         match self.target {
-            RedactionTarget::Stack(out, len, _) => core::str::from_utf8(&out[..len]).unwrap_or(""),
+            RedactionTarget::Stack(out, len, _) => out
+                .get(..len)
+                .and_then(|s| core::str::from_utf8(s).ok())
+                .unwrap_or(""),
             RedactionTarget::Heap(_) => "",
         }
     }
@@ -399,21 +413,13 @@ impl LinearQuoteScanner {
 
 #[inline]
 fn scan_quoted_or_unquoted_value(input: &str, val_start: usize) -> (usize, &'static str) {
-    let bytes = input.as_bytes();
-    if val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'') {
-        let vq = bytes[val_start];
-        let end = scan_quoted_end(input, val_start, vq);
-        let rep = if vq == b'"' {
-            "\"[REDACTED]\""
-        } else {
-            "'[REDACTED]'"
-        };
-        (end, rep)
-    } else {
-        (
+    match input.as_bytes().get(val_start) {
+        Some(&b'"') => (scan_quoted_end(input, val_start, b'"'), "\"[REDACTED]\""),
+        Some(&b'\'') => (scan_quoted_end(input, val_start, b'\''), "'[REDACTED]'"),
+        _ => (
             scan_unquoted_value_end(input, val_start, false),
             "[REDACTED]",
-        )
+        ),
     }
 }
 
@@ -426,12 +432,12 @@ fn try_redact_quoted_key(
     writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
     let bytes = input.as_bytes();
-    let quote = bytes[idx];
+    let &quote = bytes.get(idx)?;
     let key_token_end = quote_scanner.scan_quoted_key_end(input, idx, quote)?;
-    let inner_key = &input[idx + 1..key_token_end - 1];
+    let inner_key = input.get(idx + 1..key_token_end.checked_sub(1)?)?;
     let sep_pos = if quote == b'"' {
         let json_sep = skip_json_ws(input, key_token_end);
-        if json_sep < bytes.len() && bytes[json_sep] == b':' {
+        if bytes.get(json_sep) == Some(&b':') {
             json_sep
         } else {
             skip_horizontal_ws(input, key_token_end)
@@ -440,18 +446,15 @@ fn try_redact_quoted_key(
         skip_horizontal_ws(input, key_token_end)
     };
 
-    if sep_pos >= bytes.len()
-        || !matches!(bytes[sep_pos], b':' | b'=')
-        || !is_sensitive_key(inner_key)
-    {
+    let &sep_byte = bytes.get(sep_pos)?;
+    if !matches!(sep_byte, b':' | b'=') || !is_sensitive_key(inner_key) {
         return None;
     }
 
-    let is_json = quote == b'"' && bytes[sep_pos] == b':';
-    let val_start = if is_json {
-        skip_json_ws(input, sep_pos + 1)
-    } else {
-        skip_horizontal_ws(input, sep_pos + 1)
+    let is_json = quote == b'"' && sep_byte == b':';
+    let val_start = match is_json {
+        true => skip_json_ws(input, sep_pos + 1),
+        false => skip_horizontal_ws(input, sep_pos + 1),
     };
     let (val_end, replacement) = if is_json {
         (scan_json_value_end(input, val_start), "\"[REDACTED]\"")
@@ -470,9 +473,8 @@ fn try_redact_standalone_auth(
     key_start: usize,
     writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
-    let bytes = input.as_bytes();
     let (scheme, cred_start) = match_auth_scheme(input, key_start)?;
-    let is_quoted_cred = cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'');
+    let is_quoted_cred = matches!(input.as_bytes().get(cred_start), Some(b'"' | b'\''));
     let is_digest_params =
         scheme == AuthScheme::Digest && scan_digest_param(input, cred_start).is_some();
     if !(key.eq_ignore_ascii_case("bearer") || is_quoted_cred || is_digest_params) {
@@ -490,9 +492,9 @@ fn try_redact_unquoted_key(
     key_end: usize,
     writer: &mut RedactionWriter<'_, '_>,
 ) -> Option<usize> {
-    let bytes = input.as_bytes();
     let sep_pos = skip_horizontal_ws(input, key_end);
-    if sep_pos >= bytes.len() || !matches!(bytes[sep_pos], b'=' | b':') {
+    let &sep_byte = input.as_bytes().get(sep_pos)?;
+    if !matches!(sep_byte, b'=' | b':') {
         return None;
     }
     let val_start = skip_horizontal_ws(input, sep_pos + 1);
@@ -502,14 +504,14 @@ fn try_redact_unquoted_key(
         return Some(cred_end);
     }
 
-    let copy_until = if bytes[sep_pos] == b':' && val_start > sep_pos + 1 {
+    let copy_until = if sep_byte == b':' && val_start > sep_pos + 1 {
         val_start
     } else {
         sep_pos + 1
     };
     let (val_end, replacement) = scan_quoted_or_unquoted_value(input, val_start);
     if copy_until == sep_pos + 1 && sep_pos > key_end {
-        writer.emit_compact_sep(key_end, bytes[sep_pos], val_end, replacement);
+        writer.emit_compact_sep(key_end, sep_byte, val_end, replacement);
     } else {
         writer.emit(copy_until, val_end, replacement);
     }
@@ -521,9 +523,7 @@ fn scan_and_redact(input: &str, writer: &mut RedactionWriter<'_, '_>) {
     let mut idx = 0usize;
     let mut quote_scanner = LinearQuoteScanner::default();
 
-    while idx < bytes.len() {
-        let b = bytes[idx];
-
+    while let Some(&b) = bytes.get(idx) {
         if b == b'"' || b == b'\'' {
             if let Some(next_idx) = try_redact_quoted_key(input, idx, &mut quote_scanner, writer) {
                 idx = next_idx;
@@ -536,25 +536,27 @@ fn scan_and_redact(input: &str, writer: &mut RedactionWriter<'_, '_>) {
 
         if is_key_byte(b) {
             let key_start = idx;
-            while idx < bytes.len() && is_key_byte(bytes[idx]) {
+            while bytes.get(idx).is_some_and(|&byte| is_key_byte(byte)) {
                 idx += 1;
             }
             let key_end = idx;
-            let key = &input[key_start..key_end];
-
-            if let Some(next_idx) = try_redact_standalone_auth(input, key, key_start, writer) {
-                idx = next_idx;
-            } else if is_sensitive_key(key)
-                && let Some(next_idx) = try_redact_unquoted_key(input, key_end, writer)
-            {
-                idx = next_idx;
+            if let Some(key) = input.get(key_start..key_end) {
+                if let Some(next_idx) = try_redact_standalone_auth(input, key, key_start, writer) {
+                    idx = next_idx;
+                } else if is_sensitive_key(key)
+                    && let Some(next_idx) = try_redact_unquoted_key(input, key_end, writer)
+                {
+                    idx = next_idx;
+                }
             }
             continue;
         }
 
         // تخطّي آمن لحرف UTF-8 كامل
-        let ch_len = input[idx..].chars().next().map_or(1, char::len_utf8);
-        idx += ch_len;
+        idx += input
+            .get(idx..)
+            .and_then(|s| s.chars().next())
+            .map_or(1, char::len_utf8);
     }
 }
 

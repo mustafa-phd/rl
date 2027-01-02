@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use checksum_primitives::{Crc32Ieee, crc32_ieee};

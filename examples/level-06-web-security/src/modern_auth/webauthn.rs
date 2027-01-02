@@ -444,17 +444,14 @@ impl WebAuthnVerifier {
         }
 
         // 3. فك وربط authenticatorData (rpIdHash, flags, signCount)
-        if input.authenticator_data.len() < 37 {
-            return Err(WebAuthnError::MalformedAuthenticatorData);
-        }
-        let auth_rp_id_hash = &input.authenticator_data[0..32];
-        let auth_flags = input.authenticator_data[32];
-        let auth_sign_count = u32::from_be_bytes([
-            input.authenticator_data[33],
-            input.authenticator_data[34],
-            input.authenticator_data[35],
-            input.authenticator_data[36],
-        ]);
+        let (auth_rp_id_hash, rest) = input
+            .authenticator_data
+            .split_first_chunk::<32>()
+            .ok_or(WebAuthnError::MalformedAuthenticatorData)?;
+        let (&[auth_flags, c0, c1, c2, c3], _) = rest
+            .split_first_chunk::<5>()
+            .ok_or(WebAuthnError::MalformedAuthenticatorData)?;
+        let auth_sign_count = u32::from_be_bytes([c0, c1, c2, c3]);
 
         if !bool::from(auth_rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes()))
             || !bool::from(input.rp_id_hash.ct_eq(self.expected_rp_id_hash.as_bytes()))
@@ -498,14 +495,13 @@ impl WebAuthnVerifier {
         let signature = Signature::from_bytes(input.signature);
         let auth_len = input.authenticator_data.len();
         let total_len = auth_len.saturating_add(client_data_hash.len());
-        if total_len <= STACK_SIGNED_PAYLOAD_CAPACITY {
-            let mut stack_buf = [0u8; STACK_SIGNED_PAYLOAD_CAPACITY];
-            stack_buf[..auth_len].copy_from_slice(input.authenticator_data);
-            stack_buf[auth_len..total_len].copy_from_slice(&client_data_hash);
-            stored
-                .verifying_key()
-                .verify_strict(&stack_buf[..total_len], &signature)
-                .map_err(|_| WebAuthnError::InvalidSignature)?;
+        let mut stack_buf = [0u8; STACK_SIGNED_PAYLOAD_CAPACITY];
+        if let Some((prefix, _)) = stack_buf.split_at_mut_checked(total_len)
+            && let Some((auth_dst, hash_dst)) = prefix.split_at_mut_checked(auth_len)
+        {
+            auth_dst.copy_from_slice(input.authenticator_data);
+            hash_dst.copy_from_slice(&client_data_hash);
+            stored.verifying_key().verify_strict(prefix, &signature)
         } else {
             let mut signed_payload = Vec::with_capacity(total_len);
             signed_payload.extend_from_slice(input.authenticator_data);
@@ -513,8 +509,8 @@ impl WebAuthnVerifier {
             stored
                 .verifying_key()
                 .verify_strict(&signed_payload, &signature)
-                .map_err(|_| WebAuthnError::InvalidSignature)?;
         }
+        .map_err(|_| WebAuthnError::InvalidSignature)?;
 
         // 7. كشف الاستنساخ عبر signCount وفق مواصفة W3C WebAuthn (§7.2 خطوة 21):
         //    المصادِقات التي لا تطبّق عدّاد توقيع (بما فيها DeviceBound وSynced) ترسل 0 دائمًا (0 -> 0 صالحة)،

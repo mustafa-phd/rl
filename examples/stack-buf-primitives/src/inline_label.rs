@@ -37,7 +37,9 @@ impl InlineLabel {
         } else {
             (s.floor_char_boundary(INLINE_LABEL_CAP), true)
         };
-        buf[..copy_len].copy_from_slice(&s.as_bytes()[..copy_len]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..copy_len), s.as_bytes().get(..copy_len)) {
+            dst.copy_from_slice(src);
+        }
         Self {
             buf,
             len: copy_len as u8,
@@ -50,7 +52,9 @@ impl InlineLabel {
     #[inline]
     pub fn from_ascii_lowercase_trunc(s: &str) -> Self {
         let mut label = Self::from_str_trunc(s);
-        label.buf[..label.len as usize].make_ascii_lowercase();
+        if let Some(active) = label.buf.get_mut(..label.len as usize) {
+            active.make_ascii_lowercase();
+        }
         label
     }
 
@@ -68,14 +72,21 @@ impl InlineLabel {
             truncated = true;
             prefix.floor_char_boundary(INLINE_LABEL_CAP)
         };
-        buf[..prefix_fit].copy_from_slice(&prefix.as_bytes()[..prefix_fit]);
+        if let (Some(dst), Some(src)) = (
+            buf.get_mut(..prefix_fit),
+            prefix.as_bytes().get(..prefix_fit),
+        ) {
+            dst.copy_from_slice(src);
+        }
         pos += prefix_fit;
 
         if !truncated {
             let mut sep_bytes = [0u8; 4];
             let sep_str = sep.encode_utf8(&mut sep_bytes);
             if pos + sep_str.len() <= INLINE_LABEL_CAP {
-                buf[pos..pos + sep_str.len()].copy_from_slice(sep_str.as_bytes());
+                if let Some(dst) = buf.get_mut(pos..pos + sep_str.len()) {
+                    dst.copy_from_slice(sep_str.as_bytes());
+                }
                 pos += sep_str.len();
 
                 let rem = INLINE_LABEL_CAP - pos;
@@ -85,7 +96,12 @@ impl InlineLabel {
                     truncated = true;
                     suffix.floor_char_boundary(rem)
                 };
-                buf[pos..pos + suffix_fit].copy_from_slice(&suffix.as_bytes()[..suffix_fit]);
+                if let (Some(dst), Some(src)) = (
+                    buf.get_mut(pos..pos + suffix_fit),
+                    suffix.as_bytes().get(..suffix_fit),
+                ) {
+                    dst.copy_from_slice(src);
+                }
                 pos += suffix_fit;
             } else {
                 truncated = true;
@@ -111,7 +127,9 @@ impl InlineLabel {
             if idx > 0 && !sep.is_empty() {
                 let rem = INLINE_LABEL_CAP - pos;
                 if sep.len() <= rem {
-                    buf[pos..pos + sep.len()].copy_from_slice(sep.as_bytes());
+                    if let Some(dst) = buf.get_mut(pos..pos + sep.len()) {
+                        dst.copy_from_slice(sep.as_bytes());
+                    }
                     pos += sep.len();
                 } else {
                     truncated = true;
@@ -121,11 +139,17 @@ impl InlineLabel {
             let s = part.as_ref();
             let rem = INLINE_LABEL_CAP - pos;
             if s.len() <= rem {
-                buf[pos..pos + s.len()].copy_from_slice(s.as_bytes());
+                if let Some(dst) = buf.get_mut(pos..pos + s.len()) {
+                    dst.copy_from_slice(s.as_bytes());
+                }
                 pos += s.len();
             } else {
                 let fit = s.floor_char_boundary(rem);
-                buf[pos..pos + fit].copy_from_slice(&s.as_bytes()[..fit]);
+                if let (Some(dst), Some(src)) =
+                    (buf.get_mut(pos..pos + fit), s.as_bytes().get(..fit))
+                {
+                    dst.copy_from_slice(src);
+                }
                 pos += fit;
                 truncated = true;
                 break;
@@ -142,7 +166,10 @@ impl InlineLabel {
     /// يعيد الشريحة النصية المخزَّنة داخل المخزن المضمَّن.
     #[inline]
     pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
+        self.buf
+            .get(..self.len as usize)
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 
     /// يعيد `true` إذا تم قصّ النص الأصلي ليتناسب مع السعة المضمَّنة (48 بايت).

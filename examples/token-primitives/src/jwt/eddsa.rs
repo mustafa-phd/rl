@@ -70,7 +70,10 @@ impl KeyUrlProvenance {
                     return Err(JwtError::UntrustedKeyUrl);
                 }
                 let mut buf = [0u8; MAX_DNS_NAME_LEN];
-                buf[..bytes.len()].copy_from_slice(bytes);
+                let Some(dst) = buf.get_mut(..bytes.len()) else {
+                    return Err(JwtError::UntrustedKeyUrl);
+                };
+                dst.copy_from_slice(bytes);
                 KeyUrlHost::Dns {
                     buf,
                     len: bytes.len() as u8,
@@ -89,9 +92,9 @@ impl KeyUrlProvenance {
         allowed_hosts.iter().any(|allowed| {
             allowed.port() == self.port
                 && match (&self.host, allowed.host()) {
-                    (KeyUrlHost::Dns { buf, len }, AuthorityHost::DnsName(dns)) => {
-                        buf[..usize::from(*len)].eq_ignore_ascii_case(dns.as_str().as_bytes())
-                    }
+                    (KeyUrlHost::Dns { buf, len }, AuthorityHost::DnsName(dns)) => buf
+                        .get(..usize::from(*len))
+                        .is_some_and(|s| s.eq_ignore_ascii_case(dns.as_str().as_bytes())),
                     (KeyUrlHost::Ipv4(a), AuthorityHost::Ipv4(b)) => *a == b,
                     (KeyUrlHost::Ipv6(a), AuthorityHost::Ipv6(b)) => *a == b,
                     _ => false,
@@ -184,7 +187,15 @@ impl<'a> ValidatedJwtHeader<'a> {
                     actual: Some(InlineLabel::from_str_trunc(typ)),
                 });
             }
-            typ_buf[..bytes.len()].copy_from_slice(bytes);
+            let Some(dst) = typ_buf.get_mut(..bytes.len()) else {
+                return Err(JwtError::InvalidTokenType {
+                    expected: InlineLabel::from_str_trunc(
+                        policy.expected_typ().unwrap_or("valid RFC 7515/9068 typ"),
+                    ),
+                    actual: Some(InlineLabel::from_str_trunc(typ)),
+                });
+            };
+            dst.copy_from_slice(bytes);
             bytes.len() as u8
         } else {
             0
@@ -193,10 +204,10 @@ impl<'a> ValidatedJwtHeader<'a> {
         let mut kid_buf = [0u8; 128];
         let kid_len = if let Some(kid) = header.kid() {
             let bytes = kid.as_bytes();
-            if bytes.len() > kid_buf.len() {
+            let Some(dst) = kid_buf.get_mut(..bytes.len()) else {
                 return Err(JwtError::UnsafeKid);
-            }
-            kid_buf[..bytes.len()].copy_from_slice(bytes);
+            };
+            dst.copy_from_slice(bytes);
             bytes.len() as u8
         } else {
             0
@@ -240,7 +251,9 @@ impl<'a> ValidatedJwtHeader<'a> {
         if self.typ_len == 0 {
             None
         } else {
-            std::str::from_utf8(&self.typ_buf[..usize::from(self.typ_len)]).ok()
+            self.typ_buf
+                .get(..usize::from(self.typ_len))
+                .and_then(|b| std::str::from_utf8(b).ok())
         }
     }
 
@@ -249,7 +262,9 @@ impl<'a> ValidatedJwtHeader<'a> {
         if self.kid_len == 0 {
             None
         } else {
-            std::str::from_utf8(&self.kid_buf[..usize::from(self.kid_len)]).ok()
+            self.kid_buf
+                .get(..usize::from(self.kid_len))
+                .and_then(|b| std::str::from_utf8(b).ok())
         }
     }
 }

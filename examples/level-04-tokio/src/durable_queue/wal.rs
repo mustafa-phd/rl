@@ -204,10 +204,10 @@ impl<'a> BinaryReader<'a> {
             .pos
             .checked_add(len)
             .ok_or_else(|| persistence_err("binary payload length overflow"))?;
-        if end > self.bytes.len() {
-            return Err(persistence_err("unexpected EOF while decoding payload"));
-        }
-        let slice = &self.bytes[self.pos..end];
+        let slice = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or_else(|| persistence_err("unexpected EOF while decoding payload"))?;
         self.pos = end;
         Ok(slice)
     }
@@ -366,8 +366,14 @@ pub(super) fn encode_wal_frames<'a>(
         }
         let frame_len =
             u32::try_from(body_len).map_err(|_| persistence_err("WAL frame length exceeds u32"))?;
-        out[frame_start..body_start].copy_from_slice(&frame_len.to_le_bytes());
-        let crc = crc32_ieee(&out[frame_start..]);
+        let header_dst = out
+            .get_mut(frame_start..body_start)
+            .ok_or_else(|| persistence_err("WAL frame header range out of bounds"))?;
+        header_dst.copy_from_slice(&frame_len.to_le_bytes());
+        let frame_slice = out
+            .get(frame_start..)
+            .ok_or_else(|| persistence_err("WAL frame slice out of bounds"))?;
+        let crc = crc32_ieee(frame_slice);
         out.extend_from_slice(&crc.to_le_bytes());
     }
     Ok(out)

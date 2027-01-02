@@ -9,7 +9,9 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(77, 5, faults).expect("valid cluster");
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
 
     let leader = cluster.current_leader().expect("initial leader");
     let stable_term = cluster.node(leader).unwrap().current_term();
@@ -23,11 +25,15 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
         .collect();
 
     assert!(cluster.submit_command("steady-1").is_some());
-    cluster.run_ticks(30);
+    cluster
+        .try_run_ticks(30)
+        .expect("raft invariants must hold");
 
     // عزل تابع واحد لمدة تتجاوز عدة مهل انتخابية
     cluster.partition(&[isolated_follower], &healthy_majority);
-    cluster.run_ticks(120);
+    cluster
+        .try_run_ticks(120)
+        .expect("raft invariants must hold");
 
     // التابع المعزول يدخل Role::PreCandidate ولا يرفع دورته current_term إطلاقًا
     let isolated = cluster.node(isolated_follower).unwrap();
@@ -46,7 +52,9 @@ fn prevote_prevents_partitioned_follower_from_disrupting_healthy_leader() {
 
     // التئام الانقسام: الأقران يرفضون PreVoteRequest لأن القائد حي ضمن ELECTION_TIMEOUT_MIN
     cluster.heal_partitions();
-    cluster.run_ticks(60);
+    cluster
+        .try_run_ticks(60)
+        .expect("raft invariants must hold");
 
     assert_eq!(
         cluster.current_leader(),
@@ -75,7 +83,9 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
         max_delay: 3,
     };
     let mut cluster = SimCluster::try_new(909, 5, faults).expect("valid cluster");
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
 
     let leader = cluster.current_leader().expect("initial leader");
     let lagging_follower = (0..5)
@@ -91,7 +101,9 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
     cluster.partition(&[lagging_follower], &majority);
     for i in 1..=6 {
         assert!(cluster.submit_command(format!("snap-cmd-{i}")).is_some());
-        cluster.run_ticks(20);
+        cluster
+            .try_run_ticks(20)
+            .expect("raft invariants must hold");
     }
 
     let compact_target = cluster.node(leader).unwrap().last_applied();
@@ -114,11 +126,15 @@ fn install_snapshot_catches_up_partitioned_follower_after_compaction() {
 
     // كتابة أمر إضافي بعد الضغط لاختبار مزيج InstallSnapshot ثم AppendEntries
     assert!(cluster.submit_command("after-snapshot").is_some());
-    cluster.run_ticks(30);
+    cluster
+        .try_run_ticks(30)
+        .expect("raft invariants must hold");
 
     // التئام الانقسام: القائد يرسل InstallSnapshot لأن next_index <= snapshot_index
     cluster.heal_partitions();
-    cluster.run_ticks(120);
+    cluster
+        .try_run_ticks(120)
+        .expect("raft invariants must hold");
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");
@@ -315,7 +331,9 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
 
     let run_scenario = |seed: u64| {
         let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
-        cluster.run_ticks(110);
+        cluster
+            .try_run_ticks(110)
+            .expect("raft invariants must hold");
 
         let leader = cluster
             .current_leader()
@@ -329,7 +347,9 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
         cluster.partition(&[lagging], &majority);
         for i in 1..=5 {
             let _ = cluster.submit_command(format!("seed-{seed}-op-{i}"));
-            cluster.run_ticks(20);
+            cluster
+                .try_run_ticks(20)
+                .expect("raft invariants must hold");
         }
 
         if let Some(active_leader) = cluster.current_leader() {
@@ -338,11 +358,15 @@ fn multi_seed_compaction_and_install_snapshot_preserve_invariants_and_determinis
                 assert!(cluster.compact_node_log(active_leader, compact_at));
             }
             let _ = cluster.submit_command(format!("seed-{seed}-post-compact"));
-            cluster.run_ticks(25);
+            cluster
+                .try_run_ticks(25)
+                .expect("raft invariants must hold");
         }
 
         cluster.heal_partitions();
-        cluster.run_ticks(110);
+        cluster
+            .try_run_ticks(110)
+            .expect("raft invariants must hold");
         cluster
             .verify_invariants()
             .expect("cluster invariants must hold");

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(unused_imports)]
 #![forbid(unsafe_code)]
 

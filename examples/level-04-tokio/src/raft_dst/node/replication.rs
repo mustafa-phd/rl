@@ -29,7 +29,9 @@ impl RaftNode {
             [const { None }; NodeSet::MAX_NODES];
         let mut suffix_cache_len = 0usize;
         for &peer in &self.peers {
-            let next_idx = leader.next_index[peer.get()];
+            let Some(&next_idx) = leader.next_index.get(peer.get()) else {
+                continue;
+            };
             if next_idx <= self.snapshot_index {
                 net.send(
                     self.id,
@@ -47,7 +49,9 @@ impl RaftNode {
             let prev_log_index = next_idx.saturating_sub(1);
             let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
             let entries = if next_idx <= self.last_log_index() {
-                if let Some((_, cached)) = suffix_cache[..suffix_cache_len]
+                if let Some((_, cached)) = suffix_cache
+                    .get(..suffix_cache_len)
+                    .unwrap_or_default()
                     .iter()
                     .flatten()
                     .find(|(idx, _)| *idx == next_idx)
@@ -57,8 +61,8 @@ impl RaftNode {
                     let start = next_idx - self.snapshot_index - 1;
                     let suffix: Arc<[LogEntry]> =
                         self.log.range(start..).map(LogEntry::share).collect();
-                    if suffix_cache_len < suffix_cache.len() {
-                        suffix_cache[suffix_cache_len] = Some((next_idx, Arc::clone(&suffix)));
+                    if let Some(slot) = suffix_cache.get_mut(suffix_cache_len) {
+                        *slot = Some((next_idx, Arc::clone(&suffix)));
                         suffix_cache_len += 1;
                     }
                     suffix
@@ -120,7 +124,12 @@ impl RaftNode {
             let replicated = 1 + self
                 .peers
                 .iter()
-                .filter(|&&peer| leader.match_index[peer.get()] >= idx)
+                .filter(|&&peer| {
+                    leader
+                        .match_index
+                        .get(peer.get())
+                        .is_some_and(|&m| m >= idx)
+                })
                 .count();
             if replicated >= quorum {
                 new_commit = Some(idx);
@@ -298,9 +307,14 @@ impl RaftNode {
         let RoleState::Leader(ref mut leader) = self.role_state else {
             return false;
         };
-        let new_match = leader.match_index[from.get()].max(match_index);
-        leader.match_index[from.get()] = new_match;
-        leader.next_index[from.get()] = new_match + 1;
+        let Some(match_slot) = leader.match_index.get_mut(from.get()) else {
+            return false;
+        };
+        let new_match = (*match_slot).max(match_index);
+        *match_slot = new_match;
+        if let Some(next_slot) = leader.next_index.get_mut(from.get()) {
+            *next_slot = new_match + 1;
+        }
         self.advance_leader_commit(ctx.clock, ctx.trace);
         true
     }
@@ -335,7 +349,10 @@ impl RaftNode {
                 return;
             }
             let snap_offset = self.snapshot_index - prev_log_index - 1;
-            if entries[snap_offset].term != self.snapshot_term {
+            if entries
+                .get(snap_offset)
+                .is_none_or(|entry| entry.term != self.snapshot_term)
+            {
                 self.send_append_entries_reply(from, false, 0, read_round, ctx.net);
                 return;
             }
@@ -357,7 +374,7 @@ impl RaftNode {
                 }
                 self.log.truncate(local_idx);
             }
-            let tail = &entries[offset..];
+            let tail = entries.get(offset..).unwrap_or_default();
             self.log.reserve(tail.len());
             self.log.extend(tail.iter().map(LogEntry::share));
             break;
@@ -407,9 +424,13 @@ impl RaftNode {
                     leader.read_confirmed_round = leader.read_confirmed_round.max(read_round);
                 }
             }
-        } else if let RoleState::Leader(ref mut leader) = self.role_state {
-            let min_next = leader.match_index[from.get()] + 1;
-            let next = &mut leader.next_index[from.get()];
+        } else if let RoleState::Leader(ref mut leader) = self.role_state
+            && let (Some(&matched), Some(next)) = (
+                leader.match_index.get(from.get()),
+                leader.next_index.get_mut(from.get()),
+            )
+        {
+            let min_next = matched + 1;
             *next = (*next).saturating_sub(1).max(min_next);
         }
     }

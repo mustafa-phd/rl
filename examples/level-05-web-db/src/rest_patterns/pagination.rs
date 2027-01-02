@@ -67,12 +67,12 @@ pub fn paginate_keyset<'a>(
             .partition_point(|ev| (ev.created_at_unix, ev.id) >= (c.created_at_unix, c.id)),
     };
 
-    let remaining = &sorted_desc[start..];
+    let remaining = sorted_desc.get(start..).unwrap_or_default();
     let has_more = remaining.len() > page_size;
     let take = remaining.len().min(page_size);
 
     let mut filtered = Vec::with_capacity(take);
-    filtered.extend(remaining[..take].iter());
+    filtered.extend(remaining.iter().take(take));
 
     let next_cursor = if has_more {
         filtered

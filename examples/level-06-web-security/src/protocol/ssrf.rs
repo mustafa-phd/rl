@@ -104,7 +104,11 @@ fn is_localhost_name(host: &str) -> bool {
     }
     const SUFFIX: &[u8] = b".localhost";
     let bytes = trimmed.as_bytes();
-    bytes.len() >= SUFFIX.len() && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+    bytes
+        .len()
+        .checked_sub(SUFFIX.len())
+        .and_then(|start| bytes.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(SUFFIX))
 }
 
 /// يتحقق من رابط `Webhook` ومقبس `pinned` المثبَّت بحيث:

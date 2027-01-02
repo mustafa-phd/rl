@@ -81,18 +81,24 @@ pub(super) fn run_with_cloned_refs<K: Clone, V>(
     load: impl FnOnce(&[K]) -> HashMap<K, V>,
     consume: &mut impl FnMut(HashMap<K, V>, &mut dyn Iterator<Item = K>),
 ) {
-    macro_rules! stack_batch {
-        ($($i:literal),+) => {{
-            let arr = [$(refs[$i].clone()),+];
+    match refs {
+        [] => consume(load(&[]), &mut std::iter::empty()),
+        [a] => {
+            let arr = [(*a).clone()];
             consume(load(&arr), &mut arr.into_iter());
-        }};
-    }
-    match refs.len() {
-        0 => consume(load(&[]), &mut std::iter::empty()),
-        1 => stack_batch!(0),
-        2 => stack_batch!(0, 1),
-        3 => stack_batch!(0, 1, 2),
-        4 => stack_batch!(0, 1, 2, 3),
+        }
+        [a, b] => {
+            let arr = [(*a).clone(), (*b).clone()];
+            consume(load(&arr), &mut arr.into_iter());
+        }
+        [a, b, c] => {
+            let arr = [(*a).clone(), (*b).clone(), (*c).clone()];
+            consume(load(&arr), &mut arr.into_iter());
+        }
+        [a, b, c, d] => {
+            let arr = [(*a).clone(), (*b).clone(), (*c).clone(), (*d).clone()];
+            consume(load(&arr), &mut arr.into_iter());
+        }
         _ => {
             let owned: Vec<K> = refs.iter().copied().cloned().collect();
             consume(load(&owned), &mut owned.into_iter());
@@ -128,23 +134,37 @@ pub(super) fn load_and_insert_missing<
     if rem == 0 {
         return Err(BatchLoaderError::CacheCapacityExceeded);
     }
+    let Some((first_miss, rest)) = tail.split_first() else {
+        return Ok(());
+    };
     if tail.len().min(rem) <= LINEAR_MISSING_DEDUP_LIMIT {
-        let mut stack_refs = [&tail[0]; LINEAR_MISSING_DEDUP_LIMIT];
+        let mut stack_refs = [first_miss; LINEAR_MISSING_DEDUP_LIMIT];
         let mut stack_len = 1usize;
-        for key in &tail[1..] {
-            if cache.contains_key(key) || stack_refs[..stack_len].contains(&key) {
+        for key in rest {
+            if cache.contains_key(key)
+                || stack_refs
+                    .get(..stack_len)
+                    .unwrap_or_default()
+                    .contains(&key)
+            {
                 continue;
             }
             if stack_len >= rem {
                 return Err(BatchLoaderError::CacheCapacityExceeded);
             }
-            stack_refs[stack_len] = key;
-            stack_len += 1;
+            if let Some(dst) = stack_refs.get_mut(stack_len) {
+                *dst = key;
+                stack_len += 1;
+            }
         }
         let mut res = Ok(());
-        run_with_cloned_refs(&stack_refs[..stack_len], load_missing, &mut |l, o| {
-            res = insert_loaded_entries(cache, l, stack_len, o);
-        });
+        run_with_cloned_refs(
+            stack_refs.get(..stack_len).unwrap_or_default(),
+            load_missing,
+            &mut |l, o| {
+                res = insert_loaded_entries(cache, l, stack_len, o);
+            },
+        );
         return res;
     }
     let missing = collect_missing_keys_bounded(tail, rem, |k| cache.contains_key(k))?;
@@ -166,28 +186,43 @@ fn collect_missing_keys_bounded<K: Eq + Hash + Clone>(
     if remaining_capacity == 0 {
         return Err(BatchLoaderError::CacheCapacityExceeded);
     }
-    let first_miss = &tail[0];
+    let Some((first_miss, rest)) = tail.split_first() else {
+        return Ok(Vec::new());
+    };
     let cap = tail.len().min(remaining_capacity);
     if cap <= LINEAR_MISSING_DEDUP_LIMIT {
         let mut stack_refs = [first_miss; LINEAR_MISSING_DEDUP_LIMIT];
         let mut stack_len = 1usize;
-        for key in &tail[1..] {
-            if is_cached(key) || stack_refs[..stack_len].contains(&key) {
+        for key in rest {
+            if is_cached(key)
+                || stack_refs
+                    .get(..stack_len)
+                    .unwrap_or_default()
+                    .contains(&key)
+            {
                 continue;
             }
             if stack_len >= remaining_capacity {
                 return Err(BatchLoaderError::CacheCapacityExceeded);
             }
-            stack_refs[stack_len] = key;
-            stack_len += 1;
+            if let Some(dst) = stack_refs.get_mut(stack_len) {
+                *dst = key;
+                stack_len += 1;
+            }
         }
-        return Ok(stack_refs[..stack_len].iter().copied().cloned().collect());
+        return Ok(stack_refs
+            .get(..stack_len)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .cloned()
+            .collect());
     }
     let mut seen = HashSet::with_capacity(cap);
     let mut refs = Vec::with_capacity(cap);
     seen.insert(first_miss);
     refs.push(first_miss);
-    for key in &tail[1..] {
+    for key in rest {
         if is_cached(key) || !seen.insert(key) {
             continue;
         }

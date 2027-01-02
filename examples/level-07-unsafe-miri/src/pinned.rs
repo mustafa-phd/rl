@@ -46,7 +46,9 @@ impl PinnedSelfRef {
     pub fn new(input: &[u8]) -> Pin<Rc<Self>> {
         let mut buf = [0u8; 32];
         let len = input.len().min(buf.len());
-        buf[..len].copy_from_slice(&input[..len]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..len), input.get(..len)) {
+            dst.copy_from_slice(src);
+        }
         let pinned = Rc::pin(Self {
             buf: UnsafeCell::new(buf),
             len,

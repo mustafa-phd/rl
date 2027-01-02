@@ -41,14 +41,22 @@ fn read_until_lf_into_slice<R: BufRead>(reader: &mut R, dst: &mut [u8]) -> io::R
                 break;
             }
             let remaining = dst.len() - filled;
-            let window = &available[..available.len().min(remaining)];
+            let Some(window) = available.get(..available.len().min(remaining)) else {
+                break;
+            };
             if let Some(pos) = window.iter().position(|&b| b == b'\n') {
                 let take = pos + 1;
-                dst[filled..filled + take].copy_from_slice(&window[..take]);
+                if let (Some(dst_slice), Some(src_slice)) =
+                    (dst.get_mut(filled..filled + take), window.get(..take))
+                {
+                    dst_slice.copy_from_slice(src_slice);
+                }
                 (take, true)
             } else {
                 let take = window.len();
-                dst[filled..filled + take].copy_from_slice(window);
+                if let Some(dst_slice) = dst.get_mut(filled..filled + take) {
+                    dst_slice.copy_from_slice(window);
+                }
                 (take, false)
             }
         };
@@ -97,15 +105,18 @@ where
                 break;
             }
             let scan_len = available.len().min(read_limit_usize);
-            if let Some(nl_pos) = available[..scan_len].iter().position(|&b| b == b'\n') {
-                let line_bytes = strip_line_ending(&available[..=nl_pos]);
+            let scan_slice = available.get(..scan_len).unwrap_or(available);
+            if let Some(nl_pos) = scan_slice.iter().position(|&b| b == b'\n') {
+                let raw_line = available.get(..=nl_pos).unwrap_or(scan_slice);
+                let line_bytes = strip_line_ending(raw_line);
                 if line_bytes.len() > max_line_bytes {
                     return Err(io::Error::from(io::ErrorKind::InvalidData));
                 }
                 on_line(line_bytes)?;
                 Some(nl_pos + 1)
             } else if available.len() > max_line_bytes
-                && (available.len() >= read_limit_usize || available[max_line_bytes] != b'\r')
+                && (available.len() >= read_limit_usize
+                    || available.get(max_line_bytes) != Some(&b'\r'))
             {
                 return Err(io::Error::from(io::ErrorKind::InvalidData));
             } else {
@@ -120,11 +131,15 @@ where
 
         if read_limit_usize <= STACK_SCRATCH_LEN {
             let mut stack_buf = [0u8; STACK_SCRATCH_LEN];
-            let filled = read_until_lf_into_slice(&mut reader, &mut stack_buf[..read_limit_usize])?;
+            let Some(scratch) = stack_buf.get_mut(..read_limit_usize) else {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            };
+            let filled = read_until_lf_into_slice(&mut reader, scratch)?;
             if filled == 0 {
                 break;
             }
-            let line_bytes = strip_line_ending(&stack_buf[..filled]);
+            let raw_line = stack_buf.get(..filled).unwrap_or(&stack_buf);
+            let line_bytes = strip_line_ending(raw_line);
             if line_bytes.len() > max_line_bytes {
                 return Err(io::Error::from(io::ErrorKind::InvalidData));
             }
@@ -158,7 +173,10 @@ pub fn read_to_end_bounded<R: Read>(mut reader: R, max_bytes: usize) -> io::Resu
         let limit = max_bytes + 1;
         let mut filled = 0;
         while filled < limit {
-            match reader.read(&mut stack_buf[filled..limit]) {
+            let Some(dst) = stack_buf.get_mut(filled..limit) else {
+                break;
+            };
+            match reader.read(dst) {
                 Ok(0) => break,
                 Ok(n) => {
                     filled += n;
@@ -171,7 +189,9 @@ pub fn read_to_end_bounded<R: Read>(mut reader: R, max_bytes: usize) -> io::Resu
             }
         }
         let mut out = Vec::with_capacity(filled);
-        out.extend_from_slice(&stack_buf[..filled]);
+        if let Some(filled_slice) = stack_buf.get(..filled) {
+            out.extend_from_slice(filled_slice);
+        }
         return Ok(out);
     }
 

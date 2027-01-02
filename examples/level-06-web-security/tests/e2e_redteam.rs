@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 //! اختبار تكامل Red-Team شامل (End-to-End) لبوابة Axum محصّنة بدفاعات المستوى 6.

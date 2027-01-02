@@ -39,35 +39,29 @@ where
         return Some(PercentDecode::Unchanged(input));
     };
 
-    if first_pct > out.len() {
-        return None;
-    }
-    out[..first_pct].copy_from_slice(&bytes[..first_pct]);
+    let (prefix_dst, prefix_src) = (out.get_mut(..first_pct)?, bytes.get(..first_pct)?);
+    prefix_dst.copy_from_slice(prefix_src);
     let mut written = first_pct;
     let mut byte_idx = first_pct;
 
-    while byte_idx < bytes.len() {
-        let dec = if bytes[byte_idx] == b'%' {
-            if byte_idx + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_digit_value(bytes[byte_idx + 1])?;
-            let lo = hex_digit_value(bytes[byte_idx + 2])?;
+    while let Some(&byte) = bytes.get(byte_idx) {
+        let dec = if byte == b'%' {
+            let hi = hex_digit_value(*bytes.get(byte_idx + 1)?)?;
+            let lo = hex_digit_value(*bytes.get(byte_idx + 2)?)?;
             byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let byte = bytes[byte_idx];
             byte_idx += 1;
             byte
         };
-        if is_forbidden(dec) || written >= out.len() {
+        if is_forbidden(dec) {
             return None;
         }
-        out[written] = dec;
+        *out.get_mut(written)? = dec;
         written += 1;
     }
 
-    let decoded = std::str::from_utf8(&out[..written]).ok()?;
+    let decoded = std::str::from_utf8(out.get(..written)?).ok()?;
     Some(PercentDecode::Decoded(decoded))
 }
 
@@ -101,27 +95,22 @@ where
 
     let start = out.len();
     out.reserve(bytes.len());
-    out.extend_from_slice(&bytes[..first_pct]);
+    out.extend_from_slice(bytes.get(..first_pct)?);
     let mut byte_idx = first_pct;
 
-    while byte_idx < bytes.len() {
-        let dec = if bytes[byte_idx] == b'%' {
-            if byte_idx + 2 >= bytes.len() {
-                out.truncate(start);
-                return None;
-            }
-            let Some(hi) = hex_digit_value(bytes[byte_idx + 1]) else {
+    while let Some(&byte) = bytes.get(byte_idx) {
+        let dec = if byte == b'%' {
+            let Some(hi) = bytes.get(byte_idx + 1).copied().and_then(hex_digit_value) else {
                 out.truncate(start);
                 return None;
             };
-            let Some(lo) = hex_digit_value(bytes[byte_idx + 2]) else {
+            let Some(lo) = bytes.get(byte_idx + 2).copied().and_then(hex_digit_value) else {
                 out.truncate(start);
                 return None;
             };
             byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let byte = bytes[byte_idx];
             byte_idx += 1;
             byte
         };
@@ -132,11 +121,14 @@ where
         out.push(dec);
     }
 
-    if std::str::from_utf8(&out[start..]).is_err() {
+    if out
+        .get(start..)
+        .is_none_or(|tail| std::str::from_utf8(tail).is_err())
+    {
         out.truncate(start);
         return None;
     }
-    let decoded = std::str::from_utf8(&out[start..]).ok()?;
+    let decoded = std::str::from_utf8(out.get(start..)?).ok()?;
     Some(PercentDecode::Decoded(decoded))
 }
 
@@ -152,21 +144,17 @@ where
     let mut utf8_expected = 0usize;
     let mut byte_idx = 0usize;
 
-    while byte_idx < bytes.len() {
-        let dec = if bytes[byte_idx] == b'%' {
-            if byte_idx + 2 >= bytes.len() {
-                return false;
-            }
-            let Some(hi) = hex_digit_value(bytes[byte_idx + 1]) else {
+    while let Some(&byte) = bytes.get(byte_idx) {
+        let dec = if byte == b'%' {
+            let Some(hi) = bytes.get(byte_idx + 1).copied().and_then(hex_digit_value) else {
                 return false;
             };
-            let Some(lo) = hex_digit_value(bytes[byte_idx + 2]) else {
+            let Some(lo) = bytes.get(byte_idx + 2).copied().and_then(hex_digit_value) else {
                 return false;
             };
             byte_idx += 3;
             (hi << 4) | lo
         } else {
-            let byte = bytes[byte_idx];
             byte_idx += 1;
             byte
         };
@@ -187,10 +175,16 @@ where
                 utf8_len = 1;
             }
         } else {
-            utf8_buf[utf8_len] = dec;
+            let Some(slot) = utf8_buf.get_mut(utf8_len) else {
+                return false;
+            };
+            *slot = dec;
             utf8_len += 1;
             if utf8_len == utf8_expected {
-                if std::str::from_utf8(&utf8_buf[..utf8_expected]).is_err() {
+                if utf8_buf
+                    .get(..utf8_expected)
+                    .is_none_or(|seq| std::str::from_utf8(seq).is_err())
+                {
                     return false;
                 }
                 utf8_len = 0;

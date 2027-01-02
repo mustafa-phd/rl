@@ -10,13 +10,17 @@ use level_04_tokio::raft_dst::{FaultConfig, NodeId, Role, SimCluster};
 
 fn run_partition_and_read_fence_scenario(seed: u64, faults: FaultConfig) -> (SimCluster, NodeId) {
     let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid 5-node Raft cluster");
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
 
     let initial_leader = cluster
         .current_leader()
         .expect("cluster should elect an initial leader");
     assert!(cluster.submit_command("set x=1").is_some());
-    cluster.run_ticks(40);
+    cluster
+        .try_run_ticks(40)
+        .expect("raft invariants must hold");
 
     let majority: Vec<NodeId> = (0..5)
         .map(NodeId::new)
@@ -27,17 +31,23 @@ fn run_partition_and_read_fence_scenario(seed: u64, faults: FaultConfig) -> (Sim
         .begin_read_fence(initial_leader)
         .expect("initial leader starts read fence before noticing partition");
 
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
     assert!(
         !cluster.is_read_fence_confirmed(initial_leader, stale_fence),
         "stale partitioned leader must not confirm linearizable read"
     );
 
     assert!(cluster.submit_command("set x=2").is_some());
-    cluster.run_ticks(40);
+    cluster
+        .try_run_ticks(40)
+        .expect("raft invariants must hold");
 
     cluster.heal_partitions();
-    cluster.run_ticks(60);
+    cluster
+        .try_run_ticks(60)
+        .expect("raft invariants must hold");
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");
@@ -76,7 +86,9 @@ fn run_prevote_isolation_scenario(
         .filter(|&id| id != isolated_follower)
         .collect();
     cluster.partition(&[isolated_follower], &healthy_group);
-    cluster.run_ticks(100);
+    cluster
+        .try_run_ticks(100)
+        .expect("raft invariants must hold");
     assert_eq!(
         cluster.node(isolated_follower).unwrap().role(),
         Role::PreCandidate
@@ -87,7 +99,9 @@ fn run_prevote_isolation_scenario(
     );
 
     cluster.heal_partitions();
-    cluster.run_ticks(50);
+    cluster
+        .try_run_ticks(50)
+        .expect("raft invariants must hold");
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");
@@ -111,15 +125,21 @@ fn run_install_snapshot_scenario(
     cluster.partition(&[isolated_follower], healthy_group);
     for idx in 3..=6 {
         assert!(cluster.submit_command(format!("set x={idx}")).is_some());
-        cluster.run_ticks(20);
+        cluster
+            .try_run_ticks(20)
+            .expect("raft invariants must hold");
     }
     let compact_at = cluster.node(final_leader).unwrap().last_applied();
     assert!(cluster.compact_node_log(final_leader, compact_at));
     assert!(cluster.submit_command("set x=7").is_some());
-    cluster.run_ticks(30);
+    cluster
+        .try_run_ticks(30)
+        .expect("raft invariants must hold");
 
     cluster.heal_partitions();
-    cluster.run_ticks(120);
+    cluster
+        .try_run_ticks(120)
+        .expect("raft invariants must hold");
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use rl_test_utils::{SplitMix64, assert_copy, assert_send_sync_static};

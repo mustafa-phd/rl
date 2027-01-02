@@ -1,3 +1,4 @@
+#![cfg(test)]
 rl_alloc_counter::allocation_budget_suite! {
     modules {
         #[path = "allocation_budgets/jwt.rs"]

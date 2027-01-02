@@ -1,5 +1,6 @@
 //! اختبارات نظافة المسارات للماكروز الإجرائية تحت `#![no_implicit_prelude]` وتظليل `Some`/`None`.
 
+#![cfg(test)]
 #![no_implicit_prelude]
 #![deny(unused_braces)]
 
