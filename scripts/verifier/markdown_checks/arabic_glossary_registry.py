@@ -368,8 +368,47 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
 )
 
 
-def _term_re(pattern: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
+_REGEX_META_CHARS = frozenset(".^$*+?{}[]|()")
+
+
+class _SpanMatch:
+    __slots__ = ("_text", "_start", "_end")
+    def __init__(self, text: str, start: int, end: int) -> None: self._text, self._start, self._end = text, start, end
+    def start(self, _g: int = 0) -> int: return self._start
+    def end(self, _g: int = 0) -> int: return self._end
+    def span(self, _g: int = 0) -> Tuple[int, int]: return self._start, self._end
+    def group(self, _g: int = 0) -> str: return self._text[self._start : self._end]
+
+
+class _LiteralTermPattern:
+    __slots__ = ("_literal", "pattern")
+    def __init__(self, literal: str, raw_pattern: str) -> None:
+        self._literal, self.pattern = literal, rf"(?<![A-Za-z0-9_-])(?:{raw_pattern})(?![A-Za-z0-9_-])"
+    def finditer(self, text: str):
+        lit, n, tlen, start = self._literal, len(self._literal), len(text), 0
+        while (pos := text.find(lit, start)) != -1:
+            end = pos + n
+            if (pos == 0 or not (text[pos - 1].isascii() and (text[pos - 1].isalnum() or text[pos - 1] in "_-"))) and (
+                end == tlen or not (text[end].isascii() and (text[end].isalnum() or text[end] in "_-"))
+            ):
+                yield _SpanMatch(text, pos, end); start = end
+            else: start = pos + 1
+    def search(self, text: str) -> _SpanMatch | None: return next(self.finditer(text), None)
+    def fullmatch(self, text: str) -> _SpanMatch | None: return _SpanMatch(text, 0, len(text)) if text == self._literal else None
+
+
+def _term_re(pattern: str) -> Any:
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            if i + 1 >= n or (pattern[i + 1].isascii() and pattern[i + 1].isalnum()):
+                return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
+            out.append(pattern[i + 1]); i += 2
+        elif ch in _REGEX_META_CHARS: return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
+        else: out.append(ch); i += 1
+    return _LiteralTermPattern("".join(out), pattern)
 
 
 _DEFAULT_GLOSSARY_MANIFEST_PATH = snapshot_resolve(pathlib.Path(__file__)).parents[3] / "glossary.json"

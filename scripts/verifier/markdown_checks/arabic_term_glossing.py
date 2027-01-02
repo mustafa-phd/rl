@@ -73,6 +73,27 @@ def _verify_glossary_level_link_targets(
             )
 
 
+def _is_ascii_ident_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
+
+
+def _contains_bounded_term(haystack: str, needle: str) -> bool:
+    """Return True if `needle` appears in `haystack` bounded by non-`[A-Za-z0-9_]` characters."""
+    needle_len = len(needle)
+    haystack_len = len(haystack)
+    start = 0
+    while True:
+        pos = haystack.find(needle, start)
+        if pos == -1:
+            return False
+        left_ok = pos == 0 or not _is_ascii_ident_char(haystack[pos - 1])
+        right_pos = pos + needle_len
+        right_ok = right_pos == haystack_len or not _is_ascii_ident_char(haystack[right_pos])
+        if left_ok and right_ok:
+            return True
+        start = pos + 1
+
+
 def _verify_glossary_manifest_parity(
     repo_root: pathlib.Path,
     manifest: Dict[str, object],
@@ -114,8 +135,7 @@ def _verify_glossary_manifest_parity(
             )
             continue
         seen_tracked.add(term)
-        term_re = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])")
-        term_re_ci = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])", re.IGNORECASE)
+        term_lower = term.lower()
         for raw_stem in entry.get("gloss_stems", []):
             norm_stem = normalize_arabic_diacritics(str(raw_stem)).strip()
             if norm_stem in BANNED_GENERIC_GLOSS_STEMS:
@@ -123,12 +143,12 @@ def _verify_glossary_manifest_parity(
                     f"glossary.json: glossary-parity lint: tracked term `{term}` uses banned generic "
                     f"gloss_stem `{raw_stem}`; replace with a domain-specific Arabic gloss phrase"
                 )
-            if term_re_ci.search(norm_stem):
+            if _contains_bounded_term(norm_stem.lower(), term_lower):
                 errors.append(
                     f"glossary.json: glossary-parity lint: tracked term `{term}` uses tautological "
                     f"gloss_stem `{raw_stem}` containing the English term itself; replace with a pure Arabic gloss phrase"
                 )
-        matched_rows = [r for r in rows if term_re.search(r["display"])]
+        matched_rows = [r for r in rows if _contains_bounded_term(r["display"], term)]
         if not matched_rows:
             errors.append(
                 f"glossary.json: glossary-parity lint: tracked term `{term}` is missing from sections[*].rows"

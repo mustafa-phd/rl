@@ -50,6 +50,11 @@ pub(super) enum ItemRef {
         owner: BlockOwner,
         stmt_idx: usize,
     },
+    InNestedBlockStmt {
+        parent_entry: usize,
+        block_ordinal: usize,
+        stmt_idx: usize,
+    },
     Owned {
         slab: usize,
         idx: usize,
@@ -57,7 +62,7 @@ pub(super) enum ItemRef {
 }
 
 impl ItemRef {
-    fn resolve<'a>(
+    pub(super) fn resolve<'a>(
         self,
         file: &'a File,
         entries: &[ExpandedItemEntry],
@@ -99,6 +104,22 @@ impl ItemRef {
                     },
                     _ => None,
                 }?;
+                match block.stmts.get(stmt_idx)? {
+                    Stmt::Item(item) => Some(item),
+                    _ => None,
+                }
+            }
+            Self::InNestedBlockStmt {
+                parent_entry,
+                block_ordinal,
+                stmt_idx,
+            } => {
+                let parent =
+                    entries
+                        .get(parent_entry)?
+                        .item_ref
+                        .resolve(file, entries, owned_slices)?;
+                let block = builder_expr::resolve_block_by_ordinal(parent, block_ordinal)?;
                 match block.stmts.get(stmt_idx)? {
                     Stmt::Item(item) => Some(item),
                     _ => None,
@@ -226,13 +247,18 @@ impl ExpandedFileIndex {
         self.owned_slices.len()
     }
 
-    /// يعيد عدد العناصر المفهرسة عبر `ItemRef::InBlockStmt` لاختبارات الفهرسة خالية الاستنساخ.
+    /// يعيد عدد العناصر المفهرسة عبر `ItemRef::InBlockStmt` أو `ItemRef::InNestedBlockStmt` لاختبارات الفهرسة خالية الاستنساخ.
     #[doc(hidden)]
     #[must_use]
     pub fn __in_block_stmt_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|e| matches!(e.item_ref, ItemRef::InBlockStmt { .. }))
+            .filter(|e| {
+                matches!(
+                    e.item_ref,
+                    ItemRef::InBlockStmt { .. } | ItemRef::InNestedBlockStmt { .. }
+                )
+            })
             .count()
     }
 
