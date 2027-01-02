@@ -13,29 +13,38 @@ impl CmsStore {
     /// Inserts a user account with an already-hashed Argon2id password.
     pub async fn insert_user(
         &self,
-        username: &str,
-        password_hash: &str,
-        role: &str,
+        username: impl Into<String>,
+        password_hash: impl Into<String>,
+        role: impl Into<String>,
     ) -> Result<UserAuthRecord, CmsError> {
+        let username = username.into();
         if username.trim().is_empty() {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "username must not be empty",
             )));
         }
+        let password_hash = SecretString::new(password_hash);
+        let role = role.into();
         let id = generate_random_id("usr")?;
         let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
         conn.execute(
             "INSERT INTO users (id, username, password_hash, role, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id.as_str(), username, password_hash, role, now],
+            params![
+                id.as_str(),
+                username.as_str(),
+                password_hash.as_str(),
+                role.as_str(),
+                now
+            ],
         )
         .await
         .map_err(|err| map_unique_error(err, "username already exists"))?;
 
         Ok(UserAuthRecord::new(
-            UserIdentity::new(id, username.to_string(), role.to_string(), now),
-            SecretString::new(password_hash),
+            UserIdentity::new(id, username, role, now),
+            password_hash,
         ))
     }
 
@@ -96,13 +105,18 @@ impl CmsStore {
     /// Inserts media asset metadata.
     pub async fn insert_media_asset(
         &self,
-        owner_id: &str,
-        storage_key: &str,
-        original_filename: &str,
-        mime_type: &str,
+        owner_id: impl Into<String>,
+        storage_key: impl Into<String>,
+        original_filename: impl Into<String>,
+        mime_type: impl Into<String>,
         size_bytes: i64,
-        sha256_hex: &str,
+        sha256_hex: impl Into<String>,
     ) -> Result<MediaRecord, CmsError> {
+        let owner_id = owner_id.into();
+        let storage_key = storage_key.into();
+        let original_filename = original_filename.into();
+        let mime_type = mime_type.into();
+        let sha256_hex = sha256_hex.into();
         let id = generate_random_id("med")?;
         let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
@@ -113,12 +127,12 @@ impl CmsStore {
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id.as_str(),
-                owner_id,
-                storage_key,
-                original_filename,
-                mime_type,
+                owner_id.as_str(),
+                storage_key.as_str(),
+                original_filename.as_str(),
+                mime_type.as_str(),
                 size_bytes,
-                sha256_hex,
+                sha256_hex.as_str(),
                 now
             ],
         )
@@ -126,12 +140,12 @@ impl CmsStore {
 
         Ok(MediaRecord {
             id,
-            owner_id: owner_id.to_string(),
-            storage_key: storage_key.to_string(),
-            original_filename: original_filename.to_string(),
-            mime_type: mime_type.to_string(),
+            owner_id,
+            storage_key,
+            original_filename,
+            mime_type,
             size_bytes,
-            sha256_hex: sha256_hex.to_string(),
+            sha256_hex,
             created_at: now,
         })
     }
@@ -167,27 +181,38 @@ impl CmsStore {
     /// Appends a security-relevant event to `audit_logs` (never logs secrets or session tokens).
     pub async fn append_audit_log(
         &self,
-        actor_id: &str,
-        action: &str,
-        target_id: &str,
-        request_id: &str,
+        actor_id: impl Into<String>,
+        action: impl Into<String>,
+        target_id: impl Into<String>,
+        request_id: impl Into<String>,
     ) -> Result<AuditLogRecord, CmsError> {
+        let actor_id = actor_id.into();
+        let action = action.into();
+        let target_id = target_id.into();
+        let request_id = request_id.into();
         let id = generate_random_id("aud")?;
         let now = current_unix_secs()?;
         let conn = self.lock_writer().await;
         conn.execute(
             "INSERT INTO audit_logs (id, actor_id, action, target_id, request_id, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id.as_str(), actor_id, action, target_id, request_id, now],
+            params![
+                id.as_str(),
+                actor_id.as_str(),
+                action.as_str(),
+                target_id.as_str(),
+                request_id.as_str(),
+                now
+            ],
         )
         .await?;
 
         Ok(AuditLogRecord {
             id,
-            actor_id: actor_id.to_string(),
-            action: action.to_string(),
-            target_id: target_id.to_string(),
-            request_id: request_id.to_string(),
+            actor_id,
+            action,
+            target_id,
+            request_id,
             created_at: now,
         })
     }

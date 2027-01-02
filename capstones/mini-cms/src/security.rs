@@ -2,11 +2,10 @@
 //! ومحدّد معدّل `RateLimiter` محدود بصفر تخصيصات، ومخزن `IdempotencyStore` محدود وذرّي
 //! بالاعتماد على `secret-primitives` و`token-primitives` و`ttl-store` (قوالب البدء).
 
-use axum::body::Bytes;
-use axum::http::HeaderValue;
 pub use idempotency_primitives::{
     IdempotencyConfig, IdempotencyDecision, IdempotencyError, IdempotencyLease, IdempotencyStore,
 };
+pub use mini_cms_core::dto::CachedIdempotentResponse;
 use secret_primitives::SecretString;
 
 use crate::error::CmsError;
@@ -121,15 +120,6 @@ impl mini_cms_core::extractors::RateLimitSink for RateLimiter {
     fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         RateLimiter::check_parts(self, parts)
     }
-}
-
-/// استجابة JSON مخزَّنة مؤقتًا لمفتاح `Idempotency-Key` بحمولة `Bytes` صفرية النسخ
-/// وترويسة `ETag` اختيارية مفحوصة مسبقًا تُعاد عند التكرار بصفر تخصيصات كومة.
-#[derive(Debug, Clone)]
-pub struct CachedIdempotentResponse {
-    pub status_code: u16,
-    pub body_json: Bytes,
-    pub etag: Option<HeaderValue>,
 }
 
 /// اسم مستعار مباشر لمخزن عدم التكرار المقترن بالمسار فوق

@@ -9,6 +9,7 @@ use askama::Template;
 
 use crate::error::CmsError;
 pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce, CspNonceError};
+pub use mini_cms_core::dto::PostSummaryItem;
 
 /// يحوّل نص Markdown غير الموثوق إلى HTML معقَّم بصرامة باستخدام `pulldown-cmark` و`ammonia`.
 pub fn render_markdown_safe(markdown: &str) -> String {
@@ -146,13 +147,6 @@ impl<'a> PostPageTemplate<'a> {
         );
         todo!("المرحلة 3: صيّر `PostPageTemplate` عبر `askama::Template::render`")
     }
-}
-
-/// عنصر ملخّص لصفحة فهرس المنشورات العامة.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostSummaryItem {
-    pub slug: String,
-    pub title: String,
 }
 
 /// قالب Askama لتصيير صفحة قائمة المنشورات العامة.

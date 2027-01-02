@@ -68,19 +68,13 @@ pub(super) async fn admin_create_content(
 
     let (content, revision) = state
         .store()
-        .create_draft(
-            req.kind,
-            req.slug,
-            actor.user_id(),
-            &req.title,
-            &req.body_md,
-        )
+        .create_draft(req.kind, req.slug, actor.user_id(), req.title, req.body_md)
         .await?;
 
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()
-        .append_audit_log(actor.user_id(), "content:create", content.id(), &req_id)
+        .append_audit_log(actor.user_id(), "content:create", content.id(), req_id)
         .await?;
 
     let etag = content.etag();
@@ -140,8 +134,8 @@ pub(super) async fn admin_update_content(
         .append_revision(
             &content_id,
             actor.user_id(),
-            &req.title,
-            &req.body_md,
+            req.title,
+            req.body_md,
             expected_version,
             require_author,
         )
@@ -150,7 +144,7 @@ pub(super) async fn admin_update_content(
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()
-        .append_audit_log(actor.user_id(), "content:update", content.id(), &req_id)
+        .append_audit_log(actor.user_id(), "content:update", content.id(), req_id)
         .await?;
 
     let etag = content.etag();
@@ -241,7 +235,7 @@ pub(super) async fn admin_publish_content(
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()
-        .append_audit_log(actor.user_id(), "content:publish", content.id(), &req_id)
+        .append_audit_log(actor.user_id(), "content:publish", content.id(), req_id)
         .await?;
 
     let etag = content.etag();
@@ -293,12 +287,7 @@ pub(super) async fn admin_rename_slug(
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()
-        .append_audit_log(
-            actor.user_id(),
-            "content:rename_slug",
-            updated.id(),
-            &req_id,
-        )
+        .append_audit_log(actor.user_id(), "content:rename_slug", updated.id(), req_id)
         .await?;
 
     let mut response = Json(updated).into_response();
@@ -359,15 +348,17 @@ pub(super) async fn admin_upload_media(
     let saved_path = state.media_storage().save(&prepared).await?;
     let mut rollback_guard = FileCleanupGuard::new(saved_path);
 
+    let (original_filename, storage_key, mime, size_bytes, sha256_hex) =
+        prepared.into_metadata_parts();
     let record = state
         .store()
         .insert_media_asset(
             actor.user_id(),
-            prepared.storage_key(),
-            prepared.original_filename(),
-            prepared.mime().as_mime(),
-            prepared.cleaned_bytes().len() as i64,
-            prepared.sha256_hex(),
+            storage_key,
+            original_filename,
+            mime.as_mime(),
+            size_bytes as i64,
+            sha256_hex,
         )
         .await?;
     rollback_guard.disarm();
@@ -375,7 +366,7 @@ pub(super) async fn admin_upload_media(
     let req_id = request_id_from_headers(&headers)?;
     state
         .store()
-        .append_audit_log(actor.user_id(), "media:upload", &record.id, &req_id)
+        .append_audit_log(actor.user_id(), "media:upload", &record.id, req_id)
         .await?;
 
     let body_bytes =

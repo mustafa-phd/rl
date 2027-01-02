@@ -18,14 +18,16 @@ impl CmsStore {
         kind: ContentKind,
         slug: Slug,
         author_id: &str,
-        title: &str,
-        body_md: &str,
+        title: impl Into<String>,
+        body_md: impl Into<String>,
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
+        let title = title.into();
         if title.trim().is_empty() {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "title must not be empty",
             )));
         }
+        let body_md = body_md.into();
 
         let content_id = generate_random_id("cnt")?;
         let revision_id = generate_random_id("rev")?;
@@ -64,8 +66,8 @@ impl CmsStore {
                 params![
                     revision_id.as_str(),
                     content_id.as_str(),
-                    title,
-                    body_md,
+                    title.as_str(),
+                    body_md.as_str(),
                     author_id,
                     now
                 ],
@@ -92,8 +94,8 @@ impl CmsStore {
         let revision = RevisionRecord {
             id: revision_id,
             content_id,
-            title: title.to_string(),
-            body_md: body_md.to_string(),
+            title,
+            body_md,
             editor_id: author_id.to_string(),
             created_at: now,
         };
@@ -108,16 +110,18 @@ impl CmsStore {
         &self,
         content_id: &str,
         editor_id: &str,
-        title: &str,
-        body_md: &str,
+        title: impl Into<String>,
+        body_md: impl Into<String>,
         expected_version: i64,
         require_author_id: Option<&str>,
     ) -> Result<(ContentRecord, RevisionRecord), CmsError> {
+        let title = title.into();
         if title.trim().is_empty() {
             return Err(CmsError::BadRequest(Cow::Borrowed(
                 "title must not be empty",
             )));
         }
+        let body_md = body_md.into();
 
         let conn = self.lock_writer().await;
         let tx = conn
@@ -199,8 +203,8 @@ impl CmsStore {
             params![
                 revision_id.as_str(),
                 content_id,
-                title,
-                body_md,
+                title.as_str(),
+                body_md.as_str(),
                 editor_id,
                 now
             ],
@@ -213,8 +217,8 @@ impl CmsStore {
         let revision = RevisionRecord {
             id: revision_id,
             content_id: content_id.to_string(),
-            title: title.to_string(),
-            body_md: body_md.to_string(),
+            title,
+            body_md,
             editor_id: editor_id.to_string(),
             created_at: now,
         };

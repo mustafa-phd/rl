@@ -13,6 +13,7 @@ use token_primitives::base64url_encode_into;
 
 use crate::error::CmsError;
 pub use mini_cms_core::csp::{CSP_HEADER_LEN, CSP_NONCE_LEN, CspHeader, CspNonce, CspNonceError};
+pub use mini_cms_core::dto::PostSummaryItem;
 
 /// Default maximum number of cached published posts in [`SanitizedHtmlCache`].
 pub const DEFAULT_HTML_CACHE_MAX_ENTRIES: usize = 256;
@@ -404,13 +405,6 @@ impl<'a> PostPageTemplate<'a> {
             CmsError::Internal(Cow::Owned(format!("template rendering failed: {err}")))
         })
     }
-}
-
-/// Summary row for the published posts index page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PostSummaryItem {
-    pub slug: String,
-    pub title: String,
 }
 
 /// Public posts listing template compiled and auto-escaped by `Askama`.

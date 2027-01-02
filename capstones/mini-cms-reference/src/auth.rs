@@ -14,7 +14,6 @@ use axum::http::header::COOKIE;
 use axum::http::request::Parts;
 use secret_primitives::SecretString;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
-use serde::Serialize;
 use session_primitives::{
     BlindedSessionRegistry, CookieSameSite, KeyBlinder, SessionRegistryError, SessionStatus,
     format_clear_cookie_header, format_set_cookie_header,
@@ -25,6 +24,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::db::CmsStore;
 use crate::error::CmsError;
 use crate::util::current_unix_secs_u64;
+pub use mini_cms_core::dto::{Action, Role, SessionRecord};
 
 /// Default hardened session cookie name (`__Host-` prefix enforces `Secure` + `Path=/`).
 pub const SESSION_COOKIE_NAME: &str = "__Host-session";
@@ -40,53 +40,6 @@ const SESSION_MAC_DOMAIN: &[u8] = b"mini-cms:session-cookie:v1";
 
 ttl_store::define_key_domains! {
     SessionDomain => b"mini-cms.session.v1",
-}
-
-/// User roles in ascending privilege order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Viewer,
-    Author,
-    Editor,
-    Admin,
-}
-
-impl Role {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Viewer => "viewer",
-            Self::Author => "author",
-            Self::Editor => "editor",
-            Self::Admin => "admin",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, CmsError> {
-        match raw {
-            "viewer" => Ok(Self::Viewer),
-            "author" => Ok(Self::Author),
-            "editor" => Ok(Self::Editor),
-            "admin" => Ok(Self::Admin),
-            _ => Err(CmsError::Internal(Cow::Owned(format!(
-                "unknown role: {raw}"
-            )))),
-        }
-    }
-}
-
-/// Capabilities and resource-scoped actions checked by [`can_perform`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action<'a> {
-    ReadPublished,
-    CreatePost,
-    EditPost { author_id: &'a str },
-    DeletePost { author_id: &'a str },
-    PublishPost,
-    UploadMedia,
-    ManageTaxonomy,
-    ManageUsers,
-    ReadAuditLogs,
 }
 
 /// Pure RBAC + ABAC policy function evaluated before touching privileged resources.
@@ -142,41 +95,6 @@ fn build_argon2() -> Result<Argon2<'static>, CmsError> {
     let params = Params::new(19 * 1024, 2, 1, None)
         .map_err(|err| CmsError::Internal(Cow::Owned(format!("invalid Argon2 params: {err}"))))?;
     Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
-}
-
-/// Verified server-side session record returned by [`SessionManager::verify_session_cookie`].
-///
-/// Redacts `session_id` in `Debug` output and shares a zeroizing `Arc<SecretString>` handle
-/// allocated once at session creation (zero heap allocations per verified request).
-#[derive(Clone)]
-pub struct SessionRecord {
-    session_id: Arc<SecretString>,
-    user_id: Arc<str>,
-    expires_at: i64,
-}
-
-impl SessionRecord {
-    pub fn session_id(&self) -> &str {
-        self.session_id.as_str()
-    }
-
-    pub fn user_id(&self) -> &str {
-        &self.user_id
-    }
-
-    pub const fn expires_at(&self) -> i64 {
-        self.expires_at
-    }
-}
-
-impl fmt::Debug for SessionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionRecord")
-            .field("session_id", &"[REDACTED]")
-            .field("user_id", &self.user_id)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
 }
 
 /// Signed server-side session manager with constant-time `DomainHmacVerifier` checks,
@@ -291,11 +209,7 @@ impl SessionManager {
             .ok_or(SessionRegistryError::InvalidTtl)?;
         let expires_at =
             i64::try_from(deadline_unix).map_err(|_| SessionRegistryError::InvalidTtl)?;
-        let stored = SessionRecord {
-            session_id: shared_sid,
-            user_id,
-            expires_at,
-        };
+        let stored = SessionRecord::new(shared_sid, user_id, expires_at);
         match old_key.as_ref() {
             Some(old_k) => match guard.verify_status_blinded(old_k, now_unix) {
                 SessionStatus::Live(_) => {
@@ -506,7 +420,7 @@ where
             user_id: Arc::from(user_id),
             username,
             role,
-            session_id: session.session_id,
+            session_id: session.into_session_id(),
         })
     }
 }
@@ -567,7 +481,7 @@ mod tests {
             .verify_session_cookie_at(cookie1.as_str(), 1_020)
             .unwrap();
         assert_eq!(rec1.session_id(), sid1.as_str());
-        assert!(Arc::ptr_eq(&rec1.session_id, &rec2.session_id));
+        assert!(Arc::ptr_eq(rec1.session_id_arc(), rec2.session_id_arc()));
 
         let before = manager.write_lock_count.load(Ordering::Relaxed);
         let (sid2, cookie2) = manager

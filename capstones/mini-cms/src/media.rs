@@ -11,40 +11,7 @@ pub use media_primitives::{
 };
 
 use crate::error::CmsError;
-
-/// حمولة وسائط محقَّقة ومجرَّدة من البيانات الوصفية وجاهزة للحفظ تحت مفتاح تخزين عشوائي.
-///
-/// جميع الحقول خاصة لمنع المستدعين من تزوير [`PreparedMedia`] غير مفحوص.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparedMedia {
-    original_filename: String,
-    storage_key: String,
-    mime: MediaFormat,
-    cleaned_bytes: Vec<u8>,
-    sha256_hex: String,
-}
-
-impl PreparedMedia {
-    pub fn original_filename(&self) -> &str {
-        &self.original_filename
-    }
-
-    pub fn storage_key(&self) -> &str {
-        &self.storage_key
-    }
-
-    pub const fn mime(&self) -> MediaFormat {
-        self.mime
-    }
-
-    pub fn cleaned_bytes(&self) -> &[u8] {
-        &self.cleaned_bytes
-    }
-
-    pub fn sha256_hex(&self) -> &str {
-        &self.sha256_hex
-    }
-}
+pub use mini_cms_core::dto::PreparedMedia;
 
 /// يتحقق من اسم الملف الأصلي ضد اجتياز المسار والملفات المخفية ومحارف التحكم
 /// عبر `media_primitives::SafeFilename::parse`.
