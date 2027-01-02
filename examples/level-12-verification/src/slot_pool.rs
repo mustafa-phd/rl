@@ -91,32 +91,34 @@ impl SlotPool {
         })
     }
 
-    fn lock_state(&self) -> MutexGuard<'_, PoolState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock_state(&self) -> Result<MutexGuard<'_, PoolState>, ()> {
+        self.state.lock().map_err(|_| ())
     }
 
     /// حجز سعة طابور وسحب خانة `Box<FrameSlot>` حرة في عملية ذرّية واحدة تحت قفل `PoolState`.
     /// لا يُعدَّل `reserved_len` ولا تُسحب أي خانة إلا عند تحقق `reserved_len < queue_capacity`
     /// وتوفّر خانة حرة في آنٍ واحد.
-    pub(crate) fn try_acquire_reserved(&self) -> Option<Box<FrameSlot>> {
-        let mut state = self.lock_state();
+    pub(crate) fn try_acquire_reserved(&self) -> Result<Option<Box<FrameSlot>>, ()> {
+        let mut state = self.lock_state()?;
         if state.reserved_len >= state.queue_capacity {
-            return None;
+            return Ok(None);
         }
-        let slot = state.free_slots.pop()?;
+        let Some(slot) = state.free_slots.pop() else {
+            return Ok(None);
+        };
         state.reserved_len += 1;
-        Some(slot)
+        Ok(Some(slot))
     }
 
     /// تحرير حجز سعة طابور واحد عند إخراج العامل لخانة من `RingQueue`،
     /// مع إيقاظ منتِج واحد فقط عندما تتوفر سعة طابور وخانة حرة معًا.
     pub(crate) fn release_capacity(&self) {
-        let should_notify = {
-            let mut state = self.lock_state();
-            state.reserved_len = state.reserved_len.saturating_sub(1);
-            state.reserved_len < state.queue_capacity && !state.free_slots.is_empty()
+        let should_notify = match self.lock_state() {
+            Ok(mut state) => {
+                state.reserved_len = state.reserved_len.saturating_sub(1);
+                state.reserved_len < state.queue_capacity && !state.free_slots.is_empty()
+            }
+            Err(()) => false,
         };
         if should_notify {
             self.space_available.notify_one();
@@ -127,14 +129,16 @@ impl SlotPool {
     /// مع إسقاط أي خانة زائدة خارج القفل إذا بلغت القائمة سقف `max_slots`، وإيقاظ منتِج واحد
     /// فقط عندما تُعاد الخانة وتكون سعة الطابور غير ممتلئة (`reserved_len < queue_capacity`).
     pub(crate) fn release(&self, slot: Box<FrameSlot>) {
-        let (should_notify, excess) = {
-            let mut state = self.lock_state();
-            if state.free_slots.len() < state.max_slots {
-                state.free_slots.push(slot);
-                (state.reserved_len < state.queue_capacity, None)
-            } else {
-                (false, Some(slot))
+        let (should_notify, excess) = match self.lock_state() {
+            Ok(mut state) => {
+                if state.free_slots.len() < state.max_slots {
+                    state.free_slots.push(slot);
+                    (state.reserved_len < state.queue_capacity, None)
+                } else {
+                    (false, Some(slot))
+                }
             }
+            Err(()) => (false, Some(slot)),
         };
         drop(excess);
         if should_notify {
@@ -146,19 +150,21 @@ impl SlotPool {
     /// يُنقص `reserved_len` ويعيد `Box<FrameSlot>` إلى قائمة الخانات الحرة (أو يسقطها خارج القفل
     /// عند بلوغ سقف `max_slots`) ويوقظ منتِجًا واحدًا عند توفر سعة وخانة حرة معًا.
     pub(crate) fn release_reserved_slot(&self, slot: Box<FrameSlot>) {
-        let (should_notify, excess) = {
-            let mut state = self.lock_state();
-            state.reserved_len = state.reserved_len.saturating_sub(1);
-            let excess = if state.free_slots.len() < state.max_slots {
-                state.free_slots.push(slot);
-                None
-            } else {
-                Some(slot)
-            };
-            (
-                state.reserved_len < state.queue_capacity && !state.free_slots.is_empty(),
-                excess,
-            )
+        let (should_notify, excess) = match self.lock_state() {
+            Ok(mut state) => {
+                state.reserved_len = state.reserved_len.saturating_sub(1);
+                let excess = if state.free_slots.len() < state.max_slots {
+                    state.free_slots.push(slot);
+                    None
+                } else {
+                    Some(slot)
+                };
+                (
+                    state.reserved_len < state.queue_capacity && !state.free_slots.is_empty(),
+                    excess,
+                )
+            }
+            Err(()) => (false, Some(slot)),
         };
         drop(excess);
         if should_notify {
@@ -189,12 +195,17 @@ impl SlotPool {
 
     #[cfg(test)]
     pub(crate) fn free_slots_len(&self) -> usize {
-        self.lock_state().free_slots.len()
+        self.lock_state()
+            .expect("unpoisoned slot pool")
+            .free_slots
+            .len()
     }
 
     #[cfg(test)]
     pub(crate) fn reserved_len(&self) -> usize {
-        self.lock_state().reserved_len
+        self.lock_state()
+            .expect("unpoisoned slot pool")
+            .reserved_len
     }
 
     #[cfg(test)]
@@ -206,7 +217,7 @@ impl SlotPool {
 
     #[cfg(test)]
     pub(crate) fn slab_len(&self) -> usize {
-        self.lock_state().max_slots
+        self.lock_state().expect("unpoisoned slot pool").max_slots
     }
 }
 
@@ -296,7 +307,7 @@ mod tests {
             let producer = s.spawn(move || {
                 for seq in 0..ROUNDS {
                     let mut slot = loop {
-                        if let Some(slot) = prod_pool.try_acquire_reserved() {
+                        if let Some(slot) = prod_pool.try_acquire_reserved().unwrap() {
                             break slot;
                         }
                         thread::yield_now();
@@ -310,9 +321,7 @@ mod tests {
 
                     let mut pending = Some(slot);
                     loop {
-                        let mut q = queue_ref
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut q = queue_ref.lock().expect("unpoisoned test queue");
                         let candidate = pending.take().expect("pending slot");
                         match q.try_push(candidate) {
                             Ok(()) => break,
@@ -333,9 +342,7 @@ mod tests {
                     std::collections::VecDeque::with_capacity(CAP);
                 while seen < ROUNDS {
                     let popped = {
-                        let mut q = queue_ref
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut q = queue_ref.lock().expect("unpoisoned test queue");
                         q.try_pop()
                     };
                     if let Some(slot) = popped {
@@ -380,12 +387,15 @@ mod tests {
         assert_eq!(pool.reserved_len(), 0);
 
         // Acquire 1st slot: reserved_len == queue_capacity (1), 1 free slot remains.
-        let s1 = pool.try_acquire_reserved().expect("first acquire succeeds");
+        let s1 = pool
+            .try_acquire_reserved()
+            .unwrap()
+            .expect("first acquire succeeds");
         assert_eq!(pool.reserved_len(), 1);
         assert_eq!(pool.free_slots_len(), 1);
 
         // Queue capacity full -> must not pop the remaining free slot.
-        assert!(pool.try_acquire_reserved().is_none());
+        assert!(pool.try_acquire_reserved().unwrap().is_none());
         assert_eq!(pool.reserved_len(), 1);
         assert_eq!(pool.free_slots_len(), 1);
 
@@ -398,6 +408,7 @@ mod tests {
         // Acquire 2nd slot, worker dequeues and retains lease -> 0 free slots, reserved_len == 0.
         let s2 = pool
             .try_acquire_reserved()
+            .unwrap()
             .expect("second acquire succeeds");
         pool.release_capacity();
         let lease2 = pool.materialize_lease(s2);
@@ -405,7 +416,7 @@ mod tests {
         assert_eq!(pool.free_slots_len(), 0);
 
         // No free slots -> try_acquire_reserved fails without transiently incrementing reserved_len.
-        assert!(pool.try_acquire_reserved().is_none());
+        assert!(pool.try_acquire_reserved().unwrap().is_none());
         assert_eq!(pool.reserved_len(), 0);
         assert_eq!(pool.free_slots_len(), 0);
 
@@ -417,6 +428,7 @@ mod tests {
 
         let s3 = pool
             .try_acquire_reserved()
+            .unwrap()
             .expect("acquire before rollback");
         assert_eq!(pool.reserved_len(), 1);
         assert_eq!(pool.free_slots_len(), 1);
@@ -431,7 +443,10 @@ mod tests {
         let pool_b = SlotPool::new(2, 2);
 
         // 1) Releasing a foreign slot into a full pool drops the excess instead of growing past max_slots.
-        let mut from_a = pool_a.try_acquire_reserved().expect("acquire from pool_a");
+        let mut from_a = pool_a
+            .try_acquire_reserved()
+            .unwrap()
+            .expect("acquire from pool_a");
         let frame_a = FrameRef::new(FrameKind::Command, 11, b"from-pool-a").expect("valid frame");
         from_a.write_from(frame_a);
         pool_a.release_capacity();
@@ -442,6 +457,7 @@ mod tests {
         // 2) Rolling back a foreign slot into a full pool also respects max_slots.
         let from_a_2 = pool_a
             .try_acquire_reserved()
+            .unwrap()
             .expect("second acquire from pool_a");
         pool_b.release_reserved_slot(from_a_2);
         assert_eq!(pool_b.free_slots_len(), 2);
@@ -455,7 +471,7 @@ mod tests {
             let c = Arc::clone(&pool_c);
             let d = Arc::clone(&pool_d);
             let t1 = s.spawn(move || {
-                let mut slot = c.try_acquire_reserved().expect("acquire c");
+                let mut slot = c.try_acquire_reserved().unwrap().expect("acquire c");
                 let frame =
                     FrameRef::new(FrameKind::Telemetry, 101, &[0xAAu8; 32]).expect("frame c");
                 slot.write_from(frame);
@@ -466,7 +482,7 @@ mod tests {
                 lease
             });
             let t2 = s.spawn(move || {
-                let mut slot = d.try_acquire_reserved().expect("acquire d");
+                let mut slot = d.try_acquire_reserved().unwrap().expect("acquire d");
                 let frame =
                     FrameRef::new(FrameKind::Telemetry, 202, &[0x55u8; 32]).expect("frame d");
                 slot.write_from(frame);
@@ -489,5 +505,21 @@ mod tests {
         assert_eq!(pool_d.free_slots_len(), 2);
         assert_eq!(pool_c.reserved_len(), 0);
         assert_eq!(pool_d.reserved_len(), 0);
+    }
+
+    #[test]
+    fn poisoned_slot_pool_fails_closed_without_panicking_on_release() {
+        let pool = SlotPool::new(2, 1);
+        let slot = pool.try_acquire_reserved().unwrap().expect("initial slot");
+        let poisoned = Arc::clone(&pool);
+        let _ = thread::spawn(move || {
+            let _guard = poisoned.state.lock().unwrap();
+            panic!("inject slot pool poison");
+        })
+        .join();
+
+        assert!(pool.try_acquire_reserved().is_err());
+        pool.release_capacity();
+        pool.release_reserved_slot(slot);
     }
 }

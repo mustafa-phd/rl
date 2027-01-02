@@ -164,7 +164,7 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             .store
             .tables
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
         let tables = &mut *guard;
         let pending = tables.watermark.stage(now_unix);
         let effective_now = pending.effective_now();
@@ -222,7 +222,7 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
             .store
             .tables
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
         let Some(occ) = guard.inflight.occupied_entry(&self.blinded_key) else {
             return Err(IdempotencyError::StaleLease);
         };
@@ -236,17 +236,12 @@ impl<D: KeyDomain, V> IdempotencyLease<'_, D, V> {
 
 impl<D: KeyDomain, V> Drop for IdempotencyLease<'_, D, V> {
     fn drop(&mut self) {
-        if !self.settled {
-            let mut guard = self
-                .store
-                .tables
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(occ) = guard.inflight.occupied_entry(&self.blinded_key)
-                && occ.generation() == self.generation
-            {
-                let _ = occ.remove();
-            }
+        if !self.settled
+            && let Ok(mut guard) = self.store.tables.lock()
+            && let Some(occ) = guard.inflight.occupied_entry(&self.blinded_key)
+            && occ.generation() == self.generation
+        {
+            let _ = occ.remove();
         }
     }
 }

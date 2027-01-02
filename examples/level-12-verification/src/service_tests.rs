@@ -194,7 +194,7 @@ async fn queued_len_is_lock_free_while_queue_mutex_is_held() {
 
     // احتجاز قفل الطابور صراحةً لإثبات أن queued_len ذرّية خالية من القفل ولا تسبب جمودًا
     {
-        let guard = service.shared.lock_queue();
+        let guard = service.shared.lock_queue().unwrap();
         assert_eq!(guard.len(), 1);
         assert_eq!(handle.queued_len(), 1);
     }
@@ -454,7 +454,7 @@ async fn blocked_waiters_hold_no_pooled_slots_across_await() {
 
     // بينما ينتظر 8 منتجين عبر `.await`: الطابور ممتلئ (2) والعامل يحمل 1 -> 0 خانات مفقودة.
     {
-        let guard = service.shared.lock_queue();
+        let guard = service.shared.lock_queue().unwrap();
         assert_eq!(guard.len(), 2);
         assert_eq!(service.shared.pool.free_slots_len(), 0);
     }
@@ -474,7 +474,7 @@ async fn blocked_waiters_hold_no_pooled_slots_across_await() {
     assert_eq!(report.frames_processed, 11);
     assert_eq!(report.frames_rejected_backpressure, 0);
 
-    let guard = handle.shared.lock_queue();
+    let guard = handle.shared.lock_queue().unwrap();
     assert_eq!(guard.len(), 0);
     assert_eq!(handle.shared.pool.free_slots_len(), 3);
 }
@@ -496,7 +496,7 @@ async fn panicking_handler_returns_frame_lease_slot_to_unified_pool() {
 
     // رغم ذعر المعالج، أعاد FrameLease::drop الخانة إلى قائمة الخانات الحرة داخل حوض الشريحة.
     {
-        let guard = service.shared.lock_queue();
+        let guard = service.shared.lock_queue().unwrap();
         assert_eq!(guard.len(), 0);
         assert_eq!(service.shared.pool.free_slots_len(), 3);
     }

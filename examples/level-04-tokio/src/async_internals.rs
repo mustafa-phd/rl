@@ -9,7 +9,7 @@
 use bytes::{Bytes, BytesMut};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex as StdMutex, PoisonError, mpsc as std_mpsc};
+use std::sync::{Arc, Condvar, Mutex as StdMutex, mpsc as std_mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,6 +87,14 @@ impl Future for TwoPhaseStateMachine {
     }
 }
 
+/// أخطاء مؤقّت المراقب (`TimerFuture`) عند تسمّم القفل المشترك.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TimerError {
+    #[error("timer reactor state lock poisoned")]
+    StatePoisoned,
+}
+
 struct TimerState {
     completed: bool,
     cancelled: bool,
@@ -132,13 +140,18 @@ impl TimerFuture {
             let (lock, cvar) = &*reactor_shared;
             let deadline = Instant::now().checked_add(delay);
             let waker = {
-                let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let Ok(mut st) = lock.lock() else {
+                    return;
+                };
                 loop {
                     if st.cancelled {
                         return;
                     }
                     let Some(deadline) = deadline else {
-                        st = cvar.wait(st).unwrap_or_else(PoisonError::into_inner);
+                        let Ok(guard) = cvar.wait(st) else {
+                            return;
+                        };
+                        st = guard;
                         continue;
                     };
                     let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -149,9 +162,9 @@ impl TimerFuture {
                         st.completed = true;
                         break st.waker.take();
                     }
-                    let (guard, _) = cvar
-                        .wait_timeout(st, remaining)
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let Ok((guard, _)) = cvar.wait_timeout(st, remaining) else {
+                        return;
+                    };
                     st = guard;
                 }
             }; // سقوط MutexGuard قبل wake() لتجنّب الجمود الذاتي (Self-Deadlock)
@@ -166,8 +179,7 @@ impl TimerFuture {
 impl Drop for TimerFuture {
     fn drop(&mut self) {
         let (lock, cvar) = &*self.shared;
-        {
-            let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(mut st) = lock.lock() {
             st.cancelled = true;
             st.waker = None;
         }
@@ -176,13 +188,15 @@ impl Drop for TimerFuture {
 }
 
 impl Future for TimerFuture {
-    type Output = &'static str;
+    type Output = Result<&'static str, TimerError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let (lock, _) = &*self.shared;
-        let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(mut st) = lock.lock() else {
+            return Poll::Ready(Err(TimerError::StatePoisoned));
+        };
         if st.completed {
-            Poll::Ready("woken-by-reactor")
+            Poll::Ready(Ok("woken-by-reactor"))
         } else {
             let needs_update = !st
                 .waker

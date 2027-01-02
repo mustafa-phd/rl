@@ -147,8 +147,10 @@ async fn acquire_next_job_or_stop<H>(ctx: &PoolContext<H>, semaphore: &Arc<Semap
             Ok(None) => {
                 // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق
                 drop(permit);
-                if wait_for_wakeup_or_cancel(ctx, notified).await {
-                    return NextJob::Stop;
+                match wait_for_wakeup_or_cancel(ctx, notified).await {
+                    Ok(true) => return NextJob::Stop,
+                    Ok(false) => {}
+                    Err(err) => return NextJob::StoreFailed(err),
                 }
             }
             Err(err) => {
@@ -162,21 +164,21 @@ async fn acquire_next_job_or_stop<H>(ctx: &PoolContext<H>, semaphore: &Arc<Semap
 async fn wait_for_wakeup_or_cancel<H>(
     ctx: &PoolContext<H>,
     mut notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
-) -> bool {
-    match ctx.store.next_wake_deadline() {
+) -> Result<bool, StoreError> {
+    match ctx.store.next_wake_deadline()? {
         Some(deadline) => {
             tokio::select! {
                 biased;
-                _ = ctx.cancel.cancelled() => true,
-                _ = &mut notified => false,
-                _ = tokio::time::sleep_until(deadline) => false,
+                _ = ctx.cancel.cancelled() => Ok(true),
+                _ = &mut notified => Ok(false),
+                _ = tokio::time::sleep_until(deadline) => Ok(false),
             }
         }
         None => {
             tokio::select! {
                 biased;
-                _ = ctx.cancel.cancelled() => true,
-                _ = &mut notified => false,
+                _ = ctx.cancel.cancelled() => Ok(true),
+                _ = &mut notified => Ok(false),
             }
         }
     }

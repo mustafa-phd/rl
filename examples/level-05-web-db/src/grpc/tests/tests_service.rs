@@ -94,7 +94,8 @@ async fn get_item_enforces_bearer_auth_revocation_and_bola_anti_enumeration() {
     let revoked_claims = test_claims(&auth, "alice", "jti-grpc-revoked");
     let revoked_token = sign_jwt_hs256(auth.auth_key_for_tests(), &revoked_claims).unwrap();
     auth.revocations()
-        .revoke_until("jti-grpc-revoked", revoked_claims.exp);
+        .revoke_until("jti-grpc-revoked", revoked_claims.exp)
+        .unwrap();
 
     for tok in [
         bad_sig_token.as_str(),

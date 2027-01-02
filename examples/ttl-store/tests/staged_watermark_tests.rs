@@ -184,8 +184,8 @@ fn fixed_window_limiter_rejected_calls_preserve_watermark_and_live_buckets() {
 
     assert_eq!(limiter.check_at("alice", 1_000), Ok(()));
     assert_eq!(limiter.check_at("bob", 1_020), Ok(()));
-    assert_eq!(limiter.watermark(), Some(1_020));
-    assert_eq!(limiter.len(), 2);
+    assert_eq!(limiter.watermark(), Ok(Some(1_020)));
+    assert_eq!(limiter.len(), Ok(2));
 
     // 1. LimitExceeded for bob at t=1_110 (after alice's window at 1_100) must NOT advance
     // watermark or prune alice's bucket.
@@ -195,8 +195,8 @@ fn fixed_window_limiter_rejected_calls_preserve_watermark_and_live_buckets() {
             retry_after_unix: 1_120,
         })
     );
-    assert_eq!(limiter.watermark(), Some(1_020));
-    assert_eq!(limiter.len(), 2);
+    assert_eq!(limiter.watermark(), Ok(Some(1_020)));
+    assert_eq!(limiter.len(), Ok(2));
 
     // 2. CapacityExceeded (RejectOnFull) for charlie at t=1_050 must NOT advance watermark.
     assert_eq!(
@@ -205,16 +205,16 @@ fn fixed_window_limiter_rejected_calls_preserve_watermark_and_live_buckets() {
             retry_after_unix: 1_150,
         })
     );
-    assert_eq!(limiter.watermark(), Some(1_020));
-    assert_eq!(limiter.len(), 2);
+    assert_eq!(limiter.watermark(), Ok(Some(1_020)));
+    assert_eq!(limiter.len(), Ok(2));
 
     // 3. ClockOverflow must NOT advance watermark or prune buckets.
     assert_eq!(
         limiter.check_at("charlie", u64::MAX),
         Err(RateLimitError::ClockOverflow)
     );
-    assert_eq!(limiter.watermark(), Some(1_020));
-    assert_eq!(limiter.len(), 2);
+    assert_eq!(limiter.watermark(), Ok(Some(1_020)));
+    assert_eq!(limiter.len(), Ok(2));
 
     // Alice's bucket is still enforced at t=1_050 because nothing pruned it.
     assert_eq!(
@@ -223,5 +223,5 @@ fn fixed_window_limiter_rejected_calls_preserve_watermark_and_live_buckets() {
             retry_after_unix: 1_100,
         })
     );
-    assert_eq!(limiter.watermark(), Some(1_020));
+    assert_eq!(limiter.watermark(), Ok(Some(1_020)));
 }

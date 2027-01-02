@@ -106,12 +106,12 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     }
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    pub fn watermark(&self) -> Option<u64> {
-        self.tables
+    pub fn watermark(&self) -> Result<Option<u64>, IdempotencyError> {
+        let guard = self
+            .tables
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .watermark
-            .current()
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
+        Ok(guard.watermark.current())
     }
 
     /// يفحص المفتاح عند الطابع الزمني `now_unix` ذرّيًا:
@@ -134,7 +134,7 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
         let mut guard = self
             .tables
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
         let tables = &mut *guard;
         let pending = tables.watermark.stage(now_unix);
         let effective_now = pending.effective_now();
@@ -247,35 +247,35 @@ impl<D: KeyDomain, V> IdempotencyStore<D, V> {
     }
 
     /// عدد السجلات الحالية في جدول `inflight`.
-    pub fn inflight_len(&self) -> usize {
-        self.tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .inflight
-            .len()
-    }
-
-    /// عدد السجلات الحالية في جدول `completed`.
-    pub fn completed_len(&self) -> usize {
-        self.tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .completed
-            .len()
-    }
-
-    /// إجمالي السجلات المخزّنة في كلا الجدولين (`inflight + completed`).
-    pub fn len(&self) -> usize {
+    pub fn inflight_len(&self) -> Result<usize, IdempotencyError> {
         let guard = self
             .tables
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.inflight.len() + guard.completed.len()
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
+        Ok(guard.inflight.len())
+    }
+
+    /// عدد السجلات الحالية في جدول `completed`.
+    pub fn completed_len(&self) -> Result<usize, IdempotencyError> {
+        let guard = self
+            .tables
+            .lock()
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
+        Ok(guard.completed.len())
+    }
+
+    /// إجمالي السجلات المخزّنة في كلا الجدولين (`inflight + completed`).
+    pub fn len(&self) -> Result<usize, IdempotencyError> {
+        let guard = self
+            .tables
+            .lock()
+            .map_err(|_| IdempotencyError::StatePoisoned)?;
+        Ok(guard.inflight.len() + guard.completed.len())
     }
 
     /// يعيد `true` إذا كان كلا الجدولين فارغَين.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn is_empty(&self) -> Result<bool, IdempotencyError> {
+        Ok(self.len()? == 0)
     }
 }
 

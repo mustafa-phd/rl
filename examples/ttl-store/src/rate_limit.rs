@@ -4,7 +4,7 @@
 
 use std::error::Error;
 use std::fmt;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -23,6 +23,8 @@ pub enum RateLimitError {
     LimitExceeded { retry_after_unix: u64 },
     /// تجاوز حساب موعد الانتهاء أو القفل حدود `u64::MAX` (فيضان زمني).
     ClockOverflow,
+    /// تسمّم قفل محدِّد المعدل بعد ذعر خيط آخر أثناء التعديل (فشل مغلق).
+    StatePoisoned,
 }
 
 impl fmt::Display for RateLimitError {
@@ -38,6 +40,7 @@ impl fmt::Display for RateLimitError {
                 )
             }
             Self::ClockOverflow => f.write_str("clock timestamp or deadline overflowed u64::MAX"),
+            Self::StatePoisoned => f.write_str("rate limiter lock poisoned"),
         }
     }
 }
@@ -61,23 +64,25 @@ struct FixedWindowState<D: KeyDomain> {
 pub struct FixedWindowLimiter<D: KeyDomain> {
     max_requests: u32,
     window_secs: u64,
+    max_entries: usize,
     blinder: KeyBlinder<D>,
     buckets: Mutex<FixedWindowState<D>>,
 }
 
 impl<D: KeyDomain> fmt::Debug for FixedWindowLimiter<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let tracked_keys = self
-            .buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .buckets
-            .len();
-        f.debug_struct("FixedWindowLimiter")
-            .field("max_requests", &self.max_requests)
-            .field("window_secs", &self.window_secs)
-            .field("tracked_keys", &tracked_keys)
-            .field("blinder", &"[REDACTED]")
+        let mut ds = f.debug_struct("FixedWindowLimiter");
+        ds.field("max_requests", &self.max_requests)
+            .field("window_secs", &self.window_secs);
+        match self.buckets.lock() {
+            Ok(guard) => {
+                ds.field("tracked_keys", &guard.buckets.len());
+            }
+            Err(_) => {
+                ds.field("tracked_keys", &"<poisoned>");
+            }
+        }
+        ds.field("blinder", &"[REDACTED]")
             .field("buckets", &"[REDACTED]")
             .finish()
     }
@@ -117,10 +122,12 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
         policy: OverflowPolicy,
     ) -> Result<Self, RateLimitError> {
         let blinder = KeyBlinder::try_new().map_err(|_| RateLimitError::RngUnavailable)?;
-        let store = BoundedTtlStore::new(max_entries.max(1), policy);
+        let max_entries = max_entries.max(1);
+        let store = BoundedTtlStore::new(max_entries, policy);
         Ok(Self {
             max_requests: max_requests.max(1),
             window_secs: window_secs.max(1),
+            max_entries,
             blinder,
             buckets: Mutex::new(FixedWindowState {
                 buckets: store,
@@ -135,19 +142,22 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
     }
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    pub fn watermark(&self) -> Option<u64> {
-        self.buckets
+    pub fn watermark(&self) -> Result<Option<u64>, RateLimitError> {
+        let guard = self
+            .buckets
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .watermark
-            .current()
+            .map_err(|_| RateLimitError::StatePoisoned)?;
+        Ok(guard.watermark.current())
     }
 
     /// يفحص ويستهلك وحدة حصّة واحدة لمفتاح مركّب (`&[&[u8]]`) بتعمية على المكدّس خارج القفل
     /// بصفر تخصيصات كومة عند المسار الدافئ والرفض، مع تثبيت العلامة المائية فقط عند القبول.
     pub fn check_parts_at(&self, parts: &[&[u8]], now_unix: u64) -> Result<(), RateLimitError> {
         let blinded = self.blinder.blind_parts(parts);
-        let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self
+            .buckets
+            .lock()
+            .map_err(|_| RateLimitError::StatePoisoned)?;
         let state = &mut *guard;
         let pending = state.watermark.stage(now_unix);
         let effective_now = pending.effective_now();
@@ -220,58 +230,58 @@ impl<D: KeyDomain> FixedWindowLimiter<D> {
     }
 
     /// يزيل السجلات المنتهية عند `now_unix` ويعيد عدد السجلات المُزالة (أو `0` عند فيضان أفق النافذة دون تعديل العلامة المائية).
-    pub fn prune_expired(&self, now_unix: u64) -> usize {
-        let mut guard = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn prune_expired(&self, now_unix: u64) -> Result<usize, RateLimitError> {
+        let mut guard = self
+            .buckets
+            .lock()
+            .map_err(|_| RateLimitError::StatePoisoned)?;
         let Ok(effective_now) = guard
             .watermark
             .try_observe_with_horizon(now_unix, self.window_secs)
         else {
-            return 0;
+            return Ok(0);
         };
-        guard.buckets.prune_expired(effective_now)
+        Ok(guard.buckets.prune_expired(effective_now))
     }
 
     /// يفرّغ عدّاد مفتاح محدّد (إن وُجد) مع الحفاظ على العلامة المائية الرتيبة.
-    pub fn reset(&self, key: &str) {
+    pub fn reset(&self, key: &str) -> Result<(), RateLimitError> {
         let blinded = self.blinder.blind(key);
-        let _ = self
+        let mut guard = self
             .buckets
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .buckets
-            .remove(&blinded);
+            .map_err(|_| RateLimitError::StatePoisoned)?;
+        let _ = guard.buckets.remove(&blinded);
+        Ok(())
     }
 
     /// يمسح جميع السجلات المتتبَّعة مع الحفاظ على العلامة المائية الرتيبة.
-    pub fn clear(&self) {
-        self.buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    pub fn clear(&self) -> Result<(), RateLimitError> {
+        let mut guard = self
             .buckets
-            .clear();
+            .lock()
+            .map_err(|_| RateLimitError::StatePoisoned)?;
+        guard.buckets.clear();
+        Ok(())
     }
 
     /// يعيد عدد المفاتيح المتتبَّعة حاليًا.
-    pub fn len(&self) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    pub fn len(&self) -> Result<usize, RateLimitError> {
+        let guard = self
             .buckets
-            .len()
+            .lock()
+            .map_err(|_| RateLimitError::StatePoisoned)?;
+        Ok(guard.buckets.len())
     }
 
     /// يعيد `true` إذا لم توجد مفاتيح متتبَّعة حاليًا.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn is_empty(&self) -> Result<bool, RateLimitError> {
+        Ok(self.len()? == 0)
     }
 
     /// يعيد السقف الأقصى لعدد المفاتيح المتتبَّعة.
-    pub fn max_entries(&self) -> usize {
-        self.buckets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .buckets
-            .max_entries()
+    pub const fn max_entries(&self) -> usize {
+        self.max_entries
     }
 }
 
@@ -568,3 +578,7 @@ impl<D: KeyDomain> SplitLockoutStore<D> {
         Ok(locked_until)
     }
 }
+
+#[cfg(test)]
+#[path = "rate_limit_poison_tests.rs"]
+mod poison_tests;

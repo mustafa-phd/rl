@@ -120,6 +120,7 @@ impl RateLimiter {
             .check_parts_at(parts, now_unix)
             .map_err(|err| match err {
                 RateLimitError::LimitExceeded { .. } => CmsError::RateLimited,
+                RateLimitError::StatePoisoned => CmsError::StatePoisoned,
                 RateLimitError::ClockOverflow => {
                     CmsError::Internal(Cow::Borrowed("rate limiter clock overflow"))
                 }
@@ -128,13 +129,13 @@ impl RateLimiter {
     }
 
     /// Returns the number of currently tracked rate-limit keys.
-    pub fn len(&self) -> usize {
-        self.inner.len()
+    pub fn len(&self) -> Result<usize, CmsError> {
+        self.inner.len().map_err(|_| CmsError::StatePoisoned)
     }
 
     /// Returns `true` if no rate-limit keys are currently tracked.
-    pub fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+    pub fn is_empty(&self) -> Result<bool, CmsError> {
+        self.inner.is_empty().map_err(|_| CmsError::StatePoisoned)
     }
 
     /// Returns the configured maximum number of tracked rate-limit keys.

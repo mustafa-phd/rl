@@ -578,7 +578,7 @@ lesson = "04-templates-uploads-and-sessions.md"
 needles = ["enum CookieError {", "fn build_set_cookie("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "let (_key, mut sessions) ="
+run_from = "let (blinding_key, mut sessions) ="
 
 [[snippet]]
 module = "l54_save_avatar_upload"

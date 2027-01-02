@@ -162,7 +162,7 @@ pub(super) async fn logout_handler(
 ) -> Result<Response, CmsError> {
     state
         .sessions()
-        .revoke_session(csrf_actor.actor().session_id());
+        .revoke_session(csrf_actor.actor().session_id())?;
     let clear_cookie = state.sessions().format_clear_cookie();
     let mut response = StatusCode::NO_CONTENT.into_response();
     response.headers_mut().insert(

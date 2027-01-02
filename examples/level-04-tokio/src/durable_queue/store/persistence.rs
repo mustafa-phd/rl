@@ -6,7 +6,7 @@ use super::super::wal::{WalBatch, append_wal_bytes_blocking, encode_wal_frames};
 #[cfg(test)]
 use super::ScratchStats;
 use super::{DurableJobStore, PersistenceBackend};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use tokio::time::Instant;
 
 /// الحد الأدنى لخطوة التهدئة بعد فشل ضغط تلقائي (بسجلات WAL) لمنع إعادة المحاولة فورًا في الكتابة التالية مباشرةً.
@@ -176,7 +176,7 @@ impl DurableJobStore {
             let new_wal_bytes = append_wal_bytes_blocking(&wal_path, &encoded_frames)?;
             let added_entries = entries.len();
             {
-                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut inner = inner_arc.lock().map_err(|_| StoreError::StatePoisoned)?;
                 match entries {
                     WalBatch::Single((sequenced, live_instant)) => {
                         inner.apply_wal_entry(sequenced.entry, live_instant, now, now_ms)?;

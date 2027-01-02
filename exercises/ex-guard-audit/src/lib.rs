@@ -84,11 +84,12 @@ pub use security_audit::{
     audit_level11_traceparent, audit_level11_vault_xor, audit_mac_verifier_ct,
     audit_monotonic_counter_arithmetic, audit_monotonic_replay, audit_newtype_privacy,
     audit_non_clone_secret, audit_parity_and_bounds, audit_plaintext_and_ssrf,
-    audit_primitive_facade, audit_primitive_policy_enums, audit_primitives_boilerplate,
-    audit_prod_panics, audit_provenance_structs, audit_safe_raw_ptr_write,
-    audit_safe_unsafe_fn_trampoline, audit_security_drift, audit_session_auth_drift,
-    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_and_cookie_extra,
-    audit_ttl_store_hygiene, audit_typestate_builder_option, audit_unbounded_capacity,
+    audit_poisoned_lock_guard, audit_primitive_facade, audit_primitive_policy_enums,
+    audit_primitives_boilerplate, audit_prod_panics, audit_provenance_structs,
+    audit_safe_raw_ptr_write, audit_safe_unsafe_fn_trampoline, audit_security_drift,
+    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret,
+    audit_ttl_and_cookie_extra, audit_ttl_store_hygiene, audit_typestate_builder_option,
+    audit_unbounded_capacity,
 };
 #[cfg(feature = "cli")]
 pub use self_audit::{

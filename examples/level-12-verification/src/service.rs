@@ -55,6 +55,8 @@ pub enum ServiceError {
     ShuttingDown,
     #[error("background worker exited unexpectedly")]
     WorkerExited,
+    #[error("service internal lock poisoned")]
+    StatePoisoned,
 }
 
 /// تقرير المقاييس النهائي للخدمة (يُعاد بعد الإغلاق المنظّم أو كـ Snapshot أثناء التشغيل).
@@ -184,10 +186,8 @@ impl<const N: usize> SharedState<N> {
         self.counters.snapshot()
     }
 
-    fn lock_queue(&self) -> MutexGuard<'_, RingQueue<Box<FrameSlot>, N>> {
-        self.queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn lock_queue(&self) -> Result<MutexGuard<'_, RingQueue<Box<FrameSlot>, N>>, ServiceError> {
+        self.queue.lock().map_err(|_| ServiceError::StatePoisoned)
     }
 
     /// إدراج من ثلاث مراحل منفصلة:
@@ -199,7 +199,11 @@ impl<const N: usize> SharedState<N> {
         F: FnOnce(&mut FrameSlot),
     {
         self.check_open()?;
-        let Some(slot) = self.pool.try_acquire_reserved() else {
+        let Some(slot) = self
+            .pool
+            .try_acquire_reserved()
+            .map_err(|()| ServiceError::StatePoisoned)?
+        else {
             return Err(ServiceError::BackpressureFull);
         };
 
@@ -214,7 +218,13 @@ impl<const N: usize> SharedState<N> {
             return Err(ServiceError::BackpressureFull);
         };
 
-        let mut queue = self.lock_queue();
+        let mut queue = match self.lock_queue() {
+            Ok(queue) => queue,
+            Err(err) => {
+                guard.restore_slot(filled_slot);
+                return Err(err);
+            }
+        };
         if let Err(err) = self.check_open() {
             guard.restore_slot(filled_slot);
             return Err(err);
@@ -407,7 +417,9 @@ impl<const N: usize> CapstoneService<N> {
                 notified.as_mut().enable();
 
                 let next_slot = {
-                    let mut queue = worker_shared.lock_queue();
+                    let Ok(mut queue) = worker_shared.lock_queue() else {
+                        return worker_shared.snapshot();
+                    };
                     if let Some(slot) = queue.try_pop() {
                         worker_shared
                             .counters

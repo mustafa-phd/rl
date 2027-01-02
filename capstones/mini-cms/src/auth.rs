@@ -88,7 +88,7 @@ impl SessionManager {
     }
 
     /// يُبطِل جلسة فورًا عبر معرّفها `session_id`.
-    pub fn revoke_session(&self, session_id: &str) {
+    pub fn revoke_session(&self, session_id: &str) -> Result<(), CmsError> {
         let _ = session_id;
         todo!("المرحلة 2: أبطل `session_id` عبر `BlindedSessionRegistry::revoke`")
     }

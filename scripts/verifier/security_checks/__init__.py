@@ -142,6 +142,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.csp_policy_guard': ('verify_csp_policy_guard',),
     '.encapsulation_and_ctor_guard': ('verify_encapsulation_and_ctor_guard',),
     '.capstone_safety_guard': ('verify_capstone_safety_guard',),
+    '.poisoned_lock_guard': ('verify_poisoned_lock_guard',),
     '.provenance_hygiene': ('check_provenance_hygiene',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})

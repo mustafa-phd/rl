@@ -14,7 +14,7 @@ ttl_store::define_key_domains! {
 #[test]
 fn fixed_window_limiter_enforces_quota_resets_after_window_and_redacts_debug() {
     let limiter = FixedWindowLimiter::<TestRateLimitDomain>::try_new(2, 60, 8).unwrap();
-    assert!(limiter.is_empty());
+    assert_eq!(limiter.is_empty(), Ok(true));
     assert_eq!(limiter.max_entries(), 8);
 
     assert_eq!(limiter.check_at("alice", 1_000), Ok(()));
@@ -25,7 +25,7 @@ fn fixed_window_limiter_enforces_quota_resets_after_window_and_redacts_debug() {
             retry_after_unix: 1_060
         })
     );
-    assert_eq!(limiter.len(), 1);
+    assert_eq!(limiter.len(), Ok(1));
 
     let debug_str = format!("{limiter:?}");
     assert!(debug_str.contains("[REDACTED]"));
@@ -36,12 +36,12 @@ fn fixed_window_limiter_enforces_quota_resets_after_window_and_redacts_debug() {
 
     // Composite multi-part keys are isolated from single-part keys.
     assert_eq!(limiter.check_parts_at(&[b"admin", b"alice"], 1_060), Ok(()));
-    assert_eq!(limiter.len(), 2);
+    assert_eq!(limiter.len(), Ok(2));
 
-    limiter.reset("alice");
-    assert_eq!(limiter.len(), 1);
-    limiter.clear();
-    assert!(limiter.is_empty());
+    assert_eq!(limiter.reset("alice"), Ok(()));
+    assert_eq!(limiter.len(), Ok(1));
+    assert_eq!(limiter.clear(), Ok(()));
+    assert_eq!(limiter.is_empty(), Ok(true));
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn fixed_window_limiter_reject_on_full_and_zeroize_on_drop() {
             retry_after_unix: 565
         })
     );
-    assert_eq!(limiter.prune_expired(560), 1);
+    assert_eq!(limiter.prune_expired(560), Ok(1));
     assert_eq!(limiter.check_at("k2", 560), Ok(()));
 }
 
@@ -94,7 +94,7 @@ fn split_lockout_store_evicts_unlocked_before_locked_and_redacts_debug() {
 fn fixed_window_limiter_fails_closed_on_clock_overflow_and_handles_ntp_rollback() {
     let limiter = FixedWindowLimiter::<TestRateLimitDomain>::try_new(1, 60, 4).unwrap();
     assert_eq!(limiter.check_at("alice", 1_000), Ok(()));
-    assert_eq!(limiter.len(), 1);
+    assert_eq!(limiter.len(), Ok(1));
 
     // u64::MAX and u64::MAX - 1 must fail closed without pruning existing buckets.
     assert_eq!(
@@ -105,7 +105,7 @@ fn fixed_window_limiter_fails_closed_on_clock_overflow_and_handles_ntp_rollback(
         limiter.check_at("bob", u64::MAX - 1),
         Err(RateLimitError::ClockOverflow)
     );
-    assert_eq!(limiter.len(), 1);
+    assert_eq!(limiter.len(), Ok(1));
 
     // Backward NTP step does not reset quota or stall expiry.
     assert_eq!(
@@ -167,12 +167,12 @@ fn lockout_state_and_split_store_fail_closed_on_overflow_and_preserve_lockouts()
 fn fixed_window_and_split_lockout_prune_expired_reject_horizon_overflow() {
     let limiter = FixedWindowLimiter::<TestRateLimitDomain>::try_new(2, 60, 4).unwrap();
     limiter.check_at("user-a", 1_000).unwrap();
-    assert_eq!(limiter.watermark(), Some(1_000));
+    assert_eq!(limiter.watermark(), Ok(Some(1_000)));
 
-    assert_eq!(limiter.prune_expired(u64::MAX), 0);
-    assert_eq!(limiter.prune_expired(u64::MAX - 59), 0);
-    assert_eq!(limiter.watermark(), Some(1_000));
-    assert_eq!(limiter.len(), 1);
+    assert_eq!(limiter.prune_expired(u64::MAX), Ok(0));
+    assert_eq!(limiter.prune_expired(u64::MAX - 59), Ok(0));
+    assert_eq!(limiter.watermark(), Ok(Some(1_000)));
+    assert_eq!(limiter.len(), Ok(1));
     limiter.check_at("user-a", 1_010).unwrap();
 
     let policy = LockoutPolicy::new(2, 60, 120);

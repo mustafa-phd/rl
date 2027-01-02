@@ -97,16 +97,16 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
 #[test]
 fn revocation_list_fails_closed_when_capacity_is_exceeded() {
     let revocations = RevocationList::try_with_max_entries(2).unwrap();
-    revocations.revoke_until("jti-1", 1_000);
-    revocations.revoke_until("jti-2", 1_100);
+    revocations.revoke_until("jti-1", 1_000).unwrap();
+    revocations.revoke_until("jti-2", 1_100).unwrap();
     assert!(!revocations.is_saturated());
-    assert!(!revocations.is_revoked_at("jti-unseen", 900));
+    assert_eq!(revocations.is_revoked_at("jti-unseen", 900), Ok(false));
 
     // Exceeding max_entries triggers fail-closed saturation so no revoked token can slip through.
-    revocations.revoke_until("jti-3", 1_200);
+    revocations.revoke_until("jti-3", 1_200).unwrap();
     assert!(revocations.is_saturated());
-    assert!(revocations.is_revoked("jti-unseen"));
-    assert!(revocations.is_revoked_at("jti-unseen", 900));
+    assert_eq!(revocations.is_revoked("jti-unseen"), Ok(true));
+    assert_eq!(revocations.is_revoked_at("jti-unseen", 900), Ok(true));
 }
 
 #[tokio::test]
@@ -303,21 +303,24 @@ fn revocation_list_expired_jti_does_not_block_valid_jwt_and_recovers_via_write_p
     let policy = sample_jwt_policy(now);
 
     // Fill the 1-slot revocation store with an active jti.
-    list.revoke_until_at("jti-active", now + 200, now);
+    list.revoke_until_at("jti-active", now + 200, now).unwrap();
     // Revoking an already-expired jti must not saturate the list or reject valid_token.
-    list.revoke_until_at("jti-already-expired", now - leeway, now);
+    list.revoke_until_at("jti-already-expired", now - leeway, now)
+        .unwrap();
     assert!(!list.is_saturated());
     assert!(verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &list).is_ok());
 
     // Overflow with a live jti -> temporarily saturates until watermark, rejecting valid_token.
     let overflow_exp = now + 100;
-    list.revoke_until_at("jti-overflow", overflow_exp, now);
+    list.revoke_until_at("jti-overflow", overflow_exp, now)
+        .unwrap();
     assert!(list.is_saturated());
     assert!(verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &list).is_err());
 
     // Once now advances to overflow_exp + leeway, a subsequent revoke_until_at clears saturation.
     let after_watermark = overflow_exp + leeway;
-    list.revoke_until_at("jti-active", after_watermark + 50, after_watermark);
+    list.revoke_until_at("jti-active", after_watermark + 50, after_watermark)
+        .unwrap();
     assert!(!list.is_saturated());
     let later_policy = sample_jwt_policy(after_watermark);
     assert!(

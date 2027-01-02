@@ -16,7 +16,7 @@ use super::wal::{
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -72,6 +72,8 @@ fn leased_job_with_token(
     matches!(job.status, JobStatus::Leased { lease_token: active, .. } if active == lease_token)
         .then_some(job)
 }
+
+type PlannedEnqueue = Result<(JobId, usize, u64, WalEntry), JobId>;
 
 impl DurableJobStore {
     pub fn new() -> Self {
@@ -212,7 +214,7 @@ impl DurableJobStore {
         max_attempts: NonZeroU32,
         run_at_ms: u64,
         with_wal_seq: bool,
-    ) -> Result<Result<(JobId, usize, u64, WalEntry), JobId>, StoreError> {
+    ) -> Result<PlannedEnqueue, StoreError> {
         if let Some(&existing_id) = inner.by_idempotency_key.get(key.as_ref()) {
             return Ok(Err(existing_id));
         }
@@ -256,7 +258,7 @@ impl DurableJobStore {
         match &self.backend {
             PersistenceBackend::InMemory => {
                 let id = {
-                    let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                     match self.plan_enqueue_locked(&inner, k, p, max_attempts, 0, false)? {
                         Err(existing) => return Ok(EnqueueOutcome::Duplicate(existing)),
                         Ok((id, bytes, _, entry)) => {
@@ -273,7 +275,7 @@ impl DurableJobStore {
                 let mut tx_guard = Arc::clone(commit_lock).lock_owned().await;
                 let now_ms = try_now_epoch_ms()?;
                 {
-                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                     if let Some(&id) = inner.by_idempotency_key.get(k.as_ref()) {
                         return Ok(EnqueueOutcome::Duplicate(id));
                     }
@@ -297,7 +299,7 @@ impl DurableJobStore {
                     }
                 }
                 let (id, bytes, seq) = {
-                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                     match self.plan_enqueue_locked(&inner, k, p, max_attempts, now_ms, true)? {
                         Err(existing) => return Ok(EnqueueOutcome::Duplicate(existing)),
                         Ok((id, bytes, wal_seq, entry)) => {
@@ -328,7 +330,7 @@ impl DurableJobStore {
     ) -> Result<Option<LeasedJob>, StoreError> {
         match &self.backend {
             PersistenceBackend::InMemory => {
-                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                 let prev = inner.terminal_order.len();
                 let res = inner.apply_in_memory_claim(worker_id, lease_duration, now)?;
                 self.release_live_bytes(Self::retired_terminal_bytes_since(&inner, prev));
@@ -338,7 +340,7 @@ impl DurableJobStore {
                 let tx_guard = Arc::clone(commit_lock).lock_owned().await;
                 let now_ms = try_now_epoch_ms()?;
                 let (prev, batch, leased_job) = {
-                    let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                     let prev = inner.terminal_order.len();
                     let Some((batch, leased)) =
                         inner.plan_disk_claim(worker_id, lease_duration, now, now_ms)?
@@ -349,10 +351,10 @@ impl DurableJobStore {
                 };
                 self.persist_and_apply_disk(tx_guard, batch, now, now_ms)
                     .await?;
-                let retired = Self::retired_terminal_bytes_since(
-                    &self.inner.lock().unwrap_or_else(PoisonError::into_inner),
-                    prev,
-                );
+                let retired = {
+                    let inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
+                    Self::retired_terminal_bytes_since(&inner, prev)
+                };
                 self.release_live_bytes(retired);
                 Ok(leased_job)
             }
@@ -381,7 +383,7 @@ impl DurableJobStore {
         };
         match &self.backend {
             PersistenceBackend::InMemory => {
-                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                 let Some(job) = leased_job_with_token(&inner, job_id, lease_token) else {
                     return Ok(None);
                 };
@@ -394,7 +396,7 @@ impl DurableJobStore {
             PersistenceBackend::Disk { commit_lock, .. } => {
                 let tx_guard = Arc::clone(commit_lock).lock_owned().await;
                 let (outcome, seq, live_instant, now_ms, retired) = {
-                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
                     let Some(job) = leased_job_with_token(&inner, job_id, lease_token) else {
                         return Ok(None);
                     };
@@ -573,11 +575,11 @@ impl DurableJobStore {
     }
 
     /// أقرب موعد استحقاق في الفهارس النشطة، أو `None` عند فراغ الطابور النشط.
-    pub fn next_wake_deadline(&self) -> Option<Instant> {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn next_wake_deadline(&self) -> Result<Option<Instant>, StoreError> {
+        let inner = self.inner.lock().map_err(|_| StoreError::StatePoisoned)?;
         let q = inner.queued_index.first().map(|&(t, _)| t);
         let l = inner.leased_index.first().map(|&(t, _)| t);
-        q.into_iter().chain(l).min()
+        Ok(q.into_iter().chain(l).min())
     }
 
     /// مستقبل إشعار يُوقِظ العامل فورًا عند إدراج أو تحرير أو إعادة جدولة مهمة.
@@ -586,12 +588,13 @@ impl DurableJobStore {
     }
 
     /// قراءة لقطة من سجل مهمة لأغراض الفحص والاختبار.
-    pub fn get_job(&self, job_id: JobId) -> Option<JobRecord> {
-        self.inner
+    pub fn get_job(&self, job_id: JobId) -> Result<Option<JobRecord>, StoreError> {
+        Ok(self
+            .inner
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .map_err(|_| StoreError::StatePoisoned)?
             .jobs
             .get(&job_id)
-            .cloned()
+            .cloned())
     }
 }

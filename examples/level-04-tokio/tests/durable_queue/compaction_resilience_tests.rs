@@ -44,7 +44,7 @@ async fn claim_next_preserves_lease_when_post_commit_compaction_fails_on_readonl
         .await
         .unwrap();
     assert_leased_by(&reopened, job_id, "worker-compaction-fail", active_token);
-    assert_eq!(reopened.get_job(job_id).unwrap().attempts, 1);
+    assert_eq!(reopened.get_job(job_id).unwrap().unwrap().attempts, 1);
 
     dir.set_dir_only_readonly(false).await;
     store.sync_to_disk().await.unwrap();

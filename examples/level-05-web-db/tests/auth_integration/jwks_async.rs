@@ -297,7 +297,7 @@ async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
 
     // بعد إلغاء jti يفشل الانتقال إلى AuthToken<Verified>
     let jti = claims.jti.as_deref().unwrap().to_string();
-    revocations.revoke_until(&jti, claims.exp);
+    revocations.revoke_until(&jti, claims.exp).unwrap();
     let err = AuthToken::from_raw(raw.as_str())
         .verify_with_jwks(&verifier, &policy, Some(&revocations))
         .await

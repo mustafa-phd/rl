@@ -67,7 +67,8 @@ async fn axum_jwks_extractor_supports_dynamic_key_rotation_and_cooldown() {
     // 4. إلغاء jti -> 401 حتى لو كان المفتاح والتوقيع سليمين
     state
         .revocations
-        .revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
+        .revoke_until(claims.jti.as_deref().unwrap(), claims.exp)
+        .unwrap();
     assert_eq!(
         send_status(&app, get_bearer("/secure", tok_k2.as_str())).await,
         StatusCode::UNAUTHORIZED
@@ -331,8 +332,9 @@ async fn axum_extractor_with_leeway_rejects_revoked_token_across_leeway_window()
     // بعد الإلغاء بـ claims.exp وتشغيل prune_expired(claims.exp): لا يُبعَث الرمز أبدًا خلال [exp, exp + 30)
     state
         .revocations
-        .revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
-    assert_eq!(state.revocations.prune_expired(claims.exp), 0);
+        .revoke_until(claims.jti.as_deref().unwrap(), claims.exp)
+        .unwrap();
+    assert_eq!(state.revocations.prune_expired(claims.exp), Ok(0));
 
     for ts in [claims.exp, claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1] {
         state.now_unix.store(ts, Ordering::Relaxed);

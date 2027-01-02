@@ -14,7 +14,7 @@ fn l4_sync_atomic_and_future_extra_snippets_verify_behavior() {
     assert!(l41_sync_channel_mpsc::run());
     {
         let _guard = lock_panic_hook();
-        assert_eq!(l41_mutex_poison_recovery::run(), (true, 3));
+        assert_eq!(l41_mutex_poison_recovery::run(), (true, true));
     }
     assert_eq!(l42_atomic_counter_threads::run(), 4_000);
     assert!(!l43_flag_guard_drop::run());

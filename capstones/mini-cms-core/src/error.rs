@@ -63,6 +63,9 @@ pub enum CmsError {
     #[error("service unavailable: {0}")]
     ServiceUnavailable(Cow<'static, str>),
 
+    #[error("internal lock state poisoned")]
+    StatePoisoned,
+
     #[error("internal server error")]
     Internal(Cow<'static, str>),
 }
@@ -91,6 +94,10 @@ impl CmsError {
             Self::UnsupportedMediaType(msg) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, msg.as_ref()),
             Self::HookRejected(msg) => (StatusCode::UNPROCESSABLE_ENTITY, msg.as_ref()),
             Self::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.as_ref()),
+            Self::StatePoisoned => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service temporarily unavailable",
+            ),
             Self::Media(err) => media_error_status_and_message(err),
             Self::Idempotency(err) => idempotency_error_status_and_message(err),
             Self::Session(err) => session_error_status_and_message(err),
@@ -184,6 +191,10 @@ fn idempotency_error_status_and_message(err: &IdempotencyError) -> (StatusCode, 
             (StatusCode::BAD_REQUEST, "invalid idempotency configuration")
         }
         IdempotencyError::StaleLease => (StatusCode::CONFLICT, "stale idempotency lease"),
+        IdempotencyError::StatePoisoned => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service temporarily unavailable",
+        ),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
     }
 }
@@ -234,5 +245,14 @@ mod tests {
         let (status, msg) = internal_err.status_and_message();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(msg, "internal server error");
+
+        let (status, msg) = CmsError::StatePoisoned.status_and_message();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(msg, "service temporarily unavailable");
+
+        let idem_poisoned = CmsError::from(IdempotencyError::StatePoisoned);
+        let (status, msg) = idem_poisoned.status_and_message();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(msg, "service temporarily unavailable");
     }
 }

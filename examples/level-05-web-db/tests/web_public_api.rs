@@ -325,9 +325,10 @@ async fn public_post_items_enforces_bearer_auth_and_persists_verified_subject() 
     assert_eq!(created.name, "doc-1");
     assert_eq!(created.role, "verified-principal-9");
     assert_eq!(state.db().count_items().await.unwrap(), 1);
-    assert!(
-        !state
+    assert_eq!(
+        state
             .revocations()
-            .is_revoked_at("jti-items-public-1", DEFAULT_AUTH_NOW_UNIX)
+            .is_revoked_at("jti-items-public-1", DEFAULT_AUTH_NOW_UNIX),
+        Ok(false)
     );
 }

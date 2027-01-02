@@ -145,7 +145,7 @@ impl<D: KeyDomain, V> FingerprintedIdempotencyStore<D, V> {
     }
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
-    pub fn watermark(&self) -> Option<u64> {
+    pub fn watermark(&self) -> Result<Option<u64>, IdempotencyError> {
         self.inner.watermark()
     }
 
@@ -178,22 +178,22 @@ impl<D: KeyDomain, V> FingerprintedIdempotencyStore<D, V> {
     }
 
     /// عدد السجلات الحالية في جدول `inflight`.
-    pub fn inflight_len(&self) -> usize {
+    pub fn inflight_len(&self) -> Result<usize, IdempotencyError> {
         self.inner.inflight_len()
     }
 
     /// عدد السجلات الحالية في جدول `completed`.
-    pub fn completed_len(&self) -> usize {
+    pub fn completed_len(&self) -> Result<usize, IdempotencyError> {
         self.inner.completed_len()
     }
 
     /// إجمالي السجلات المخزّنة في كلا الجدولين (`inflight + completed`).
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> Result<usize, IdempotencyError> {
         self.inner.len()
     }
 
     /// يعيد `true` إذا كان كلا الجدولين فارغَين.
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> Result<bool, IdempotencyError> {
         self.inner.is_empty()
     }
 }
