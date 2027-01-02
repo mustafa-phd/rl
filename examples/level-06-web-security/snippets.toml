@@ -318,10 +318,10 @@ auto_pub_crate = true
 [[snippet]]
 module = "l61b_record_totp_step"
 lesson = "01b-passkeys-argon2id-and-mfa-hardening.md"
-needles = ["fn record_step(", "candidate_slot.abs_diff(now_slot) > clock_skew"]
+needles = ["mod totp_guard", "pub struct TotpMaxSkew", "pub fn record_step("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
-run_from = "assert_eq!(verify_totp_flow(Ok([5u8; 32])), Ok(()));"
+run_from = "use totp_guard::{"
 
 [[snippet]]
 module = "l61c_ext_vuln_recover"

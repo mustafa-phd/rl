@@ -13,6 +13,7 @@ from typing import List, Set
 
 from verifier.rust_audit import audit_ast_checks_via_audit
 from verifier.snapshot import (
+    get_parsed_markdown_doc,
     snapshot_is_dir,
     snapshot_is_file,
     snapshot_iter_rs_files,
@@ -26,6 +27,20 @@ _MODERN_AUTH_REL_DIR = "examples/level-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_REL_DIR = "exercises/ex-06-web-security/src/modern_auth"
 _EX06_MODERN_AUTH_ROOT_REL = "exercises/ex-06-web-security/src/modern_auth.rs"
 _EX06_HARDENED_AUTH_FILES = ("session_oauth.rs", "scoped_token.rs", "webauthn_totp.rs")
+_L06_LESSON_DIR = "level-06-web-and-application-security"
+_L06_STALE_PATH_NORM_TOKENS = (
+    "تطبيع المقاطع",
+    "طبّع المقاطع",
+    "وتطبيع `..`",
+    "وتطبيع ..",
+    "يطبّع مقاطع المسار",
+    "وطبّع مقاطع",
+    "تطبيع المسار",
+)
+_L06_HOST_BLOCKLIST_MARKERS = (
+    'b"@/\\\\?#:[]".contains',
+    'b"@/?#\\\\".contains',
+)
 
 
 def _check_modern_auth_monotonic_stores(
@@ -234,15 +249,176 @@ def _check_ex06_auth_secret_and_ttl_hygiene(
                 )
 
 
+def _preceding_heading_text(
+    headings: tuple[tuple[int, int, str], ...],
+    line_no: int,
+) -> str:
+    last_heading = ""
+    for heading_line, _level, text in headings:
+        if heading_line > line_no:
+            break
+        last_heading = text
+    return last_heading
+
+
+def _is_negative_demo_block(info: str, body: str, preceding_heading: str) -> bool:
+    info_lower = info.lower()
+    heading_lower = preceding_heading.lower()
+    if "compile_fail" in info_lower or "near-miss" in heading_lower or "vulnerable" in heading_lower:
+        return True
+    if "خطأ قريب" in preceding_heading or "المصاب" in preceding_heading:
+        return True
+    return "// ❌" in body or "// [vulnerable]" in body
+
+
+def _has_bare_route_class_internal(body: str) -> bool:
+    marker = "RouteClass::Internal"
+    start = 0
+    while True:
+        idx = body.find(marker, start)
+        if idx < 0:
+            return False
+        after = idx + len(marker)
+        if after >= len(body) or not (body[after].isalnum() or body[after] == "_"):
+            return True
+        start = after
+
+
+def _check_l06_lesson05_host_allowlist(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    lesson = repo_root / _L06_LESSON_DIR / "05-protocol-ssrf-and-request-smuggling.md"
+    if not snapshot_is_file(lesson):
+        return
+    rel_posix = snapshot_rel_posix(lesson, repo_root)
+    doc = get_parsed_markdown_doc(lesson)
+    for block in doc.rust_blocks:
+        heading = _preceding_heading_text(doc.headings, block.line_no)
+        if _is_negative_demo_block(block.info, block.body, heading):
+            continue
+        is_host_guard = (
+            "fn is_valid_host_for_ip(" in block.body
+            or "let is_valid_authority =" in block.body
+        )
+        if not is_host_guard:
+            continue
+        if any(marker in block.body for marker in _L06_HOST_BLOCKLIST_MARKERS):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.5 host/authority guard must use a strict RFC 1035 DNS-label allowlist "
+                "instead of a narrow character blocklist"
+            )
+        elif "is_ascii_alphanumeric" not in block.body:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.5 `is_valid_host_for_ip`/`is_valid_authority` must enforce an ASCII "
+                "DNS-label allowlist (`is_ascii_alphanumeric`)"
+            )
+
+
+def _check_l06_lesson01b_totp_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    lesson = repo_root / _L06_LESSON_DIR / "01b-passkeys-argon2id-and-mfa-hardening.md"
+    if not snapshot_is_file(lesson):
+        return
+    rel_posix = snapshot_rel_posix(lesson, repo_root)
+    doc = get_parsed_markdown_doc(lesson)
+    for block in doc.rust_blocks:
+        heading = _preceding_heading_text(doc.headings, block.line_no)
+        if _is_negative_demo_block(block.info, block.body, heading):
+            continue
+        if "struct TotpWindowGuard" not in block.body and "fn record_step(" not in block.body:
+            continue
+        if "clock_skew: u64" in block.body or "max_skew: u64" in block.body:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.1b `TotpWindowGuard::record_step` must accept `TotpMaxSkew` capped at "
+                "`MAX_TOTP_SKEW_STEPS` (10) instead of raw unbounded `u64` clock skew"
+            )
+        if "let _ = self.blinding_key[0]" in block.body:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.1b `TotpWindowGuard` must use `blinding_key` to derive the lookup key "
+                "instead of discarding `self.blinding_key[0]`"
+            )
+        if "TotpMaxSkew" not in block.body or "MAX_TOTP_SKEW_STEPS" not in block.body:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.1b `TotpWindowGuard` must define `TotpMaxSkew` and `MAX_TOTP_SKEW_STEPS`"
+            )
+
+
+def _check_l06_lesson05b_prose_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    lesson = repo_root / _L06_LESSON_DIR / "05b-cache-poisoning-and-race-conditions.md"
+    if not snapshot_is_file(lesson):
+        return
+    rel_posix = snapshot_rel_posix(lesson, repo_root)
+    doc = get_parsed_markdown_doc(lesson)
+    for line_no, line in doc.non_fenced_lines:
+        for token in _L06_STALE_PATH_NORM_TOKENS:
+            if token in line:
+                errors.append(
+                    f"{rel_posix}:{line_no}: level06-lesson-parity lint: "
+                    f"Lesson 6.5b prose claims path normalization (`{token}`); "
+                    "`check_cache_deception` and `protocol/cache/path.rs` reject empty (`//`) and "
+                    "dot (`.`/`..`) segments fail-closed"
+                )
+                break
+        if "HashSet::insert" in line and "قبل خصم" in line:
+            errors.append(
+                f"{rel_posix}:{line_no}: level06-lesson-parity lint: "
+                "Lesson 6.5b prose reverses `CouponLedger::redeem` order; code runs "
+                "`contains -> checked_sub(1) -> insert`"
+            )
+
+
+def _check_l06_lesson06_route_class(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    lesson = repo_root / _L06_LESSON_DIR / "06-infrastructure-dos-and-patch-bypass.md"
+    if not snapshot_is_file(lesson):
+        return
+    rel_posix = snapshot_rel_posix(lesson, repo_root)
+    doc = get_parsed_markdown_doc(lesson)
+    for block in doc.rust_blocks:
+        heading = _preceding_heading_text(doc.headings, block.line_no)
+        if _is_negative_demo_block(block.info, block.body, heading):
+            continue
+        if _has_bare_route_class_internal(block.body):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level06-lesson-parity lint: "
+                "Lesson 6.6 `classify_route` must use `RouteClass::InternalOnly` to match "
+                "`examples/level-06-web-security/src/protocol/route.rs` instead of `RouteClass::Internal`"
+            )
+
+
+def _check_level06_lesson_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    _check_l06_lesson05_host_allowlist(repo_root, errors)
+    _check_l06_lesson01b_totp_guard(repo_root, errors)
+    _check_l06_lesson05b_prose_parity(repo_root, errors)
+    _check_l06_lesson06_route_class(repo_root, errors)
+
+
 def verify_level06_crate_hygiene(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce monotonic TTL stores in `modern_auth`, bounded generic `ZeroizeOnDrop` stores, Level 6 exercise auth hygiene, and forbid removed `JwtValidationPolicy::strict` in doctests."""
+    """Enforce monotonic TTL stores in `modern_auth`, bounded generic `ZeroizeOnDrop` stores, Level 6 exercise auth hygiene, Level 6 lesson parity, and forbid removed `JwtValidationPolicy::strict` in doctests."""
     _check_modern_auth_monotonic_stores(repo_root, errors)
     _check_removed_jwt_policy_strict_in_doctests(repo_root, errors)
     _check_unconditional_generic_store_zeroize_on_drop(repo_root, errors)
     _check_ex06_auth_secret_and_ttl_hygiene(repo_root, errors)
+    _check_level06_lesson_parity(repo_root, errors)
     if snapshot_is_file(repo_root / "examples" / "Cargo.toml") and snapshot_is_file(
         repo_root / "exercises" / "Cargo.toml"
     ):

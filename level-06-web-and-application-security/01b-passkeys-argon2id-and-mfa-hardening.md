@@ -398,67 +398,77 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 ## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة والرتابة الزمنية
 
-يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع هامش انحراف ساعة (`clock_skew`)؛ فبدون تتبّع آخر خطوة زمنية مقبولة (`high_water`) وفرض سقف واضح للانحراف، يستطيع المهاجم إعادة استخدام الرمز نفسه داخل النافذة أو تسميم العدّاد بخطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية.
+يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع هامش انحراف ساعة مقيَّد؛ فبدون تتبّع آخر خطوة زمنية مقبولة (`high_water`) وفرض سقف صارم على الانحراف، يستطيع المهاجم إعادة استخدام الرمز نفسه داخل النافذة، أو تمرير انحراف غير محدود (مثل `u64::MAX`) يسمح بتسميم `high_water` بخطوة مستقبلية بعيدة فتُجمَّد مصادقة المستخدم الشرعي نهائيًا.
 
-يشبه `high_water` ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق أو المساوي له (`candidate_slot <= last`)، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما.
+يشبه `high_water` ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق أو المساوي له (`candidate_slot <= last`)، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. ولهذا لا نقبل قيمة `u64` خامًا للانحراف، بل نغلّفه داخل نوع `TotpMaxSkew` بحقل خاص لا يُبنى إلا عبر `TotpMaxSkew::try_new` ضمن السقف `MAX_TOTP_SKEW_STEPS = 10` (`5` دقائق وفق `RFC 6238 §5.2`)، ويرفض أي قيمة أعلى بـ `TotpError::SkewOutOfBounds`.
 
-وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`saturating_sub` و`saturating_add`)، غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` و`u64::MAX`. الأدق رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي فيضان عبر كامل نطاق `u64`.
+وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`saturating_sub` و`saturating_add`)، غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` و`u64::MAX`. الأدق رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > max_skew.steps()` دون أي فيضان عبر كامل نطاق `u64`.
 
-ولأن مخزن التعمية يسحب مفتاحه من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، يفرض الحارس بناءً قابلًا للفشل عبر `try_new` يعيد `TotpError::RngUnavailable` بفشل مغلق بدل `.expect(...)`:
+ولأن مخزن التعمية يسحب مفتاحه من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، يفرض الحارس بناءً قابلًا للفشل عبر `try_new` يعيد `TotpError::RngUnavailable` بفشل مغلق بدل `.expect(...)`، ويطبّق `blinding_key` فعليًا مع معرّف الجهاز لاشتقاق مفتاح البحث في `high_water` بدل تخزين المعرّف الخام أو تجاهل المفتاح:
 
 ```rust
-use std::collections::HashMap;
-
-#[derive(Debug, PartialEq, Eq)]
-enum TotpError {
-    RngUnavailable,
-    OutsideClockSkew,
-    ReplayedStep,
-}
-
-struct TotpWindowGuard {
-    blinding_key: [u8; 32],
-    high_water: HashMap<&'static str, u64>,
-}
-
-impl TotpWindowGuard {
-    fn try_new(os_csprng: Result<[u8; 32], ()>) -> Result<Self, TotpError> {
-        let blinding_key = os_csprng.map_err(|()| TotpError::RngUnavailable)?;
-        Ok(Self { blinding_key, high_water: HashMap::new() })
+mod totp_guard {
+    use std::collections::{HashMap, hash_map::DefaultHasher};
+    use std::hash::{Hash, Hasher};
+    pub const MAX_TOTP_SKEW_STEPS: u64 = 10;
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum TotpError {
+        RngUnavailable,
+        SkewOutOfBounds,
+        OutsideClockSkew,
+        ReplayedStep,
     }
-
-    fn record_step(
-        &mut self,
-        device_id: &'static str,
-        candidate_slot: u64,
-        now_slot: u64,
-        clock_skew: u64,
-    ) -> Result<(), TotpError> {
-        if candidate_slot.abs_diff(now_slot) > clock_skew {
-            return Err(TotpError::OutsideClockSkew);
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TotpMaxSkew(u64);
+    impl TotpMaxSkew {
+        pub const fn try_new(steps: u64) -> Result<Self, TotpError> {
+            if steps > MAX_TOTP_SKEW_STEPS {
+                return Err(TotpError::SkewOutOfBounds);
+            }
+            Ok(Self(steps))
         }
-        if self.high_water.get(device_id).is_some_and(|&last| candidate_slot <= last) {
-            return Err(TotpError::ReplayedStep);
+        pub const fn steps(self) -> u64 {
+            self.0
         }
-        let _ = self.blinding_key[0];
-        self.high_water.insert(device_id, candidate_slot);
-        Ok(())
+    }
+    pub struct TotpWindowGuard {
+        blinding_key: [u8; 32],
+        high_water: HashMap<u64, u64>,
+    }
+    impl TotpWindowGuard {
+        pub fn try_new(os_csprng: Result<[u8; 32], ()>) -> Result<Self, TotpError> {
+            let blinding_key = os_csprng.map_err(|()| TotpError::RngUnavailable)?;
+            Ok(Self { blinding_key, high_water: HashMap::new() })
+        }
+        pub fn record_step(
+            &mut self, device_id: &str, candidate_slot: u64, now_slot: u64, max_skew: TotpMaxSkew,
+        ) -> Result<(), TotpError> {
+            if candidate_slot.abs_diff(now_slot) > max_skew.steps() {
+                return Err(TotpError::OutsideClockSkew);
+            }
+            let mut hasher = DefaultHasher::new();
+            self.blinding_key.hash(&mut hasher);
+            device_id.hash(&mut hasher);
+            let key = hasher.finish();
+            if self.high_water.get(&key).is_some_and(|&last| candidate_slot <= last) {
+                return Err(TotpError::ReplayedStep);
+            }
+            self.high_water.insert(key, candidate_slot);
+            Ok(())
+        }
     }
 }
-
-fn verify_totp_flow(os_csprng: Result<[u8; 32], ()>) -> Result<(), TotpError> {
-    let mut guard = TotpWindowGuard::try_new(os_csprng)?;
-    guard.record_step("dev-1", 100, 100, 1)?;
-    assert_eq!(guard.record_step("dev-1", 100, 100, 1), Err(TotpError::ReplayedStep));
-    assert_eq!(guard.record_step("dev-1", 150, 100, 1), Err(TotpError::OutsideClockSkew));
-    Ok(())
-}
-
-assert_eq!(verify_totp_flow(Ok([5u8; 32])), Ok(()));
-assert_eq!(verify_totp_flow(Err(())), Err(TotpError::RngUnavailable));
+use totp_guard::{MAX_TOTP_SKEW_STEPS, TotpError, TotpMaxSkew, TotpWindowGuard};
+let skew = TotpMaxSkew::try_new(1).unwrap();
+assert_eq!(TotpMaxSkew::try_new(MAX_TOTP_SKEW_STEPS + 1), Err(TotpError::SkewOutOfBounds));
+let mut guard = TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
+assert_eq!(guard.record_step("dev-1", 100, 100, skew), Ok(()));
+assert_eq!(guard.record_step("dev-1", 100, 100, skew), Err(TotpError::ReplayedStep));
 ```
 
-بدمج البناء القابل للفشل `TotpWindowGuard::try_new(...)` مع فحص المسافة بـ `abs_diff` قبل لمس `high_water` نحقّق ثلاث ضمانات معًا: إقلاعٌ بفشل مغلق (`RngUnavailable`) بلا `panic!` إذا تعذّر مولّد العشوائية، ومنعٌ لخطوة مستقبلية بعيدة تُجمّد الجهاز، وحسابٌ منتظمٌ عند حدَّي `u64::MIN` و`u64::MAX`.
+بدمج `TotpMaxSkew::try_new` (المقيَّد بسقف `MAX_TOTP_SKEW_STEPS = 10` وحقل خاص داخل `totp_guard`) مع البناء القابل للفشل `TotpWindowGuard::try_new(...)` يُمنع تمرير انحراف `u64::MAX` يسمّم العلامة المائية، ويقلع الحارس بفشل مغلق (`RngUnavailable`) بلا `panic!` عند تعذّر مولّد العشوائية.
+
+كما يعزل اشتقاق مفتاح البحث عبر `blinding_key` معرّفات الأجهزة عن التنبؤ، ويضمن فحص المسافة بـ `abs_diff` قبل لمس `high_water` سلوكًا منتظمًا عند حدَّي `u64::MIN` و`u64::MAX`.
 
 أما تفاصيل مقاومة تراجع ساعة النظام وتنفيذ حارس الإنتاج عبر حزمة `ttl-store` والالتزام المرحلي للعلامة المائية فتجدها في الملحق آخر الدرس.
 
@@ -724,6 +734,6 @@ pub mod counter_guard {
 
 - احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل: حرق `challenge` ذرّيًا أولًا، ربط تشفيري لـ `clientDataJSON.origin` و`rpIdHash` (لهزيمة `Evilginx` حيث لا تكفي ترويسة `Origin` وحدها)، فرض `UP`/`UV`، وقبول `0 -> 0` وفق `W3C WebAuthn §7.2` مع تجميد أي عدّاد غير صفري لا يتقدّم.
 - خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash` مطابق المعاملات، وكافح `Password Spraying` بإشارات متعددة الأبعاد.
-- قيّد `TOTP` بفحص المسافة المطلقة غير المؤشَّرة `candidate_slot.abs_diff(now_slot) <= clock_skew` فوق `high_water` (بلا التفاف ولا تشبّع مُضلِّل عند حدَّي `u64`)، واستبدل أزرار موافقة إشعارات الدفع الفورية (`Push`) البسيطة بـ `Number Matching`، مع إبطال كل رمز نسخ احتياطي بعد أول استخدام.
+- قيّد `TOTP` بنوع `TotpMaxSkew` (المسقوف عند `MAX_TOTP_SKEW_STEPS = 10`) مع فحص المسافة المطلقة غير المؤشَّرة `candidate_slot.abs_diff(now_slot) <= max_skew.steps()` فوق `high_water` المعمّى بـ `blinding_key` (بلا التفاف ولا تشبّع مُضلِّل عند حدَّي `u64`)، واستبدل أزرار موافقة إشعارات الدفع الفورية (`Push`) البسيطة بـ `Number Matching`، مع إبطال كل رمز نسخ احتياطي بعد أول استخدام.
 
 **المصادر:** [W3C WebAuthn Specification](https://www.w3.org/TR/webauthn-2/)، [FIDO2 Specifications](https://fidoalliance.org/specifications/)، [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [HIBP Pwned Passwords k-Anonymity API](https://haveibeenpwned.com/API/v3#PwnedPasswords)، [RFC 6238 — TOTP](https://datatracker.ietf.org/doc/html/rfc6238)، [RFC 8628 — OAuth 2.0 Device Authorization Grant](https://datatracker.ietf.org/doc/html/rfc8628)، [RFC 9106 — Argon2](https://datatracker.ietf.org/doc/html/rfc9106) | **السابق:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](01-authentication-identity-and-ato.md) | **التالي:** [6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)](01c-account-recovery-and-enterprise-identity.md) | **الدليل:** [دليل المستوى](./README.md)

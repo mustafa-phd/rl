@@ -59,7 +59,12 @@ fn l61_to_l64_markdown_and_exercise_parity_invariants() {
             && !L61B_MD.contains("OtpWindowTracker")
             && !L61B_MD.contains("record_slot")
             && !L61B_MD.contains("now_slot ± skew")
-            && L61B_MD.contains("candidate_slot.abs_diff(now_slot) <= clock_skew")
+            && !L61B_MD.contains("clock_skew: u64")
+            && !L61B_MD.contains("let _ = self.blinding_key[0]")
+            && L61B_MD.contains("pub struct TotpMaxSkew(u64)")
+            && L61B_MD.contains("MAX_TOTP_SKEW_STEPS")
+            && L61B_MD.contains("TotpError::SkewOutOfBounds")
+            && L61B_MD.contains("candidate_slot.abs_diff(now_slot) <= max_skew.steps()")
     );
 
     assert!(!L61C_MD.contains("rust,ignore") && !L61C_MD.contains("format!(\"sha256:"));
@@ -140,6 +145,8 @@ fn l65_to_l67_markdown_parity_invariants() {
             && !L65_MD.contains("مراجعة سريعة لصياغة Rust")
             && !L65_MD.contains("is_public_endpoint_ip")
             && !L65_MD.contains("is_allowed_ip: fn(IpAddr) -> bool")
+            && !L65_MD.contains("b\"@/\\\\?#:[]\".contains")
+            && !L65_MD.contains("b\"@/?#\\\\\".contains")
     );
     assert!(
         L65_MD.contains("100.64.0.1")
@@ -162,6 +169,15 @@ fn l65_to_l67_markdown_parity_invariants() {
 
     assert!(!L65B_MD.contains("rust,ignore"));
     assert!(!L65B_MD.contains("impl IntoResponse") && !L65B_MD.contains("response::IntoResponse"));
+    assert!(
+        !L65B_MD.contains("تطبيع المقاطع")
+            && !L65B_MD.contains("طبّع المقاطع")
+            && !L65B_MD.contains("وتطبيع `..`")
+            && !L65B_MD.contains("يطبّع مقاطع المسار")
+            && !L65B_MD.contains("وطبّع مقاطع")
+            && !L65B_MD.contains("تطبيع المسار")
+            && !L65B_MD.contains("`HashSet::insert` فحصًا وتسجيلًا قبل خصم")
+    );
     assert!(
         L65B_MD.contains("canonicalize_cache_key")
             && L65B_MD.contains("level_06_web_security::protocol")
@@ -188,7 +204,11 @@ fn l65_to_l67_markdown_parity_invariants() {
 
     assert!(!L66_MD.contains("rust,ignore"));
     assert!(
-        L66_MD.contains("split(['?', '#'])")
+        L66_MD.contains("RouteClass::InternalOnly")
+            && !L66_MD.contains("RouteClass::Internal)")
+            && !L66_MD.contains("RouteClass::Internal,")
+            && !L66_MD.contains("RouteClass::Internal ")
+            && L66_MD.contains("split(['?', '#'])")
             && L66_MD.contains("/%6detrics")
             && L66_MD.contains("ｍｅｔｒｉｃｓ")
             && L66_MD.contains("CVE-2024-28182")

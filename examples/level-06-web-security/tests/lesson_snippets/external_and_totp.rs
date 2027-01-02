@@ -7,46 +7,75 @@ use std::collections::HashSet;
 
 #[test]
 fn l61b_record_totp_step_enforces_abs_diff_and_u64_boundaries() {
+    use l61b_record_totp_step::totp_guard::{
+        MAX_TOTP_SKEW_STEPS, TotpError, TotpMaxSkew, TotpWindowGuard,
+    };
+
     l61b_record_totp_step::run();
+    assert_eq!(MAX_TOTP_SKEW_STEPS, 10);
     assert_eq!(
-        l61b_record_totp_step::TotpWindowGuard::try_new(Err(())).err(),
-        Some(l61b_record_totp_step::TotpError::RngUnavailable)
+        TotpMaxSkew::try_new(MAX_TOTP_SKEW_STEPS + 1),
+        Err(TotpError::SkewOutOfBounds)
+    );
+    assert_eq!(
+        TotpMaxSkew::try_new(u64::MAX),
+        Err(TotpError::SkewOutOfBounds)
+    );
+    let max_allowed = TotpMaxSkew::try_new(MAX_TOTP_SKEW_STEPS).unwrap();
+    assert_eq!(max_allowed.steps(), 10);
+    let skew_one = TotpMaxSkew::try_new(1).unwrap();
+
+    assert_eq!(
+        TotpWindowGuard::try_new(Err(())).err(),
+        Some(TotpError::RngUnavailable)
     );
 
-    let mut hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
-    assert_eq!(hw.record_step("dev-1", 100, 100, 1), Ok(()));
+    let mut hw = TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
+    assert_eq!(hw.record_step("dev-1", 100, 100, skew_one), Ok(()));
     assert_eq!(
-        hw.record_step("dev-1", 100, 100, 1),
-        Err(l61b_record_totp_step::TotpError::ReplayedStep)
+        hw.record_step("dev-1", 100, 100, skew_one),
+        Err(TotpError::ReplayedStep)
     );
     assert_eq!(
-        hw.record_step("dev-1", 102, 100, 1),
-        Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
+        hw.record_step("dev-1", 102, 100, skew_one),
+        Err(TotpError::OutsideClockSkew)
     );
+    // Rejecting u64::MAX future-step poisoning even at max allowed skew (10).
+    assert_eq!(
+        hw.record_step("dev-1", u64::MAX, 100, max_allowed),
+        Err(TotpError::OutsideClockSkew)
+    );
+    assert_eq!(hw.record_step("dev-1", 101, 100, skew_one), Ok(()));
 
     // u64::MIN boundary: exact distance |candidate - 0| <= skew without underflow.
-    let mut min_hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
-    assert_eq!(min_hw.record_step("min-dev", u64::MIN, u64::MIN, 1), Ok(()));
-    assert_eq!(min_hw.record_step("min-dev", 1, u64::MIN, 1), Ok(()));
+    let mut min_hw = TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
     assert_eq!(
-        min_hw.record_step("min-dev", 2, u64::MIN, 1),
-        Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
+        min_hw.record_step("min-dev", u64::MIN, u64::MIN, skew_one),
+        Ok(())
+    );
+    assert_eq!(min_hw.record_step("min-dev", 1, u64::MIN, skew_one), Ok(()));
+    assert_eq!(
+        min_hw.record_step("min-dev", 2, u64::MIN, skew_one),
+        Err(TotpError::OutsideClockSkew)
     );
 
     // u64::MAX boundary: exact distance |candidate - u64::MAX| <= skew without overflow.
-    let mut max_hw = l61b_record_totp_step::TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
+    let mut max_hw = TotpWindowGuard::try_new(Ok([5u8; 32])).unwrap();
     assert_eq!(
-        max_hw.record_step("max-dev", u64::MAX - 2, u64::MAX, 1),
-        Err(l61b_record_totp_step::TotpError::OutsideClockSkew)
+        max_hw.record_step("max-dev", u64::MAX - 2, u64::MAX, skew_one),
+        Err(TotpError::OutsideClockSkew)
     );
     assert_eq!(
-        max_hw.record_step("max-dev", u64::MAX - 1, u64::MAX, 1),
+        max_hw.record_step("max-dev", u64::MAX - 1, u64::MAX, skew_one),
         Ok(())
     );
-    assert_eq!(max_hw.record_step("max-dev", u64::MAX, u64::MAX, 1), Ok(()));
     assert_eq!(
-        max_hw.record_step("max-dev", u64::MAX, u64::MAX, 1),
-        Err(l61b_record_totp_step::TotpError::ReplayedStep)
+        max_hw.record_step("max-dev", u64::MAX, u64::MAX, skew_one),
+        Ok(())
+    );
+    assert_eq!(
+        max_hw.record_step("max-dev", u64::MAX, u64::MAX, skew_one),
+        Err(TotpError::ReplayedStep)
     );
 }
 

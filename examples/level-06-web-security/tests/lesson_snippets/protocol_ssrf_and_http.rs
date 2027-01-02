@@ -84,6 +84,10 @@ fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
         None
     );
 
+    assert_l65_pinned_public_endpoint_parity();
+}
+
+fn assert_l65_pinned_public_endpoint_parity() {
     l65_pinned_public_endpoint::run();
     let pub_addr: SocketAddr = "93.184.216.34:443".parse().unwrap();
     let priv_addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
@@ -95,11 +99,23 @@ fn l65_ssrf_ip_authority_and_pinned_endpoint_parity() {
         l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new("user@evil.com", pub_addr)
             .is_none()
     );
-    for mismatched_host in ["[::1]", "127.0.0.1", "0x7f000001", "8.8.8.8"] {
+    for mismatched_host in [
+        "[::1]",
+        "127.0.0.1",
+        "0x7f000001",
+        "8.8.8.8",
+        "evil.com,good.com",
+        "evil.com;x=1",
+        "api..example.com",
+        "evil.com\"injected",
+        "-evil.com",
+        "evil-.com",
+        "api.example.com.",
+    ] {
         assert!(
             l65_pinned_public_endpoint::PinnedPublicEndpoint::try_new(mismatched_host, pub_addr)
                 .is_none(),
-            "PinnedPublicEndpoint must reject mismatched IP literal {mismatched_host}"
+            "PinnedPublicEndpoint must reject mismatched or invalid host {mismatched_host}"
         );
     }
     assert!(
@@ -345,6 +361,13 @@ fn l65_is_safe_h2_pair_rfc9113_guards() {
         (":scheme", "1http"),
         (":authority", "evil.com@good.com /admin"),
         (":authority", "evil.com@good.com"),
+        (":authority", "evil.com,good.com"),
+        (":authority", "evil.com;x=1"),
+        (":authority", "api..example.com"),
+        (":authority", "evil.com\"injected"),
+        (":authority", "-evil.com"),
+        (":authority", "evil-.com"),
+        (":authority", "0x7f000001"),
         (":authority", "api.example.com:+443"),
         (":authority", "api.example.com:0443"),
         ("x-ok", " leading "),
