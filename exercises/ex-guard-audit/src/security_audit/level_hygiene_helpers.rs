@@ -14,6 +14,7 @@ use syn::{
 };
 
 use super::FindingSink;
+use super::helpers::is_instant_now_call;
 
 fn collect_usize_const_refs_in_block<'a>(
     block: &'a syn::Block,
@@ -129,27 +130,6 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
             }
         }
         _ => None,
-    }
-}
-
-fn is_instant_now_call(expr: &Expr) -> bool {
-    match expr {
-        Expr::Paren(p) => is_instant_now_call(&p.expr),
-        Expr::Group(g) => is_instant_now_call(&g.expr),
-        Expr::Call(c) => {
-            if let Expr::Path(ep) = c.func.as_ref() {
-                let mut rev = ep.path.segments.iter().rev();
-                matches!(
-                    (rev.next(), rev.next()),
-                    (Some(last), Some(prev))
-                        if ident_eq_raw(&prev.ident, "Instant")
-                            && ident_eq_raw(&last.ident, "now")
-                )
-            } else {
-                false
-            }
-        }
-        _ => false,
     }
 }
 

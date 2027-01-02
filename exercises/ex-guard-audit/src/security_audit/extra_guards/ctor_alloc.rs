@@ -3,13 +3,19 @@
 use std::collections::HashSet;
 
 use ex_ast_core::shared::{
-    ident_to_owned_stripped, unwrap_expr_parens_groups, with_stripped_ident,
+    ident_eq_raw, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
+    unwrap_expr_parens_groups, with_stripped_ident,
 };
 use syn::spanned::Spanned;
-use syn::{BinOp, Block, Expr, Stmt, UnOp};
+use syn::{BinOp, Block, Expr, Stmt};
 
 use super::line_of;
 use crate::security_audit::SecurityAuditFinding;
+use crate::security_audit::unbounded_capacity::bounds::{
+    ScopedBoundedSet, block_always_exits, cond_is_upper_bound_acceptance,
+    cond_is_upper_bound_rejection_with_lower_limit, expr_is_clamped, expr_is_exit,
+    extract_subject_ident,
+};
 
 const ALLOC_COLLECTIONS: &[&str] = &[
     "Vec",
@@ -21,31 +27,6 @@ const ALLOC_COLLECTIONS: &[&str] = &[
     "IndexMap",
     "IndexSet",
 ];
-
-#[derive(Default)]
-struct ScopedBounded {
-    names: Vec<String>,
-}
-
-impl ScopedBounded {
-    fn insert(&mut self, name: String) {
-        if !self.contains(&name) {
-            self.names.push(name);
-        }
-    }
-
-    fn contains(&self, name: &str) -> bool {
-        self.names.iter().any(|existing| existing == name)
-    }
-
-    fn checkpoint(&self) -> usize {
-        self.names.len()
-    }
-
-    fn restore(&mut self, checkpoint: usize) {
-        self.names.truncate(checkpoint);
-    }
-}
 
 fn collect_param_idents(sig: &syn::Signature) -> HashSet<String> {
     let mut params = HashSet::new();
@@ -70,55 +51,18 @@ fn collect_param_idents(sig: &syn::Signature) -> HashSet<String> {
     params
 }
 
-fn expr_single_ident(expr: &Expr) -> Option<String> {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Path(ep) if ep.qself.is_none() => ep.path.get_ident().map(ident_to_owned_stripped),
-        Expr::Reference(er) => expr_single_ident(&er.expr),
-        Expr::MethodCall(mc) if mc.method == "len" && mc.args.is_empty() => {
-            expr_single_ident(&mc.receiver)
-        }
-        Expr::Cast(ec) => expr_single_ident(&ec.expr),
-        _ => None,
-    }
-}
-
-fn expr_is_clamped(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::MethodCall(mc) => mc.method == "min" || mc.method == "clamp",
-        Expr::Call(ec) => matches!(
-            unwrap_expr_parens_groups(&ec.func),
-            Expr::Path(ep)
-                if ep.path.segments.last().is_some_and(|s| s.ident == "min" || s.ident == "clamp")
-        ),
-        _ => false,
-    }
-}
-
-fn expr_looks_like_small_lower_bound(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Int(li),
-            ..
-        }) => li.base10_parse::<usize>().is_ok_and(|v| v <= 2),
-        Expr::Path(ep) => ep.path.segments.last().is_some_and(|s| {
-            let lower = ident_to_owned_stripped(&s.ident).to_ascii_lowercase();
-            lower == "min" || lower.starts_with("min_") || lower.ends_with("_min")
-        }),
-        _ => false,
-    }
-}
-
-fn find_unclamped_param(
-    expr: &Expr,
+fn find_unclamped_param<'a>(
+    expr: &'a Expr,
     params: &HashSet<String>,
-    bounded: &ScopedBounded,
-) -> Option<String> {
+    bounded: &ScopedBoundedSet,
+) -> Option<&'a syn::Ident> {
     let e = unwrap_expr_parens_groups(expr);
     if expr_is_clamped(e) {
         return None;
     }
-    if let Some(id) = expr_single_ident(e) {
-        return (params.contains(&id) && !bounded.contains(&id)).then_some(id);
+    if let Some(id) = extract_subject_ident(e) {
+        return (ident_in_stripped_string_set(id, params) && !bounded.contains_ident(id))
+            .then_some(id);
     }
     match e {
         Expr::Binary(eb)
@@ -131,13 +75,15 @@ fn find_unclamped_param(
                 .or_else(|| find_unclamped_param(&eb.right, params, bounded))
         }
         Expr::MethodCall(mc)
-            if matches!(
-                ident_to_owned_stripped(&mc.method).as_str(),
-                "saturating_add"
-                    | "saturating_sub"
-                    | "saturating_mul"
-                    | "wrapping_add"
-                    | "next_power_of_two"
+            if ident_in_raw(
+                &mc.method,
+                &[
+                    "saturating_add",
+                    "saturating_sub",
+                    "saturating_mul",
+                    "wrapping_add",
+                    "next_power_of_two",
+                ],
             ) =>
         {
             find_unclamped_param(&mc.receiver, params, bounded)
@@ -146,103 +92,33 @@ fn find_unclamped_param(
     }
 }
 
-fn block_always_exits(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(e, _) => expr_always_exits(e),
-        Stmt::Macro(sm) => sm.mac.path.segments.last().is_some_and(|s| {
-            with_stripped_ident(&s.ident, |n| {
-                matches!(n, "panic" | "unreachable" | "bail" | "todo")
-            })
-        }),
-        _ => false,
-    })
-}
-
-fn expr_always_exits(expr: &Expr) -> bool {
-    match unwrap_expr_parens_groups(expr) {
-        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Block(eb) => block_always_exits(&eb.block),
-        _ => false,
-    }
-}
-
-fn record_upper_bound_rejection(cond: &Expr, bounded: &mut ScopedBounded) {
-    match unwrap_expr_parens_groups(cond) {
-        Expr::Binary(eb) if matches!(eb.op, BinOp::Or(_)) => {
-            record_upper_bound_rejection(&eb.left, bounded);
-            record_upper_bound_rejection(&eb.right, bounded);
-        }
-        Expr::Binary(eb) => {
-            if let Some(id) = expr_single_ident(&eb.left)
-                && (matches!(eb.op, BinOp::Gt(_))
-                    || (matches!(eb.op, BinOp::Ge(_))
-                        && !expr_looks_like_small_lower_bound(&eb.right)))
-            {
-                bounded.insert(id);
-            } else if let Some(id) = expr_single_ident(&eb.right)
-                && (matches!(eb.op, BinOp::Lt(_))
-                    || (matches!(eb.op, BinOp::Le(_))
-                        && !expr_looks_like_small_lower_bound(&eb.left)))
-            {
-                bounded.insert(id);
-            }
-        }
-        Expr::Unary(eu) if matches!(eu.op, UnOp::Not(_)) => {
-            record_upper_bound_acceptance(&eu.expr, bounded);
-        }
-        _ => {}
-    }
-}
-
-fn record_upper_bound_acceptance(cond: &Expr, bounded: &mut ScopedBounded) {
-    match unwrap_expr_parens_groups(cond) {
-        Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
-            record_upper_bound_acceptance(&eb.left, bounded);
-            record_upper_bound_acceptance(&eb.right, bounded);
-        }
-        Expr::Binary(eb) => {
-            if let Some(id) = expr_single_ident(&eb.left)
-                && matches!(eb.op, BinOp::Le(_) | BinOp::Lt(_))
-            {
-                bounded.insert(id);
-            } else if let Some(id) = expr_single_ident(&eb.right)
-                && matches!(eb.op, BinOp::Ge(_) | BinOp::Gt(_))
-            {
-                bounded.insert(id);
-            }
-        }
-        Expr::MethodCall(mc) if mc.method == "contains" && mc.args.len() == 1 => {
-            if let Expr::Range(er) = unwrap_expr_parens_groups(&mc.receiver)
-                && er.end.is_some()
-                && let Some(id) = expr_single_ident(&mc.args[0])
-            {
-                bounded.insert(id);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn extract_range_end_param(
-    expr: &Expr,
+fn extract_range_end_param<'a>(
+    expr: &'a Expr,
     params: &HashSet<String>,
-    bounded: &ScopedBounded,
-) -> Option<String> {
+    bounded: &ScopedBoundedSet,
+) -> Option<&'a syn::Ident> {
     match unwrap_expr_parens_groups(expr) {
         Expr::Range(er) => er
             .end
             .as_deref()
             .and_then(|end| find_unclamped_param(end, params, bounded)),
         Expr::MethodCall(mc) => {
-            let m = ident_to_owned_stripped(&mc.method);
-            if m == "take" && mc.args.len() == 1 {
+            if ident_eq_raw(&mc.method, "take") && mc.args.len() == 1 {
                 return (!expr_is_clamped(&mc.args[0]))
                     .then(|| find_unclamped_param(&mc.args[0], params, bounded))
                     .flatten();
             }
-            if matches!(
-                m.as_str(),
-                "map" | "filter" | "filter_map" | "enumerate" | "into_iter" | "rev" | "step_by"
+            if ident_in_raw(
+                &mc.method,
+                &[
+                    "map",
+                    "filter",
+                    "filter_map",
+                    "enumerate",
+                    "into_iter",
+                    "rev",
+                    "step_by",
+                ],
             ) {
                 return extract_range_end_param(&mc.receiver, params, bounded);
             }
@@ -256,7 +132,7 @@ struct CtorAllocScanner<'a> {
     item_name: &'a str,
     allow_direct_with_capacity: bool,
     params: &'a HashSet<String>,
-    bounded: ScopedBounded,
+    bounded: ScopedBoundedSet,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
@@ -278,7 +154,7 @@ impl CtorAllocScanner<'_> {
                         if let syn::Pat::Ident(pi) = &local.pat
                             && expr_is_clamped(&init.expr)
                         {
-                            self.bounded.insert(ident_to_owned_stripped(&pi.ident));
+                            self.bounded.insert_ident(&pi.ident);
                         }
                         self.scan_expr(&init.expr);
                         if let Some((_, diverge)) = &init.diverge {
@@ -303,19 +179,21 @@ impl CtorAllocScanner<'_> {
                 .path
                 .segments
                 .last()
-                .is_some_and(|s| s.ident == "with_capacity")
+                .is_some_and(|s| ident_eq_raw(&s.ident, "with_capacity"))
         {
-            let coll = ident_to_owned_stripped(&ep.path.segments[ep.path.segments.len() - 2].ident);
-            if ALLOC_COLLECTIONS.contains(&coll.as_str())
+            let coll_ident = &ep.path.segments[ep.path.segments.len() - 2].ident;
+            if ident_in_raw(coll_ident, ALLOC_COLLECTIONS)
                 && let Some(param) = find_unclamped_param(&ec.args[0], self.params, &self.bounded)
             {
-                self.push_alloc_finding(
-                    line_of(ec.func.span()),
-                    format!(
-                        "public constructor `{}` passes unclamped `{param}` to `{coll}::with_capacity`; enforce an explicit upper bound before allocating",
-                        self.item_name
-                    ),
-                );
+                let detail = with_stripped_ident(coll_ident, |coll| {
+                    with_stripped_ident(param, |param_name| {
+                        format!(
+                            "public constructor `{}` passes unclamped `{param_name}` to `{coll}::with_capacity`; enforce an explicit upper bound before allocating",
+                            self.item_name
+                        )
+                    })
+                });
+                self.push_alloc_finding(line_of(ec.func.span()), detail);
             }
         }
         self.scan_expr(&ec.func);
@@ -325,29 +203,30 @@ impl CtorAllocScanner<'_> {
     }
 
     fn scan_method_call(&mut self, mc: &syn::ExprMethodCall) {
-        let method = ident_to_owned_stripped(&mc.method);
-        if (method == "reserve" || method == "reserve_exact")
-            && mc.args.len() == 1
+        if mc.args.len() == 1
+            && ident_in_raw(&mc.method, &["reserve", "reserve_exact"])
             && let Some(param) = find_unclamped_param(&mc.args[0], self.params, &self.bounded)
         {
-            self.push_alloc_finding(
-                line_of(mc.method.span()),
-                format!(
-                    "public constructor `{}` passes unclamped `{param}` to `.{method}(...)`; enforce an explicit upper bound before allocating",
-                    self.item_name
-                ),
-            );
-        } else if method == "collect"
-            && mc.args.is_empty()
+            let detail = with_stripped_ident(&mc.method, |method| {
+                with_stripped_ident(param, |param_name| {
+                    format!(
+                        "public constructor `{}` passes unclamped `{param_name}` to `.{method}(...)`; enforce an explicit upper bound before allocating",
+                        self.item_name
+                    )
+                })
+            });
+            self.push_alloc_finding(line_of(mc.method.span()), detail);
+        } else if mc.args.is_empty()
+            && ident_eq_raw(&mc.method, "collect")
             && let Some(param) = extract_range_end_param(&mc.receiver, self.params, &self.bounded)
         {
-            self.push_alloc_finding(
-                line_of(mc.method.span()),
+            let detail = with_stripped_ident(param, |param_name| {
                 format!(
-                    "public constructor `{}` allocates via unbounded iterator `.collect()` driven by `{param}`; enforce an explicit upper bound before allocating",
+                    "public constructor `{}` allocates via unbounded iterator `.collect()` driven by `{param_name}`; enforce an explicit upper bound before allocating",
                     self.item_name
-                ),
-            );
+                )
+            });
+            self.push_alloc_finding(line_of(mc.method.span()), detail);
         }
         self.scan_expr(&mc.receiver);
         for arg in &mc.args {
@@ -361,20 +240,20 @@ impl CtorAllocScanner<'_> {
             Expr::If(eif) => {
                 self.scan_expr(&eif.cond);
                 let then_cp = self.bounded.checkpoint();
-                record_upper_bound_acceptance(&eif.cond, &mut self.bounded);
+                cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
                 self.scan_block(&eif.then_branch);
                 self.bounded.restore(then_cp);
                 if let Some((_, else_expr)) = &eif.else_branch {
                     let else_cp = self.bounded.checkpoint();
-                    record_upper_bound_rejection(&eif.cond, &mut self.bounded);
+                    cond_is_upper_bound_rejection_with_lower_limit(&eif.cond, &mut self.bounded, 2);
                     self.scan_expr(else_expr);
                     self.bounded.restore(else_cp);
-                    if expr_always_exits(else_expr) {
-                        record_upper_bound_acceptance(&eif.cond, &mut self.bounded);
+                    if expr_is_exit(else_expr) {
+                        cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
                     }
                 }
                 if block_always_exits(&eif.then_branch) {
-                    record_upper_bound_rejection(&eif.cond, &mut self.bounded);
+                    cond_is_upper_bound_rejection_with_lower_limit(&eif.cond, &mut self.bounded, 2);
                 }
             }
             Expr::Call(ec) => self.scan_call(ec),
@@ -414,7 +293,7 @@ impl CtorAllocScanner<'_> {
             Expr::While(ew) => {
                 self.scan_expr(&ew.cond);
                 let cp = self.bounded.checkpoint();
-                record_upper_bound_acceptance(&ew.cond, &mut self.bounded);
+                cond_is_upper_bound_acceptance(&ew.cond, &mut self.bounded);
                 self.scan_block(&ew.body);
                 self.bounded.restore(cp);
             }
@@ -475,7 +354,7 @@ pub(super) fn scan_ctor_unbounded_allocs(
         item_name,
         allow_direct_with_capacity: fn_name == "with_capacity",
         params: &params,
-        bounded: ScopedBounded::default(),
+        bounded: ScopedBoundedSet::default(),
         findings,
     };
     scanner.scan_block(block);

@@ -6,9 +6,9 @@ use std::rc::Rc;
 use ex_guard_audit::batch_render::{BatchItemOutput, JsonFinding, render_batch_json};
 use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{
-    ParsedSource, audit_contains_key_before_insert, audit_csp_policy, audit_level_hygiene,
-    audit_non_clone_secret, audit_plaintext_and_ssrf, audit_ttl_store_hygiene,
-    audit_unbounded_capacity,
+    ParsedSource, audit_contains_key_before_insert, audit_csp_policy, audit_ctor_safety,
+    audit_fail_closed_clock, audit_level_hygiene, audit_non_clone_secret, audit_plaintext_and_ssrf,
+    audit_ttl_store_hygiene, audit_unbounded_capacity,
 };
 use rl_alloc_counter::AllocDelta;
 
@@ -333,5 +333,144 @@ fn check_zero_alloc_sliding_window_and_path_budgets() {
                 .iter()
                 .any(|f| f.kind == "csp_directive_injection"),
         "expected csp findings, got: {csp_findings:?}"
+    );
+    check_unified_bounds_and_clock_alloc_budgets();
+}
+
+fn check_unified_bounds_and_clock_alloc_budgets() {
+    let ctor_sample = ParsedSource::parse(
+        r#"
+        const MAX_CAP: usize = 1024;
+        const MIN_CAP: usize = 2;
+        pub struct Pool {
+            slots: Vec<u8>,
+        }
+        impl Pool {
+            pub fn try_new(bounded_n: usize, raw_n: usize, lower_only: usize) -> Result<Self, ()> {
+                if bounded_n > MAX_CAP {
+                    return Err(());
+                }
+                if lower_only >= MIN_CAP {
+                    return Err(());
+                }
+                let clamped = raw_n.min(MAX_CAP);
+                let mut v = Vec::with_capacity(bounded_n);
+                v.reserve(clamped);
+                let _bad_cap = Vec::<u8>::with_capacity(raw_n);
+                let _bad_lower = Vec::<u8>::with_capacity(lower_only);
+                let mut r = Vec::<u8>::new();
+                r.reserve(raw_n);
+                let _bad_collect: Vec<usize> = (0..raw_n).map(|x| x).collect();
+                Ok(Self { slots: v })
+            }
+        }
+        "#,
+    )
+    .expect("parse ctor_alloc sample");
+    let _ = audit_ctor_safety(&audit_ctx(&ctor_sample));
+    let ctor_findings = ALLOC.assert_max_allocs(
+        "audit_ctor_safety_unified_bounds_warm",
+        AllocDelta::new(96, 16),
+        || audit_ctor_safety(&audit_ctx(&ctor_sample)),
+    );
+    let ctor_unbounded: Vec<&str> = ctor_findings
+        .iter()
+        .filter(|f| f.kind == "ctor_unbounded_alloc")
+        .map(|f| f.detail.as_str())
+        .collect();
+    assert_eq!(
+        ctor_unbounded.len(),
+        4,
+        "expected exactly 4 ctor_unbounded_alloc findings (raw_n cap/reserve/collect + lower_only), got: {ctor_findings:?}"
+    );
+    assert!(
+        ctor_unbounded
+            .iter()
+            .all(|d| !d.contains("`bounded_n`") && !d.contains("`clamped`")),
+        "bounded_n and clamped must not be flagged: {ctor_unbounded:?}"
+    );
+
+    let clock_clean = ParsedSource::parse(
+        r#"
+        pub fn clean_math(a: u64, b: u64, now: std::time::Instant, d: std::time::Duration) -> Option<std::time::Instant> {
+            let _ = a + b + 1 + 2;
+            now.checked_add(d)
+        }
+        "#,
+    )
+    .expect("parse clean clock sample");
+    let _ = audit_fail_closed_clock(&audit_ctx(&clock_clean));
+    let clock_clean_findings = ALLOC.assert_max_allocs(
+        "audit_fail_closed_clock_clean_warm",
+        AllocDelta::new(8, 2),
+        || audit_fail_closed_clock(&audit_ctx(&clock_clean)),
+    );
+    assert!(
+        clock_clean_findings.is_empty(),
+        "clean clock arithmetic must pass, got: {clock_clean_findings:?}"
+    );
+
+    let clock_bad = ParsedSource::parse(
+        r#"
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        pub fn bad_clock(now: Instant, ttl: Duration) -> (Instant, Instant, u64) {
+            let a = Instant::now() + Duration::from_secs(5);
+            let b = now + ttl;
+            let secs = if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                d.as_secs()
+            } else {
+                0
+            };
+            (a, b, secs)
+        }
+        "#,
+    )
+    .expect("parse bad clock sample");
+    let _ = audit_fail_closed_clock(&audit_ctx(&clock_bad));
+    let clock_bad_findings = ALLOC.assert_max_allocs(
+        "audit_fail_closed_clock_findings_warm",
+        AllocDelta::new(32, 8),
+        || audit_fail_closed_clock(&audit_ctx(&clock_bad)),
+    );
+    let instant_adds = clock_bad_findings
+        .iter()
+        .filter(|f| f.kind == "unchecked_instant_add")
+        .count();
+    assert_eq!(
+        instant_adds, 2,
+        "expected 2 unchecked_instant_add findings, got: {clock_bad_findings:?}"
+    );
+    assert!(
+        clock_bad_findings
+            .iter()
+            .any(|f| f.kind == "fail_open_duration_since"),
+        "expected fail_open_duration_since finding, got: {clock_bad_findings:?}"
+    );
+
+    let cap_sample = ParsedSource::parse(
+        r#"
+        const MAX_ITEMS: usize = 64;
+        pub fn check_cap(bounded_n: usize, raw_n: usize, raw_items: &[u8]) -> Result<Vec<u8>, ()> {
+            if bounded_n > MAX_ITEMS {
+                return Err(());
+            }
+            let ok = Vec::<u8>::with_capacity(bounded_n);
+            let mut bad = Vec::<u8>::with_capacity(raw_n);
+            bad.reserve(raw_items.len());
+            Ok(ok)
+        }
+        "#,
+    )
+    .expect("parse unbounded_capacity sample");
+    let _ = audit_unbounded_capacity(&audit_ctx(&cap_sample));
+    let cap_findings = ALLOC.assert_max_allocs(
+        "audit_unbounded_capacity_unified_bounds_warm",
+        AllocDelta::new(96, 16),
+        || audit_unbounded_capacity(&audit_ctx(&cap_sample)),
+    );
+    assert_eq!(
+        cap_findings.len(),
+        2,
+        "expected exactly 2 unbounded_capacity findings for raw_n and raw_items only, got: {cap_findings:?}"
     );
 }

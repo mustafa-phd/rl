@@ -2,6 +2,7 @@
 //! `#[unsafe(no_mangle)]`) بالاعتماد على ماسح الرموز الصفري التبعيات.
 
 use crate::lexer::{Token, TokenKind, tokenize};
+use crate::visibility::skip_balanced;
 
 /// نتيجة تحليل السمات الداخلية المستخرجة من بداية المقتطف.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,25 +13,6 @@ pub struct ExtractedAttributes {
     pub hoisted_module_attrs: Vec<String>,
     /// هل يحتوي المقتطف على `#![no_std]` أو `#![cfg_attr(..., no_std)]`؟
     pub has_no_std: bool,
-}
-
-fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: char) -> usize {
-    if i >= tokens.len() || !tokens[i].is_punct(open) {
-        return i;
-    }
-    let mut depth = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct(open) {
-            depth += 1;
-        } else if tokens[i].is_punct(close) {
-            depth -= 1;
-            if depth == 0 {
-                return i + 1;
-            }
-        }
-        i += 1;
-    }
-    tokens.len()
 }
 
 fn extend_to_line_end(bytes: &[u8], mut end: usize) -> usize {
