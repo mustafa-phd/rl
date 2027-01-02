@@ -125,12 +125,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         recovered.get_job(second_id)?.map(|j| j.status)
     );
     assert_eq!(
-        recovered.get_job(first_id)?.unwrap().status,
-        JobStatus::Completed
+        recovered.get_job(first_id)?.map(|j| j.status),
+        Some(JobStatus::Completed)
     );
     assert!(matches!(
-        recovered.get_job(second_id)?.unwrap().status,
-        JobStatus::DeadLetter { .. }
+        recovered.get_job(second_id)?.map(|j| j.status),
+        Some(JobStatus::DeadLetter { .. })
     ));
     tokio::task::spawn_blocking(move || {
         let _ = std::fs::remove_dir_all(&tmp_dir);

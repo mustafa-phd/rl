@@ -20,27 +20,27 @@ fn bench_structural_scanners(c: &mut Criterion) {
 
     group.bench_function("naive_byte_by_byte", |bencher| {
         let mut tape = TokenSpanTape::with_capacity(payload.len() / 4);
-        scan_naive_into(&payload, &mut tape).unwrap();
+        assert!(scan_naive_into(&payload, &mut tape).is_ok());
         bencher.iter(|| {
-            scan_naive_into(black_box(&payload), &mut tape).unwrap();
+            assert!(scan_naive_into(black_box(&payload), &mut tape).is_ok());
             black_box(tape.len())
         })
     });
 
     group.bench_function("swar_u64_bitmask_tape", |bencher| {
         let mut tape = TokenSpanTape::with_capacity(payload.len() / 4);
-        scan_swar_into(&payload, &mut tape).unwrap();
+        assert!(scan_swar_into(&payload, &mut tape).is_ok());
         bencher.iter(|| {
-            scan_swar_into(black_box(&payload), &mut tape).unwrap();
+            assert!(scan_swar_into(black_box(&payload), &mut tape).is_ok());
             black_box(tape.len())
         })
     });
 
     group.bench_function("simd_64b_bitmask_tape", |bencher| {
         let mut tape = TokenSpanTape::with_capacity(payload.len() / 4);
-        scan_simd_into(&payload, &mut tape).unwrap();
+        assert!(scan_simd_into(&payload, &mut tape).is_ok());
         bencher.iter(|| {
-            scan_simd_into(black_box(&payload), &mut tape).unwrap();
+            assert!(scan_simd_into(black_box(&payload), &mut tape).is_ok());
             black_box(tape.len())
         })
     });
@@ -50,7 +50,9 @@ fn bench_structural_scanners(c: &mut Criterion) {
 
 fn bench_gigatoken_scanners(c: &mut Criterion) {
     let payload = sample_gigatoken_payload(512);
-    let valid = validate_utf8_simd_checked(&payload).unwrap();
+    let Ok(valid) = validate_utf8_simd_checked(&payload) else {
+        unreachable!("sample_gigatoken_payload must be valid UTF-8");
+    };
     let mut group = c.benchmark_group("gigatoken_pretokenizer");
     group.throughput(Throughput::Bytes(payload.len() as u64));
 
@@ -82,18 +84,18 @@ fn bench_simdxml_scanners(c: &mut Criterion) {
 
     group.bench_function("naive_byte_by_byte", |bencher| {
         let mut tape = XmlSpanTape::with_capacity(payload.len() / 8);
-        scan_xml_naive_into(&payload, &mut tape).unwrap();
+        assert!(scan_xml_naive_into(&payload, &mut tape).is_ok());
         bencher.iter(|| {
-            scan_xml_naive_into(black_box(&payload), &mut tape).unwrap();
+            assert!(scan_xml_naive_into(black_box(&payload), &mut tape).is_ok());
             black_box(tape.len())
         })
     });
 
     group.bench_function("simd_64b_bitmask_tape", |bencher| {
         let mut tape = XmlSpanTape::with_capacity(payload.len() / 8);
-        scan_xml_simd_into(&payload, &mut tape).unwrap();
+        assert!(scan_xml_simd_into(&payload, &mut tape).is_ok());
         bencher.iter(|| {
-            scan_xml_simd_into(black_box(&payload), &mut tape).unwrap();
+            assert!(scan_xml_simd_into(black_box(&payload), &mut tape).is_ok());
             black_box(tape.len())
         })
     });

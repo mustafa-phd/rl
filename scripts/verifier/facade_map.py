@@ -64,7 +64,8 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_canonical_auth_ownership', 'verify_canonical_transport_hsm_ownership',
         'verify_bincode_ban_manifests', 'verify_compile_fail_doctests',
         'verify_manifest_split_debuginfo', 'verify_protocol_struct_encapsulation',
-        'verify_toml_block_split_debuginfo', 'verify_workspace_formatting',
+        'verify_toml_block_split_debuginfo', 'verify_workspace_clippy',
+        'verify_workspace_formatting',
     ),
     'verifier.markdown_checks': (
         'BASIC_SYNTAX_RETEACH_RULES', 'CrossLevelTopicOwnershipRule', 'CROSS_LEVEL_TOPIC_OWNERS',

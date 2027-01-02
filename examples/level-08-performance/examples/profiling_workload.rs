@@ -44,7 +44,7 @@ fn main() {
     let elapsed = start.elapsed();
     println!(
         "profiling_workload done: iterations={iterations}, first_x={:.2}, bytes={}, dot_acc={:.2}, elapsed={elapsed:?}",
-        black_box(soa.xs[0]),
+        black_box(soa.xs.first().copied().unwrap_or(0.0)),
         black_box(formatted_bytes),
         black_box(dot_acc),
     );

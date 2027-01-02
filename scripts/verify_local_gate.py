@@ -171,6 +171,7 @@ def _build_cargo_steps() -> list[GateStep]:
             name="cargo-exercises-clippy",
             cmd=("cargo", "clippy", "--locked", "--manifest-path", "exercises/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings"),
         ),
+        GateStep("cargo-capstones-clippy", ("cargo", "clippy", "--locked", "--manifest-path", "capstones/Cargo.toml", "--workspace", "--all-targets", "--", "-D", "warnings")),
         GateStep(
             name="cargo-mini-cms-starter-fmt",
             cmd=("cargo", "fmt", "--manifest-path", "capstones/mini-cms/Cargo.toml", "--check"),

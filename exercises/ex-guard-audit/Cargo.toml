@@ -46,6 +46,10 @@ name = "moved_core_audits"
 required-features = ["cli"]
 
 [[test]]
+name = "panic_lint_suppression"
+required-features = ["cli"]
+
+[[test]]
 name = "security_bypasses"
 required-features = ["cli"]
 

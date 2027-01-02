@@ -253,6 +253,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--check-workspace-clippy",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Run `cargo clippy --locked --workspace --all-targets -- -D warnings` across "
+            "examples/, exercises/, and capstones/ when compilation is enabled "
+            "(enabled by default; pass --no-check-workspace-clippy to disable)."
+        ),
+    )
+    parser.add_argument(
         "--check-exercises-clippy-matrix",
         action=argparse.BooleanOptionalAction,
         default=False,

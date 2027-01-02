@@ -18,6 +18,7 @@ from verifier.snapshot import RUST_WORKSPACE_ROOTS, TOMLDecodeError, get_parsed_
 from .external_rust_blocks import NON_SHELL_FENCE_LANGS, WorkspaceCargoCatalog
 from .cargo_command_validation import _validate_cargo_command_line
 from .lockfile_freshness import verify_offline_lockfile_drift
+from .workspace_lint_hygiene import verify_workspace_panic_clippy_lints
 
 
 def verify_workspace_cargo_commands(
@@ -437,10 +438,10 @@ def verify_workspace_manifest_hygiene(
         ):
             errors.append(
                 f"{manifest_rel}: manifest-hygiene lint: [workspace.lints.clippy] must set "
-                f"missing_safety_doc to one of "
-                f"{sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, "
+                f"missing_safety_doc to one of {sorted(ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS)}, "
                 f"found {missing_safety_doc_level!r}"
             )
+        verify_workspace_panic_clippy_lints(ws_name, ws_dir, manifest_rel, ws_clippy_lints, errors)
 
         ws_deps_raw = ws_table.get("dependencies")
         ws_deps: Dict[str, object] = ws_deps_raw if isinstance(ws_deps_raw, dict) else {}

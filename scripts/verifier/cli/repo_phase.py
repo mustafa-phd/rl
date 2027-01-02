@@ -21,6 +21,7 @@ from verifier.cargo_checks import (
     verify_compile_fail_doctests,
     verify_exercises_clippy_matrix,
     verify_rust_block,
+    verify_workspace_clippy,
     verify_workspace_formatting,
 )
 from verifier.cargo_checks.lockfile_freshness import verify_offline_lockfile_drift
@@ -559,6 +560,8 @@ def run_repo_wide_phase(
         verify_compile_fail_doctests(repo_root, tmp_dir, stats, errors, verbose=args.verbose)
         verify_live_cargo_test_inventory(repo_root, errors, verbose=args.verbose)
         verify_workspace_formatting(repo_root, errors)
+        if getattr(args, "check_workspace_clippy", True):
+            verify_workspace_clippy(repo_root, errors, verbose=args.verbose)
 
 
 def print_summary_and_exit(

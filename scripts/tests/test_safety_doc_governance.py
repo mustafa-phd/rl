@@ -130,7 +130,18 @@ class SafetyDocGovernanceTests(unittest.TestCase):
                 'unsafe_op_in_unsafe_fn = "deny"\n\n'
                 '[workspace.lints.clippy]\n'
                 'missing_safety_doc = "deny"\n'
-                'undocumented_unsafe_blocks = "deny"\n',
+                'undocumented_unsafe_blocks = "deny"\n'
+                'unwrap_used = "deny"\n'
+                'expect_used = "deny"\n'
+                'panic = "deny"\n'
+                'indexing_slicing = "deny"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "clippy.toml").write_text(
+                "allow-unwrap-in-tests = true\n"
+                "allow-expect-in-tests = true\n"
+                "allow-panic-in-tests = true\n"
+                "allow-indexing-slicing-in-tests = true\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
