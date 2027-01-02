@@ -2,8 +2,6 @@
 
 use std::ops::ControlFlow;
 
-use syn::buffer::Cursor;
-use syn::parse::ParseStream;
 use syn::{Block, ImplItem, Item, TraitItem};
 
 use super::super::super::walker::AstEvent;
@@ -78,16 +76,10 @@ pub(super) fn check_macro_invocation(
     file_source: Option<&ParsedSource>,
 ) -> bool {
     if in_unsafe
-        && mac
-            .parse_body_with(|input: ParseStream<'_>| {
-                input.step(|cursor| {
-                    Ok((
-                        cursor_has_non_volatile_ptr_access(*cursor, true),
-                        Cursor::empty(),
-                    ))
-                })
-            })
-            .unwrap_or(false)
+        && crate::ast::macros::with_macro_cursor(mac, |cursor| {
+            cursor_has_non_volatile_ptr_access(cursor, true)
+        })
+        .unwrap_or(false)
     {
         return true;
     }

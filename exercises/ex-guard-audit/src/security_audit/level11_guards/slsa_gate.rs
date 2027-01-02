@@ -419,3 +419,11 @@ pub fn audit_level11_slsa_gate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص بوابات SLSA/provenance.
+#[cfg(feature = "cli")]
+pub const LEVEL11_SLSA_GATE_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_level11_slsa_gate,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

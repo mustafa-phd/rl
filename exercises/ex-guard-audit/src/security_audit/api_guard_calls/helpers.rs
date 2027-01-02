@@ -226,113 +226,75 @@ pub(super) fn extract_str_lit(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn collect_direct_callees_in_block(block: &Block, out: &mut HashSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(loc) => {
-                if let Some(init) = &loc.init {
-                    collect_direct_callees_in_expr(&init.expr, out);
-                    if let Some((_, div)) = &init.diverge {
-                        collect_direct_callees_in_expr(div, out);
-                    }
-                }
-            }
-            Stmt::Expr(expr, _) => collect_direct_callees_in_expr(expr, out),
-            Stmt::Macro(sm) => {
-                if let Ok(args) = sm.mac.parse_body_with(
-                    syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-                ) {
-                    for arg in &args {
-                        collect_direct_callees_in_expr(arg, out);
-                    }
-                }
-            }
-            Stmt::Item(_) => {}
-        }
-    }
-}
-
-pub(super) fn collect_direct_callees_in_expr(expr: &Expr, out: &mut HashSet<String>) {
-    match expr {
-        Expr::Call(ec) => {
+fn handle_direct_callee_event(
+    ev: &ex_ast_core::ast::walker::AstEvent<'_>,
+    out: &mut HashSet<String>,
+) -> ex_ast_core::ast::walker::WalkAction {
+    use ex_ast_core::ast::walker::{AstEvent, WalkAction};
+    match ev {
+        AstEvent::Item(_) | AstEvent::Expr(Expr::Closure(_)) => WalkAction::SkipChildren,
+        AstEvent::Expr(Expr::Call(ec)) => {
             if let Expr::Path(ep) = unwrap_ref_paren(&ec.func)
                 && let Some(last) = ep.path.segments.last()
             {
                 out.insert(ident_to_owned_stripped(&last.ident));
-            } else if let Expr::Closure(clos) = unwrap_ref_paren(&ec.func) {
+                return WalkAction::Continue;
+            }
+            if let Expr::Closure(clos) = unwrap_ref_paren(&ec.func) {
                 collect_direct_callees_in_expr(&clos.body, out);
-            } else {
-                collect_direct_callees_in_expr(&ec.func, out);
+                for arg in &ec.args {
+                    collect_direct_callees_in_expr(arg, out);
+                }
+                return WalkAction::SkipChildren;
             }
-            for arg in &ec.args {
-                collect_direct_callees_in_expr(arg, out);
-            }
+            WalkAction::Continue
         }
-        Expr::MethodCall(mc) => {
+        AstEvent::Expr(Expr::MethodCall(mc)) => {
             out.insert(ident_to_owned_stripped(&mc.method));
-            collect_direct_callees_in_expr(&mc.receiver, out);
-            for arg in &mc.args {
-                collect_direct_callees_in_expr(arg, out);
-            }
+            WalkAction::Continue
         }
-        Expr::If(ei) => {
+        AstEvent::Expr(Expr::If(ei)) => {
             if let Some(b) = expr_bool_lit(&ei.cond) {
                 if b {
                     collect_direct_callees_in_block(&ei.then_branch, out);
                 } else if let Some((_, eb)) = &ei.else_branch {
                     collect_direct_callees_in_expr(eb, out);
                 }
-                return;
+                return WalkAction::SkipChildren;
             }
-            collect_direct_callees_in_expr(&ei.cond, out);
-            collect_direct_callees_in_block(&ei.then_branch, out);
-            if let Some((_, eb)) = &ei.else_branch {
-                collect_direct_callees_in_expr(eb, out);
-            }
+            WalkAction::Continue
         }
-        Expr::Block(eb) => collect_direct_callees_in_block(&eb.block, out),
-        Expr::Unsafe(eu) => collect_direct_callees_in_block(&eu.block, out),
-        Expr::Async(ea) => collect_direct_callees_in_block(&ea.block, out),
-        Expr::Loop(el) => collect_direct_callees_in_block(&el.body, out),
-        Expr::While(ew) => {
-            if expr_bool_lit(&ew.cond) != Some(false) {
-                collect_direct_callees_in_expr(&ew.cond, out);
-                collect_direct_callees_in_block(&ew.body, out);
-            }
+        AstEvent::Expr(Expr::While(ew)) if expr_bool_lit(&ew.cond) == Some(false) => {
+            WalkAction::SkipChildren
         }
-        Expr::ForLoop(ef) => {
-            collect_direct_callees_in_expr(&ef.expr, out);
-            collect_direct_callees_in_block(&ef.body, out);
-        }
-        Expr::Match(em) => {
-            collect_direct_callees_in_expr(&em.expr, out);
-            for arm in &em.arms {
-                if let Some((_, g)) = &arm.guard {
-                    collect_direct_callees_in_expr(g, out);
-                }
-                collect_direct_callees_in_expr(&arm.body, out);
-            }
-        }
-        Expr::Closure(_) => {}
-        Expr::Paren(ep) => collect_direct_callees_in_expr(&ep.expr, out),
-        Expr::Group(eg) => collect_direct_callees_in_expr(&eg.expr, out),
-        Expr::Reference(er) => collect_direct_callees_in_expr(&er.expr, out),
-        Expr::Unary(eu) => collect_direct_callees_in_expr(&eu.expr, out),
-        Expr::Try(et) => collect_direct_callees_in_expr(&et.expr, out),
-        Expr::Await(ea) => collect_direct_callees_in_expr(&ea.base, out),
-        Expr::Binary(eb) => {
-            collect_direct_callees_in_expr(&eb.left, out);
-            collect_direct_callees_in_expr(&eb.right, out);
-        }
-        Expr::Macro(em) => {
-            if let Ok(args) = em.mac.parse_body_with(
-                syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-            ) {
+        AstEvent::Stmt(Stmt::Macro(sm)) => {
+            if let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(&sm.mac) {
                 for arg in &args {
                     collect_direct_callees_in_expr(arg, out);
                 }
             }
+            WalkAction::SkipChildren
         }
-        _ => {}
+        AstEvent::Expr(Expr::Macro(em)) => {
+            if let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(&em.mac) {
+                for arg in &args {
+                    collect_direct_callees_in_expr(arg, out);
+                }
+            }
+            WalkAction::SkipChildren
+        }
+        _ => WalkAction::Continue,
     }
+}
+
+pub(super) fn collect_direct_callees_in_block(block: &Block, out: &mut HashSet<String>) {
+    let _ = ex_ast_core::ast::walker::walk_block_prunable(block, false, |ev, _| {
+        handle_direct_callee_event(&ev, out)
+    });
+}
+
+pub(super) fn collect_direct_callees_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+    let _ = ex_ast_core::ast::walker::walk_expr_prunable(expr, false, |ev, _| {
+        handle_direct_callee_event(&ev, out)
+    });
 }

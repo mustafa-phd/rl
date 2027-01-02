@@ -92,6 +92,19 @@ impl<T> LexicalScopeStack<T> {
         self.scope_checkpoints.pop();
     }
 
+    /// يفتح إطار نطاق جديدًا للمشّاءات القائمة على الاستدعاءات (`on_scope_enter`/`on_scope_exit`).
+    pub fn push_frame(&mut self) {
+        let _ = self.enter_scope();
+    }
+
+    /// يغلق أحدث إطار نطاق مفتوح عبر [`Self::push_frame`] ويقتطع ارتباطاته في زمن O(1).
+    pub fn pop_frame(&mut self) {
+        if let Some(checkpoint) = self.scope_checkpoints.pop() {
+            self.names.truncate(checkpoint);
+            self.values.truncate(checkpoint);
+        }
+    }
+
     /// يفتح نطاقًا متداخلًا جديدًا يعيد الحالة تلقائيًا عند سقوط [`ScopeGuard`].
     pub fn push_scope(&mut self) -> ScopeGuard<'_, T> {
         let checkpoint = self.enter_scope();
@@ -105,6 +118,25 @@ impl<T> LexicalScopeStack<T> {
     pub fn in_scope<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let mut guard = self.push_scope();
         f(&mut guard)
+    }
+
+    /// يربط معرّفًا مفردًا بعد تطبيع بادئة `r#` مع تجاهل `_`.
+    pub fn bind_ident(&mut self, ident: &proc_macro2::Ident, value: T) {
+        if ident != "_" {
+            self.bind(super::ident_name(ident), value);
+        }
+    }
+
+    /// يعيد `true` إذا كان الاسم النصّي (بعد إزالة `r#`) مسجّلًا في أي إطار نشط.
+    #[must_use]
+    pub fn contains_str(&self, name: &str) -> bool {
+        self.lookup_str_ref(name).is_some()
+    }
+
+    /// يعيد `true` إذا كان المعرّف مسجّلًا في أي إطار نشط.
+    #[must_use]
+    pub fn contains_ident(&self, ident: &proc_macro2::Ident) -> bool {
+        self.lookup_ref(ident).is_some()
     }
 
     /// يربط جميع المعرّفات المستخرجة من النمط `pat` بقيمة يُنتجها الإغلاق `make_value(name)`.

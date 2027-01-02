@@ -90,7 +90,92 @@ where
     fork.is_empty().then_some(parsed)
 }
 
-/// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة عبر `syn::Macro::parse_body_with`
+/// نقطة الدخول القانونية الوحيدة لتحليل جسم ماكرو عبر محلّل `ParseStream`.
+pub fn parse_macro_body_with<T, P>(mac: &syn::Macro, parser: P) -> syn::Result<T>
+where
+    P: FnOnce(ParseStream<'_>) -> syn::Result<T>,
+{
+    mac.parse_body_with(parser)
+}
+
+/// يحلّل جسم الماكرو بوصفه قائمة تعابير مفصولة بفواصل (`Punctuated<Expr, Token![,]>`).
+pub fn parse_macro_expr_args(mac: &syn::Macro) -> syn::Result<Punctuated<Expr, Token![,]>> {
+    parse_macro_body_with(mac, Punctuated::<Expr, Token![,]>::parse_terminated)
+}
+
+/// يحلّل جسم الماكرو بوصفه قائمة جمل Rust عبر `Block::parse_within`.
+pub fn parse_macro_stmts(mac: &syn::Macro) -> syn::Result<Vec<Stmt>> {
+    parse_macro_body_with(mac, Block::parse_within)
+}
+
+/// يحلّل أول تعبير في جسم الماكرو ويتجاهل بقية الرموز اللاحقة.
+pub fn parse_macro_first_expr(mac: &syn::Macro) -> syn::Result<Expr> {
+    parse_macro_body_with(mac, |input: ParseStream<'_>| {
+        let expr: Expr = input.parse()?;
+        let _ = input.parse::<TokenStream>();
+        Ok(expr)
+    })
+}
+
+/// يحلّل أذرع `macro_rules!` من جسم `&syn::Macro`.
+pub(crate) fn parse_macro_rules_arms(mac: &syn::Macro) -> syn::Result<Vec<MacroRuleArm>> {
+    parse_macro_body_with(mac, parse_macro_rules_arms_from_stream)
+}
+
+/// يمرّر مؤشر [`syn::buffer::Cursor`] لبداية جسم الماكرو دون تخصيص أو نسخ للرموز.
+pub fn with_macro_cursor<R>(
+    mac: &syn::Macro,
+    f: impl FnOnce(syn::buffer::Cursor<'_>) -> R,
+) -> Option<R> {
+    if mac.tokens.is_empty() {
+        return None;
+    }
+    let mut result = None;
+    let _ = parse_macro_body_with(mac, |input: ParseStream<'_>| {
+        input.step(|cursor| {
+            result = Some(f(*cursor));
+            Ok(((), syn::buffer::Cursor::empty()))
+        })
+    });
+    result
+}
+
+/// يمرّر كل `TokenTree` في المستوى الأعلى لجسم الماكرو إلى الإغلاق `f` مع دعم الإيقاف المبكر.
+pub fn walk_macro_token_trees<B>(
+    mac: &syn::Macro,
+    mut f: impl FnMut(TokenTree) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    if mac.tokens.is_empty() {
+        return ControlFlow::Continue(());
+    }
+    let mut flow = ControlFlow::Continue(());
+    let _ = parse_macro_body_with(mac, |input: ParseStream<'_>| {
+        while !input.is_empty() {
+            let tt: TokenTree = input.parse()?;
+            let step = f(tt);
+            if step.is_break() {
+                flow = step;
+                let _ = input.parse::<TokenStream>();
+                break;
+            }
+        }
+        Ok(())
+    });
+    flow
+}
+
+/// يجمع جميع عناصر `TokenTree` في المستوى الأعلى لجسم الماكرو في متجه.
+#[must_use]
+pub fn collect_macro_token_trees(mac: &syn::Macro) -> Vec<TokenTree> {
+    let mut out = Vec::new();
+    let _ = walk_macro_token_trees(mac, |tt| {
+        out.push(tt);
+        ControlFlow::<()>::Continue(())
+    });
+    out
+}
+
+/// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة عبر [`parse_macro_body_with`]
 /// ويوزّع التعابير أو الكتل أو الجمل أو الملفات أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر
 /// عبر [`ControlFlow`] وتحديد عمق العودة بحد ثابت [`MAX_MACRO_RECURSION_DEPTH`].
 pub fn walk_macro_tokens<F>(
@@ -115,7 +200,7 @@ pub(crate) fn walk_macro_tokens_from_depth(
         return ControlFlow::Continue(());
     }
     let mut flow = ControlFlow::Continue(());
-    let _ = mac.parse_body_with(|input: ParseStream<'_>| {
+    let _ = parse_macro_body_with(mac, |input: ParseStream<'_>| {
         flow = walk_macro_parse_stream(input, options, depth, visitor);
         Ok(())
     });
@@ -351,11 +436,8 @@ pub fn walk_macro_cursor_tokens<B>(
         return ControlFlow::Continue(());
     }
     let mut flow = ControlFlow::Continue(());
-    let _ = mac.parse_body_with(|input: ParseStream<'_>| {
-        input.step(|cursor| {
-            flow = walk_cursor_tokens(*cursor, &mut visitor);
-            Ok(((), syn::buffer::Cursor::empty()))
-        })
+    let _ = with_macro_cursor(mac, |cursor| {
+        flow = walk_cursor_tokens(cursor, &mut visitor);
     });
     flow
 }
@@ -385,7 +467,7 @@ pub(super) fn token_stream_contains_sequence(mac: &syn::Macro, expected: &[&str]
     if expected.is_empty() || mac.tokens.is_empty() {
         return false;
     }
-    mac.parse_body_with(|input: ParseStream<'_>| {
+    parse_macro_body_with(mac, |input: ParseStream<'_>| {
         Ok(parse_stream_contains_sequence(input, expected))
     })
     .unwrap_or(false)

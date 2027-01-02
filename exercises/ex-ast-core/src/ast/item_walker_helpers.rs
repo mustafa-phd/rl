@@ -82,12 +82,7 @@ fn eval_const_path_expr(
         },
         Expr::Macro(em) => {
             if is_builtin_macro_path(&em.mac.path, "concat", aliases) {
-                let args = em
-                    .mac
-                    .parse_body_with(
-                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-                    )
-                    .ok()?;
+                let args = super::macros::parse_macro_expr_args(&em.mac).ok()?;
                 let mut buf = String::new();
                 for arg in &args {
                     let piece = eval_const_path_expr(arg, aliases, crate_root, depth + 1)?;

@@ -258,7 +258,7 @@ impl<'p> AstWalker<'p> {
         }
         let depth = self.macro_depth;
         self.macro_depth += 1;
-        let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+        let _ = super::macros::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
             let fork = input.fork();
             if let Ok(arms) = parse_macro_rules_arms_from_stream(&fork) {
                 let _ = input.parse::<proc_macro2::TokenStream>();

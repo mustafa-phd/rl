@@ -114,7 +114,7 @@ pub(super) fn check_format_macro(mac: &syn::Macro, sink: &mut FindingSink<'_>) {
     let mut first_lit: Option<String> = None;
     let mut has_secret_arg = false;
     let has_len_call = macro_has_zero_arg_method(mac, "len");
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+    let _ = ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
         while !input.is_empty() {
             let tt: TokenTree = input.parse()?;
             match tt {

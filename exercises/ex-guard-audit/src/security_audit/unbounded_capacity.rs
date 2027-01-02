@@ -17,10 +17,8 @@ use syn::{
 };
 
 use super::SecurityAuditFinding;
-
 pub(crate) mod bounds;
 mod struct_fields;
-
 use bounds::{
     CapacityArg, ScopedBoundedSet, block_always_exits, cond_is_upper_bound_acceptance,
     cond_is_upper_bound_rejection, expr_is_exit, expr_looks_like_bound_const_or_param,
@@ -232,9 +230,10 @@ struct UnboundedCapacityVisitor<'a> {
 
 impl UnboundedCapacityVisitor<'_> {
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
-        let (b_cp, a_cp) = (self.bounded.checkpoint(), self.aliases.len());
+        self.bounded.push_frame();
+        let a_cp = self.aliases.len();
         f(self);
-        self.bounded.restore(b_cp);
+        self.bounded.pop_frame();
         self.aliases.truncate(a_cp);
     }
 
@@ -273,7 +272,7 @@ impl UnboundedCapacityVisitor<'_> {
     ) {
         let raw_ident = cap_arg.ident();
         let (resolved, is_len_derived) = self.resolve_alias(raw_ident);
-        if self.bounded.contains(raw_ident) || self.bounded.contains(resolved) {
+        if self.bounded.contains_str(raw_ident) || self.bounded.contains_str(resolved) {
             return;
         }
         let Some(param_kind) = classify_param(self.sctx.sig, resolved) else {

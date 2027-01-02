@@ -398,3 +398,19 @@ pub fn audit_prod_panics(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFind
     );
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص نظافة مستهلكي `KeyedTtlStore`.
+#[cfg(feature = "cli")]
+pub const TTL_STORE_HYGIENE_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_ttl_store_hygiene,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص `unwrap`/`expect`/`panic!` في الشيفرة الإنتاجية.
+#[cfg(feature = "cli")]
+pub const PROD_PANICS_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_prod_panics,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

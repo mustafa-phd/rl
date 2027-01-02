@@ -3,13 +3,13 @@
 //! `RevocationStore::retention_leeway_secs`, and `WebhookGuard`/`verify_webhook` nonce binding.
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
-use ex_ast_core::ast::{ItemWalkOptions, attrs_is_test_only, walk_expanded_items};
+use ex_ast_core::ast::{ItemWalkContext, attrs_is_test_only};
 use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, line_of};
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, Fields, FnArg, ImplItem, Item, Lit, Member, Pat, TraitItem};
 
-use super::security_drift_global::{is_hashset_string, scan_global_drift};
-use crate::AuditContext;
+use super::security_drift_global::{GlobalDriftSummary, is_hashset_string};
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 use crate::security_audit::SecurityAuditFinding;
 
 const MAX_JWT_LEEWAY_SECS: u64 = 30;
@@ -430,129 +430,164 @@ fn check_verify_webhook_fn(
     }
 }
 
+#[derive(Default)]
+struct SecurityDriftSession {
+    global: GlobalDriftSummary,
+}
+
+impl<'ast> AstPassSession<'ast> for SecurityDriftSession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        _findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        self.global.on_event(ev);
+    }
+
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ItemWalkContext<'_>,
+        ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let skip_cfg_test = ctx.skip_cfg_test();
+        match item {
+            Item::Fn(func) => {
+                if skip_cfg_test && attrs_is_test_only(&func.attrs) {
+                    return;
+                }
+                let scope = scan_jwt_scope(&func.block);
+                let fname = ident_to_owned_stripped(&func.sig.ident);
+                let display_name = if fname == "__ex_guard_audit_snippet" {
+                    None
+                } else {
+                    Some(fname.as_str())
+                };
+                emit_jwt_scope_findings(&scope, display_name, findings);
+                check_verify_webhook_fn(&func.sig, &func.block, findings);
+            }
+            Item::Impl(imp) => {
+                if skip_cfg_test && attrs_is_test_only(&imp.attrs) {
+                    return;
+                }
+                for member in &imp.items {
+                    if let ImplItem::Fn(m) = member
+                        && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
+                    {
+                        let scope = scan_jwt_scope(&m.block);
+                        let mname = ident_to_owned_stripped(&m.sig.ident);
+                        emit_jwt_scope_findings(&scope, Some(mname.as_str()), findings);
+                        check_verify_webhook_fn(&m.sig, &m.block, findings);
+                    }
+                }
+            }
+            Item::Struct(st) => {
+                if skip_cfg_test && attrs_is_test_only(&st.attrs) {
+                    return;
+                }
+                if ident_eq_raw(&st.ident, "WebhookGuard")
+                    && let Fields::Named(nf) = &st.fields
+                {
+                    for f in &nf.named {
+                        if let Some(fi) = &f.ident
+                            && ident_eq_raw(fi, "seen_nonces")
+                            && is_hashset_string(&f.ty)
+                        {
+                            findings.push(SecurityAuditFinding {
+                                audit: "security_drift",
+                                kind: "webhook_guard_unbounded_nonces",
+                                line: line_of(fi.span()),
+                                item_name: "WebhookGuard".to_owned(),
+                                detail: "security-drift lint: `struct WebhookGuard` stores `seen_nonces` in an unbounded `HashSet<String>`; use a bounded capacity / TTL replay cache (e.g., `HashMap<String, i64>` with `max_nonces` and expiry eviction or `BoundedTtlStore`)".to_owned(),
+                            });
+                        }
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                if skip_cfg_test && attrs_is_test_only(&tr.attrs) {
+                    return;
+                }
+                if ident_eq_raw(&tr.ident, "RevocationStore") {
+                    let has_leeway_fn = tr.items.iter().any(|ti| {
+                        matches!(ti, TraitItem::Fn(f) if ident_eq_raw(&f.sig.ident, "retention_leeway_secs"))
+                    });
+                    if !has_leeway_fn {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security_drift",
+                            kind: "revocation_store_missing_leeway",
+                            line: line_of(tr.ident.span()),
+                            item_name: "RevocationStore".to_owned(),
+                            detail: "security-drift lint: `trait RevocationStore` must declare `fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks".to_owned(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        if let Some(line) = self.global.case_sensitive_typ_line {
+            findings.push(SecurityAuditFinding {
+                audit: "security_drift",
+                kind: "jwt_case_sensitive_typ",
+                line,
+                item_name: "header.typ".to_owned(),
+                detail: "security-drift lint: header.typ must not be compared case-sensitively against \"at+jwt\"; normalize optional \"application/\" prefix and compare with `eq_ignore_ascii_case`".to_owned(),
+            });
+        }
+        if self.global.has_validate_fragment_graph
+            && let Some(line) = self.global.recursive_dfs_line
+        {
+            findings.push(SecurityAuditFinding {
+                audit: "security_drift",
+                kind: "graphql_recursive_dfs",
+                line,
+                item_name: "dfs".to_owned(),
+                detail: "security-drift lint: `validate_fragment_graph` must not define recursive `fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames".to_owned(),
+            });
+        }
+        if let Some(line) = self.global.checked_arith_ord_line {
+            findings.push(SecurityAuditFinding {
+                audit: "security_drift",
+                kind: "checked_arith_option_ord",
+                line,
+                item_name: "checked_arith".to_owned(),
+                detail: "security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` (`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead".to_owned(),
+            });
+        }
+        if let Some(line) = self.global.pasetors_implicit_line {
+            findings.push(SecurityAuditFinding {
+                audit: "security_drift",
+                kind: "pasetors_implicit_assertion",
+                line,
+                item_name: "ImplicitAssertion".to_owned(),
+                detail: "security-drift lint: `pasetors::ImplicitAssertion` does not exist in `pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly".to_owned(),
+            });
+        }
+    }
+}
+
+/// قاعدة [`AstPassRule`] لانحرافات الأمان (JWT وGraphQL و`checked_*` و`pasetors` و`WebhookGuard`).
+pub struct SecurityDriftRule;
+
+impl AstPassRule for SecurityDriftRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEventsAndExpandedItems
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(SecurityDriftSession::default())
+    }
+}
+
 /// Audits JWT `Validation::new` scope rules, `header.typ`, GraphQL recursive `dfs`,
 /// `checked_*` Option ordering, `pasetors::ImplicitAssertion`, `RevocationStore`,
 /// and `WebhookGuard`/`verify_webhook` nonce binding via `syn` 2 AST.
 #[must_use]
 pub fn audit_security_drift(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let mut findings = Vec::new();
-    let global = scan_global_drift(ctx.parsed.file(), skip_cfg_test);
-
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
-        Item::Fn(func) => {
-            if skip_cfg_test && attrs_is_test_only(&func.attrs) {
-                return;
-            }
-            let scope = scan_jwt_scope(&func.block);
-            let fname = ident_to_owned_stripped(&func.sig.ident);
-            let display_name = if fname == "__ex_guard_audit_snippet" {
-                None
-            } else {
-                Some(fname.as_str())
-            };
-            emit_jwt_scope_findings(&scope, display_name, &mut findings);
-            check_verify_webhook_fn(&func.sig, &func.block, &mut findings);
-        }
-        Item::Impl(imp) => {
-            if skip_cfg_test && attrs_is_test_only(&imp.attrs) {
-                return;
-            }
-            for member in &imp.items {
-                if let ImplItem::Fn(m) = member
-                    && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
-                {
-                    let scope = scan_jwt_scope(&m.block);
-                    let mname = ident_to_owned_stripped(&m.sig.ident);
-                    emit_jwt_scope_findings(&scope, Some(mname.as_str()), &mut findings);
-                    check_verify_webhook_fn(&m.sig, &m.block, &mut findings);
-                }
-            }
-        }
-        Item::Struct(st) => {
-            if skip_cfg_test && attrs_is_test_only(&st.attrs) {
-                return;
-            }
-            if ident_eq_raw(&st.ident, "WebhookGuard")
-                && let Fields::Named(nf) = &st.fields
-            {
-                for f in &nf.named {
-                    if let Some(fi) = &f.ident
-                        && ident_eq_raw(fi, "seen_nonces")
-                        && is_hashset_string(&f.ty)
-                    {
-                        findings.push(SecurityAuditFinding {
-                            audit: "security_drift",
-                            kind: "webhook_guard_unbounded_nonces",
-                            line: line_of(fi.span()),
-                            item_name: "WebhookGuard".to_owned(),
-                            detail: "security-drift lint: `struct WebhookGuard` stores `seen_nonces` in an unbounded `HashSet<String>`; use a bounded capacity / TTL replay cache (e.g., `HashMap<String, i64>` with `max_nonces` and expiry eviction or `BoundedTtlStore`)".to_owned(),
-                        });
-                    }
-                }
-            }
-        }
-        Item::Trait(tr) => {
-            if skip_cfg_test && attrs_is_test_only(&tr.attrs) {
-                return;
-            }
-            if ident_eq_raw(&tr.ident, "RevocationStore") {
-                let has_leeway_fn = tr.items.iter().any(|ti| {
-                    matches!(ti, TraitItem::Fn(f) if ident_eq_raw(&f.sig.ident, "retention_leeway_secs"))
-                });
-                if !has_leeway_fn {
-                    findings.push(SecurityAuditFinding {
-                        audit: "security_drift",
-                        kind: "revocation_store_missing_leeway",
-                        line: line_of(tr.ident.span()),
-                        item_name: "RevocationStore".to_owned(),
-                        detail: "security-drift lint: `trait RevocationStore` must declare `fn retention_leeway_secs(&self) -> u64` to enforce fail-closed leeway checks".to_owned(),
-                    });
-                }
-            }
-        }
-        _ => {}
-    });
-
-    if let Some(line) = global.case_sensitive_typ_line {
-        findings.push(SecurityAuditFinding {
-            audit: "security_drift",
-            kind: "jwt_case_sensitive_typ",
-            line,
-            item_name: "header.typ".to_owned(),
-            detail: "security-drift lint: header.typ must not be compared case-sensitively against \"at+jwt\"; normalize optional \"application/\" prefix and compare with `eq_ignore_ascii_case`".to_owned(),
-        });
-    }
-    if global.has_validate_fragment_graph
-        && let Some(line) = global.recursive_dfs_line
-    {
-        findings.push(SecurityAuditFinding {
-            audit: "security_drift",
-            kind: "graphql_recursive_dfs",
-            line,
-            item_name: "dfs".to_owned(),
-            detail: "security-drift lint: `validate_fragment_graph` must not define recursive `fn dfs(...)`; use an explicit heap `Vec` stack with Enter/Exit frames".to_owned(),
-        });
-    }
-    if let Some(line) = global.checked_arith_ord_line {
-        findings.push(SecurityAuditFinding {
-            audit: "security_drift",
-            kind: "checked_arith_option_ord",
-            line,
-            item_name: "checked_arith".to_owned(),
-            detail: "security-drift lint: checked arithmetic (`checked_mul`/`checked_add`/`checked_sub`) must not be compared with `<` or `<=` against `Some(...)` (`None < Some(_)` passes on overflow); use `.is_some_and(|v| v <= ...)` instead".to_owned(),
-        });
-    }
-    if let Some(line) = global.pasetors_implicit_line {
-        findings.push(SecurityAuditFinding {
-            audit: "security_drift",
-            kind: "pasetors_implicit_assertion",
-            line,
-            item_name: "ImplicitAssertion".to_owned(),
-            detail: "security-drift lint: `pasetors::ImplicitAssertion` does not exist in `pasetors` 0.7; pass `Option<&[u8]>` (e.g., `Some(tenant_id.as_bytes())`) directly".to_owned(),
-        });
-    }
-
-    findings
+    crate::run_ast_pass_rules(ctx, &[&SecurityDriftRule])
 }

@@ -14,7 +14,7 @@ pub(super) fn collect_macro_strings(
     let (is_concat, is_format) = (last.ident == "concat", last.ident == "format");
     let line = mac.path.span().start().line;
 
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+    let _ = ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
         if is_concat {
             let fork = input.fork();
             let (mut parts, mut valid) = (Vec::new(), true);

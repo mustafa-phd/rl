@@ -6,10 +6,7 @@
 
 use std::collections::HashMap;
 
-use ex_ast_core::ast::{
-    ItemWalkOptions, alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only,
-    walk_expanded_items,
-};
+use ex_ast_core::ast::{alias_resolves_to, attrs_is_false_in_prod, attrs_is_test_only};
 use ex_ast_core::shared::{attrs_have_test_fn_attr, ident_in_raw, ident_to_owned, with_raw_ident};
 use syn::{Expr, FnArg, GenericArgument, ImplItem, Item, Lit, PathArguments, TraitItem, Type};
 
@@ -240,24 +237,23 @@ fn check_fn_sig(
     }
 }
 
-/// يدقّق دوال التحقق من Ed25519/EdDSA للتأكّد من قبولها `&CanonicalEd25519Key`
-/// بدلاً من `VerifyingKey` أو `[u8; 32]` الخام.
-#[must_use]
-pub fn audit_canonical_ed25519_key(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
+fn check_canonical_ed25519_item(
+    item: &Item,
+    item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
     let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
+    match item {
         Item::Fn(func) if !is_skipped_attrs(&func.attrs, skip_cfg_test) => {
-            check_fn_sig(&func.sig, ctx.aliases, &mut findings);
+            check_fn_sig(&func.sig, item_ctx.aliases, findings);
         }
         Item::Impl(imp) if !is_skipped_attrs(&imp.attrs, skip_cfg_test) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && !is_skipped_attrs(&m.attrs, skip_cfg_test)
                 {
-                    check_fn_sig(&m.sig, ctx.aliases, &mut findings);
+                    check_fn_sig(&m.sig, item_ctx.aliases, findings);
                 }
             }
         }
@@ -266,11 +262,24 @@ pub fn audit_canonical_ed25519_key(ctx: &crate::AuditContext<'_>) -> Vec<Securit
                 if let TraitItem::Fn(m) = ti
                     && !is_skipped_attrs(&m.attrs, skip_cfg_test)
                 {
-                    check_fn_sig(&m.sig, ctx.aliases, &mut findings);
+                    check_fn_sig(&m.sig, item_ctx.aliases, findings);
                 }
             }
         }
         _ => {}
-    });
-    findings
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لتدقيق مفاتيح `CanonicalEd25519Key`.
+pub const CANONICAL_ED25519_KEY_RULE: crate::ExpandedItemPassRule = crate::ExpandedItemPassRule {
+    on_item: check_canonical_ed25519_item,
+    skip_fn_blocks: false,
+    crate_context: crate::AstPassCrateContext::None,
+};
+
+/// يدقّق دوال التحقق من Ed25519/EdDSA للتأكّد من قبولها `&CanonicalEd25519Key`
+/// بدلاً من `VerifyingKey` أو `[u8; 32]` الخام.
+#[must_use]
+pub fn audit_canonical_ed25519_key(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&CANONICAL_ED25519_KEY_RULE])
 }

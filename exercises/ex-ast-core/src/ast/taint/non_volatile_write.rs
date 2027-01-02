@@ -13,7 +13,6 @@ use syn::{
     Signature, Token, TraitItem,
 };
 
-use super::super::macros::parse_macro_rules_arms_from_stream;
 use super::super::walker::ScopeStack;
 use super::super::{MacroIndex, ParsedSource, collect_pat_idents, ident_eq};
 use super::const_eval::{ConstBoolScope, expr_is_statically_empty_range};
@@ -131,7 +130,7 @@ impl NonVolatileWritePolicy<'_> {
     }
 
     fn walk_macro_rules_item(&mut self, env: &mut WalkEnv<'_>, im: &syn::ItemMacro) -> bool {
-        let Ok(arms) = im.mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
+        let Ok(arms) = crate::ast::macros::parse_macro_rules_arms(&im.mac) else {
             return false;
         };
         for arm in arms {

@@ -17,9 +17,7 @@ use std::collections::HashSet;
 
 use event_rules::classify_single_event;
 use ex_ast_core::ast::walker::{AstEvent, ScopedAstWalker};
-use ex_ast_core::ast::{
-    ItemWalkOptions, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
-};
+use ex_ast_core::ast::{attrs_is_false_in_prod, attrs_is_test_only};
 use ex_ast_core::shared::last_type_ident;
 use extended_rules::{
     check_single_letter_bindings, count_bool_chain, find_trivial_impl_wrappers,
@@ -477,17 +475,48 @@ impl<'ast> ScopedAstWalker<'ast> for AntiGolfingCollector {
     }
 }
 
+struct AntiGolfingSession {
+    collector: AntiGolfingCollector,
+}
+
+impl<'ast> crate::AstPassSession<'ast> for AntiGolfingSession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        _ctx: &crate::AuditContext<'ast>,
+        _out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        if !item_ctx.in_fn_block {
+            self.collector.check_item(item);
+        }
+    }
+
+    fn on_finish(&mut self, _ctx: &crate::AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        out.append(&mut self.collector.findings);
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لرصد أنماط ضغط الشيفرة (Anti-Golfing).
+pub struct AntiGolfingRule;
+
+impl crate::AstPassRule for AntiGolfingRule {
+    fn pass_kind(&self) -> crate::AstPassKind {
+        crate::AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn crate::AstPassSession<'ast> + 'ast> {
+        Box::new(AntiGolfingSession {
+            collector: AntiGolfingCollector::new(ctx.skip_cfg_test()),
+        })
+    }
+}
+
 /// يرصد أنماط ضغط الشيفرة (Anti-Golfing) البنيوية عبر `syn` 2 AST وبيانات الأسطر.
 #[must_use]
 pub fn audit_anti_golfing(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut collector = AntiGolfingCollector::new(skip_cfg_test);
-    let opts = ItemWalkOptions::default()
-        .with_fn_blocks(false)
-        .with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| {
-        collector.check_item(item);
-    });
-    collector.findings
+    crate::run_ast_pass_rules(ctx, &[&AntiGolfingRule])
 }

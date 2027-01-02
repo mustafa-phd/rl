@@ -438,3 +438,11 @@ pub fn audit_api_guard_calls(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
     });
     collector.findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لاستخراج استدعاءات حرّاس الواجهة البنيوية (`ex-guard-kit`).
+#[cfg(feature = "cli")]
+pub const API_GUARD_CALLS_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_api_guard_calls,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

@@ -1,13 +1,8 @@
 //! فحص إسقاط نتيجة `append_audit_log(...)` صمتًا عبر `let _ = ...` في مسارات الإنتاج.
 
-use std::collections::HashSet;
-
 use ex_ast_core::ast::item_walker::normalize_method_or_ufcs_call;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
-use ex_ast_core::ast::{
-    ItemWalkOptions, MacroExpandConfig, MacroExpandingWalker, MacroIndex, collect_pat_idents,
-    walk_expanded_items,
-};
+use ex_ast_core::ast::{MacroExpandConfig, MacroExpandingWalker, MacroIndex};
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, attrs_is_skipped_in_prod, ident_eq_raw, item_attrs, line_of,
     unwrap_expr_parens_groups, with_stripped_ident,
@@ -69,11 +64,10 @@ fn expr_calls_append_audit_log(expr: &Expr) -> bool {
     found
 }
 
-fn tracked_contains(tracked: &[HashSet<String>], name: &str) -> bool {
-    tracked.iter().rev().any(|frame| frame.contains(name))
-}
-
-fn expr_is_audit_log_or_var(expr: &Expr, tracked: &[HashSet<String>]) -> bool {
+fn expr_is_audit_log_or_var(
+    expr: &Expr,
+    tracked: &ex_ast_core::ast::LexicalScopeStack<bool>,
+) -> bool {
     let inner = unwrap_expr_parens_groups(expr);
     if matches!(inner, Expr::Try(_)) {
         return false;
@@ -85,7 +79,7 @@ fn expr_is_audit_log_or_var(expr: &Expr, tracked: &[HashSet<String>]) -> bool {
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
-            .is_some_and(|id| with_stripped_ident(id, |name| tracked_contains(tracked, name))),
+            .is_some_and(|id| tracked.is_ident_active(id)),
         Expr::Reference(er) => expr_is_audit_log_or_var(&er.expr, tracked),
         _ => false,
     }
@@ -130,7 +124,7 @@ fn pat_covers_err_or_wildcard(pat: &Pat) -> bool {
 fn expr_discards_audit_log_stmt(
     expr: &Expr,
     has_semi: bool,
-    tracked: &[HashSet<String>],
+    tracked: &ex_ast_core::ast::LexicalScopeStack<bool>,
 ) -> Option<&'static str> {
     let inner = unwrap_expr_parens_groups(expr);
     if let Some(call) = normalize_method_or_ufcs_call(inner)
@@ -209,7 +203,7 @@ struct AuditLogScanner<'idx, 'a> {
     skip_cfg_test: bool,
     macro_index: &'idx MacroIndex,
     macro_depth: usize,
-    tracked: Vec<HashSet<String>>,
+    tracked: ex_ast_core::ast::LexicalScopeStack<bool>,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
@@ -282,11 +276,11 @@ impl<'idx> MacroExpandingWalker<'idx> for AuditLogScanner<'idx, '_> {
     }
 
     fn on_scope_enter(&mut self) {
-        self.tracked.push(HashSet::new());
+        self.tracked.push_frame();
     }
 
     fn on_scope_exit(&mut self) {
-        self.tracked.pop();
+        self.tracked.pop_frame();
     }
 
     fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
@@ -304,20 +298,10 @@ impl<'idx> MacroExpandingWalker<'idx> for AuditLogScanner<'idx, '_> {
                         if pat_is_discard_wildcard(&loc.pat) {
                             self.emit_discard(line_of(loc.let_token.span()), "let _ = ...");
                         } else {
-                            let mut idents = Vec::new();
-                            collect_pat_idents(&loc.pat, &mut idents);
-                            if let Some(frame) = self.tracked.last_mut() {
-                                frame.extend(idents);
-                            }
+                            self.tracked.bind_pat(&loc.pat, true);
                         }
-                    } else {
-                        let mut idents = Vec::new();
-                        collect_pat_idents(&loc.pat, &mut idents);
-                        if let Some(frame) = self.tracked.last_mut() {
-                            for id in idents {
-                                frame.remove(&id);
-                            }
-                        }
+                    } else if !self.tracked.is_empty() {
+                        self.tracked.bind_pat(&loc.pat, false);
                     }
                 }
             }
@@ -358,25 +342,31 @@ impl<'idx> MacroExpandingWalker<'idx> for AuditLogScanner<'idx, '_> {
     }
 }
 
+fn check_discarded_audit_log_item(
+    item: &Item,
+    _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let mut scanner = AuditLogScanner {
+        skip_cfg_test: ctx.skip_cfg_test(),
+        macro_index: ctx.parsed.macro_index(),
+        macro_depth: 0,
+        tracked: ex_ast_core::ast::LexicalScopeStack::new(),
+        findings,
+    };
+    scanner.scan_item_entry(item);
+}
+
+/// قاعدة [`crate::AstPassRule`] لرصد إسقاط نتيجة `append_audit_log(...)`.
+pub const DISCARDED_AUDIT_LOG_RULE: crate::ExpandedItemPassRule = crate::ExpandedItemPassRule {
+    on_item: check_discarded_audit_log_item,
+    skip_fn_blocks: true,
+    crate_context: crate::AstPassCrateContext::None,
+};
+
 /// يرصد `let _ = ...append_audit_log(...)` في شيفرة الإنتاج.
 #[must_use]
 pub fn audit_discarded_audit_log(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let macro_index = parsed.macro_index();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default()
-        .with_skip_cfg_test(skip_cfg_test)
-        .with_fn_blocks(false);
-    let mut scanner = AuditLogScanner {
-        skip_cfg_test,
-        macro_index,
-        macro_depth: 0,
-        tracked: Vec::new(),
-        findings: &mut findings,
-    };
-    walk_expanded_items(parsed, opts, &mut |item, _| {
-        scanner.scan_item_entry(item);
-    });
-    findings
+    crate::run_ast_pass_rules(ctx, &[&DISCARDED_AUDIT_LOG_RULE])
 }

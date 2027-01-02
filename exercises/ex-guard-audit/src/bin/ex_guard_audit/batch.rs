@@ -209,12 +209,6 @@ pub(super) fn run_parsed_batch_checks<'a>(
 
     for desc in resolve_requested_audits(&item.checks) {
         match desc.kind {
-            AuditKind::Rule(rule) => {
-                let skip_cfg_test = resolve_skip_cfg_test(item, desc);
-                let audit_ctx =
-                    build_audit_context(item, effective_src, parsed, crate_contexts, skip_cfg_test);
-                push_security_findings(findings, id, line_offset, rule.run(&audit_ctx));
-            }
             AuditKind::AstPass(rule) => {
                 if resolve_skip_cfg_test(item, desc) {
                     skip_test_passes.push(rule);

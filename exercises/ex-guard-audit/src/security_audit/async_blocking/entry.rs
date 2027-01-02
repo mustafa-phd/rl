@@ -163,3 +163,11 @@ pub fn audit_blocking_in_async(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     );
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لرصد الاستدعاءات الحاجزة داخل `async fn`.
+#[cfg(feature = "cli")]
+pub const BLOCKING_IN_ASYNC_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_blocking_in_async,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

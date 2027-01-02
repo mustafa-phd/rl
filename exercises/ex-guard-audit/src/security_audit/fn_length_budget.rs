@@ -88,7 +88,7 @@ pub struct FnLengthBudgetRule;
 
 impl AstPassRule for FnLengthBudgetRule {
     fn pass_kind(&self) -> AstPassKind {
-        AstPassKind::ExpandedItems
+        AstPassKind::ContextPass
     }
 
     fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {

@@ -3,9 +3,7 @@
 use std::collections::HashMap;
 
 use ex_ast_core::UseAliasTable;
-use ex_ast_core::ast::{
-    ItemWalkOptions, alias_resolves_to, attrs_is_test_only, walk_expanded_items,
-};
+use ex_ast_core::ast::{alias_resolves_to, attrs_is_test_only};
 use ex_ast_core::shared::{
     ident_eq_raw, ident_to_owned_stripped, last_type_ident, with_stripped_ident,
 };
@@ -14,7 +12,8 @@ use syn::{
 };
 
 use super::SecurityAuditFinding;
-use super::helpers::visit_impls;
+#[cfg(feature = "cli")]
+use crate::audit_context::{AstPassCrateContext, ExpandedItemPassRule, run_ast_pass_rules};
 
 const MARKER_TRAIT_NAMES: &[&str] = &[
     "ZeroizeOnDrop",
@@ -86,59 +85,88 @@ fn where_clause_bounds_param(
     false
 }
 
-/// Rejects unconditional empty `impl<..., T> ZeroizeOnDrop for AnyType<...> {}`
-/// where a generic type parameter `T` lacks a `ZeroizeOnDrop` (or domain marker) bound.
-#[must_use]
-pub fn audit_generic_zeroize_on_drop(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut findings = Vec::new();
+fn check_generic_zeroize_on_drop_item(
+    item: &Item,
+    vctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let Item::Impl(imp) = item else {
+        return;
+    };
+    let Some((_, trait_path, _)) = &imp.trait_ else {
+        return;
+    };
     let root_aliases = ctx
         .parsed
         .expanded_index(ctx.skip_cfg_test())
         .root_aliases();
-    visit_impls(ctx.parsed, ctx.skip_cfg_test(), &mut |imp, vctx| {
-        let Some((_, trait_path, _)) = &imp.trait_ else {
-            return;
-        };
-        let is_zod = path_matches_trait(trait_path, "ZeroizeOnDrop", root_aliases, vctx.aliases);
-        if !is_zod || !imp.items.is_empty() {
-            return;
-        }
-        let Some(type_ident) = last_type_ident(&imp.self_ty) else {
-            return;
-        };
-        let line = imp.impl_token.span.start().line.max(1);
-        ex_ast_core::shared::with_stripped_ident(type_ident, |type_name| {
-            for param in &imp.generics.params {
-                let GenericParam::Type(tp) = param else {
-                    continue;
-                };
-                if tp
-                    .bounds
-                    .iter()
-                    .any(|b| trait_bound_is_marker(b, root_aliases, vctx.aliases))
-                {
-                    continue;
-                }
-                ex_ast_core::shared::with_stripped_ident(&tp.ident, |pname| {
-                    if let Some(wc) = &imp.generics.where_clause
-                        && where_clause_bounds_param(wc, pname, root_aliases, vctx.aliases)
-                    {
-                        return;
-                    }
-                    findings.push(SecurityAuditFinding {
-                        audit: "generic_zeroize_on_drop",
-                        kind: "unbounded_generic_zeroize_on_drop",
-                        line,
-                        item_name: type_name.to_owned(),
-                        detail: format!(
-                            "level06-crate-hygiene lint: generic `impl ZeroizeOnDrop for {type_name}` must bound `{pname}: ZeroizeOnDrop`"
-                        ),
-                    });
-                });
+    let is_zod = path_matches_trait(trait_path, "ZeroizeOnDrop", root_aliases, vctx.aliases);
+    if !is_zod || !imp.items.is_empty() {
+        return;
+    }
+    let Some(type_ident) = last_type_ident(&imp.self_ty) else {
+        return;
+    };
+    let line = imp.impl_token.span.start().line.max(1);
+    ex_ast_core::shared::with_stripped_ident(type_ident, |type_name| {
+        for param in &imp.generics.params {
+            let GenericParam::Type(tp) = param else {
+                continue;
+            };
+            if tp
+                .bounds
+                .iter()
+                .any(|b| trait_bound_is_marker(b, root_aliases, vctx.aliases))
+            {
+                continue;
             }
-        });
+            ex_ast_core::shared::with_stripped_ident(&tp.ident, |pname| {
+                if let Some(wc) = &imp.generics.where_clause
+                    && where_clause_bounds_param(wc, pname, root_aliases, vctx.aliases)
+                {
+                    return;
+                }
+                findings.push(SecurityAuditFinding {
+                    audit: "generic_zeroize_on_drop",
+                    kind: "unbounded_generic_zeroize_on_drop",
+                    line,
+                    item_name: type_name.to_owned(),
+                    detail: format!(
+                        "level06-crate-hygiene lint: generic `impl ZeroizeOnDrop for {type_name}` must bound `{pname}: ZeroizeOnDrop`"
+                    ),
+                });
+            });
+        }
     });
-    findings
+}
+
+/// قاعدة تمرير AST موحّدة لرفض `impl<T> ZeroizeOnDrop` غير المقيّدة.
+#[cfg(feature = "cli")]
+pub const GENERIC_ZEROIZE_ON_DROP_RULE: ExpandedItemPassRule = ExpandedItemPassRule {
+    on_item: check_generic_zeroize_on_drop_item,
+    skip_fn_blocks: false,
+    crate_context: AstPassCrateContext::None,
+};
+
+/// Rejects unconditional empty `impl<..., T> ZeroizeOnDrop for AnyType<...> {}`
+/// where a generic type parameter `T` lacks a `ZeroizeOnDrop` (or domain marker) bound.
+#[must_use]
+pub fn audit_generic_zeroize_on_drop(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    #[cfg(feature = "cli")]
+    {
+        run_ast_pass_rules(ctx, &[&GENERIC_ZEROIZE_ON_DROP_RULE])
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        let mut findings = Vec::new();
+        let opts =
+            ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
+        ex_ast_core::ast::walk_expanded_items(ctx.parsed, opts, &mut |item, vctx| {
+            check_generic_zeroize_on_drop_item(item, vctx, ctx, &mut findings);
+        });
+        findings
+    }
 }
 
 fn is_hex_const_name(name: &str) -> bool {
@@ -210,17 +238,18 @@ fn check_hex_nibble_fn(findings: &mut Vec<SecurityAuditFinding>, ident: &syn::Id
     }
 }
 
-/// Detects hand-rolled `const HEX*` tables, `fn hex_nibble` helpers, and raw `#[global_allocator]` statics.
-#[must_use]
-pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+fn check_primitives_boilerplate_item(
+    item: &Item,
+    _vctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
     let skip_cfg_test = ctx.skip_cfg_test();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let mut findings = Vec::new();
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
+    match item {
         Item::Const(node) => {
             if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) {
                 check_hex_const(
-                    &mut findings,
+                    findings,
                     &node.ident,
                     &node.ty,
                     node.const_token.span.start().line.max(1),
@@ -230,7 +259,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
         Item::Fn(node) => {
             if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) {
                 check_hex_nibble_fn(
-                    &mut findings,
+                    findings,
                     &node.sig.ident,
                     node.sig.fn_token.span.start().line.max(1),
                 );
@@ -265,7 +294,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                         if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) =>
                     {
                         check_hex_const(
-                            &mut findings,
+                            findings,
                             &node.ident,
                             &node.ty,
                             node.const_token.span.start().line.max(1),
@@ -273,7 +302,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                     }
                     ImplItem::Fn(node) if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) => {
                         check_hex_nibble_fn(
-                            &mut findings,
+                            findings,
                             &node.sig.ident,
                             node.sig.fn_token.span.start().line.max(1),
                         );
@@ -292,7 +321,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                         if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) =>
                     {
                         check_hex_const(
-                            &mut findings,
+                            findings,
                             &node.ident,
                             &node.ty,
                             node.const_token.span.start().line.max(1),
@@ -300,7 +329,7 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
                     }
                     TraitItem::Fn(node) if !(skip_cfg_test && attrs_is_test_only(&node.attrs)) => {
                         check_hex_nibble_fn(
-                            &mut findings,
+                            findings,
                             &node.sig.ident,
                             node.sig.fn_token.span.start().line.max(1),
                         );
@@ -310,6 +339,32 @@ pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<Securi
             }
         }
         _ => {}
-    });
-    findings
+    }
+}
+
+/// قاعدة تمرير AST موحّدة لرصد الجداول السداسية اليدوية و`#[global_allocator]` الخام.
+#[cfg(feature = "cli")]
+pub const PRIMITIVES_BOILERPLATE_RULE: ExpandedItemPassRule = ExpandedItemPassRule {
+    on_item: check_primitives_boilerplate_item,
+    skip_fn_blocks: false,
+    crate_context: AstPassCrateContext::None,
+};
+
+/// Detects hand-rolled `const HEX*` tables, `fn hex_nibble` helpers, and raw `#[global_allocator]` statics.
+#[must_use]
+pub fn audit_primitives_boilerplate(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    #[cfg(feature = "cli")]
+    {
+        run_ast_pass_rules(ctx, &[&PRIMITIVES_BOILERPLATE_RULE])
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        let mut findings = Vec::new();
+        let opts =
+            ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
+        ex_ast_core::ast::walk_expanded_items(ctx.parsed, opts, &mut |item, vctx| {
+            check_primitives_boilerplate_item(item, vctx, ctx, &mut findings);
+        });
+        findings
+    }
 }

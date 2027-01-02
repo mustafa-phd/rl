@@ -146,7 +146,7 @@ pub(super) fn macro_is_slsa_matches_gate(mac: &syn::Macro) -> bool {
         });
         Ok(expr)
     };
-    mac.parse_body_with(parse_first_expr)
+    ex_ast_core::ast::parse_macro_body_with(mac, parse_first_expr)
         .is_ok_and(|e| expr_is_slsa_identity(&e) || expr_is_caller_bool_gate(&e))
 }
 

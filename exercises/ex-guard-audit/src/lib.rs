@@ -41,8 +41,9 @@ pub mod verifier_audit;
 pub use audit_context::CfgTestPolicy;
 #[cfg(feature = "cli")]
 pub use audit_context::{
-    AstPassKind, AstPassRule, AstPassSession, AuditContext, AuditRule, CrateAuditContext,
-    FnAuditRule, run_ast_pass_rules,
+    AstPassCrateContext, AstPassKind, AstPassRule, AstPassSession, AstScopeKind, AuditContext,
+    AuditRule, ContextPassRule, CrateAuditContext, ExpandedItemPassRule, FnAuditRule,
+    run_ast_pass_rules,
 };
 pub use ex_ast_core::{FilteredAstView, ParsedSource};
 #[cfg(feature = "cli")]
@@ -71,12 +72,23 @@ pub use safety::{
 };
 #[cfg(feature = "cli")]
 pub use security_audit::{
-    AuthBoundaryRule, CrateStringAliasContext, FindingSink, FnLengthBudgetRule,
-    GuardHygieneExtraRule, MonotonicCounterRule, ParityAndBoundsRule, PlaintextAndSsrfRule,
-    SecurityAuditFinding, audit_anti_golfing, audit_api_guard_calls, audit_app_state_and_order_by,
-    audit_auth_boundary, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_canonical_ed25519_key, audit_constant_time_helpers, audit_contains_key_before_insert,
-    audit_csp_policy, audit_ctor_safety, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
+    API_GUARD_CALLS_RULE, APP_STATE_AND_ORDER_BY_RULE, AntiGolfingRule, AuthBoundaryRule,
+    BLOCKING_IN_ASYNC_RULE, CANONICAL_ED25519_KEY_RULE, CONSTANT_TIME_HELPERS_RULE,
+    CONTAINS_KEY_BEFORE_INSERT_RULE, CTOR_SAFETY_RULE, CrateStringAliasContext, CspPolicyRule,
+    DISCARDED_AUDIT_LOG_RULE, EbpfUncheckedDataAddRule, ExternCCatchUnwindRule,
+    FROM_REQUEST_PARTS_RAW_HEADERS_RULE, FailClosedClockRule, FindingSink, FnLengthBudgetRule,
+    GENERIC_ZEROIZE_ON_DROP_RULE, GuardHygieneExtraRule, HardcodedPastAndRouterRule,
+    INVARIANT_ZEROIZE_GUARD_RULE, LEVEL11_EMPTY_SIGNER_RULE, LEVEL11_SLSA_GATE_RULE,
+    LEVEL11_TRACEPARENT_RULE, LEVEL11_VAULT_XOR_RULE, LevelHygieneRule, MAC_VERIFIER_CT_RULE,
+    MonotonicCounterRule, MonotonicReplayRule, NEWTYPE_PRIVACY_RULE, NonCloneSecretRule,
+    PRIMITIVES_BOILERPLATE_RULE, PROD_PANICS_RULE, ParityAndBoundsRule, PlaintextAndSsrfRule,
+    PoisonedLockGuardRule, PrimitiveFacadeRule, PrimitivePolicyEnumsRule, SAFE_RAW_PTR_WRITE_RULE,
+    STACK_BUF_ZEROIZE_RULE, SecurityAuditFinding, SecurityDriftRule, TOKEN_ISSUER_SECRET_RULE,
+    TTL_STORE_HYGIENE_RULE, TtlAndCookieExtraRule, TypestateBuilderOptionRule, audit_anti_golfing,
+    audit_api_guard_calls, audit_app_state_and_order_by, audit_auth_boundary,
+    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
+    audit_constant_time_helpers, audit_contains_key_before_insert, audit_csp_policy,
+    audit_ctor_safety, audit_discarded_audit_log, audit_ebpf_unchecked_data_add,
     audit_extern_c_requires_catch_unwind, audit_fail_closed_clock, audit_fn_length_budget,
     audit_from_request_parts_raw_headers, audit_generic_zeroize_on_drop, audit_guard_hygiene_extra,
     audit_hardcoded_past_and_router, audit_invariant_zeroize_guard, audit_jwt_claims,
@@ -93,8 +105,8 @@ pub use security_audit::{
 };
 #[cfg(feature = "cli")]
 pub use self_audit::{
-    ALLOWED_AST_CORE_MODULES, audit_ast_core_pure_kernel, audit_no_raw_ident_attr_bypasses,
-    audit_no_with_cfg_wrappers,
+    ALLOWED_AST_CORE_MODULES, audit_ast_core_pure_kernel, audit_no_legacy_rule_or_raw_parse_body,
+    audit_no_raw_ident_attr_bypasses, audit_no_with_cfg_wrappers,
 };
 #[cfg(feature = "cli")]
 pub use symbol_index::{
@@ -104,8 +116,8 @@ pub use symbol_index::{
 };
 #[cfg(feature = "cli")]
 pub use typestate_audit::{
-    CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_transport_typestate,
-    audit_typestate, audit_typestate_extra, audit_typestate_rule,
+    CrateTypestateContext, TYPESTATE_RULE, TypestateAuditFinding, TypestateAuditKind,
+    audit_transport_typestate, audit_typestate, audit_typestate_extra, audit_typestate_rule,
 };
 #[cfg(feature = "verifier-audit")]
 pub use verifier_audit::{

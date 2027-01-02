@@ -1,10 +1,8 @@
 //! Targeted Level 5 AST invariants for `monotonic_replay` (API keys, revocation denylist,
 //! blinded session registry, and RFC 6265bis cookie prefix guards).
 
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
-};
-use ex_ast_core::shared::{attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
+use ex_ast_core::shared::{ident_to_owned_stripped, line_of};
 use syn::{Block, Expr, ExprLit, Lit};
 
 use crate::security_audit::SecurityAuditFinding;
@@ -249,65 +247,60 @@ fn inspect_l5_fn(
     }
 }
 
-pub(super) fn audit_monotonic_l5_invariants(
-    file: &syn::File,
-    skip_cfg_test: bool,
-    out: &mut Vec<SecurityAuditFinding>,
-) {
-    let mut has_revocation_clamping = false;
-    let mut has_case_insensitive_cookie = false;
-    let mut has_host_lit = false;
-    let mut has_secure_lit = false;
-    let mut has_case_sensitive_starts_with = false;
-    let mut has_session_cookie_config = false;
-    let mut rotate_calls: Option<L5FnCalls> = None;
-    let mut insert_calls: Option<L5FnCalls> = None;
+#[derive(Default)]
+pub(super) struct MonotonicL5State {
+    has_revocation_clamping: bool,
+    has_case_insensitive_cookie: bool,
+    has_host_lit: bool,
+    has_secure_lit: bool,
+    has_case_sensitive_starts_with: bool,
+    has_session_cookie_config: bool,
+    rotate_calls: Option<L5FnCalls>,
+    insert_calls: Option<L5FnCalls>,
+}
 
-    let _ = walk_file_prunable(file, false, |ev, _| {
+impl MonotonicL5State {
+    pub(super) fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        skip_cfg_test: bool,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
         match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
             AstEvent::ItemStruct(st) if st.ident == "SessionCookieConfig" => {
-                has_session_cookie_config = true;
+                self.has_session_cookie_config = true;
             }
             AstEvent::ItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
-                }
                 let name = ident_to_owned_stripped(&f.sig.ident);
                 inspect_l5_fn(
                     &name,
                     line_of(f.sig.ident.span()),
                     &f.block,
                     skip_cfg_test,
-                    &mut rotate_calls,
-                    &mut insert_calls,
+                    &mut self.rotate_calls,
+                    &mut self.insert_calls,
                     out,
                 );
             }
             AstEvent::ImplItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
-                }
                 let name = ident_to_owned_stripped(&f.sig.ident);
                 inspect_l5_fn(
                     &name,
                     line_of(f.sig.ident.span()),
                     &f.block,
                     skip_cfg_test,
-                    &mut rotate_calls,
-                    &mut insert_calls,
+                    &mut self.rotate_calls,
+                    &mut self.insert_calls,
                     out,
                 );
             }
             AstEvent::Expr(Expr::MethodCall(node)) => {
                 let m = ident_to_owned_stripped(&node.method);
                 if m == "observe_now" || m == "effective_now" {
-                    has_revocation_clamping = true;
+                    self.has_revocation_clamping = true;
                 }
                 if m == "eq_ignore_ascii_case" || m == "to_ascii_lowercase" {
-                    has_case_insensitive_cookie = true;
+                    self.has_case_insensitive_cookie = true;
                 }
                 if m == "starts_with"
                     && let Some(Expr::Lit(ExprLit {
@@ -315,75 +308,76 @@ pub(super) fn audit_monotonic_l5_invariants(
                     })) = node.args.first()
                     && matches!(ls.value().as_str(), "__Host-" | "__Secure-")
                 {
-                    has_case_sensitive_starts_with = true;
+                    self.has_case_sensitive_starts_with = true;
                 }
             }
             AstEvent::Expr(Expr::Lit(ExprLit {
                 lit: Lit::Str(ls), ..
             })) => match ls.value().as_str() {
-                "__Host-" => has_host_lit = true,
-                "__Secure-" => has_secure_lit = true,
+                "__Host-" => self.has_host_lit = true,
+                "__Secure-" => self.has_secure_lit = true,
                 _ => {}
             },
             AstEvent::Ident(id) => {
-                if id == "MonotonicWatermark" {
-                    has_revocation_clamping = true;
-                } else if id == "SessionCookieConfig" {
-                    has_session_cookie_config = true;
+                if *id == "MonotonicWatermark" {
+                    self.has_revocation_clamping = true;
+                } else if *id == "SessionCookieConfig" {
+                    self.has_session_cookie_config = true;
                 }
             }
             _ => {}
         }
-        WalkAction::Continue
-    });
+    }
 
-    if let Some(rot) = &rotate_calls {
-        let mut ok = false;
-        if !rot.has_current
-            && let Some(chk) = rot.checked_add_ord
-        {
-            let direct_ok = rot.clock_effective_ord.is_some_and(|e| e < chk)
-                && rot.clock_observe_ord.is_some_and(|o| chk < o);
-            let staged_ok = rot
-                .clock_stage_ord
-                .is_some_and(|s| rot.any_effective_ord.is_some_and(|e| s < e && e < chk))
-                && !rot.clock_observe_ord.is_some_and(|o| o < chk)
-                && (rot.commit_ord.is_some_and(|c| c > chk)
-                    || (rot.insert_new_key_ord.is_some_and(|i| i > chk)
-                        && insert_calls.as_ref().is_some_and(|ins| {
-                            !ins.has_current
-                                && ins.clock_stage_ord.is_some()
-                                && ins.commit_ord.is_some()
-                        })));
-            ok = direct_ok || staged_ok;
+    pub(super) fn finish(&self, out: &mut Vec<SecurityAuditFinding>) {
+        if let Some(rot) = &self.rotate_calls {
+            let mut ok = false;
+            if !rot.has_current
+                && let Some(chk) = rot.checked_add_ord
+            {
+                let direct_ok = rot.clock_effective_ord.is_some_and(|e| e < chk)
+                    && rot.clock_observe_ord.is_some_and(|o| chk < o);
+                let staged_ok = rot
+                    .clock_stage_ord
+                    .is_some_and(|s| rot.any_effective_ord.is_some_and(|e| s < e && e < chk))
+                    && !rot.clock_observe_ord.is_some_and(|o| o < chk)
+                    && (rot.commit_ord.is_some_and(|c| c > chk)
+                        || (rot.insert_new_key_ord.is_some_and(|i| i > chk)
+                            && self.insert_calls.as_ref().is_some_and(|ins| {
+                                !ins.has_current
+                                    && ins.clock_stage_ord.is_some()
+                                    && ins.commit_ord.is_some()
+                            })));
+                ok = direct_ok || staged_ok;
+            }
+            emit(
+                out,
+                if ok { "l5_rotate_ok" } else { "l5_rotate_bad" },
+                1,
+                "rotate_with_grace",
+            );
         }
-        emit(
-            out,
-            if ok { "l5_rotate_ok" } else { "l5_rotate_bad" },
-            1,
-            "rotate_with_grace",
-        );
-    }
 
-    if has_revocation_clamping {
-        emit(out, "l5_revocation_clamping", 1, "revocation");
-    }
-    if has_case_insensitive_cookie
-        && has_host_lit
-        && has_secure_lit
-        && !has_case_sensitive_starts_with
-    {
-        emit(out, "l5_cookie_prefix_impl_ok", 1, "cookie");
-    }
-    if has_case_sensitive_starts_with {
-        emit(out, "l5_cookie_case_sensitive_starts_with", 1, "cookie");
-    }
-    if has_session_cookie_config {
-        emit(
-            out,
-            "l5_has_session_cookie_config",
-            1,
-            "SessionCookieConfig",
-        );
+        if self.has_revocation_clamping {
+            emit(out, "l5_revocation_clamping", 1, "revocation");
+        }
+        if self.has_case_insensitive_cookie
+            && self.has_host_lit
+            && self.has_secure_lit
+            && !self.has_case_sensitive_starts_with
+        {
+            emit(out, "l5_cookie_prefix_impl_ok", 1, "cookie");
+        }
+        if self.has_case_sensitive_starts_with {
+            emit(out, "l5_cookie_case_sensitive_starts_with", 1, "cookie");
+        }
+        if self.has_session_cookie_config {
+            emit(
+                out,
+                "l5_has_session_cookie_config",
+                1,
+                "SessionCookieConfig",
+            );
+        }
     }
 }

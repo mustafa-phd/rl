@@ -2,7 +2,7 @@
 //! BFT hardcoded `safety_preserved: true`, hand-formatted `Max-Age=0` cookies, and
 //! hand-rolled `BinaryHeap` expiry queues.
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prod_prunable, walk_file_prunable};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prod_prunable};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
     path_last_ident_eq, with_stripped_ident,
@@ -11,6 +11,7 @@ use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Pat, Stmt, Type};
 
 use super::clock_guards::{clock_unix_epoch_call_line, is_zero_fallback_method_call};
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 use crate::security_audit::SecurityAuditFinding;
 
 const AUTH_CONTEXT_IDENTS: &[&str] = &[
@@ -157,34 +158,42 @@ fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<Securit
     });
 }
 
-/// Audits hardcoded 2023 timestamps, fail-open `UNIX_EPOCH` fallbacks, per-route
-/// `ConcurrencyLimitLayer`, and hardcoded BFT `safety_preserved: true`.
-#[must_use]
-pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut has_test_attr = false;
-    let mut has_auth_context = false;
-    let mut has_pagination_context = false;
-    let mut findings = Vec::new();
+#[derive(Default)]
+struct HardcodedPastAndRouterSession {
+    has_test_attr: bool,
+    has_auth_context: bool,
+    has_pagination_context: bool,
+}
 
-    let _ = walk_file_prunable(ctx.parsed.file(), false, |ev, _| {
+impl<'ast> AstPassSession<'ast> for HardcodedPastAndRouterSession {
+    fn on_start(&mut self, ctx: &AuditContext<'ast>, _out: &mut Vec<SecurityAuditFinding>) {
+        if ctx.skip_cfg_test() {
+            for item in &ctx.parsed.file().items {
+                check_test_attrs(item_attrs(item), &mut self.has_test_attr);
+            }
+        }
+    }
+
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
         match ev {
             AstEvent::Attribute(attr) => {
-                check_test_attrs(std::slice::from_ref(attr), &mut has_test_attr)
+                check_test_attrs(std::slice::from_ref(attr), &mut self.has_test_attr)
             }
             AstEvent::Item(it) => {
-                check_test_attrs(item_attrs(it), &mut has_test_attr);
-                if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) {
-                    return WalkAction::SkipChildren;
-                }
+                check_test_attrs(item_attrs(it), &mut self.has_test_attr);
             }
             AstEvent::Ident(id) => {
                 let lower = ident_to_owned_stripped(id).to_ascii_lowercase();
                 if AUTH_CONTEXT_IDENTS.contains(&lower.as_str()) {
-                    has_auth_context = true;
+                    self.has_auth_context = true;
                 }
                 if PAGINATION_IDENTS.contains(&lower.as_str()) {
-                    has_pagination_context = true;
+                    self.has_pagination_context = true;
                 }
             }
             AstEvent::Expr(Expr::Lit(ExprLit {
@@ -198,7 +207,7 @@ pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<Sec
                     detail: String::new(),
                 });
             }
-            AstEvent::Expr(Expr::MethodCall(node)) => check_past_method_call(node, &mut findings),
+            AstEvent::Expr(Expr::MethodCall(node)) => check_past_method_call(node, findings),
             AstEvent::Expr(Expr::Struct(es)) => {
                 for fv in &es.fields {
                     if let syn::Member::Named(id) = &fv.member
@@ -256,25 +265,45 @@ pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<Sec
             }
             _ => {}
         }
-        WalkAction::Continue
-    });
+    }
 
-    for (flag, kind) in [
-        (has_test_attr, "has_test_attr"),
-        (has_auth_context, "has_auth_context"),
-        (has_pagination_context, "has_pagination_context"),
-    ] {
-        if flag {
-            findings.push(SecurityAuditFinding {
-                audit: "hardcoded_past_and_router",
-                kind,
-                line: 1,
-                item_name: String::new(),
-                detail: String::new(),
-            });
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        for (flag, kind) in [
+            (self.has_test_attr, "has_test_attr"),
+            (self.has_auth_context, "has_auth_context"),
+            (self.has_pagination_context, "has_pagination_context"),
+        ] {
+            if flag {
+                findings.push(SecurityAuditFinding {
+                    audit: "hardcoded_past_and_router",
+                    kind,
+                    line: 1,
+                    item_name: String::new(),
+                    detail: String::new(),
+                });
+            }
         }
     }
-    findings
+}
+
+/// قاعدة [`AstPassRule`] لأزمنة 2023 الثابتة وتوجيهات `Router`/`ConcurrencyLimitLayer`.
+pub struct HardcodedPastAndRouterRule;
+
+impl AstPassRule for HardcodedPastAndRouterRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(HardcodedPastAndRouterSession::default())
+    }
+}
+
+/// Audits hardcoded 2023 timestamps, fail-open `UNIX_EPOCH` fallbacks, per-route
+/// `ConcurrencyLimitLayer`, and hardcoded BFT `safety_preserved: true`.
+#[must_use]
+pub fn audit_hardcoded_past_and_router(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&HardcodedPastAndRouterRule])
 }
 
 fn type_mentions_binary_heap(ty: &Type) -> bool {
@@ -317,18 +346,21 @@ fn record_ttl_fn_name(
     }
 }
 
-#[must_use]
-pub fn audit_ttl_and_cookie_extra(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut has_binary_heap = false;
-    let mut evict_expired_line: Option<usize> = None;
-    let mut findings = Vec::new();
+#[derive(Default)]
+struct TtlAndCookieExtraSession {
+    has_binary_heap: bool,
+    evict_expired_line: Option<usize>,
+    emitted_hand_rolled: bool,
+}
 
-    let _ = walk_file_prunable(ctx.parsed.file(), false, |ev, _| {
+impl<'ast> AstPassSession<'ast> for TtlAndCookieExtraSession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        _ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
         match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
             AstEvent::ItemStruct(st) => {
                 for f in &st.fields {
                     if let Some(fid) = &f.ident {
@@ -336,6 +368,7 @@ pub fn audit_ttl_and_cookie_extra(ctx: &crate::AuditContext<'_>) -> Vec<Security
                         if (fname == "expiry_heap" || fname == "expiry_queue")
                             && type_mentions_binary_heap(&f.ty)
                         {
+                            self.emitted_hand_rolled = true;
                             findings.push(SecurityAuditFinding {
                                 audit: "ttl_and_cookie_extra",
                                 kind: "hand_rolled_expiry_heap",
@@ -348,18 +381,20 @@ pub fn audit_ttl_and_cookie_extra(ctx: &crate::AuditContext<'_>) -> Vec<Security
                 }
             }
             AstEvent::ItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
+                let before = findings.len();
+                record_ttl_fn_name(&f.sig.ident, findings, &mut self.evict_expired_line);
+                if findings.len() > before {
+                    self.emitted_hand_rolled = true;
                 }
-                record_ttl_fn_name(&f.sig.ident, &mut findings, &mut evict_expired_line);
             }
             AstEvent::ImplItemFn(f) => {
-                if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                    return WalkAction::SkipChildren;
+                let before = findings.len();
+                record_ttl_fn_name(&f.sig.ident, findings, &mut self.evict_expired_line);
+                if findings.len() > before {
+                    self.emitted_hand_rolled = true;
                 }
-                record_ttl_fn_name(&f.sig.ident, &mut findings, &mut evict_expired_line);
             }
-            AstEvent::Ident(id) if ident_eq_raw(id, "BinaryHeap") => has_binary_heap = true,
+            AstEvent::Ident(id) if ident_eq_raw(id, "BinaryHeap") => self.has_binary_heap = true,
             AstEvent::Expr(Expr::Lit(ExprLit {
                 lit: Lit::Str(ls), ..
             })) => {
@@ -380,20 +415,38 @@ pub fn audit_ttl_and_cookie_extra(ctx: &crate::AuditContext<'_>) -> Vec<Security
             }
             _ => {}
         }
-        WalkAction::Continue
-    });
-
-    if has_binary_heap
-        && let Some(line) = evict_expired_line
-        && !findings.iter().any(|f| f.kind == "hand_rolled_expiry_heap")
-    {
-        findings.push(SecurityAuditFinding {
-            audit: "ttl_and_cookie_extra",
-            kind: "binary_heap_with_evict_expired",
-            line,
-            item_name: "evict_expired".to_owned(),
-            detail: String::new(),
-        });
     }
-    findings
+
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        if self.has_binary_heap
+            && let Some(line) = self.evict_expired_line
+            && !self.emitted_hand_rolled
+        {
+            findings.push(SecurityAuditFinding {
+                audit: "ttl_and_cookie_extra",
+                kind: "binary_heap_with_evict_expired",
+                line,
+                item_name: "evict_expired".to_owned(),
+                detail: String::new(),
+            });
+        }
+    }
+}
+
+/// قاعدة [`AstPassRule`] لفحص ملفات تعريف الارتباط (`Cookie`) ذات `Max-Age=0` اليدوية وطوابير `BinaryHeap` المنتهية.
+pub struct TtlAndCookieExtraRule;
+
+impl AstPassRule for TtlAndCookieExtraRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(TtlAndCookieExtraSession::default())
+    }
+}
+
+#[must_use]
+pub fn audit_ttl_and_cookie_extra(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&TtlAndCookieExtraRule])
 }

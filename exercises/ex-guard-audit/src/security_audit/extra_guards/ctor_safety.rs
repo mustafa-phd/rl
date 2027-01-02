@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
+use ex_ast_core::ast::ItemWalkContext;
 use ex_ast_core::shared::{LocalTypeResolver, ident_to_owned_stripped, with_stripped_ident};
 use syn::{Expr, ImplItem, Item};
 
@@ -165,52 +165,58 @@ fn audit_ctor_body(
     scan_ctor_unbounded_allocs(&item_name, &fn_name, &m.sig, &m.block, findings);
 }
 
+fn check_ctor_safety_item(
+    item: &Item,
+    walk_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let Item::Impl(imp) = item else {
+        return;
+    };
+    if imp.trait_.is_some() {
+        return;
+    }
+    let Some(owner) = type_root_ident_str(&imp.self_ty) else {
+        return;
+    };
+    let skip_cfg_test = ctx.skip_cfg_test();
+    let resolver = ctx.parsed.local_type_resolver();
+    let macro_index = ctx.parsed.macro_index();
+    for ii in &imp.items {
+        let ImplItem::Fn(m) = ii else {
+            continue;
+        };
+        if is_skipped_attrs_cfg(&m.attrs, skip_cfg_test)
+            || !matches!(m.vis, syn::Visibility::Public(_))
+            || is_const_static_only_ctor(&m.sig)
+        {
+            continue;
+        }
+        if !with_stripped_ident(&m.sig.ident, is_public_ctor_name) {
+            continue;
+        }
+        audit_ctor_body(
+            &owner,
+            m,
+            skip_cfg_test,
+            macro_index,
+            resolver,
+            walk_ctx,
+            findings,
+        );
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لتدقيق سلامة المنشئات العامة (`ctor_safety`).
+pub const CTOR_SAFETY_RULE: crate::ExpandedItemPassRule = crate::ExpandedItemPassRule {
+    on_item: check_ctor_safety_item,
+    skip_fn_blocks: true,
+    crate_context: crate::AstPassCrateContext::None,
+};
+
 /// يدقّق جميع المنشئات العامة المتأصّلة بحثًا عن الذعر والتخصيص غير المقيّد (`ctor_safety`).
 #[must_use]
 pub fn audit_ctor_safety(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let resolver = parsed.local_type_resolver();
-    let macro_index = parsed.macro_index();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default()
-        .with_skip_cfg_test(skip_cfg_test)
-        .with_fn_blocks(false);
-
-    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
-        let Item::Impl(imp) = item else {
-            return;
-        };
-        if imp.trait_.is_some() {
-            return;
-        }
-        let Some(owner) = type_root_ident_str(&imp.self_ty) else {
-            return;
-        };
-        for ii in &imp.items {
-            let ImplItem::Fn(m) = ii else {
-                continue;
-            };
-            if is_skipped_attrs_cfg(&m.attrs, skip_cfg_test)
-                || !matches!(m.vis, syn::Visibility::Public(_))
-                || is_const_static_only_ctor(&m.sig)
-            {
-                continue;
-            }
-            if !with_stripped_ident(&m.sig.ident, is_public_ctor_name) {
-                continue;
-            }
-            audit_ctor_body(
-                &owner,
-                m,
-                skip_cfg_test,
-                macro_index,
-                resolver,
-                walk_ctx,
-                &mut findings,
-            );
-        }
-    });
-
-    findings
+    crate::run_ast_pass_rules(ctx, &[&CTOR_SAFETY_RULE])
 }

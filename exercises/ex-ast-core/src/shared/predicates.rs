@@ -134,7 +134,7 @@ fn parse_stream_has_zero_arg_method(
 /// يتحقق بنيويًا دون نسخ دفق الرموز من احتواء متن ماكرو على نداء أسلوب صفري الوسائط `.<method>()`.
 #[must_use]
 pub fn macro_has_zero_arg_method(mac: &syn::Macro, method: &str) -> bool {
-    mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+    crate::ast::macros::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
         parse_stream_has_zero_arg_method(input, method)
     })
     .unwrap_or(false)

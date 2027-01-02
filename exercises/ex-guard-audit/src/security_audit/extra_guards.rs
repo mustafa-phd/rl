@@ -13,11 +13,13 @@ mod rules;
 mod ttl_and_panics;
 mod ttl_try_new;
 mod zeroize_rule;
-pub use audit_log_rule::audit_discarded_audit_log;
-pub use ctor_safety::audit_ctor_safety;
+pub use audit_log_rule::{DISCARDED_AUDIT_LOG_RULE, audit_discarded_audit_log};
+pub use ctor_safety::{CTOR_SAFETY_RULE, audit_ctor_safety};
 pub use rules::*;
-pub use ttl_and_panics::{audit_prod_panics, audit_ttl_store_hygiene};
-pub use zeroize_rule::audit_stack_buf_zeroize;
+pub use ttl_and_panics::{
+    PROD_PANICS_RULE, TTL_STORE_HYGIENE_RULE, audit_prod_panics, audit_ttl_store_hygiene,
+};
+pub use zeroize_rule::{STACK_BUF_ZEROIZE_RULE, audit_stack_buf_zeroize};
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;

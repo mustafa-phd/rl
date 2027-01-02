@@ -3,86 +3,31 @@
 use syn::{Block, Expr, ReturnType, Signature, Stmt, Type};
 
 pub(in crate::symbol_index) fn block_has_todo_or_unimplemented(block: &Block) -> bool {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(l) => {
-                if let Some(init) = &l.init {
-                    if expr_has_todo_or_unimplemented(&init.expr) {
-                        return true;
-                    }
-                    if let Some((_, d)) = &init.diverge
-                        && expr_has_todo_or_unimplemented(d)
-                    {
-                        return true;
-                    }
-                }
+    let mut found = false;
+    let _ = ex_ast_core::ast::walker::walk_block_prunable(block, true, |ev, _| {
+        if found {
+            return ex_ast_core::ast::walker::WalkAction::Break;
+        }
+        match ev {
+            ex_ast_core::ast::walker::AstEvent::Item(_) => {
+                ex_ast_core::ast::walker::WalkAction::SkipChildren
             }
-            Stmt::Expr(e, _) => {
-                if expr_has_todo_or_unimplemented(e) {
-                    return true;
-                }
+            ex_ast_core::ast::walker::AstEvent::Expr(Expr::Macro(m))
+                if mac_is_todo_or_unimplemented(&m.mac) =>
+            {
+                found = true;
+                ex_ast_core::ast::walker::WalkAction::Break
             }
-            Stmt::Macro(m) => {
-                if mac_is_todo_or_unimplemented(&m.mac) {
-                    return true;
-                }
+            ex_ast_core::ast::walker::AstEvent::Stmt(Stmt::Macro(m))
+                if mac_is_todo_or_unimplemented(&m.mac) =>
+            {
+                found = true;
+                ex_ast_core::ast::walker::WalkAction::Break
             }
-            Stmt::Item(_) => {}
+            _ => ex_ast_core::ast::walker::WalkAction::Continue,
         }
-    }
-    false
-}
-
-fn expr_has_todo_or_unimplemented(expr: &Expr) -> bool {
-    match expr {
-        Expr::Macro(m) => mac_is_todo_or_unimplemented(&m.mac),
-        Expr::Block(b) => block_has_todo_or_unimplemented(&b.block),
-        Expr::Unsafe(u) => block_has_todo_or_unimplemented(&u.block),
-        Expr::Async(a) => block_has_todo_or_unimplemented(&a.block),
-        Expr::If(i) => {
-            expr_has_todo_or_unimplemented(&i.cond)
-                || block_has_todo_or_unimplemented(&i.then_branch)
-                || i.else_branch
-                    .as_ref()
-                    .is_some_and(|(_, e)| expr_has_todo_or_unimplemented(e))
-        }
-        Expr::Match(m) => {
-            expr_has_todo_or_unimplemented(&m.expr)
-                || m.arms
-                    .iter()
-                    .any(|a| expr_has_todo_or_unimplemented(&a.body))
-        }
-        Expr::Loop(l) => block_has_todo_or_unimplemented(&l.body),
-        Expr::While(w) => {
-            expr_has_todo_or_unimplemented(&w.cond) || block_has_todo_or_unimplemented(&w.body)
-        }
-        Expr::ForLoop(f) => {
-            expr_has_todo_or_unimplemented(&f.expr) || block_has_todo_or_unimplemented(&f.body)
-        }
-        Expr::Closure(cl) => expr_has_todo_or_unimplemented(&cl.body),
-        Expr::Call(c) => {
-            expr_has_todo_or_unimplemented(&c.func)
-                || c.args.iter().any(expr_has_todo_or_unimplemented)
-        }
-        Expr::MethodCall(mc) => {
-            expr_has_todo_or_unimplemented(&mc.receiver)
-                || mc.args.iter().any(expr_has_todo_or_unimplemented)
-        }
-        Expr::Return(r) => r
-            .expr
-            .as_deref()
-            .is_some_and(expr_has_todo_or_unimplemented),
-        Expr::Paren(p) => expr_has_todo_or_unimplemented(&p.expr),
-        Expr::Group(g) => expr_has_todo_or_unimplemented(&g.expr),
-        Expr::Try(t) => expr_has_todo_or_unimplemented(&t.expr),
-        Expr::Await(a) => expr_has_todo_or_unimplemented(&a.base),
-        Expr::Reference(r) => expr_has_todo_or_unimplemented(&r.expr),
-        Expr::Unary(u) => expr_has_todo_or_unimplemented(&u.expr),
-        Expr::Binary(b) => {
-            expr_has_todo_or_unimplemented(&b.left) || expr_has_todo_or_unimplemented(&b.right)
-        }
-        _ => false,
-    }
+    });
+    found
 }
 
 fn mac_is_todo_or_unimplemented(mac: &syn::Macro) -> bool {

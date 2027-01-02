@@ -1,13 +1,9 @@
 //! AST-backed fail-closed clock and checked `Instant` arithmetic audit (`fail_closed_clock`).
 
-use std::collections::HashMap;
-
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 use ex_ast_core::ast::item_walker::{NormalizedCall, normalize_method_or_ufcs_call};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
-use ex_ast_core::ast::{
-    ItemWalkOptions, MacroExpandConfig, MacroExpandingWalker, MacroIndex, collect_pat_idents,
-    walk_expanded_items,
-};
+use ex_ast_core::ast::{ItemWalkContext, MacroExpandConfig, MacroExpandingWalker, MacroIndex};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
     line_of, path_last_ident_eq, unwrap_expr_parens_groups,
@@ -302,14 +298,10 @@ fn block_is_zero_fallback(block: &Block) -> bool {
     )
 }
 
-fn lookup_tracked_clock(tracked: &[HashMap<String, usize>], name: &str) -> Option<usize> {
-    tracked
-        .iter()
-        .rev()
-        .find_map(|frame| frame.get(name).copied())
-}
-
-fn clock_source_line(expr: &Expr, tracked: &[HashMap<String, usize>]) -> Option<usize> {
+fn clock_source_line(
+    expr: &Expr,
+    tracked: &ex_ast_core::ast::LexicalScopeStack<Option<usize>>,
+) -> Option<usize> {
     if let Some(line) = clock_unix_epoch_call_line(expr) {
         return Some(line);
     }
@@ -325,9 +317,7 @@ fn clock_source_line(expr: &Expr, tracked: &[HashMap<String, usize>]) -> Option<
             Expr::Reference(er) => cur = unwrap_expr_parens_groups(&er.expr),
             Expr::Path(ep) if ep.qself.is_none() => {
                 let id = ep.path.get_ident()?;
-                return ex_ast_core::shared::with_stripped_ident(id, |name| {
-                    lookup_tracked_clock(tracked, name)
-                });
+                return tracked.lookup(id).flatten();
             }
             _ => return None,
         }
@@ -338,7 +328,7 @@ struct ClockGuardWalker<'idx, 'a> {
     skip_cfg_test: bool,
     macro_index: &'idx MacroIndex,
     macro_depth: usize,
-    tracked: Vec<HashMap<String, usize>>,
+    tracked: ex_ast_core::ast::LexicalScopeStack<Option<usize>>,
     sink: FindingSink<'a>,
 }
 
@@ -489,11 +479,11 @@ impl<'idx> MacroExpandingWalker<'idx> for ClockGuardWalker<'idx, '_> {
     }
 
     fn on_scope_enter(&mut self) {
-        self.tracked.push(HashMap::new());
+        self.tracked.push_frame();
     }
 
     fn on_scope_exit(&mut self) {
-        self.tracked.pop();
+        self.tracked.pop_frame();
     }
 
     fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
@@ -518,21 +508,9 @@ impl<'idx> MacroExpandingWalker<'idx> for ClockGuardWalker<'idx, '_> {
                         self.with_lexical_scope(|this| this.visit_expr(div, ()));
                     }
                     if let Some(line) = clock_source_line(&init.expr, &self.tracked) {
-                        if let Some(frame) = self.tracked.last_mut() {
-                            let mut idents = Vec::new();
-                            collect_pat_idents(&loc.pat, &mut idents);
-                            for id in idents {
-                                frame.insert(id, line);
-                            }
-                        }
-                    } else if let Some(frame) = self.tracked.last_mut()
-                        && !frame.is_empty()
-                    {
-                        let mut idents = Vec::new();
-                        collect_pat_idents(&loc.pat, &mut idents);
-                        for id in idents {
-                            frame.remove(&id);
-                        }
+                        self.tracked.bind_pat(&loc.pat, Some(line));
+                    } else if !self.tracked.is_empty() {
+                        self.tracked.bind_pat(&loc.pat, None);
                     }
                 }
             }
@@ -562,30 +540,54 @@ impl<'idx> MacroExpandingWalker<'idx> for ClockGuardWalker<'idx, '_> {
     }
 }
 
+struct FailClosedClockSession;
+
+impl<'ast> AstPassSession<'ast> for FailClosedClockSession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        item_ctx: &ItemWalkContext<'_>,
+        ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        if item_ctx.in_fn_block {
+            return;
+        }
+        let mut walker = ClockGuardWalker {
+            skip_cfg_test: ctx.skip_cfg_test(),
+            macro_index: ctx.parsed.macro_index(),
+            macro_depth: 0,
+            tracked: ex_ast_core::ast::LexicalScopeStack::new(),
+            sink: FindingSink::new("fail_closed_clock", findings),
+        };
+        walker.scan_item_entry(item);
+    }
+
+    fn on_finish(&mut self, ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        super::counter_guards::collect_monotonic_counter_findings(
+            ctx.parsed,
+            ctx.skip_cfg_test(),
+            "fail_closed_clock",
+            findings,
+        );
+    }
+}
+
+/// قاعدة [`AstPassRule`] لفحص الساعة المغلقة وحسابات `Instant` الآمنة.
+pub struct FailClosedClockRule;
+
+impl AstPassRule for FailClosedClockRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(FailClosedClockSession)
+    }
+}
+
 /// Audits fail-closed `duration_since(UNIX_EPOCH)`, unchecked `Instant + Duration`, and WAL helpers.
 #[must_use]
-pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let macro_index = ctx.parsed.macro_index();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default()
-        .with_skip_cfg_test(skip_cfg_test)
-        .with_fn_blocks(false);
-    let mut walker = ClockGuardWalker {
-        skip_cfg_test,
-        macro_index,
-        macro_depth: 0,
-        tracked: Vec::new(),
-        sink: FindingSink::new("fail_closed_clock", &mut findings),
-    };
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| {
-        walker.scan_item_entry(item);
-    });
-    super::counter_guards::collect_monotonic_counter_findings(
-        ctx.parsed,
-        skip_cfg_test,
-        "fail_closed_clock",
-        &mut findings,
-    );
-    findings
+pub fn audit_fail_closed_clock(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&FailClosedClockRule])
 }

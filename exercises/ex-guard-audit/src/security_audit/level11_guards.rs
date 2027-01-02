@@ -7,7 +7,11 @@
 mod traceparent;
 mod vault_slsa;
 
+#[cfg(feature = "cli")]
+pub use traceparent::LEVEL11_TRACEPARENT_RULE;
 pub use traceparent::audit_level11_traceparent;
+#[cfg(feature = "cli")]
+pub use vault_slsa::{LEVEL11_SLSA_GATE_RULE, LEVEL11_VAULT_XOR_RULE};
 pub use vault_slsa::{audit_level11_slsa_gate, audit_level11_vault_xor};
 
 use std::collections::HashSet;
@@ -398,3 +402,11 @@ pub fn audit_level11_empty_signer(ctx: &crate::AuditContext<'_>) -> Vec<Security
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص تواقيع `Signer::sign` الفارغة.
+#[cfg(feature = "cli")]
+pub const LEVEL11_EMPTY_SIGNER_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_level11_empty_signer,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

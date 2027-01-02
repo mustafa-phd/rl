@@ -73,6 +73,13 @@ pub struct TypestateAuditFinding {
     pub detail: String,
 }
 
+/// قاعدة تمرير سياقيّة موحّدة لتحصين نمط حالات الأنواع (`typestate`).
+pub const TYPESTATE_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_typestate_rule,
+        crate_context: crate::audit_context::AstPassCrateContext::Typestate,
+    };
+
 /// يدقّق شجرة [`ParsedSource`] بحثًا عن مخالفات تحصين typestate ويعيدها كـ [`crate::SecurityAuditFinding`].
 #[must_use]
 pub fn audit_typestate_rule(

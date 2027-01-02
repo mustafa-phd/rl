@@ -45,15 +45,8 @@ fn scan_macro_for_struct_and_zst(
     saw_struct: &mut bool,
     saw_zst: &mut bool,
 ) {
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        input.step(|cursor| {
-            scan_cursor_for_struct_and_zst(*cursor, struct_name, zst_structs, saw_struct, saw_zst);
-            let mut rest = *cursor;
-            while let Some((_, next)) = rest.token_tree() {
-                rest = next;
-            }
-            Ok(((), rest))
-        })
+    let _ = ex_ast_core::ast::with_macro_cursor(mac, |cursor| {
+        scan_cursor_for_struct_and_zst(cursor, struct_name, zst_structs, saw_struct, saw_zst);
     });
 }
 

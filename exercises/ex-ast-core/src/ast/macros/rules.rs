@@ -87,7 +87,7 @@ pub(in crate::ast) fn tokens_contain_lit_str(mac: &syn::Macro, expected: &str) -
     if mac.tokens.is_empty() {
         return false;
     }
-    mac.parse_body_with(|input: ParseStream<'_>| {
+    super::parse_macro_body_with(mac, |input: ParseStream<'_>| {
         let mut found = false;
         while !input.is_empty() {
             let Ok(tt) = input.parse::<TokenTree>() else {
@@ -189,7 +189,7 @@ pub(in crate::ast) fn macro_rules_tokens_arm_precedes_catchall(
     if required_matcher_tokens.is_empty() || mac.tokens.is_empty() {
         return false;
     }
-    let Ok(arms) = mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
+    let Ok(arms) = super::parse_macro_rules_arms(mac) else {
         return false;
     };
 

@@ -36,14 +36,7 @@ fn token_trees_equal(a: &TokenTree, b: &TokenTree) -> bool {
 }
 
 pub(super) fn macro_tokens_to_vec(mac: &syn::Macro) -> Vec<TokenTree> {
-    mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        let mut out = Vec::new();
-        while !input.is_empty() {
-            out.push(input.parse::<TokenTree>()?);
-        }
-        Ok(out)
-    })
-    .unwrap_or_default()
+    crate::ast::macros::collect_macro_token_trees(mac)
 }
 
 /// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.

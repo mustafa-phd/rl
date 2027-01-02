@@ -461,13 +461,7 @@ pub(super) fn chained_assert_condition_count(mac: &syn::Macro) -> Option<usize> 
     {
         return None;
     }
-    let cond: Expr = mac
-        .parse_body_with(|input: syn::parse::ParseStream<'_>| {
-            let expr: Expr = input.parse()?;
-            let _ = input.parse::<proc_macro2::TokenStream>();
-            Ok(expr)
-        })
-        .ok()?;
+    let cond: Expr = ex_ast_core::ast::parse_macro_first_expr(mac).ok()?;
     let count = count_and_conditions(&cond);
     (count >= 3).then_some(count)
 }
