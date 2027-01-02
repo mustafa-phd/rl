@@ -140,6 +140,10 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when a configured wrapper split marker is missing"
+)]
 fn apply_wrapper_with_promotion(
     source: String,
     wrapper: SnippetWrapper<'_>,
@@ -321,6 +325,10 @@ impl<'a> SnippetSpec<'a> {
 }
 
 /// يكتب ملف وحدة واحدًا داخل `out_dir`.
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly if writing generated module to OUT_DIR fails"
+)]
 pub fn write_module(out_dir: &Path, file_name: &str, content: &str) {
     let dest = out_dir.join(file_name);
     fs::write(&dest, content).unwrap_or_else(|err| {
@@ -384,6 +392,10 @@ fn prepare_snippet_source(
     (captured_src, macros)
 }
 
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly on forbidden attribute stripping or missing skip_stdout_reason"
+)]
 fn emit_single_snippet(
     lessons_dir: &Path,
     out_dir: &Path,

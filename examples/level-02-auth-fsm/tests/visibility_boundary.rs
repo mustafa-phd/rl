@@ -2,6 +2,7 @@
 //! ومنع تزوير الصلاحيات والرموز، واستمرارية سجلّ التدقيق الخارجي عند فشل المصادقة،
 //! بالإضافة إلى آلة حالة الحوادث الأمنية وقت التشغيل (`incident::IncidentStore`).
 
+#![cfg(test)]
 use level_02_auth_fsm::incident::{
     IncidentError, IncidentId, IncidentRecord, IncidentSeverity, IncidentStatus, IncidentStore,
 };

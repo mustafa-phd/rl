@@ -1,3 +1,4 @@
+#![cfg(test)]
 use std::ffi::{CString, c_int};
 use std::ptr::{self, NonNull};
 

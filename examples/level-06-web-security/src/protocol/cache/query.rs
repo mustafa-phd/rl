@@ -56,12 +56,16 @@ impl<'a> InlineQueryParams<'a> {
     fn resolve<'b>(&'b self, text: QueryText<'b>) -> &'b str {
         match text {
             QueryText::Borrowed(s) => s,
-            QueryText::Inline { start, len } => {
-                std::str::from_utf8(&self.inline_arena[start..start + len]).unwrap_or_default()
-            }
-            QueryText::Heap { start, len } => {
-                std::str::from_utf8(&self.heap_arena[start..start + len]).unwrap_or_default()
-            }
+            QueryText::Inline { start, len } => self
+                .inline_arena
+                .get(start..start + len)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .unwrap_or_default(),
+            QueryText::Heap { start, len } => self
+                .heap_arena
+                .get(start..start + len)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .unwrap_or_default(),
         }
     }
 
@@ -69,7 +73,10 @@ impl<'a> InlineQueryParams<'a> {
     fn ensure_can_push(&self, key: &str, max_allowed: usize) -> Result<(), CacheError> {
         if self.heap.is_empty() {
             if self.inline_len >= max_allowed
-                || self.inline[..self.inline_len]
+                || self
+                    .inline
+                    .get(..self.inline_len)
+                    .unwrap_or_default()
                     .iter()
                     .any(|&(k, _)| k == key)
             {
@@ -89,12 +96,12 @@ impl<'a> InlineQueryParams<'a> {
         let remaining = INLINE_VALUE_ARENA_CAP - self.inline_arena_len;
         if raw_v.len() <= remaining {
             let start = self.inline_arena_len;
-            let outcome = decode_percent_into_slice(
-                raw_v,
-                &mut self.inline_arena[start..],
-                is_forbidden_cache_query_byte,
-            )
-            .ok_or(CacheError::CachePolicyViolation)?;
+            let dst = self
+                .inline_arena
+                .get_mut(start..)
+                .ok_or(CacheError::CachePolicyViolation)?;
+            let outcome = decode_percent_into_slice(raw_v, dst, is_forbidden_cache_query_byte)
+                .ok_or(CacheError::CachePolicyViolation)?;
             return match outcome {
                 PercentDecode::Unchanged(s) => Ok(QueryText::Borrowed(s)),
                 PercentDecode::Decoded(s) => {
@@ -128,14 +135,15 @@ impl<'a> InlineQueryParams<'a> {
             if self.inline_len >= max_allowed {
                 return Err(CacheError::CachePolicyViolation);
             }
-            if self.inline_len < INLINE_QUERY_PARAM_CAP {
-                self.inline[self.inline_len] = (key, value);
+            if let Some(slot) = self.inline.get_mut(self.inline_len) {
+                *slot = (key, value);
                 self.inline_len += 1;
                 return Ok(());
             }
             self.heap
                 .reserve(max_allowed.min(INLINE_QUERY_PARAM_CAP + 4));
-            self.heap.extend_from_slice(&self.inline[..self.inline_len]);
+            self.heap
+                .extend_from_slice(self.inline.get(..self.inline_len).unwrap_or_default());
             self.inline_len = 0;
             self.heap.push((key, value));
             Ok(())
@@ -151,13 +159,14 @@ impl<'a> InlineQueryParams<'a> {
     fn sort_and_reject_duplicates(&mut self) -> Result<(), CacheError> {
         if !self.heap.is_empty() {
             self.heap.sort_unstable_by_key(|(a, _)| *a);
-            if self.heap.windows(2).any(|w| w[0].0 == w[1].0) {
+            if self.heap.array_windows::<2>().any(|[a, b]| a.0 == b.0) {
                 return Err(CacheError::CachePolicyViolation);
             }
-        } else if self.inline_len > 1 {
-            let active = &mut self.inline[..self.inline_len];
+        } else if self.inline_len > 1
+            && let Some(active) = self.inline.get_mut(..self.inline_len)
+        {
             active.sort_unstable_by_key(|(a, _)| *a);
-            if active.windows(2).any(|w| w[0].0 == w[1].0) {
+            if active.array_windows::<2>().any(|[a, b]| a.0 == b.0) {
                 return Err(CacheError::CachePolicyViolation);
             }
         }
@@ -169,7 +178,7 @@ impl<'a> InlineQueryParams<'a> {
         let slice = if !self.heap.is_empty() {
             self.heap.as_slice()
         } else {
-            &self.inline[..self.inline_len]
+            self.inline.get(..self.inline_len).unwrap_or_default()
         };
         InlineQueryParamsIter {
             params: self,
@@ -219,8 +228,16 @@ pub(super) fn push_percent_encoded_query_component(out: &mut String, input: &str
             out.push(b as char);
         } else {
             out.push('%');
-            out.push(token_primitives::HEX_UPPER[(b >> 4) as usize] as char);
-            out.push(token_primitives::HEX_UPPER[(b & 0x0f) as usize] as char);
+            let hi = token_primitives::HEX_UPPER
+                .get((b >> 4) as usize)
+                .copied()
+                .unwrap_or(b'0');
+            let lo = token_primitives::HEX_UPPER
+                .get((b & 0x0f) as usize)
+                .copied()
+                .unwrap_or(b'0');
+            out.push(hi as char);
+            out.push(lo as char);
         }
     }
 }

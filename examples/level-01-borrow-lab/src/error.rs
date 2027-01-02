@@ -61,22 +61,29 @@ impl SanitizedLevelToken {
             } else {
                 let mut enc = [0u8; 4];
                 let encoded = ch.encode_utf8(&mut enc).as_bytes();
-                if stripped_len + encoded.len() <= stripped_buf.len() {
-                    stripped_buf[stripped_len..stripped_len + encoded.len()]
-                        .copy_from_slice(encoded);
+                if let Some(dst) = stripped_buf.get_mut(stripped_len..stripped_len + encoded.len())
+                {
+                    dst.copy_from_slice(encoded);
                     stripped_len += encoded.len();
                 }
             }
         }
-        let stripped = std::str::from_utf8(&stripped_buf[..stripped_len]).unwrap_or("");
+        let stripped = stripped_buf
+            .get(..stripped_len)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("");
 
         let mut token_buf = [0u8; MAX_UNKNOWN_LEVEL_BYTES];
         let final_len = if had_control {
             redact_secrets_into(stripped, &mut token_buf).len()
         } else {
             let prefix = safe_utf8_prefix(stripped, MAX_UNKNOWN_LEVEL_BYTES);
-            token_buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-            prefix.len()
+            if let Some(dst) = token_buf.get_mut(..prefix.len()) {
+                dst.copy_from_slice(prefix.as_bytes());
+                prefix.len()
+            } else {
+                0
+            }
         };
 
         Self {
@@ -87,7 +94,10 @@ impl SanitizedLevelToken {
 
     /// يعيد شريحة النص المُعقَّم والمحصور.
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+        self.buf
+            .get(..usize::from(self.len))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 }
 

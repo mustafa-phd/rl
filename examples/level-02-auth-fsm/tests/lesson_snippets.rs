@@ -1,5 +1,5 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
-
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 2 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
 use level_02_auth_fsm::{AuditLog, AuthError, AuthStore, Role, Session, UserId, normalize_label};

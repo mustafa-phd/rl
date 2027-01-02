@@ -94,22 +94,26 @@ pub fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
     };
 
     let mut scratch = [0u8; DEFAULT_MAX_ROUTE_PATH_BYTES];
-    scratch[..first_pct].copy_from_slice(&raw_bytes[..first_pct]);
+    let (dst_prefix, src_prefix) = scratch
+        .get_mut(..first_pct)
+        .zip(raw_bytes.get(..first_pct))
+        .ok_or(RouteError::EncodedDelimiterOrControl)?;
+    dst_prefix.copy_from_slice(src_prefix);
     let mut written = first_pct;
     let mut idx = first_pct;
 
-    while idx < raw_bytes.len() {
-        let byte = raw_bytes[idx];
+    while let Some(&byte) = raw_bytes.get(idx) {
         let decoded_byte = if byte == b'%' {
-            if idx + 2 >= raw_bytes.len() {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            }
-            let Some(hi) = hex_digit_value(raw_bytes[idx + 1]) else {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            };
-            let Some(lo) = hex_digit_value(raw_bytes[idx + 2]) else {
-                return Err(RouteError::EncodedDelimiterOrControl);
-            };
+            let hi = raw_bytes
+                .get(idx + 1)
+                .copied()
+                .and_then(hex_digit_value)
+                .ok_or(RouteError::EncodedDelimiterOrControl)?;
+            let lo = raw_bytes
+                .get(idx + 2)
+                .copied()
+                .and_then(hex_digit_value)
+                .ok_or(RouteError::EncodedDelimiterOrControl)?;
             idx += 3;
             let val = (hi << 4) | lo;
             if val <= 0x20 || val >= 0x7F || matches!(val, b'%' | b'/' | b'\\' | b'?' | b'#' | b';')
@@ -124,12 +128,17 @@ pub fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
             idx += 1;
             byte
         };
-        scratch[written] = decoded_byte;
+        let slot = scratch
+            .get_mut(written)
+            .ok_or(RouteError::EncodedDelimiterOrControl)?;
+        *slot = decoded_byte;
         written += 1;
     }
 
-    let decoded = std::str::from_utf8(&scratch[..written])
-        .map_err(|_| RouteError::EncodedDelimiterOrControl)?;
+    let decoded = scratch
+        .get(..written)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .ok_or(RouteError::EncodedDelimiterOrControl)?;
     classify_decoded_route(decoded)
 }
 

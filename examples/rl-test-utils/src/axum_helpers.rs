@@ -14,6 +14,10 @@ use serde::Serialize;
 use tower::ServiceExt;
 
 /// يقرأ كامل متن استجابة `Axum` كنص UTF-8.
+#[expect(
+    clippy::expect_used,
+    reason = "in-memory Axum test helper intentionally panics on invalid test response"
+)]
 pub async fn response_text(resp: Response) -> String {
     let bytes = resp
         .into_body()
@@ -26,13 +30,15 @@ pub async fn response_text(resp: Response) -> String {
 
 /// يُرسل طلبًا جاهزًا إلى نسخة مستنسخة من `app` عبر `tower::ServiceExt::oneshot`.
 pub async fn oneshot_request(app: &Router, req: Request<Body>) -> Response {
-    app.clone()
-        .oneshot(req)
-        .await
-        .expect("axum router oneshot is infallible")
+    let Ok(resp) = app.clone().oneshot(req).await;
+    resp
 }
 
 /// يُرسل طلب `GET` بسيطًا بلا متن إلى المسار `uri` على `app`.
+#[expect(
+    clippy::expect_used,
+    reason = "in-memory Axum test helper intentionally panics on invalid test request"
+)]
 pub async fn oneshot_get(app: &Router, uri: &str) -> Response {
     let req = Request::builder()
         .method(Method::GET)
@@ -43,6 +49,10 @@ pub async fn oneshot_get(app: &Router, uri: &str) -> Response {
 }
 
 /// يُرسل طلب `method` إلى `uri` مع حمولة `JSON` مسلسَلة من `payload` وترويسة `application/json`.
+#[expect(
+    clippy::expect_used,
+    reason = "in-memory Axum test helper intentionally panics on invalid test JSON/request"
+)]
 pub async fn oneshot_json<T: Serialize + ?Sized>(
     app: &Router,
     method: Method,
@@ -60,6 +70,10 @@ pub async fn oneshot_json<T: Serialize + ?Sized>(
 }
 
 /// يُرسل طلب `method` إلى `uri` مع نص `JSON` خام (مفيد لاختبار الحمولات الفاسدة أو الحقول الزائدة).
+#[expect(
+    clippy::expect_used,
+    reason = "in-memory Axum test helper intentionally panics on invalid test request"
+)]
 pub async fn oneshot_json_raw(
     app: &Router,
     method: Method,

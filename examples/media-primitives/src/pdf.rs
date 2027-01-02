@@ -33,44 +33,43 @@ fn is_pdf_boundary(byte: u8) -> bool {
 /// (`<decimal_obj_num> <ws> <decimal_gen_num> <ws> obj<boundary>`) occurring strictly
 /// before a matching bounded `endobj` token.
 fn has_valid_indirect_object(body: &[u8]) -> bool {
-    let len = body.len();
     let mut i = 0usize;
     let mut obj_header_end: Option<usize> = None;
 
-    while i < len {
-        if i > 0 && !is_pdf_boundary(body[i - 1]) {
+    while let Some(&b) = body.get(i) {
+        if i > 0 && !body.get(i - 1).is_some_and(|&prev| is_pdf_boundary(prev)) {
             i += 1;
             continue;
         }
-        if !body[i].is_ascii_digit() {
+        if !b.is_ascii_digit() {
             i += 1;
             continue;
         }
         let mut cursor = i;
-        while cursor < len && body[cursor].is_ascii_digit() {
+        while body.get(cursor).is_some_and(u8::is_ascii_digit) {
             cursor += 1;
         }
         let ws1_start = cursor;
-        while cursor < len && is_pdf_whitespace(body[cursor]) {
+        while body.get(cursor).is_some_and(|&c| is_pdf_whitespace(c)) {
             cursor += 1;
         }
-        if cursor == ws1_start || cursor >= len || !body[cursor].is_ascii_digit() {
+        if cursor == ws1_start || !body.get(cursor).is_some_and(u8::is_ascii_digit) {
             i += 1;
             continue;
         }
-        while cursor < len && body[cursor].is_ascii_digit() {
+        while body.get(cursor).is_some_and(u8::is_ascii_digit) {
             cursor += 1;
         }
         let ws2_start = cursor;
-        while cursor < len && is_pdf_whitespace(body[cursor]) {
+        while body.get(cursor).is_some_and(|&c| is_pdf_whitespace(c)) {
             cursor += 1;
         }
-        if cursor == ws2_start || cursor + 3 > len || &body[cursor..cursor + 3] != b"obj" {
+        if cursor == ws2_start || body.get(cursor..cursor + 3) != Some(b"obj".as_slice()) {
             i += 1;
             continue;
         }
         let after_obj = cursor + 3;
-        if after_obj == len || is_pdf_boundary(body[after_obj]) {
+        if body.get(after_obj).is_none_or(|&c| is_pdf_boundary(c)) {
             obj_header_end = Some(after_obj);
             break;
         }
@@ -81,18 +80,18 @@ fn has_valid_indirect_object(body: &[u8]) -> bool {
         return false;
     };
 
-    let rest = &body[search_start..];
-    let needle = b"endobj";
-    if rest.len() < needle.len() {
+    let Some(rest) = body.get(search_start..) else {
         return false;
-    }
-    for offset in 0..=rest.len() - needle.len() {
-        if &rest[offset..offset + needle.len()] != needle {
+    };
+    let needle = b"endobj";
+    for (offset, window) in rest.windows(needle.len()).enumerate() {
+        if window != needle {
             continue;
         }
-        let left_ok = offset == 0 || is_pdf_boundary(rest[offset - 1]);
-        let right_idx = offset + needle.len();
-        let right_ok = right_idx == rest.len() || is_pdf_boundary(rest[right_idx]);
+        let left_ok = offset == 0 || rest.get(offset - 1).is_some_and(|&c| is_pdf_boundary(c));
+        let right_ok = rest
+            .get(offset + needle.len())
+            .is_none_or(|&c| is_pdf_boundary(c));
         if left_ok && right_ok {
             return true;
         }
@@ -112,15 +111,22 @@ pub(crate) fn validate_pdf_framing(
 ) -> Result<(), MediaValidationError> {
     limits.check_payload_size(bytes)?;
 
-    if bytes.len() < 9 || !bytes.starts_with(PDF_MAGIC) {
+    let &[
+        b'%',
+        b'P',
+        b'D',
+        b'F',
+        b'-',
+        major,
+        b'.',
+        minor,
+        line_break,
+        ..,
+    ] = bytes
+    else {
         return Err(MediaValidationError::MalformedPdf);
-    }
-    let major = bytes[5];
-    let dot = bytes[6];
-    let minor = bytes[7];
-    let line_break = bytes[8];
+    };
     if !matches!(major, b'1' | b'2')
-        || dot != b'.'
         || !minor.is_ascii_digit()
         || !matches!(line_break, b'\r' | b'\n')
     {
@@ -128,10 +134,16 @@ pub(crate) fn validate_pdf_framing(
     }
 
     let mut trimmed_end = bytes.len();
-    while trimmed_end > 0 && is_pdf_whitespace(bytes[trimmed_end - 1]) {
+    while trimmed_end > 0
+        && bytes
+            .get(trimmed_end - 1)
+            .is_some_and(|&c| is_pdf_whitespace(c))
+    {
         trimmed_end -= 1;
     }
-    let trimmed = &bytes[..trimmed_end];
+    let trimmed = bytes
+        .get(..trimmed_end)
+        .ok_or(MediaValidationError::MalformedPdf)?;
     let Some(before_eof) = trimmed.strip_suffix(b"%%EOF") else {
         return Err(MediaValidationError::MalformedPdf);
     };
@@ -139,7 +151,9 @@ pub(crate) fn validate_pdf_framing(
     let Some(startxref_pos) = rfind_subslice(before_eof, b"startxref") else {
         return Err(MediaValidationError::MalformedPdf);
     };
-    let after_startxref = &before_eof[startxref_pos + b"startxref".len()..];
+    let after_startxref = before_eof
+        .get(startxref_pos + b"startxref".len()..)
+        .ok_or(MediaValidationError::MalformedPdf)?;
     let mut saw_digit = false;
     for &byte in after_startxref {
         if byte.is_ascii_digit() {
@@ -152,7 +166,9 @@ pub(crate) fn validate_pdf_framing(
         return Err(MediaValidationError::MalformedPdf);
     }
 
-    let body = &before_eof[9..startxref_pos];
+    let body = before_eof
+        .get(9..startxref_pos)
+        .ok_or(MediaValidationError::MalformedPdf)?;
     if !has_valid_indirect_object(body) {
         return Err(MediaValidationError::MalformedPdf);
     }

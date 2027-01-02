@@ -1,5 +1,5 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
-
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 1 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
 use level_01_basics::{longest_slice, safe_join_segment, safe_utf8_prefix, take_field};

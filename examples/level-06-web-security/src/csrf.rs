@@ -113,13 +113,18 @@ impl CsrfTokenManager {
         validate_session_id(session_id)?;
         nonce.consume_with(|nonce_bytes| {
             let mut buf = Zeroizing::new([0u8; 97]);
-            let nonce_hex = hex_encode_into(nonce_bytes, &mut buf[..32])
-                .map_err(|_| CsrfError::MalformedToken)?;
+            let (nonce_dst, rest) = buf
+                .split_at_mut_checked(32)
+                .ok_or(CsrfError::MalformedToken)?;
+            let (dot_slot, mac_dst) = rest.split_first_mut().ok_or(CsrfError::MalformedToken)?;
+            let nonce_hex =
+                hex_encode_into(nonce_bytes, nonce_dst).map_err(|_| CsrfError::MalformedToken)?;
             let mac = self.compute_mac(session_id, nonce_hex);
-            buf[32] = b'.';
-            let _ = hex_encode_into(mac.as_slice(), &mut buf[33..97])
-                .map_err(|_| CsrfError::MalformedToken)?;
-            let token_str = std::str::from_utf8(&buf[..]).map_err(|_| CsrfError::MalformedToken)?;
+            *dot_slot = b'.';
+            let _ =
+                hex_encode_into(mac.as_slice(), mac_dst).map_err(|_| CsrfError::MalformedToken)?;
+            let token_str =
+                std::str::from_utf8(buf.as_slice()).map_err(|_| CsrfError::MalformedToken)?;
             Ok(SecretString::new(token_str.to_owned()))
         })
     }

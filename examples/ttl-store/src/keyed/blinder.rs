@@ -73,16 +73,16 @@ pub trait KeyDomain {
 
 /// أداة مساعدة داخلية لمقارنة شرائح البايتات وقت الترجمة داخل [`crate::define_key_domains!`].
 #[doc(hidden)]
-pub const fn domain_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+pub const fn domain_bytes_eq(mut a: &[u8], mut b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
+    while let (Some((&x, a_tail)), Some((&y, b_tail))) = (a.split_first(), b.split_first()) {
+        if x != y {
             return false;
         }
-        i += 1;
+        a = a_tail;
+        b = b_tail;
     }
     true
 }
@@ -110,17 +110,17 @@ macro_rules! define_key_domains {
 
         const _: () = {
             const ALL_DOMAINS: &[&[u8]] = &[$(<$name as $crate::keyed::KeyDomain>::DOMAIN.as_bytes()),+];
-            let mut i = 0;
-            while i < ALL_DOMAINS.len() {
-                let mut j = i + 1;
-                while j < ALL_DOMAINS.len() {
+            let mut outer = ALL_DOMAINS;
+            while let Some((&first, rest)) = outer.split_first() {
+                let mut inner = rest;
+                while let Some((&second, inner_rest)) = inner.split_first() {
                     assert!(
-                        !$crate::keyed::domain_bytes_eq(ALL_DOMAINS[i], ALL_DOMAINS[j]),
+                        !$crate::keyed::domain_bytes_eq(first, second),
                         "KeyDomain::DOMAIN tags must be pairwise unique"
                     );
-                    j += 1;
+                    inner = inner_rest;
                 }
-                i += 1;
+                outer = rest;
             }
         };
     };
@@ -260,25 +260,26 @@ impl<D: KeyDomain> KeyBlinder<D> {
         const STACK_PARTS_CAP: usize = 8;
         if parts.len() < STACK_PARTS_CAP {
             let mut framed = [domain; STACK_PARTS_CAP];
-            framed[1..=parts.len()].copy_from_slice(parts);
-            return compute_hs256_mac_length_prefixed(
-                self.hmac_key.as_bytes(),
-                &framed[..=parts.len()],
-            );
+            if let Some(dst) = framed.get_mut(1..=parts.len()) {
+                dst.copy_from_slice(parts);
+            }
+            let slice = framed.get(..=parts.len()).unwrap_or(&framed);
+            return compute_hs256_mac_length_prefixed(self.hmac_key.as_bytes(), slice);
         }
 
         // Zero-allocation fallback for composite keys with >= 8 parts:
         // length-prefix `D::DOMAIN` on the stack and stream `parts` identically to
         // `compute_hs256_mac_length_prefixed(self.hmac_key.as_bytes(), &[D::DOMAIN, ...parts])`.
         let mut domain_prefix = [0u8; 128];
-        domain_prefix[..8].copy_from_slice(&(domain.len() as u64).to_be_bytes());
+        if let Some((len_slot, _)) = domain_prefix.split_first_chunk_mut::<8>() {
+            *len_slot = (domain.len() as u64).to_be_bytes();
+        }
         let domain_end = 8 + domain.len();
-        domain_prefix[8..domain_end].copy_from_slice(domain);
-        compute_hs256_mac_framed(
-            self.hmac_key.as_bytes(),
-            &domain_prefix[..domain_end],
-            parts,
-        )
+        if let Some(dst) = domain_prefix.get_mut(8..domain_end) {
+            dst.copy_from_slice(domain);
+        }
+        let prefix_slice = domain_prefix.get(..domain_end).unwrap_or(&domain_prefix);
+        compute_hs256_mac_framed(self.hmac_key.as_bytes(), prefix_slice, parts)
     }
 
     /// يشتق مقبض مفتاح مُعمّى [`BlindedKey<D>`] لمفتاح نصي دون تخصيص كومة.

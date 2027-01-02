@@ -1,3 +1,4 @@
+#![cfg(test)]
 use std::hint::black_box;
 use std::panic::catch_unwind;
 use std::sync::Arc;

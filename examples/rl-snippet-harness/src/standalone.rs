@@ -56,6 +56,10 @@ pub fn verify_standalone_crate_result(
 }
 
 /// يتحقق من نجاح ترجمة المقتطف كحزمة Rust 2024 مستقلة ويفشل صراحةً عند أي خطأ ترجمة.
+#[expect(
+    clippy::panic,
+    reason = "test harness assertion intentionally fails the test when standalone rustc check fails"
+)]
 pub fn verify_standalone_crate(tag: &str, source: &str, cfg_flags: &[&str]) {
     if let Err(stderr) = verify_standalone_crate_result(tag, source, cfg_flags) {
         panic!(
@@ -64,6 +68,10 @@ pub fn verify_standalone_crate(tag: &str, source: &str, cfg_flags: &[&str]) {
     }
 }
 
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when wrapper split marker is absent"
+)]
 pub(crate) fn build_standalone_source(
     raw: &str,
     wrapper: crate::SnippetWrapper<'_>,
@@ -189,6 +197,10 @@ macro_rules! println {
 }
 
 /// يتحقق من فشل ترجمة مقتطف `std` (مثل محاولة تجاوز نوع خاص) مع فحص رمز الخطأ الاختياري.
+#[expect(
+    clippy::expect_used,
+    reason = "compile-fail test harness helper intentionally panics on temp I/O or rustc spawn failure"
+)]
 pub fn assert_std_snippet_compile_fails(
     tag: &str,
     snippet: &str,

@@ -1,5 +1,6 @@
 //! اختبارات التكامل للماكروز الإجرائية الثلاثة: `#[derive(TypeName)]` و `#[audit_call]` و `route_table!`.
 
+#![cfg(test)]
 use level_03_derive::{TypeName, audit_call, route_table};
 
 #[derive(TypeName)]

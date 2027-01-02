@@ -22,8 +22,10 @@ impl<T, const N: usize> HybridStack<T, N> {
 
     #[inline]
     pub(crate) fn push(&mut self, value: T) {
-        if self.heap.is_empty() && self.inline_len < N {
-            self.inline[self.inline_len] = Some(value);
+        if self.heap.is_empty()
+            && let Some(slot) = self.inline.get_mut(self.inline_len)
+        {
+            *slot = Some(value);
             self.inline_len += 1;
         } else {
             self.heap.push(value);
@@ -34,9 +36,9 @@ impl<T, const N: usize> HybridStack<T, N> {
     pub(crate) fn pop(&mut self) -> Option<T> {
         if let Some(val) = self.heap.pop() {
             Some(val)
-        } else if self.inline_len > 0 {
-            self.inline_len -= 1;
-            self.inline[self.inline_len].take()
+        } else if let Some(prev) = self.inline_len.checked_sub(1) {
+            self.inline_len = prev;
+            self.inline.get_mut(prev).and_then(Option::take)
         } else {
             None
         }
@@ -46,8 +48,8 @@ impl<T, const N: usize> HybridStack<T, N> {
     pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
         if let Some(val) = self.heap.last_mut() {
             Some(val)
-        } else if self.inline_len > 0 {
-            self.inline[self.inline_len - 1].as_mut()
+        } else if let Some(prev) = self.inline_len.checked_sub(1) {
+            self.inline.get_mut(prev).and_then(Option::as_mut)
         } else {
             None
         }
@@ -74,8 +76,8 @@ impl<T: Copy, const N: usize> CopyHybridVec<T, N> {
 
     #[inline]
     pub(crate) fn push(&mut self, value: T) {
-        if self.len < N {
-            self.inline[self.len] = value;
+        if let Some(slot) = self.inline.get_mut(self.len) {
+            *slot = value;
         } else {
             self.heap.push(value);
         }
@@ -92,10 +94,10 @@ impl<T: Copy, const N: usize> CopyHybridVec<T, N> {
         if index >= self.len {
             return None;
         }
-        if index < N {
-            Some(self.inline[index])
+        if let Some(&val) = self.inline.get(index) {
+            Some(val)
         } else {
-            self.heap.get(index - N).copied()
+            self.heap.get(index.checked_sub(N)?).copied()
         }
     }
 
@@ -105,9 +107,9 @@ impl<T: Copy, const N: usize> CopyHybridVec<T, N> {
             return None;
         }
         if index < N {
-            Some(&mut self.inline[index])
+            self.inline.get_mut(index)
         } else {
-            self.heap.get_mut(index - N)
+            self.heap.get_mut(index.checked_sub(N)?)
         }
     }
 
@@ -115,13 +117,13 @@ impl<T: Copy, const N: usize> CopyHybridVec<T, N> {
     pub(crate) fn resize(&mut self, new_len: usize, value: T) {
         if new_len <= N {
             let start = self.len.min(N);
-            if new_len > start {
-                self.inline[start..new_len].fill(value);
+            if let Some(slice) = self.inline.get_mut(start..new_len) {
+                slice.fill(value);
             }
             self.heap.clear();
         } else {
-            if self.len < N {
-                self.inline[self.len..N].fill(value);
+            if let Some(slice) = self.inline.get_mut(self.len..N) {
+                slice.fill(value);
             }
             self.heap.resize(new_len - N, value);
         }
@@ -149,8 +151,8 @@ impl<T, const N: usize> HybridVec<T, N> {
 
     #[inline]
     pub(crate) fn push(&mut self, value: T) {
-        if self.len < N {
-            self.inline[self.len] = Some(value);
+        if let Some(slot) = self.inline.get_mut(self.len) {
+            *slot = Some(value);
         } else {
             self.heap.push(value);
         }
@@ -173,17 +175,18 @@ impl<T, const N: usize> HybridVec<T, N> {
             return None;
         }
         if index < N {
-            self.inline[index].as_ref()
+            self.inline.get(index).and_then(Option::as_ref)
         } else {
-            self.heap.get(index - N)
+            self.heap.get(index.checked_sub(N)?)
         }
     }
 
     #[inline]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
         let inline_used = self.len.min(N);
-        self.inline[..inline_used]
+        self.inline
             .iter()
+            .take(inline_used)
             .filter_map(Option::as_ref)
             .chain(self.heap.iter())
     }

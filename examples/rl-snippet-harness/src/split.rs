@@ -4,7 +4,7 @@
 use crate::lexer::{Token, TokenKind, tokenize};
 use crate::visibility::{
     HeaderScanControl, is_fn_item_start, scan_generic_header, skip_attributes, skip_balanced,
-    skip_to_item_end, skip_to_semicolon, skip_visibility,
+    skip_to_item_end, skip_to_semicolon, skip_visibility, tok_is_ident, tok_is_punct,
 };
 
 const STATEMENT_MACROS: &[&str] = &[
@@ -32,13 +32,13 @@ const STATEMENT_MACROS: &[&str] = &[
 
 fn skip_impl_or_struct_end(tokens: &[Token], i: usize) -> usize {
     scan_generic_header(tokens, i, |idx| {
-        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') {
+        if tok_is_punct(tokens, idx, '(') || tok_is_punct(tokens, idx, '[') {
             return HeaderScanControl::SkipGroup;
         }
-        if tokens[idx].is_punct('{') {
+        if tok_is_punct(tokens, idx, '{') {
             return HeaderScanControl::Stop(skip_balanced(tokens, idx, '{', '}'));
         }
-        if tokens[idx].is_punct(';') {
+        if tok_is_punct(tokens, idx, ';') {
             return HeaderScanControl::Stop(idx + 1);
         }
         HeaderScanControl::Continue
@@ -47,43 +47,39 @@ fn skip_impl_or_struct_end(tokens: &[Token], i: usize) -> usize {
 
 fn try_skip_macro_item(src: &str, tokens: &[Token], item_start: usize) -> Option<usize> {
     let mut i = item_start;
-    if i < tokens.len()
-        && tokens[i].is_punct(':')
-        && i + 1 < tokens.len()
-        && tokens[i + 1].is_punct(':')
-    {
+    if tok_is_punct(tokens, i, ':') && tok_is_punct(tokens, i + 1, ':') {
         i += 2;
     }
-    if i >= tokens.len() || tokens[i].kind != TokenKind::Ident {
-        return None;
-    }
-    let mut last_ident = tokens[i].text(src);
+    let first = tokens.get(i).filter(|t| t.kind == TokenKind::Ident)?;
+    let mut last_ident = first.text(src);
     i += 1;
-    while i + 2 < tokens.len()
-        && tokens[i].is_punct(':')
-        && tokens[i + 1].is_punct(':')
-        && tokens[i + 2].kind == TokenKind::Ident
+    while tok_is_punct(tokens, i, ':')
+        && tok_is_punct(tokens, i + 1, ':')
+        && let Some(seg) = tokens.get(i + 2).filter(|t| t.kind == TokenKind::Ident)
     {
-        last_ident = tokens[i + 2].text(src);
+        last_ident = seg.text(src);
         i += 3;
     }
-    if i >= tokens.len() || !tokens[i].is_punct('!') {
+    if !tok_is_punct(tokens, i, '!') {
         return None;
     }
     let after_bang = i + 1;
     if last_ident == "macro_rules" {
-        if after_bang + 1 >= tokens.len() || tokens[after_bang].kind != TokenKind::Ident {
+        if !tokens
+            .get(after_bang)
+            .is_some_and(|t| t.kind == TokenKind::Ident)
+        {
             return None;
         }
         let body_idx = after_bang + 1;
-        if tokens[body_idx].is_punct('{') {
+        if tok_is_punct(tokens, body_idx, '{') {
             return Some(skip_balanced(tokens, body_idx, '{', '}'));
         }
-        if tokens[body_idx].is_punct('(') {
+        if tok_is_punct(tokens, body_idx, '(') {
             let after = skip_balanced(tokens, body_idx, '(', ')');
             return Some(skip_optional_semi(tokens, after));
         }
-        if tokens[body_idx].is_punct('[') {
+        if tok_is_punct(tokens, body_idx, '[') {
             let after = skip_balanced(tokens, body_idx, '[', ']');
             return Some(skip_optional_semi(tokens, after));
         }
@@ -92,7 +88,7 @@ fn try_skip_macro_item(src: &str, tokens: &[Token], item_start: usize) -> Option
     if STATEMENT_MACROS.contains(&last_ident) {
         return None;
     }
-    if after_bang < tokens.len() && tokens[after_bang].is_punct('{') {
+    if tok_is_punct(tokens, after_bang, '{') {
         let after = skip_balanced(tokens, after_bang, '{', '}');
         return Some(skip_optional_semi(tokens, after));
     }
@@ -100,7 +96,7 @@ fn try_skip_macro_item(src: &str, tokens: &[Token], item_start: usize) -> Option
 }
 
 fn skip_optional_semi(tokens: &[Token], idx: usize) -> usize {
-    if idx < tokens.len() && tokens[idx].is_punct(';') {
+    if tok_is_punct(tokens, idx, ';') {
         idx + 1
     } else {
         idx
@@ -108,7 +104,7 @@ fn skip_optional_semi(tokens: &[Token], idx: usize) -> usize {
 }
 
 fn try_skip_top_level_item(src: &str, tokens: &[Token], item_start: usize) -> Option<usize> {
-    let tok = tokens[item_start];
+    let &tok = tokens.get(item_start)?;
 
     if is_fn_item_start(src, tokens, item_start) {
         return Some(skip_impl_or_struct_end(tokens, item_start));
@@ -119,44 +115,38 @@ fn try_skip_top_level_item(src: &str, tokens: &[Token], item_start: usize) -> Op
     if tok.is_ident(src, "enum")
         || tok.is_ident(src, "mod")
         || (tok.is_ident(src, "union")
-            && item_start + 1 < tokens.len()
-            && tokens[item_start + 1].kind == TokenKind::Ident)
+            && tokens
+                .get(item_start + 1)
+                .is_some_and(|t| t.kind == TokenKind::Ident))
     {
         return Some(skip_to_item_end(tokens, item_start + 1));
     }
     if tok.is_ident(src, "trait") {
         return Some(skip_to_item_end(tokens, item_start + 1));
     }
-    if tok.is_ident(src, "auto")
-        && item_start + 1 < tokens.len()
-        && tokens[item_start + 1].is_ident(src, "trait")
-    {
+    if tok.is_ident(src, "auto") && tok_is_ident(src, tokens, item_start + 1, "trait") {
         return Some(skip_to_item_end(tokens, item_start + 2));
     }
-    if tok.is_ident(src, "unsafe") && item_start + 1 < tokens.len() {
-        let next = tokens[item_start + 1];
+    if tok.is_ident(src, "unsafe")
+        && let Some(&next) = tokens.get(item_start + 1)
+    {
         if next.is_ident(src, "trait") || next.is_ident(src, "extern") {
             return Some(skip_to_item_end(tokens, item_start + 2));
         }
-        if next.is_ident(src, "auto")
-            && item_start + 2 < tokens.len()
-            && tokens[item_start + 2].is_ident(src, "trait")
-        {
+        if next.is_ident(src, "auto") && tok_is_ident(src, tokens, item_start + 2, "trait") {
             return Some(skip_to_item_end(tokens, item_start + 3));
         }
         if next.is_ident(src, "impl") {
             return Some(skip_impl_or_struct_end(tokens, item_start + 2));
         }
     }
-    if tok.is_ident(src, "default") && item_start + 1 < tokens.len() {
-        let next = tokens[item_start + 1];
+    if tok.is_ident(src, "default")
+        && let Some(&next) = tokens.get(item_start + 1)
+    {
         if next.is_ident(src, "impl") {
             return Some(skip_impl_or_struct_end(tokens, item_start + 2));
         }
-        if next.is_ident(src, "unsafe")
-            && item_start + 2 < tokens.len()
-            && tokens[item_start + 2].is_ident(src, "impl")
-        {
+        if next.is_ident(src, "unsafe") && tok_is_ident(src, tokens, item_start + 2, "impl") {
             return Some(skip_impl_or_struct_end(tokens, item_start + 3));
         }
     }
@@ -167,13 +157,14 @@ fn try_skip_top_level_item(src: &str, tokens: &[Token], item_start: usize) -> Op
         return Some(skip_to_semicolon(tokens, item_start + 1));
     }
     if tok.is_ident(src, "const")
-        && item_start + 1 < tokens.len()
-        && tokens[item_start + 1].kind == TokenKind::Ident
+        && tokens
+            .get(item_start + 1)
+            .is_some_and(|t| t.kind == TokenKind::Ident)
     {
         return Some(skip_to_semicolon(tokens, item_start + 1));
     }
     if tok.is_ident(src, "extern") {
-        if item_start + 1 < tokens.len() && tokens[item_start + 1].is_ident(src, "crate") {
+        if tok_is_ident(src, tokens, item_start + 1, "crate") {
             return Some(skip_to_semicolon(tokens, item_start + 2));
         }
         return Some(skip_to_item_end(tokens, item_start + 1));
@@ -189,21 +180,20 @@ fn try_skip_top_level_item(src: &str, tokens: &[Token], item_start: usize) -> Op
 pub(crate) fn find_first_non_item_byte(src: &str) -> Option<usize> {
     let tokens = tokenize(src);
     let mut i = 0usize;
-    while i < tokens.len() {
-        let item_begin = i;
+    while let Some(begin_tok) = tokens.get(i) {
         let after_attrs = skip_attributes(&tokens, i);
         if after_attrs >= tokens.len() {
             return None;
         }
         let (_, item_start) = skip_visibility(src, &tokens, after_attrs);
         if item_start >= tokens.len() {
-            return Some(tokens[item_begin].start);
+            return Some(begin_tok.start);
         }
         let Some(next_i) = try_skip_top_level_item(src, &tokens, item_start) else {
-            return Some(tokens[item_begin].start);
+            return Some(begin_tok.start);
         };
         if next_i <= item_start {
-            return Some(tokens[item_begin].start);
+            return Some(begin_tok.start);
         }
         i = next_i;
     }
@@ -213,13 +203,17 @@ pub(crate) fn find_first_non_item_byte(src: &str) -> Option<usize> {
 fn align_to_line_start(src: &str, byte_idx: usize) -> usize {
     let bytes = src.as_bytes();
     let mut pos = byte_idx;
-    while pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t') {
+    while pos > 0 && matches!(bytes.get(pos - 1), Some(b' ' | b'\t')) {
         pos -= 1;
     }
     pos
 }
 
 /// يفصل تلقائيًا عناصر الوحدة العليا عن الجمل التنفيذية اللاحقة لصالح `auto_module_and_run`.
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when auto_module_and_run finds no statements"
+)]
 pub(crate) fn split_auto_module_and_run<'a>(source: &'a str, label: &str) -> (&'a str, &'a str) {
     let Some(first_stmt_byte) = find_first_non_item_byte(source) else {
         panic!(
@@ -231,18 +225,20 @@ pub(crate) fn split_auto_module_and_run<'a>(source: &'a str, label: &str) -> (&'
 }
 
 /// يتحقق وقت البناء من خلو الرأس السابق لعلامة `run_from` من أي جمل غير عنصرية.
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when non-item statement precedes run_from"
+)]
 pub(crate) fn validate_module_head(head: &str, label: &str) {
     if let Some(offending_byte) = find_first_non_item_byte(head) {
-        let line_no = head[..offending_byte]
-            .bytes()
-            .filter(|&b| b == b'\n')
-            .count()
-            + 1;
-        let line_start = head[..offending_byte].rfind('\n').map_or(0, |p| p + 1);
-        let line_end = head[offending_byte..]
-            .find('\n')
+        let prefix = head.get(..offending_byte).unwrap_or(head);
+        let line_no = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let line_start = prefix.rfind('\n').map_or(0, |p| p + 1);
+        let line_end = head
+            .get(offending_byte..)
+            .and_then(|s| s.find('\n'))
             .map_or(head.len(), |p| offending_byte + p);
-        let offending_line = head[line_start..line_end].trim();
+        let offending_line = head.get(line_start..line_end).unwrap_or("").trim();
         panic!(
             "rl-snippet-harness: non-item statement found before `run_from` in `{label}` at line {line_no}: `{offending_line}` (update `run_from` or switch to `wrapper = \"auto_module_and_run\"`)"
         );

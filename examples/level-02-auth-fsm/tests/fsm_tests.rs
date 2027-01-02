@@ -1,6 +1,7 @@
 //! اختبارات تكامل لآلة حالة الجلسة (`Session`)، تطبيع النصوص، سجلّ التدقيق (`AuditLog`)،
 //! وفهرس المهام (`TaskIndex`).
 
+#![cfg(test)]
 use level_02_auth_fsm::incident::{IncidentError, IncidentId, IncidentRecord, IncidentStore};
 use level_02_auth_fsm::{
     AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, DEFAULT_MAX_AUDIT_EVENTS,

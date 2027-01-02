@@ -99,7 +99,10 @@ pub(crate) fn remove_index_entry_in<K, V>(
 ) where
     K: Hash,
 {
-    let hash = hash_key(hasher, &slots[slot].key);
+    let Some(rec) = slots.get(slot) else {
+        return;
+    };
+    let hash = hash_key(hasher, &rec.key);
     if let Ok(occ) = index.find_entry(hash, |&s| s == slot) {
         let _ = occ.remove();
     }
@@ -184,16 +187,16 @@ where
     K: Hash,
 {
     let removed = slots.swap_remove(idx);
-    if idx < slots.len() {
+    if let Some(moved) = slots.get(idx) {
         let old_idx = slots.len();
-        let moved_hash = hash_key(hasher, &slots[idx].key);
+        let moved_hash = hash_key(hasher, &moved.key);
         if let Some(slot_ref) = index.find_mut(moved_hash, |&s| s == old_idx) {
             *slot_ref = idx;
         }
-        if let Some(exp) = slots[idx].expires_at_unix {
+        if let Some(exp) = moved.expires_at_unix {
             expiry_queue.push(Reverse(ExpiryEntry {
                 expires_at_unix: exp,
-                generation: slots[idx].generation,
+                generation: moved.generation,
                 slot: idx,
             }));
             compact_expiry_queue_in(slots, expiry_queue, max_entries);

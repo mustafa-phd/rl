@@ -6,6 +6,10 @@ use std::path::Path;
 use crate::emit_rerun_if_changed;
 
 /// يقرأ ملف درس من `lessons_dir` ويصدر `cargo::rerun-if-changed=` تلقائيًا.
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails the build explicitly when a lesson markdown file cannot be read"
+)]
 pub fn read_lesson_with_rerun(lessons_dir: &Path, file_name: &str) -> String {
     let path = lessons_dir.join(file_name);
     emit_rerun_if_changed(&path);
@@ -18,6 +22,10 @@ pub fn read_lesson_with_rerun(lessons_dir: &Path, file_name: &str) -> String {
 }
 
 /// يقرأ ملف درس أثناء الاختبارات دون إصدار توجيهات `cargo::`.
+#[expect(
+    clippy::panic,
+    reason = "test harness helper fails the test explicitly when a lesson markdown file cannot be read"
+)]
 pub fn read_lesson(lessons_dir: &Path, file_name: &str) -> String {
     let path = lessons_dir.join(file_name);
     fs::read_to_string(&path).unwrap_or_else(|err| {
@@ -35,19 +43,23 @@ pub(crate) fn visit_rust_blocks<'a>(md: &'a str, mut on_block: impl FnMut(&'a st
     let mut cursor = 0usize;
     let mut block_start: Option<usize> = None;
 
-    while cursor < bytes.len() {
+    while let Some(rest) = bytes.get(cursor..) {
+        if rest.is_empty() {
+            break;
+        }
         let line_start = cursor;
-        let next_nl = bytes[cursor..].iter().position(|&b| b == b'\n');
+        let next_nl = rest.iter().position(|&b| b == b'\n');
         let (line_end, next_cursor) = match next_nl {
             Some(rel) => (cursor + rel, cursor + rel + 1),
             None => (bytes.len(), bytes.len()),
         };
-        let trimmed = md[line_start..line_end].trim();
+        let trimmed = md.get(line_start..line_end).unwrap_or("").trim();
         if let Some(start) = block_start {
             if trimmed == "```" {
-                let block = &md[start..line_start];
                 block_start = None;
-                if !on_block(block) {
+                if let Some(block) = md.get(start..line_start)
+                    && !on_block(block)
+                {
                     return;
                 }
             }
@@ -62,6 +74,10 @@ pub(crate) fn visit_rust_blocks<'a>(md: &'a str, mut on_block: impl FnMut(&'a st
 /// جميع `required_needles` مباشرةً من `md`.
 ///
 /// يفشل صراحةً (`panic!`) إذا لم تطابق أي كتلة، أو إذا طابقت أكثر من كتلة (غموض).
+#[expect(
+    clippy::panic,
+    reason = "build-script/test harness fails explicitly on missing or ambiguous snippet block"
+)]
 pub fn extract_rust_block_str<'a>(md: &'a str, required_needles: &[&str], label: &str) -> &'a str {
     assert!(
         !required_needles.is_empty(),
@@ -80,10 +96,10 @@ pub fn extract_rust_block_str<'a>(md: &'a str, required_needles: &[&str], label:
         true
     });
 
-    match match_count {
-        0 => panic!("rl-snippet-harness: missing ```rust block for `{label}`"),
-        1 => matched.expect("matched block present when match_count == 1"),
-        n => {
+    match (match_count, matched) {
+        (0, _) | (_, None) => panic!("rl-snippet-harness: missing ```rust block for `{label}`"),
+        (1, Some(block)) => block,
+        (n, _) => {
             panic!("rl-snippet-harness: ambiguous ```rust block for `{label}`: matched {n} blocks")
         }
     }
@@ -95,6 +111,10 @@ pub fn extract_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a st
 }
 
 /// يستخرج شريحة `&'a str` صفرية التخصيص لأول كتلة ` ```rust ` أو ` ```rust,lib ` تحتوي على `needle`.
+#[expect(
+    clippy::panic,
+    reason = "build-script/test harness fails explicitly when no snippet block matches needle"
+)]
 pub fn extract_first_rust_block_by_needle_str<'a>(md: &'a str, needle: &str) -> &'a str {
     let mut found: Option<&'a str> = None;
     visit_rust_blocks(md, |block| {
@@ -127,6 +147,10 @@ pub fn extract_first_rust_block_by_needle(md: &str, needle: &str) -> String {
     extract_first_rust_block_by_needle_str(md, needle).to_owned()
 }
 
+#[expect(
+    clippy::panic,
+    reason = "build-script harness fails explicitly when no snippet block matches required needles"
+)]
 pub(crate) fn extract_first_rust_block_str<'a>(
     md: &'a str,
     required_needles: &[&str],

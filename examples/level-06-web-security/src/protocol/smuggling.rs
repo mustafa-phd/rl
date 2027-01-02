@@ -42,8 +42,8 @@ fn next_crlf_line<'a>(raw_head: &'a str, pos: &mut usize) -> Result<&'a str, Smu
     let bytes = raw_head.as_bytes();
     let start = *pos;
     let mut byte_idx = start;
-    while byte_idx < bytes.len() {
-        match bytes[byte_idx] {
+    while let Some(&byte) = bytes.get(byte_idx) {
+        match byte {
             b'\0' | b'\n' => return Err(SmugglingError::HttpSmugglingRejected),
             b'\r' => {
                 if bytes.get(byte_idx + 1) != Some(&b'\n') {
@@ -281,8 +281,9 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
         let mut idx: usize = 0;
         let mut saw_crlf = false;
 
-        while idx < rem.len() && digits <= MAX_HEX_DIGITS {
-            let byte = rem[idx];
+        while digits <= MAX_HEX_DIGITS
+            && let Some(&byte) = rem.get(idx)
+        {
             if byte == b'\r' {
                 if digits == 0 || rem.get(idx + 1) != Some(&b'\n') {
                     self.done = true;
@@ -317,7 +318,7 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
             return Some(Err(SmugglingError::MalformedChunkedBody));
         }
 
-        let after_size = &rem[idx..];
+        let after_size = rem.get(idx..).unwrap_or_default();
         if chunk_size == 0 {
             self.done = true;
             // يجب أن ينتهي الجسم بـ `\r\n` ولا يتبقى أي بايت مهرَّب بعده

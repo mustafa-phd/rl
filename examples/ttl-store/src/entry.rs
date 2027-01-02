@@ -129,12 +129,20 @@ impl<K, V> OccupiedTtlEntry<'_, K, V> {
 
     #[inline]
     fn record(&self) -> &StoredEntry<K, V> {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "OccupiedTtlEntry holds a live table entry whose slot index is always in bounds of self.slots"
+        )]
         &self.slots[self.slot_index()]
     }
 
     #[inline]
     fn record_mut(&mut self) -> &mut StoredEntry<K, V> {
         let idx = self.slot_index();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "OccupiedTtlEntry holds a live table entry whose slot index is always in bounds of self.slots"
+        )]
         &mut self.slots[idx]
     }
 
@@ -169,9 +177,10 @@ impl<K, V> OccupiedTtlEntry<'_, K, V> {
         let idx = self.slot_index();
         *self.next_generation = self.next_generation.wrapping_add(1);
         let generation = *self.next_generation;
-        let rec = &mut self.slots[idx];
-        rec.expires_at_unix = new_expires_at;
-        rec.generation = generation;
+        if let Some(rec) = self.slots.get_mut(idx) {
+            rec.expires_at_unix = new_expires_at;
+            rec.generation = generation;
+        }
         if let Some(exp) = new_expires_at {
             self.expiry_queue.push(Reverse(ExpiryEntry {
                 expires_at_unix: exp,
@@ -313,7 +322,9 @@ where
                 expires_at_unix,
                 generation,
             });
-            index.insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+            index.insert_unique(hash, idx, |&s| {
+                slots.get(s).map_or(0, |r| hash_key(hasher, &r.key))
+            });
             if let Some(exp) = expires_at_unix {
                 expiry_queue.push(Reverse(ExpiryEntry {
                     expires_at_unix: exp,
@@ -347,13 +358,17 @@ where
             remove_index_entry_in(index, hasher, slots, idx);
             *next_generation = next_generation.wrapping_add(1);
             let generation = *next_generation;
-            slots[idx] = StoredEntry {
-                key: owned_key,
-                value,
-                expires_at_unix,
-                generation,
-            };
-            index.insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+            if let Some(slot) = slots.get_mut(idx) {
+                *slot = StoredEntry {
+                    key: owned_key,
+                    value,
+                    expires_at_unix,
+                    generation,
+                };
+            }
+            index.insert_unique(hash, idx, |&s| {
+                slots.get(s).map_or(0, |r| hash_key(hasher, &r.key))
+            });
             if let Some(exp) = expires_at_unix {
                 expiry_queue.push(Reverse(ExpiryEntry {
                     expires_at_unix: exp,

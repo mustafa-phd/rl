@@ -10,7 +10,9 @@ fn multi_seed_raft_safety_under_drop_and_reorder() {
     };
     for seed in 1..=50 {
         let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
-        cluster.run_ticks(120);
+        cluster
+            .try_run_ticks(120)
+            .expect("raft invariants must hold");
         assert!(
             cluster.current_leader().is_some(),
             "seed {seed} failed to elect a leader"
@@ -18,7 +20,9 @@ fn multi_seed_raft_safety_under_drop_and_reorder() {
 
         for cmd_idx in 0..3 {
             let _ = cluster.submit_command(format!("seed-{seed}-cmd-{cmd_idx}"));
-            cluster.run_ticks(30);
+            cluster
+                .try_run_ticks(30)
+                .expect("raft invariants must hold");
         }
 
         cluster
@@ -47,7 +51,9 @@ fn split_vote_recovers_in_subsequent_term() {
     };
     let mut cluster = SimCluster::try_new(42, 4, faults).expect("valid cluster");
     cluster.trigger_simultaneous_elections(&[nid(0), nid(1)]);
-    cluster.run_ticks(150);
+    cluster
+        .try_run_ticks(150)
+        .expect("raft invariants must hold");
 
     let leader = cluster
         .current_leader()
@@ -69,12 +75,16 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(7, 5, faults).expect("valid cluster");
-    cluster.run_ticks(80);
+    cluster
+        .try_run_ticks(80)
+        .expect("raft invariants must hold");
 
     let old_leader = cluster.current_leader().expect("initial leader");
     let old_term = cluster.node(old_leader).unwrap().current_term();
     assert!(cluster.submit_command("before-partition").is_some());
-    cluster.run_ticks(30);
+    cluster
+        .try_run_ticks(30)
+        .expect("raft invariants must hold");
 
     // عزل القائد القديم في أقلية {old_leader} مقابل أغلبية من 4 عقد
     let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != old_leader).collect();
@@ -84,7 +94,9 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
     let fence_round = cluster
         .begin_read_fence(old_leader)
         .expect("stale leader still thinks it is leader before heal");
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
     assert!(
         !cluster.is_read_fence_confirmed(old_leader, fence_round),
         "partitioned stale leader must NOT confirm linearizable read fence"
@@ -104,7 +116,9 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
         .begin_read_fence(new_leader)
         .expect("new leader can start read fence");
     assert!(cluster.submit_command("during-partition").is_some());
-    cluster.run_ticks(40);
+    cluster
+        .try_run_ticks(40)
+        .expect("raft invariants must hold");
     assert!(
         cluster.is_read_fence_confirmed(new_leader, new_fence),
         "majority leader must confirm linearizable read fence"
@@ -112,7 +126,9 @@ fn partition_heal_stale_leader_fencing_and_step_down() {
 
     // التئام الانقسام: القائد القديم يتنازل تلقائيًا ويلحق بسجل الأغلبية
     cluster.heal_partitions();
-    cluster.run_ticks(60);
+    cluster
+        .try_run_ticks(60)
+        .expect("raft invariants must hold");
 
     assert_eq!(cluster.node(old_leader).unwrap().role(), Role::Follower);
     assert!(
@@ -137,13 +153,13 @@ fn identical_seeds_produce_bit_for_bit_identical_traces() {
     };
     let run_once = |seed: u64| {
         let mut c = SimCluster::try_new(seed, 5, faults).expect("valid cluster");
-        c.run_ticks(70);
+        c.try_run_ticks(70).expect("raft invariants must hold");
         let _ = c.submit_command("tx-1");
         c.partition(&[nid(0), nid(1)], &[nid(2), nid(3), nid(4)]);
-        c.run_ticks(70);
+        c.try_run_ticks(70).expect("raft invariants must hold");
         let _ = c.submit_command("tx-2");
         c.heal_partitions();
-        c.run_ticks(70);
+        c.try_run_ticks(70).expect("raft invariants must hold");
         (c.trace().to_vec(), c.network_stats())
     };
 
@@ -222,7 +238,9 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
         max_delay: 5,
     };
     let mut cluster = SimCluster::try_new(5, 5, faults).expect("valid cluster");
-    cluster.run_ticks(60);
+    cluster
+        .try_run_ticks(60)
+        .expect("raft invariants must hold");
 
     let old_leader = cluster.current_leader().expect("seed 5 initial leader");
     let old_term = cluster.node(old_leader).unwrap().current_term();
@@ -242,7 +260,9 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
     assert_eq!(stale_idx, expected_stale_idx);
 
     // الأغلبية تنتخب قائدًا جديدًا في دورة أعلى وتلتزم بمدخل No-Op ثم بالأمر الحقيقي T2:REAL
-    cluster.run_ticks(80);
+    cluster
+        .try_run_ticks(80)
+        .expect("raft invariants must hold");
     let new_leader = majority
         .iter()
         .copied()
@@ -256,7 +276,9 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
         .expect("majority leader accepts real entry");
     assert_eq!(real_leader, new_leader);
     assert!(real_idx >= 2);
-    cluster.run_ticks(60);
+    cluster
+        .try_run_ticks(60)
+        .expect("raft invariants must hold");
     assert!(
         cluster.node(new_leader).unwrap().commit_index() >= real_idx,
         "majority leader must commit T2:REAL before partition heal"
@@ -264,7 +286,9 @@ fn seed_5_stale_suffix_partition_heal_preserves_state_machine_safety() {
 
     // التئام الانقسام: يجب ألا ينهار State Machine Safety ويجب أن يتطابق القائد القديم مع الأغلبية
     cluster.heal_partitions();
-    cluster.run_ticks(80);
+    cluster
+        .try_run_ticks(80)
+        .expect("raft invariants must hold");
 
     cluster
         .verify_invariants()
@@ -288,17 +312,23 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(11, 5, faults).expect("valid cluster");
-    cluster.run_ticks(80);
+    cluster
+        .try_run_ticks(80)
+        .expect("raft invariants must hold");
 
     let old_leader = cluster.current_leader().expect("initial leader");
     let old_term = cluster.node(old_leader).unwrap().current_term();
     assert!(cluster.submit_command("set x=1").is_some());
-    cluster.run_ticks(30);
+    cluster
+        .try_run_ticks(30)
+        .expect("raft invariants must hold");
 
     // عزل القائد القديم لانتخاب قائد جديد في الأغلبية دون أي كتابة عميل جديدة
     let majority: Vec<NodeId> = (0..5).map(nid).filter(|&id| id != old_leader).collect();
     cluster.partition(&[old_leader], &majority);
-    cluster.run_ticks(90);
+    cluster
+        .try_run_ticks(90)
+        .expect("raft invariants must hold");
 
     let new_leader = majority
         .iter()
@@ -312,7 +342,9 @@ fn post_failover_idle_leader_confirms_read_via_noop_without_client_write() {
     let round = cluster
         .begin_read_fence(new_leader)
         .expect("idle new leader starts read fence");
-    cluster.run_ticks(20);
+    cluster
+        .try_run_ticks(20)
+        .expect("raft invariants must hold");
 
     assert!(
         cluster.is_read_fence_confirmed(new_leader, round),
@@ -335,13 +367,17 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
         max_delay: 2,
     };
     let mut cluster = SimCluster::try_new(7, 5, faults).expect("valid cluster");
-    cluster.run_ticks(80);
+    cluster
+        .try_run_ticks(80)
+        .expect("raft invariants must hold");
 
     let leader = cluster.current_leader().expect("initial leader");
     let round = cluster
         .begin_read_fence(leader)
         .expect("active leader starts read fence");
-    cluster.run_ticks(20);
+    cluster
+        .try_run_ticks(20)
+        .expect("raft invariants must hold");
     assert!(
         cluster.is_read_fence_confirmed(leader, round),
         "active leader must confirm read fence before forced election"
@@ -359,7 +395,9 @@ fn forced_election_on_leader_with_confirmed_read_fence_preserves_invariants() {
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");
-    cluster.run_ticks(40);
+    cluster
+        .try_run_ticks(40)
+        .expect("raft invariants must hold");
     cluster
         .verify_invariants()
         .expect("cluster invariants must hold");

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "keyed")]
 
 use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};

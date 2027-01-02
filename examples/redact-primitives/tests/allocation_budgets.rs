@@ -1,3 +1,4 @@
+#![cfg(test)]
 use std::borrow::Cow;
 
 use redact_primitives::{

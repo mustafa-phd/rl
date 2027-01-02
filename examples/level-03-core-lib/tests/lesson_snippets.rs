@@ -1,5 +1,6 @@
 //! اختبارات سلوكية مترجمة لمقتطفات دروس المستوى 3 ومسار `principal-judgment/` عبر `rl-snippet-harness`.
 
+#![cfg(test)]
 use level_03_core_lib::{FixedClock, filter_lines, is_expired, parse_port, percent};
 use std::io::BufReader;
 

@@ -98,7 +98,7 @@ where
         let idx = self.find_slot(key)?;
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        let rec = &mut self.slots[idx];
+        let rec = self.slots.get_mut(idx)?;
         rec.expires_at_unix = new_expires_at;
         rec.generation = generation;
         if let Some(exp) = new_expires_at {
@@ -123,7 +123,9 @@ where
         let slots = &self.slots;
         let occ = self
             .index
-            .find_entry(hash, |&idx| slots[idx].key.borrow() == key)
+            .find_entry(hash, |&idx| {
+                slots.get(idx).is_some_and(|r| r.key.borrow() == key)
+            })
             .ok()?;
         let (idx, _) = occ.remove();
         let rec = swap_remove_slot(
@@ -149,7 +151,9 @@ where
         let slots = &self.slots;
         let occ = self
             .index
-            .find_entry(hash, |&idx| slots[idx].key.borrow() == key)
+            .find_entry(hash, |&idx| {
+                slots.get(idx).is_some_and(|r| r.key.borrow() == key)
+            })
             .ok()?;
         let (idx, _) = occ.remove();
         let rec = swap_remove_slot(
@@ -182,7 +186,9 @@ where
         let mut i = 0;
         while i < guard.slots.len() {
             let keep = {
-                let rec = &mut guard.slots[i];
+                let Some(rec) = guard.slots.get_mut(i) else {
+                    break;
+                };
                 f(&rec.key, &mut rec.value)
             };
             if keep {
@@ -287,16 +293,19 @@ where
         let hash = hash_key(&self.hasher, &key);
         let existing = self
             .index
-            .find(hash, |&idx| self.slots[idx].key == key)
+            .find(hash, |&idx| {
+                self.slots.get(idx).is_some_and(|r| r.key == key)
+            })
             .copied();
 
         let (slot_idx, generation) = if let Some(idx) = existing {
             self.next_generation = self.next_generation.wrapping_add(1);
             let generation = self.next_generation;
-            let rec = &mut self.slots[idx];
-            rec.value = value;
-            rec.expires_at_unix = expires_at_unix;
-            rec.generation = generation;
+            if let Some(rec) = self.slots.get_mut(idx) {
+                rec.value = value;
+                rec.expires_at_unix = expires_at_unix;
+                rec.generation = generation;
+            }
             (idx, generation)
         } else if current_len < self.max_entries {
             self.next_generation = self.next_generation.wrapping_add(1);
@@ -310,8 +319,9 @@ where
             });
             let slots = &self.slots;
             let hasher = &self.hasher;
-            self.index
-                .insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+            self.index.insert_unique(hash, idx, |&s| {
+                slots.get(s).map_or(0, |r| hash_key(hasher, &r.key))
+            });
             (idx, generation)
         } else {
             match self.overflow_policy {
@@ -329,16 +339,19 @@ where
                     self.remove_index_entry(idx);
                     self.next_generation = self.next_generation.wrapping_add(1);
                     let generation = self.next_generation;
-                    self.slots[idx] = StoredEntry {
-                        key,
-                        value,
-                        expires_at_unix,
-                        generation,
-                    };
+                    if let Some(slot) = self.slots.get_mut(idx) {
+                        *slot = StoredEntry {
+                            key,
+                            value,
+                            expires_at_unix,
+                            generation,
+                        };
+                    }
                     let slots = &self.slots;
                     let hasher = &self.hasher;
-                    self.index
-                        .insert_unique(hash, idx, |&s| hash_key(hasher, &slots[s].key));
+                    self.index.insert_unique(hash, idx, |&s| {
+                        slots.get(s).map_or(0, |r| hash_key(hasher, &r.key))
+                    });
                     (idx, generation)
                 }
             }

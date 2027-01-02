@@ -22,7 +22,10 @@ fn is_dot_segment(seg: &[u8]) -> bool {
 fn ends_with_ascii_ignore_case(text: &str, suffix: &str) -> bool {
     let sb = text.as_bytes();
     let suf = suffix.as_bytes();
-    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
+    sb.len()
+        .checked_sub(suf.len())
+        .and_then(|start| sb.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suf))
 }
 
 #[inline]
@@ -33,13 +36,14 @@ fn flush_canonical_segment(
     seg_has_encoded_slash: bool,
     initial_cap: usize,
 ) {
+    let seg_tail = decoded.get(decoded_seg_start..).unwrap_or_default();
     if seg_has_encoded_slash {
         let canon = canonical.get_or_insert_with(|| {
             let mut buf = Vec::with_capacity(initial_cap);
-            buf.extend_from_slice(&decoded[..decoded_seg_start]);
+            buf.extend_from_slice(decoded.get(..decoded_seg_start).unwrap_or_default());
             buf
         });
-        for &db in &decoded[decoded_seg_start..] {
+        for &db in seg_tail {
             if db == b'/' {
                 canon.extend_from_slice(b"%2F");
             } else {
@@ -47,7 +51,7 @@ fn flush_canonical_segment(
             }
         }
     } else if let Some(canon) = canonical {
-        canon.extend_from_slice(&decoded[decoded_seg_start..]);
+        canon.extend_from_slice(seg_tail);
     }
 }
 
@@ -69,7 +73,7 @@ pub(super) fn canonicalize_cache_path(
             return Err(CacheError::CachePolicyViolation);
         }
         if byte == b'/' {
-            if prev_slash || is_dot_segment(&bytes[seg_start..idx]) {
+            if prev_slash || is_dot_segment(bytes.get(seg_start..idx).unwrap_or_default()) {
                 return Err(CacheError::CachePolicyViolation);
             }
             prev_slash = true;
@@ -83,28 +87,30 @@ pub(super) fn canonicalize_cache_path(
     }
 
     let Some(first_seg_start) = first_pct_seg_start else {
-        if is_dot_segment(&bytes[seg_start..]) {
+        if is_dot_segment(bytes.get(seg_start..).unwrap_or_default()) {
             return Err(CacheError::CachePolicyViolation);
         }
         return Ok((Cow::Borrowed(raw_path), Cow::Borrowed(raw_path)));
     };
 
     let mut decoded = Vec::with_capacity(bytes.len());
-    decoded.extend_from_slice(&bytes[..first_seg_start]);
+    decoded.extend_from_slice(bytes.get(..first_seg_start).unwrap_or_default());
     let mut canonical: Option<Vec<u8>> = None;
 
     let mut byte_idx = first_seg_start;
     let mut decoded_seg_start = decoded.len();
     let mut decoded_sub_start = decoded.len();
     let mut seg_has_encoded_slash = false;
-    let mut prev_was_slash = first_seg_start > 0 && bytes[first_seg_start - 1] == b'/';
+    let mut prev_was_slash = first_seg_start
+        .checked_sub(1)
+        .and_then(|idx| bytes.get(idx))
+        == Some(&b'/');
 
-    while byte_idx < bytes.len() {
-        let byte = bytes[byte_idx];
+    while let Some(&byte) = bytes.get(byte_idx) {
         if byte == b'/' {
             if prev_was_slash
-                || is_dot_segment(&decoded[decoded_sub_start..])
-                || is_dot_segment(&decoded[decoded_seg_start..])
+                || is_dot_segment(decoded.get(decoded_sub_start..).unwrap_or_default())
+                || is_dot_segment(decoded.get(decoded_seg_start..).unwrap_or_default())
             {
                 return Err(CacheError::CachePolicyViolation);
             }
@@ -125,20 +131,21 @@ pub(super) fn canonicalize_cache_path(
             prev_was_slash = true;
             byte_idx += 1;
         } else if byte == b'%' {
-            if byte_idx + 2 >= bytes.len() {
+            let (Some(&b_hi), Some(&b_lo)) = (bytes.get(byte_idx + 1), bytes.get(byte_idx + 2))
+            else {
                 return Err(CacheError::CachePolicyViolation);
-            }
-            let hi =
-                hex_digit_value(bytes[byte_idx + 1]).ok_or(CacheError::CachePolicyViolation)?;
-            let lo =
-                hex_digit_value(bytes[byte_idx + 2]).ok_or(CacheError::CachePolicyViolation)?;
+            };
+            let hi = hex_digit_value(b_hi).ok_or(CacheError::CachePolicyViolation)?;
+            let lo = hex_digit_value(b_lo).ok_or(CacheError::CachePolicyViolation)?;
             let dec = (hi << 4) | lo;
             // رفض الترميز النسبي متعدد الطبقات أو أي بايت محظور بعد الفك
             if dec == b'%' || is_forbidden_cache_path_byte(dec) {
                 return Err(CacheError::CachePolicyViolation);
             }
             if dec == b'/' {
-                if prev_was_slash || is_dot_segment(&decoded[decoded_sub_start..]) {
+                if prev_was_slash
+                    || is_dot_segment(decoded.get(decoded_sub_start..).unwrap_or_default())
+                {
                     return Err(CacheError::CachePolicyViolation);
                 }
                 decoded.push(b'/');
@@ -160,8 +167,8 @@ pub(super) fn canonicalize_cache_path(
         }
     }
 
-    if is_dot_segment(&decoded[decoded_sub_start..])
-        || is_dot_segment(&decoded[decoded_seg_start..])
+    if is_dot_segment(decoded.get(decoded_sub_start..).unwrap_or_default())
+        || is_dot_segment(decoded.get(decoded_seg_start..).unwrap_or_default())
     {
         return Err(CacheError::CachePolicyViolation);
     }
@@ -199,13 +206,14 @@ pub(super) fn reject_cache_deception(
         let matches_prefix = if prefix_trimmed.is_empty() {
             decoded_path.starts_with('/')
         } else {
+            let trimmed_bytes = trimmed_path.as_bytes();
             trimmed_path.eq_ignore_ascii_case(prefix_trimmed)
-                || (trimmed_path.len() > prefix_trimmed.len()
-                    && trimmed_path.as_bytes()[..prefix_trimmed.len()]
-                        .eq_ignore_ascii_case(prefix_trimmed.as_bytes())
+                || (trimmed_bytes
+                    .get(..prefix_trimmed.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix_trimmed.as_bytes()))
                     && matches!(
-                        trimmed_path.as_bytes()[prefix_trimmed.len()],
-                        b'/' | b'.' | b';'
+                        trimmed_bytes.get(prefix_trimmed.len()),
+                        Some(b'/' | b'.' | b';')
                     ))
         };
         if matches_prefix

@@ -171,11 +171,13 @@ pub fn sign_typestate_token(
         .ok_or(JwtError::MalformedToken)?;
 
     let mut out = Zeroizing::new(vec![0u8; total_len]);
-    base64url_encode_into(&payload_bytes, &mut out[..payload_b64_len])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
-    out[payload_b64_len] = b'.';
-    base64url_encode_into(mac.as_slice(), &mut out[payload_b64_len + 1..])
-        .map_err(|_| JwtError::InvalidBase64Url)?;
+    let (payload_dst, rest) = out
+        .split_at_mut_checked(payload_b64_len)
+        .ok_or(JwtError::MalformedToken)?;
+    let (dot_slot, mac_dst) = rest.split_first_mut().ok_or(JwtError::MalformedToken)?;
+    base64url_encode_into(&payload_bytes, payload_dst).map_err(|_| JwtError::InvalidBase64Url)?;
+    *dot_slot = b'.';
+    base64url_encode_into(mac.as_slice(), mac_dst).map_err(|_| JwtError::InvalidBase64Url)?;
 
     String::from_utf8(std::mem::take(&mut *out))
         .map(SecretString::new)

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use idempotency_primitives::{IdempotencyConfig, IdempotencyDecision, IdempotencyStore};

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 //! اختبارات التحقق التلقائي من مخرجات `println!`، وخيار الاستثناء `skip_stdout_check`،

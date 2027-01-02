@@ -85,9 +85,13 @@ impl PrefixLayer {
         } else if trimmed.len() < 256 {
             let mut stack_buf = [0u8; 256];
             stack_buf[0] = b'/';
-            stack_buf[1..1 + trimmed.len()].copy_from_slice(trimmed.as_bytes());
-            let prefixed = std::str::from_utf8(&stack_buf[..1 + trimmed.len()])
-                .map_err(|_| PrefixError::InvalidByte)?;
+            let end = 1 + trimmed.len();
+            let dst = stack_buf.get_mut(1..end).ok_or(PrefixError::InvalidByte)?;
+            dst.copy_from_slice(trimmed.as_bytes());
+            let prefixed = stack_buf
+                .get(..end)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .ok_or(PrefixError::InvalidByte)?;
             Arc::from(prefixed)
         } else {
             let mut owned = String::with_capacity(1 + trimmed.len());

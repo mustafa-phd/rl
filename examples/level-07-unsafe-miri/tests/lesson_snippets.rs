@@ -1,5 +1,6 @@
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 7 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
+#![cfg(test)]
 use std::mem::MaybeUninit;
 
 use level_07_unsafe_miri::{MiniCell, TaggedRef, init_array_with, split_at_mut_raw};

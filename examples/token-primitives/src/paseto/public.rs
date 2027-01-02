@@ -55,16 +55,21 @@ fn compute_pae_len(pieces: &[&[u8]]) -> Result<usize, PrimitiveError> {
     Ok(total)
 }
 
-fn write_pae_into(pieces: &[&[u8]], dst: &mut [u8]) {
-    let mut offset = 0usize;
-    dst[offset..offset + 8].copy_from_slice(&(pieces.len() as u64).to_le_bytes());
-    offset += 8;
+fn write_pae_into(
+    pieces: &[&[u8]],
+    dst: &mut [u8],
+    on_err: PrimitiveError,
+) -> Result<(), PrimitiveError> {
+    let (count_dst, mut rest) = dst.split_at_mut_checked(8).ok_or(on_err)?;
+    count_dst.copy_from_slice(&(pieces.len() as u64).to_le_bytes());
     for piece in pieces {
-        dst[offset..offset + 8].copy_from_slice(&(piece.len() as u64).to_le_bytes());
-        offset += 8;
-        dst[offset..offset + piece.len()].copy_from_slice(piece);
-        offset += piece.len();
+        let (len_dst, after_len) = rest.split_at_mut_checked(8).ok_or(on_err)?;
+        len_dst.copy_from_slice(&(piece.len() as u64).to_le_bytes());
+        let (piece_dst, next_rest) = after_len.split_at_mut_checked(piece.len()).ok_or(on_err)?;
+        piece_dst.copy_from_slice(piece);
+        rest = next_rest;
     }
+    Ok(())
 }
 
 fn with_verified_paseto_v4_public<T>(
@@ -106,10 +111,15 @@ fn with_verified_paseto_v4_public<T>(
         return Err(PrimitiveError::PasetoPayloadTooShort);
     }
 
-    let sig_offset = body.len() - PASETO_V4_PUBLIC_SIGNATURE_LEN;
-    let message = &body[..sig_offset];
-    let signature = Signature::from_slice(&body[sig_offset..])
-        .map_err(|_| PrimitiveError::PasetoVerificationFailed)?;
+    let sig_offset = body
+        .len()
+        .checked_sub(PASETO_V4_PUBLIC_SIGNATURE_LEN)
+        .ok_or(PrimitiveError::PasetoPayloadTooShort)?;
+    let (message, sig_bytes) = body
+        .split_at_checked(sig_offset)
+        .ok_or(PrimitiveError::PasetoPayloadTooShort)?;
+    let signature =
+        Signature::from_slice(sig_bytes).map_err(|_| PrimitiveError::PasetoVerificationFailed)?;
 
     let pae_pieces: [&[u8]; 4] = [
         PASETO_V4_PUBLIC_HEADER.as_bytes(),
@@ -125,7 +135,11 @@ fn with_verified_paseto_v4_public<T>(
         PrimitiveError::PasetoVerificationFailed,
     )?;
     let pae_buf = pae_scratch.as_mut_slice();
-    write_pae_into(&pae_pieces, pae_buf);
+    write_pae_into(
+        &pae_pieces,
+        pae_buf,
+        PrimitiveError::PasetoVerificationFailed,
+    )?;
 
     // التحقق الصارم من توقيع Ed25519 (يرفض التواقيع القابلة للطرق والمفاتيح غير القانونية)
     // قبل كتابة أي بايت في مخازن مخرجات المستدعي.
@@ -147,12 +161,13 @@ pub fn sign_paseto_v4_public_into<'a>(
     out: &'a mut [u8],
 ) -> Result<SecretStr<'a>, PrimitiveError> {
     let lengths = compute_paseto_public_lengths(message.len(), footer.len())?;
-    if out.len() < lengths.total_len {
-        return Err(PrimitiveError::OutputBufferTooSmall {
+    let actual_len = out.len();
+    let dst = out
+        .get_mut(..lengths.total_len)
+        .ok_or(PrimitiveError::OutputBufferTooSmall {
             required: lengths.total_len,
-            actual: out.len(),
-        });
-    }
+            actual: actual_len,
+        })?;
 
     let pae_pieces: [&[u8]; 4] = [
         PASETO_V4_PUBLIC_HEADER.as_bytes(),
@@ -165,7 +180,7 @@ pub fn sign_paseto_v4_public_into<'a>(
     let mut pae_scratch =
         PasetoScratchBuf::alloc(&mut pae_stack, pae_len, PrimitiveError::PasetoSigningFailed)?;
     let pae_buf = pae_scratch.as_mut_slice();
-    write_pae_into(&pae_pieces, pae_buf);
+    write_pae_into(&pae_pieces, pae_buf, PrimitiveError::PasetoSigningFailed)?;
 
     let signature = signing_key.sign(pae_buf).to_bytes();
 
@@ -176,18 +191,27 @@ pub fn sign_paseto_v4_public_into<'a>(
         PrimitiveError::PasetoSigningFailed,
     )?;
     let body = body_scratch.as_mut_slice();
-    body[..message.len()].copy_from_slice(message);
-    body[message.len()..].copy_from_slice(&signature);
+    let (body_msg, body_sig) = body
+        .split_at_mut_checked(message.len())
+        .ok_or(PrimitiveError::PasetoSigningFailed)?;
+    body_msg.copy_from_slice(message);
+    body_sig.copy_from_slice(&signature);
 
-    let dst = &mut out[..lengths.total_len];
     let header_len = PASETO_V4_PUBLIC_HEADER.len();
-    dst[..header_len].copy_from_slice(PASETO_V4_PUBLIC_HEADER.as_bytes());
-    let body_end = header_len + lengths.body_b64_len;
-    base64url_encode_into(body, &mut dst[header_len..body_end])
-        .map_err(|_| PrimitiveError::PasetoSigningFailed)?;
+    let (dst_header, dst_after_header) = dst
+        .split_at_mut_checked(header_len)
+        .ok_or(PrimitiveError::PasetoSigningFailed)?;
+    dst_header.copy_from_slice(PASETO_V4_PUBLIC_HEADER.as_bytes());
+    let (dst_body, dst_footer_part) = dst_after_header
+        .split_at_mut_checked(lengths.body_b64_len)
+        .ok_or(PrimitiveError::PasetoSigningFailed)?;
+    base64url_encode_into(body, dst_body).map_err(|_| PrimitiveError::PasetoSigningFailed)?;
     if !footer.is_empty() {
-        dst[body_end] = b'.';
-        base64url_encode_into(footer, &mut dst[body_end + 1..])
+        let (dot, dst_footer) = dst_footer_part
+            .split_first_mut()
+            .ok_or(PrimitiveError::PasetoSigningFailed)?;
+        *dot = b'.';
+        base64url_encode_into(footer, dst_footer)
             .map_err(|_| PrimitiveError::PasetoSigningFailed)?;
     }
 
@@ -232,25 +256,33 @@ pub fn verify_paseto_v4_public_into<'a>(
         token,
         implicit_assertion,
         |message, footer_slice| {
-            if message_out.len() < message.len() {
-                return Err(PrimitiveError::OutputBufferTooSmall {
+            let msg_cap = message_out.len();
+            let msg_dst = message_out.get_mut(..message.len()).ok_or(
+                PrimitiveError::OutputBufferTooSmall {
                     required: message.len(),
-                    actual: message_out.len(),
-                });
-            }
-            if footer_out.len() < footer_slice.len() {
-                return Err(PrimitiveError::OutputBufferTooSmall {
+                    actual: msg_cap,
+                },
+            )?;
+            let footer_cap = footer_out.len();
+            let footer_dst = footer_out.get_mut(..footer_slice.len()).ok_or(
+                PrimitiveError::OutputBufferTooSmall {
                     required: footer_slice.len(),
-                    actual: footer_out.len(),
-                });
-            }
-            message_out[..message.len()].copy_from_slice(message);
-            footer_out[..footer_slice.len()].copy_from_slice(footer_slice);
+                    actual: footer_cap,
+                },
+            )?;
+            msg_dst.copy_from_slice(message);
+            footer_dst.copy_from_slice(footer_slice);
             Ok((message.len(), footer_slice.len()))
         },
     )?;
 
-    Ok((&message_out[..msg_len], &footer_out[..footer_len]))
+    let msg = message_out
+        .get(..msg_len)
+        .ok_or(PrimitiveError::PasetoVerificationFailed)?;
+    let ft = footer_out
+        .get(..footer_len)
+        .ok_or(PrimitiveError::PasetoVerificationFailed)?;
+    Ok((msg, ft))
 }
 
 /// يتحقق بصرامة من رمز `PASETO v4.public` عبر [`CanonicalEd25519Key`] و `verify_strict`

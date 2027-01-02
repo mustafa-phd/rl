@@ -20,7 +20,8 @@ const CRC32_IEEE_INIT: u32 = 0xFFFF_FFFF;
 const fn make_crc32_table(poly: u32) -> [u32; 256] {
     let mut table = [0u32; 256];
     let mut i = 0;
-    while i < 256 {
+    let mut rest = table.as_mut_slice();
+    while let Some((slot, tail)) = rest.split_first_mut() {
         let mut crc = i as u32;
         let mut bit = 0;
         while bit < 8 {
@@ -31,7 +32,8 @@ const fn make_crc32_table(poly: u32) -> [u32; 256] {
             }
             bit += 1;
         }
-        table[i] = crc;
+        *slot = crc;
+        rest = tail;
         i += 1;
     }
     table
@@ -59,11 +61,17 @@ impl Crc32Ieee {
     /// يُغذّي الحاسب بشريحة بايتات إضافية.
     pub const fn update(&mut self, bytes: &[u8]) {
         let mut crc = self.state;
-        let mut i = 0;
-        while i < bytes.len() {
-            let idx = ((crc ^ (bytes[i] as u32)) & 0xFF) as usize;
-            crc = (crc >> 8) ^ CRC32_IEEE_TABLE[idx];
-            i += 1;
+        let mut rest = bytes;
+        while let Some((&byte, tail)) = rest.split_first() {
+            let idx = ((crc ^ (byte as u32)) & 0xFF) as usize;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "idx is masked with & 0xFF so it is statically in 0..256 for [u32; 256] inside const fn"
+            )]
+            {
+                crc = (crc >> 8) ^ CRC32_IEEE_TABLE[idx];
+            }
+            rest = tail;
         }
         self.state = crc;
     }

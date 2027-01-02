@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 //! Allocation-budget integration tests for `rl-snippet-harness` using `rl-alloc-counter`.

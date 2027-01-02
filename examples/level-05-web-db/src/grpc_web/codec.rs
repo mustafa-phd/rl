@@ -153,7 +153,9 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
                 }
 
                 let len = (out.len() - payload_start) as u32;
-                out[len_offset..len_offset + 4].copy_from_slice(&len.to_be_bytes());
+                if let Some(dst) = out.get_mut(len_offset..len_offset + 4) {
+                    dst.copy_from_slice(&len.to_be_bytes());
+                }
             }
         }
     }
@@ -295,12 +297,12 @@ impl<'a> Iterator for GrpcWebFrameIter<'a> {
                 max: self.limits.max_frames,
             }));
         }
-        let Some((header, rest)) = self.remaining.split_at_checked(5) else {
+        let Some(([flag, b0, b1, b2, b3], rest)) = self.remaining.split_first_chunk::<5>() else {
             self.done = true;
             return Some(Err(GrpcWebError::TruncatedHeader));
         };
-        let flag = header[0];
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let flag = *flag;
+        let len = u32::from_be_bytes([*b0, *b1, *b2, *b3]) as usize;
         if len > self.limits.max_frame_bytes {
             self.done = true;
             return Some(Err(GrpcWebError::FrameTooLarge {

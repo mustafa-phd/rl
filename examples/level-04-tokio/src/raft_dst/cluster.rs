@@ -266,8 +266,8 @@ impl SimCluster {
             );
         }
 
-        for (idx, node) in self.nodes.iter().enumerate() {
-            let prev_applied = self.applied_watermarks[idx];
+        for (node, prev_applied_slot) in self.nodes.iter().zip(self.applied_watermarks.iter_mut()) {
+            let prev_applied = *prev_applied_slot;
             if node.last_applied() > prev_applied {
                 for raft_idx in (prev_applied + 1)..=node.last_applied() {
                     self.committed_in_term
@@ -275,7 +275,7 @@ impl SimCluster {
                         .and_modify(|term| *term = (*term).min(node.current_term()))
                         .or_insert(node.current_term());
                 }
-                self.applied_watermarks[idx] = node.last_applied();
+                *prev_applied_slot = node.last_applied();
             }
             if node.role() == Role::Leader {
                 if let Some(&existing) = self.leaders_by_term.get(&node.current_term()) {
@@ -298,6 +298,7 @@ impl SimCluster {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn run_ticks(&mut self, ticks: u64) {
         if let Err(err) = self.try_run_ticks(ticks) {
             panic!("{err}");
@@ -317,7 +318,7 @@ impl SimCluster {
             if a.role() != Role::Leader {
                 continue;
             }
-            for b in &self.nodes[(i + 1)..] {
+            for b in self.nodes.get((i + 1)..).unwrap_or_default() {
                 if b.role() == Role::Leader && a.current_term() == b.current_term() {
                     return Err(InvariantViolation::ElectionSafety {
                         term: a.current_term(),
@@ -333,7 +334,7 @@ impl SimCluster {
     /// 2) Snapshot Term Mismatch & Log Matching (Offset-Aware).
     fn verify_log_matching(&self) -> Result<(), InvariantViolation> {
         for (i, a) in self.nodes.iter().enumerate() {
-            for b in &self.nodes[(i + 1)..] {
+            for b in self.nodes.get((i + 1)..).unwrap_or_default() {
                 let overlap_start = a.snapshot_index().max(b.snapshot_index()) + 1;
                 let overlap_end = a.last_log_index().min(b.last_log_index());
                 if a.snapshot_index() > 0
@@ -377,10 +378,10 @@ impl SimCluster {
             Self::verify_node_log_and_snapshot_bounds(node)?;
             let applied = node.applied();
             let shared_len = longest_applied.len().min(applied.len());
-            if longest_applied[..shared_len] != applied[..shared_len]
-                && let Some(i) = longest_applied[..shared_len]
+            if longest_applied.get(..shared_len) != applied.get(..shared_len)
+                && let Some(i) = longest_applied
                     .iter()
-                    .zip(&applied[..shared_len])
+                    .zip(applied.iter())
                     .position(|(expected, entry)| expected != entry)
             {
                 let raft_idx = i + 1;
@@ -448,16 +449,21 @@ impl SimCluster {
                 ),
             });
         }
-        if &node.applied()[..node.snapshot_index()] != node.snapshot_data() {
+        if node.applied().get(..node.snapshot_index()) != Some(node.snapshot_data()) {
             return Err(InvariantViolation::StateMachineSafety {
                 node: node.id(),
                 reason: "snapshot_data diverged from applied prefix".to_string(),
             });
         }
         let uncompacted_applied = node.last_applied() - node.snapshot_index();
-        if !node.applied()[node.snapshot_index()..]
-            .iter()
-            .eq(node.log().iter().take(uncompacted_applied))
+        if !node
+            .applied()
+            .get(node.snapshot_index()..)
+            .is_some_and(|suffix| {
+                suffix
+                    .iter()
+                    .eq(node.log().iter().take(uncompacted_applied))
+            })
         {
             return Err(InvariantViolation::StateMachineSafety {
                 node: node.id(),

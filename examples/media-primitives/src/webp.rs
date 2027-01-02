@@ -10,26 +10,24 @@ fn is_webp_metadata_chunk(fourcc: &[u8]) -> bool {
 }
 
 fn parse_vp8x_dimensions(payload: &[u8]) -> Result<(u32, u32), MediaValidationError> {
-    if payload.len() < 10 {
+    let &[_, _, _, _, w0, w1, w2, h0, h1, h2, ..] = payload else {
         return Err(MediaValidationError::MalformedWebp);
-    }
-    let width =
-        1 + (u32::from(payload[4]) | (u32::from(payload[5]) << 8) | (u32::from(payload[6]) << 16));
-    let height =
-        1 + (u32::from(payload[7]) | (u32::from(payload[8]) << 8) | (u32::from(payload[9]) << 16));
+    };
+    let width = 1 + (u32::from(w0) | (u32::from(w1) << 8) | (u32::from(w2) << 16));
+    let height = 1 + (u32::from(h0) | (u32::from(h1) << 8) | (u32::from(h2) << 16));
     Ok((width, height))
 }
 
 fn parse_vp8_dimensions(payload: &[u8]) -> Result<(u32, u32), MediaValidationError> {
-    if payload.len() < 10 {
+    let &[b0, _, _, s0, s1, s2, w0, w1, h0, h1, ..] = payload else {
         return Err(MediaValidationError::MalformedWebp);
-    }
+    };
     // Bit 0 of the 3-byte frame tag must be 0 for a key frame; start code is 0x9D 0x01 0x2A.
-    if (payload[0] & 1) != 0 || payload[3..6] != [0x9D, 0x01, 0x2A] {
+    if (b0 & 1) != 0 || [s0, s1, s2] != [0x9D, 0x01, 0x2A] {
         return Err(MediaValidationError::MalformedWebp);
     }
-    let width = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3FFF);
-    let height = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3FFF);
+    let width = u32::from(u16::from_le_bytes([w0, w1]) & 0x3FFF);
+    let height = u32::from(u16::from_le_bytes([h0, h1]) & 0x3FFF);
     if width == 0 || height == 0 {
         return Err(MediaValidationError::MalformedWebp);
     }
@@ -37,10 +35,10 @@ fn parse_vp8_dimensions(payload: &[u8]) -> Result<(u32, u32), MediaValidationErr
 }
 
 fn parse_vp8l_dimensions(payload: &[u8]) -> Result<(u32, u32), MediaValidationError> {
-    if payload.len() < 5 || payload[0] != 0x2F {
+    let &[0x2F, b1, b2, b3, b4, ..] = payload else {
         return Err(MediaValidationError::MalformedWebp);
-    }
-    let bits = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
+    };
+    let bits = u32::from_le_bytes([b1, b2, b3, b4]);
     // Top 3 bits are the VP8L version number and must be 0.
     if (bits >> 29) != 0 {
         return Err(MediaValidationError::MalformedWebp);
@@ -59,12 +57,26 @@ where
     F: FnMut(&'a [u8], &'a [u8]),
 {
     limits.check_payload_size(bytes)?;
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+    let &[
+        b'R',
+        b'I',
+        b'F',
+        b'F',
+        s0,
+        s1,
+        s2,
+        s3,
+        b'W',
+        b'E',
+        b'B',
+        b'P',
+        ..,
+    ] = bytes
+    else {
         return Err(MediaValidationError::MalformedWebp);
-    }
-    let declared_riff_size =
-        usize::try_from(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
-            .map_err(|_| MediaValidationError::MalformedWebp)?;
+    };
+    let declared_riff_size = usize::try_from(u32::from_le_bytes([s0, s1, s2, s3]))
+        .map_err(|_| MediaValidationError::MalformedWebp)?;
     if declared_riff_size < 4 {
         return Err(MediaValidationError::MalformedWebp);
     }
@@ -83,17 +95,15 @@ where
         let header_end = offset
             .checked_add(8)
             .ok_or(MediaValidationError::MalformedWebp)?;
-        if header_end > bytes.len() {
-            return Err(MediaValidationError::MalformedWebp);
-        }
-        let fourcc = &bytes[offset..offset + 4];
-        let chunk_size = usize::try_from(u32::from_le_bytes([
-            bytes[offset + 4],
-            bytes[offset + 5],
-            bytes[offset + 6],
-            bytes[offset + 7],
-        ]))
-        .map_err(|_| MediaValidationError::MalformedWebp)?;
+        let (fourcc, size_slice) = bytes
+            .get(offset..header_end)
+            .and_then(|h| h.split_at_checked(4))
+            .ok_or(MediaValidationError::MalformedWebp)?;
+        let size_bytes: [u8; 4] = size_slice
+            .try_into()
+            .map_err(|_| MediaValidationError::MalformedWebp)?;
+        let chunk_size = usize::try_from(u32::from_le_bytes(size_bytes))
+            .map_err(|_| MediaValidationError::MalformedWebp)?;
         let padded_size = chunk_size
             .checked_add(chunk_size & 1)
             .ok_or(MediaValidationError::MalformedWebp)?;
@@ -103,11 +113,13 @@ where
         let chunk_end = header_end
             .checked_add(padded_size)
             .ok_or(MediaValidationError::MalformedWebp)?;
-        if chunk_end > bytes.len() {
-            return Err(MediaValidationError::MalformedWebp);
-        }
+        let payload = bytes
+            .get(header_end..payload_end)
+            .ok_or(MediaValidationError::MalformedWebp)?;
+        let raw_chunk = bytes
+            .get(offset..chunk_end)
+            .ok_or(MediaValidationError::MalformedWebp)?;
 
-        let payload = &bytes[header_end..payload_end];
         let chunk_dims = match fourcc {
             b"VP8X" => Some(parse_vp8x_dimensions(payload)?),
             b"VP8 " => {
@@ -127,7 +139,7 @@ where
             }
         }
 
-        on_chunk(fourcc, &bytes[offset..chunk_end]);
+        on_chunk(fourcc, raw_chunk);
         offset = chunk_end;
     }
 
@@ -167,16 +179,24 @@ pub fn strip_webp_metadata_with_limits(
         .map_err(|_| MediaValidationError::MalformedWebp)?;
 
     let mut out = Vec::with_capacity(out_len);
-    out.extend_from_slice(&bytes[0..12]);
+    out.extend_from_slice(
+        bytes
+            .get(0..12)
+            .ok_or(MediaValidationError::MalformedWebp)?,
+    );
     scan_webp_chunks(bytes, limits, |fourcc, raw_chunk| {
         if !is_webp_metadata_chunk(fourcc) {
             let start_idx = out.len();
             out.extend_from_slice(raw_chunk);
-            if fourcc == b"VP8X" {
-                out[start_idx + 8] &= !VP8X_METADATA_MASK;
+            if fourcc == b"VP8X"
+                && let Some(flags) = out.get_mut(start_idx + 8)
+            {
+                *flags &= !VP8X_METADATA_MASK;
             }
         }
     })?;
-    out[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
+    out.get_mut(4..8)
+        .ok_or(MediaValidationError::MalformedWebp)?
+        .copy_from_slice(&new_riff_size.to_le_bytes());
     Ok(out)
 }

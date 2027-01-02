@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use level_06_web_security::auth::{AccountPresence, LoginRateLimiter, RateLimitError};

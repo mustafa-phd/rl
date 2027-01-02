@@ -2,8 +2,9 @@
 
 #[inline]
 fn starts_with_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.len() >= needle_lower.len()
-        && haystack[..needle_lower.len()].eq_ignore_ascii_case(needle_lower)
+    haystack
+        .get(..needle_lower.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(needle_lower))
 }
 
 /// Heuristic single-pass, zero-allocation scan for embedded HTML/SVG/XML tags,
@@ -39,38 +40,40 @@ pub fn contains_html_polyglot(bytes: &[u8]) -> bool {
     ];
 
     let mut seen_lt = false;
-    for i in 0..bytes.len() {
-        let b = bytes[i];
+    for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'<' => {
                 seen_lt = true;
-                let tail = &bytes[i..];
-                if LT_NEEDLES
-                    .iter()
-                    .any(|needle| starts_with_ascii_case_insensitive(tail, needle))
+                if let Some(tail) = bytes.get(i..)
+                    && LT_NEEDLES
+                        .iter()
+                        .any(|needle| starts_with_ascii_case_insensitive(tail, needle))
                 {
                     return true;
                 }
             }
             b'j' | b'J' => {
-                if starts_with_ascii_case_insensitive(&bytes[i..], b"javascript:") {
+                if bytes
+                    .get(i..)
+                    .is_some_and(|tail| starts_with_ascii_case_insensitive(tail, b"javascript:"))
+                {
                     return true;
                 }
             }
             _ if seen_lt
                 && (b.is_ascii_whitespace() || matches!(b, b'/' | b'"' | b'\''))
-                && i + 4 < bytes.len()
-                && bytes[i + 1].eq_ignore_ascii_case(&b'o')
-                && bytes[i + 2].eq_ignore_ascii_case(&b'n') =>
+                && bytes
+                    .get(i + 1..i + 3)
+                    .is_some_and(|pair| pair.eq_ignore_ascii_case(b"on")) =>
             {
                 let mut j = i + 3;
                 let mut alpha_len = 0usize;
-                while j < bytes.len() && bytes[j].is_ascii_alphabetic() && alpha_len < 32 {
+                while bytes.get(j).is_some_and(u8::is_ascii_alphabetic) && alpha_len < 32 {
                     j += 1;
                     alpha_len += 1;
                 }
                 if alpha_len >= 2 {
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
                         j += 1;
                     }
                     if bytes.get(j) == Some(&b'=') {

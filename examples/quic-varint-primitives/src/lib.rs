@@ -37,7 +37,7 @@ pub struct EncodedQuicVarint {
 impl EncodedQuicVarint {
     /// يعيد شريحة البايتات الفعالة (بطول 1 أو 2 أو 4 أو 8 بايتات).
     pub fn as_slice(&self) -> &[u8] {
-        &self.buf[..usize::from(self.len)]
+        self.buf.get(..usize::from(self.len)).unwrap_or(&self.buf)
     }
 
     /// يعيد طول الترميز بالبايتات (1 أو 2 أو 4 أو 8).
@@ -107,8 +107,9 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
     let (raw, rest) = input
         .split_at_checked(width)
         .ok_or(QuicVarintError::Truncated)?;
-    let mut value = u64::from(raw[0] & 0x3F);
-    for &b in &raw[1..] {
+    let (&head, tail) = raw.split_first().ok_or(QuicVarintError::Truncated)?;
+    let mut value = u64::from(head & 0x3F);
+    for &b in tail {
         value = (value << 8) | u64::from(b);
     }
     Ok((value, rest))
@@ -117,7 +118,12 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
 /// يفك ترميز حقل نوع الإطار في QUIC (`RFC 9000 §12.4`) ويرفض الترميزات غير الدنيا بـ [`QuicVarintError::NonCanonical`].
 pub fn decode_quic_frame_type(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
     let &first = input.first().ok_or(QuicVarintError::Truncated)?;
-    let min_for_width = [0u64, 0x40, 0x4000, 0x4000_0000][usize::from(first >> 6)];
+    let min_for_width = match first >> 6 {
+        0 => 0u64,
+        1 => 0x40,
+        2 => 0x4000,
+        _ => 0x4000_0000,
+    };
     let (value, rest) = decode_quic_varint(input)?;
     if value < min_for_width {
         return Err(QuicVarintError::NonCanonical);

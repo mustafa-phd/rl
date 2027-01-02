@@ -1,3 +1,4 @@
+#![cfg(test)]
 use ttl_store::{
     BoundedTtlStore, CapacityExceeded, FutureDeadline, OverflowPolicy, TtlEntry, TtlEntryRef,
 };

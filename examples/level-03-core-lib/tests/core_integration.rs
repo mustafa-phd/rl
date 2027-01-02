@@ -1,5 +1,6 @@
 //! اختبارات تكامل تختبر الواجهة العامة (`pub`) لـ `level-03-core-lib` كمستهلك خارجي.
 
+#![cfg(test)]
 mod common;
 
 use std::io::{BufReader, BufWriter};

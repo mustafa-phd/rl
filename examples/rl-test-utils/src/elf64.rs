@@ -32,7 +32,9 @@ pub fn put_u16_endian(buf: &mut [u8], off: usize, v: u16, is_le: bool) {
     } else {
         v.to_be_bytes()
     };
-    buf[off..off + 2].copy_from_slice(&b);
+    if let Some(dst) = off.checked_add(2).and_then(|end| buf.get_mut(off..end)) {
+        dst.copy_from_slice(&b);
+    }
 }
 
 /// يكتب قيمة `u32` عند الإزاحة `off` بالترتيب البايتي المحدَّد (`is_le`).
@@ -42,7 +44,9 @@ pub fn put_u32_endian(buf: &mut [u8], off: usize, v: u32, is_le: bool) {
     } else {
         v.to_be_bytes()
     };
-    buf[off..off + 4].copy_from_slice(&b);
+    if let Some(dst) = off.checked_add(4).and_then(|end| buf.get_mut(off..end)) {
+        dst.copy_from_slice(&b);
+    }
 }
 
 /// يكتب قيمة `u64` عند الإزاحة `off` بالترتيب البايتي المحدَّد (`is_le`).
@@ -52,7 +56,9 @@ pub fn put_u64_endian(buf: &mut [u8], off: usize, v: u64, is_le: bool) {
     } else {
         v.to_be_bytes()
     };
-    buf[off..off + 8].copy_from_slice(&b);
+    if let Some(dst) = off.checked_add(8).and_then(|end| buf.get_mut(off..end)) {
+        dst.copy_from_slice(&b);
+    }
 }
 
 /// مواصفات مدخل ترويسة برنامج `ELF64` (`Elf64_Phdr`) لاختبارات المحلّل.
@@ -87,10 +93,10 @@ pub fn write_le_phdr(buf: &mut [u8], idx: usize, spec: Elf64PhdrSpec) {
 /// يبني صورة `ELF64` بترتيب Little-Endian (`ET_DYN` / `x86_64`) مع `e_phoff = 64` و`e_phnum = phnum`.
 pub fn build_le_elf64(phnum: u16, total_len: usize) -> Vec<u8> {
     let mut elf = vec![0u8; total_len];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; // ELFCLASS64
-    elf[5] = 1; // Little-Endian
-    elf[6] = 1; // EI_VERSION
+    if let Some(hdr) = elf.get_mut(..7) {
+        // Magic + ELFCLASS64 (2) + Little-Endian (1) + EI_VERSION (1)
+        hdr.copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1]);
+    }
     put_u16_endian(&mut elf, 16, 3, true); // ET_DYN
     put_u16_endian(&mut elf, 18, 0x3E, true); // x86_64
     put_u32_endian(&mut elf, 20, 1, true); // e_version = EV_CURRENT
@@ -121,10 +127,10 @@ pub fn build_xindex_elf(
     total_len: usize,
 ) -> Vec<u8> {
     let mut elf = vec![0u8; total_len];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; // ELFCLASS64
-    elf[5] = if is_le { 1 } else { 2 };
-    elf[6] = 1; // EI_VERSION
+    if let Some(hdr) = elf.get_mut(..7) {
+        // Magic + ELFCLASS64 (2) + endianness + EI_VERSION (1)
+        hdr.copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, if is_le { 1 } else { 2 }, 1]);
+    }
     put_u16_endian(&mut elf, 16, 3, is_le); // ET_DYN
     put_u16_endian(&mut elf, 18, 0x3E, is_le); // x86_64
     put_u32_endian(&mut elf, 20, 1, is_le); // e_version = EV_CURRENT
@@ -149,10 +155,9 @@ pub fn build_xindex_elf(
 /// وتكتب ترويسات البرنامج المُمرَّرة بدءًا من الإزاحة `64`.
 pub fn build_pn_xnum_elf(is_le: bool, phdrs: &[Elf64PhdrSpec]) -> Vec<u8> {
     let mut elf = vec![0u8; 0x3000];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2;
-    elf[5] = if is_le { 1 } else { 2 };
-    elf[6] = 1;
+    if let Some(hdr) = elf.get_mut(..7) {
+        hdr.copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, if is_le { 1 } else { 2 }, 1]);
+    }
     put_u16_endian(&mut elf, 16, 3, is_le);
     put_u16_endian(&mut elf, 18, if is_le { 0x3E } else { 0x16 }, is_le);
     put_u32_endian(&mut elf, 20, 1, is_le);
