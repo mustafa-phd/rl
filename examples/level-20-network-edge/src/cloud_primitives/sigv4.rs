@@ -11,6 +11,10 @@ use std::marker::PhantomData;
 
 /// الحد الأقصى القياسي لمدة صلاحية رابط `AWS S3` مسبق التوقيع (7 أيام = `604_800` ثانية).
 pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;
+/// الحد الأقصى لعدد الترويسات الموقّعة في طلب `SigV4`.
+pub const MAX_SIGNED_HEADERS: usize = 64;
+/// الحد الأقصى لإجمالي بايتات الترويسات الموقّعة المطبَّعة (شاملًا فواصل `;`).
+pub const MAX_SIGNED_HEADERS_BYTES: usize = 4_096;
 const MAX_STACK_SIGNED_HEADERS: usize = 16;
 
 mod sealed {
@@ -328,39 +332,38 @@ pub fn canonicalize_signed_headers_into<'a>(
 }
 
 fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitivesError> {
-    if headers.is_empty() {
+    if headers.is_empty() || headers.len() > MAX_SIGNED_HEADERS {
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
-    if headers.len() <= MAX_STACK_SIGNED_HEADERS {
-        let mut stack_headers = [""; MAX_STACK_SIGNED_HEADERS];
-        let unique = validate_and_dedup_header_slices(headers, &mut stack_headers)?;
-        let total_len: usize = stack_headers[..unique]
-            .iter()
-            .map(|h| h.len())
-            .sum::<usize>()
-            + unique.saturating_sub(1);
-        let mut out = String::with_capacity(total_len);
-        for (idx, header) in stack_headers[..unique].iter().enumerate() {
-            if idx > 0 {
-                out.push(';');
-            }
-            out.extend(header.chars().map(|ch| ch.to_ascii_lowercase()));
+    let mut stack_headers = [""; MAX_SIGNED_HEADERS];
+    let mut raw_bytes = 0usize;
+    for (idx, &header) in headers.iter().enumerate() {
+        let trimmed = validate_sigv4_header_name(header)?;
+        raw_bytes = raw_bytes
+            .checked_add(trimmed.len())
+            .and_then(|bytes| bytes.checked_add(usize::from(idx > 0)))
+            .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
+        if raw_bytes > MAX_SIGNED_HEADERS_BYTES {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
-        return Ok(out);
+        stack_headers[idx] = trimmed;
     }
-
-    for &header in headers {
-        let _ = validate_sigv4_header_name(header)?;
+    let slice = &mut stack_headers[..headers.len()];
+    slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
+    let mut unique = 0usize;
+    for idx in 0..slice.len() {
+        if unique == 0 || !slice[idx].eq_ignore_ascii_case(slice[unique - 1]) {
+            slice[unique] = slice[idx];
+            unique += 1;
+        }
     }
-    let mut slices: Vec<&str> = Vec::with_capacity(headers.len());
-    for &header in headers {
-        slices.push(header.trim());
-    }
-    slices.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
-    slices.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    let total_len: usize = slices.iter().map(|h| h.len()).sum::<usize>() + slices.len() - 1;
+    let total_len: usize = slice[..unique]
+        .iter()
+        .map(|header| header.len())
+        .sum::<usize>()
+        + unique.saturating_sub(1);
     let mut out = String::with_capacity(total_len);
-    for (idx, header) in slices.iter().enumerate() {
+    for (idx, header) in slice[..unique].iter().enumerate() {
         if idx > 0 {
             out.push(';');
         }

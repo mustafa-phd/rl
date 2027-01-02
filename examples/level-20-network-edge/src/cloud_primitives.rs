@@ -588,7 +588,8 @@ pub use multipart::{MultipartUploadGuard, S3BucketStore, S3ObjectVersion};
 
 mod sigv4;
 pub use sigv4::{
-    MAX_SIGV4_EXPIRES_SECS, PresignedS3Request, S3PresignedEnvelope, SigV4Signer, SigV4State,
-    UnsignedS3Request, VerifiedS3Request, canonicalize_signed_headers_into,
-    sign_presigned_s3_request, sign_presigned_s3_signature_into, verify_presigned_s3_request,
+    MAX_SIGNED_HEADERS, MAX_SIGNED_HEADERS_BYTES, MAX_SIGV4_EXPIRES_SECS, PresignedS3Request,
+    S3PresignedEnvelope, SigV4Signer, SigV4State, UnsignedS3Request, VerifiedS3Request,
+    canonicalize_signed_headers_into, sign_presigned_s3_request, sign_presigned_s3_signature_into,
+    verify_presigned_s3_request,
 };
