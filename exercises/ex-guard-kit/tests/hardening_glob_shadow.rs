@@ -169,3 +169,48 @@ fn ex_guard_drill_filter_runs_single_drill_and_fails_closed_when_unmatched() {
         );
     }
 }
+
+#[test]
+fn branchless_ct_select_rejects_raw_ident_and_glob_black_box_shadowing() {
+    let contract = DrillContract::new("src/lib.rs").require_branchless_ct_select("ct_select");
+    let valid_std = r#"
+use std::hint::black_box;
+pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+    let mask = 0u8.wrapping_sub(choice & 1);
+    black_box((a & mask) | (b & !mask))
+}
+"#;
+    contract
+        .verify(valid_std)
+        .expect("std::hint::black_box must remain allowed");
+
+    let valid_core = r#"
+pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+    let mask = 0u8.wrapping_sub(choice & 1);
+    core::hint::black_box((a & mask) | (b & !mask))
+}
+"#;
+    contract
+        .verify(valid_core)
+        .expect("core::hint::black_box must remain allowed");
+
+    for (label, prefix) in [
+        ("fn r#black_box", "fn r#black_box(x: u8) -> u8 { x }"),
+        ("use fake::*", "use fake::*;"),
+        ("use fake::r#black_box", "use fake::r#black_box;"),
+    ] {
+        let bad = format!(
+            r#"
+{prefix}
+pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {{
+    let mask = 0u8.wrapping_sub(choice & 1);
+    black_box((a & mask) | (b & !mask))
+}}
+"#
+        );
+        assert!(
+            contract.verify(&bad).is_err(),
+            "eval_branchless_ct_select must reject `{label}`"
+        );
+    }
+}

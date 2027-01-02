@@ -14,7 +14,10 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
-use ex_ast_core::shared::{item_attrs, last_type_ident};
+use ex_ast_core::shared::{
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs, last_type_ident,
+    path_is_ident_raw,
+};
 use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Lit, Member, Pat, Stmt, TraitItem};
 
@@ -25,9 +28,9 @@ pub(super) use ex_ast_core::shared::{line_of, unwrap_expr};
 
 pub(super) fn expr_simple_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => Some(
-            ex_ast_core::shared::ident_to_owned(&ep.path.segments[0].ident),
-        ),
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
+            Some(ident_to_owned_stripped(&ep.path.segments[0].ident))
+        }
         _ => None,
     }
 }
@@ -38,15 +41,16 @@ pub(super) fn expr_last_ident(expr: &Expr) -> Option<String> {
             .path
             .segments
             .last()
-            .map(|s| ex_ast_core::shared::ident_to_owned(&s.ident)),
+            .map(|s| ident_to_owned_stripped(&s.ident)),
         Expr::Field(ef) => match &ef.member {
-            Member::Named(id) => Some(ex_ast_core::shared::ident_to_owned(id)),
+            Member::Named(id) => Some(ident_to_owned_stripped(id)),
             Member::Unnamed(_) => None,
         },
         Expr::MethodCall(mc)
-            if ex_ast_core::shared::with_raw_ident(&mc.method, |m| {
-                matches!(m, "as_str" | "trim" | "to_string" | "to_owned" | "as_bytes")
-            }) =>
+            if ident_in_raw(
+                &mc.method,
+                &["as_str", "trim", "to_string", "to_owned", "as_bytes"],
+            ) =>
         {
             expr_last_ident(&mc.receiver)
         }
@@ -56,7 +60,7 @@ pub(super) fn expr_last_ident(expr: &Expr) -> Option<String> {
 
 pub(super) fn pat_ident(pat: &Pat) -> Option<String> {
     match pat {
-        Pat::Ident(pi) => Some(ex_ast_core::shared::ident_to_owned(&pi.ident)),
+        Pat::Ident(pi) => Some(ident_to_owned_stripped(&pi.ident)),
         Pat::Type(pt) => pat_ident(&pt.pat),
         Pat::Reference(pr) => pat_ident(&pr.pat),
         _ => None,
@@ -173,7 +177,10 @@ fn has_signer_context(parsed: &ParsedSource, skip_cfg_test: bool) -> bool {
         match item {
             Item::Impl(imp) => {
                 if let Some((_, tp, _)) = &imp.trait_
-                    && tp.segments.last().is_some_and(|s| s.ident == "Signer")
+                    && tp
+                        .segments
+                        .last()
+                        .is_some_and(|s| ident_eq_raw(&s.ident, "Signer"))
                 {
                     found = true;
                 }
@@ -212,7 +219,7 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
     match unwrap_expr(expr) {
         Expr::Path(_) => expr_simple_ident(expr).is_some_and(|id| empty_locals.contains(&id)),
         Expr::Macro(em) => {
-            if !em.mac.path.is_ident("vec") {
+            if !path_is_ident_raw(&em.mac.path, "vec") {
                 return false;
             }
             let toks = em.mac.tokens.to_string();
@@ -236,21 +243,24 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
             }
             let ty = &ep.path.segments[n - 2].ident;
             let m = &ep.path.segments[n - 1].ident;
-            if ((ty == "Vec" && (m == "new" || m == "default"))
-                || (ty == "Default" && m == "default"))
+            if ((ident_eq_raw(ty, "Vec") && ident_in_raw(m, &["new", "default"]))
+                || (ident_eq_raw(ty, "Default") && ident_eq_raw(m, "default")))
                 && call.args.is_empty()
             {
                 true
-            } else if ty == "Vec" && m == "with_capacity" && call.args.len() == 1 {
+            } else if ident_eq_raw(ty, "Vec")
+                && ident_eq_raw(m, "with_capacity")
+                && call.args.len() == 1
+            {
                 matches!(unwrap_expr(&call.args[0]), Expr::Lit(el)
                     if matches!(&el.lit, Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0)))
-            } else if ty == "Vec" && m == "from" && call.args.len() == 1 {
+            } else if ident_eq_raw(ty, "Vec") && ident_eq_raw(m, "from") && call.args.len() == 1 {
                 is_empty_slice_lit(&call.args[0])
             } else {
                 false
             }
         }
-        Expr::MethodCall(mc) if mc.method == "to_vec" && mc.args.is_empty() => {
+        Expr::MethodCall(mc) if ident_eq_raw(&mc.method, "to_vec") && mc.args.is_empty() => {
             is_empty_slice_lit(&mc.receiver)
         }
         Expr::Block(eb) => {
@@ -373,7 +383,7 @@ pub fn audit_level11_empty_signer(ctx: &crate::AuditContext<'_>) -> Vec<Security
     }
     let mut findings = Vec::new();
     walk_all_fn_bodies(&parsed.file().items, skip_cfg_test, &mut |sig, block| {
-        if !findings.is_empty() || sig.ident != "sign" {
+        if !findings.is_empty() || !ident_eq_raw(&sig.ident, "sign") {
             return;
         }
         if let Some(line) = block_returns_empty_sig(block) {

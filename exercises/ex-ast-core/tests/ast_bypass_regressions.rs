@@ -260,3 +260,48 @@ mod external_mod;
     };
     assert!(attrs_has_cfg_ident(&kani_fn.attrs, "kani"));
 }
+
+#[cfg(feature = "taint")]
+#[test]
+fn branchless_select_rejects_raw_ident_and_non_std_glob_shadowing() {
+    let valid_src = r#"
+        use std::hint::black_box;
+        use core::ops::*;
+        pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+            let mask = 0u8.r#wrapping_sub(choice & 1);
+            black_box((a & mask) | (b & !mask))
+        }
+    "#;
+    let valid = ParsedSource::parse(valid_src).expect("parse valid branchless select");
+    let body = valid
+        .unique_fn_body("lib.rs", "ct_select")
+        .expect("fn body");
+    assert!(
+        body.is_branchless_integer_select_in_source(&valid),
+        "std/core globs and raw wrapping_sub must remain valid"
+    );
+
+    for (label, prefix) in [
+        ("fn r#black_box", "fn r#black_box(x: u8) -> u8 { x }"),
+        ("use fake::*", "use fake::*;"),
+        ("use fake::r#black_box", "use fake::r#black_box;"),
+    ] {
+        let bad_src = format!(
+            r#"
+            {prefix}
+            pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {{
+                let mask = 0u8.wrapping_sub(choice & 1);
+                r#black_box((a & mask) | (b & !mask))
+            }}
+            "#
+        );
+        let parsed = ParsedSource::parse(&bad_src).expect("parse shadowed branchless select");
+        let body = parsed
+            .unique_fn_body("lib.rs", "ct_select")
+            .expect("fn body");
+        assert!(
+            !body.is_branchless_integer_select_in_source(&parsed),
+            "branchless select must reject `{label}`"
+        );
+    }
+}

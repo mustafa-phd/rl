@@ -2,11 +2,13 @@
 //! (`symbol_index`، `cfg_test_spans`، و`level_hygiene`).
 
 use ex_guard_audit::{
-    AuditContext, ParsedSource, VerifierAuditKind, audit_blocking_in_async, audit_foreign_mod_ffi,
-    audit_guard_hygiene_extra, audit_hardcoded_past_and_router, audit_level_hygiene,
-    audit_missing_safety_docs_for_parsed, audit_parsed_verifiers, audit_primitive_policy_enums,
-    audit_safety_comments_for_parsed, audit_ttl_and_cookie_extra, extract_symbol_index,
-    inspect_exercise_ast,
+    AuditContext, ParsedSource, VerifierAuditKind, audit_blocking_in_async,
+    audit_discarded_audit_log, audit_foreign_mod_ffi, audit_guard_hygiene_extra,
+    audit_hardcoded_past_and_router, audit_level_hygiene, audit_level11_empty_signer,
+    audit_missing_safety_docs_for_parsed, audit_monotonic_replay, audit_no_raw_ident_attr_bypasses,
+    audit_non_clone_secret, audit_parsed_verifiers, audit_primitive_policy_enums,
+    audit_safety_comments_for_parsed, audit_ttl_and_cookie_extra, audit_ttl_store_hygiene,
+    extract_symbol_index, inspect_exercise_ast,
 };
 
 #[test]
@@ -327,5 +329,235 @@ pub fn build_app() {
             .iter()
             .any(|f| f.kind == "hand_rolled_expiry_heap"),
         "r#BinaryHeap in expiry_heap field must be caught: {ttl_findings:?}"
+    );
+}
+
+#[test]
+fn body_scan_catches_raw_eq_ne_and_macro_wrapped_secret_cmp() {
+    for (label, body) in [
+        ("method r#eq", "self.0.r#eq(&other.0)"),
+        ("ufcs r#eq", "PartialEq::r#eq(&self.0, &other.0)"),
+        ("macro eq", "cmp_macro!(self.0 == other.0)"),
+    ] {
+        let src = format!(
+            r#"
+            pub struct SecretToken([u8; 32]);
+            impl PartialEq for SecretToken {{
+                fn eq(&self, other: &Self) -> bool {{
+                    {body}
+                }}
+            }}
+            "#
+        );
+        let parsed = ParsedSource::parse(&src).expect("parse secret PartialEq");
+        let findings = audit_parsed_verifiers(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == VerifierAuditKind::ForbiddenSecretTraitImpl),
+            "{label} must be flagged by body_scan: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn level11_empty_signer_and_monotonic_body_normalize_raw_idents() {
+    for (label, signer_src) in [
+        (
+            "fn r#sign + r#Vec::r#new",
+            r#"
+            impl r#Signer for StubSigner {
+                fn r#sign(&self, _msg: &[u8]) -> Result<Vec<u8>, ()> {
+                    Ok(r#Vec::r#new())
+                }
+            }
+            "#,
+        ),
+        (
+            "b\"\".r#to_vec()",
+            r#"
+            impl r#Signer for StubSigner {
+                fn r#sign(&self, _msg: &[u8]) -> Result<Vec<u8>, ()> {
+                    Ok(b"".r#to_vec())
+                }
+            }
+            "#,
+        ),
+        (
+            "r#vec![]",
+            r#"
+            impl r#Signer for StubSigner {
+                fn r#sign(&self, _msg: &[u8]) -> Result<Vec<u8>, ()> {
+                    Ok(r#vec![])
+                }
+            }
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse(signer_src).expect("parse raw-ident signer");
+        let findings = audit_level11_empty_signer(&AuditContext::new(&parsed));
+        assert!(
+            findings.iter().any(|f| f.kind == "empty_signer_stub"),
+            "{label} must be flagged by audit_level11_empty_signer: {findings:?}"
+        );
+    }
+
+    for (label, expr) in [
+        ("method r#saturating_add", "now.r#saturating_add(ttl)"),
+        (
+            "ufcs u64::r#saturating_add",
+            "u64::r#saturating_add(now, ttl)",
+        ),
+    ] {
+        let mono_src = format!(
+            r#"
+            pub struct SessionStore {{
+                watermark: MonotonicWatermark,
+            }}
+            impl SessionStore {{
+                pub fn insert(&mut self, ts: u64, ttl: u64) -> u64 {{
+                    let now = self.watermark.observe(ts);
+                    let expires_at = {expr};
+                    expires_at
+                }}
+            }}
+            "#
+        );
+        let parsed = ParsedSource::parse(&mono_src).expect("parse monotonic body");
+        let findings = audit_monotonic_replay(&AuditContext::new(&parsed));
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.kind == "missing_saturating_deadline"),
+            "{label} must be recognized as saturating deadline: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn audit_log_non_clone_secret_and_ttl_hygiene_normalize_raw_idents() {
+    let audit_log_src = r#"
+        pub fn handle(store: &mut Store) {
+            let _ = store.r#append_audit_log("a");
+            r#drop(store.r#append_audit_log("b"));
+            store.r#append_audit_log("c").r#ok();
+            if store.r#append_audit_log("d").r#is_ok() {}
+            if store.r#append_audit_log("e").r#is_err() {}
+        }
+    "#;
+    let parsed_log = ParsedSource::parse(audit_log_src).expect("parse audit log");
+    let log_findings = audit_discarded_audit_log(&AuditContext::new(&parsed_log));
+    assert_eq!(
+        log_findings.len(),
+        5,
+        "all 5 raw-ident audit-log discard forms must be flagged: {log_findings:?}"
+    );
+
+    let clone_src = r#"
+        use std::sync::Arc;
+        #[derive(ZeroizeOnDrop)]
+        pub struct WrappedKey(Arc<[u8; 32]>);
+        impl Clone for WrappedKey {
+            fn clone(&self) -> Self {
+                let _ = Arc::clone(&self.0);
+                Self(self.0.r#clone())
+            }
+        }
+    "#;
+    let parsed_clone = ParsedSource::parse(clone_src).expect("parse non-clone secret");
+    let clone_findings = audit_non_clone_secret(&AuditContext::new(&parsed_clone));
+    assert!(
+        clone_findings.iter().any(|f| f.kind == "non_clone_secret"),
+        "self.0.r#clone() in manual Clone must be flagged: {clone_findings:?}"
+    );
+
+    for (label, use_stmt) in [
+        ("glob ttl_store::*", "use ttl_store::*;"),
+        ("raw r#KeyedTtlStore", "use ttl_store::r#KeyedTtlStore;"),
+    ] {
+        let ttl_src = format!(
+            r#"
+            {use_stmt}
+            pub struct Cache {{
+                pub store: KeyedTtlStore<String, u64>,
+            }}
+            "#
+        );
+        let parsed_ttl = ParsedSource::parse(&ttl_src).expect("parse ttl consumer");
+        let ttl_findings = audit_ttl_store_hygiene(&AuditContext::new(&parsed_ttl));
+        assert!(
+            ttl_findings.iter().any(|f| f.kind == "ttl_store_pub_field"),
+            "{label} must be detected as TTL consumer: {ttl_findings:?}"
+        );
+    }
+}
+
+#[test]
+fn generalized_self_audit_passes_all_three_crates_and_catches_regressions() {
+    fn collect_rs(
+        dir: &std::path::Path,
+        base: &std::path::Path,
+        out: &mut Vec<(String, ParsedSource)>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs(&p, base, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let src = std::fs::read_to_string(&p).expect("read rs file");
+                let parsed = ParsedSource::parse_preserving_tests(&src).expect("parse rs file");
+                out.push((rel, parsed));
+            }
+        }
+    }
+
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exercises = manifest.parent().expect("exercises dir");
+    for krate in ["ex-ast-core", "ex-guard-kit", "ex-guard-audit"] {
+        let src_dir = exercises.join(krate).join("src");
+        let mut owned = Vec::new();
+        collect_rs(&src_dir, &src_dir, &mut owned);
+        let refs: Vec<(&str, &ParsedSource)> = owned.iter().map(|(r, p)| (r.as_str(), p)).collect();
+        let findings = audit_no_raw_ident_attr_bypasses(&refs);
+        assert!(
+            findings.is_empty(),
+            "{krate}/src must have zero raw-ident/glob findings: {findings:?}"
+        );
+    }
+
+    let bad = ParsedSource::parse_preserving_tests(
+        r#"
+        fn bad(s: &syn::PathSegment, mc: &syn::ExprMethodCall, r: &syn::UseRename, t: &syn::UseTree) -> bool {
+            let _ = s.ident == "Signer" || mc.method == "clone" || r.rename == "KeyedTtlStore" || s.ident == "self" || r.rename == "_";
+            let _ = mc.receiver.is_ident("vec");
+            match t { syn::UseTree::Glob(_) => false, _ => true }
+        }
+        "#,
+    )
+    .expect("parse synthetic bad");
+    let synth = audit_no_raw_ident_attr_bypasses(&[("security_audit/synthetic.rs", &bad)]);
+    assert_eq!(
+        synth
+            .iter()
+            .filter(|f| f.kind == "raw_ident_attr_bypass")
+            .count(),
+        4,
+        "expected 4 raw-ident findings (keywords exempted): {synth:?}"
+    );
+    assert_eq!(
+        synth
+            .iter()
+            .filter(|f| f.kind == "fail_open_use_tree_glob")
+            .count(),
+        1,
+        "expected 1 fail_open_use_tree_glob finding: {synth:?}"
     );
 }

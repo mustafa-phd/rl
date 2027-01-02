@@ -185,7 +185,9 @@ pub(crate) fn eval_branchless_ct_select(
     label: &str,
     fn_name: &str,
 ) -> Result<(), String> {
+    check_black_box_shadowing(parsed, label)?;
     let body = parsed.unique_fn_body(label, fn_name)?;
+    check_fn_local_shadowing(&body, fn_name, &["black_box"])?;
     if body.has_unsafe_block()
         || body.has_branch()
         || !body.is_branchless_integer_select_in_source(parsed)

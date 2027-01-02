@@ -112,13 +112,7 @@ impl SecretBodyScan<'_> {
                     WalkAction::Continue
                 }
             }
-            AstEvent::Macro(_) => {
-                if matches!(self.mode, ScanMode::DebugRead(_)) {
-                    WalkAction::Continue
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
+            AstEvent::Macro(_) => WalkAction::Continue,
             AstEvent::Expr(expr) => {
                 if let ScanMode::ShortCircuitCmp(params, tainted) = &self.mode {
                     let has = |e: &Expr| expr_references_secret(e, self.info, params, tainted);
@@ -126,11 +120,11 @@ impl SecretBodyScan<'_> {
                         Expr::Binary(eb) if matches!(eb.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
                             has(&eb.left) || has(&eb.right)
                         }
-                        Expr::MethodCall(mc) if mc.method == "eq" || mc.method == "ne" => {
+                        Expr::MethodCall(mc) if ident_in_raw(&mc.method, &["eq", "ne"]) => {
                             has(&mc.receiver) || mc.args.iter().any(has)
                         }
                         Expr::Call(ec) => {
-                            matches!(unwrap_expr(&ec.func), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "eq" || s.ident == "ne"))
+                            matches!(unwrap_expr(&ec.func), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| ident_in_raw(&s.ident, &["eq", "ne"])))
                                 && ec.args.iter().any(has)
                         }
                         _ => false,

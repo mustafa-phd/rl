@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use ex_ast_core::ast::attrs::{attrs_derive_line_with_polarity, attrs_have_derive_with_polarity};
 use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
-use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident};
+use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, last_type_ident};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Expr, ExprCall, ExprMethodCall, Fields, Item, ItemImpl, Type};
@@ -140,7 +140,7 @@ fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
 
     impl<'ast> Visit<'ast> for ArcCloneFinder {
         fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-            if node.method == "clone" {
+            if ident_eq_raw(&node.method, "clone") {
                 self.saw_non_arc_clone = true;
             }
             visit::visit_expr_method_call(self, node);
