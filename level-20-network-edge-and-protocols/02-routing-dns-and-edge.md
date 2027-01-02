@@ -67,7 +67,9 @@ println!("alpha_wins={alpha_wins} incomplete_worst={}", Origin::Incomplete > Ori
 **لماذا يفوز `route_alpha` رغم ارتفاع `MED` لديه؟**
 يلزم معيار `RFC 4271` بترتيب كواسر التعادل بصرامة: نوع المصدر (`Igp < Egp < Incomplete`) يُحسم أولًا، ولا يُقارن `med` أصلًا إلا بين مسارين قادمين من النظام المستقل المجاور نفسه (`neighbor_asn`) لأن كل شبكة تضبط مقياسها الداخلي وفق معاييرها الخاصة.
 
-وفي المسار الساخن لاختيار المسارات، يفهرس [`RoaTable`](../examples/level-20-network-edge/src/routing_dns_edge.rs) سجلات `RoaRecord` مسبقًا حسب طول البادئة (`0..=32`) بحيث تعمل `RoaTable::validate` و`select_best_bgp_path_with_table` بزمن `O(32 * log R)` وبصفر تخصيص على الكومة بدل المسح التربيعي `O(C * R)`.
+وفي المسار الساخن لاختيار المسارات، يفهرس [`RoaTable`](../examples/level-20-network-edge/src/routing_dns_edge.rs) سجلات `RoaRecord` مسبقًا حسب طول البادئة (`0..=32`)، فتتحقق `RoaTable::validate` من كل مسار بزمن `O(32 * log R)` وبصفر تخصيص على الكومة.
+
+أما `select_best_bgp_path_with_table` فتمرّ على المسارات المرشّحة `C` بزمن `O(C * log R)` بدل المسح التربيعي `O(C * R)`، وتُبقي تتبّع الأنظمة المستقلة المجاورة على المكدس بصفر تخصيص حتى 64 نظامًا مستقلًا مجاورًا مميّزًا (`STACK_CAP = 64`)، ثم تنتقل إلى `BTreeMap` على الكومة إذا تجاوز العدد 64.
 
 كما يطبّق التنفيذ المرجعي `BgpOrigin` في [`examples/level-20-network-edge/src/routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) هذا الترتيب الكامل دون تسامح.
 
