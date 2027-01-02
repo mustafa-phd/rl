@@ -337,6 +337,15 @@ pub trait AstTraversalKernel<'ast> {
                     self.visit_expr(rest, ctx);
                 }
             }
+            Expr::Continue(_)
+            | Expr::Infer(_)
+            | Expr::Lit(_)
+            | Expr::Path(_)
+            | Expr::Return(syn::ExprReturn { expr: None, .. })
+            | Expr::Break(syn::ExprBreak { expr: None, .. })
+            | Expr::Yield(syn::ExprYield { expr: None, .. })
+            | Expr::Verbatim(_) => {}
+            // `syn::Expr` is `#[non_exhaustive]`; all compound variants are matched above.
             _ => {}
         }
     }
@@ -408,6 +417,47 @@ macro_rules! impl_kernel_adapter {
             #[inline]
             fn visit_expr(&mut self, expr: &'ast syn::Expr, ctx: Self::Ctx) {
                 self.0.visit_expr(expr, ctx);
+            }
+
+            #[inline]
+            fn visit_macro(&mut self, mac: &'ast syn::Macro, ctx: Self::Ctx) {
+                self.0.visit_macro(mac, ctx);
+            }
+        }
+    };
+    (
+        with_items;
+        ($($lt:lifetime),+ ; $w:ident) for $ty:ty
+        where $($where_clause:tt)*
+    ) => {
+        impl<$($lt),+, $w> $crate::ast::walker::AstTraversalKernel<'ast> for $ty
+        where $($where_clause)*
+        {
+            type Ctx = $w::Ctx;
+
+            #[inline]
+            fn should_stop(&self) -> bool {
+                self.0.should_stop()
+            }
+
+            #[inline]
+            fn visit_block(&mut self, block: &'ast syn::Block, ctx: Self::Ctx) {
+                self.0.visit_block(block, ctx);
+            }
+
+            #[inline]
+            fn visit_stmt(&mut self, stmt: &'ast syn::Stmt, ctx: Self::Ctx, is_tail: bool) {
+                self.0.visit_stmt(stmt, ctx, is_tail);
+            }
+
+            #[inline]
+            fn visit_expr(&mut self, expr: &'ast syn::Expr, ctx: Self::Ctx) {
+                self.0.visit_expr(expr, ctx);
+            }
+
+            #[inline]
+            fn visit_item(&mut self, item: &'ast syn::Item, ctx: Self::Ctx) {
+                self.0.visit_item(item, ctx);
             }
 
             #[inline]

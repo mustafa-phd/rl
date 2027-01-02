@@ -5,15 +5,17 @@
 //! `current_term` cannot silently clamp or wrap at `u64::MAX` via
 //! `saturating_add` or `wrapping_add` in production code.
 
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_block_prunable, walk_expr_prod_prunable,
-    walk_expr_prunable,
+use ex_ast_core::ast::item_walker::normalize_method_or_ufcs_call;
+use ex_ast_core::ast::{
+    ItemWalkOptions, LexicalScopeStack, MacroExpandConfig, MacroExpandingWalker, MacroIndex,
+    ParsedSource, collect_pat_idents, walk_expanded_items, with_owner_scope,
 };
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_in_raw, ident_to_owned_stripped, item_attrs, line_of,
-    unwrap_expr,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    unwrap_expr, with_stripped_ident,
 };
-use syn::{Block, Expr, ImplItem, Item, Member, TraitItem};
+use syn::spanned::Spanned;
+use syn::{BinOp, Expr, ImplItem, Item, Macro, Member, Stmt, TraitItem};
 
 use crate::security_audit::{FindingSink, SecurityAuditFinding};
 use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
@@ -28,143 +30,271 @@ const MONOTONIC_COUNTER_FIELDS: &[&str] = &[
     "current_term",
 ];
 
-const FORBIDDEN_ADD_METHODS: &[&str] = &["saturating_add", "wrapping_add"];
+const FORBIDDEN_ADD_METHODS: &[&str] = &[
+    "saturating_add",
+    "wrapping_add",
+    "overflowing_add",
+    "unchecked_add",
+    "saturating_add_signed",
+    "wrapping_add_signed",
+    "overflowing_add_signed",
+];
 
-fn counter_field_name(expr: &Expr) -> Option<String> {
-    match unwrap_expr(expr) {
-        Expr::Field(ef) => match &ef.member {
-            Member::Named(id) if ident_in_raw(id, MONOTONIC_COUNTER_FIELDS) => {
-                Some(ident_to_owned_stripped(id))
+#[derive(Clone, Copy)]
+enum CounterTrack {
+    Alias(&'static str),
+    UncheckedAdd(&'static str),
+}
+
+fn match_monotonic_field_ident(id: &syn::Ident) -> Option<&'static str> {
+    MONOTONIC_COUNTER_FIELDS
+        .iter()
+        .copied()
+        .find(|&field| ident_eq_raw(id, field))
+}
+
+struct CounterGuardWalker<'idx, 'a> {
+    skip_cfg_test: bool,
+    macro_index: &'idx MacroIndex,
+    macro_depth: usize,
+    aliases: LexicalScopeStack<Option<CounterTrack>>,
+    sink: FindingSink<'a>,
+}
+
+impl CounterGuardWalker<'_, '_> {
+    fn counter_field_name(&self, expr: &Expr) -> Option<&'static str> {
+        match unwrap_expr(expr) {
+            Expr::Field(ef) => match &ef.member {
+                Member::Named(id) => match_monotonic_field_ident(id),
+                Member::Unnamed(_) => None,
+            },
+            Expr::Path(ep) if ep.qself.is_none() => {
+                let id = ep.path.get_ident()?;
+                if let Some(tracked) = with_stripped_ident(id, |name| self.aliases.lookup_str(name))
+                {
+                    return match tracked {
+                        Some(CounterTrack::Alias(counter)) => Some(counter),
+                        Some(CounterTrack::UncheckedAdd(_)) | None => None,
+                    };
+                }
+                match_monotonic_field_ident(id)
             }
             _ => None,
-        },
-        Expr::Path(ep) if ep.qself.is_none() => {
-            let id = ep.path.get_ident()?;
-            if ident_in_raw(id, MONOTONIC_COUNTER_FIELDS) {
-                Some(ident_to_owned_stripped(id))
-            } else {
-                None
-            }
         }
-        _ => None,
     }
-}
 
-fn check_event(ev: &AstEvent<'_>, sink: &mut FindingSink<'_>) -> WalkAction {
-    match *ev {
-        AstEvent::Expr(Expr::MethodCall(mc)) => {
-            if ident_in_raw(&mc.method, FORBIDDEN_ADD_METHODS)
-                && let Some(counter) = counter_field_name(&mc.receiver)
-            {
-                let method = ident_to_owned_stripped(&mc.method);
-                let detail = format!(
-                    "forbidden `{method}` on monotonic counter `{counter}`; use `CheckedMonotonicCounter` or checked arithmetic that fails closed at `u64::MAX`"
-                );
-                sink.push(
-                    "forbidden_monotonic_counter_add",
-                    line_of(mc.method.span()),
-                    counter,
-                    detail,
-                );
-            }
+    fn expr_is_unchecked_counter_add(&self, expr: &Expr) -> Option<&'static str> {
+        let Expr::Binary(eb) = unwrap_expr(expr) else {
+            return None;
+        };
+        if !matches!(eb.op, BinOp::Add(_)) {
+            return None;
         }
-        AstEvent::Expr(Expr::Call(ec)) => {
-            if let Expr::Path(ep) = unwrap_expr(&ec.func)
-                && let Some(last) = ep.path.segments.last()
-                && ident_in_raw(&last.ident, FORBIDDEN_ADD_METHODS)
-                && ec.args.len() == 2
-                && let Some(first_arg) = ec.args.first()
-                && let Some(counter) = counter_field_name(first_arg)
-            {
-                let method = ident_to_owned_stripped(&last.ident);
-                let detail = format!(
-                    "forbidden `{method}` on monotonic counter `{counter}`; use `CheckedMonotonicCounter` or checked arithmetic that fails closed at `u64::MAX`"
-                );
-                sink.push(
-                    "forbidden_monotonic_counter_add",
-                    line_of(last.ident.span()),
-                    counter,
-                    detail,
-                );
-            }
+        self.counter_field_name(&eb.left)
+            .or_else(|| self.counter_field_name(&eb.right))
+    }
+
+    fn expr_is_tracked_unchecked_add(&self, expr: &Expr) -> Option<&'static str> {
+        let Expr::Path(ep) = unwrap_expr(expr) else {
+            return None;
+        };
+        if ep.qself.is_some() {
+            return None;
         }
-        _ => {}
+        let id = ep.path.get_ident()?;
+        with_stripped_ident(id, |name| match self.aliases.lookup_str(name).flatten() {
+            Some(CounterTrack::UncheckedAdd(counter)) => Some(counter),
+            _ => None,
+        })
     }
-    WalkAction::Continue
-}
 
-fn scan_block(block: &Block, skip_cfg_test: bool, sink: &mut FindingSink<'_>) {
-    if skip_cfg_test {
-        let _ = walk_block_prod_prunable(block, false, |ev, _| check_event(&ev, sink));
-    } else {
-        let _ = walk_block_prunable(block, false, |ev, _| check_event(&ev, sink));
+    fn emit_forbidden(&mut self, line: usize, counter: &'static str, op_label: &str) {
+        let detail = format!(
+            "forbidden `{op_label}` on monotonic counter `{counter}`; use `CheckedMonotonicCounter` or checked arithmetic that fails closed at `u64::MAX`"
+        );
+        self.sink
+            .push("forbidden_monotonic_counter_add", line, counter, detail);
     }
-}
 
-fn scan_expr(expr: &Expr, skip_cfg_test: bool, sink: &mut FindingSink<'_>) {
-    if skip_cfg_test {
-        let _ = walk_expr_prod_prunable(expr, false, |ev, _| check_event(&ev, sink));
-    } else {
-        let _ = walk_expr_prunable(expr, false, |ev, _| check_event(&ev, sink));
-    }
-}
-
-fn scan_item_non_recursive(item: &Item, skip_cfg_test: bool, sink: &mut FindingSink<'_>) {
-    if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
-        return;
-    }
-    match item {
-        Item::Fn(f) => scan_block(&f.block, skip_cfg_test, sink),
-        Item::Impl(imp) => {
-            for member in &imp.items {
-                if let ImplItem::Fn(f) = member
-                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs))
-                {
-                    scan_block(&f.block, skip_cfg_test, sink);
+    fn scan_item_non_recursive(&mut self, item: &Item) {
+        if self.skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
+            return;
+        }
+        match item {
+            Item::Fn(f) => self.walk_block(&f.block, ()),
+            Item::Impl(imp) => {
+                for member in &imp.items {
+                    match member {
+                        ImplItem::Fn(f)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs)) =>
+                        {
+                            self.walk_block(&f.block, ());
+                        }
+                        ImplItem::Const(c)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&c.attrs)) =>
+                        {
+                            self.walk_expr(&c.expr, ());
+                        }
+                        ImplItem::Macro(m)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs)) =>
+                        {
+                            self.visit_macro(&m.mac, ());
+                        }
+                        _ => {}
+                    }
                 }
             }
-        }
-        Item::Trait(tr) => {
-            for member in &tr.items {
-                if let TraitItem::Fn(f) = member
-                    && let Some(blk) = &f.default
-                    && !(skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs))
-                {
-                    scan_block(blk, skip_cfg_test, sink);
+            Item::Trait(tr) => {
+                for member in &tr.items {
+                    match member {
+                        TraitItem::Fn(f)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs)) =>
+                        {
+                            if let Some(blk) = &f.default {
+                                self.walk_block(blk, ());
+                            }
+                        }
+                        TraitItem::Const(c)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&c.attrs)) =>
+                        {
+                            if let Some((_, expr)) = &c.default {
+                                self.walk_expr(expr, ());
+                            }
+                        }
+                        TraitItem::Macro(m)
+                            if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&m.attrs)) =>
+                        {
+                            self.visit_macro(&m.mac, ());
+                        }
+                        _ => {}
+                    }
                 }
             }
+            Item::Const(c) => self.walk_expr(&c.expr, ()),
+            Item::Static(s) => self.walk_expr(&s.expr, ()),
+            Item::Macro(m) => self.visit_macro(&m.mac, ()),
+            _ => {}
         }
-        Item::Const(c) => scan_expr(&c.expr, skip_cfg_test, sink),
-        Item::Static(s) => scan_expr(&s.expr, skip_cfg_test, sink),
-        _ => {}
     }
 }
 
-fn scan_item(item: &Item, skip_cfg_test: bool, sink: &mut FindingSink<'_>) {
-    if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
-        return;
+impl<'idx> MacroExpandingWalker<'idx> for CounterGuardWalker<'idx, '_> {
+    type Ctx = ();
+
+    fn macro_index(&self) -> Option<&'idx MacroIndex> {
+        Some(self.macro_index)
     }
-    if let Item::Mod(m) = item {
-        if let Some((_, items)) = &m.content {
-            for sub in items {
-                scan_item(sub, skip_cfg_test, sink);
+
+    fn macro_expand_config(&self) -> MacroExpandConfig {
+        MacroExpandConfig::default()
+    }
+
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn with_lexical_scope(&mut self, f: impl FnOnce(&mut Self)) {
+        with_owner_scope(self, |w| &mut w.aliases, f);
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
+        match stmt {
+            Stmt::Local(loc) => {
+                if self.skip_cfg_test && attrs_is_skipped_in_prod(&loc.attrs) {
+                    return;
+                }
+                if let Some(init) = &loc.init {
+                    self.visit_expr(&init.expr, ());
+                    if let Some((_, div)) = &init.diverge {
+                        self.with_lexical_scope(|this| this.visit_expr(div, ()));
+                    }
+                    let track = self
+                        .counter_field_name(&init.expr)
+                        .map(CounterTrack::Alias)
+                        .or_else(|| {
+                            self.expr_is_unchecked_counter_add(&init.expr)
+                                .map(CounterTrack::UncheckedAdd)
+                        });
+                    let mut idents = Vec::new();
+                    collect_pat_idents(&loc.pat, &mut idents);
+                    for id in idents {
+                        self.aliases.bind(id, track);
+                    }
+                } else {
+                    let mut idents = Vec::new();
+                    collect_pat_idents(&loc.pat, &mut idents);
+                    for id in idents {
+                        self.aliases.bind(id, None);
+                    }
+                }
             }
+            Stmt::Macro(sm) => {
+                if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&sm.attrs)) {
+                    self.visit_macro(&sm.mac, ());
+                }
+            }
+            _ => self.walk_stmt_default(stmt, (), is_tail),
         }
-        return;
     }
-    scan_item_non_recursive(item, skip_cfg_test, sink);
+
+    fn visit_expr(&mut self, expr: &Expr, (): ()) {
+        if let Some(call) = normalize_method_or_ufcs_call(expr)
+            && call.method_in(FORBIDDEN_ADD_METHODS)
+            && let Some(counter) = self.counter_field_name(call.receiver)
+        {
+            let method = ident_to_owned_stripped(call.method);
+            self.emit_forbidden(line_of(call.method.span()), counter, &method);
+        }
+        match expr {
+            Expr::Binary(eb) if matches!(eb.op, BinOp::AddAssign(_)) => {
+                if let Some(counter) = self.counter_field_name(&eb.left) {
+                    self.emit_forbidden(line_of(eb.op.span()), counter, "+=");
+                }
+            }
+            Expr::Assign(ea) => {
+                if let Some(counter) = self.counter_field_name(&ea.left)
+                    && (self.expr_is_unchecked_counter_add(&ea.right).is_some()
+                        || self.expr_is_tracked_unchecked_add(&ea.right).is_some())
+                {
+                    self.emit_forbidden(line_of(ea.eq_token.span()), counter, "+");
+                }
+            }
+            _ => {}
+        }
+        self.walk_expr_default(expr, ());
+    }
+
+    fn visit_item(&mut self, item: &Item, (): ()) {
+        if self.skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
+            return;
+        }
+        self.with_lexical_scope(|this| this.scan_item_non_recursive(item));
+    }
+
+    fn visit_macro(&mut self, mac: &Macro, (): ()) {
+        let _ = self.walk_macro_tokens_default(mac, ());
+    }
 }
 
 pub(super) fn collect_monotonic_counter_findings(
-    file: &syn::File,
+    parsed: &ParsedSource,
     skip_cfg_test: bool,
     audit: &'static str,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let mut sink = FindingSink::new(audit, findings);
-    for item in &file.items {
-        scan_item(item, skip_cfg_test, &mut sink);
-    }
+    let opts = ItemWalkOptions::default()
+        .with_skip_cfg_test(skip_cfg_test)
+        .with_fn_blocks(false);
+    let mut walker = CounterGuardWalker {
+        skip_cfg_test,
+        macro_index: parsed.macro_index(),
+        macro_depth: 0,
+        aliases: LexicalScopeStack::default(),
+        sink: FindingSink::new(audit, findings),
+    };
+    walk_expanded_items(parsed, opts, &mut |item, _| {
+        walker.scan_item_non_recursive(item);
+    });
 }
 
 struct MonotonicCounterSession;
@@ -177,8 +307,14 @@ impl<'ast> AstPassSession<'ast> for MonotonicCounterSession {
         ctx: &AuditContext<'ast>,
         out: &mut Vec<SecurityAuditFinding>,
     ) {
-        let mut sink = FindingSink::new(AUDIT, out);
-        scan_item_non_recursive(item, ctx.skip_cfg_test(), &mut sink);
+        let mut walker = CounterGuardWalker {
+            skip_cfg_test: ctx.skip_cfg_test(),
+            macro_index: ctx.parsed.macro_index(),
+            macro_depth: 0,
+            aliases: LexicalScopeStack::default(),
+            sink: FindingSink::new(AUDIT, out),
+        };
+        walker.scan_item_non_recursive(item);
     }
 }
 

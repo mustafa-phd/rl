@@ -4,8 +4,11 @@
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
 
-use syn::{Block, Expr, Macro, Stmt};
+use syn::{Block, Expr, Item, Macro, Stmt};
 
+use super::super::macros::{
+    MAX_MACRO_RECURSION_DEPTH, MacroWalkOptions, is_non_executing_builtin_macro, walk_macro_tokens,
+};
 use super::super::{MacroIndex, MacroTokenItem};
 use super::AstTraversalKernel;
 use super::kernel::impl_kernel_adapter;
@@ -16,6 +19,7 @@ struct MacroKernelAdapter<'w, 'idx, W: MacroExpandingWalker<'idx>>(
 );
 
 impl_kernel_adapter! {
+    with_items;
     ('ast, 'idx; W) for MacroKernelAdapter<'_, 'idx, W>
     where W: MacroExpandingWalker<'idx>
 }
@@ -110,6 +114,14 @@ pub trait MacroExpandingWalker<'idx> {
         self.walk_expr_default(expr, ctx);
     }
 
+    /// يُستدعى عند كل عنصر متداخل (`Stmt::Item` أو عناصر موسَّعة من ماكرو).
+    fn visit_item(&mut self, item: &Item, ctx: Self::Ctx)
+    where
+        Self: Sized,
+    {
+        self.walk_item_default(item, ctx);
+    }
+
     /// يُستدعى عند كل استدعاء ماكرو (`Expr::Macro` أو `Stmt::Macro`).
     fn visit_macro(&mut self, mac: &Macro, ctx: Self::Ctx)
     where
@@ -136,7 +148,16 @@ pub trait MacroExpandingWalker<'idx> {
         MacroKernelAdapter(self, PhantomData).walk_stmt_default(stmt, ctx, is_tail);
     }
 
-    /// التنفيذ الافتراضي لتوسيع استدعاء ماكرو عبر [`MacroIndex`] وتوزيع `MacroTokenItem::{Expr, Block, Stmt}`
+    /// التنفيذ الافتراضي لاجتياز عنصر متداخل [`Item`] عبر [`AstTraversalKernel::walk_item_default`].
+    #[inline]
+    fn walk_item_default(&mut self, item: &Item, ctx: Self::Ctx)
+    where
+        Self: Sized,
+    {
+        MacroKernelAdapter(self, PhantomData).walk_item_default(item, ctx);
+    }
+
+    /// التنفيذ الافتراضي لتوسيع استدعاء ماكرو عبر [`MacroIndex`] وتوزيع `MacroTokenItem::{Expr, Block, Stmt, File}`
     /// مع احترام حدّ [`MacroExpandConfig::max_macro_depth`]. يعيد `true` إذا أُنتج عنصر موسَّع واحد على الأقل.
     fn walk_macro_default(&mut self, mac: &Macro, ctx: Self::Ctx) -> bool
     where
@@ -146,6 +167,18 @@ pub trait MacroExpandingWalker<'idx> {
             return false;
         };
         expand_macro_into_walker(self, macro_index, mac, ctx)
+    }
+
+    /// يوسّع استدعاء ماكرو عبر [`MacroIndex`] إن توفّر، وإلا يعبر رموز الماكرو مباشرةً عبر
+    /// [`walk_macro_tokens`] مع تخطّي `macro_rules!` والماكروات غير المنفِّذة وحدّ العمق.
+    fn walk_macro_tokens_default(&mut self, mac: &Macro, ctx: Self::Ctx) -> bool
+    where
+        Self: Sized,
+    {
+        if let Some(macro_index) = self.macro_index() {
+            return expand_macro_into_walker(self, macro_index, mac, ctx);
+        }
+        expand_macro_tokens_into_walker(self, mac, ctx)
     }
 
     /// التنفيذ الافتراضي لاجتياز أبناء [`Expr`] عبر [`AstTraversalKernel::walk_expr_default`].
@@ -178,8 +211,62 @@ pub trait MacroExpandingWalker<'idx> {
     }
 }
 
+fn dispatch_macro_token_item<'idx, W: MacroExpandingWalker<'idx>>(
+    walker: &mut W,
+    tok: MacroTokenItem<'_>,
+    ctx: W::Ctx,
+) -> ControlFlow<()> {
+    match tok {
+        MacroTokenItem::Expr(expr) => walker.visit_expr(expr, ctx),
+        MacroTokenItem::Block(block) => walker.visit_block(&block, ctx),
+        MacroTokenItem::Stmt(stmt) => walker.visit_stmt(&stmt, ctx, false),
+        MacroTokenItem::File(file) => {
+            for item in &file.items {
+                if walker.should_stop() {
+                    break;
+                }
+                walker.visit_item(item, ctx);
+            }
+        }
+        MacroTokenItem::TokenTrees(_) => {}
+    }
+    if walker.should_stop() {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+fn expand_macro_tokens_into_walker<'idx, W: MacroExpandingWalker<'idx>>(
+    walker: &mut W,
+    mac: &Macro,
+    ctx: W::Ctx,
+) -> bool {
+    if walker.should_stop()
+        || mac.path.is_ident("macro_rules")
+        || is_non_executing_builtin_macro(&mac.path)
+    {
+        return false;
+    }
+    let max_depth = walker
+        .macro_expand_config()
+        .max_macro_depth
+        .min(MAX_MACRO_RECURSION_DEPTH);
+    if *walker.macro_depth_mut() >= max_depth {
+        return false;
+    }
+    *walker.macro_depth_mut() += 1;
+    let mut expanded_any = false;
+    let _ = walk_macro_tokens(mac, MacroWalkOptions::FULL, &mut |tok| {
+        expanded_any = true;
+        dispatch_macro_token_item(walker, tok, ctx)
+    });
+    *walker.macro_depth_mut() -= 1;
+    expanded_any
+}
+
 /// يوسّع استدعاء ماكرو عبر `macro_index` ضمن حدّ `config.max_macro_depth` ويوزّع
-/// `MacroTokenItem::{Expr, Block, Stmt}` مباشرةً على `walker` مع تحديث `macro_depth`.
+/// `MacroTokenItem::{Expr, Block, Stmt, File}` مباشرةً على `walker` مع تحديث `macro_depth`.
 /// يعيد `true` إذا أُنتج عنصر موسَّع واحد على الأقل.
 pub fn expand_macro_into_walker<'idx, W: MacroExpandingWalker<'idx>>(
     walker: &mut W,
@@ -190,7 +277,10 @@ pub fn expand_macro_into_walker<'idx, W: MacroExpandingWalker<'idx>>(
     if walker.should_stop() {
         return false;
     }
-    let max_depth = walker.macro_expand_config().max_macro_depth;
+    let max_depth = walker
+        .macro_expand_config()
+        .max_macro_depth
+        .min(MAX_MACRO_RECURSION_DEPTH);
     if *walker.macro_depth_mut() >= max_depth {
         return false;
     }
@@ -198,17 +288,7 @@ pub fn expand_macro_into_walker<'idx, W: MacroExpandingWalker<'idx>>(
     let mut expanded_any = false;
     let _ = macro_index.walk_expanded_expr_or_stmt_macro(mac, &mut |tok| {
         expanded_any = true;
-        match tok {
-            MacroTokenItem::Expr(expr) => walker.visit_expr(expr, ctx),
-            MacroTokenItem::Block(block) => walker.visit_block(&block, ctx),
-            MacroTokenItem::Stmt(stmt) => walker.visit_stmt(&stmt, ctx, false),
-            _ => {}
-        }
-        if walker.should_stop() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
+        dispatch_macro_token_item(walker, tok, ctx)
     });
     *walker.macro_depth_mut() -= 1;
     expanded_any

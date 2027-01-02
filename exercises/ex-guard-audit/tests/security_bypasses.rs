@@ -18,8 +18,10 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use ex_guard_audit::{
-    CrateTypestateContext, ParsedSource, audit_anti_golfing, audit_app_state_and_order_by,
-    audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind, audit_safe_raw_ptr_write,
+    AuditContext, CfgTestPolicy, CrateTypestateContext, ParsedSource, audit_anti_golfing,
+    audit_app_state_and_order_by, audit_blocking_in_async, audit_ctor_safety,
+    audit_discarded_audit_log, audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind,
+    audit_fail_closed_clock, audit_monotonic_counter_arithmetic, audit_safe_raw_ptr_write,
     audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret, audit_typestate,
 };
 
@@ -549,5 +551,50 @@ pub fn xdp_tuple_checked(ctx: &XdpContext) -> Option<usize> {
     assert!(
         valid_findings.is_empty(),
         "expected zero findings for checked_add on tuple-destructured data, got: {valid_findings:?}"
+    );
+}
+
+#[test]
+fn unified_five_guards_close_all_bypass_vectors_and_preserve_clean_controls() {
+    type AuditFn = fn(&AuditContext<'_>) -> Vec<ex_guard_audit::SecurityAuditFinding>;
+    let run = |f: AuditFn, (k, n): (&str, usize), bad: &str, ok: &str| {
+        let p = ParsedSource::parse(bad).expect(k);
+        let c = AuditContext::new(&p).with_cfg_policy(CfgTestPolicy::SkipTests);
+        let res = f(&c);
+        let lines: std::collections::BTreeSet<_> =
+            res.iter().filter(|x| x.kind == k).map(|x| x.line).collect();
+        assert_eq!(lines.len(), n, "{k}: got lines {lines:?}");
+        let p = ParsedSource::parse(ok).expect(k);
+        assert!(f(&AuditContext::new(&p).with_cfg_policy(CfgTestPolicy::SkipTests)).is_empty());
+    };
+    run(
+        audit_ctor_safety,
+        ("ctor_unbounded_alloc", 13),
+        "pub struct S; impl S {\npub fn new_0(n: usize) -> Vec<u8> { Vec::with_capacity(n) }\npub fn new_1(n: usize) -> Vec<u8> { unsafe { Vec::with_capacity(n) } }\npub fn new_2(n: usize) -> Vec<u8> { loop { break Vec::with_capacity(n); } }\npub fn new_3(n: usize) -> Vec<u8> { dbg!(Vec::with_capacity(n)) }\npub fn new_4(n: usize) -> [Vec<u8>; 2] { [Vec::with_capacity(n); 2] }\npub fn new_5(n: usize, a: &[u8]) -> u8 { a[Vec::<u8>::with_capacity(n).len()] }\npub fn new_6(n: usize) -> core::ops::Range<usize> { 0..Vec::<u8>::with_capacity(n).len() }\npub fn new_7(n: usize) { println!(\"{:?}\", Vec::<u8>::with_capacity(n)); }\npub fn new_8(n: usize) { fn h(n: usize) -> Vec<u8> { Vec::with_capacity(n) } let _ = h(n); }\npub fn new_9(n: usize, h: H) -> HashMap<u8, u8, H> { HashMap::with_capacity_and_hasher(n, h) }\npub fn new_10(n: usize) -> Vec<u8> { let mut v = Vec::new(); Vec::r#reserve(&mut v, n); v }\npub fn new_11(n: usize) -> Vec<u8> { let mut v = Vec::new(); Vec::reserve_exact(&mut v, n); v }\npub fn new_12(n: usize) -> Vec<u8> { vec![0u8; n] }\n}",
+        "pub struct S; impl S { pub fn new(n: usize) -> Option<Vec<u8>> { if n > 64 { return None; } Some(vec![0u8; n]) } }",
+    );
+    run(
+        audit_discarded_audit_log,
+        ("discarded_audit_log", 6),
+        "pub fn a0() { let _ = append_audit_log(); }\npub fn a1() { sink({ let _ = append_audit_log(); }); }\npub fn a2() { sink(r#drop(r#append_audit_log())); }\npub fn a3(x: X) { x.put({ let _ = append_audit_log(); }); }\npub fn a4() { wrap!(let _ = append_audit_log();); }\nmacro_rules! g { () => { pub fn a5() { Result::r#ok(append_audit_log()); } }; } g!();",
+        "pub fn f() -> Result<(), ()> { append_audit_log()?; Ok(()) }",
+    );
+    run(
+        audit_blocking_in_async,
+        ("blocking_in_async", 2),
+        "pub async fn b0() { let _ = std::fs::read_to_string(\"a\"); }\npub async fn b1() { let _ = tokio::task::spawn_blocking({ dbg!(std::fs::read_to_string(\"a\")); move || {} }); }",
+        "pub async fn f() { let _ = tokio::task::spawn_blocking(|| std::fs::read_to_string(\"a\")); }",
+    );
+    run(
+        audit_fail_closed_clock,
+        ("fail_open_duration_since", 9),
+        "pub fn c0() -> Duration { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default() }\npub fn c1() -> Duration { Result::unwrap_or_default(SystemTime::now().duration_since(UNIX_EPOCH)) }\npub fn c2() -> Duration { Result::unwrap_or(SystemTime::now().duration_since(UNIX_EPOCH), Duration::ZERO) }\npub fn c3() -> Duration { Result::unwrap_or_else(SystemTime::now().duration_since(UNIX_EPOCH), |_| Duration::ZERO) }\npub fn c4() -> u64 { Result::map_or(SystemTime::now().duration_since(UNIX_EPOCH), 0, |d| d.as_secs()) }\npub fn c5() -> u64 { Result::map_or_else(SystemTime::now().duration_since(UNIX_EPOCH), |_| 0, |d| d.as_secs()) }\npub fn c6() { dbg!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()); }\nmacro_rules! g { () => { pub fn c7() -> Duration { Result::unwrap_or_default(SystemTime::now().duration_since(UNIX_EPOCH)) } }; } g!();\npub fn c8() -> Duration { match SystemTime::now().duration_since(UNIX_EPOCH) { Ok(d) => d, r#Err => Duration::ZERO } }",
+        "pub fn f() -> Result<Duration, ()> { SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ()) }",
+    );
+    run(
+        audit_monotonic_counter_arithmetic,
+        ("forbidden_monotonic_counter_add", 9),
+        "pub fn d0(s: &mut S) { s.wal_seq = s.wal_seq.saturating_add(1); }\npub fn d1(s: &mut S) { let _ = s.wal_seq.overflowing_add(1); }\npub fn d2(s: &mut S) { let _ = u64::unchecked_add(s.ack_seq, 1); }\npub fn d3(s: &mut S) { let _ = s.next_seq.saturating_add_signed(1); }\npub fn d4(s: &mut S) { s.current_term += 1; }\npub fn d5(s: &mut S) { s.wal_seq = s.wal_seq + 1; }\npub fn d6(s: &mut S) { let mut seq = s.next_lease_token; seq += 1; }\npub fn d7(s: &mut S) { let next = s.wal_seq + 1; s.wal_seq = next; }\nmacro_rules! g { () => { pub fn d8(s: &mut S) { s.wal_seq += 1; } }; } g!();",
+        "pub fn f(s: &mut S) -> Option<u64> { let seq = s.wal_seq; { let seq = 0u64; let _ = seq.saturating_add(1); } seq.checked_add(1) }",
     );
 }
