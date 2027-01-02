@@ -200,12 +200,12 @@ return_expr = "counter.load(Ordering::Relaxed)"
 return_ty = "u64"
 
 [[snippet]]
-module = "l75_checked_slice"
+module = "l75_parse_tagged_frame"
 lesson = "05-sanitizers-tracing-and-core-dumps.md"
-needles = ["fn checked_slice<'a>(buf: &'a [u8], offset: usize, len: usize) -> Option<&'a [u8]> {"]
+needles = ["fn parse_tagged_frame<'a>(frame: &'a [u8]) -> Option<(u8, &'a [u8])> {"]
 wrapper = "run_fn_return"
-return_expr = "(checked_slice(&packet, 1, 2).map(|s| s.to_vec()), checked_slice(&packet, usize::MAX, 1).is_none())"
-return_ty = "(Option<Vec<u8>>, bool)"
+return_expr = "(parse_tagged_frame(&valid_frame).map(|(tag, payload)| (tag, payload.to_vec())), parse_tagged_frame(&truncated_frame).is_none(), parse_tagged_frame(&short_header).is_none())"
+return_ty = "(Option<(u8, Vec<u8>)>, bool, bool)"
 
 [[snippet]]
 module = "l75_wrapping_vs_checked"

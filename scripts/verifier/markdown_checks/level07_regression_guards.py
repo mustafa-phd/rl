@@ -6,7 +6,7 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.core import RUST_LINE_COMMENT_TAIL_RE
+from verifier.core import DETAILS_OPEN_TAG_RE, RUST_LINE_COMMENT_TAIL_RE
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
@@ -21,6 +21,54 @@ _HANDROLLED_SPAN_STRUCT_RE = re.compile(r"\bstruct\s+Span\b")
 _MIRI_QUOTED_SOURCE_LINE_RE = re.compile(r"^\s*\d+\s*\|\s*(.+?)\s*$")
 _MIRI_CARET_ONLY_RE = re.compile(r"^[\^~\-\s]+$")
 _STALE_L07_02_REF_RE = re.compile(r"\bx\s*=\s*20\b|\bp:\s*\*mut\s+i32\b")
+_CHECKED_FFI_SLICE_SIG_RE = re.compile(
+    r"\bfn\s+\w+\s*(?:<[^>]+>)?\s*\(\s*"
+    r"\w+\s*:\s*&(?:'\w+\s+)?\[u8\]\s*,\s*"
+    r"\w+\s*:\s*usize\s*,\s*"
+    r"\w+\s*:\s*usize\s*,?\s*"
+    r"\)\s*->\s*Option\s*<\s*&(?:'\w+\s+)?\[u8\]\s*>",
+    re.S,
+)
+
+
+def _extract_details_line_ranges(lines: tuple[str, ...]) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    open_start: Optional[int] = None
+    for line_no, raw_line in enumerate(lines, 1):
+        if open_start is None and DETAILS_OPEN_TAG_RE.search(raw_line):
+            open_start = line_no
+        if open_start is not None and "</details>" in raw_line.lower():
+            ranges.append((open_start, line_no))
+            open_start = None
+    if open_start is not None:
+        ranges.append((open_start, len(lines) + 1))
+    return ranges
+
+
+def _check_l07_05_checked_ffi_slice_spoiler(
+    lines: tuple[str, ...],
+    blocks: list,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    details_ranges = _extract_details_line_ranges(lines)
+    if not details_ranges:
+        return
+    for block in blocks:
+        if not is_rust_fence_info(block.info):
+            continue
+        if not any(start <= block.line_no <= end for start, end in details_ranges):
+            continue
+        if (
+            _CHECKED_FFI_SLICE_SIG_RE.search(block.body)
+            and "checked_add(" in block.body
+            and ".get(" in block.body
+        ):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level07-05-regression lint: anti-spoiler "
+                "violation — `<details>` block duplicates `checked_ffi_slice` signature "
+                "(`(&[u8], usize, usize) -> Option<&[u8]>`) and `checked_add` + `.get(...)` body"
+            )
 
 
 def _strip_rust_code_line(line: str) -> str:
@@ -174,6 +222,7 @@ def verify_level07_regression_guards(
                 f"{rel_posix}: level07-05-regression lint: missing real verbatim "
                 "`ThreadSanitizer: data race` diagnostic report"
             )
+        _check_l07_05_checked_ffi_slice_spoiler(parsed.lines, blocks, rel_posix, errors)
         _check_stale_l07_02_refs(parsed.lines, rel_posix, "level07-05-regression lint", errors)
         return
 

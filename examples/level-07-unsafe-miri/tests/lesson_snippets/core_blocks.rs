@@ -97,7 +97,10 @@ fn l7_companion_crate_parity_and_expanded_snippets() {
 
     assert_eq!(l75_get_mut_bounds::run(), vec![10, 20, 30, 255]);
     assert_eq!(l75_atomic_race_free::run(), 20_000);
-    assert_eq!(l75_checked_slice::run(), (Some(vec![0x20, 0x30]), true));
+    assert_eq!(
+        l75_parse_tagged_frame::run(),
+        (Some((0x07, vec![0xAA, 0xBB])), true, true)
+    );
     assert_eq!(l75_wrapping_vs_checked::run(), (true, false));
 
     assert_eq!(l76_toggle_flag_bit::run(), (0b0110, 0b0110));
