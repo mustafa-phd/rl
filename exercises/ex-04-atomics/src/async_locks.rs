@@ -85,21 +85,10 @@ impl CancelSafeFrameAccumulator {
     ///   `frame_len == 0`، ويعيد [`FrameAccumulatorError::FrameLenTooLarge`] إذا تجاوز
     ///   `frame_len` السقف [`MAX_FRAME_LEN`].
     /// - لا يخصّص `Vec::with_capacity(frame_len)` إلا بعد نجاح التحقق من الحد الأعلى للذاكرة.
-    pub fn try_new(frame_len: usize) -> Result<Self, FrameAccumulatorError> {
-        if frame_len == 0 {
-            return Err(FrameAccumulatorError::ZeroFrameLen);
-        }
-        if frame_len > MAX_FRAME_LEN {
-            return Err(FrameAccumulatorError::FrameLenTooLarge {
-                requested: frame_len,
-                max: MAX_FRAME_LEN,
-            });
-        }
-        Ok(Self {
-            buf: Vec::with_capacity(frame_len),
-            frame_len,
-            max_buffered_bytes: frame_len.saturating_mul(64),
-        })
+    pub fn try_new(_frame_len: usize) -> Result<Self, FrameAccumulatorError> {
+        todo!(
+            "تحقّق من أن _frame_len ضمن 1..=MAX_FRAME_LEN قبل تخصيص Vec::with_capacity وتهيئة المجمّع"
+        )
     }
 
     /// أعد السقف الأقصى لعدد البايتات المسموح بتخزينها مؤقتًا.

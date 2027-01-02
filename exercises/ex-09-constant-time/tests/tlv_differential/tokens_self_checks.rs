@@ -22,10 +22,10 @@ impl<'a> PasetoV4Frame<'a> {
     pub fn try_new() -> Result<Self, ()> { Err(()) }
 }
 pub fn validate_jwt_header() -> Result<(), ()> { Ok(()) }
-pub fn validate_jwt_claims() -> Result<(), ()> { Ok(()) }
-pub fn pae_encoded_len() -> Option<usize> { Some(8) }
-pub fn validate_eddsa_access_header() -> Result<(), ()> { Ok(()) }
-pub fn parse_paseto_v4_frame() -> Result<(), ()> { Ok(()) }
+pub fn validate_jwt_claims() -> Result<(), TokenValidationError> { Ok(()) }
+pub fn pae_encoded_len(_f: &PasetoV4Frame<'_>) -> Option<usize> { Some(8) }
+pub fn validate_eddsa_access_header() -> Result<(), TokenValidationError> { Ok(()) }
+pub fn parse_paseto_v4_frame() -> Result<(), TokenValidationError> { Ok(()) }
 "#;
 
 const VALID_DPOP_FN: &str = r#"
@@ -221,8 +221,8 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {{
         (
             "split_at in parse_paseto_v4_frame",
             valid_base.replace(
-                "pub fn parse_paseto_v4_frame() -> Result<(), ()> { Ok(()) }",
-                "pub fn parse_paseto_v4_frame(s: &str) -> Result<(), ()> { let _ = s.split_at(1); Ok(()) }",
+                "pub fn parse_paseto_v4_frame() -> Result<(), TokenValidationError> { Ok(()) }",
+                "pub fn parse_paseto_v4_frame(s: &str) -> Result<(), TokenValidationError> { let _ = s.split_at(1); Ok(()) }",
             ),
         ),
         (
@@ -235,15 +235,15 @@ pub fn pae_encode(pieces: &[&[u8]]) -> Option<Vec<u8>> {{
         (
             "debug_assert! in validate_jwt_claims",
             valid_base.replace(
-                "pub fn validate_jwt_claims() -> Result<(), ()> { Ok(()) }",
-                "pub fn validate_jwt_claims() -> Result<(), ()> { debug_assert!(true); Ok(()) }",
+                "pub fn validate_jwt_claims() -> Result<(), TokenValidationError> { Ok(()) }",
+                "pub fn validate_jwt_claims() -> Result<(), TokenValidationError> { debug_assert!(true); Ok(()) }",
             ),
         ),
         (
             "unchecked << in pae_encoded_len",
             valid_base.replace(
-                "pub fn pae_encoded_len() -> Option<usize> { Some(8) }",
-                "pub fn pae_encoded_len(n: usize) -> Option<usize> { Some(n << 3) }",
+                "pub fn pae_encoded_len(_f: &PasetoV4Frame<'_>) -> Option<usize> { Some(8) }",
+                "pub fn pae_encoded_len(_f: &PasetoV4Frame<'_>, n: usize) -> Option<usize> { Some(n << 3) }",
             ),
         ),
         (

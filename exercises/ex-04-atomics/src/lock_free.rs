@@ -80,31 +80,10 @@ impl LockFreeRingQueue {
     ///   التدوير `pos + capacity`)، ويعيد [`RingQueueError::CapacityTooLarge`] إذا تجاوزت
     ///   `capacity` السقف [`MAX_RING_CAPACITY`].
     /// - لا يخصّص شريحة الخانات (`Box<[Slot]>`) إلا بعد التحقق من السقف الأعلى للذاكرة.
-    pub fn try_new(capacity: usize) -> Result<Self, RingQueueError> {
-        if capacity < MIN_RING_CAPACITY {
-            return Err(RingQueueError::CapacityTooSmall {
-                requested: capacity,
-                min: MIN_RING_CAPACITY,
-            });
-        }
-        if capacity > MAX_RING_CAPACITY {
-            return Err(RingQueueError::CapacityTooLarge {
-                requested: capacity,
-                max: MAX_RING_CAPACITY,
-            });
-        }
-        let slots: Vec<Slot> = (0..capacity)
-            .map(|i| Slot {
-                sequence: AtomicUsize::new(i),
-                value: AtomicUsize::new(0),
-            })
-            .collect();
-        Ok(Self {
-            slots: slots.into_boxed_slice(),
-            capacity,
-            enqueue_pos: AtomicUsize::new(0),
-            dequeue_pos: AtomicUsize::new(0),
-        })
+    pub fn try_new(_capacity: usize) -> Result<Self, RingQueueError> {
+        todo!(
+            "تحقّق من أن _capacity ضمن MIN_RING_CAPACITY..=MAX_RING_CAPACITY قبل تخصيص الخانات وتهيئة التسلسلات"
+        )
     }
 
     /// السعة الثابتة للطابور.

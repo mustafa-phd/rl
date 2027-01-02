@@ -394,24 +394,10 @@ LEVEL10_HOST_EXTERNAL_CRATES: frozenset[str] = frozenset(
 # eBPF kernel crates, fuzzers, concurrency model checkers, and embedded/bare-metal targets).
 HOST_IMPOSSIBLE_EXTERNAL_CRATES: frozenset[str] = frozenset(
     {
-        "kani",
-        "vstd",
-        "verus",
-        "creusot_contracts",
-        "creusot",
-        "prusti_contracts",
-        "libfuzzer_sys",
-        "cargo_fuzz",
-        "bolero",
-        "shuttle",
-        "loom",
-        "io_uring",
-        "cortex_m",
-        "rtic",
-        "embassy",
-        "esp_hal",
-        "defmt",
-        "probe_rs",
+        "kani", "vstd", "verus", "creusot_contracts", "creusot", "prusti_contracts",
+        "libfuzzer_sys", "cargo_fuzz", "bolero", "shuttle", "loom", "io_uring",
+        "cortex_m", "cortex_m_rt", "cortex_m_semihosting", "panic_halt",
+        "rtic", "embassy", "esp_hal", "defmt", "probe_rs",
     }
 )
 
