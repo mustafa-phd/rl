@@ -2,7 +2,7 @@
 
 use crate::lexer::{Token, TokenKind, tokenize};
 
-fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: char) -> usize {
+pub(crate) fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: char) -> usize {
     if i >= tokens.len() || !tokens[i].is_punct(open) {
         return i;
     }
@@ -21,7 +21,7 @@ fn skip_balanced(tokens: &[Token], mut i: usize, open: char, close: char) -> usi
     tokens.len()
 }
 
-fn skip_attributes(tokens: &[Token], mut i: usize) -> usize {
+pub(crate) fn skip_attributes(tokens: &[Token], mut i: usize) -> usize {
     while i < tokens.len() && tokens[i].is_punct('#') {
         let mut next = i + 1;
         if next < tokens.len() && tokens[next].is_punct('!') {
@@ -36,7 +36,7 @@ fn skip_attributes(tokens: &[Token], mut i: usize) -> usize {
     i
 }
 
-fn skip_visibility(src: &str, tokens: &[Token], i: usize) -> (bool, usize) {
+pub(crate) fn skip_visibility(src: &str, tokens: &[Token], i: usize) -> (bool, usize) {
     if i < tokens.len() && tokens[i].is_ident(src, "pub") {
         let mut next = i + 1;
         if next < tokens.len() && tokens[next].is_punct('(') {
@@ -48,7 +48,7 @@ fn skip_visibility(src: &str, tokens: &[Token], i: usize) -> (bool, usize) {
     }
 }
 
-fn skip_to_item_end(tokens: &[Token], mut i: usize) -> usize {
+pub(crate) fn skip_to_item_end(tokens: &[Token], mut i: usize) -> usize {
     while i < tokens.len() {
         if tokens[i].is_punct('{') {
             return skip_balanced(tokens, i, '{', '}');
@@ -72,7 +72,7 @@ fn skip_to_item_end(tokens: &[Token], mut i: usize) -> usize {
     tokens.len()
 }
 
-fn skip_to_semicolon(tokens: &[Token], mut i: usize) -> usize {
+pub(crate) fn skip_to_semicolon(tokens: &[Token], mut i: usize) -> usize {
     while i < tokens.len() {
         if tokens[i].is_punct('{') {
             i = skip_balanced(tokens, i, '{', '}');
@@ -190,7 +190,7 @@ fn handle_struct_item(
     tokens.len()
 }
 
-fn is_fn_item_start(src: &str, tokens: &[Token], mut i: usize) -> bool {
+pub(crate) fn is_fn_item_start(src: &str, tokens: &[Token], mut i: usize) -> bool {
     if i < tokens.len() && tokens[i].is_ident(src, "default") {
         i += 1;
     }

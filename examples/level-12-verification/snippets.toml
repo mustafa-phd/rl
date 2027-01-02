@@ -167,8 +167,7 @@ module = "l125_unified_state"
 lesson = "05-capstone-principal-systems-architecture.md"
 needles = ["struct PoolState", "struct UnifiedSlotPool", "fn try_enqueue("]
 auto_pub_crate = true
-wrapper = "module_and_run_from"
-run_from = "let rollback = Mutex::new("
+wrapper = "auto_module_and_run"
 
 [[snippet]]
 module = "l121_check_sort_properties"

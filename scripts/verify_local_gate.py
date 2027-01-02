@@ -83,6 +83,14 @@ _CI_EXAMPLE_RUN_TARGETS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cargo-run-level12-capstone-system", ("-p", "level-12-verification", "--example", "capstone_system")),
 )
 
+_LESSON_SNIPPET_PACKAGES: tuple[str, ...] = (
+    "level-01-basics", "level-02-auth-fsm", "level-03-core-lib",
+    "level-04-tokio", "level-05-web-db", "level-06-web-security",
+    "level-07-unsafe-miri", "level-08-performance", "level-09-crypto-pqc",
+    "level-10-nostd", "level-11-security", "level-12-verification",
+    "level-20-network-edge",
+)
+
 _CI_MIRI_TEST_CRATES: tuple[str, ...] = (
     "level-04-loom",
     "level-07-unsafe-miri",
@@ -428,6 +436,16 @@ def build_gate_steps(
         steps.append(GateStep(name="verify-course", cmd=tuple(course_cmd)))
 
     if not fast_only:
+        steps.append(
+            GateStep(
+                name="cargo-examples-lesson-snippets-test",
+                cmd=(
+                    "cargo", "test", "--locked", "--manifest-path", "examples/Cargo.toml",
+                    *(arg for pkg in _LESSON_SNIPPET_PACKAGES for arg in ("-p", pkg)),
+                    "--test", "lesson_snippets",
+                ),
+            )
+        )
         steps.extend(_build_default_capstone_steps())
 
     if include_cargo or full_ci:

@@ -181,7 +181,7 @@ fn l125_extracted_capstone_snippets_verify_parser_stack_lock_and_shutdown() {
     use l125_bounded_stack::BoundedStack;
     use l125_parse_header::{ProtoErr, parse_header};
     use l125_shutdown_phase::{Phase, next_step};
-    use l125_unified_state::{EnqueueError, PoolState, UnifiedSlotPool, try_enqueue};
+    use l125_unified_state::{EnqueueError, FrameSlot, PoolState, UnifiedSlotPool, try_enqueue};
 
     l125_parse_header::run();
     assert!(matches!(parse_header(b"RL\x00"), Err(ProtoErr::Truncated)));
@@ -209,16 +209,17 @@ fn l125_extracted_capstone_snippets_verify_parser_stack_lock_and_shutdown() {
     l125_unified_state::run();
     let pool = UnifiedSlotPool {
         state: std::sync::Mutex::new(PoolState {
-            free_slots: vec![0],
+            free_slots: vec![Box::new(FrameSlot(0))],
             reserved_len: 0,
             queue_capacity: 1,
         }),
-        slab: vec![std::sync::Mutex::new(0)].into_boxed_slice(),
         queue: std::sync::Mutex::new(Vec::new()),
     };
     assert_eq!(try_enqueue(&pool, 9), Ok(()));
     assert_eq!(try_enqueue(&pool, 10), Err(EnqueueError::BackpressureFull));
-    assert_eq!(*pool.slab[0].lock().unwrap(), 9);
+    let queued = pool.queue.lock().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0, 9);
 
     l125_shutdown_phase::run();
     assert_eq!(next_step(Phase::Running, 3, false), Phase::Running);
@@ -233,16 +234,17 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
     use std::sync::{Arc, Barrier, Mutex};
     use std::thread;
 
-    use l125_unified_state::{EnqueueError, PoolState, UnifiedSlotPool, try_enqueue};
+    use l125_unified_state::{
+        EnqueueError, FrameSlot, PoolState, RollbackGuard, UnifiedSlotPool, try_enqueue,
+    };
 
     for _ in 0..32 {
         let pool = Arc::new(UnifiedSlotPool {
             state: Mutex::new(PoolState {
-                free_slots: vec![0, 1],
+                free_slots: vec![Box::new(FrameSlot(0)), Box::new(FrameSlot(0))],
                 reserved_len: 0,
                 queue_capacity: 1,
             }),
-            slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
             queue: Mutex::new(Vec::new()),
         });
         let barrier = Arc::new(Barrier::new(2));
@@ -268,20 +270,23 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
             + usize::from(r2 == Err(EnqueueError::BackpressureFull));
         assert_eq!(ok_count, 1);
         assert_eq!(full_count, 1);
-        assert_eq!(pool.queue.lock().unwrap().len(), 1);
-        assert_eq!(pool.state.lock().unwrap().reserved_len, 1);
+        let queued = pool.queue.lock().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert!(queued[0].0 == 11 || queued[0].0 == 22);
+        let st = pool.state.lock().unwrap();
+        assert_eq!(st.reserved_len, 1);
+        assert_eq!(st.free_slots.len(), 1);
     }
 
     let pool = Arc::new(UnifiedSlotPool {
         state: Mutex::new(PoolState {
-            free_slots: vec![0, 1],
+            free_slots: vec![Box::new(FrameSlot(0)), Box::new(FrameSlot(0))],
             reserved_len: 0,
             queue_capacity: 1,
         }),
-        slab: vec![Mutex::new(0), Mutex::new(0)].into_boxed_slice(),
         queue: Mutex::new(Vec::new()),
     });
-    let held_slab = pool.slab[1].lock().unwrap();
+    let held_queue = pool.queue.lock().unwrap();
     let start_barrier = Arc::new(Barrier::new(2));
 
     let p1 = Arc::clone(&pool);
@@ -295,12 +300,14 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
     while pool.state.lock().unwrap().free_slots.len() == 2 {
         thread::yield_now();
     }
-    assert_eq!(pool.queue.lock().unwrap().len(), 0);
+    assert!(held_queue.is_empty());
     assert_eq!(try_enqueue(&pool, 99), Err(EnqueueError::BackpressureFull));
-    drop(held_slab);
+    drop(held_queue);
     assert_eq!(t1.join().expect("thread 1 panicked"), Ok(()));
-    assert_eq!(pool.queue.lock().unwrap().as_slice(), &[1]);
-    assert_eq!(*pool.slab[1].lock().unwrap(), 42);
+    let queued = pool.queue.lock().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0, 42);
+    drop(queued);
 
     let empty_free = UnifiedSlotPool {
         state: Mutex::new(PoolState {
@@ -308,7 +315,6 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
             reserved_len: 0,
             queue_capacity: 1,
         }),
-        slab: vec![Mutex::new(0)].into_boxed_slice(),
         queue: Mutex::new(Vec::new()),
     };
     assert_eq!(
@@ -316,24 +322,36 @@ fn l125_slab_pool_enforces_capacity_concurrently_and_rolls_back_on_error_or_pani
         Err(EnqueueError::BackpressureFull)
     );
     assert_eq!(empty_free.state.lock().unwrap().reserved_len, 0);
-    empty_free.state.lock().unwrap().free_slots.push(0);
+    empty_free
+        .state
+        .lock()
+        .unwrap()
+        .free_slots
+        .push(Box::new(FrameSlot(0)));
     assert_eq!(try_enqueue(&empty_free, 7), Ok(()));
-    assert_eq!(empty_free.queue.lock().unwrap().as_slice(), &[0]);
+    let empty_queued = empty_free.queue.lock().unwrap();
+    assert_eq!(empty_queued.len(), 1);
+    assert_eq!(empty_queued[0].0, 7);
+    drop(empty_queued);
 
-    let oob_pool = UnifiedSlotPool {
-        state: Mutex::new(PoolState {
-            free_slots: vec![99],
-            reserved_len: 0,
-            queue_capacity: 1,
-        }),
-        slab: vec![Mutex::new(0)].into_boxed_slice(),
-        queue: Mutex::new(Vec::new()),
-    };
-    let panicked = catch_unwind(AssertUnwindSafe(|| try_enqueue(&oob_pool, 5))).is_err();
+    let unwind_state = Mutex::new(PoolState {
+        free_slots: Vec::new(),
+        reserved_len: 1,
+        queue_capacity: 1,
+    });
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        let _guard = RollbackGuard {
+            state: &unwind_state,
+            slot: Some(Box::new(FrameSlot(55))),
+        };
+        panic!("simulated payload write failure");
+    }))
+    .is_err();
     assert!(panicked);
-    assert_eq!(oob_pool.state.lock().unwrap().reserved_len, 0);
-    assert_eq!(oob_pool.state.lock().unwrap().free_slots.as_slice(), &[99]);
-    assert!(oob_pool.queue.lock().unwrap().is_empty());
+    let recovered = unwind_state.lock().unwrap();
+    assert_eq!(recovered.reserved_len, 0);
+    assert_eq!(recovered.free_slots.len(), 1);
+    assert_eq!(recovered.free_slots[0].0, 55);
 }
 
 #[test]

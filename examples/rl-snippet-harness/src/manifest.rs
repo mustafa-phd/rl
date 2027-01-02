@@ -9,6 +9,7 @@ pub enum ManifestWrapper {
     Module,
     RunFn,
     ModuleAndRunFrom(String),
+    AutoModuleAndRun,
     RunFnReturn {
         return_expr: String,
         return_ty: String,
@@ -346,6 +347,14 @@ impl RawSnippet {
                     )
                 })?;
                 ManifestWrapper::ModuleAndRunFrom(marker)
+            }
+            "auto_module_and_run" => {
+                if self.run_from.is_some() {
+                    return Err(format!(
+                        "snippet `{module_name}` wrapper `auto_module_and_run` does not accept `run_from`"
+                    ));
+                }
+                ManifestWrapper::AutoModuleAndRun
             }
             "run_fn_return" => {
                 let return_expr = self.return_expr.ok_or_else(|| {
