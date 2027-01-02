@@ -4,26 +4,73 @@
 
 **خريطة الدرس:** المصافحة الثلاثية لـ `TCP` ← التحكم في التدفق والازدحام (`AIMD` و`CUBIC` و`BBR`) ← `TIME_WAIT` و`SYN Cookies` ← انتقالات مصافحة TCP ومقاومة الإجهاض ← `UDP` وصدّ التضخيم ← `QUIC` وتعدد التدفقات وهجرة المسار ← `QUIC VarInt` و`0-RTT` ← مثال عملي وخطأ قريب ← توقّع النتيجة ← تحدي ← ملحق التحصين (`tcp_fsm` و`quic_migration`).
 
-## البوابة الأولى: المصافحة الثلاثية لـ `TCP`
+## البوابة الأولى: المصافحة الثلاثية لـ `TCP` بتبادل حزم فعلي
 
 قبل أن يتبادل طرفان أي بايت تطبيق فوق شبكة غير موثوقة، كيف يتفقان على فتح قناة موثوقة والتأكد من أن كليهما قادر على الإرسال والاستقبال في آنٍ واحد؟
 
-تبدأ المصافحة الثلاثية كمكالمة هاتفية: تقول «ألو، هل تسمعني؟» (`SYN`)، فيرد الطرف الآخر «نعم أسمعك، هل تسمعني أنت؟» (`SYN-ACK`)، فتجيبه «نعم، لنبدأ» (`ACK`). الفرق الدقيق في `TCP` أن كل طرف يختار **رقم تتابع ابتدائي (`ISN`)** عشوائيًا، ويستهلك علم `SYN` رقمًا واحدًا في فضاء الأرقام؛ لذا يساوي رقم الإقرار (`ACK`) دائمًا `ISN + 1` بحساب جمع ملتفّ (`wrapping_add`):
+تبدأ المصافحة الثلاثية كمكالمة هاتفية: تقول «ألو، هل تسمعني؟» (`SYN`)، فيرد الطرف الآخر «نعم أسمعك، هل تسمعني أنت؟» (`SYN-ACK`)، فتجيبه «نعم، لنبدأ» (`ACK`). الفرق الدقيق في `TCP` أن كل طرف يختار **رقم تتابع ابتدائي (`ISN`)**، ويستهلك علم `SYN` رقمًا واحدًا في فضاء الأرقام؛ لذا يساوي رقم الإقرار (`ACK`) دائمًا `ISN + 1` بحساب جمع ملتفّ (`wrapping_add`).
+
+في البرنامج التالي ننفّذ المصافحة الثلاثية كاملةً عبر الشبكة المحلية باستخدام مقبسَي `UdpSocket` على `127.0.0.1:0`: يرسل العميل حزمة `SYN` حاملةً `client_isn = 1_000`، فيقرأها الخادم ويردّ بحزمة `SYN-ACK` تحمل `(server_isn = 5_000, ack = 1_001)`، ثم يرسل العميل `ACK` النهائي ويتحقق الطرفان من اكتمال الاتصال:
 
 ```rust
-fn main() {
-    let client_isn = 1_000u32;
-    let server_isn = 5_000u32;
-    let syn_ack = (server_isn, client_isn.wrapping_add(1));
-    let client_ack = syn_ack.0.wrapping_add(1);
-    let established = syn_ack.1 == 1_001 && client_ack == 5_001;
+use std::io;
+use std::net::UdpSocket;
+use std::thread;
+
+const FLAG_SYN: u8 = 0x01;
+const FLAG_SYN_ACK: u8 = 0x02;
+const FLAG_ACK: u8 = 0x03;
+
+fn encode_segment(flag: u8, seq: u32, ack: u32) -> [u8; 9] {
+    let mut frame = [0u8; 9];
+    frame[0] = flag;
+    frame[1..5].copy_from_slice(&seq.to_be_bytes());
+    frame[5..9].copy_from_slice(&ack.to_be_bytes());
+    frame
+}
+
+fn decode_segment(frame: &[u8; 9]) -> (u8, u32, u32) {
+    let seq = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]);
+    let ack = u32::from_be_bytes([frame[5], frame[6], frame[7], frame[8]]);
+    (frame[0], seq, ack)
+}
+
+fn main() -> io::Result<()> {
+    let server_socket = UdpSocket::bind("127.0.0.1:0")?;
+    let server_addr = server_socket.local_addr()?;
+    let server_handle = thread::spawn(move || -> io::Result<bool> {
+        let server_isn = 5_000u32;
+        let mut wire_buf = [0u8; 9];
+        let (_, client_addr) = server_socket.recv_from(&mut wire_buf)?;
+        let (syn_flag, client_isn, _) = decode_segment(&wire_buf);
+        let syn_ack_wire = encode_segment(FLAG_SYN_ACK, server_isn, client_isn.wrapping_add(1));
+        server_socket.send_to(&syn_ack_wire, client_addr)?;
+        server_socket.recv_from(&mut wire_buf)?;
+        let (ack_flag, _, final_ack) = decode_segment(&wire_buf);
+        Ok(syn_flag == FLAG_SYN && ack_flag == FLAG_ACK && final_ack == server_isn.wrapping_add(1))
+    });
+
+    let client_socket = UdpSocket::bind("127.0.0.1:0")?;
+    client_socket.send_to(&encode_segment(FLAG_SYN, 1_000u32, 0), server_addr)?;
+    let mut reply_buf = [0u8; 9];
+    client_socket.recv_from(&mut reply_buf)?;
+    let (reply_flag, server_isn, server_ack) = decode_segment(&reply_buf);
+    let ack_wire = encode_segment(FLAG_ACK, server_ack, server_isn.wrapping_add(1));
+    client_socket.send_to(&ack_wire, server_addr)?;
+
+    let server_ok = server_handle
+        .join()
+        .map_err(|_| io::Error::other("handshake server panicked"))??;
+    let syn_ack = (server_isn, server_ack);
+    let established = reply_flag == FLAG_SYN_ACK && server_ack == 1_001 && server_ok;
     println!("syn_ack={syn_ack:?} established={established}");
     // syn_ack=(5000, 1001) established=true
+    Ok(())
 }
 ```
 
-**لماذا نستخدم الجمع الملتفّ (`wrapping_add`) في أرقام التتابع؟**
-يستهلك علم `SYN` رقمًا واحدًا في فضاء 32 بتًا (لذا يقرّ الخادم بـ `client_isn + 1` والعميل بـ `server_isn + 1`)؛ واعتماد `wrapping_add(1)` يحفظ سلامة الحساب عند التفاف العدّاد حول `u32::MAX` في الاتصالات الطويلة دون ذعر فيضان.
+**لماذا نستخدم الترتيب الشبكي (`to_be_bytes`) والجمع الملتفّ (`wrapping_add`)؟**
+تحويل الأرقام إلى **ترتيب البايت الكبير (`Big-Endian`)** يضمن قراءة أرقام التتابع والإقرار بالطريقة نفسها على كل المعالجات عبر الشبكة، بينما يحفظ `wrapping_add(1)` سلامة الحساب عند التفاف عدّاد 32 بتًا حول `u32::MAX` دون ذعر فيضان.
 
 ---
 

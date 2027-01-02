@@ -489,7 +489,7 @@ run_from = "println!("
 [[snippet]]
 module = "l203_tcp_handshake_isn"
 lesson = "03-transport-tcp-udp-and-quic.md"
-needles = ["let client_isn = 1_000u32;", "let server_isn = 5_000u32;"]
+needles = ["fn encode_segment(flag: u8, seq: u32, ack: u32) -> [u8; 9]", "println!(\"syn_ack={syn_ack:?} established={established}\");"]
 capture_stdout = true
 
 [[snippet]]
@@ -511,7 +511,7 @@ return_ty = "usize"
 [[snippet]]
 module = "l201_ipv4_doc_net"
 lesson = "01-ip-link-and-addressing.md"
-needles = ["let host = Ipv4Addr::new(198, 51, 100, 42);", "println!(\"host={host} doc_net={in_test_net}\");"]
+needles = ["fn in_ipv4_prefix(candidate: Ipv4Addr, network: Ipv4Addr, prefix_len: u8) -> bool", "UdpSocket::bind(\"127.0.0.1:0\")"]
 capture_stdout = true
 
 [[snippet]]
@@ -533,13 +533,13 @@ return_ty = "(u16, u16, String)"
 [[snippet]]
 module = "l202_bgp_as_path_loop"
 lesson = "02-routing-dns-and-edge.md"
-needles = ["let our_asn = 65_100u32;", "println!(\"as_path_loop={has_loop}\");"]
+needles = ["fn path_contains_loop(wire_path: &str, our_asn: u32) -> bool", "TcpListener::bind(\"127.0.0.1:0\")"]
 capture_stdout = true
 
 [[snippet]]
 module = "l204_content_length_plus_reject"
 lesson = "04-http-proxies-and-load-balancing.md"
-needles = ["let raw_length = \"+42\";", "println!(\"raw={raw_length:?} parsed={parsed_length:?}\");"]
+needles = ["fn parse_strict_content_length(raw_length: &str) -> Option<u64>", "Content-Length: +42"]
 capture_stdout = true
 
 [[snippet]]
@@ -561,7 +561,7 @@ run_from = "let normal_cancel ="
 [[snippet]]
 module = "l205_tls_downgrade_gate"
 lesson = "05-tls-pqc-and-tunnels.md"
-needles = ["let mut downgraded_random = [0x42u8; 32];", "forged_blocked={forged_blocked} clean_blocked={clean_blocked}"]
+needles = ["fn is_downgrade_detected(server_random: &[u8; 32]) -> bool", "forged_blocked={forged_blocked} clean_blocked={clean_blocked}"]
 capture_stdout = true
 
 [[snippet]]
@@ -598,7 +598,7 @@ return_ty = "(usize, bool, String)"
 [[snippet]]
 module = "l206_conntrack_reply_match"
 lesson = "06-zero-trust-firewall-waf-and-gateway.md"
-needles = ["let outbound_flows = [(50_100u16, 443u16), (50_200, 53)];", "conntrack_reply_match={matched}"]
+needles = ["fn matches_outbound_flow(outbound_flows: &[(u16, u16)], reply_src: u16, reply_dst: u16) -> bool", "conntrack_reply_match={matched}"]
 capture_stdout = true
 
 [[snippet]]
@@ -612,7 +612,7 @@ run_from = "let new_https = evaluate_egress_demo("
 [[snippet]]
 module = "l207_varint_300_encode"
 lesson = "07-rpc-grpc-xmlrpc-and-mqtt.md"
-needles = ["let mut value = 300u64;", "encoded=[0x{:02X}, 0x{:02X}]"]
+needles = ["fn encode_varint_u64(mut value: u64) -> Vec<u8>", "encoded=[0x{:02X}, 0x{:02X}]"]
 capture_stdout = true
 
 [[snippet]]
@@ -626,7 +626,7 @@ return_ty = "(u64, String)"
 [[snippet]]
 module = "l208_idempotent_duplicate_skip"
 lesson = "08-cloud-edge-queues-workflows-and-s3.md"
-needles = ["let processed_ids = [\"msg-101\", \"msg-102\"];", "skip_duplicate={duplicate}"]
+needles = ["let mut processed_ids = HashSet::from([String::from(\"msg-102\")]);", "id=msg-101 skip_duplicate=true"]
 capture_stdout = true
 
 [[snippet]]

@@ -251,14 +251,14 @@ run_from = "assert_eq!(bswap_and_rotr64("
 [[snippet]]
 module = "l112_index_mask"
 lesson = "02-memory-mitigations-and-side-channels.md"
-needles = ["fn index_mask(idx: usize, len: usize) -> usize"]
+needles = ["fn index_mask(idx: usize, len: usize) -> usize", "fn guarded_table_read("]
 auto_pub_crate = true
 capture_stdout = true
 
 [[snippet]]
 module = "l114_simulate_read_at"
 lesson = "04-advanced-linux-internals-io-uring-and-isolation.md"
-needles = ["fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8])"]
+needles = ["fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8])", "struct SubmissionEntry"]
 auto_pub_crate = true
 capture_stdout = true
 

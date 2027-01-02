@@ -206,6 +206,11 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_opening_fn_main_guard', 'verify_rebuilt_non_rust_line_lengths',
         'verify_short_fn_main_wrappers',
     ),
+    '.applied_opening_gate': (
+        'APPLIED_OPENING_TOY_MAX_LINES',
+        'LEVEL_20_DIR_NAME',
+        'verify_applied_opening_gate',
+    ),
     '.core_snippet_line': (
         'verify_appendix_snippet_guardrails', 'verify_core_snippet_line_cap',
         'verify_main_body_table_lead_ins', 'verify_no_mechanical_walkthrough_headings',
