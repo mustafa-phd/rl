@@ -293,8 +293,14 @@ class TestLevel20VerifierSupport(unittest.TestCase):
 
             def fake_run_ok(cmd, **kwargs):
                 captured_cmds.append(list(cmd))
-                if "--no-run" in cmd or "drill_harness_self_checks" in cmd:
+                if "--no-run" in cmd:
                     return mock.Mock(returncode=0, stdout="ok\n", stderr="")
+                if "drill_harness_self_checks" in cmd:
+                    return mock.Mock(
+                        returncode=0,
+                        stdout="test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n",
+                        stderr="",
+                    )
                 drill_name = kwargs["env"]["EX_GUARD_DRILL_FILTER"]
                 return mock.Mock(returncode=101, stdout=f"FAIL [{drill_name}]: stub rejected\n", stderr="")
 

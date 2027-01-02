@@ -37,8 +37,9 @@ def _run_doctest_batch_for_workspace(
     direct_dep_externs: Dict[str, Dict[str, pathlib.Path]] = {}
     dep_dirs: List[pathlib.Path] = []
     if manifest_path is not None:
-        suffix = "_mir" if emit_mir else ""
-        target_dir = tmp_dir / f"doctest_target_{ws_idx}{suffix}"
+        mode = "mir" if emit_mir else "meta"
+        target_dir = manifest_path.parent / "target" / f"doctest-cache-{mode}"
+        target_dir.mkdir(parents=True, exist_ok=True)
         pkg_names = [owner[0] for _, (_, owner) in tasks if owner is not None]
         artifacts, direct_dep_externs, dep_dirs, build_err = _build_crate_metadata_for_doctests(
             manifest_path, pkg_names, target_dir, require_mir=emit_mir

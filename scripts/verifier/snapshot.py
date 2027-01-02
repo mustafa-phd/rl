@@ -543,7 +543,7 @@ def snapshot_iter_rs_entries(dir_path: pathlib.Path, base_root: Optional[pathlib
     if snap is not None and base_root is not None:
         dir_rel = snap._rel_posix(dir_path)
         base_rel = snap._rel_posix(base_root)
-        if dir_rel is not None and base_rel is not None:
+        if dir_rel is not None and base_rel is not None and not _has_skipped_dir(dir_rel):
             if not dir_rel or dir_rel == ".":
                 entries = list(snap._rs_entries)
             else:
@@ -564,7 +564,7 @@ def snapshot_iter_manifests(dir_path: pathlib.Path) -> List[pathlib.Path]:
     snap = _ACTIVE_SNAPSHOT.get()
     if snap is not None:
         rel = snap._rel_posix(dir_path)
-        if rel is not None:
+        if rel is not None and not _has_skipped_dir(rel):
             return list(snap._manifests_under_rel(rel))
     return _walk_dir_filtered(dir_path, name="Cargo.toml")
 
