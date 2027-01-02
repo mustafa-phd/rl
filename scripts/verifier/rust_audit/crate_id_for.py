@@ -263,7 +263,7 @@ def _build_rs_batch_requests(
             }
             if want_drills:
                 opts["prewarm_drill_literals"] = True
-            req: Dict[str, object] = {"id": req_id, "source": text, "checks": list(rs_checks), "options": opts}
+            req: Dict[str, object] = {"id": req_id, "path": str(rs_path), "checks": list(rs_checks), "options": opts}
             if cid is not None:
                 req["crate_id"] = cid
             requests.append(req)
@@ -286,6 +286,43 @@ def _build_rs_batch_requests(
                 requests.append(m_req)
                 req_by_id[m_req_id] = m_req
     return requests, seen_entries
+
+
+def _synthesize_cfg_test_inspect(orig_text: str, raw_sym: Mapping[str, object]) -> Dict[str, object]:
+    """Derive `cfg_test_spans`/`inline_cfg_test_lines`/`has_test_attr` from `symbol_index` without IPC."""
+    raw_fns = raw_sym.get("functions")
+    has_test_attr = isinstance(raw_fns, list) and any(
+        isinstance(f, dict) and bool(f.get("is_test")) for f in raw_fns
+    )
+    intervals: List[Tuple[int, int]] = []
+    for bucket in ("functions", "structs", "enums", "traits", "impls", "type_aliases", "consts", "mods", "uses", "macros"):
+        items = raw_sym.get(bucket)
+        if not isinstance(items, list):
+            continue
+        for entry in items:
+            if isinstance(entry, dict) and entry.get("in_cfg_test"):
+                s_ln, e_ln = int(entry.get("start_line", 0)), int(entry.get("end_line", 0))
+                if s_ln >= 1 and e_ln >= s_ln:
+                    intervals.append((s_ln, e_ln))
+    if not intervals:
+        return {"cfg_test_spans": [], "inline_cfg_test_lines": 0, "has_test_attr": has_test_attr}
+    intervals.sort()
+    merged: List[Tuple[int, int]] = []
+    for s_ln, e_ln in intervals:
+        if merged and s_ln <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e_ln))
+        else:
+            merged.append((s_ln, e_ln))
+    line_ranges = compute_line_ranges(orig_text)
+    last_idx = max(0, len(line_ranges) - 1)
+    cfg_spans: List[List[int]] = []
+    inline_lines = 0
+    for s_ln, e_ln in merged:
+        s_idx = min(max(s_ln - 1, 0), last_idx)
+        e_idx = min(max(e_ln - 1, s_idx), last_idx)
+        inline_lines += e_idx - s_idx + 1
+        cfg_spans.append([line_ranges[s_idx][0], line_ranges[e_idx][1]])
+    return {"cfg_test_spans": cfg_spans, "inline_cfg_test_lines": inline_lines, "has_test_attr": has_test_attr}
 
 
 def _store_rs_batch_results(
@@ -322,6 +359,9 @@ def _store_rs_batch_results(
             if isinstance(mc, str):
                 raw_masked_code = mc
                 lex_by_text.setdefault(_canonical_cache_key(mc), ("masked", orig_text, raw_lex))  # type: ignore[arg-type]
+        raw_sym = item.get("symbol_index")
+        if isinstance(raw_sym, dict):
+            sym_by_text.setdefault(canon, raw_sym)  # type: ignore[arg-type]
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
             insp_by_text.setdefault(canon, raw_insp)
@@ -342,8 +382,11 @@ def _store_rs_batch_results(
                         insp_by_text.setdefault(lit_canon, d_insp)
                     if isinstance(d_sym := drill_item.get("symbol_index"), dict):
                         sym_by_text.setdefault(lit_canon, d_sym)  # type: ignore[arg-type]
-        if isinstance(raw_sym := item.get("symbol_index"), dict):
-            sym_by_text.setdefault(canon, raw_sym)  # type: ignore[arg-type]
+        elif isinstance(raw_sym, dict):
+            synth_insp = _synthesize_cfg_test_inspect(orig_text, raw_sym)
+            insp_by_text.setdefault(canon, synth_insp)
+            if raw_masked_code is not None:
+                insp_by_text.setdefault(_canonical_cache_key(raw_masked_code), synth_insp)
         findings_list = [f for f in item.get("findings", []) if isinstance(f, dict)]
         req_checks = checks_by_id.get(req_id)
         exec_checks = _executed_ast_checks_for_request(req_checks, orig_text) if req_checks is not None else _AST_CHECK_SET
@@ -436,9 +479,20 @@ def prewarm_snapshot_snippets(
     insp_cache = _SNAPSHOT_EXERCISE_CACHE.setdefault(snap, {})
     sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE.setdefault(snap, {})
     sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
-    extra_reqs, extra_meta = _merge_extra_ast_requests(
-        extra_ast_requests, rs_requests, rs_seen, sec_cache
-    )
+    patched_for_merge: List[List[str]] = []
+    if extra_ast_requests:
+        for req in rs_requests:
+            chks = req.get("checks")
+            if isinstance(chks, list) and "lex" in chks and "exercise_inspect" not in chks:
+                chks.append("exercise_inspect")
+                patched_for_merge.append(chks)
+    try:
+        extra_reqs, extra_meta = _merge_extra_ast_requests(
+            extra_ast_requests, rs_requests, rs_seen, sec_cache
+        )
+    finally:
+        for chks in patched_for_merge:
+            chks.remove("exercise_inspect")
 
     snip_requests: List[Dict[str, object]] = []
     seen: Dict[str, Tuple[str, str, frozenset[str], bool]] = {}
@@ -497,19 +551,25 @@ def prewarm_snapshot_snippets(
             mc = raw_lex.get("masked_code")
             if isinstance(mc, str):
                 lex_cache.setdefault(_canonical_cache_key(mc), ("masked", snip, raw_lex))  # type: ignore[arg-type]
-        raw_insp = item.get("exercise_inspect")
-        if isinstance(raw_insp, dict):
-            insp_cache[canon] = raw_insp
         raw_sym = item.get("symbol_index")
         if isinstance(raw_sym, dict):
             sym_cache[canon] = raw_sym  # type: ignore[assignment]
+        raw_insp = item.get("exercise_inspect")
+        if isinstance(raw_insp, dict):
+            eff_insp: Optional[Dict[str, object]] = raw_insp
+            insp_cache[canon] = raw_insp
+        elif isinstance(raw_sym, dict):
+            eff_insp = _synthesize_cfg_test_inspect(snip, raw_sym)
+            insp_cache.setdefault(canon, eff_insp)
+        else:
+            eff_insp = None
         if group_sec:
             dict_findings = [f for f in item.get("findings", []) if isinstance(f, dict)]
             store_ast_findings_by_check(
                 sec_cache, canon, dict_findings, want_exec,
                 require_inline_mod=True, check_sealed_unit_markers=True, skip_cfg_test=False, crate_id=None,
             )
-            if not (isinstance(raw_insp, dict) and raw_insp.get("cfg_test_spans")):
+            if not (isinstance(eff_insp, dict) and eff_insp.get("cfg_test_spans")):
                 store_ast_findings_by_check(
                     sec_cache, canon, dict_findings, want_exec,
                     require_inline_mod=True, check_sealed_unit_markers=True, skip_cfg_test=True, crate_id=None,

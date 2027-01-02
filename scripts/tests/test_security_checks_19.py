@@ -139,10 +139,15 @@ class VerifierSoundnessAndCoherenceTests(unittest.TestCase):
                                 "detail": "unwrap in prod",
                             }
                         )
+                    req_src = (
+                        str(req["source"])
+                        if "source" in req
+                        else pathlib.Path(str(req["path"])).read_text(encoding="utf-8")
+                    )
                     out[req_id] = {
                         "id": req_id,
                         "lex": {
-                            "masked_code": req["source"],
+                            "masked_code": req_src,
                             "comment_spans": [],
                             "literal_spans": [],
                             "attr_spans": [],
@@ -227,11 +232,16 @@ class VerifierSoundnessAndCoherenceTests(unittest.TestCase):
                 for req in requests:
                     req_id = str(req["id"])
                     cid = req.get("crate_id")
+                    req_src = (
+                        str(req["source"])
+                        if "source" in req
+                        else pathlib.Path(str(req["path"])).read_text(encoding="utf-8")
+                    )
                     findings = []
                     if (
                         "invariant_zeroize_guard" in req.get("checks", [])
                         and cid == "exercises/ex-crate-a"
-                        and "struct SecretBox" in str(req.get("source", ""))
+                        and "struct SecretBox" in req_src
                     ):
                         findings.append(
                             {
@@ -244,7 +254,7 @@ class VerifierSoundnessAndCoherenceTests(unittest.TestCase):
                     out[req_id] = {
                         "id": req_id,
                         "lex": {
-                            "masked_code": req["source"],
+                            "masked_code": req_src,
                             "comment_spans": [],
                             "literal_spans": [],
                             "attr_spans": [],

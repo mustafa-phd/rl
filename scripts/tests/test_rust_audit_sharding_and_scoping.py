@@ -11,12 +11,14 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from verifier.rust_audit.check_profiles import (  # noqa: E402
+    needs_exercise_inspect,
     resolve_rs_batch_checks,
     resolve_snippet_batch_checks,
 )
 from verifier.rust_audit.crate_id_for import (  # noqa: E402
     _RS_BATCH_CHECKS,
     _SNIPPET_SECURITY_CHECKS,
+    _build_rs_batch_requests,
     _executed_ast_checks_for_request,
 )
 from verifier.rust_audit import audit_ast_checks_via_audit, run_ex_guard_audit_batch  # noqa: E402
@@ -34,7 +36,7 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             _RS_BATCH_CHECKS,
         )
         self.assertEqual(
-            internal_checks, ["lex", "exercise_inspect", "symbol_index", "fn_length_budget"]
+            internal_checks, ["lex", "symbol_index", "fn_length_budget"]
         )
 
         test_file_checks = resolve_rs_batch_checks(
@@ -263,6 +265,123 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
                 sec_cache = crate_id_for._SNAPSHOT_AST_FINDINGS_CACHE.get(snap, {})
                 stripped_keys = [k for k in sec_cache if k[0] == stripped_canon]
                 self.assertEqual(stripped_keys, [], f"Unexpected AST cache entries under stripped key: {stripped_keys}")
+
+    def test_workspace_rs_batch_uses_path_ipc_while_derived_variants_and_snippets_use_source(self) -> None:
+        import tempfile
+        from unittest import mock
+        from verifier.rust_audit import crate_id_for
+
+        rs_code = (
+            "// typestate-lint: allow(demo)\n"
+            "pub struct Token(u64);\n"
+        )
+        snip_code = "pub fn helper() -> u32 { 7 }\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8"
+            )
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.write_text(rs_code, encoding="utf-8")
+
+            snap = RepoSnapshot.build(root)
+            requests, _seen = _build_rs_batch_requests(snap)
+            self.assertEqual(len(requests), 2)
+            primary_req, masked_req = requests[0], requests[1]
+            self.assertEqual(primary_req.get("path"), str(rs_file))
+            self.assertNotIn("source", primary_req)
+            self.assertIn("source", masked_req)
+            self.assertNotIn("path", masked_req)
+            self.assertEqual(masked_req.get("checks"), ["typestate"])
+
+            dispatched: list[dict[str, object]] = []
+            real_batch = crate_id_for.run_ex_guard_audit_batch
+
+            def _capture(reqs, **kw):
+                dispatched.extend(reqs)
+                return real_batch(reqs, **kw)
+
+            with use_snapshot(snap):
+                with mock.patch("verifier.rust_audit.run_ex_guard_audit_batch", side_effect=_capture):
+                    crate_id_for.prewarm_snapshot_snippets(snap, [snip_code], include_security_checks=True)
+            snip_reqs = [r for r in dispatched if str(r.get("id", "")).startswith("snip:")]
+            self.assertEqual(len(snip_reqs), 1)
+            self.assertEqual(snip_reqs[0].get("source"), snip_code)
+            self.assertNotIn("path", snip_reqs[0])
+            self.assertNotIn("exercise_inspect", snip_reqs[0].get("checks", ()))
+
+    def test_exercise_inspect_scoped_only_to_non_tooling_exercise_crates(self) -> None:
+        sample = "pub fn demo() -> u32 { 1 }\n"
+        # Non-tooling exercise crates (src, tests, drills) MUST include exercise_inspect.
+        for rel, cid in (
+            ("exercises/ex-05-web-db/src/lib.rs", "exercises/ex-05-web-db"),
+            ("exercises/ex-05-web-db/tests/drills.rs", "exercises/ex-05-web-db"),
+            ("exercises/ex-05-web-db/drills/d1.rs", "exercises/ex-05-web-db"),
+        ):
+            self.assertTrue(needs_exercise_inspect(rel, cid), rel)
+            self.assertIn("exercise_inspect", resolve_rs_batch_checks(rel, cid, sample, _RS_BATCH_CHECKS), rel)
+
+        # Tooling crates, examples, capstones, tools MUST omit exercise_inspect.
+        for rel, cid in (
+            ("exercises/ex-ast-core/src/lib.rs", "exercises/ex-ast-core"),
+            ("exercises/ex-guard-kit/src/lib.rs", "exercises/ex-guard-kit"),
+            ("exercises/ex-guard-audit/src/lib.rs", "exercises/ex-guard-audit"),
+            ("examples/level-01-foundations/src/lib.rs", "examples/level-01-foundations"),
+            ("examples/level-01-foundations/tests/lesson_snippets.rs", "examples/level-01-foundations"),
+            ("capstones/mini-cms/src/lib.rs", "capstones/mini-cms"),
+            ("tools/rl-snippet-externs/src/lib.rs", "tools/rl-snippet-externs"),
+        ):
+            self.assertFalse(needs_exercise_inspect(rel, cid), rel)
+            self.assertNotIn("exercise_inspect", resolve_rs_batch_checks(rel, cid, sample, _RS_BATCH_CHECKS), rel)
+
+        # Markdown snippets MUST omit exercise_inspect regardless of include_security_checks.
+        for inc_sec in (False, True):
+            self.assertNotIn(
+                "exercise_inspect",
+                resolve_snippet_batch_checks(sample, _SNIPPET_SECURITY_CHECKS, include_security_checks=inc_sec),
+            )
+
+    def test_absent_exercise_inspect_hits_cache_on_non_exercise_and_falls_back_for_uncached(self) -> None:
+        import tempfile
+        from unittest import mock
+        from verifier import rust_audit
+        from verifier.rust_audit import lex_rust2024_via
+
+        non_ex_code = (
+            "pub fn ok() -> u32 { 1 }\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    #[test]\n"
+            "    fn t() { assert_eq!(1, 1); }\n"
+            "}\n"
+        )
+        uncached_code = "pub fn uncached_todo() { todo!() }\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n', encoding="utf-8"
+            )
+            (root / "examples" / "demo" / "src" / "lib.rs").write_text(non_ex_code, encoding="utf-8")
+            snap = RepoSnapshot.build(root)
+            lex_rust2024_via._inspect_exercise_standalone.cache_clear()
+            with use_snapshot(snap):
+                rust_audit.prewarm_snapshot_snippets(snap, [])
+                with mock.patch.object(
+                    lex_rust2024_via,
+                    "_inspect_exercise_standalone",
+                    wraps=lex_rust2024_via._inspect_exercise_standalone,
+                ) as spy:
+                    stripped = rust_audit.strip_cfg_test_via_audit(non_ex_code)
+                    self.assertNotEqual(stripped, non_ex_code)
+                    self.assertEqual(rust_audit.count_inline_cfg_test_lines_via_audit(non_ex_code), 5)
+                    self.assertEqual(spy.call_count, 0)
+
+                    # Explicit inspect on an uncached source still falls back cleanly.
+                    insp = rust_audit.inspect_exercise_via_audit(uncached_code)
+                    self.assertIn("uncached_todo", insp.get("todo_free_fns", []))
+                    self.assertEqual(spy.call_count, 1)
 
 
 if __name__ == "__main__":
