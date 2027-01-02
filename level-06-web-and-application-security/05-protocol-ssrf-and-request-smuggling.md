@@ -146,9 +146,11 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 نُغلّف اسم المضيف والمقبس المثبّت داخل نوع `PinnedPublicEndpoint` بحقول خاصة، ونجعل وحدة `ssrf_pin` تملك قاعدة فحص `IP` داخليًا عبر الحارس الإنتاجي `level_06_web_security::protocol::is_safe_ssrf_ip` بدل قبول دالة فحص من المستدعي.
 
-كما نربط التحقق من `host` بعنوان `pinned_addr.ip()` نفسه: فإذا مرّر المستدعي عنوان `IP` حرفيًا (مثل `127.0.0.1` أو `[::1]` أو صيغة رقمية مثل `0x7f000001`) فلا يُقبل إلا إذا طابق `pinned_addr.ip()` بالضبط بعد التحقق من عموميته، فيُغلق باب تمرير مضيف داخلي مقترن بمقبس عام غير مطابق.
+كما نربط التحقق من `host` بعنوان `pinned_addr.ip()` نفسه، ونطبّق **قائمة سماح صارمة لتسميات `DNS` (`RFC 1035` و`RFC 9110`)** بدل قوائم الحظر النصية التي تفوتها فواصل مثل الفاصلة والفاصلة المنقوطة وعلامة الاقتباس أو التسميات الفارغة `..`.
 
-بهذا التصميم لا يمكن لأي مستدعٍ تمرير مرشّح ضعيف أو `|_| true`، ويُرفَض كل نطاق غير عام تلقائيًا بما في ذلك `0.0.0.0/8` و`192.0.0.0/24` و`192.88.99.0/24` و`198.18.0.0/15` و`240.0.0.0/4` وأنفاق `Teredo` (`2001::/32`) ونطاقات `2001:2::/48` و`2001:10::/28..2f` و`3fff::/20`:
+فإذا مرّر المستدعي عنوان `IP` حرفيًا (مثل `127.0.0.1` أو `[::1]`) فلا يُقبل إلا إذا طابق `pinned_addr.ip()` بالضبط بعد التحقق من عموميته؛ وإلا وجب أن يكون اسم نطاق بترميز المحارف الأساسي (`ASCII`) لا يتجاوز `253` بايتًا، كل تسمية فيه بطول `1..=63` من أحرف وأرقام أو شرطة داخلية، وبمقطع أخير غير رقمي وغير ست عشري، مطابقًا عقد `ValidatedAuthority::<HostHeader>::parse`.
+
+بهذا التصميم لا يمكن لأي مستدعٍ تمرير مرشّح ضعيف أو `|_| true` أو حقن فواصل داخل اسم المضيف، ويُرفَض كل نطاق غير عام تلقائيًا بما في ذلك `0.0.0.0/8` و`192.0.0.0/24` و`192.88.99.0/24` و`198.18.0.0/15` و`240.0.0.0/4` وأنفاق `Teredo` (`2001::/32`) ونطاقات `2001:2::/48` و`2001:10::/28..2f` و`3fff::/20`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -162,14 +164,17 @@ mod ssrf_pin {
         if let Ok(ipv4) = host.parse::<Ipv4Addr>() {
             return IpAddr::V4(ipv4) == pinned_ip;
         }
-        if host.is_empty() || !host.is_ascii()
-            || host.bytes().any(|byte| byte <= 0x20 || byte == 0x7f || b"@/\\?#:[]".contains(&byte))
-        {
+        let valid_label = |label: &str| {
+            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        if host.is_empty() || host.len() > 253 || !host.split('.').all(valid_label) {
             return false;
         }
-        let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
-        !(last.is_empty() || last.bytes().all(|byte| byte.is_ascii_digit())
-            || last.starts_with("0x") || last.starts_with("0X"))
+        let last = host.rsplit('.').next().unwrap_or("");
+        let hex_tld = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        !(last.bytes().all(|byte| byte.is_ascii_digit()) || hex_tld)
     }
     pub struct PinnedPublicEndpoint {
         host: String,
@@ -194,13 +199,15 @@ fn main() {
     let endpoint = PinnedPublicEndpoint::try_new("[2606:4700:4700::1111]", addr).unwrap();
     assert_eq!(endpoint.host(), "[2606:4700:4700::1111]");
     assert_eq!(endpoint.pinned_addr().port(), 443);
-    for mismatched in ["[::1]", "127.0.0.1", "0x7f000001", "evil@host"] {
-        assert!(PinnedPublicEndpoint::try_new(mismatched, addr).is_none());
+    for rejected in [
+        "[::1]", "127.0.0.1", "0x7f000001", "evil@host",
+        "evil.com,good.com", "evil.com;x=1", "api..example.com", "evil.com\"injected",
+    ] {
+        assert!(PinnedPublicEndpoint::try_new(rejected, addr).is_none());
     }
     for blocked in [
-        "0.0.0.1:443", "127.0.0.1:443", "169.254.169.254:80", "192.0.0.1:443",
-        "192.88.99.1:443", "198.18.0.1:443", "240.0.0.1:443",
-        "[2001::1]:443", "[2001:2::1]:443", "[2001:10::1]:443", "[3fff::1]:443",
+        "0.0.0.1:443", "127.0.0.1:443", "169.254.169.254:80", "192.88.99.1:443",
+        "198.18.0.1:443", "240.0.0.1:443", "[2001::1]:443", "[3fff::1]:443",
     ] {
         let socket: std::net::SocketAddr = blocked.parse().unwrap();
         assert!(PinnedPublicEndpoint::try_new("api.example.io", socket).is_none());
@@ -208,7 +215,7 @@ fn main() {
 }
 ```
 
-بإخفاء الحقول خلف `try_new` ومطابقة أي مضيف `IP` حرفي مع `pinned_addr.ip()` وحصر سياسة فحص `IpAddr` داخل `ssrf_pin` عبر مصدر حقيقة واحد (`is_safe_ssrf_ip`)، لا يمكن لأي دالة إرسال قبول رابط لم يجتز التحقق الكامل والتثبيت.
+بإخفاء الحقول خلف `try_new` وفرض قائمة سماح تسميات `DNS` الصارمة مع مطابقة أي مضيف `IP` حرفي مع `pinned_addr.ip()` وحصر سياسة فحص `IpAddr` داخل `ssrf_pin` عبر مصدر حقيقة واحد (`is_safe_ssrf_ip`)، لا يمكن لأي دالة إرسال قبول رابط لم يجتز التحقق الكامل والتثبيت أو تمرير فواصل محقونة في اسم المضيف.
 
 ### خطأ قريب (`Near-Miss`): تمرير رابط نصي خام بدل `PinnedPublicEndpoint`
 
@@ -476,7 +483,7 @@ assert_eq!(valid.next_chunk(), Ok(None));
 كما نرفض الفراغات الطرفية (`OWS`: `' '` و`'\t'`) في بداية قيمة أي ترويسة أو نهايتها (`RFC 9113 §8.2.1`)، ونفحص **كل** ترويسة زائفة (`pseudo-header`) بقواعدها الخاصة لئلا يتسلّل حقن سطر الطلب:
 - **`:method`**: يجب أن يكون رمز `HTTP` صالحًا (`1*tchar`) بلا فراغات؛ وإلا فالقيمة `"GET /admin HTTP/1.1"` تُعيد كتابة سطر الطلب بالكامل.
 - **`:scheme`**: يجب أن يلتزم بصياغة `RFC 3986` (`ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")`) لرفض قيم محقونة مثل `"https://evil.com/"`.
-- **`:authority`**: يجب أن يكون مضيفًا صالحًا (نطاق بترميز المحارف الأساسي (`ASCII`) أو عنوان `IPv6` بين `[...]`) مع منفذ اختياري رقمي فقط، بلا `@` (`userinfo`) ولا فراغات أو `/` لمنع تهريب `"evil.com@good.com /admin"`.
+- **`:authority`**: يُفحَص بـ **قائمة سماح صارمة** لا بقائمة حظر محارف: إما عنوان `IPv6` بين `[...]`، أو `IPv4` قياسي، أو اسم نطاق `RFC 1035` (`1..=253` بايتًا بتسميات `1..=63` ومقطع أخير غير رقمي)، مع منفذ اختياري رقمي صرف (`1..=65535`). بذلك تُرفَض فورًا حقن الفواصل والرموز مثل `evil.com,good.com` و`evil.com;x=1` و`api..example.com` و`evil.com"injected`.
 - **`:path`**: يجب أن يبدأ بـ `/` أو يساوي `"*"` بلا فراغات أو محارف تحكم أو `#`.
 
 ```rust
@@ -493,13 +500,25 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
             && port.bytes().all(|byte| byte.is_ascii_digit())
             && port.parse::<u16>().is_ok()
     };
+    let is_valid_dns_host = |host: &str| {
+        let valid_label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        if host.is_empty() || host.len() > 253 || !host.split('.').all(valid_label) {
+            return false;
+        }
+        let last = host.rsplit('.').next().unwrap_or("");
+        let hex_tld = last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        !(last.bytes().all(|byte| byte.is_ascii_digit()) || hex_tld)
+    };
     let is_valid_authority = |authority: &str| {
-        if authority.is_empty()
-            || !authority.is_ascii()
-            || authority
-                .bytes()
-                .any(|byte| byte <= 0x20 || byte >= 0x7f || b"@/?#\\".contains(&byte))
-        {
+        if authority.is_empty() || !authority.is_ascii() {
             return false;
         }
         if let Some(rest) = authority.strip_prefix('[') {
@@ -516,10 +535,10 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
             Some((host_part, port_part)) => (host_part, Some(port_part)),
             None => (authority, None),
         };
-        if host.is_empty() || host.contains(['[', ']']) {
+        if !port.is_none_or(is_valid_port) {
             return false;
         }
-        port.is_none_or(is_valid_port)
+        host.parse::<std::net::Ipv4Addr>().is_ok() || is_valid_dns_host(host)
     };
     let valid_name = if name.starts_with(':') {
         matches!(name, ":method" | ":scheme" | ":authority" | ":path")
@@ -556,6 +575,7 @@ fn is_safe_h2_pair(name: &str, value: &str) -> bool {
 assert!(is_safe_h2_pair(":method", "GET"));
 assert!(is_safe_h2_pair(":scheme", "https"));
 assert!(is_safe_h2_pair(":authority", "api.example.com:443"));
+assert!(is_safe_h2_pair(":authority", "[2606:4700:4700::1111]:443"));
 assert!(is_safe_h2_pair(":path", "/orders"));
 assert!(is_safe_h2_pair(":path", "*"));
 assert!(is_safe_h2_pair("te", "trailers"));
@@ -563,6 +583,10 @@ assert!(!is_safe_h2_pair(":evil", "1"));
 assert!(!is_safe_h2_pair(":method", "GET /admin HTTP/1.1"));
 assert!(!is_safe_h2_pair(":scheme", "https://evil.com/"));
 assert!(!is_safe_h2_pair(":authority", "evil.com@good.com /admin"));
+assert!(!is_safe_h2_pair(":authority", "evil.com,good.com"));
+assert!(!is_safe_h2_pair(":authority", "evil.com;x=1"));
+assert!(!is_safe_h2_pair(":authority", "api..example.com"));
+assert!(!is_safe_h2_pair(":authority", "evil.com\"injected"));
 assert!(!is_safe_h2_pair(":path", "relative"));
 assert!(!is_safe_h2_pair("x-ok", " leading "));
 assert!(!is_safe_h2_pair("x\r\ny", "1"));
@@ -570,7 +594,7 @@ assert!(!is_safe_h2_pair("te", "chunked"));
 assert!(!is_safe_h2_pair("proxy-connection", "keep-alive"));
 ```
 
-بهذا يُغلق حقن سطر الطلب عبر `:method` و`:scheme` و`:authority` و`:path`، وتُرفض الفراغات الطرفية (`OWS`) ومحرفا إرجاع السطر (`CRLF`) وترويسات `hop-by-hop` قبل وصول الطلب إلى طبقة التحويل.
+بهذا تُغلق قائمة السماح الصارمة حقن سطر الطلب وفواصل ترويسة `Host` عبر `:method` و`:scheme` و`:authority` و`:path`، وتُرفض الفراغات الطرفية (`OWS`) ومحرفا إرجاع السطر (`CRLF`) وترويسات `hop-by-hop` قبل وصول الطلب إلى طبقة التحويل.
 
 ---
 

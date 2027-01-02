@@ -2,7 +2,7 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين شبكة توصيل المحتوى (`CDN`) والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن وفجوة زمن الفحص مقابل زمن الاستخدام (`TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
 
-**خريطة الدرس:** مختبر تسميم الذاكرة المخبأة في `Axum` ← بوابة الدخول و`Fat GET` ← حماية المسارات ضد `Web Cache Deception` بعد فك الترميز وتطبيع المقاطع ← تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج ← شروط السباق عبر المقارنة والتبديل الذرّي (`CAS`) في `AtomicU64` ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة `Typestate` ← حماية الأسعار والقسائم ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر تسميم الذاكرة المخبأة في `Axum` ← بوابة الدخول و`Fat GET` ← حماية المسارات ضد `Web Cache Deception` بعد فك الترميز ورفض المقاطع الفارغة والنقطية (`//` و`.` و`..`) بفشل مغلق ← تطبيع الاستعلامات مع الحفاظ على العربية و`UTF-8` بلا ترميز مزدوج ← شروط السباق عبر المقارنة والتبديل الذرّي (`CAS`) في `AtomicU64` ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة `Typestate` ← حماية الأسعار والقسائم ← ملحق التحصين المتقدّم.
 
 > **حدود الملكية:** يُكمِّل هذا الدرس [6.5: تزوير الطلبات من جهة الخادم (`SSRF`) وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md)؛ بينما تغطّي هجمات التوجيه و`Webhooks` و`GraphQL` [6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
@@ -403,7 +403,9 @@ assert_eq!(ledger.redeem("req-1"), Ok(0));
 assert_eq!(ledger.redeem("req-1"), Err(RedeemError::DuplicateReplay));
 ```
 
-رفض المفتاح الفارغ بعد `.trim()` يغلق ثغرة مشاركة مفتاح واحد بين عدة عملاء عند إرسال ترويسة `Idempotency-Key` فارغة، كما يضمن `HashSet::insert` فحصًا وتسجيلًا قبل خصم العدّاد عبر `checked_sub(1)`؛ وفي الإنتاج يُنقل هذا الفحص إلى قيد `UNIQUE(tenant_id, idempotency_key)` داخل معاملة قاعدة البيانات.
+رفض المفتاح الفارغ بعد `.trim()` يغلق ثغرة مشاركة مفتاح واحد بين عدة عملاء عند إرسال ترويسة `Idempotency-Key` فارغة؛ وفي الإنتاج يُنقل هذا الفحص إلى قيد `UNIQUE(tenant_id, idempotency_key)` داخل معاملة قاعدة البيانات.
+
+كما يلتزم `CouponLedger::redeem` بتسلسل `contains` ثم `checked_sub(1)` ثم `insert`: فيفحص التكرار أولًا عبر `self.redeemed_keys.contains(normalized_key)`، ثم يطرح من الرصيد عبر `checked_sub(1)` قبل تسجيل المفتاح بـ `self.redeemed_keys.insert(...)` وتحديث `remaining_uses`، فلا يلوّث قسيمةً منتهية الرصيد بمفتاح لم ينجح استرداده.
 
 ## 6. آلة الحالة بالأنواع (`Typestate`): منع تجاوز مراحل الطلب
 
@@ -567,13 +569,13 @@ assert_eq!(checkout.payable_cents(), 8_000);
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا ينجح `Web Cache Deception` حتى مع مصادقة صحيحة؟** لأن شبكة التوصيل (`CDN`) تقرر التخزين حسب الامتداد الظاهر (`.css`) بينما يتجاهل الخادم اللاحقة أو يفكّ `%2e` في وقت مختلف؛ فكّ الترميز وتطبيع المقاطع قبل الفحص مع `Cache-Control: no-store, private` يُغلق التفاوت.
+- **لماذا ينجح `Web Cache Deception` حتى مع مصادقة صحيحة؟** لأن شبكة التوصيل (`CDN`) تقرر التخزين حسب الامتداد الظاهر (`.css`) بينما يتجاهل الخادم اللاحقة أو يفكّ `%2e` في وقت مختلف؛ فكّ الترميز ورفض المقاطع الفارغة والنقطية (`//` و`.` و`..`) بفشل مغلق (`EmptySegment` و`DotSegment`) قبل الفحص مع `Cache-Control: no-store, private` يُغلق التفاوت.
 - **أين يتوقف `AtomicU64` المحلي؟** يحمي نسخة خادم واحدة فقط؛ في النشر الأفقي يجب وضع قفل السباق في قاعدة البيانات (`UPDATE ... WHERE balance >= $1` + `UNIQUE(tenant_id, idempotency_key)`).
 
 ## خطأ شائع
 
-> **الخطأ:** فحص الامتداد `.css` قبل فكّ `%2e` وتطبيع `..`، أو إعادة ترميز استعلام عربي بـ `%25`، أو قبول `%+a` في `u8::from_str_radix`، أو قبول مفتاح تكافؤ فارغ `""`.
-> **التصحيح:** فكّ الترميز مرة واحدة مع `is_ascii_hexdigit()` وطبّع المقاطع قبل قواعد التخزين، واحفظ `UTF-8` العربي نظيفًا بلا ترميز مزدوج، وارفض مفاتيح التكافؤ الفارغة.
+> **الخطأ:** فحص الامتداد `.css` قبل فكّ `%2e` ورفض المقاطع الفارغة (`//`) والنقطية (`.` و`..`)، أو إعادة ترميز استعلام عربي بـ `%25`، أو قبول `%+a` في `u8::from_str_radix`، أو قبول مفتاح تكافؤ فارغ `""`.
+> **التصحيح:** فكّ الترميز مرة واحدة مع `is_ascii_hexdigit()` وارفض المقاطع الفارغة والنقطية بفشل مغلق (`EmptySegment` و`DotSegment`) قبل قواعد التخزين، واحفظ `UTF-8` العربي نظيفًا بلا ترميز مزدوج، وارفض مفاتيح التكافؤ الفارغة.
 
 ## توقّع النتيجة
 
@@ -639,7 +641,7 @@ assert_eq!(normalize_idempotency_key("   "), Err(IdempotencyKeyError::Invalid));
 
 ### 1. الحارس الإنتاجي لمفتاح الذاكرة المخبأة (`canonicalize_cache_key`)
 
-نفوّض صدّ خداع التخزين المؤقت والترميز المزدوج (`%252e`/`%2e`) وتطبيع المسار والاستعلام إلى [`canonicalize_cache_key`](../examples/level-06-web-security/src/protocol/cache.rs):
+نفوّض صدّ خداع التخزين المؤقت والترميز المزدوج (`%252e`/`%2e`) ورفض المقاطع الفارغة والنقطية في المسار وتطبيع الاستعلام إلى [`canonicalize_cache_key`](../examples/level-06-web-security/src/protocol/cache.rs):
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -663,7 +665,7 @@ fn cache_key_rejects_deception_and_double_encoding() {
 }
 ```
 
-يُثبت هذا الاختبار أن الحارس المرجعي يفكّ الترميز ويطبّع مقاطع المسار قبل فحص الامتدادات الثابتة، فيرفض `/account/x%2ecss` و`/account/%2e%2e/admin.css`، كما يرفض الترميز المزدوج `%252e` قبل أي مقارنة نصية، مع الإبقاء على `/accountant/logo.css` مسموحًا لعدم انتمائه إلى مقطع `/account/`، مطابِقًا بذلك قواعد صلب الدرس.
+يُثبت هذا الاختبار أن الحارس المرجعي يفكّ الترميز ويرفض المقاطع الفارغة والنقطية (`//` و`.` و`..`) بفشل مغلق قبل فحص الامتدادات الثابتة، فيرفض `/account/x%2ecss` و`/account/%2e%2e/admin.css`، كما يرفض الترميز المزدوج `%252e` قبل أي مقارنة نصية، مع الإبقاء على `/accountant/logo.css` مسموحًا لعدم انتمائه إلى مقطع `/account/`، مطابِقًا بذلك قواعد صلب الدرس.
 
 ### 2. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
@@ -721,12 +723,12 @@ assert_eq!(bad_cc, Err(CacheControlParseError::UnterminatedQuote));
 - **تدافع الذاكرة المخبأة (`Cache Stampede`) و`Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`)، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
 - **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` (وراجع مخزن التكافؤ الموحّد في [`idempotency-primitives/src/lib.rs`](../examples/idempotency-primitives/src/lib.rs))، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
 - **تنظيم وحدات التخزين في [`src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs):**
-  - [`cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (`ProxyTrust` والسقوف `DEFAULT_MAX_CACHE_PATH_BYTES` و`DEFAULT_MAX_CACHE_QUERY_BYTES` و`DEFAULT_MAX_CACHE_QUERY_PAIRS`) مع [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) و[`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs): تجميع المفتاح وتطبيع المسار.
+  - [`cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (`ProxyTrust` والسقوف `DEFAULT_MAX_CACHE_PATH_BYTES` و`DEFAULT_MAX_CACHE_QUERY_BYTES` و`DEFAULT_MAX_CACHE_QUERY_PAIRS`) مع [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) و[`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs): تجميع المفتاح والتحقق الصارم من مقاطع المسار بفشل مغلق.
   - [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) و[`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs): تطبيع الاستعلام وفحص `CacheVisibility` و`validate_cache_response_headers`؛ كما يعيد [`concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs) نتيجة الحجز عبر `ReservationOutcome`.
 
 ---
 
-- فكّ الترميز النسبي (مع `is_ascii_hexdigit()`) وطبّع مقاطع `.`/`..` **قبل** فحص قواعد `Web Cache Deception`، واحفظ استعلامات `UTF-8`/العربية نظيفة بلا ترميز مزدوج `%25`.
+- فكّ الترميز النسبي (مع `is_ascii_hexdigit()`) وارفض المقاطع الفارغة (`//`) والنقطية (`.` و`..`) بفشل مغلق (`EmptySegment` و`DotSegment`) **قبل** فحص قواعد `Web Cache Deception`، واحفظ استعلامات `UTF-8`/العربية نظيفة بلا ترميز مزدوج `%25`.
 - أغلق **شروط السباق (`Single-Packet Attack`)** بـ `AtomicU64` CAS / التحديثات الذرّية ومفاتيح `Idempotency` غير الفارغة، وسدّ **ثغرات منطق الأعمال** بـ `Typestate` و`NonZeroU32` و`Option<AppliedDiscount>`.
 
 **المصادر:** [PortSwigger Web Cache Poisoning & Deception Labs](https://portswigger.net/web-security/web-cache-poisoning)، [PortSwigger Race Conditions & Single-Packet Attack](https://portswigger.net/web-security/race-conditions)، [RFC 9111 — HTTP Caching](https://datatracker.ietf.org/doc/html/rfc9111)، [OWASP Web Security Testing Guide](https://owasp.org/www-project-web-security-testing-guide/) | **السابق:** [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](05-protocol-ssrf-and-request-smuggling.md) | **التالي:** [6.5ج هجمات التوجيه وإشعارات الويب وأمن `GraphQL` (`Open Redirect`, `Webhooks` & `GraphQL`)](05c-routing-webhooks-and-graphql-security.md) | **الدليل:** [دليل المستوى](./README.md)
