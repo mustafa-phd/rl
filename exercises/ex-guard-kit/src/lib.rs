@@ -55,7 +55,9 @@ pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use ex_ast_core::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
 #[cfg(feature = "safety")]
 pub use ex_guard_audit::{
-    SafetyAuditFinding, audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
+    MISSING_SAFETY_DOC_TAG, SafetyAuditFinding, audit_missing_safety_docs_for_parsed,
+    audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
+    check_missing_safety_docs, check_missing_safety_docs_for_parsed,
     check_safety_comments_cfg_agnostic, check_safety_comments_for_parsed,
     check_safety_comments_for_unsafe_blocks,
 };

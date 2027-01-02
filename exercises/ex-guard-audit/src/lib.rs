@@ -62,8 +62,10 @@ pub use lifetime_audit::{
 pub use safety::audit_safety_rule;
 #[cfg(feature = "safety")]
 pub use safety::{
-    SAFE_UNSAFE_FN_TRAMPOLINE_TAG, SafetyAuditFinding, audit_safe_unsafe_fn_trampolines_for_parsed,
+    MISSING_SAFETY_DOC_TAG, SAFE_UNSAFE_FN_TRAMPOLINE_TAG, SafetyAuditFinding,
+    audit_missing_safety_docs_for_parsed, audit_safe_unsafe_fn_trampolines_for_parsed,
     audit_safety_comments_cfg_agnostic, audit_safety_comments_for_parsed,
+    check_missing_safety_docs, check_missing_safety_docs_for_parsed,
     check_safe_unsafe_fn_trampolines, check_safety_comments_cfg_agnostic,
     check_safety_comments_for_parsed, check_safety_comments_for_unsafe_blocks,
 };

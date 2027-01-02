@@ -1,5 +1,7 @@
 use ex_guard_kit::{
-    DrillContract, DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks,
+    DrillContract, DrillSuite, MISSING_SAFETY_DOC_TAG, ParsedSource,
+    audit_missing_safety_docs_for_parsed, check_missing_safety_docs,
+    check_safety_comments_for_unsafe_blocks,
 };
 use std::fs;
 
@@ -364,9 +366,127 @@ pub mod audit {
     );
 }
 
+fn test_missing_safety_docs_api_and_contract_opt_in() {
+    let comment_only = r#"
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    // SAFETY: المؤشر صالح ومُحاذى وفق عقد المتصل.
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#;
+    assert!(
+        check_safety_comments_for_unsafe_blocks(comment_only).is_ok(),
+        "check_safety_comments_for_unsafe_blocks must accept pub unsafe fn with // SAFETY: and no # Safety doc"
+    );
+    let doc_err = check_missing_safety_docs(comment_only)
+        .expect_err("check_missing_safety_docs must reject pub unsafe fn without # Safety doc");
+    assert!(
+        doc_err.contains(MISSING_SAFETY_DOC_TAG) && doc_err.contains("read_word"),
+        "expected MISSING_SAFETY_DOC_TAG for read_word, got: {doc_err}"
+    );
+
+    let undoc_items = r#"
+pub unsafe fn free_undoc() {}
+pub struct S;
+impl S { pub unsafe fn method_undoc(&self) {} }
+pub unsafe trait TraitUndoc { unsafe fn trait_fn_undoc(&self); }
+unsafe extern "C" {
+    pub fn extern_undoc();
+}
+"#;
+    let parsed_undoc = ParsedSource::parse(undoc_items).expect("parse undoc items");
+    let findings = audit_missing_safety_docs_for_parsed(&parsed_undoc);
+    assert_eq!(
+        findings.len(),
+        5,
+        "expected 5 missing_safety_doc findings, got: {findings:?}"
+    );
+    for expected in [
+        "free_undoc",
+        "method_undoc",
+        "TraitUndoc",
+        "TraitUndoc::trait_fn_undoc",
+        "extern_undoc",
+    ] {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.detail.contains(MISSING_SAFETY_DOC_TAG) && f.detail.contains(expected)),
+            "expected finding for `{expected}`, got: {findings:?}"
+        );
+    }
+
+    let doc_valid = r#"
+/// # Safety
+/// `p` must be valid and aligned.
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    // SAFETY: المؤشر صالح ومُحاذى وفق عقد المتصل.
+    unsafe { core::ptr::read_volatile(p) }
+}
+unsafe fn private_helper() {}
+pub(crate) unsafe fn crate_helper() {}
+/// ## Safety
+/// Implementors must uphold layout invariants.
+pub unsafe trait SafeLayout {
+    /// # Safety
+    /// Caller must ensure pointer validity.
+    unsafe fn as_raw(&self) -> *const u8;
+}
+// SAFETY: C ABI symbols match the linked header.
+unsafe extern "C" {
+    pub safe fn safe_extern() -> usize;
+    /// # Safety
+    /// C symbol must be valid.
+    pub unsafe fn unsafe_extern();
+}
+#[cfg(test)]
+mod tests {
+    pub unsafe fn test_only_undoc() {}
+}
+"#;
+    check_missing_safety_docs(doc_valid)
+        .expect("documented public unsafe items, private/safe items, and cfg(test) must pass");
+
+    let comments_only_contract =
+        DrillContract::new("comments_only.rs").require_unsafe_safety_comments();
+    comments_only_contract
+        .verify(comment_only)
+        .expect("require_unsafe_safety_comments alone must not enforce # Safety docs");
+
+    let docs_contract = DrillContract::new("docs_opt_in.rs").require_unsafe_safety_docs();
+    docs_contract
+        .verify(doc_valid)
+        .expect("require_unsafe_safety_docs must accept documented public unsafe items");
+    let contract_err = docs_contract
+        .verify(comment_only)
+        .expect_err("require_unsafe_safety_docs must reject undocumented pub unsafe fn");
+    assert!(
+        contract_err.contains(MISSING_SAFETY_DOC_TAG),
+        "expected MISSING_SAFETY_DOC_TAG from DrillContract, got: {contract_err}"
+    );
+
+    let both_contract = DrillContract::new("both.rs")
+        .require_unsafe_safety_comments()
+        .require_unsafe_safety_docs();
+    both_contract
+        .verify(doc_valid)
+        .expect("combined safety comments + docs contract must accept fully documented source");
+    let missing_block_comment = r#"
+/// # Safety
+/// `p` must be valid and aligned.
+pub unsafe fn read_word(p: *const u32) -> u32 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+"#;
+    both_contract.assert_rejects_bypasses(&[
+        ("missing # Safety doc", comment_only),
+        ("missing // SAFETY: block comment", missing_block_comment),
+    ]);
+}
+
 pub(super) fn run() {
     test_safety_comments_and_cfg_test_spoofing();
     test_lexical_safety_comment_bypasses();
+    test_missing_safety_docs_api_and_contract_opt_in();
     test_part2_cfg_spoofing_and_use_aliases();
     test_part2_negative_trait_proof();
 }

@@ -181,6 +181,13 @@ impl DrillContract {
         self
     }
 
+    /// يفعّل فحص قسم `# Safety` لجميع العناصر العامة غير الآمنة في ملف التدريب.
+    #[cfg(feature = "safety")]
+    #[must_use]
+    pub fn require_unsafe_safety_docs(self) -> Self {
+        self.custom(|p, _| ex_guard_audit::check_missing_safety_docs_for_parsed(p))
+    }
+
     /// يفرض وجود كتلة `unsafe { ... }` داخل الدالة `fn_name` ويفعّل تلقائيًا
     /// فحص تعليقات `// SAFETY:` عبر `check_safety_comments_for_parsed`.
     #[cfg(all(feature = "safety", feature = "taint"))]
