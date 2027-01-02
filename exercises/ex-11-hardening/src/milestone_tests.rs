@@ -9,28 +9,23 @@ fn valid_vtable_bytes(align: u64) -> [u8; 24] {
     raw
 }
 
-const TRUSTED_SLSA_KEY: [u8; 32] = [0x42u8; 32];
+const TRUSTED_SLSA_SEED: [u8; 32] = [0x42u8; 32];
 const TRUSTED_BUILDER: &str = "github-actions-slsa3";
 const ARTIFACT_SHA256_HEX: &str = "e3b0c44298fc1c149afbf4c8996fb924";
 
 fn sample_provenance() -> (SignedSlsaProvenance, TrustedRootPolicy) {
+    use sha2::{Digest, Sha256};
+
     let artifact_name = "edge-gw";
-    let expected_sha256 = [0x11u8; 32];
-    let provenance = SignedSlsaProvenance::new(
+    let expected_sha256: [u8; 32] = Sha256::digest(ARTIFACT_SHA256_HEX.as_bytes()).into();
+    let signing_key = crate::SigningKey::from_bytes(&TRUSTED_SLSA_SEED);
+    let provenance = crate::sign_slsa_attestation(
+        &signing_key,
         artifact_name,
+        TRUSTED_BUILDER,
         expected_sha256,
-        TRUSTED_BUILDER,
-        crate::sign_slsa_attestation(
-            &TRUSTED_SLSA_KEY,
-            artifact_name,
-            TRUSTED_BUILDER,
-            &expected_sha256,
-        ),
     );
-    let policy = TrustedRootPolicy::new(
-        TRUSTED_BUILDER,
-        crate::VerifyingKey::from_bytes(TRUSTED_SLSA_KEY),
-    );
+    let policy = TrustedRootPolicy::new(TRUSTED_BUILDER, signing_key.verifying_key());
     (provenance, policy)
 }
 
@@ -121,14 +116,10 @@ fn milestone_end_to_end_attest_admit_and_dispatch_zeroizes_secret() {
 #[test]
 fn milestone_attest_rejects_slsa_vtable_and_trace_violations_in_order() {
     let (att, root_policy) = sample_provenance();
-    let wrong_key_policy = TrustedRootPolicy::new(
-        TRUSTED_BUILDER,
-        crate::VerifyingKey::from_bytes([0x99u8; 32]),
-    );
-    let untrusted_policy = TrustedRootPolicy::new(
-        "untrusted",
-        crate::VerifyingKey::from_bytes(TRUSTED_SLSA_KEY),
-    );
+    let wrong_signing_key = crate::SigningKey::from_bytes(&[0x99u8; 32]);
+    let wrong_key_policy =
+        TrustedRootPolicy::new(TRUSTED_BUILDER, wrong_signing_key.verifying_key());
+    let untrusted_policy = TrustedRootPolicy::new("untrusted", *root_policy.verifying_key());
     let good_vtable = valid_vtable_bytes(16);
     let bad_vtable = valid_vtable_bytes(6);
     let good_trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";

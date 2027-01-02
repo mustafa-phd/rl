@@ -52,7 +52,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-security
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 31 اختبارًا فاشلًا عمدًا + 20 اختبار توثيق `compile_fail`، الإجمالي 51 اختبارًا)
 
-الحزمة [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **31 اختبار بداية فاشلًا عمدًا** (19 وحدة و12 تكامل) + **20 اختبار توثيق `compile_fail`** (الإجمالي **51 اختبارًا**) وتعتمد محليًا على `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing` (مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
+الحزمة [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **31 اختبار بداية فاشلًا عمدًا** (19 وحدة و12 تكامل) + **20 اختبار توثيق `compile_fail`** (الإجمالي **51 اختبارًا**) وتعتمد على `ed25519-dalek` (بميزة `zeroize`) و`sha2` و`zeroize` إلى جانب الحزم المحلية `stack-buf-primitives` و`secret-primitives` بميزة `hmac-framing` (مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
 
 - **12 تمرينًا أساسيًا:**
   - في [`src/symbol_and_vtable.rs`](../exercises/ex-11-hardening/src/symbol_and_vtable.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `recover_stripped_vault_key`) وفي [`src/cgroup.rs`](../exercises/ex-11-hardening/src/cgroup.rs) (`CgroupV2::try_admit`).

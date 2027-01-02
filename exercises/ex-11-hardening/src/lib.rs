@@ -393,7 +393,8 @@ impl IsolationPolicy<Validated> {
 
 pub mod provenance;
 pub use provenance::{
-    SLSA_HMAC_DOMAIN, SignedSlsaProvenance, TrustedRootPolicy, VerifyingKey, sign_slsa_attestation,
+    DSSE_SLSA_PAYLOAD_TYPE, MAX_PROVENANCE_PAYLOAD_BYTES, Signature, SignedSlsaProvenance,
+    SigningKey, TrustedRootPolicy, VerifyingKey, sign_slsa_attestation, with_dsse_pae_bounded,
 };
 
 /// سمة مختومة (`Sealed Trait`) تحصر حالات [`Artifact`] وتحدّد نوع البصمة (`()` قبل التحقق، و`[u8; 32]` بعده).
@@ -463,10 +464,11 @@ impl Artifact<Unverified> {
         }
     }
 
-    /// تحقّق أولًا من التوقيع التشفيري `HMAC-SHA256` أمام [`TrustedRootPolicy`]
-    /// عبر [`sign_slsa_attestation`] و[`verify_pinned_fingerprint`] (`Verify-Before-Trust`)، ثم
-    /// تحقّق بالترتيب من اسم الثنائي والباني الموثوق (غير الفارغ) وبصمة `SHA-256` للبايتات
-    /// (عبر [`verify_pinned_fingerprint`] بزمن ثابت)، للانتقال إلى `Artifact<ProvenanceVerified>`.
+    /// تحقّق أولًا من التوقيع التشفيري غير المتماثل `Ed25519` أمام [`TrustedRootPolicy`]
+    /// عبر [`with_dsse_pae_bounded`] و[`VerifyingKey::verify_strict`] على بايتات `DSSE PAE`
+    /// (`Verify-Before-Trust`)، ثم تحقّق بالترتيب من اسم الثنائي والباني الموثوق (غير الفارغ)
+    /// وبصمة `SHA-256` للبايتات (`sha2::Sha256::digest`) عبر [`verify_pinned_fingerprint`]
+    /// بزمن ثابت للانتقال إلى `Artifact<ProvenanceVerified>`.
     pub fn verify(
         self,
         _signed: &SignedSlsaProvenance,
@@ -474,7 +476,7 @@ impl Artifact<Unverified> {
     ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
         let _ = (&self.name, &self.bytes, &self.digest);
         todo!(
-            "تحقق من التوقيع التشفيري HMAC-SHA256 ثم ثوابت SLSA بالترتيب وانتقل إلى ProvenanceVerified"
+            "تحقق من توقيع Ed25519 عبر verify_strict فوق DSSE PAE ثم ثوابت SLSA وبصمة SHA-256 بزمن ثابت"
         )
     }
 }

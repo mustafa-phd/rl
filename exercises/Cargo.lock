@@ -340,10 +340,12 @@ dependencies = [
 name = "ex-11-hardening"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "ex-guard-kit",
  "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
+ "sha2 0.11.3",
  "stack-buf-primitives",
  "zeroize",
 ]

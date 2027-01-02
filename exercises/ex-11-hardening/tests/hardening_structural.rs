@@ -5,7 +5,7 @@
 //! 4. اختبار فك المكدس عند الذعر (`catch_unwind`) لتصفير `SecretBuf`.
 //! 5. `lookup_policy_flag`: قراءة مقنّعة ضد `Spectre v1` مع تدفّق الفهرس ومنع التظليل.
 //! 6. `dispatch_with_secret`: تغليف الرمز داخل `SecretBuf::new` وتحقق ثابت الزمن بين الدوال.
-//! 7. `Artifact::verify`: `sign_slsa_attestation` + تحقق ثابت الزمن بين الدوال بلا تظليل.
+//! 7. `Artifact::verify`: `verify_strict` على `DSSE PAE` (`with_dsse_pae_bounded`) + تحقق ثابت الزمن بين الدوال بلا تظليل.
 //! 8. `HsmQuotaVault::verify` و`verify_noise_peer_pin`: تحقق ثابت الزمن بين الدوال بلا تظليل.
 
 #![forbid(unsafe_code)]
@@ -73,18 +73,26 @@ fn artifact_verify_contract() -> DrillContract {
             "verify",
             &[1],
             &[],
-            &["sign_slsa_attestation"],
-            &["signature_mac", "expected_sha256", "digest"],
+            &["verify_strict", "with_dsse_pae_bounded"],
+            &["expected_sha256", "digest", "signature"],
             &["verify_pinned_fingerprint"],
             true,
             true,
         )
         .custom(|parsed, _| {
             let body = parsed.unique_method_body("src/lib.rs", "Artifact", "verify")?;
-            let has_hmac = body.contains_reachable_call_in_source(parsed, "sign_slsa_attestation");
-            if !has_hmac {
+            let has_dsse_pae =
+                body.contains_reachable_call_in_source(parsed, "with_dsse_pae_bounded");
+            if !has_dsse_pae {
                 return Err(
-                    "Artifact::verify في `src/lib.rs` يجب أن تستدعي `sign_slsa_attestation` في مسار قابل للوصول (Verify-Before-Trust)"
+                    "Artifact::verify في `src/lib.rs` يجب أن تستدعي `with_dsse_pae_bounded` لتأطير `DSSE PAE` في مسار قابل للوصول"
+                        .to_string(),
+                );
+            }
+            let has_verify_strict = body.contains_call("verify_strict");
+            if !has_verify_strict {
+                return Err(
+                    "Artifact::verify في `src/lib.rs` يجب أن تستدعي `verify_strict` في مسار قابل للوصول (Verify-Before-Trust)"
                         .to_string(),
                 );
             }
@@ -419,9 +427,11 @@ impl Artifact<Unverified> {
         signed: &SignedSlsaProvenance,
         policy: &TrustedRootPolicy,
     ) -> Result<Artifact<ProvenanceVerified>, PolicyViolation<'static>> {
-        let expected_mac = sign_slsa_attestation(policy.verifying_key(), &signed.artifact_name, &signed.builder_id, &signed.expected_sha256);
-        let _ = verify_pinned_fingerprint(&expected_mac, &signed.signature_mac);
-        let _ = verify_pinned_fingerprint(&self.digest, &signed.expected_sha256);
+        let sig = signed.ed25519_signature();
+        let _ = with_dsse_pae_bounded(DSSE_SLSA_PAYLOAD_TYPE, signed.payload_bytes(), |pae| {
+            policy.verifying_key().verify_strict(pae, &sig)
+        });
+        let _ = verify_pinned_fingerprint(&self.digest, signed.expected_sha256());
         todo!()
     }
 }
@@ -429,17 +439,24 @@ impl Artifact<Unverified> {
     c.verify(valid).expect("valid Artifact::verify must pass");
     c.assert_self_checks(&[
         (
-            "short-circuit expected_mac != actual_mac",
+            "missing verify_strict in Artifact::verify",
             &valid.replace(
-                "let _ = verify_pinned_fingerprint(&expected_mac, &signed.signature_mac);",
-                "let actual_mac = signed.signature_mac; let _ = expected_mac != actual_mac;",
+                "policy.verifying_key().verify_strict(pae, &sig)",
+                "let _ = (policy, pae, &sig); Ok::<(), ()>(())",
+            ),
+        ),
+        (
+            "missing DSSE PAE framing in Artifact::verify",
+            &valid.replace(
+                "let _ = with_dsse_pae_bounded(DSSE_SLSA_PAYLOAD_TYPE, signed.payload_bytes(), |pae| {\n            policy.verifying_key().verify_strict(pae, &sig)\n        });",
+                "let _ = policy.verifying_key().verify_strict(signed.payload_bytes(), &sig);",
             ),
         ),
         (
             "short-circuit lhs == rhs on digest",
             &valid.replace(
-                "let _ = verify_pinned_fingerprint(&self.digest, &signed.expected_sha256);",
-                "let lhs = &self.digest; let rhs = &signed.expected_sha256; let _ = lhs == rhs;",
+                "let _ = verify_pinned_fingerprint(&self.digest, signed.expected_sha256());",
+                "let lhs = &self.digest; let rhs = signed.expected_sha256(); let _ = lhs == rhs;",
             ),
         ),
         (
@@ -447,16 +464,16 @@ impl Artifact<Unverified> {
             &format!(
                 "fn leaky(a: &[u8; 32], b: &[u8; 32]) -> bool {{ a == b }}\n{}",
                 valid.replace(
-                    "verify_pinned_fingerprint(&expected_mac, &signed.signature_mac)",
-                    "leaky(&expected_mac, &signed.signature_mac)",
+                    "verify_pinned_fingerprint(&self.digest, signed.expected_sha256())",
+                    "leaky(&self.digest, signed.expected_sha256())",
                 )
             ),
         ),
         (
             "local shadowing of verify_pinned_fingerprint in Artifact::verify",
             &valid.replace(
-                "let expected_mac =",
-                "let verify_pinned_fingerprint = |_: &[u8; 32], _: &[u8; 32]| true; let expected_mac =",
+                "let sig =",
+                "let verify_pinned_fingerprint = |_: &[u8; 32], _: &[u8; 32]| true; let sig =",
             ),
         ),
     ]);

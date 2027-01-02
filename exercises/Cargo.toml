@@ -28,6 +28,7 @@ publish = false
 
 [workspace.dependencies]
 authority-primitives = { path = "../examples/authority-primitives" }
+ed25519-dalek = { version = "2", features = ["zeroize"] }
 ex-03-proc-macro = { path = "ex-03-errors-and-macros/ex-03-proc-macro" }
 ex-ast-core = { path = "ex-ast-core" }
 ex-guard-audit = { path = "ex-guard-audit" }

@@ -46,6 +46,7 @@ mod plaintext_and_ssrf;
 mod plaintext_expr;
 mod preauth_and_ssrf;
 mod primitive_facade;
+mod provenance_hygiene;
 mod safe_raw_ptr_write;
 mod secret_guards;
 mod security_drift;
@@ -90,6 +91,7 @@ pub use parity_and_bounds::{ParityAndBoundsRule, audit_parity_and_bounds};
 pub use past_and_hygiene::{audit_hardcoded_past_and_router, audit_ttl_and_cookie_extra};
 pub use plaintext_and_ssrf::{PlaintextAndSsrfRule, audit_plaintext_and_ssrf};
 pub use primitive_facade::audit_primitive_facade;
+pub use provenance_hygiene::audit_provenance_hygiene;
 pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
@@ -99,9 +101,15 @@ pub use security_drift::audit_security_drift;
 use session_and_provenance::{
     ACTOR_PRIVILEGED_CTORS, CALLER_EXPECTED_SECRET_SUFFIXES, VERIFIER_PARAM_TYPES,
 };
-pub use session_and_provenance::{
-    audit_newtype_privacy, audit_provenance_structs, audit_session_auth_drift,
-};
+pub use session_and_provenance::{audit_newtype_privacy, audit_session_auth_drift};
+
+/// يدقّق بنى إثبات المصدر ضد التصديق الذاتي واشتقاقات الأسرار المسربة ومفاتيح `HMAC` المسمّاة خطأً `VerifyingKey`.
+#[must_use]
+pub fn audit_provenance_structs(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    let mut findings = session_and_provenance::audit_provenance_structs(ctx);
+    findings.extend(provenance_hygiene::audit_provenance_hygiene(ctx));
+    findings
+}
 pub use unbounded_capacity::audit_unbounded_capacity;
 
 /// نتيجة تدقيق أمني واحدة على مستوى شجرة الـ AST.
