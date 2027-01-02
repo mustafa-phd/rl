@@ -902,6 +902,59 @@ class TestArabicGlossaryAndCalques(unittest.TestCase):
                 f"Expected tautological gloss_stem error for {bad_term}, got: {errors}",
             )
 
+    def test_syn_cookie_file_calque_rejects_file_wording_and_allows_tokens_and_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-20-network-edge-and-protocols" / "03-sample.md"
+            lesson.parent.mkdir(parents=True)
+
+            bad_md = (
+                "## 3. دورة حياة `TCP`: حالة `TIME_WAIT` وملفات `SYN Cookies`\n\n"
+                "تولّد الخوادم ملفات SYN Cookie بلا حالة لمقاومة الفيضان.\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            md_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, bad_md, root, md_errors)
+            self.assertEqual(len(md_errors), 2, md_errors)
+            for err in md_errors:
+                self.assertIn("syn-cookie-file-calque", err)
+
+            safe_md = (
+                "## 3. دورة حياة `TCP`: حالة `TIME_WAIT` ورموز `SYN Cookies`\n\n"
+                "تولّد الخوادم رموز `SYN Cookie` بلا حالة داخل `server_isn`.\n"
+                "لا تقل ملفات `SYN Cookies` بل استخدم رموز `SYN Cookies`.\n"
+            )
+            lesson.write_text(safe_md, encoding="utf-8")
+            safe_md_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, safe_md, root, safe_md_errors)
+            self.assertEqual(safe_md_errors, [])
+
+            rs_file = root / "examples" / "level-20-network-edge" / "src" / "transport.rs"
+            rs_file.parent.mkdir(parents=True)
+            bad_rs = (
+                "/// مولّد ومدقّق ملفات `SYN Cookie` بلا حالة.\n"
+                "pub struct SynCookieEngine;\n"
+                "/// يُصدر رقم تتابع ابتدائي مشفَّر كملف `SYN Cookie`.\n"
+                "pub fn issue() {}\n"
+            )
+            rs_file.write_text(bad_rs, encoding="utf-8")
+            rs_errors: list[str] = []
+            verify_arabic_terminology_hygiene(rs_file, bad_rs, root, rs_errors)
+            self.assertEqual(len(rs_errors), 2, rs_errors)
+            for err in rs_errors:
+                self.assertIn("syn-cookie-file-calque", err)
+                self.assertIn("(in Rust comment)", err)
+
+            safe_rs = (
+                "/// مولّد ومدقّق رموز `SYN Cookie` بلا حالة.\n"
+                "/// يُصدر رقم تتابع ابتدائي مشفَّر كرمز `SYN Cookie`.\n"
+                "pub struct SynCookieEngine;\n"
+            )
+            rs_file.write_text(safe_rs, encoding="utf-8")
+            safe_rs_errors: list[str] = []
+            verify_arabic_terminology_hygiene(rs_file, safe_rs, root, safe_rs_errors)
+            self.assertEqual(safe_rs_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
