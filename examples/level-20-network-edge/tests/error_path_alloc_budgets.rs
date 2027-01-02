@@ -556,7 +556,12 @@ fn assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(signer: &SigV4Sign
 }
 
 rl_alloc_counter::allocation_budget_suite! {
+    modules {
+        #[path = "error_path_alloc_budgets_extra/mod.rs"]
+        mod extra;
+    }
     runner cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc {
         assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc,
+        extra::assert_expanded_level20_error_paths_are_zero_alloc,
     }
 }

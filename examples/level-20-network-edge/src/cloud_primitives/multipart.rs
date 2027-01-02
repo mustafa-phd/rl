@@ -143,6 +143,11 @@ impl S3BucketStore {
         }
     }
 
+    pub fn with_starting_version(mut self, start: u64) -> Self {
+        self.next_version = CheckedMonotonicCounter::new(start.max(1));
+        self
+    }
+
     pub const fn stored_total_bytes(&self) -> usize {
         self.stored_total_bytes
     }
@@ -281,6 +286,10 @@ impl<'a> MultipartUploadGuard<'a> {
                     max_bytes: store.max_total_bytes,
                 });
             }
+            store
+                .next_version
+                .try_peek_next()
+                .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         }
 
         let Some(store) = self.store.take() else {
@@ -356,6 +365,9 @@ impl S3BucketStore {
                 max_bytes: self.max_total_bytes,
             });
         }
+        self.next_version
+            .try_peek_next()
+            .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
         let digest_bytes = sha256_hex_bytes(&bytes);
         if let Some(expected) = expected_sha256
             && !constant_time_eq(&digest_bytes, expected.as_bytes())
