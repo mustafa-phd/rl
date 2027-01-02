@@ -329,7 +329,8 @@ mod tests {
             let worker_pool = Arc::clone(&pool);
             let worker = s.spawn(move || {
                 let mut seen = 0u32;
-                let mut active: Vec<FrameLease> = Vec::with_capacity(CAP);
+                let mut active: std::collections::VecDeque<FrameLease> =
+                    std::collections::VecDeque::with_capacity(CAP);
                 while seen < ROUNDS {
                     let popped = {
                         let mut q = queue_ref
@@ -344,7 +345,7 @@ mod tests {
                         assert_eq!(lease.seq(), seen);
                         let expected_byte = (seen as u8).wrapping_mul(17).wrapping_add(3);
                         assert_eq!(lease.payload(), &[expected_byte; 64]);
-                        active.push(lease);
+                        active.push_back(lease);
                         seen += 1;
 
                         // Keep two leases alive simultaneously before releasing the oldest,
@@ -354,7 +355,7 @@ mod tests {
                                 let b = (live.seq() as u8).wrapping_mul(17).wrapping_add(3);
                                 assert_eq!(live.payload(), &[b; 64]);
                             }
-                            let _released = active.remove(0);
+                            let _released = active.pop_front();
                         }
                     } else {
                         thread::yield_now();

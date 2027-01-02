@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Expr, ImplItem, Item, ItemImpl, Member, Pat};
 
+use super::guarded::{with_tuple_index_key, with_variant_field_key};
 use super::{
     FIELD_MOVE_ONLY_HEAP, FIELD_OPTION, FIELD_UNWRAPPED_OWNED, GuardedStructInfo,
     debug_impl_reads_secret_field, expr_root_ident, partial_eq_impl_has_short_circuit_secret_cmp,
@@ -396,7 +397,7 @@ impl<'a> DropEnv<'a> {
     fn resolve_pat_secret_field(&self, path: &syn::Path, bare: &str) -> Option<&'a str> {
         if let Some(last) = path.segments.last()
             && let Some(field) = with_stripped_ident(&last.ident, |variant| {
-                self.owned_secret_field(&format!("{variant}::{bare}"))
+                with_variant_field_key(variant, bare, |key| self.owned_secret_field(key))
             })
         {
             return Some(field);
@@ -427,8 +428,9 @@ impl<'a> DropEnv<'a> {
             }
             Pat::TupleStruct(pts) => {
                 for (i, elem) in pts.elems.iter().enumerate() {
-                    let key = i.to_string();
-                    if let Some(field) = self.resolve_pat_secret_field(&pts.path, &key) {
+                    if let Some(field) =
+                        with_tuple_index_key(i, |key| self.resolve_pat_secret_field(&pts.path, key))
+                    {
                         self.bind_pat_to_field(elem, field);
                     }
                 }

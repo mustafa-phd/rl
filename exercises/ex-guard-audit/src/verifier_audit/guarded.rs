@@ -53,6 +53,56 @@ pub(super) struct GuardedStructInfo {
     pub(super) secret_fields: HashMap<String, u8>,
 }
 
+const VARIANT_FIELD_STACK_CAP: usize = 128;
+
+const SMALL_TUPLE_INDICES: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
+
+/// ينسّق مفتاح `"{variant}::{bare}"` داخل مخزن مكدس `[u8; 128]` دون تخصيص كومة
+/// (مع تراجع آمن إلى `String` فقط عند تجاوز الطول 128 بايت).
+pub(super) fn with_variant_field_key<R>(variant: &str, bare: &str, f: impl FnOnce(&str) -> R) -> R {
+    if let Some(total) = variant
+        .len()
+        .checked_add(2)
+        .and_then(|n| n.checked_add(bare.len()))
+        && total <= VARIANT_FIELD_STACK_CAP
+    {
+        let mut buf = [0u8; VARIANT_FIELD_STACK_CAP];
+        let v_len = variant.len();
+        let sep_end = v_len + 2;
+        buf[..v_len].copy_from_slice(variant.as_bytes());
+        buf[v_len..sep_end].copy_from_slice(b"::");
+        buf[sep_end..total].copy_from_slice(bare.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+            return f(key);
+        }
+    }
+    let owned = format!("{variant}::{bare}");
+    f(&owned)
+}
+
+/// يحوّل فهرس حقل صف (`usize`) إلى `&str` دون تخصيص كومة عبر جدول ثابت للأعداد `0..=15`
+/// ومخزن مكدس `[u8; 20]` للفهارس الأكبر.
+pub(super) fn with_tuple_index_key<R>(index: usize, f: impl FnOnce(&str) -> R) -> R {
+    if let Some(&static_key) = SMALL_TUPLE_INDICES.get(index) {
+        return f(static_key);
+    }
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let mut rem = index;
+    while rem > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (rem % 10) as u8;
+        rem /= 10;
+    }
+    if let Ok(key) = std::str::from_utf8(&buf[pos..]) {
+        return f(key);
+    }
+    let owned = index.to_string();
+    f(&owned)
+}
+
 impl GuardedStructInfo {
     pub(super) fn mark_field(&mut self, key: String, flags: u8) -> bool {
         let entry = self.secret_fields.entry(key).or_insert(0);
@@ -70,8 +120,9 @@ impl GuardedStructInfo {
     pub(super) fn has_secret_pat_field(&self, path: &syn::Path, bare_key: &str) -> bool {
         if let Some(last) = path.segments.last()
             && ex_ast_core::shared::with_stripped_ident(&last.ident, |variant| {
-                self.secret_fields
-                    .contains_key(&format!("{variant}::{bare_key}"))
+                with_variant_field_key(variant, bare_key, |key| {
+                    self.secret_fields.contains_key(key)
+                })
             })
         {
             return true;

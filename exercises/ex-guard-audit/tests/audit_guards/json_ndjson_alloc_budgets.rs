@@ -6,9 +6,10 @@ use std::rc::Rc;
 use ex_guard_audit::batch_render::{BatchItemOutput, JsonFinding, render_batch_json};
 use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{
-    ParsedSource, audit_contains_key_before_insert, audit_csp_policy, audit_ctor_safety,
-    audit_fail_closed_clock, audit_level_hygiene, audit_non_clone_secret, audit_plaintext_and_ssrf,
-    audit_ttl_store_hygiene, audit_unbounded_capacity,
+    FilteredAstView, ParsedSource, audit_contains_key_before_insert, audit_csp_policy,
+    audit_ctor_safety, audit_fail_closed_clock, audit_filtered_verifiers, audit_level_hygiene,
+    audit_non_clone_secret, audit_plaintext_and_ssrf, audit_ttl_store_hygiene,
+    audit_unbounded_capacity,
 };
 use rl_alloc_counter::AllocDelta;
 
@@ -473,4 +474,76 @@ fn check_unified_bounds_and_clock_alloc_budgets() {
         2,
         "expected exactly 2 unbounded_capacity findings for raw_n and raw_items only, got: {cap_findings:?}"
     );
+}
+
+pub(super) fn check_verifier_pattern_lookup_zero_allocs() {
+    let build_sample = |extra_named: &str, extra_tuple: &str| {
+        ParsedSource::parse(&format!(
+            r#"
+            pub struct NamedKey {{ secret: [u8; 32], tag: u8 }}
+            impl Drop for NamedKey {{
+                fn drop(&mut self) {{
+                    let NamedKey {{ secret, tag: _{extra_named} }} = self;
+                    secret.zeroize();
+                }}
+            }}
+            impl std::fmt::Debug for NamedKey {{
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+                    let NamedKey {{ secret: _, tag: _{extra_named} }} = self;
+                    f.write_str("[REDACTED]")
+                }}
+            }}
+            pub enum SecretEnum {{ Named {{ secret: [u8; 32], tag: u8 }}, Tuple([u8; 32], u8) }}
+            impl Drop for SecretEnum {{
+                fn drop(&mut self) {{
+                    match self {{
+                        SecretEnum::Named {{ secret, tag: _{extra_named} }} => secret.zeroize(),
+                        SecretEnum::Tuple(secret, _{extra_tuple}) => secret.zeroize(),
+                    }}
+                }}
+            }}
+            impl std::fmt::Debug for SecretEnum {{
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+                    match self {{
+                        SecretEnum::Named {{ secret: _, tag: _{extra_named} }} => f.write_str("[REDACTED]"),
+                        SecretEnum::Tuple(_, _{extra_tuple}) => f.write_str("[REDACTED]"),
+                    }}
+                }}
+            }}
+            pub struct SecretTuple([u8; 32], u8);
+            impl Drop for SecretTuple {{
+                fn drop(&mut self) {{
+                    let SecretTuple(secret, _{extra_tuple}) = self;
+                    secret.zeroize();
+                }}
+            }}
+            impl std::fmt::Debug for SecretTuple {{
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{
+                    let SecretTuple(_, _{extra_tuple}) = self;
+                    f.write_str("[REDACTED]")
+                }}
+            }}
+            "#
+        ))
+        .expect("parse destructuring sample")
+    };
+
+    let few_src = build_sample("", "");
+    let many_named = ", f0: _, f1: _, f2: _, f3: _, f4: _, f5: _, f6: _, f7: _, f8: _, f9: _, \
+                      f10: _, f11: _, f12: _, f13: _, f14: _, f15: _, f16: _, f17: _, f18: _, f19: _";
+    let many_tuple = ", _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _";
+    let many_src = build_sample(many_named, many_tuple);
+
+    let few_view = FilteredAstView::from_normalized(&few_src);
+    let many_view = FilteredAstView::from_normalized(&many_src);
+    let _ = audit_filtered_verifiers(&few_view);
+    let _ = audit_filtered_verifiers(&many_view);
+
+    let (few_findings, many_findings) = ALLOC.assert_allocs_eq(
+        "verifier_destructured_pat_field_zero_allocs",
+        || audit_filtered_verifiers(&few_view),
+        || audit_filtered_verifiers(&many_view),
+    );
+    assert!(few_findings.is_empty(), "few findings: {few_findings:?}");
+    assert!(many_findings.is_empty(), "many findings: {many_findings:?}");
 }

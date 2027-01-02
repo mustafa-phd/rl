@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use syn::{BinOp, Expr, ImplItem, ItemImpl, Member, Pat};
 
 use super::super::GuardedStructInfo;
+use super::super::guarded::with_tuple_index_key;
 use super::{expr_root_ident, extend_pat_idents, field_access_is_secret, unwrap_expr};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use ex_ast_core::shared::{ident_in_raw, ident_in_stripped_string_set, with_stripped_ident};
@@ -98,9 +99,9 @@ impl SecretBodyScan<'_> {
                                 && !matches!(fp.pat.as_ref(), Pat::Wild(_))
                         }),
                         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
-                            self.info
-                                .has_secret_pat_field(&pts.path, &i.to_string())
-                                && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
+                            with_tuple_index_key(i, |key| {
+                                self.info.has_secret_pat_field(&pts.path, key)
+                            }) && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
                         }),
                         _ => false,
                     };
@@ -204,7 +205,7 @@ fn collect_destructured_secret_idents(
             }
         }),
         Pat::TupleStruct(pts) => pts.elems.iter().enumerate().for_each(|(i, e)| {
-            if info.has_secret_pat_field(&pts.path, &i.to_string()) {
+            if with_tuple_index_key(i, |key| info.has_secret_pat_field(&pts.path, key)) {
                 extend_pat_idents(e, out);
             }
         }),

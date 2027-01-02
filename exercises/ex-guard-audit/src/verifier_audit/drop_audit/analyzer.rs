@@ -48,7 +48,11 @@ impl<'a> DropEnv<'a> {
                     Member::Named(id) => {
                         with_stripped_ident(id, |key| self.owned_secret_field(key))
                     }
-                    Member::Unnamed(idx) => self.owned_secret_field(&idx.index.to_string()),
+                    Member::Unnamed(idx) => {
+                        super::super::guarded::with_tuple_index_key(idx.index as usize, |key| {
+                            self.owned_secret_field(key)
+                        })
+                    }
                 };
                 field.map(|f| (f, VolatileTargetGranularity::WholeField))
             }

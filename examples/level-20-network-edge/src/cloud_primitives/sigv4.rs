@@ -2,6 +2,7 @@
 //! وسقف الصلاحية 7 أيام (`604_800` ثانية) وربط `content_sha256` وحالة نوعية مختومة (`Sealed Typestate`).
 
 use super::CloudPrimitivesError;
+use crate::cmp_ascii_case_insensitive;
 use secret_primitives::hmac_framing::{
     compute_hs256_mac_length_prefixed, finalize_hmac_digest, init_hmac_sha256,
 };
@@ -258,12 +259,6 @@ fn has_forbidden_sigv4_bytes(field: &str) -> bool {
         .as_bytes()
         .iter()
         .any(|&b| b == b'\r' || b == b'\n' || b == 0)
-}
-
-fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
-    left.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 fn is_sigv4_header_tchar(byte: u8) -> bool {

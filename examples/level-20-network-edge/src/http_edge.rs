@@ -13,6 +13,7 @@ mod h2_reset;
 pub use h2_reset::{Http2ResetGuard, Http2StreamGuard};
 
 use crate::ip_link::Ipv4Cidr;
+use crate::trim_ows;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
@@ -91,10 +92,6 @@ fn is_http_tchar(byte: u8) -> bool {
 
 const fn is_http_field_value_byte(byte: u8) -> bool {
     matches!(byte, b'\t' | 0x20..=0x7E)
-}
-
-fn trim_ows(input: &str) -> &str {
-    input.trim_matches(|ch| matches!(ch, ' ' | '\t'))
 }
 
 fn validate_header_pair(header_index: usize, name: &str, value: &str) -> Result<(), HttpEdgeError> {

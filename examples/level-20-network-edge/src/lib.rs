@@ -24,6 +24,18 @@ pub mod tls_pqc_tunnels;
 pub mod transport;
 pub mod zero_trust_security;
 
+/// يزيل المسافات الاختيارية (`OWS`: `SP` أو `HTAB` وفق `RFC 9110` §5.6.3) من طرفي النص دون تخصيص.
+pub(crate) fn trim_ows(input: &str) -> &str {
+    input.trim_matches(|ch| matches!(ch, ' ' | '\t'))
+}
+
+/// يقارن سلسلتين معجميًا دون حساسية لحالة حروف `ASCII` ودون تخصيص.
+pub(crate) fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
 pub(crate) mod ed25519 {
     //! غلاف `Ed25519` القياسي فوق `ed25519-dalek` (`RFC 8032`) مع التحقق الصارم `verify_strict`،
     //! ورفض النقاط الضعيفة والتمثيلات غير القياسية، ومسار مكدس صفري التخصيص حتى 4096 بايت.

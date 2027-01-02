@@ -2,6 +2,7 @@ use super::{
     CacheDirectives, DEFAULT_EDGE_CACHE_IN_FLIGHT, DEFAULT_EDGE_CACHE_OBJECTS,
     DEFAULT_EDGE_IN_FLIGHT_TTL_SECS, RoutingEdgeError,
 };
+use crate::{cmp_ascii_case_insensitive, trim_ows};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -35,10 +36,6 @@ struct VarySlot<'a> {
     match_count: usize,
 }
 
-fn trim_ows(input: &str) -> &str {
-    input.trim_matches(|ch| matches!(ch, ' ' | '\t'))
-}
-
 fn lowercase_vary_value(vary: &str) -> bool {
     [
         "accept-encoding",
@@ -48,12 +45,6 @@ fn lowercase_vary_value(vary: &str) -> bool {
     ]
     .iter()
     .any(|header| vary.eq_ignore_ascii_case(header))
-}
-
-fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
-    left.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 fn validate_cache_key_inputs(
