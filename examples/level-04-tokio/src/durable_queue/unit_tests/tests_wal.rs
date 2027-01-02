@@ -454,7 +454,7 @@ async fn write_wal_raw(dir: &TempDirGuard, name: &str, parts: &[&[u8]]) -> (Path
         raw.extend_from_slice(part);
     }
     let len = raw.len() as u64;
-    let wal_clone = wal.clone();
+    let wal_clone = wal.to_path_buf();
     tokio::task::spawn_blocking(move || std::fs::write(&wal_clone, &raw).unwrap())
         .await
         .unwrap();
@@ -477,7 +477,7 @@ async fn assert_mid_wal_corruption_fails_closed_and_eof_torn_tail_recovers() {
     let f2 = encode_wal_frames([&e2]).unwrap();
 
     // 1) تلف بايت في الإطار الأول أو طول باطل (0) وسط سجل WAL يفشل مغلقًا دون بتر الملف
-    let mut corrupt_f1 = f1.clone();
+    let mut corrupt_f1 = f1.to_vec();
     corrupt_f1[WAL_FRAME_LEN_BYTES + 2] ^= 0xFF;
     for (name, parts) in [
         ("mid_crc.snapshot", [&corrupt_f1[..], &f2[..]]),

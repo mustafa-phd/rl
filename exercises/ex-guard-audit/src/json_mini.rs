@@ -98,6 +98,26 @@ pub fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
+/// يُلحق مصفوفة سلاسل مُهرَّبة بصيغة JSON داخل المخزن المؤقت `out`.
+pub fn push_str_array<S: AsRef<str>>(out: &mut String, items: &[S]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, s.as_ref());
+    }
+    out.push(']');
+}
+
+/// يُلحق سلسلة اختيارية بصيغة JSON (`"..."` أو `null`) داخل المخزن المؤقت `out`.
+pub fn push_opt_str(out: &mut String, val: Option<&str>) {
+    match val {
+        Some(s) => push_json_str(out, s),
+        None => out.push_str("null"),
+    }
+}
+
 const MAX_JSON_DEPTH: usize = 64;
 
 struct Parser<'a> {

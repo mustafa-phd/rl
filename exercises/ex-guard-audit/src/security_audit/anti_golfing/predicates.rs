@@ -241,13 +241,6 @@ pub(super) fn unwrap_pat_wrappers(mut pat: &Pat) -> &Pat {
     }
 }
 
-fn pat_is_bool_lit(pat: &Pat) -> bool {
-    matches!(
-        unwrap_pat_wrappers(pat),
-        Pat::Lit(lit) if matches!(lit.lit, syn::Lit::Bool(_))
-    )
-}
-
 /// Rule A: `let true/false = ... else { ... };` on a single line (or with a single-line `else` block).
 pub(super) fn is_single_line_bool_let_else(local: &syn::Local) -> bool {
     let Some(init) = &local.init else {
@@ -256,7 +249,7 @@ pub(super) fn is_single_line_bool_let_else(local: &syn::Local) -> bool {
     let Some((_, diverge_expr)) = &init.diverge else {
         return false;
     };
-    if !pat_is_bool_lit(&local.pat) {
+    if super::super::helpers::pat_is_bool_lit(&local.pat).is_none() {
         return false;
     }
     let local_single = lines_are_single_line(

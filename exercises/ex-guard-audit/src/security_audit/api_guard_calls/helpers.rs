@@ -129,16 +129,6 @@ pub(super) fn pat_is_err_variant(pat: &Pat) -> bool {
     }
 }
 
-pub(super) fn pat_is_bool_lit(pat: &Pat) -> Option<bool> {
-    match unwrap_pat_transparent(pat) {
-        Pat::Lit(pl) => match &pl.lit {
-            Lit::Bool(lb) => Some(lb.value),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 pub(super) fn expr_is_panic_or_diverging(expr: &Expr) -> bool {
     match unwrap_ref_paren(expr) {
         Expr::Macro(em) => em.mac.path.segments.last().is_some_and(|s| {

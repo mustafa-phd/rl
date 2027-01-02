@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use crate::json_mini::{JsonValue, push_json_str};
+use crate::json_mini::{JsonValue, push_json_str, push_opt_str, push_str_array};
 use crate::{ExerciseInspection, RustLexExport, SymbolIndex};
 
 /// نتيجة تدقيق موحّدة جاهزة للتسلسل في مخرجات JSON الدُفعية.
@@ -48,29 +48,13 @@ pub fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
     push_json_str(out, f.kind);
     out.push_str(",\"item_name\":");
     push_json_str(out, &f.item_name);
-    out.push_str(",\"forbidden_derives\":[");
-    for (d_idx, derive) in f.forbidden_derives.iter().enumerate() {
-        if d_idx > 0 {
-            out.push(',');
-        }
-        push_json_str(out, derive);
-    }
-    out.push_str("],\"detail\":");
+    out.push_str(",\"forbidden_derives\":");
+    push_str_array(out, &f.forbidden_derives);
+    out.push_str(",\"detail\":");
     push_json_str(out, &f.detail);
     out.push_str(",\"audit\":");
     push_json_str(out, f.audit);
     out.push('}');
-}
-
-pub(crate) fn push_str_array<S: AsRef<str>>(out: &mut String, items: &[S]) {
-    out.push('[');
-    for (i, s) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_str(out, s.as_ref());
-    }
-    out.push(']');
 }
 
 fn push_pair_array(out: &mut String, items: &[(String, String)]) {
@@ -143,10 +127,7 @@ pub fn push_batch_item_json_projected(
             out.push_str(",\"value\":");
             push_json_str(out, &cand.value);
             out.push_str(",\"binding\":");
-            match &cand.binding {
-                Some(b) => push_json_str(out, b),
-                None => out.push_str("null"),
-            }
+            push_opt_str(out, cand.binding.as_deref());
             out.push('}');
         }
         out.push_str("],\"cfg_test_spans\":[");

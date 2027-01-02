@@ -80,14 +80,14 @@ fn forward_to_outer_capture(lines: &[String]) {
 /// ثم يلجأ إلى مخزّن النطاق المقفول للمهام الخلفية (`tokio::spawn`) إن كان نشطًا،
 /// وإلا يطبع السطر إلى المخرج القياسي كالمعتاد.
 pub fn record_stdout_line(line: String) {
-    let thread_target = CAPTURED_STDOUT.with(|slot| slot.borrow().clone());
+    let thread_target = CAPTURED_STDOUT.with(|slot| slot.borrow().as_ref().map(Arc::clone));
     if let Some(buf) = thread_target {
         push_line(&buf, line);
         return;
     }
     let spawn_target = {
         let guard = lock_capture(&SCOPED_SPAWN_CAPTURE, "scoped spawn capture mutex poisoned");
-        guard.active.clone()
+        guard.active.as_ref().map(Arc::clone)
     };
     if let Some(buf) = spawn_target {
         push_line(&buf, line);
@@ -162,7 +162,7 @@ impl Future for SpawnSlotAcquire {
             state.active = Some(Arc::clone(&self.buf));
             Poll::Ready(SpawnSlotGuard)
         } else {
-            state.waiters.push_back(cx.waker().clone());
+            state.waiters.push_back(Waker::clone(cx.waker()));
             Poll::Pending
         }
     }

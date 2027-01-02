@@ -505,11 +505,11 @@ mod tests {
         Ok(())
     }
 
-    struct FailingAuditSink(AuthError);
+    struct FailingAuditSink;
 
     impl AuditSink for FailingAuditSink {
         fn record(&self, _event: AuditEvent) -> Result<(), AuthError> {
-            Err(self.0.clone())
+            Err(AuthError::InvalidCredentials)
         }
     }
 
@@ -518,7 +518,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let analyst = UserId::new(17)?;
         let ok_audit = AuditLog::new();
-        let failing_audit = FailingAuditSink(AuthError::InvalidCredentials);
+        let failing_audit = FailingAuditSink;
         let mut store = IncidentStore::new();
 
         // insert fails closed before mutating rows or active_ids
