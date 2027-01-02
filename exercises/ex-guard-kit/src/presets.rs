@@ -6,12 +6,111 @@
 
 use crate::contract::DrillContract;
 use crate::drills::{DrillSuite, TempDirGuard};
+#[cfg(feature = "taint")]
+use crate::reachability::reachable_local_helper_bodies;
+#[cfg(feature = "taint")]
+use ex_ast_core::{FnBody, ParsedSource};
 
 /// المسار الكامل لسمة `Default` في اختبارات `forbid_trait_compile_fail`.
 pub const DEFAULT_TRAIT_PATH: &str = "::core::default::Default";
 
 /// ثلاثية السمات الخطية المحظورة على الأنواع وحيدة الاستهلاك (`Copy`, `Clone`, `Default`).
 pub const LINEAR_FORBIDDEN_TRAITS: &[&str] = &["Copy", "Clone", DEFAULT_TRAIT_PATH];
+
+/// قائمة الدوال والأساليب القابلة للانهيار المحظورة في العقود الخالية من الذعر.
+pub const PANIC_FREE_FORBIDDEN_CALLS: &[&str] = &[
+    "unwrap",
+    "expect",
+    "unwrap_unchecked",
+    "unwrap_err",
+    "expect_err",
+    "panic_any",
+    "split_at",
+    "split_at_mut",
+    "copy_from_slice",
+];
+
+/// قائمة ماكروز الانهيار المحظورة على الدوال الجذرية (مع السماح بـ `todo!` في قوالب البداية).
+pub const PANIC_FREE_ROOT_MACROS: &[&str] = &[
+    "panic",
+    "unreachable",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "unimplemented",
+];
+
+/// قائمة ماكروز الانهيار المحظورة على الدوال المساعدة المحلية (بما فيها `todo!`).
+pub const PANIC_FREE_HELPER_MACROS: &[&str] = &[
+    "panic",
+    "unreachable",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "unimplemented",
+    "todo",
+];
+
+#[cfg(feature = "taint")]
+fn check_single_body_panic_free_and_checked(
+    parsed: &ParsedSource,
+    body: &FnBody<'_>,
+    label: &str,
+    owner: &str,
+    forbid_todo: bool,
+) -> Result<(), String> {
+    let forbidden_macros = if forbid_todo {
+        PANIC_FREE_HELPER_MACROS
+    } else {
+        PANIC_FREE_ROOT_MACROS
+    };
+    if body.contains_any_macro_call(forbidden_macros) {
+        return Err(format!(
+            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء ماكروز الانهيار (`panic!`/`unreachable!`/`assert*!`/`debug_assert*!`/`unimplemented!`) داخل `{owner}`."
+        ));
+    }
+    if body.has_index_expr_in_source(parsed) {
+        return Err(format!(
+            "انتهاك الفهرسة الآمنة في `{label}`: تُمنع الفهرسة المباشرة `[...]` أو `core::ops::Index`/`IndexMut` القابلة للانهيار داخل `{owner}`؛ استخدم `.get(...)` أو `split_at_checked(...)`."
+        ));
+    }
+    if body.has_as_cast_to_in_source(parsed, "usize") {
+        return Err(format!(
+            "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` (مباشرةً أو عبر مسار/اسم مستعار) داخل `{owner}`؛ استخدم `usize::try_from` أو `usize::from`."
+        ));
+    }
+    if body.has_unchecked_arith_op_in_source(parsed) {
+        return Err(format!(
+            "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب أو الإزاحة غير المفحوصة (`+`/`-`/`*`/`/`/`%`/`<<`/`>>` أو `core::ops::*`) داخل `{owner}`؛ استخدم `checked_*` أو `saturating_*`."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "taint")]
+fn check_body_and_reachable_helpers(
+    parsed: &ParsedSource,
+    body: &FnBody<'_>,
+    label: &str,
+    owner: &str,
+    exempt_helpers: &[&str],
+) -> Result<(), String> {
+    check_single_body_panic_free_and_checked(parsed, body, label, owner, false)?;
+    for (helper_name, helper_body) in reachable_local_helper_bodies(parsed, body) {
+        if exempt_helpers.contains(&helper_name.as_str()) {
+            continue;
+        }
+        let helper_owner = format!("{owner} -> {helper_name}");
+        check_single_body_panic_free_and_checked(parsed, &helper_body, label, &helper_owner, true)?;
+    }
+    Ok(())
+}
 
 /// مواصفة تصريحية لتدريب مكتبي معزول يُتحقّق منه عبر سائق خارجي غير قابل للتلاعب.
 #[derive(Clone, Copy)]
@@ -165,6 +264,35 @@ impl DrillContract {
         self.custom(move |parsed, _raw| {
             if parsed.has_any_unsafe_code() {
                 return Err(err_msg.to_string());
+            }
+            Ok(())
+        })
+    }
+
+    /// قالب تصريحي مشترك يفرض انعدام `unsafe` وانعدام الانهيارات والفهرسة والحساب غير المفحوص
+    /// واقتطاع `as usize` على مستوى الوحدة والدوال والأساليب الجذرية وجميع دوالها المساعدة المحلية.
+    #[cfg(feature = "taint")]
+    #[must_use]
+    pub fn panic_free_checked_module(
+        self,
+        fn_names: &'static [&'static str],
+        method_targets: &'static [(&'static str, &'static str)],
+        exempt_helpers: &'static [&'static str],
+    ) -> Self {
+        let label = self.file_label();
+        self.forbid_any_unsafe(
+            "انتهاك الأمان الصفري: يُمنع استخدام `unsafe` في هذه الوحدة الخالية من الذعر؛ التزم بواجهات Rust 2024 الآمنة.",
+        )
+        .forbid_calls(PANIC_FREE_FORBIDDEN_CALLS)
+        .custom(move |parsed, _| {
+            for &fn_name in fn_names {
+                let body = parsed.unique_fn_body(label, fn_name)?;
+                check_body_and_reachable_helpers(parsed, &body, label, fn_name, exempt_helpers)?;
+            }
+            for &(type_name, method_name) in method_targets {
+                let body = parsed.unique_method_body(label, type_name, method_name)?;
+                let owner = format!("{type_name}::{method_name}");
+                check_body_and_reachable_helpers(parsed, &body, label, &owner, exempt_helpers)?;
             }
             Ok(())
         })

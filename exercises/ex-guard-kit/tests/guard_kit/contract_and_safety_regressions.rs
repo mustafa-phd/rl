@@ -12,6 +12,7 @@ pub fn run() {
     test_pat_binds_ident_subpat();
     sealed_typestate_with_witness_accepts_valid_and_rejects_clone_bypass();
     forbid_calls_and_private_encapsulated_struct_enforce_invariants();
+    forbid_call_and_panic_free_preset_reject_bypasses_and_allow_benign_locals();
 }
 
 fn test_secret_arg_flow_prunes_dead_branches_and_unpolled_async() {
@@ -419,4 +420,91 @@ pub mod gate {
 
     let clone_call_bypass = valid.replace("Token(v)", "let _ = v.clone(); Token(v)");
     assert!(contract.verify(&clone_call_bypass).is_err());
+}
+
+fn forbid_call_and_panic_free_preset_reject_bypasses_and_allow_benign_locals() {
+    let call_contract = DrillContract::new("call_guard.rs").forbid_call("unwrap");
+    assert!(
+        call_contract
+            .verify("pub fn f(x: Option<u8>) -> u8 { let g = Option::unwrap; g(x) }")
+            .is_err(),
+        "forbid_call must reject indirect Option::unwrap binding"
+    );
+    assert!(
+        call_contract
+            .verify("use core::option::Option as O; pub fn f(x: Option<u8>) -> u8 { let g = O::unwrap; g(x) }")
+            .is_err(),
+        "forbid_call must reject aliased O::unwrap binding"
+    );
+
+    #[cfg(feature = "taint")]
+    {
+        let preset =
+            DrillContract::new("panic_free.rs").panic_free_checked_module(&["parse"], &[], &[]);
+        let valid = r#"
+pub fn parse(input: &[u8], n: usize) -> Option<usize> {
+    let index = 0usize;
+    let add = 1usize;
+    let _ = input.get(index)?;
+    n.checked_add(add)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tests_may_use_unwrap_and_unsafe() {
+        let _ = Some(1u8).unwrap();
+        let _ = unsafe { core::ptr::read(&1u8) };
+    }
+}
+"#;
+        assert!(
+            preset.verify(valid).is_ok(),
+            "benign locals `index`/`add` and #[cfg(test)] code must pass panic_free_checked_module"
+        );
+
+        let bypasses = [
+            (
+                "unsafe block",
+                "pub fn parse(i: &[u8], _n: usize) -> Option<usize> { unsafe {} Some(i.len()) }",
+            ),
+            (
+                "unwrap_unchecked",
+                "pub fn parse(i: &[u8], _n: usize) -> Option<usize> { let _ = i.first().unwrap_unchecked(); Some(0) }",
+            ),
+            (
+                "unwrap_err",
+                "pub fn parse(_i: &[u8], _n: usize) -> Option<usize> { let r: Result<u8, u8> = Err(1); let _ = r.unwrap_err(); Some(0) }",
+            ),
+            (
+                "expect_err",
+                "pub fn parse(_i: &[u8], _n: usize) -> Option<usize> { let r: Result<u8, u8> = Err(1); let _ = r.expect_err(\"e\"); Some(0) }",
+            ),
+            (
+                "panic_any",
+                "pub fn parse(_i: &[u8], _n: usize) -> Option<usize> { std::panic::panic_any(1u8) }",
+            ),
+            (
+                "split_at_mut",
+                "pub fn parse(_i: &[u8], _n: usize) -> Option<usize> { let mut b = [0u8; 4]; let _ = b.split_at_mut(1); Some(0) }",
+            ),
+            (
+                "indirect Option::unwrap",
+                "pub fn parse(i: &[u8], _n: usize) -> Option<usize> { let g = Option::unwrap; let _ = g(i.first()); Some(0) }",
+            ),
+            (
+                "aliased O::unwrap",
+                "use core::option::Option as O; pub fn parse(i: &[u8], _n: usize) -> Option<usize> { let g = O::unwrap; let _ = g(i.first()); Some(0) }",
+            ),
+            (
+                "core::ops::Index::index",
+                "pub fn parse(i: &[u8], _n: usize) -> Option<usize> { let _ = core::ops::Index::index(i, 0); Some(0) }",
+            ),
+            (
+                "core::ops::Add::add",
+                "pub fn parse(_i: &[u8], n: usize) -> Option<usize> { Some(core::ops::Add::add(n, 1)) }",
+            ),
+        ];
+        preset.assert_self_checks(&bypasses);
+    }
 }

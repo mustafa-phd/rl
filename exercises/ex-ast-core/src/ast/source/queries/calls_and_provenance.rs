@@ -1,13 +1,119 @@
 //! استعلامات الاستدعاءات و`match` والـ Strict Provenance المستخرجة من `ast/source/queries.rs`.
 
-use syn::Visibility;
+use std::collections::HashMap;
+
+use proc_macro2::{Delimiter, TokenTree};
+use syn::{Expr, ExprCall, ExprPath, Visibility};
 
 use super::super::*;
+use crate::ast::walker::{WalkAction, walk_file_prunable};
+
+fn ident_matches_aliases(
+    ident: &proc_macro2::Ident,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    ident_eq(ident, callee) || ident_matches_with_aliases(ident, callee, aliases)
+}
+
+fn expr_call_matches_aliases(
+    node: &ExprCall,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let Expr::Path(ep) = crate::ast::unwrap_transparent_expr(node.func.as_ref()) else {
+        return false;
+    };
+    ep.path
+        .segments
+        .last()
+        .is_some_and(|seg| ident_matches_aliases(&seg.ident, callee, aliases))
+}
+
+fn expr_path_matches_callable_ref(
+    ep: &ExprPath,
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    ep.path
+        .segments
+        .last()
+        .is_some_and(|last| ident_matches_aliases(&last.ident, callee, aliases))
+}
+
+fn token_trees_match_callable_ref(
+    trees: &[TokenTree],
+    callee: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    for (idx, tt) in trees.iter().enumerate() {
+        let TokenTree::Ident(ident) = tt else {
+            continue;
+        };
+        let direct = ident_eq(ident, callee);
+        let aliased = !direct && ident_matches_with_aliases(ident, callee, aliases);
+        if !direct && !aliased {
+            continue;
+        }
+        let preceded_by_fn =
+            idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+        if preceded_by_fn {
+            continue;
+        }
+        let followed_by_parens = matches!(
+            trees.get(idx + 1),
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+        );
+        let preceded_by_path_sep = idx >= 2
+            && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == ':')
+            && matches!(&trees[idx - 2], TokenTree::Punct(p) if p.as_char() == ':');
+        if followed_by_parens || preceded_by_path_sep || aliased {
+            return true;
+        }
+    }
+    false
+}
 
 impl ParsedSource {
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي باسم `callee`.
     pub fn contains_call(&self, callee: &str) -> bool {
         self.count_calls(callee) > 0
+    }
+
+    /// يتحقق من وجود استدعاء أو مرجع قيمة قابل للاستدعاء لـ `callee` (في `ExprCall` أو `ExprMethodCall`
+    /// أو `ExprPath` في موضع القيمة مثل `let f = Option::unwrap; f(x)` وعناصر `const` والمعاملات
+    /// عالية الرتبة، وكذلك داخل الماكروز التنفيذية ومع حلّ الأسماء المستعارة `use ... as`).
+    pub fn contains_callable_ref(&self, callee: &str) -> bool {
+        let aliases = self.use_aliases();
+        walk_file_prunable(self.file(), true, |ev, _| match ev {
+            AstEvent::ItemFn(f) => {
+                if FnBody::from_item_fn(f).contains_callable_ref_in_source(self, callee) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::ImplItemFn(m) => {
+                if FnBody::from_impl_fn(m).contains_callable_ref_in_source(self, callee) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::ExprCall(ec) if expr_call_matches_aliases(ec, callee, aliases) => {
+                WalkAction::Break
+            }
+            AstEvent::ExprMethodCall(mc) if ident_eq(&mc.method, callee) => WalkAction::Break,
+            AstEvent::ExprPath(ep) if expr_path_matches_callable_ref(ep, callee, aliases) => {
+                WalkAction::Break
+            }
+            AstEvent::TokenTrees(trees)
+                if token_trees_match_callable_ref(trees, callee, aliases) =>
+            {
+                WalkAction::Break
+            }
+            _ => WalkAction::Continue,
+        })
     }
 
     /// يحسب عدد استدعاءات الدالة أو الأسلوب `callee` في شيفرة الإنتاج.

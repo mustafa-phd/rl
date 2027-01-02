@@ -20,8 +20,6 @@ pub(super) fn lib_contract() -> DrillContract {
 
 pub(super) fn tokens_contract() -> DrillContract {
     DrillContract::new("src/tokens.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
         .require_all_fields_private("PasetoV4Frame", &["purpose", "payload", "footer"])
         .require_all_fields_private(
             "JwtPolicy",
@@ -44,30 +42,24 @@ pub(super) fn tokens_contract() -> DrillContract {
             true,
             false,
         )
-        .custom(|parsed, _| {
-            module_contracts::check_fn_panic_free_and_checked_excluding(
-                parsed,
-                "src/tokens.rs",
-                &[
-                    "validate_jwt_header",
-                    "validate_jwt_claims",
-                    "pae_encoded_len",
-                    "pae_encode",
-                    "ct_verify_pkce_s256_digest",
-                    "validate_eddsa_access_header",
-                    "parse_paseto_v4_frame",
-                    "validate_dpop_binding",
-                ],
-                &[("JwtPolicy", "try_new"), ("PasetoV4Frame", "try_new")],
-                &[],
-            )
-        })
+        .panic_free_checked_module(
+            &[
+                "validate_jwt_header",
+                "validate_jwt_claims",
+                "pae_encoded_len",
+                "pae_encode",
+                "ct_verify_pkce_s256_digest",
+                "validate_eddsa_access_header",
+                "parse_paseto_v4_frame",
+                "validate_dpop_binding",
+            ],
+            &[("JwtPolicy", "try_new"), ("PasetoV4Frame", "try_new")],
+            &[],
+        )
 }
 
 pub(super) fn milestone_contract() -> DrillContract {
     DrillContract::new("src/milestone.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
         .require_all_fields_private(
             "GatewayPolicy",
             &["pinned_kid", "jwt_policy", "expected_pkce_digest"],
@@ -97,40 +89,30 @@ pub(super) fn milestone_contract() -> DrillContract {
             "compute_educational_gateway_tag",
             "expected_pkce_digest",
         )
-        .custom(|parsed, _| {
-            module_contracts::check_fn_panic_free_and_checked_excluding(
-                parsed,
-                "src/milestone.rs",
-                &["verify_gateway_packet"],
-                &[],
-                &["compute_educational_gateway_tag"],
-            )
-        })
+        .panic_free_checked_module(
+            &["verify_gateway_packet"],
+            &[],
+            &["compute_educational_gateway_tag"],
+        )
 }
 
 pub(super) fn pqc_contract() -> DrillContract {
     DrillContract::new("src/pqc.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
         .require_all_fields_private(
             "HybridPolicy",
             &["suite_id", "x25519_ok", "mlkem_ok", "require_pqc"],
         )
         .require_positional_secret_ct_accum("build_hybrid_kdf_input", &[1, 2])
-        .custom(|parsed, _| {
-            module_contracts::check_fn_panic_free_and_checked_excluding(
-                parsed,
-                "src/pqc.rs",
-                &[
-                    "build_hybrid_kdf_input",
-                    "fips_param_sizes",
-                    "hybrid_x25519_mlkem768_fits_mtu",
-                    "encode_ml_dsa_context_prefix",
-                ],
-                &[("HybridPolicy", "evaluate")],
-                &[],
-            )
-        })
+        .panic_free_checked_module(
+            &[
+                "build_hybrid_kdf_input",
+                "fips_param_sizes",
+                "hybrid_x25519_mlkem768_fits_mtu",
+                "encode_ml_dsa_context_prefix",
+            ],
+            &[("HybridPolicy", "evaluate")],
+            &[],
+        )
 }
 
 #[path = "module_contracts.rs"]
@@ -335,6 +317,27 @@ pub fn verify_gateway_packet(req: &Req) -> bool {
                     "let tag = compute_educational_gateway_tag(req.body);",
                     "helper_boom(); let tag = compute_educational_gateway_tag(req.body);",
                 )
+            ),
+        ),
+        (
+            "unsafe block in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "unsafe {} let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "indirect Option::unwrap binding in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let g = Option::unwrap; let _ = g(req.body.first()); let tag = compute_educational_gateway_tag(req.body);",
+            ),
+        ),
+        (
+            "core::ops::Index::index UFCS in verify_gateway_packet",
+            &valid_milestone.replace(
+                "let tag = compute_educational_gateway_tag(req.body);",
+                "let _ = core::ops::Index::index(req.body, 0); let tag = compute_educational_gateway_tag(req.body);",
             ),
         ),
     ]);
