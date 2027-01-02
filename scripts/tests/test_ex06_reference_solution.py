@@ -457,8 +457,8 @@ use secret_primitives::{CtDigest32, SecretString};
 use std::fmt;
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
-use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{KeyDomain, MonotonicKeyedTtlStore};
+use ttl_store::{OverflowPolicy, TtlEntry};
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 pub const DEFAULT_MAX_RECOVERY_ENTRIES: usize = 10_000;
@@ -725,28 +725,139 @@ impl RecoveryService {
         if used_staged.contains_live(token_digest.as_slice()) {
             return Err(RecoveryError::TokenAlreadyConsumed);
         }
-        let ver_staged = self.session_versions.stage(effective_now);
-        let next_ver = ver_staged
-            .get_live(&user_key)
-            .map_or(1u64, |v| **v)
-            .saturating_add(1);
-        if ver_staged.get_live(&user_key).is_some() {
-            let _ = ver_staged.commit_update_with_expiry(&user_key, None, |v| {
-                *v = Zeroizing::new(next_ver);
-            });
-        } else {
-            ver_staged
-                .commit_insert_optional_expiry(&user_key, Zeroizing::new(next_ver), None)
-                .map_err(|_| RecoveryError::CapacityExceeded)?;
-        }
+        let session_store_full = self.session_versions.len() >= self.session_versions.max_entries();
+        let session_entry = self.session_versions.entry(&user_key);
+        let new_version = match &session_entry {
+            TtlEntry::Occupied(occ) => occ
+                .get()
+                .checked_add(1)
+                .ok_or(RecoveryError::SessionVersionExhausted)?,
+            TtlEntry::Vacant(_) => {
+                if session_store_full {
+                    return Err(RecoveryError::CapacityExceeded);
+                }
+                2u64
+            }
+        };
+
         used_staged
             .commit_insert_deadline(token_digest.as_slice(), Zeroizing::new(()), used_deadline)
             .map_err(|_| RecoveryError::CapacityExceeded)?;
         let _ = active_staged.commit_remove(&user_key);
-        Ok(next_ver)
+
+        match session_entry {
+            TtlEntry::Occupied(mut occ) => **occ.get_mut() = new_version,
+            TtlEntry::Vacant(vac) => {
+                vac.insert_permanent(Zeroizing::new(new_version))
+                    .map_err(|_| RecoveryError::CapacityExceeded)?;
+            }
+        }
+
+        Ok(new_version)
     }
 }
 """
+
+_RECOVERY_PARITY_TESTS = r"""
+#[cfg(test)]
+mod parity_regression_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_rejects_session_version_u64_max_without_consuming_token() {
+        let mut svc = RecoveryService::try_with_capacity(4).unwrap();
+        let user_key = 7u64.to_be_bytes();
+        svc.session_versions
+            .insert_permanent(&user_key, Zeroizing::new(u64::MAX))
+            .unwrap();
+        let tok = svc.issue_password_reset_at(7, "pr-max", 1_000, 60).unwrap();
+        assert_eq!(
+            svc.complete_password_reset_at(tok, 1_001),
+            Err(RecoveryError::SessionVersionExhausted)
+        );
+        assert_eq!(svc.session_version(7), u64::MAX);
+        assert_eq!(svc.used_tokens_len(), 0);
+        assert_eq!(svc.active_password_resets_len(), 1);
+    }
+
+    #[test]
+    fn recovery_does_not_mutate_session_version_when_used_tokens_is_full() {
+        let mut svc = RecoveryService::try_with_capacity(1).unwrap();
+        let ev = svc.issue_email_verify_at(1, "ev-fill", 1_000, 60).unwrap();
+        assert_eq!(svc.complete_email_verify_at(ev, 1_001), Ok(1));
+        assert_eq!(svc.used_tokens_len(), 1);
+
+        let pr = svc.issue_password_reset_at(2, "pr-full", 1_002, 60).unwrap();
+        assert_eq!(
+            svc.complete_password_reset_at(pr, 1_003),
+            Err(RecoveryError::CapacityExceeded)
+        );
+        assert_eq!(svc.session_version(2), 1);
+        assert_eq!(svc.session_versions_len(), 0);
+        assert_eq!(svc.active_password_resets_len(), 1);
+    }
+}
+"""
+
+_RESERVATION_GUARD_REF = r"""impl IdempotentReservationGuard {
+    pub fn try_new(initial_balance: u64) -> Result<Self, ReservationError> {
+        Self::try_with_max_keys(initial_balance, DEFAULT_MAX_SEEN_KEYS)
+    }
+
+    pub fn try_with_max_keys(
+        initial_balance: u64,
+        max_keys: usize,
+    ) -> Result<Self, ReservationError> {
+        let blinder = KeyBlinder::try_new().map_err(|_| ReservationError::RngUnavailable)?;
+        let seen_keys = BoundedTtlStore::new(max_keys.max(1), OverflowPolicy::EvictSoonest);
+        Ok(Self {
+            blinder,
+            state: Mutex::new(GuardState {
+                remaining: initial_balance,
+                next_seq: CheckedMonotonicCounter::new(1),
+                seen_keys,
+            }),
+        })
+    }
+
+    pub fn reserve(
+        &self,
+        idempotency_key: &str,
+        amount: u64,
+    ) -> Result<ReservationOutcome, ReservationError> {
+        if idempotency_key.is_empty() || amount == 0 {
+            return Err(ReservationError::InvalidReservation);
+        }
+        let blinded = self.blinder.blind(idempotency_key);
+        let mut guard = self.state.lock().map_err(|_| ReservationError::StatePoisoned)?;
+        let state = &mut *guard;
+        match state.seen_keys.entry(blinded) {
+            ttl_store::TtlEntry::Occupied(occ) => {
+                if *occ.get() != amount {
+                    return Err(ReservationError::IdempotencyConflict);
+                }
+                Ok(ReservationOutcome::Replayed { remaining: state.remaining })
+            }
+            ttl_store::TtlEntry::Vacant(vac) => {
+                if amount > state.remaining {
+                    return Err(ReservationError::LimitOverrun);
+                }
+                let seq = state
+                    .next_seq
+                    .try_next()
+                    .map_err(|_| ReservationError::SequenceExhausted)?;
+                state.remaining -= amount;
+                let _ = vac.insert(amount, seq);
+                Ok(ReservationOutcome::Reserved { remaining: state.remaining })
+            }
+        }
+    }
+
+    pub fn remaining(&self) -> Result<u64, ReservationError> {
+        let guard = self.state.lock().map_err(|_| ReservationError::StatePoisoned)?;
+        Ok(guard.remaining)
+    }
+}"""
 
 
 def _format_toml_value(value: object) -> str:
@@ -831,7 +942,7 @@ def _write_standalone_manifest(dest_dir: pathlib.Path) -> None:
 
 
 class Ex06ReferenceSolutionRegressionTests(unittest.TestCase):
-    """Verify valid Level 6 reference solutions pass `tests_tokens`, starter inventory stays at 36,
+    """Verify valid Level 6 reference solutions pass `tests_tokens`, starter inventory stays at 39,
     and strict Rustdoc passes with `-D warnings`."""
 
     def test_strict_rustdoc_passes(self) -> None:
@@ -860,7 +971,7 @@ class Ex06ReferenceSolutionRegressionTests(unittest.TestCase):
             f"strict cargo doc failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
         )
 
-    def test_starter_inventory_has_36_tests(self) -> None:
+    def test_starter_inventory_has_39_tests(self) -> None:
         proc = subprocess.run(
             [
                 "cargo",
@@ -884,9 +995,118 @@ class Ex06ReferenceSolutionRegressionTests(unittest.TestCase):
         counts = [int(m) for m in re.findall(r"^(\d+) tests?, 0 benchmarks$", proc.stdout, re.MULTILINE)]
         self.assertEqual(
             sum(counts),
-            36,
-            f"expected 36 starter tests (34 lib + 1 allocation_budgets + 1 drills), got {counts}",
+            39,
+            f"expected 39 starter tests (37 lib + 1 allocation_budgets + 1 drills), got {counts}",
         )
+
+    def test_new_starter_tests_fail_on_todo_stubs(self) -> None:
+        for test_name in (
+            "protocol_dos::ssrf_graphql::tests::test_reservation_sequence_exhausted_fail_closed",
+            "protocol_dos::parsing_cache::tests::test_cache_key_request_debug_redacts_headers",
+            "milestone::debug_redaction_tests::test_gateway_request_debug_redacts_headers",
+        ):
+            with self.subTest(test=test_name):
+                proc = subprocess.run(
+                    [
+                        "cargo",
+                        "test",
+                        "--locked",
+                        "--manifest-path",
+                        str(EXERCISES_DIR / "Cargo.toml"),
+                        "-p",
+                        "ex-06-web-security",
+                        "--lib",
+                        "--",
+                        "--exact",
+                        test_name,
+                    ],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, f"{test_name} must fail on starter stub")
+                self.assertIn("0 passed; 1 failed", proc.stdout)
+                self.assertIn("not yet implemented", proc.stdout)
+
+    def test_reference_recovery_overflow_and_atomic_commit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ex06_recovery_parity_") as tmp:
+            dest = pathlib.Path(tmp) / "ex-06-web-security"
+            shutil.copytree(EX06_DIR, dest)
+            _write_standalone_manifest(dest)
+            (dest / "src/modern_auth/scoped_token.rs").write_text(
+                _SCOPED_TOKEN_REF + _RECOVERY_PARITY_TESTS,
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["CARGO_TARGET_DIR"] = str(EXERCISES_DIR / "target")
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "test",
+                    "--offline",
+                    "--manifest-path",
+                    str(dest / "Cargo.toml"),
+                    "--lib",
+                    "--",
+                    "modern_auth::scoped_token::parity_regression_tests",
+                ],
+                cwd=dest,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"recovery parity tests failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertIn("2 passed; 0 failed", proc.stdout)
+
+    def test_reference_reservation_sequence_exhausted(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ex06_res_seq_") as tmp:
+            dest = pathlib.Path(tmp) / "ex-06-web-security"
+            shutil.copytree(EX06_DIR, dest)
+            _write_standalone_manifest(dest)
+            ssrf_path = dest / "src/protocol_dos/ssrf_graphql.rs"
+            ssrf_src = ssrf_path.read_text(encoding="utf-8")
+            patched_ssrf = re.sub(
+                r"impl IdempotentReservationGuard \{.*?\n\}(?=\n\nimpl ZeroizeOnDrop for IdempotentReservationGuard)",
+                _RESERVATION_GUARD_REF,
+                ssrf_src,
+                count=1,
+                flags=re.DOTALL,
+            )
+            self.assertNotEqual(
+                patched_ssrf, ssrf_src, "IdempotentReservationGuard impl block must match"
+            )
+            ssrf_path.write_text(patched_ssrf, encoding="utf-8")
+            env = os.environ.copy()
+            env["CARGO_TARGET_DIR"] = str(EXERCISES_DIR / "target")
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "test",
+                    "--offline",
+                    "--manifest-path",
+                    str(dest / "Cargo.toml"),
+                    "--lib",
+                    "--",
+                    "protocol_dos::ssrf_graphql::tests::test_reservation_sequence_exhausted_fail_closed",
+                ],
+                cwd=dest,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"reservation sequence test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertIn("1 passed; 0 failed", proc.stdout)
 
     def test_reference_modern_auth_passes_with_super_and_auth_access_imports(self) -> None:
         for label, ct_import, ct_call in (

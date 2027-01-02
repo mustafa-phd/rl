@@ -21,22 +21,16 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// السقف الافتراضي لعدد تحدّيات `WebAuthn` المعلّقة قبل التفعيل.
 pub const DEFAULT_MAX_PENDING_CHALLENGES: usize = 10_000;
-
 /// السقف الافتراضي لعدد مفاتيح `WebAuthn` / `Passkeys` المسجّلة في الذاكرة.
 pub const DEFAULT_MAX_CREDENTIALS: usize = 10_000;
-
 /// المهلة الافتراضية لصلاحية تحدّي `WebAuthn` بالثواني (`5` دقائق).
 pub const DEFAULT_CHALLENGE_TTL_SECS: u64 = 300;
-
 /// السقف الأقصى لحجم `clientDataJSON` بالبايت قبل تحليل JSON لمنع استهلاك الذاكرة (`8 KiB`).
 pub const MAX_CLIENT_DATA_JSON_BYTES: usize = 8 * 1024;
-
 /// السقف الأقصى لحجم `authenticatorData` بالبايت قبل التخصيص أو التحقق (`16 KiB`).
 pub const MAX_AUTHENTICATOR_DATA_BYTES: usize = 16 * 1024;
-
 /// علم وجود المستخدم (`User Presence`, Bit 0) في `authenticatorData.flags`.
 pub const FLAG_UP: u8 = 0x01;
-
 /// علم التحقق البيومتري أو PIN من المستخدم (`User Verification`, Bit 2) في `authenticatorData.flags`.
 pub const FLAG_UV: u8 = 0x04;
 
@@ -57,13 +51,11 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
 /// حالة مزامنة مفتاح `Passkey` (مربوط بجهاز محلي أم متزامن سحابيًا).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PasskeySyncState {
-    /// مفتاح مرتبط بجهاز عتادي (`YubiKey`/TPM): وفق مواصفة W3C WebAuthn يُسمح بـ `0 -> 0`
-    /// للمصادِقات التي لا تدعم عدّاد توقيع، بينما يُجمَّد المفتاح عند عدم تقدّم عدّاد غير صفري (`stored > 0 && incoming <= stored`).
+    /// مفتاح مرتبط بجهاز عتادي (`YubiKey`/TPM): وفق W3C WebAuthn يُسمح بـ `0 -> 0` ويُجمَّد عند عدم تقدّم عدّاد غير صفري.
     DeviceBound,
     /// مفتاح `Passkey` متزامن سحابيًا (iCloud/Google): يرسل `0 -> 0` عادةً، ويُجمَّد عند عدم تقدّم عدّاد غير صفري.
     Synced,
 }
-
 /// حالة صلاحية مفتاح `Passkey` المخزَّن (نشط أم مجمَّد بسبب اشتباه استنساخ).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PasskeyStatus {
@@ -72,7 +64,6 @@ pub enum PasskeyStatus {
     /// المفتاح مجمَّد نهائيًا بعد رصد شذوذ `signCount` (اشتباه استنساخ).
     Frozen,
 }
-
 /// سياسة الخادم لشرط التحقق الفعلي من المستخدم (`UV` — البصمة أو `PIN`) عند إصدار التحدّي.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UserVerificationRequirement {
@@ -84,34 +75,23 @@ pub enum UserVerificationRequirement {
 
 /// سجل مفتاح `WebAuthn` / `Passkey` المخزَّن لدى الخادم.
 ///
-/// الحقول خاصة ويُحقَّق ويُخزَّن [`CanonicalEd25519Key`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
-/// لمنع تمرير نقاط ضعيفة الرتبة أو غير قياسية ومنع إعادة فك ضغط المفتاح في كل تأكيد:
+/// الحقول خاصة ويُحقَّق ويُخزَّن [`CanonicalEd25519Key`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]:
 ///
 /// ```compile_fail,E0451
 /// use level_06_web_security::modern_auth::{PasskeyStatus, PasskeySyncState, StoredPasskey};
-///
-/// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة لتجاوز فحص المفتاح العام
 /// let _forged = StoredPasskey {
-///     owner_user_id: 7,
-///     public_key: todo!(),
-///     last_sign_count: 0,
-///     sync_state: PasskeySyncState::DeviceBound,
-///     status: PasskeyStatus::Active,
+///     owner_user_id: 7, public_key: todo!(), last_sign_count: 0,
+///     sync_state: PasskeySyncState::DeviceBound, status: PasskeyStatus::Active,
 /// };
 /// ```
 #[derive(Debug, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct StoredPasskey {
-    /// معرّف المستخدم المالك للمفتاح لمنع الربط العابر للحسابات.
     owner_user_id: u64,
-    /// مفتاح التحقق العام `Ed25519` المحقَّق قياسيًا والمفكوك مرة واحدة عبر [`CanonicalEd25519Key`].
     #[zeroize(skip)]
     public_key: CanonicalEd25519Key,
-    /// آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     last_sign_count: u32,
-    /// يميّز مفاتيح `Passkeys` المتزامنة سحابيًا ([`PasskeySyncState::Synced`]) عن المفاتيح العتادية ([`PasskeySyncState::DeviceBound`]).
     #[zeroize(skip)]
     sync_state: PasskeySyncState,
-    /// حالة صلاحية المفتاح ([`PasskeyStatus::Active`] أو [`PasskeyStatus::Frozen`] عند كشف اشتباه استنساخ).
     #[zeroize(skip)]
     status: PasskeyStatus,
 }
@@ -140,37 +120,30 @@ impl StoredPasskey {
     pub const fn owner_user_id(&self) -> u64 {
         self.owner_user_id
     }
-
     /// يعيد بايتات المفتاح العام `Ed25519` (32 بايت).
     pub const fn public_key(&self) -> &[u8; 32] {
         self.public_key.as_bytes()
     }
-
     /// يعيد مرجعًا لمفتاح التحقق المفكوك `Ed25519`.
     pub const fn verifying_key(&self) -> &VerifyingKey {
         self.public_key.verifying_key()
     }
-
     /// يعيد آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     pub const fn last_sign_count(&self) -> u32 {
         self.last_sign_count
     }
-
     /// يعيد حالة مزامنة المفتاح الصريحة ([`PasskeySyncState`]).
     pub const fn sync_state(&self) -> PasskeySyncState {
         self.sync_state
     }
-
     /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
     pub const fn is_synced_passkey(&self) -> bool {
         matches!(self.sync_state, PasskeySyncState::Synced)
     }
-
     /// يعيد حالة صلاحية المفتاح الصريحة ([`PasskeyStatus`]).
     pub const fn status(&self) -> PasskeyStatus {
         self.status
     }
-
     /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
     pub const fn is_frozen(&self) -> bool {
         matches!(self.status, PasskeyStatus::Frozen)
@@ -178,7 +151,7 @@ impl StoredPasskey {
 }
 
 /// مدخلات التحقق من تأكيد `WebAuthn` الواردة من العميل (لا تحتوي سياسة الخادم مثل `require_uv`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq, Clone)]
 pub struct AssertionInput<'a> {
     pub claimed_user_id: u64,
     pub credential_id: &'a str,
@@ -190,6 +163,24 @@ pub struct AssertionInput<'a> {
     pub authenticator_data: &'a [u8],
     pub client_data_json: &'a [u8],
     pub signature: &'a [u8; 64],
+}
+
+impl fmt::Debug for AssertionInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted = "[REDACTED]";
+        f.debug_struct("AssertionInput")
+            .field("claimed_user_id", &self.claimed_user_id)
+            .field("credential_id", &self.credential_id)
+            .field("origin", &self.origin)
+            .field("flags", &self.flags)
+            .field("sign_count", &self.sign_count)
+            .field("rp_id_hash", &redacted)
+            .field("challenge", &redacted)
+            .field("authenticator_data", &redacted)
+            .field("client_data_json", &redacted)
+            .field("signature", &redacted)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -387,12 +378,10 @@ impl WebAuthnVerifier {
     pub fn stored_sign_count(&self, cred_id: &str) -> Option<u32> {
         self.credentials.get(cred_id).map(|k| k.last_sign_count)
     }
-
     /// يعيد حالة صلاحية المفتاح الصريحة ([`PasskeyStatus`]).
     pub fn credential_status(&self, cred_id: &str) -> Option<PasskeyStatus> {
         self.credentials.get(cred_id).map(|k| k.status)
     }
-
     /// يعيد ما إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
     pub fn is_credential_frozen(&self, cred_id: &str) -> Option<bool> {
         self.credentials.get(cred_id).map(StoredPasskey::is_frozen)
@@ -582,5 +571,30 @@ mod tests {
             1
         );
         assert_eq!(verifier.pending_challenges_len(), 1);
+    }
+
+    #[test]
+    fn assertion_input_debug_redacts_sensitive_fields() {
+        let sig = [0xABu8; 64];
+        let input = AssertionInput {
+            claimed_user_id: 7,
+            credential_id: "cred-1",
+            origin: "https://app.example.com",
+            rp_id_hash: [0xCDu8; 32],
+            challenge: "secret-webauthn-challenge",
+            flags: FLAG_UP | FLAG_UV,
+            sign_count: 3,
+            authenticator_data: &[0xEF; 37],
+            client_data_json: br#"{"challenge":"secret-webauthn-challenge"}"#,
+            signature: &sig,
+        };
+        let rendered = format!("{input:?}");
+        assert_eq!(rendered.matches("[REDACTED]").count(), 5);
+        for leaked in ["secret-webauthn-challenge", "205", "239", "171", "123"] {
+            assert!(
+                !rendered.contains(leaked),
+                "leaked `{leaked}` in {rendered}"
+            );
+        }
     }
 }

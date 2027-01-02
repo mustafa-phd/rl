@@ -2,7 +2,7 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
-use ttl_store::{BoundedTtlStore, OverflowPolicy};
+use ttl_store::{BoundedTtlStore, CheckedMonotonicCounter, OverflowPolicy};
 use zeroize::ZeroizeOnDrop;
 
 ttl_store::define_key_domains! {
@@ -328,6 +328,8 @@ pub enum ReservationError {
     StatePoisoned,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تهيئة الحارس.
     RngUnavailable,
+    /// استُنفد عدّاد تسلسل الحجز (`u64::MAX`) ولا يمكن المتابعة (فشل مغلق).
+    SequenceExhausted,
 }
 
 impl fmt::Display for ReservationError {
@@ -343,6 +345,9 @@ impl fmt::Display for ReservationError {
             Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
             Self::RngUnavailable => {
                 f.write_str("OS CSPRNG unavailable while initializing reservation guard")
+            }
+            Self::SequenceExhausted => {
+                f.write_str("reservation sequence counter exhausted (u64::MAX)")
             }
         }
     }
@@ -364,7 +369,7 @@ struct GuardState {
     #[allow(dead_code)]
     remaining: u64,
     #[allow(dead_code)]
-    next_seq: u64,
+    next_seq: CheckedMonotonicCounter,
     #[allow(dead_code)]
     seen_keys: BoundedTtlStore<BlindedKey<ReservationKeyDomain>, u64>,
 }
@@ -444,5 +449,36 @@ impl fmt::Debug for IdempotentReservationGuard {
             .field("blinder", &"[REDACTED]")
             .field("state", &"[REDACTED]")
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_reservation_sequence_exhausted_fail_closed() {
+        assert_eq!(
+            ReservationError::SequenceExhausted.to_string(),
+            "reservation sequence counter exhausted (u64::MAX)"
+        );
+        let mut counter = CheckedMonotonicCounter::new(u64::MAX - 1);
+        assert_eq!(counter.try_next(), Ok(u64::MAX - 1));
+        assert!(counter.try_next().is_err());
+
+        let guard = IdempotentReservationGuard::try_with_max_keys(100, 2)
+            .expect("OS CSPRNG should initialize reservation guard");
+        {
+            let mut state = guard
+                .state
+                .lock()
+                .expect("guard mutex must not be poisoned");
+            state.next_seq = counter;
+        }
+        assert_eq!(
+            guard.reserve("seq-overflow", 10),
+            Err(ReservationError::SequenceExhausted)
+        );
+        assert_eq!(guard.remaining(), Ok(100));
     }
 }

@@ -318,7 +318,7 @@ impl<'a> GatewayPolicy<'a> {
 }
 
 /// طلب وارد مع ترويسات الاستجابة المقترَحة لفحصها قبل إخراجها للعميل أو الـ CDN.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct GatewayRequest<'a> {
     pub method: &'a str,
     pub scheme: &'a str,
@@ -339,6 +339,32 @@ pub struct GatewayRequest<'a> {
     pub response_cache_control: Option<&'a str>,
     pub response_vary: Option<&'a str>,
     pub influencing_headers: &'a [&'a str],
+}
+
+impl fmt::Debug for GatewayRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GatewayRequest")
+            .field("method", &self.method)
+            .field("scheme", &self.scheme)
+            .field("canonical_host", &self.canonical_host)
+            .field("path", &self.path)
+            .field("query", &self.query)
+            .field("body_len", &self.body_len)
+            .field("headers", &"[REDACTED]")
+            .field("sec_fetch_site", &self.sec_fetch_site)
+            .field("sec_fetch_mode", &self.sec_fetch_mode)
+            .field("origin", &self.origin)
+            .field("actor", &self.actor)
+            .field("target_resource", &self.target_resource)
+            .field("upload_relative_path", &self.upload_relative_path)
+            .field("order_by", &self.order_by)
+            .field("webhook_target_ip", &self.webhook_target_ip)
+            .field("redirect_target", &self.redirect_target)
+            .field("response_cache_control", &self.response_cache_control)
+            .field("response_vary", &self.response_vary)
+            .field("influencing_headers", &self.influencing_headers)
+            .finish()
+    }
 }
 
 /// قرار البوابة الأمنية عند نجاح الفحص (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
@@ -468,3 +494,49 @@ pub fn evaluate_gateway(
 #[cfg(test)]
 #[path = "milestone_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn test_gateway_request_debug_redacts_headers() {
+        let req = GatewayRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/catalog",
+            query: None,
+            body_len: 0,
+            headers: &[
+                ("Authorization", "Bearer gateway-secret-token"),
+                ("Cookie", "sid=gateway-secret-cookie"),
+            ],
+            sec_fetch_site: Some("same-origin"),
+            sec_fetch_mode: Some("navigate"),
+            origin: None,
+            actor: None,
+            target_resource: None,
+            upload_relative_path: None,
+            order_by: None,
+            webhook_target_ip: None,
+            redirect_target: None,
+            response_cache_control: Some("public, max-age=60"),
+            response_vary: Some("Accept-Encoding"),
+            influencing_headers: &[],
+        };
+        let rendered = format!("{req:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("gateway-secret-token"));
+        assert!(!rendered.contains("gateway-secret-cookie"));
+
+        let policy = GatewayPolicy::untrusted_edge(
+            &["https://app.example.com"],
+            &["app.example.com"],
+            Path::new("/srv/uploads"),
+            &["lang"],
+            &["/account"],
+        );
+        assert!(evaluate_gateway(&req, &policy).is_ok());
+    }
+}

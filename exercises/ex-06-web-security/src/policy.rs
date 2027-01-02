@@ -19,7 +19,7 @@
 
 use std::fmt;
 
-use secret_primitives::CsrfOutboundNonce;
+use secret_primitives::{CsrfOutboundNonce, CtDigest32};
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
@@ -313,7 +313,7 @@ impl PolicyAuthority {
     }
 
     /// يحسب وسم `HMAC-SHA256` المتوقَّع لسمات الفاعل (نقطة البدء للتمرين).
-    fn compute_subject_tag(&self, _subject: &SubjectAttributes) -> [u8; 32] {
+    fn compute_subject_tag(&self, _subject: &SubjectAttributes) -> CtDigest32 {
         todo!("احسب وسم HMAC-SHA256 عبر secret_primitives::hmac_framing::compute_hs256_mac_framed")
     }
 
@@ -336,31 +336,56 @@ impl PolicyAuthority {
 /// let _forged = SubjectAttributes {
 ///     user_id: 1, tenant_id: 1, role: PolicyRole::Admin,
 ///     clearance: Classification::Restricted, mfa_status: MfaStatus::Verified,
-///     issuer: "forged", authority_tag: [0u8; 32],
+///     issuer: "forged", authority_tag: secret_primitives::CtDigest32::new([0u8; 32]),
 /// };
 /// ```
-#[derive(Clone, Copy, PartialEq, Eq)]
+///
+/// ```compile_fail,E0382
+/// use ex_06_web_security::policy::{Classification, MfaStatus, PolicyAuthority, PolicyRole};
+/// let authority = PolicyAuthority::try_new("auth.example.com").unwrap();
+/// let subject = authority
+///     .issue_subject(1, 1, PolicyRole::Admin, Classification::Restricted, MfaStatus::Verified)
+///     .unwrap();
+/// let _moved = subject;
+/// let _copied = subject;
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ex_06_web_security::policy::{Classification, MfaStatus, PolicyAuthority, PolicyRole};
+/// let authority = PolicyAuthority::try_new("auth.example.com").unwrap();
+/// let subject = authority
+///     .issue_subject(1, 1, PolicyRole::Admin, Classification::Restricted, MfaStatus::Verified)
+///     .unwrap();
+/// let _cloned = subject.clone();
+/// ```
+#[derive(ZeroizeOnDrop, PartialEq, Eq)]
 pub struct SubjectAttributes {
+    authority_tag: CtDigest32,
+    #[zeroize(skip)]
     user_id: u64,
+    #[zeroize(skip)]
     tenant_id: u64,
+    #[zeroize(skip)]
     role: PolicyRole,
+    #[zeroize(skip)]
     clearance: Classification,
+    #[zeroize(skip)]
     mfa_status: MfaStatus,
+    #[zeroize(skip)]
     issuer: &'static str,
-    #[allow(dead_code)]
-    authority_tag: [u8; 32],
 }
 
 impl fmt::Debug for SubjectAttributes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted = "[REDACTED]";
         f.debug_struct("SubjectAttributes")
+            .field("authority_tag", &redacted)
             .field("user_id", &self.user_id)
             .field("tenant_id", &self.tenant_id)
             .field("role", &self.role)
             .field("clearance", &self.clearance)
             .field("mfa_status", &self.mfa_status)
             .field("issuer", &self.issuer)
-            .field("authority_tag", &"[REDACTED]")
             .finish()
     }
 }

@@ -120,7 +120,7 @@ pub fn detect_dangling_cname(_cname_target: &str, _active_cloud_resources: &[&st
 // ============================================================================
 
 /// وصف طلب HTTP لبناء مفتاح تخزين مؤقت معياري محصَّن.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct CacheKeyRequest<'a> {
     pub method: &'a str,
     pub scheme: &'a str,
@@ -129,6 +129,20 @@ pub struct CacheKeyRequest<'a> {
     pub query: Option<&'a str>,
     pub body_len: usize,
     pub headers: &'a [(&'a str, &'a str)],
+}
+
+impl fmt::Debug for CacheKeyRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheKeyRequest")
+            .field("method", &self.method)
+            .field("scheme", &self.scheme)
+            .field("canonical_host", &self.canonical_host)
+            .field("path", &self.path)
+            .field("query", &self.query)
+            .field("body_len", &self.body_len)
+            .field("headers", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// حالة الثقة بالوكيل العكسي عند تطبيع مفتاح التخزين المؤقت.
@@ -301,4 +315,35 @@ pub fn validate_cache_response_headers(
     _influencing_headers: &[&str],
 ) -> Result<(), CacheError> {
     todo!("أكمل validate_cache_response_headers وفق المواصفة")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cache_key_request_debug_redacts_headers() {
+        let req = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "app.example.com",
+            path: "/catalog",
+            query: Some("lang=ar"),
+            body_len: 0,
+            headers: &[
+                ("Authorization", "Bearer top-secret-jwt"),
+                ("Cookie", "session=super-secret-cookie"),
+            ],
+        };
+        let rendered = format!("{req:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("top-secret-jwt"));
+        assert!(!rendered.contains("super-secret-cookie"));
+
+        let policy = CacheKeyPolicy::untrusted_edge(&["lang"], &["/account"]);
+        assert_eq!(
+            canonicalize_cache_key(&req, &policy),
+            Ok(String::from("GET https://app.example.com/catalog?lang=ar"))
+        );
+    }
 }
