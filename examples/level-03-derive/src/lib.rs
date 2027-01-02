@@ -69,7 +69,7 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
     quote! {
         impl #impl_generics #name #ty_generics #where_clause {
-            pub fn type_name() -> &'static str {
+            pub fn type_name() -> &'static ::core::primitive::str {
                 #clean_name
             }
         }
@@ -111,7 +111,7 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
         .collect();
     let vis = &func.vis;
     let sig = &func.sig;
-    let block = &func.block;
+    let stmts = &func.block.stmts;
     let fn_name = &sig.ident;
     let raw_fn_name = fn_name.to_string();
     let clean_fn_name = raw_fn_name.strip_prefix("r#").unwrap_or(&raw_fn_name);
@@ -120,14 +120,14 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     quote! {
         #(#cfg_attrs)*
         #[allow(dead_code)]
-        #vis const fn #tag_fn() -> &'static str {
+        #vis const fn #tag_fn() -> &'static ::core::primitive::str {
             #tag
         }
 
         #(#attrs)*
         #vis #sig {
             ::std::eprintln!("[audit:{}]", #tag);
-            #block
+            #(#stmts)*
         }
     }
     .into()
@@ -210,7 +210,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
     }
 
     quote! {
-        |method: &str, path: &str| match (method, path) {
+        |method: &::core::primitive::str, path: &::core::primitive::str| match (method, path) {
             #(#arms)*
             _ => ::core::option::Option::None,
         }
