@@ -2,7 +2,7 @@
 
 تحويل قوائم **مشروع أمان تطبيقات الويب المفتوح (`OWASP`)** من تقارير نظرية إلى **براهين نوعية يحرسها المترجم (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`). يركّز صلب هذا الدرس على الأنماط المعمارية الجامعة، بينما يضم الملحق المرجعي **المصفوفة الكاملة للثغرات السبعين** عبر 7 إصدارات رسمية (2020–2026).
 
-**خريطة الدرس:** مختبر الفشل المفتوح (`Fail-Open`) مقابل الفشل المغلق (`Fail-Closed`) في `Axum` ← بوابة الإطلاق والبراهين النوعية (`NonRootContainer` و`RootFsPolicy` و`TenantProof` و`SupplyChainProof` و`HardenedRelease`) ← المطابقة الشاملة `match` ← أمن خوادم بروتوكول سياق النموذج (`MCP`) وتثبيت بصمة التجزئة (`SHA-256`) ← المحاور الأربعة الجامعة ← ملحق مصفوفة المخاطر السبعين (`OWASP 2020–2026`).
+**خريطة الدرس:** مختبر الفشل المفتوح (`Fail-Open`) مقابل الفشل المغلق (`Fail-Closed`) في `Axum` ← بوابة الإطلاق والبراهين النوعية (`NonRootContainer` و`RootFsPolicy` و`TenantProof` و`SupplyChainProof` و`HardenedRelease`) ← المطابقة الشاملة `match` ← أمن خوادم بروتوكول سياق النموذج (`MCP`) وتثبيت بصمة التجزئة (`SHA-256`) ← المحاور الأربعة الجامعة وبوابة منع الذعر ← ملحق مصفوفة المخاطر السبعين (`OWASP 2020–2026`).
 
 - **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط)** عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`:
   - **المصادقة والوصول:** [`auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs)، [`modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)، [`access.rs`](../examples/level-06-web-security/src/access.rs)، و[`policy.rs`](../examples/level-06-web-security/src/policy.rs).
@@ -311,6 +311,75 @@ assert_eq!(
 - **التعامل الحتمي مع الأخطاء والمراقبة (`OWASP 2025: A09/A10`):** تحويل كل خطأ إلى `Result<T, E>` مع `Fail-Closed` ومطابقة `match` الشاملة، وتصدير السجلات المهيكَلة إلى **منصة إدارة معلومات وأحداث الأمن (`SIEM`)** مع حجب الأسرار بـ `Secret<T>`.
 - **حوكمة الوكلاء والنماذج (`LLM01–LLM10` و`ASI01–ASI10`):** حصر الأدوات في `enum` مغلق، وفصل البيانات غير الموثوقة عن تعليمات التحكم، وتثبيت بصمات `MCP`.
 
+### بوابة مساحة العمل ضد الذعر كحجب خدمة (`Panic-as-DoS` — `OWASP 2025: A10`)
+
+رأينا في بداية الدرس كيف يفتح الفشل المتساهل (`unwrap_or(1)`) باب السرية والتفويض للمهاجم؛ أما الوجه الآخر لثغرة **`OWASP 2025: A10` (`Mishandling of Exceptional Conditions`)** فيضرب **توافر الخدمة (`Availability`)** مباشرةً. عندما يتسلّم خادم ويب أو محلّل بروتوكول ترويسة `HTTP` مقطوعة أو إطارًا ثنائيًا مزوّر الطول، يكفي استدعاء واحد غير محروس لـ `unwrap()` أو `expect()` أو `panic!()` أو `slice[i]` لإسقاط المهمة أو العامل فورًا.
+
+ومع إعداد `panic = "abort"` تتوقف عملية الخادم بأكملها، وهو ما يُعرَف بـ **حجب الخدمة بالذعر (`Panic-as-DoS` — `Denial of Service`)**: يرسل المهاجم بضعة بايتات مشوّهة فيُخرج الخدمة من العمل دون الحاجة إلى طوفان طلبات.
+
+تشبه سياسة منع الذعر قاطع أمان كهربائيًا موحّدًا عند لوحة التوزيع الرئيسية: بدل التفتيش اليدوي عن كل `unwrap()` داخل عشرات حزم المعالجات والوسطاء، نُعلن المنع مركزيًا في `Cargo.toml` الجذر لمساحة العمل تحت `[workspace.lints.clippy]` بحيث يرفض المترجم و`Clippy` أي `unwrap_used` أو `expect_used` أو `panic` أو `indexing_slicing`:
+
+```toml
+# في Cargo.toml الجذر لمساحة العمل
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+```
+
+ولأن الحزم الأعضاء لا ترث قواعد الجذر تلقائيًا، تُفعّل كل حزمة خدمة أو مكتبة داخل مساحة العمل هذه السياسة بسطرين صريحين في ملف `Cargo.toml` الخاص بها:
+
+```toml
+# داخل كل حزمة عضو في مساحة العمل (مثل crates/api-gateway/Cargo.toml)
+[lints]
+workspace = true
+```
+
+لكن منع هذه القواعد في شيفرة الإنتاج لا يعني تقييد اختبارات الوحدة والتكامل التي تتحقّق من التراجعات الأمنية؛ لذلك نضيف ملف `clippy.toml` في جذر مساحة العمل ليمنح الاختبارات (`#[test]` و`#[cfg(test)]`) استثناءً صريحًا يُبقيها مختصرة ومقروءة دون أي ثغرة في مسارات الإنتاج:
+
+```toml
+# في clippy.toml بجذر مساحة العمل
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+```
+
+انظر الآن كيف يحمي هذا الانضباط حدود التحليل الأمني أمام حزمة مهاجم تدّعي طولًا أكبر من البايتات الفعلية (`99` مقابل بايت واحد): بدل الفهرسة المباشرة `&body[..payload_len]` التي كانت ستنهار فورًا بذعر خارج الحدود، نجمع بين **مطابقة أنماط الشرائح (`Slice Pattern Matching`)** و`.get(..payload_len)` وتمرير الخطأ عبر `Result` وعامل `?`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum PacketError {
+    TruncatedHeader,
+    UnsupportedVersion,
+    TruncatedPayload,
+}
+
+fn parse_signed_frame(frame: &[u8]) -> Result<(u8, &[u8]), PacketError> {
+    let [version, declared_len, body @ ..] = frame else {
+        return Err(PacketError::TruncatedHeader);
+    };
+    if *version != 1 {
+        return Err(PacketError::UnsupportedVersion);
+    }
+    let payload_len = usize::from(*declared_len);
+    let payload = body.get(..payload_len).ok_or(PacketError::TruncatedPayload)?;
+    Ok((*version, payload))
+}
+
+let valid_frame = [1u8, 4, b'a', b'u', b't', b'h'];
+println!("{:?}", parse_signed_frame(&valid_frame));
+// Ok((1, [97, 117, 116, 104]))
+let attacker_frame = [1u8, 99, b'x'];
+println!("{:?}", parse_signed_frame(&attacker_frame));
+// Err(TruncatedPayload)
+println!("{:?}", parse_signed_frame(&[]));
+// Err(TruncatedHeader)
+```
+
+عند تمرير `attacker_frame` ذي الطول المزوّر أو إطار فارغ، تُرجع الدالة `Err(PacketError::TruncatedPayload)` أو `Err(PacketError::TruncatedHeader)` بفشل مغلق نظيف يحافظ على توافر الخادم، بينما تضمن `[workspace.lints.clippy]` مع `clippy.toml` بقاء هذا الضمان ثابتًا عبر كل حزمة في المشروع.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -522,7 +591,7 @@ assert_eq!(
 | **A07** | **Authentication Failures** (إخفاقات المصادقة) | تجاوز `JWT`/`SAML`/`MFA`، **الاستيلاء الاستباقي على الحساب (`Pre-Hijacking`)**، وتثبيت الجلسة | تنبيهات SIEM لمحاولات الدخول/`OTP` الفاشلة وتدقيق تدفقات `OAuth`/`SAML` | `ElevatedSession<StepUpTier>`، `CanonicalSubjectId`، تدوير الجلسة، وإثبات تبادل الرمز (`PKCE`) |
 | **A08** | **Software or Data Integrity Failures** (إخفاقات سلامة البرمجيات أو البيانات) | غياب التحقق من سلامة البيانات وإشعارات الويب (`Webhooks`) والرموز | رصد فشل تواقيع `HMAC`/التحقق من السلامة وتدقيق مصادر الحزم وإشعارات الويب (`Webhooks`) | `HMAC` بطول مسبوق، `serde` محدود، والتحقق من التواقيع الرقمية قبل المعالجة |
 | **A09** | **Logging & Alerting Failures** (إخفاقات التسجيل والتنبيه) | غياب التنبيهات الفعّالة على الهجمات أو تسريب الأسرار في السجلات | اختبارات تغطية التنبيهات (`Detection Engineering`) وفحص السجلات ضد تسريب الأسرار | `tracing` المهيكَل + `Secret<T>` + تنبيهات `OTLP`/SIEM فورية |
-| **A10** | **Mishandling of Exceptional Conditions** (سوء معالجة الحالات الاستثنائية — *جديد 2025*) | الفشل المفتوح (`Fail-Open`) عند الأخطاء، `panic!` على مدخلات غير موثوقة، أو ابتلاع الأخطاء | فحص Clippy (`unwrap_used`/`indexing_slicing`)، حقن الأعطال (`Fault Injection`)، ورصد `panic`/`500` | **`Result<T, E>` الإلزامي**، مطابقة `match` الشاملة، منع `unwrap()`، و`Fail-Closed` |
+| **A10** | **Mishandling of Exceptional Conditions** (سوء معالجة الحالات الاستثنائية — *جديد 2025*) | الفشل المفتوح (`Fail-Open`) عند الأخطاء، `panic!` أو فهرسة غير مفحوصة على مدخلات غير موثوقة (`Panic-as-DoS`)، أو ابتلاع الأخطاء | بوابة `[workspace.lints.clippy]` (`unwrap_used`/`expect_used`/`panic`/`indexing_slicing`)، حقن الأعطال (`Fault Injection`)، ورصد `panic`/`500` | **`Result<T, E>` الإلزامي**، `.get(...)` ومطابقة `match` الشاملة، منع الذعر بالإنتاج مع استثناء الاختبارات في `clippy.toml`، و`Fail-Closed` |
 
 ### 7. الفترة 2026: القائمة السابعة — `OWASP Top 10 for Agentic Applications 2026` (`ASI01`–`ASI10`)
 
