@@ -86,6 +86,7 @@ pub enum IncidentError {
     CapacityExceeded {
         max: usize,
     },
+    AuditFailed(AuthError),
 }
 
 impl fmt::Display for IncidentError {
@@ -101,11 +102,19 @@ impl fmt::Display for IncidentError {
             Self::CapacityExceeded { max } => {
                 write!(f, "تم بلوغ السعة القصوى لمخزن الحوادث ({max})")
             }
+            Self::AuditFailed(err) => write!(f, "فشل تسجيل حدث التدقيق: {err}"),
         }
     }
 }
 
-impl Error for IncidentError {}
+impl Error for IncidentError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::AuditFailed(err) => Some(err),
+            _ => None,
+        }
+    }
+}
 
 /// سجلّ حادث أمني محفوظ بحقول خاصة تفرض صحة الخدمة والملخّص وانتقالات الحالة.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,7 +178,7 @@ pub const DEFAULT_MAX_INCIDENTS: usize = 10_000;
 fn map_audit_error(err: AuthError) -> IncidentError {
     match err {
         AuthError::CapacityExceeded { max } => IncidentError::CapacityExceeded { max },
-        _ => IncidentError::CapacityExceeded { max: 0 },
+        other => IncidentError::AuditFailed(other),
     }
 }
 
@@ -493,6 +502,82 @@ mod tests {
         assert_eq!(store.active_incidents().count(), 2);
         assert_eq!(store.get(i3), Err(IncidentError::NotFound(i3)));
         assert_eq!(audit.entries().len(), 2);
+        Ok(())
+    }
+
+    struct FailingAuditSink(AuthError);
+
+    impl AuditSink for FailingAuditSink {
+        fn record(&self, _event: AuditEvent) -> Result<(), AuthError> {
+            Err(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn custom_audit_sink_failure_preserves_error_and_leaves_store_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let analyst = UserId::new(17)?;
+        let ok_audit = AuditLog::new();
+        let failing_audit = FailingAuditSink(AuthError::InvalidCredentials);
+        let mut store = IncidentStore::new();
+
+        // insert fails closed before mutating rows or active_ids
+        let id = IncidentId::new(701)?;
+        let err = store
+            .insert(
+                IncidentRecord::new(id, "auth", "token leak", "siem")?,
+                &failing_audit,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            IncidentError::AuditFailed(AuthError::InvalidCredentials)
+        );
+        assert!(
+            err.to_string()
+                .contains(&AuthError::InvalidCredentials.to_string())
+        );
+        assert_eq!(
+            err.source().and_then(|s| s.downcast_ref::<AuthError>()),
+            Some(&AuthError::InvalidCredentials)
+        );
+        assert!(store.is_empty());
+        assert_eq!(store.active_incidents().count(), 0);
+
+        // Insert with working audit, then verify triage/contain/resolve fail closed
+        store.insert(
+            IncidentRecord::new(id, "auth", "token leak", "siem")?,
+            &ok_audit,
+        )?;
+        assert_eq!(
+            store.triage(id, analyst, IncidentSeverity::High, &failing_audit),
+            Err(IncidentError::AuditFailed(AuthError::InvalidCredentials))
+        );
+        assert!(matches!(
+            store.get(id)?.status(),
+            IncidentStatus::Detected { .. }
+        ));
+
+        store.triage(id, analyst, IncidentSeverity::High, &ok_audit)?;
+        assert_eq!(
+            store.contain(id, 1_735_200_500, &failing_audit),
+            Err(IncidentError::AuditFailed(AuthError::InvalidCredentials))
+        );
+        assert!(matches!(
+            store.get(id)?.status(),
+            IncidentStatus::Triaged { .. }
+        ));
+
+        store.contain(id, 1_735_200_500, &ok_audit)?;
+        assert_eq!(
+            store.resolve(id, "rotated secrets", &failing_audit),
+            Err(IncidentError::AuditFailed(AuthError::InvalidCredentials))
+        );
+        assert!(matches!(
+            store.get(id)?.status(),
+            IncidentStatus::Contained { .. }
+        ));
+        assert_eq!(store.active_incidents().count(), 1);
         Ok(())
     }
 }

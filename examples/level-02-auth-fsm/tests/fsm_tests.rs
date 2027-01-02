@@ -533,3 +533,37 @@ fn assert_task_status_and_store_rejection_audit_atomicity(
     });
     Ok(())
 }
+
+#[test]
+fn incident_store_propagates_non_capacity_audit_sink_error_as_audit_failed()
+-> Result<(), Box<dyn std::error::Error>> {
+    struct DeniedAuditSink;
+    impl AuditSink for DeniedAuditSink {
+        fn record(&self, _event: AuditEvent) -> Result<(), AuthError> {
+            Err(AuthError::InsufficientRole {
+                required: Role::Admin,
+                actual: Role::Viewer,
+            })
+        }
+    }
+
+    let mut store = IncidentStore::new();
+    let id = IncidentId::new(88)?;
+    let expected = AuthError::InsufficientRole {
+        required: Role::Admin,
+        actual: Role::Viewer,
+    };
+    let err = store
+        .insert(
+            IncidentRecord::new(id, "edge", "policy violation", "ids")?,
+            &DeniedAuditSink,
+        )
+        .unwrap_err();
+    assert_eq!(err, IncidentError::AuditFailed(expected.clone()));
+    assert_eq!(
+        std::error::Error::source(&err).and_then(|s| s.downcast_ref::<AuthError>()),
+        Some(&expected)
+    );
+    assert!(store.is_empty());
+    Ok(())
+}
