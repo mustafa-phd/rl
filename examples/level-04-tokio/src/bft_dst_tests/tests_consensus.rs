@@ -414,15 +414,46 @@ fn assert_observe_commit_qc_preserves_first_commit_and_handles_idempotent_and_in
 
 #[test]
 fn vote_prepare_unconditionally_validates_justify_qc() {
-    let [q3, ex] = [[0, 1, 2], [0, 1, 4]].map(|a| SignerSet::try_from(a.map(r)).unwrap());
-    let q2 = SignerSet::try_from([r(0), r(1)]).unwrap();
-    let m = |w, p, k, s, q, n| QuorumCertificate::try_new(v(w), p, b(k), s, q, n).unwrap();
-    for (locked, p) in [(false, Phase::Prepare), (true, Phase::Prepare)] {
-        let mut x = BftReplica::try_new(r(0), ReplicaBehavior::Honest, 3, 4).unwrap();
-        assert!(!locked || x.vote_commit(&m(1, p, 1, q3, 3, 4)).is_some());
-        let mut f = |qc| x.vote_prepare(v(3), b(1), Some(&qc)).is_none();
-        assert!(f(m(2, p, 2, q3, 3, 4)) && f(m(3, p, 1, q3, 3, 4)) && f(m(4, p, 1, q3, 3, 4)));
-        assert!(f(m(2, p, 1, q2, 2, 4)) && f(m(2, p, 1, ex, 3, 5)));
-        assert!(f(m(2, Phase::Commit, 1, q3, 3, 4)) && !f(m(2, p, 1, q3, 3, 4)));
+    let lock_qc_v1 = make_qc(1, Phase::Prepare, 1, [0, 1, 2], 3, 4);
+    let mismatched_block_qc = make_qc(2, Phase::Prepare, 2, [0, 1, 2], 3, 4);
+    let same_view_qc = make_qc(3, Phase::Prepare, 1, [0, 1, 2], 3, 4);
+    let future_view_qc = make_qc(4, Phase::Prepare, 1, [0, 1, 2], 3, 4);
+    let under_quorum_qc = make_qc(2, Phase::Prepare, 1, [0, 1], 2, 4);
+    let foreign_signer_qc = make_qc(2, Phase::Prepare, 1, [0, 1, 4], 3, 5);
+    let wrong_phase_qc = make_qc(2, Phase::Commit, 1, [0, 1, 2], 3, 4);
+    let valid_justify_qc = make_qc(2, Phase::Prepare, 1, [0, 1, 2], 3, 4);
+
+    for locked in [false, true] {
+        let mut replica = honest_replica0();
+        if locked {
+            assert!(replica.vote_commit(&lock_qc_v1).is_some());
+        }
+
+        assert_eq!(
+            replica.vote_prepare(v(3), b(1), Some(&mismatched_block_qc)),
+            None
+        );
+        assert_eq!(replica.vote_prepare(v(3), b(1), Some(&same_view_qc)), None);
+        assert_eq!(
+            replica.vote_prepare(v(3), b(1), Some(&future_view_qc)),
+            None
+        );
+        assert_eq!(
+            replica.vote_prepare(v(3), b(1), Some(&under_quorum_qc)),
+            None
+        );
+        assert_eq!(
+            replica.vote_prepare(v(3), b(1), Some(&foreign_signer_qc)),
+            None
+        );
+        assert_eq!(
+            replica.vote_prepare(v(3), b(1), Some(&wrong_phase_qc)),
+            None
+        );
+        assert!(
+            replica
+                .vote_prepare(v(3), b(1), Some(&valid_justify_qc))
+                .is_some()
+        );
     }
 }

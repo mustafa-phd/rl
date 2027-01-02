@@ -107,6 +107,7 @@ fn l4_full_coverage_sync_atomics_futures_and_consensus() {
     }
 
     assert_eq!(l43_seqlock_read_fence::run(), (0, 0));
+    assert_eq!(l43_vyukov_slot_transition::run(), (42, 2));
 
     l44_handshake_future_state_machine::run();
     let mut hs = std::pin::pin!(l44_handshake_future_state_machine::HandshakeFuture::new(
