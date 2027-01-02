@@ -365,10 +365,18 @@ impl L7LoadBalancer {
                 max: MAX_RING_ENTRIES,
             });
         }
-        let mut seen = HashSet::with_capacity(backends.len());
-        for (backend_index, node) in backends.iter().enumerate() {
-            if !seen.insert(Arc::clone(&node.id)) {
-                return Err(HttpEdgeError::DuplicateBackendId { backend_index });
+        if backends.len() <= 64 {
+            for (backend_index, node) in backends.iter().enumerate() {
+                if backends[..backend_index].iter().any(|p| p.id == node.id) {
+                    return Err(HttpEdgeError::DuplicateBackendId { backend_index });
+                }
+            }
+        } else {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(backends.len());
+            for (backend_index, node) in backends.iter().enumerate() {
+                if !seen.insert(node.id.as_ref()) {
+                    return Err(HttpEdgeError::DuplicateBackendId { backend_index });
+                }
             }
         }
         Ok(Self::from_unique_backends(
@@ -381,19 +389,15 @@ impl L7LoadBalancer {
     pub const fn virtual_nodes(&self) -> u32 {
         self.virtual_nodes
     }
-
     pub const fn max_backends(&self) -> usize {
         self.max_backends
     }
-
     pub const fn max_ring_entries(&self) -> usize {
         self.max_ring_entries
     }
-
     pub fn backend_count(&self) -> usize {
         self.backends.len()
     }
-
     pub fn ring_len(&self) -> usize {
         self.ring.len()
     }

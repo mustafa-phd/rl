@@ -14,6 +14,30 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use ttl_store::{BoundedTtlStore, CheckedMonotonicCounter, OverflowPolicy};
 
+fn checked_next_bytes(
+    current: usize,
+    removed: usize,
+    added: usize,
+    max_bytes: usize,
+    on_exceed: fn(usize, usize) -> CloudPrimitivesError,
+) -> Result<usize, CloudPrimitivesError> {
+    let next = current
+        .saturating_sub(removed)
+        .checked_add(added)
+        .ok_or_else(|| on_exceed(usize::MAX, max_bytes))?;
+    if next > max_bytes {
+        Err(on_exceed(next, max_bytes))
+    } else {
+        Ok(next)
+    }
+}
+fn mp_total_err(size: usize, max_bytes: usize) -> CloudPrimitivesError {
+    CloudPrimitivesError::MultipartTotalTooLarge { size, max_bytes }
+}
+fn bucket_bytes_err(size: usize, max_bytes: usize) -> CloudPrimitivesError {
+    CloudPrimitivesError::BucketByteLimitExceeded { size, max_bytes }
+}
+
 /// نسخة محفوظة من كائن داخل مخزن `S3`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3ObjectVersion {
@@ -148,14 +172,17 @@ impl S3BucketStore {
         self
     }
 
+    pub fn with_starting_upload_id(mut self, start: u64) -> Self {
+        self.next_upload_id = CheckedMonotonicCounter::new(start.max(1));
+        self
+    }
+
     pub const fn stored_total_bytes(&self) -> usize {
         self.stored_total_bytes
     }
-
     pub fn multipart_count(&self) -> usize {
         self.multipart.len()
     }
-
     pub fn list_prefix(&self, prefix: &str) -> Vec<&str> {
         let mut out: Vec<&str> = self
             .objects
@@ -166,7 +193,6 @@ impl S3BucketStore {
         out.sort_unstable();
         out
     }
-
     pub fn latest_version(&self, key: &str) -> Option<&S3ObjectVersion> {
         self.objects.get(key).and_then(|e| e.versions.back())
     }
@@ -212,17 +238,13 @@ impl<'a> MultipartUploadGuard<'a> {
         let new_part_len = bytes.len();
         match upload.parts.entry(part_number) {
             Entry::Occupied(mut slot) => {
-                let old_len = slot.get().len();
-                let next_total = upload
-                    .total_bytes
-                    .saturating_sub(old_len)
-                    .saturating_add(new_part_len);
-                if next_total > store.max_multipart_total_bytes {
-                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
-                        size: next_total,
-                        max_bytes: store.max_multipart_total_bytes,
-                    });
-                }
+                let next_total = checked_next_bytes(
+                    upload.total_bytes,
+                    slot.get().len(),
+                    new_part_len,
+                    store.max_multipart_total_bytes,
+                    mp_total_err,
+                )?;
                 upload.total_bytes = next_total;
                 slot.insert(bytes);
             }
@@ -232,13 +254,13 @@ impl<'a> MultipartUploadGuard<'a> {
                         max_entries: store.max_parts_per_upload,
                     });
                 }
-                let next_total = upload.total_bytes.saturating_add(new_part_len);
-                if next_total > store.max_multipart_total_bytes {
-                    return Err(CloudPrimitivesError::MultipartTotalTooLarge {
-                        size: next_total,
-                        max_bytes: store.max_multipart_total_bytes,
-                    });
-                }
+                let next_total = checked_next_bytes(
+                    upload.total_bytes,
+                    0,
+                    new_part_len,
+                    store.max_multipart_total_bytes,
+                    mp_total_err,
+                )?;
                 upload.total_bytes = next_total;
                 slot.insert(bytes);
             }
@@ -276,16 +298,13 @@ impl<'a> MultipartUploadGuard<'a> {
                 .filter(|entry| entry.versions.len() >= store.max_versions_per_key)
                 .and_then(|entry| entry.versions.front())
                 .map_or(0, |ver| ver.bytes.len());
-            let next_total = store
-                .stored_total_bytes
-                .saturating_sub(evicted_bytes)
-                .saturating_add(upload.total_bytes);
-            if next_total > store.max_total_bytes {
-                return Err(CloudPrimitivesError::BucketByteLimitExceeded {
-                    size: next_total,
-                    max_bytes: store.max_total_bytes,
-                });
-            }
+            let _ = checked_next_bytes(
+                store.stored_total_bytes,
+                evicted_bytes,
+                upload.total_bytes,
+                store.max_total_bytes,
+                bucket_bytes_err,
+            )?;
             store
                 .next_version
                 .try_peek_next()
@@ -355,16 +374,13 @@ impl S3BucketStore {
             .filter(|entry| entry.versions.len() >= self.max_versions_per_key)
             .and_then(|entry| entry.versions.front())
             .map_or(0, |ver| ver.bytes.len());
-        let next_total = self
-            .stored_total_bytes
-            .saturating_sub(evicted_bytes)
-            .saturating_add(payload_len);
-        if next_total > self.max_total_bytes {
-            return Err(CloudPrimitivesError::BucketByteLimitExceeded {
-                size: next_total,
-                max_bytes: self.max_total_bytes,
-            });
-        }
+        let next_total = checked_next_bytes(
+            self.stored_total_bytes,
+            evicted_bytes,
+            payload_len,
+            self.max_total_bytes,
+            bucket_bytes_err,
+        )?;
         self.next_version
             .try_peek_next()
             .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
@@ -392,17 +408,11 @@ impl S3BucketStore {
                 .objects
                 .get_mut(key.as_ref())
                 .ok_or(CloudPrimitivesError::ContentDigestMismatch)?;
-            let mut removed_bytes = 0usize;
-            if entry.versions.len() >= self.max_versions_per_key
-                && let Some(evicted) = entry.versions.pop_front()
-            {
-                removed_bytes = evicted.bytes.len();
+            if entry.versions.len() >= self.max_versions_per_key {
+                let _ = entry.versions.pop_front();
             }
             entry.versions.push_back(version);
-            self.stored_total_bytes = self
-                .stored_total_bytes
-                .saturating_sub(removed_bytes)
-                .saturating_add(payload_len);
+            self.stored_total_bytes = next_total;
             return entry
                 .versions
                 .back()
@@ -416,7 +426,7 @@ impl S3BucketStore {
         self.objects
             .insert_permanent(key.into_owned(), entry)
             .map_err(|_| CloudPrimitivesError::BucketCapacityExceeded { max_entries })?;
-        self.stored_total_bytes = self.stored_total_bytes.saturating_add(payload_len);
+        self.stored_total_bytes = next_total;
         self.objects
             .get(lookup_key.as_ref())
             .and_then(|e| e.versions.back())
@@ -556,5 +566,33 @@ mod tests {
         assert_eq!(queue.acked_keys_len(), 1);
         assert_eq!(queue.idempotency_index_len(), 1);
         assert_eq!(queue.ack_seq.current(), u64::MAX);
+    }
+
+    #[test]
+    fn s3_byte_limits_fail_closed_on_usize_max_overflow() {
+        let max = usize::MAX;
+        let (bk_err, mp_err) = (Err(bucket_bytes_err(max, max)), Err(mp_total_err(max, max)));
+        let mut s3 =
+            S3BucketStore::with_object_byte_limits("ovf", true, 4, 2, 2, 8, 64, max, 64, max);
+        s3.stored_total_bytes = max - 2;
+        assert_eq!(s3.put_object("k1", vec![0u8; 4], None, false), bk_err);
+        let mut g = s3.begin_multipart("mp").unwrap();
+        let (p1, p2) = (NonZeroU16::new(1).unwrap(), NonZeroU16::new(2).unwrap());
+        g.upload_part(p1, vec![1u8; 2]).unwrap();
+        let uid = g.upload_id();
+        let set_mp = |g: &mut MultipartUploadGuard<'_>, v| {
+            g.store
+                .as_deref_mut()
+                .unwrap()
+                .multipart
+                .get_mut(&uid)
+                .unwrap()
+                .total_bytes = v;
+        };
+        set_mp(&mut g, max - 1);
+        assert_eq!(g.upload_part(p2, vec![2u8; 4]), mp_err);
+        assert_eq!(g.upload_part(p1, vec![3u8; 6]), mp_err);
+        set_mp(&mut g, 4);
+        assert_eq!(g.complete(), bk_err);
     }
 }

@@ -1,7 +1,8 @@
 use super::{ALLOC, NoopAuditSink};
 use level_20_network_edge::cloud_primitives::{
-    CloudPrimitivesError, EdgeQueue, MAX_SIGNED_HEADERS, MAX_SIGNED_HEADERS_BYTES, S3BucketStore,
-    SigV4Signer, sign_presigned_s3_request, verify_presigned_s3_request,
+    CloudPrimitivesError, EdgeQueue, MAX_SIGNED_HEADERS, MAX_SIGNED_HEADERS_BYTES,
+    PresignedS3Request, S3BucketStore, SigV4Signer, canonicalize_signed_headers_into,
+    sign_presigned_s3_request, verify_presigned_s3_request,
 };
 use level_20_network_edge::http_edge::{
     BackendNode, HttpEdgeError, L7LoadBalancer, MAX_BACKENDS, MAX_RING_ENTRIES, MAX_VIRTUAL_NODES,
@@ -62,6 +63,16 @@ fn assert_s3_overflow_and_begin_multipart_zero_alloc() {
         begin_err,
         Err(CloudPrimitivesError::BucketCapacityExceeded { max_entries: 1 })
     );
+
+    let mut upload_id_overflow_bucket =
+        S3BucketStore::with_limits("mp-id-overflow", true, 4, 2, 2, 8)
+            .with_starting_upload_id(u64::MAX);
+    let begin_overflow_err = ALLOC
+        .assert_zero_allocs("S3BucketStore::begin_multipart(clock_overflow)", || {
+            upload_id_overflow_bucket.begin_multipart("slot-overflow.bin").map(|_| ())
+        });
+    assert_eq!(begin_overflow_err, Err(CloudPrimitivesError::ClockOverflow));
+    assert_eq!(upload_id_overflow_bucket.multipart_count(), 0);
 }
 
 fn assert_sigv4_signed_header_caps_zero_alloc() {
@@ -140,6 +151,46 @@ fn assert_sigv4_signed_header_caps_zero_alloc() {
             )
         });
     assert_eq!(bytes_err, Err(CloudPrimitivesError::InvalidSigV4Input));
+
+    let mut stack_buf = [0u8; MAX_SIGNED_HEADERS_BYTES + 16];
+    let into_count_err = ALLOC
+        .assert_zero_allocs("canonicalize_signed_headers_into(too_many_headers)", || {
+            canonicalize_signed_headers_into(&too_many_headers, &mut stack_buf).map(|_| ())
+        });
+    assert_eq!(into_count_err, Err(CloudPrimitivesError::InvalidSigV4Input));
+
+    let into_bytes_err = ALLOC
+        .assert_zero_allocs("canonicalize_signed_headers_into(headers_bytes_cap)", || {
+            canonicalize_signed_headers_into(&over_bytes_headers, &mut stack_buf).map(|_| ())
+        });
+    assert_eq!(into_bytes_err, Err(CloudPrimitivesError::InvalidSigV4Input));
+
+    let empty_wire = PresignedS3Request::from_wire_parts(
+        "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", "", 1_000, 1_600, [0u8; 32],
+    );
+    let empty_verify_err = ALLOC
+        .assert_zero_allocs("verify_presigned_s3_request(empty_signed_headers)", || {
+            verify_presigned_s3_request(
+                &signer, "20261227", "eu-central-1", &empty_wire,
+                "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", 1_200,
+            )
+            .map(|_| ())
+        });
+    assert_eq!(empty_verify_err, Err(CloudPrimitivesError::InvalidSigV4Input));
+
+    let oversized_wire = PresignedS3Request::from_wire_parts(
+        "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD",
+        "h".repeat(MAX_SIGNED_HEADERS_BYTES + 1), 1_000, 1_600, [0u8; 32],
+    );
+    let oversized_verify_err = ALLOC
+        .assert_zero_allocs("verify_presigned_s3_request(oversized_signed_headers)", || {
+            verify_presigned_s3_request(
+                &signer, "20261227", "eu-central-1", &oversized_wire,
+                "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", 1_200,
+            )
+            .map(|_| ())
+        });
+    assert_eq!(oversized_verify_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 }
 
 fn assert_edge_queue_lease_ack_nack_zero_alloc() {
@@ -297,6 +348,29 @@ fn assert_edge_proxy_lb_warp_gateway_zero_alloc() {
             requested: 65 * MAX_VIRTUAL_NODES as usize,
             max: MAX_RING_ENTRIES,
         })
+    );
+
+    let dup_small_backends = vec![
+        BackendNode::healthy("app-1"),
+        BackendNode::healthy("app-2"),
+        BackendNode::healthy("app-1"),
+    ];
+    let dup_small_err = ALLOC
+        .assert_zero_allocs("L7LoadBalancer::try_new(duplicate_backend_id_small)", || {
+            L7LoadBalancer::try_new(dup_small_backends, 3, 4).map(|_| ())
+        });
+    assert_eq!(
+        dup_small_err,
+        Err(HttpEdgeError::DuplicateBackendId { backend_index: 2 })
+    );
+
+    let mut dup_large_backends: Vec<BackendNode> = (0..65)
+        .map(|idx| BackendNode::healthy(format!("pool-{idx}")))
+        .collect();
+    dup_large_backends.push(BackendNode::healthy("pool-10"));
+    assert_eq!(
+        L7LoadBalancer::try_new(dup_large_backends, 3, 4).map(|_| ()),
+        Err(HttpEdgeError::DuplicateBackendId { backend_index: 65 })
     );
 
     let too_many_cidrs =

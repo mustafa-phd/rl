@@ -16,7 +16,6 @@ pub const MAX_SIGV4_EXPIRES_SECS: u64 = 604_800;
 pub const MAX_SIGNED_HEADERS: usize = 64;
 /// الحد الأقصى لإجمالي بايتات الترويسات الموقّعة المطبَّعة (شاملًا فواصل `;`).
 pub const MAX_SIGNED_HEADERS_BYTES: usize = 4_096;
-const MAX_STACK_SIGNED_HEADERS: usize = 16;
 
 mod sealed {
     pub trait Sealed {}
@@ -222,6 +221,9 @@ impl SigV4Signer {
         issued_at: u64,
         expires_at: u64,
     ) -> Result<CtDigest32, CloudPrimitivesError> {
+        if signed_headers.is_empty() || signed_headers.len() > MAX_SIGNED_HEADERS_BYTES {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
         for field in [
             date_scope,
             region,
@@ -276,47 +278,55 @@ fn validate_sigv4_header_name(header: &str) -> Result<&str, CloudPrimitivesError
     Ok(trimmed)
 }
 
-fn validate_and_dedup_header_slices<'a>(
+fn validate_and_dedup_signed_headers<'a>(
     raw: &[&'a str],
-    buf: &mut [&'a str],
-) -> Result<usize, CloudPrimitivesError> {
-    if raw.is_empty() || raw.len() > buf.len() {
+    buf: &mut [&'a str; MAX_SIGNED_HEADERS],
+) -> Result<(usize, usize), CloudPrimitivesError> {
+    if raw.is_empty() || raw.len() > MAX_SIGNED_HEADERS {
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
-    for (slot, &header) in buf.iter_mut().zip(raw.iter()) {
-        *slot = validate_sigv4_header_name(header)?;
+    let mut raw_bytes = 0usize;
+    for (idx, &header) in raw.iter().enumerate() {
+        let trimmed = validate_sigv4_header_name(header)?;
+        raw_bytes = raw_bytes
+            .checked_add(trimmed.len())
+            .and_then(|bytes| bytes.checked_add(usize::from(idx > 0)))
+            .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
+        if raw_bytes > MAX_SIGNED_HEADERS_BYTES {
+            return Err(CloudPrimitivesError::InvalidSigV4Input);
+        }
+        buf[idx] = trimmed;
     }
     let slice = &mut buf[..raw.len()];
     slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
     let mut unique = 0usize;
+    let mut total_len = 0usize;
     for idx in 0..slice.len() {
         if unique == 0 || !slice[idx].eq_ignore_ascii_case(slice[unique - 1]) {
+            total_len += slice[idx].len() + usize::from(unique > 0);
             slice[unique] = slice[idx];
             unique += 1;
         }
     }
-    Ok(unique)
+    Ok((unique, total_len))
 }
 
-/// يطبّع ويرتّب ويزيل تكرار ترويسات `SigV4` الموقّعة (حتى 16 ترويسة) موضعيًا على المكدس
+/// يطبّع ويرتّب ويزيل تكرار ترويسات `SigV4` الموقّعة (حتى 64 ترويسة و4096 بايت) موضعيًا على المكدس
 /// ويكتبها بحروف صغيرة مفصولة بـ `;` داخل `out_buf` بصفر تخصيص على الكومة.
 pub fn canonicalize_signed_headers_into<'a>(
     headers: &[&str],
     out_buf: &'a mut [u8],
 ) -> Result<&'a str, CloudPrimitivesError> {
-    let mut stack_headers = [""; MAX_STACK_SIGNED_HEADERS];
-    let unique = validate_and_dedup_header_slices(headers, &mut stack_headers)?;
+    let mut stack_headers = [""; MAX_SIGNED_HEADERS];
+    let (unique, total_len) = validate_and_dedup_signed_headers(headers, &mut stack_headers)?;
+    if total_len > out_buf.len() {
+        return Err(CloudPrimitivesError::InvalidSigV4Input);
+    }
     let mut written = 0usize;
     for (idx, header) in stack_headers[..unique].iter().enumerate() {
         if idx > 0 {
-            if written >= out_buf.len() {
-                return Err(CloudPrimitivesError::InvalidSigV4Input);
-            }
             out_buf[written] = b';';
             written += 1;
-        }
-        if written.saturating_add(header.len()) > out_buf.len() {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
         for byte in header.bytes() {
             out_buf[written] = byte.to_ascii_lowercase();
@@ -327,38 +337,10 @@ pub fn canonicalize_signed_headers_into<'a>(
 }
 
 fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitivesError> {
-    if headers.is_empty() || headers.len() > MAX_SIGNED_HEADERS {
-        return Err(CloudPrimitivesError::InvalidSigV4Input);
-    }
     let mut stack_headers = [""; MAX_SIGNED_HEADERS];
-    let mut raw_bytes = 0usize;
-    for (idx, &header) in headers.iter().enumerate() {
-        let trimmed = validate_sigv4_header_name(header)?;
-        raw_bytes = raw_bytes
-            .checked_add(trimmed.len())
-            .and_then(|bytes| bytes.checked_add(usize::from(idx > 0)))
-            .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
-        if raw_bytes > MAX_SIGNED_HEADERS_BYTES {
-            return Err(CloudPrimitivesError::InvalidSigV4Input);
-        }
-        stack_headers[idx] = trimmed;
-    }
-    let slice = &mut stack_headers[..headers.len()];
-    slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
-    let mut unique = 0usize;
-    for idx in 0..slice.len() {
-        if unique == 0 || !slice[idx].eq_ignore_ascii_case(slice[unique - 1]) {
-            slice[unique] = slice[idx];
-            unique += 1;
-        }
-    }
-    let total_len: usize = slice[..unique]
-        .iter()
-        .map(|header| header.len())
-        .sum::<usize>()
-        + unique.saturating_sub(1);
+    let (unique, total_len) = validate_and_dedup_signed_headers(headers, &mut stack_headers)?;
     let mut out = String::with_capacity(total_len);
-    for (idx, header) in slice[..unique].iter().enumerate() {
+    for (idx, header) in stack_headers[..unique].iter().enumerate() {
         if idx > 0 {
             out.push(';');
         }

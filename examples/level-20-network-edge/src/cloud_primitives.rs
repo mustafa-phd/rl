@@ -265,6 +265,9 @@ impl EdgeQueue {
             .next_id
             .try_next()
             .map_err(|_| CloudPrimitivesError::ClockOverflow)?;
+        if self.clock.current().is_some() {
+            self.clock.observe(now);
+        }
         let shared_key: Arc<str> = Arc::from(idempotency_key);
         self.idempotency_index.insert(Arc::clone(&shared_key));
         self.messages.insert(
