@@ -52,6 +52,10 @@ _LET_CLOSURE_RE = re.compile(
 _BARE_CLOSURE_RE = re.compile(r"(?:^|[;\n])\s*(?:async\s+)?(?:move\s+)?\|[^|]*\|\s*\{")
 _CONST_INT_RE = re.compile(r"^[+-]?\d[\d_]*$")
 _IMPORT_RE = re.compile(r"(?:\buse\s+[A-Za-z0-9_:{}*,\s]+|::\s*\{)")
+_FORBIDDEN_ADAPTER_CTRL_RE = re.compile(
+    r"#\s*\[\s*cfg\b|\b(?:return|break|continue|fn)\b|\bif\s+let\b"
+)
+_CALL_LIKE_EXPR_RE = re.compile(r"[A-Za-z0-9_!]\s*\(")
 _RETURN_ADAPTER_PREFIXES = ("println!(", "assert!(", "assert_eq!(", "assert_ne!(", "dealloc(")
 
 
@@ -109,31 +113,23 @@ def find_overlong_build_rs_functions(
 ) -> List[Tuple[str, int, int]]:
     """Return `(fn_name, start_line, line_count)` for any function in `build.rs` exceeding `max_lines`."""
     masked = lex_rust2024_via_audit(build_rs_text).masked_code
-    n = len(masked)
-    overlong: List[Tuple[str, int, int]] = []
+    n, overlong = len(masked), []
     for match in _FN_DECL_RE.finditer(masked):
-        fn_name = match.group(1)
         pos = match.end()
         while pos < n and masked[pos] not in "{;":
             pos += 1
         if pos >= n or masked[pos] != "{":
             continue
-        depth = 0
-        end_pos = pos
+        depth, end_pos = 0, pos
         while end_pos < n:
-            ch = masked[end_pos]
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    break
+            depth += 1 if masked[end_pos] == "{" else (-1 if masked[end_pos] == "}" else 0)
+            if depth == 0:
+                break
             end_pos += 1
         start_line = masked[: match.start()].count("\n") + 1
-        end_line = masked[: end_pos + 1].count("\n") + 1
-        line_count = end_line - start_line + 1
+        line_count = masked[: end_pos + 1].count("\n") + 1 - start_line + 1
         if line_count > max_lines:
-            overlong.append((fn_name, start_line, line_count))
+            overlong.append((match.group(1), start_line, line_count))
     return overlong
 
 
@@ -145,14 +141,12 @@ def parse_rust_string_literal(src: str, pos: int) -> Tuple[Optional[str], int]:
     if pos >= n:
         return None, pos
     if src[pos] == '"':
-        pos += 1
-        out: List[str] = []
+        pos, out = pos + 1, []
         escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
         while pos < n:
             ch = src[pos]
             if ch == "\\" and pos + 1 < n:
-                nxt = src[pos + 1]
-                out.append(escapes.get(nxt, nxt))
+                out.append(escapes.get(src[pos + 1], src[pos + 1]))
                 pos += 2
                 continue
             if ch == '"':
@@ -161,25 +155,20 @@ def parse_rust_string_literal(src: str, pos: int) -> Tuple[Optional[str], int]:
             pos += 1
         return None, pos
     if src[pos] == "r":
-        j = pos + 1
-        hashes = 0
+        j, hashes = pos + 1, 0
         while j < n and src[j] == "#":
-            hashes += 1
-            j += 1
+            hashes, j = hashes + 1, j + 1
         if j < n and src[j] == '"':
-            j += 1
             closing = '"' + ("#" * hashes)
-            end = src.find(closing, j)
+            end = src.find(closing, j + 1)
             if end != -1:
-                return src[j:end], end + len(closing)
+                return src[j + 1 : end], end + len(closing)
     return None, pos
 
 
 def scan_spec_chain_end(src: str, pos: int) -> int:
     """Advance past chained builder methods on `SnippetSpec::new(...)` to the delimiting `,`, `;`, or `]`."""
-    n = len(src)
-    depth_p = 0
-    depth_b = 0
+    n, depth_p, depth_b = len(src), 0, 0
     while pos < n:
         ch = src[pos]
         if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
@@ -455,23 +444,35 @@ def _is_allowed_println_stmt(raw_stmt: str) -> bool:
     )
 
 
+def _is_safe_value_expr(expr: str) -> bool:
+    masked = _scan_rust_lex(expr, mask_strings=True)
+    if "{" in masked or "}" in masked or _ASSIGN_OP_RE.search(masked) is not None:
+        return False
+    if _PRINTLN_CAPTURE_RE.match(expr):
+        return True
+    return _CALL_LIKE_EXPR_RE.search(masked) is None
+
+
 def _is_allowed_println_replacement(stripped_to: str, core_stmt: str) -> bool:
     """Validate that a `println!(...);` replacement is a capture/return adapter rather than arbitrary code."""
     live_to = _sanitize_live_rust_adapter(stripped_to).strip()
     if not live_to or live_to in _NOOP_ADAPTER_TARGETS or _FORBIDDEN_PRINTLN_REPL_RE.search(live_to):
         return False
-    if core_stmt in live_to:
-        after = live_to[live_to.find(core_stmt) + len(core_stmt) :].strip()
-        return bool(after) and after not in _NOOP_ADAPTER_TARGETS
+    stmts, tail = _split_top_level_semicolons(live_to)
+    core_no_semi = core_stmt[:-1].strip()
+    if core_no_semi in stmts:
+        idx = stmts.index(core_no_semi)
+        if any(_FORBIDDEN_ADAPTER_CTRL_RE.search(_scan_rust_lex(st, mask_strings=True)) for st in stmts[:idx]):
+            return False
+        return bool(tail) and tail not in _NOOP_ADAPTER_TARGETS and _is_safe_value_expr(tail)
     masked_to = _scan_rust_lex(live_to, mask_strings=True)
     if "{" in masked_to or "}" in masked_to:
         return False
-    stmts, tail = _split_top_level_semicolons(live_to)
     if not stmts:
-        return _ASSIGN_OP_RE.search(masked_to) is None
+        return _is_safe_value_expr(live_to)
     if not _PRINTLN_CAPTURE_RE.search(live_to) or not all(_is_allowed_println_stmt(st) for st in stmts):
         return False
-    return not tail or _ASSIGN_OP_RE.search(_scan_rust_lex(tail, mask_strings=True)) is None
+    return not tail or _is_safe_value_expr(tail)
 
 
 _NOOP_ADAPTER_TARGETS = frozenset({"()", "();", "{}", "{ }", "{()}", "{ () }", ";"})
@@ -483,8 +484,7 @@ def _find_matching_paren_end(src: str, open_idx: int) -> Optional[int]:
     n = len(src)
     if open_idx < 0 or open_idx >= n or src[open_idx] != "(":
         return None
-    depth = 0
-    pos = open_idx
+    depth, pos = 0, open_idx
     while pos < n:
         ch = src[pos]
         if ch == '"' or (ch == "r" and pos + 1 < n and src[pos + 1] in ('"', "#")):
@@ -492,12 +492,9 @@ def _find_matching_paren_end(src: str, open_idx: int) -> Optional[int]:
             if lit is not None:
                 pos = next_pos
                 continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return pos
+        depth += 1 if ch == "(" else (-1 if ch == ")" else 0)
+        if depth == 0 and ch == ")":
+            return pos
         pos += 1
     return None
 
@@ -513,8 +510,9 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
     if close_paren is None:
         return False
     tail = stripped_from[close_paren + 1 :].strip()
+    dealloc_closes_block = matched_prefix == "dealloc(" and tail.startswith(";") and tail[1:].strip() == "}"
     if matched_prefix == "dealloc(":
-        if tail != ";" and not (tail.startswith(";") and tail[1:].strip() == "}"):
+        if tail != ";" and not dealloc_closes_block:
             return False
     elif tail != ";":
         return False
@@ -522,13 +520,17 @@ def _is_allowed_return_adapter(from_str: str, to_str: str) -> bool:
     if matched_prefix == "println!(":
         return _is_allowed_println_replacement(stripped_to, core_stmt)
     if matched_prefix in _PRESERVE_VERBATIM_PREFIXES:
-        live_to = _sanitize_live_rust_adapter(stripped_to)
-        if (idx := live_to.find(core_stmt)) == -1:
+        live_to = _sanitize_live_rust_adapter(stripped_to).strip()
+        if dealloc_closes_block and live_to.endswith("}"):
+            live_to = live_to[:-1].strip()
+        masked_live = _scan_rust_lex(live_to, mask_strings=True)
+        if _FORBIDDEN_ADAPTER_CTRL_RE.search(masked_live):
             return False
-        after = live_to[idx + len(core_stmt) :].strip()
-        if matched_prefix == "dealloc(" and after.endswith("}"):
-            after = after[:-1].strip()
-        return bool(after) and after not in _NOOP_ADAPTER_TARGETS
+        stmts, tail_expr = _split_top_level_semicolons(live_to)
+        core_no_semi = core_stmt[:-1].strip()
+        if core_no_semi not in stmts:
+            return False
+        return bool(tail_expr) and tail_expr not in _NOOP_ADAPTER_TARGETS
     return True
 
 
@@ -555,12 +557,17 @@ def verify_build_rs_function_lengths(crate_rel: str, build_rs_raw: str, errors: 
         )
 
 
+_ALLOWED_REPL_HINT = (
+    "(only crate/test attribute stripping, non-destructive entrypoint renames, "
+    "and return-value adapters are allowed; use `auto_pub_crate = true` for visibility)"
+)
+
+
 def verify_manifest_replacements(
     crate_rel: str, test_rel: str, manifest_specs: Sequence[ParsedSnippetSpec], errors: List[str],
 ) -> None:
     """Reject forbidden replacements and `strip_tokio_main = true` in `snippets.toml`."""
-    strip_specs = [sp for sp in manifest_specs if sp.strip_tokio_main]
-    if strip_specs:
+    if strip_specs := [sp for sp in manifest_specs if sp.strip_tokio_main]:
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: `strip_tokio_main = true` drops "
             f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_specs)} occurrence(s)); "
@@ -571,16 +578,13 @@ def verify_manifest_replacements(
             if (violation := classify_replacement_violation(from_str, to_str)) is not None:
                 errors.append(
                     f"{crate_rel}/snippets.toml:{sp.line_no}: snippet-harness-coverage lint: "
-                    f"forbidden replacement in `{sp.name}` ({violation}): `{from_str!r}` -> `{to_str!r}` "
-                    "(only crate/test attribute stripping, non-destructive entrypoint renames, "
-                    "and return-value adapters are allowed; use `auto_pub_crate = true` for visibility)"
+                    f"forbidden replacement in `{sp.name}` ({violation}): `{from_str!r}` -> `{to_str!r}` {_ALLOWED_REPL_HINT}"
                 )
 
 
 def verify_snippet_replacements(crate_rel: str, test_rel: str, build_masked: str, errors: List[str]) -> None:
     """Reject forbidden `.with_replacements()` rewrites and `.with_strip_tokio_main()` wiring drops."""
-    strip_hits = list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked))
-    if strip_hits:
+    if strip_hits := list(_STRIP_TOKIO_MAIN_RE.finditer(build_masked)):
         errors.append(
             f"{test_rel}:1: snippet-harness-coverage lint: `.with_strip_tokio_main()` drops "
             f"reader-visible `async fn main()` wiring in `{crate_rel}` ({len(strip_hits)} occurrence(s)); "
@@ -590,7 +594,5 @@ def verify_snippet_replacements(crate_rel: str, test_rel: str, build_masked: str
         if (violation := classify_replacement_violation(from_str, to_str)) is not None:
             errors.append(
                 f"{crate_rel}/build.rs:{line_no}: snippet-harness-coverage lint: forbidden "
-                f"`.with_replacements()` {violation}: `{from_str!r}` -> `{to_str!r}` "
-                "(only crate/test attribute stripping, non-destructive entrypoint renames, "
-                "and return-value adapters are allowed; use `auto_pub_crate = true` for visibility)"
+                f"`.with_replacements()` {violation}: `{from_str!r}` -> `{to_str!r}` {_ALLOWED_REPL_HINT}"
             )

@@ -21,6 +21,7 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
+from .policy_runner import append_rust_parse_errors
 from .rust_scan_utils import strip_comments_and_cfg_test
 
 __all__ = ("verify_bounded_security_maps_guard",)
@@ -89,6 +90,9 @@ def _needs_unbounded_capacity_ast_check(raw_text: str) -> bool:
         "with_capacity" in raw_text
         or ".reserve(" in raw_text
         or ".reserve_exact(" in raw_text
+        or "::reserve(" in raw_text
+        or "::reserve_exact(" in raw_text
+        or "type " in raw_text
     ):
         return True
     if "struct " not in raw_text:
@@ -129,6 +133,12 @@ def _check_unbounded_with_capacity_ast(
                 skip_cfg_test=True,
                 repo_root=repo_root,
             )
+            append_rust_parse_errors(
+                findings,
+                rel_posix,
+                errors,
+                prefix="bounded-security-maps lint (parse_error): ",
+            )
             for finding in findings:
                 kind = finding.get("kind")
                 item_name = str(finding.get("item_name", ""))
@@ -163,6 +173,9 @@ def _check_level05_jwks_bounds(repo_root: pathlib.Path, errors: List[str]) -> No
         )
     else:
         findings = audit_ast_checks_via_audit(raw_text, ("parity_and_bounds",), skip_cfg_test=True)
+        append_rust_parse_errors(
+            findings, _L5_JWKS_REL, errors, prefix="bounded-security-maps lint (parse_error): "
+        )
         if any(f.get("kind") == "jwks_build_missing_ceiling" for f in findings):
             errors.append(
                 f"{_L5_JWKS_REL}:1: bounded-security-maps lint: `build_validated_jwks_map` must check "
@@ -217,6 +230,9 @@ def _check_level02_auth_and_incident_bounds(repo_root: pathlib.Path, errors: Lis
             )
         if _has_prod_fn(sym_idx, "register"):
             findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+            append_rust_parse_errors(
+                findings, _L2_AUTH_REL, errors, prefix="bounded-security-maps lint (parse_error): "
+            )
             if any(f.get("kind") == "bounded_fn_ceiling_missing" and f.get("item_name") == "register" for f in findings):
                 errors.append(
                     f"{_L2_AUTH_REL}:1: bounded-security-maps lint: `AuthStore::register` must check "
@@ -244,6 +260,12 @@ def _check_level02_auth_and_incident_bounds(repo_root: pathlib.Path, errors: Lis
             )
         if _has_prod_fn(sym_idx, "insert"):
             findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+            append_rust_parse_errors(
+                findings,
+                _L2_INCIDENT_REL,
+                errors,
+                prefix="bounded-security-maps lint (parse_error): ",
+            )
             if any(f.get("kind") == "bounded_fn_ceiling_missing" and f.get("item_name") == "insert" for f in findings):
                 errors.append(
                     f"{_L2_INCIDENT_REL}:1: bounded-security-maps lint: `IncidentStore::insert` must check "
@@ -273,9 +295,16 @@ def _check_level04_bft_detector_bounds(repo_root: pathlib.Path, errors: List[str
                 f"{_L4_BFT_TYPES_REL}:1: bounded-security-maps lint: missing `EquivocationDetector::observe`"
             )
         else:
+            bft_findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+            append_rust_parse_errors(
+                bft_findings,
+                _L4_BFT_TYPES_REL,
+                errors,
+                prefix="bounded-security-maps lint (parse_error): ",
+            )
             missing = {
                 str(f.get("item_name", ""))
-                for f in audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+                for f in bft_findings
                 if f.get("kind") == "bounded_fn_ceiling_missing"
             }
             if "observe_seen_votes" in missing:
@@ -310,9 +339,16 @@ def _check_level04_bft_detector_bounds(repo_root: pathlib.Path, errors: List[str
             errors.append(
                 f"{_L4_BFT_REPLICA_REL}:1: bounded-security-maps lint: `BftReplica` must define `prune_before_view`"
             )
+        rep_findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+        append_rust_parse_errors(
+            rep_findings,
+            _L4_BFT_REPLICA_REL,
+            errors,
+            prefix="bounded-security-maps lint (parse_error): ",
+        )
         missing = {
             str(f.get("item_name", ""))
-            for f in audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+            for f in rep_findings
             if f.get("kind") == "bounded_fn_ceiling_missing"
         }
         for fn_name in ("vote_prepare", "vote_commit"):
@@ -339,6 +375,12 @@ def _check_level04_bft_detector_bounds(repo_root: pathlib.Path, errors: List[str
     if snapshot_is_file(async_path):
         raw = snapshot_read_text(async_path)
         findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+        append_rust_parse_errors(
+            findings,
+            _L4_ASYNC_INTERNALS_REL,
+            errors,
+            prefix="bounded-security-maps lint (parse_error): ",
+        )
         if any(f.get("kind") == "unbounded_mpsc_channel" for f in findings):
             errors.append(
                 f"{_L4_ASYNC_INTERNALS_REL}:1: bounded-security-maps lint: unbounded `mpsc::channel()` "
@@ -372,6 +414,9 @@ def _check_level20_warp_policy_bounds(repo_root: pathlib.Path, errors: List[str]
         )
         return
     findings = audit_ast_checks_via_audit(raw, ("parity_and_bounds",), skip_cfg_test=True)
+    append_rust_parse_errors(
+        findings, _L20_WARP_REL, errors, prefix="bounded-security-maps lint (parse_error): "
+    )
     if any(f.get("kind") == "bounded_fn_ceiling_missing" and f.get("item_name") == "try_from_cidrs" for f in findings):
         errors.append(
             f"{_L20_WARP_REL}:1: bounded-security-maps lint: `Ipv4CidrSet::try_from_cidrs` must check "

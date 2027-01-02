@@ -43,7 +43,7 @@ from .level11_security_guards import (
     verify_extern_c_catch_unwind_ast,
     verify_level11_security_code_guardrails,
 )
-from .policy_runner import run_rust_policy_checks
+from .policy_runner import append_rust_parse_errors, run_rust_policy_checks
 from .shared_primitive_deduplication import (
     _check_rust_fn_length_budget,
     verify_shared_primitive_deduplication,
@@ -65,9 +65,13 @@ def verify_preauth_error_zero_alloc_guardrails(
     ):
         return
 
-    for finding in audit_ast_checks_via_audit(
+    findings = audit_ast_checks_via_audit(
         filtered_raw, ("plaintext_and_ssrf",), skip_cfg_test=True
-    ):
+    )
+    append_rust_parse_errors(
+        findings, rel_posix, errors, prefix="preauth-error-zero-alloc lint (parse_error): "
+    )
+    for finding in findings:
         if finding.get("kind") != "preauth_error_heap_payload":
             continue
         item_name = str(finding.get("item_name", ""))
@@ -162,6 +166,33 @@ def _find_allow_file_directive_lines(text: str) -> List[int]:
     return hits
 
 
+def _check_rust2024_raw_borrow_guard(
+    raw_borrow_ast: str,
+    raw_borrow_code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    if "addr_of" not in raw_borrow_code:
+        return
+    borrow_findings = audit_ast_checks_via_audit(
+        raw_borrow_ast, ("plaintext_and_ssrf",), skip_cfg_test=False
+    )
+    append_rust_parse_errors(
+        borrow_findings,
+        rel_posix,
+        errors,
+        prefix="rust2024-raw-borrow lint (parse_error): ",
+    )
+    for finding in borrow_findings:
+        if finding.get("kind") == "rust2024_legacy_addr_of":
+            line_no = int(finding.get("line", 1))
+            macro_name = str(finding.get("item_name", "addr_of!"))
+            errors.append(
+                f"{rel_posix}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
+                f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
+            )
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -208,17 +239,7 @@ def verify_rust_file_security_drift_guardrails(
 
     if rel.parts and rel.parts[0] in RUST_WORKSPACE_ROOTS:
         _, raw_borrow_ast, raw_borrow_code = _for_rule("rust2024_raw_borrow")
-        if "addr_of" in raw_borrow_code:
-            for finding in audit_ast_checks_via_audit(
-                raw_borrow_ast, ("plaintext_and_ssrf",), skip_cfg_test=False
-            ):
-                if finding.get("kind") == "rust2024_legacy_addr_of":
-                    line_no = int(finding.get("line", 1))
-                    macro_name = str(finding.get("item_name", "addr_of!"))
-                    errors.append(
-                        f"{rel_posix}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
-                        f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
-                    )
+        _check_rust2024_raw_borrow_guard(raw_borrow_ast, raw_borrow_code, rel_posix, errors)
     drift_raw, drift_ast, drift_code = _for_rule("security_drift")
     _verify_security_drift_code(
         drift_raw, drift_code, rel_posix, errors,
@@ -321,9 +342,16 @@ def _verify_rebac_check_access_visited_before_depth(
     """Require `RebacGraph::check_access` BFS loops to skip already-visited nodes before checking `max_depth`."""
     if "check_access" not in raw_code:
         return
-    for finding in audit_ast_checks_via_audit(
+    rebac_findings = audit_ast_checks_via_audit(
         raw_code, ("plaintext_and_ssrf",), skip_cfg_test=True
-    ):
+    )
+    append_rust_parse_errors(
+        rebac_findings,
+        rel_posix,
+        errors,
+        prefix="security-drift lint (parse_error): ",
+    )
+    for finding in rebac_findings:
         if finding.get("kind") == "rebac_depth_before_visited":
             errors.append(
                 f"{rel_posix}: security-drift lint: `RebacGraph::check_access` must check "

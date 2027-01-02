@@ -61,11 +61,26 @@ struct CounterGuardWalker<'idx, 'a> {
     sink: FindingSink<'a>,
 }
 
+fn is_wrapping_ctor_call(ec: &syn::ExprCall) -> Option<&Expr> {
+    if ec.args.len() != 1 {
+        return None;
+    }
+    let Expr::Path(ep) = unwrap_expr(&ec.func) else {
+        return None;
+    };
+    let last = ep.path.segments.last()?;
+    ident_eq_raw(&last.ident, "Wrapping").then(|| &ec.args[0])
+}
+
 impl CounterGuardWalker<'_, '_> {
     fn counter_field_name(&self, expr: &Expr) -> Option<&'static str> {
         match unwrap_expr(expr) {
+            Expr::Call(ec) => {
+                is_wrapping_ctor_call(ec).and_then(|arg| self.counter_field_name(arg))
+            }
             Expr::Field(ef) => match &ef.member {
                 Member::Named(id) => match_monotonic_field_ident(id),
+                Member::Unnamed(idx) if idx.index == 0 => self.counter_field_name(&ef.base),
                 Member::Unnamed(_) => None,
             },
             Expr::Path(ep) if ep.qself.is_none() => {
@@ -215,12 +230,14 @@ impl<'idx> MacroExpandingWalker<'idx> for CounterGuardWalker<'idx, '_> {
                             self.expr_is_unchecked_counter_add(&init.expr)
                                 .map(CounterTrack::UncheckedAdd)
                         });
-                    let mut idents = Vec::new();
-                    collect_pat_idents(&loc.pat, &mut idents);
-                    for id in idents {
-                        self.aliases.bind(id, track);
+                    if track.is_some() || !self.aliases.is_empty() {
+                        let mut idents = Vec::new();
+                        collect_pat_idents(&loc.pat, &mut idents);
+                        for id in idents {
+                            self.aliases.bind(id, track);
+                        }
                     }
-                } else {
+                } else if !self.aliases.is_empty() {
                     let mut idents = Vec::new();
                     collect_pat_idents(&loc.pat, &mut idents);
                     for id in idents {
@@ -246,6 +263,13 @@ impl<'idx> MacroExpandingWalker<'idx> for CounterGuardWalker<'idx, '_> {
             self.emit_forbidden(line_of(call.method.span()), counter, &method);
         }
         match expr {
+            Expr::Call(ec) => {
+                if let Some(arg) = is_wrapping_ctor_call(ec)
+                    && let Some(counter) = self.counter_field_name(arg)
+                {
+                    self.emit_forbidden(line_of(ec.func.span()), counter, "Wrapping");
+                }
+            }
             Expr::Binary(eb) if matches!(eb.op, BinOp::AddAssign(_)) => {
                 if let Some(counter) = self.counter_field_name(&eb.left) {
                     self.emit_forbidden(line_of(eb.op.span()), counter, "+=");

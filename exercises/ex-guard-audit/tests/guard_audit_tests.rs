@@ -573,6 +573,18 @@ fn test_level06_f3_to_f5_guard_hardening() {
         f5_ok_findings.is_empty(),
         "expected 0 findings for handled audit_log errors, got: {f5_ok_findings:?}"
     );
+    let reg = ParsedSource::parse("use std::time::{SystemTime, UNIX_EPOCH}; pub fn clk_b(s: &mut S) -> u64 { let x = s.wal_seq; let _ = x.overflowing_add(1); let _ = std::num::Wrapping(s.next_seq) + std::num::Wrapping(1); let _ = match SystemTime::now().duration_since(UNIX_EPOCH).ok() { Some(d) => d.as_secs(), None => 0 }; let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) else { return 0; }; d.as_secs() } pub fn clk_ok(s: &mut S) -> Result<u64, ()> { let _ = s.wal_seq.checked_add(1); let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) else { return Err(()); }; Ok(d.as_secs()) } type Flag = bool; pub struct User { pub is_admin: Flag } mod ab_b { pub fn evaluate_abac(auth: &PolicyAuthority) -> Result<(), E> { fn dead() { let _ = a.ct_eq(b); let _ = UntrustedAuthority; } let _ = auth; Ok(()) } } mod ab_ok { pub fn evaluate_abac(auth: &PolicyAuthority) -> Result<(), E> { fn v() -> Result<(), E> { if !a.ct_eq(b) { return Err(UntrustedAuthority); } Ok(()) } let _ = auth; v() } } impl FromRequestParts<S> for BadAuth { async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, E> { fn s(p: &Parts) { let _ = p.headers.get(\"x-user-id\"); } let _ = AuthIssuer::default(); s(parts); Ok(BadAuth) } } impl FromRequestParts<S> for OkAuth { async fn from_request_parts(parts: &mut Parts, s: &S) -> Result<Self, E> { let _ = parts.headers.get(\"x-user-id\"); AuthIssuer::verify(&s.issuer, &parts.headers) } } pub fn log_b() { r#append_audit_log(\"a\").unwrap_or_default(); let x = append_audit_log(\"b\").unwrap_or_default(); use_val(x); } pub fn log_ok() -> Result<(), E> { r#append_audit_log(\"a\")?; Ok(()) } type MyVec<T> = Vec<T>; const MAX: usize = 64; pub fn cap_b(n: usize, xs: &[u8], h: S, v: &mut Vec<u8>) -> Result<(), ()> { let _ = MyVec::<u8>::with_capacity(n); let _ = HashMap::<u8, u8, S>::with_capacity_and_hasher(xs.len(), h); Vec::reserve(v, xs.len()); Vec::reserve_exact(v, xs.len()); Ok(()) } pub fn cap_ok(xs: &[u8], v: &mut Vec<u8>) -> Result<(), ()> { if xs.len() > MAX { return Err(()); } Vec::reserve(v, xs.len()); Ok(()) }").expect("parse regressions");
+    let rc = AuditContext::new(&reg).with_skip_cfg_test(true);
+    assert_eq!(
+        (
+            audit_fail_closed_clock(&rc).len(),
+            audit_auth_boundary(&rc).len(),
+            ex_guard_audit::audit_from_request_parts_raw_headers(&rc).len(),
+            audit_discarded_audit_log(&rc).len(),
+            ex_guard_audit::audit_unbounded_capacity(&rc).len()
+        ),
+        (4, 2, 1, 2, 4)
+    );
 }
 
 fn main() {

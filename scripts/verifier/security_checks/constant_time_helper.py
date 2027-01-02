@@ -20,7 +20,7 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import snapshot_rel_posix
 
-from .policy_runner import run_rust_policy_checks
+from .policy_runner import append_rust_parse_errors, run_rust_policy_checks
 from .typestate_compliance import (
     _CT_EQ_HELPER_SUBSTRINGS, _CT_HELPER_SUBSTRINGS, _verify_security_drift_code,
 )
@@ -289,10 +289,17 @@ def verify_security_drift_guardrails(
     if rel_posix.startswith("level-06-web-and-application-security/") and (
         "AuthIssuer" in block.body or "StoredPasskey" in block.body
     ):
-        kinds = {
-            str(f.get("kind", ""))
-            for f in audit_ast_checks_via_audit(block.body, ("plaintext_and_ssrf",), skip_cfg_test=False)
-        }
+        l6_findings = audit_ast_checks_via_audit(
+            block.body, ("plaintext_and_ssrf",), skip_cfg_test=False
+        )
+        append_rust_parse_errors(
+            l6_findings,
+            loc,
+            errors,
+            include_line=False,
+            prefix="security-drift lint (parse_error): ",
+        )
+        kinds = {str(f.get("kind", "")) for f in l6_findings}
         if "l6_drifted_auth_issuer_new" in kinds:
             errors.append(
                 f"{loc}: security-drift lint: Level 6 lesson calls drifted `AuthIssuer::new()`; "

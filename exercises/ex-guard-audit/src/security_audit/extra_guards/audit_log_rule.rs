@@ -133,15 +133,15 @@ fn expr_discards_audit_log_stmt(
     tracked: &[HashSet<String>],
 ) -> Option<&'static str> {
     let inner = unwrap_expr_parens_groups(expr);
-    if has_semi
-        && let Some(call) = normalize_method_or_ufcs_call(inner)
+    if let Some(call) = normalize_method_or_ufcs_call(inner)
         && call.arg_len() == 0
         && expr_is_audit_log_or_var(call.receiver, tracked)
     {
         let matched = with_stripped_ident(call.method, |m| match m {
-            "ok" => Some(".ok();"),
-            "is_ok" => Some(".is_ok();"),
-            "is_err" => Some(".is_err();"),
+            "unwrap_or_default" => Some(".unwrap_or_default()"),
+            "ok" if has_semi => Some(".ok();"),
+            "is_ok" if has_semi => Some(".is_ok();"),
+            "is_err" if has_semi => Some(".is_err();"),
             _ => None,
         });
         if matched.is_some() {

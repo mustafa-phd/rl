@@ -17,8 +17,8 @@ use syn::{
     BinOp, Block, Expr, ExprCall, ExprMethodCall, ImplItem, Item, Macro, Pat, Stmt, TraitItem,
 };
 
-use crate::security_audit::SecurityAuditFinding;
 use crate::security_audit::helpers::{expr_single_ident, is_instant_now_call, pat_is_ok_or_some};
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
 
 const DURATION_IDENT_NAMES: &[&str] = &[
     "lease_duration",
@@ -71,6 +71,8 @@ pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
         return true;
     }
     match inner {
+        Expr::Return(er) => er.expr.as_deref().is_some_and(expr_is_zero_fallback),
+        Expr::Break(eb) => eb.expr.as_deref().is_some_and(expr_is_zero_fallback),
         Expr::Cast(ec) => expr_is_zero_fallback(&ec.expr),
         Expr::MethodCall(mc) => {
             mc.args.is_empty()
@@ -88,6 +90,13 @@ pub(super) fn expr_is_zero_fallback(expr: &Expr) -> bool {
                 return false;
             };
             let segs = &ep.path.segments;
+            if let Some(last) = segs.last()
+                && ident_in_raw(&last.ident, &["Ok", "Some"])
+                && ec.args.len() == 1
+                && ec.args.first().is_some_and(expr_is_zero_fallback)
+            {
+                return true;
+            }
             if segs.len() < 2 {
                 return false;
             }
@@ -213,7 +222,8 @@ fn pat_is_err_or_wildcard(pat: &Pat) -> bool {
     match pat {
         Pat::Wild(_) => true,
         Pat::TupleStruct(pts) => path_last_ident_eq(&pts.path, "Err"),
-        Pat::Ident(pi) => ident_eq_raw(&pi.ident, "Err"),
+        Pat::Ident(pi) => ident_in_raw(&pi.ident, &["Err", "None"]),
+        Pat::Path(pp) => path_last_ident_eq(&pp.path, "None"),
         Pat::Or(po) => po.cases.iter().any(pat_is_err_or_wildcard),
         Pat::Paren(pp) => pat_is_err_or_wildcard(&pp.pat),
         Pat::Reference(pr) => pat_is_err_or_wildcard(&pr.pat),
@@ -262,46 +272,33 @@ fn check_wal_fn(
     sig_ident: &syn::Ident,
     block: &syn::Block,
     skip_cfg_test: bool,
-    findings: &mut Vec<SecurityAuditFinding>,
+    sink: &mut FindingSink<'_>,
 ) {
     let name = ident_to_owned_stripped(sig_ident);
     let line = line_of(sig_ident.span());
-    if name == "now_epoch_ms" || name == "epoch_ms_to_instant" {
-        findings.push(SecurityAuditFinding {
-            audit: "fail_closed_clock",
-            kind: "wal_legacy_fn",
-            line,
-            item_name: name,
-            detail: String::new(),
-        });
-    } else if name == "try_now_epoch_ms" {
-        findings.push(SecurityAuditFinding {
-            audit: "fail_closed_clock",
-            kind: "wal_has_try_now_epoch_ms",
-            line,
-            item_name: name,
-            detail: String::new(),
-        });
-    } else if name == "try_epoch_ms_to_instant" {
-        let checked = block_has_checked_add(block, skip_cfg_test);
-        findings.push(SecurityAuditFinding {
-            audit: "fail_closed_clock",
-            kind: "wal_has_try_epoch_ms_to_instant",
-            line,
-            item_name: if checked {
+    let (kind, item_name) = match name.as_str() {
+        "now_epoch_ms" | "epoch_ms_to_instant" => ("wal_legacy_fn", name),
+        "try_now_epoch_ms" => ("wal_has_try_now_epoch_ms", name),
+        "try_epoch_ms_to_instant" => (
+            "wal_has_try_epoch_ms_to_instant",
+            if block_has_checked_add(block, skip_cfg_test) {
                 "checked_add".to_owned()
             } else {
                 "missing_checked_add".to_owned()
             },
-            detail: String::new(),
-        });
-    }
+        ),
+        _ => return,
+    };
+    sink.push(kind, line, item_name, "");
 }
 
 fn block_is_zero_fallback(block: &Block) -> bool {
     matches!(
         block.stmts.as_slice(),
         [Stmt::Expr(e, None)] if expr_is_zero_fallback(e)
+    ) || matches!(
+        block.stmts.as_slice(),
+        [Stmt::Expr(e @ (Expr::Return(_) | Expr::Break(_)), _)] if expr_is_zero_fallback(e)
     )
 }
 
@@ -342,7 +339,7 @@ struct ClockGuardWalker<'idx, 'a> {
     macro_index: &'idx MacroIndex,
     macro_depth: usize,
     tracked: Vec<HashMap<String, usize>>,
-    findings: &'a mut Vec<SecurityAuditFinding>,
+    sink: FindingSink<'a>,
 }
 
 impl ClockGuardWalker<'_, '_> {
@@ -352,7 +349,7 @@ impl ClockGuardWalker<'_, '_> {
         }
         match item {
             Item::Fn(f) => {
-                check_wal_fn(&f.sig.ident, &f.block, self.skip_cfg_test, self.findings);
+                check_wal_fn(&f.sig.ident, &f.block, self.skip_cfg_test, &mut self.sink);
                 self.walk_block(&f.block, ());
             }
             Item::Impl(imp) => {
@@ -361,7 +358,12 @@ impl ClockGuardWalker<'_, '_> {
                         ImplItem::Fn(f)
                             if !(self.skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs)) =>
                         {
-                            check_wal_fn(&f.sig.ident, &f.block, self.skip_cfg_test, self.findings);
+                            check_wal_fn(
+                                &f.sig.ident,
+                                &f.block,
+                                self.skip_cfg_test,
+                                &mut self.sink,
+                            );
                             self.walk_block(&f.block, ());
                         }
                         ImplItem::Const(c)
@@ -416,13 +418,12 @@ impl ClockGuardWalker<'_, '_> {
             let is_fail_open =
                 call.method_in(FAIL_OPEN_METHODS) || is_zero_fallback_normalized_call(&call);
             if is_fail_open && let Some(line) = clock_source_line(call.receiver, &self.tracked) {
-                self.findings.push(SecurityAuditFinding {
-                    audit: "fail_closed_clock",
-                    kind: "fail_open_duration_since",
+                self.sink.push(
+                    "fail_open_duration_since",
                     line,
-                    item_name: ident_to_owned_stripped(call.method),
-                    detail: String::new(),
-                });
+                    ident_to_owned_stripped(call.method),
+                    "",
+                );
             }
         }
         match expr {
@@ -432,13 +433,8 @@ impl ClockGuardWalker<'_, '_> {
                         pat_is_err_or_wildcard(&arm.pat) && expr_is_zero_fallback(&arm.body)
                     });
                     if has_zero_err_arm {
-                        self.findings.push(SecurityAuditFinding {
-                            audit: "fail_closed_clock",
-                            kind: "fail_open_duration_since",
-                            line,
-                            item_name: "match".to_owned(),
-                            detail: String::new(),
-                        });
+                        self.sink
+                            .push("fail_open_duration_since", line, "match", "");
                     }
                 }
             }
@@ -454,13 +450,8 @@ impl ClockGuardWalker<'_, '_> {
                     let err_with_zero_then = pat_is_err_or_wildcard(&el.pat)
                         && block_is_zero_fallback(&node.then_branch);
                     if ok_with_zero_else || err_with_zero_then {
-                        self.findings.push(SecurityAuditFinding {
-                            audit: "fail_closed_clock",
-                            kind: "fail_open_duration_since",
-                            line,
-                            item_name: "if_let".to_owned(),
-                            detail: String::new(),
-                        });
+                        self.sink
+                            .push("fail_open_duration_since", line, "if_let", "");
                     }
                 }
             }
@@ -473,13 +464,8 @@ impl ClockGuardWalker<'_, '_> {
                     || (left_id.is_some_and(|id| ident_eq_raw(id, "now"))
                         && right_id.is_some_and(|id| ident_in_raw(id, DURATION_IDENT_NAMES)));
                 if flagged {
-                    self.findings.push(SecurityAuditFinding {
-                        audit: "fail_closed_clock",
-                        kind: "unchecked_instant_add",
-                        line: line_of(node.left.span()),
-                        item_name: String::new(),
-                        detail: String::new(),
-                    });
+                    self.sink
+                        .push("unchecked_instant_add", line_of(node.left.span()), "", "");
                 }
             }
             _ => {}
@@ -519,17 +505,31 @@ impl<'idx> MacroExpandingWalker<'idx> for ClockGuardWalker<'idx, '_> {
                 if let Some(init) = &loc.init {
                     self.visit_expr(&init.expr, ());
                     if let Some((_, div)) = &init.diverge {
+                        if pat_is_ok_or_some(&loc.pat)
+                            && let Some(line) = clock_source_line(&init.expr, &self.tracked)
+                            && matches!(
+                                unwrap_expr_parens_groups(div),
+                                Expr::Block(eb) if block_is_zero_fallback(&eb.block)
+                            )
+                        {
+                            self.sink
+                                .push("fail_open_duration_since", line, "let_else", "");
+                        }
                         self.with_lexical_scope(|this| this.visit_expr(div, ()));
                     }
-                    let mut idents = Vec::new();
-                    collect_pat_idents(&loc.pat, &mut idents);
                     if let Some(line) = clock_source_line(&init.expr, &self.tracked) {
                         if let Some(frame) = self.tracked.last_mut() {
+                            let mut idents = Vec::new();
+                            collect_pat_idents(&loc.pat, &mut idents);
                             for id in idents {
                                 frame.insert(id, line);
                             }
                         }
-                    } else if let Some(frame) = self.tracked.last_mut() {
+                    } else if let Some(frame) = self.tracked.last_mut()
+                        && !frame.is_empty()
+                    {
+                        let mut idents = Vec::new();
+                        collect_pat_idents(&loc.pat, &mut idents);
                         for id in idents {
                             frame.remove(&id);
                         }
@@ -576,7 +576,7 @@ pub fn audit_fail_closed_clock(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
         macro_index,
         macro_depth: 0,
         tracked: Vec::new(),
-        findings: &mut findings,
+        sink: FindingSink::new("fail_closed_clock", &mut findings),
     };
     walk_expanded_items(ctx.parsed, opts, &mut |item, _| {
         walker.scan_item_entry(item);
