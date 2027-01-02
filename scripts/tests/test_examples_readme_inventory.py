@@ -11,6 +11,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from verifier.cargo_checks.examples_readme_inventory import (  # noqa: E402
+    count_example_crate_tests_static,
     verify_examples_lesson_range_parity,
     verify_examples_reverse_pub_mod_coverage,
     verify_exercises_catalog_subcrate_parity,
@@ -289,6 +290,113 @@ class ExamplesReadmeCatalogParityTests(unittest.TestCase):
             errs_ok: list[str] = []
             verify_exercises_catalog_subcrate_parity(root, errs_ok)
             self.assertEqual(errs_ok, [])
+
+
+class SnippetTestCounterHarnessParityTests(unittest.TestCase):
+    def _make_crate(self, root: pathlib.Path, crate: str, lesson_rel: str, md_body: str, toml_body: str) -> pathlib.Path:
+        crate_dir = root / "examples" / crate
+        (crate_dir / "src").mkdir(parents=True, exist_ok=True)
+        (crate_dir / "src" / "lib.rs").write_text("pub fn noop() {}\n", encoding="utf-8")
+        (crate_dir / "snippets.toml").write_text(toml_body, encoding="utf-8")
+        md_path = root / lesson_rel
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(md_body, encoding="utf-8")
+        return crate_dir
+
+    def test_strips_top_level_bare_test_but_preserves_nested_and_tokio_test(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_body = (
+                "```rust\n"
+                '// {\n'
+                'const BRACE: &str = "{";\n'
+                "#[test]\n"
+                "fn stripped_top_level() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "#[cfg(test)]\n"
+                "mod nested_mod {\n"
+                "    #[test]\n"
+                "    fn kept_nested() {}\n"
+                "}\n"
+                "```\n\n"
+                "```rust\n"
+                "#[tokio::test]\n"
+                "async fn kept_tokio_test() {}\n"
+                "```\n"
+            )
+            toml_body = (
+                'lessons_dir = "../../level-04-concurrency-and-tokio"\n'
+                '[[snippet]]\nmodule = "s_top"\nlesson = "01-demo.md"\nneedles = ["fn stripped_top_level()"]\n'
+                '[[snippet]]\nmodule = "s_nested"\nlesson = "01-demo.md"\nneedles = ["fn kept_nested()"]\n'
+                '[[snippet]]\nmodule = "s_tokio"\nlesson = "01-demo.md"\nneedles = ["async fn kept_tokio_test()"]\n'
+            )
+            crate_dir = self._make_crate(root, "level-04-tokio", "level-04-concurrency-and-tokio/01-demo.md", md_body, toml_body)
+            # 0 (stripped top-level) + 1 (nested #[test]) + 1 (#[tokio::test]) = 2
+            self.assertEqual(count_example_crate_tests_static(crate_dir), (2, 0))
+
+    def test_raw_only_excluded_and_first_match_honored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_body = (
+                "```rust\n"
+                "#[tokio::test]\n"
+                "async fn raw_only_test() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "#[tokio::test]\n"
+                "async fn dup_marker() {}\n"
+                "```\n\n"
+                "```rust\n"
+                "fn dup_marker() {}\n"
+                "```\n"
+            )
+            toml_body = (
+                'lessons_dir = "../../level-04-concurrency-and-tokio"\n'
+                '[[snippet]]\nmodule = "s_raw"\nlesson = "01-demo.md"\nneedles = ["raw_only_test"]\nwrapper = "raw_only"\nstandalone = true\n'
+                '[[snippet]]\nmodule = "s_first"\nlesson = "01-demo.md"\nneedles = ["dup_marker"]\nfirst_match = true\n'
+                '[[snippet]]\nmodule = "s_ambig"\nlesson = "01-demo.md"\nneedles = ["dup_marker"]\n'
+            )
+            crate_dir = self._make_crate(root, "level-04-tokio", "level-04-concurrency-and-tokio/01-demo.md", md_body, toml_body)
+            # s_raw excluded despite standalone=true; s_first picks block 1 (+1); s_ambig skipped (0).
+            self.assertEqual(count_example_crate_tests_static(crate_dir), (1, 0))
+
+    def test_explicit_and_implicit_standalone_counting_toml_and_build_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_body = (
+                "```rust\n#![no_std]\npub fn nostd_implicit() {}\n```\n\n"
+                "```rust\n#[unsafe(no_mangle)]\npub extern \"C\" fn nomangle_implicit() {}\n```\n\n"
+                "```rust\n#![no_std]\n// [خارجي: embedded-hal]\npub fn nostd_external() {}\n```\n\n"
+                "```rust\n#![no_std]\npub fn nostd_disabled() {}\n```\n\n"
+                "```rust\npub fn plain_forced_standalone() {}\n```\n"
+            )
+            toml_body = (
+                'lessons_dir = "../../level-10-nostd"\n'
+                '[[snippet]]\nmodule = "m1"\nlesson = "01-nostd.md"\nneedles = ["nostd_implicit"]\n'
+                '[[snippet]]\nmodule = "m2"\nlesson = "01-nostd.md"\nneedles = ["nomangle_implicit"]\n'
+                '[[snippet]]\nmodule = "m3"\nlesson = "01-nostd.md"\nneedles = ["nostd_external"]\n'
+                '[[snippet]]\nmodule = "m4"\nlesson = "01-nostd.md"\nneedles = ["nostd_disabled"]\nstandalone = false\n'
+                '[[snippet]]\nmodule = "m5"\nlesson = "01-nostd.md"\nneedles = ["plain_forced_standalone"]\nstandalone = true\n'
+            )
+            crate_dir = self._make_crate(root, "level-10-nostd", "level-10-nostd/01-nostd.md", md_body, toml_body)
+            # m1 (+1), m2 (+1), m3 (0 due to // [خارجي:), m4 (0 due to standalone=false), m5 (+1 due to standalone=true) = 3
+            self.assertEqual(count_example_crate_tests_static(crate_dir), (3, 0))
+
+            # Verify equivalent build.rs `.with_standalone(true|false)` and `.with_first_match()` parsing.
+            (crate_dir / "snippets.toml").unlink()
+            (crate_dir / "build.rs").write_text(
+                'fn main() {\n'
+                '    let lessons_dir = manifest_dir.join("../../level-10-nostd");\n'
+                '    let specs = vec![\n'
+                '        SnippetSpec::new("m1", "01-nostd.md", &["nostd_implicit"]),\n'
+                '        SnippetSpec::new("m4", "01-nostd.md", &["nostd_disabled"]).with_standalone(false),\n'
+                '        SnippetSpec::new("m5", "01-nostd.md", &["plain_forced_standalone"]).with_standalone(true),\n'
+                '    ];\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(count_example_crate_tests_static(crate_dir), (2, 0))
 
 
 if __name__ == "__main__":
