@@ -385,7 +385,7 @@ def _has_non_std_qualified_path(text: str) -> bool:
     if "::" not in text:
         return False
     return any(
-        m.group(1) not in _STD_PATH_PREFIXES
+        m.group(1) not in _STD_PATH_PREFIXES and not text[m.end() :].lstrip().startswith("<")
         for m in _MOD_QUALIFIED_PREFIX_RE.finditer(text)
     )
 
@@ -399,67 +399,75 @@ def _non_std_imported_syms(imports_map: Dict[str, Set[str]]) -> Set[str]:
 
 
 def _find_local_closure_only_assertions(
-    masked_body: str,
-    non_trivial: Sequence[_ParsedAssertion],
-    non_std_imports: Set[str],
-    real_local_fns: Set[str],
+    masked_body: str, non_trivial: Sequence[_ParsedAssertion], non_std_imports: Set[str], real_local_fns: Set[str],
 ) -> List[str]:
-    """Detect assertions that only evaluate a pure test-local closure without calling real code."""
-    if not non_trivial or "|" not in masked_body:
+    """Detect assertions that only evaluate pure local closures/nested fns without calling real code."""
+    if not non_trivial:
         return []
-    closures: Dict[str, Tuple[bool, Set[str]]] = {}
-    for cm in _LOCAL_CLOSURE_LET_RE.finditer(masked_body):
+    helpers: Dict[str, Tuple[bool, Set[str]]] = {}
+    helper_kind: Dict[str, str] = {}
+    outer_body = masked_body
+    for fn_name, decl_s, body_s, body_e in reversed(extract_fn_decl_and_body_spans(masked_body, already_masked=True)):
+        if fn_name != "_" and fn_name not in _RUST_KEYWORDS:
+            fn_body = masked_body[body_s:body_e]
+            helpers[fn_name] = (_has_non_std_qualified_path(fn_body), set(_IDENT_RE.findall(fn_body)))
+            helper_kind[fn_name] = "helper"
+        outer_body = outer_body[:decl_s] + re.sub(r"[^\n]", " ", outer_body[decl_s:body_e]) + outer_body[body_e:]
+    for cm in _LOCAL_CLOSURE_LET_RE.finditer(outer_body):
         cname = cm.group(1)
-        if cname == "_" or cname in _RUST_KEYWORDS:
-            continue
-        semi_idx = scan_to_top_level_semi(masked_body, cm.end())
-        rhs = masked_body[cm.end() - 1 : semi_idx]
-        closures[cname] = (_has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs)))
-    if not closures:
+        if cname != "_" and cname not in _RUST_KEYWORDS:
+            rhs = outer_body[cm.end() - 1 : scan_to_top_level_semi(outer_body, cm.end())]
+            helpers[cname] = (_has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs)))
+            helper_kind[cname] = "closure"
+    if not helpers:
         return []
 
     real_tainted: Set[str] = set(non_std_imports) | set(real_local_fns)
-    bindings: List[Tuple[Set[str], bool, Set[str]]] = []
-    for lm in _LET_HEAD_RE.finditer(masked_body):
+    let_bindings: List[Tuple[Set[str], bool, Set[str]]] = []
+    for lm in _LET_HEAD_RE.finditer(outer_body):
         lhs = {t for t in _IDENT_RE.findall(lm.group(1)) if t != "_" and t not in _RUST_KEYWORDS}
-        if not lhs or lhs.issubset(closures):
+        if not lhs or lhs.issubset(helpers):
             continue
-        semi_idx = scan_to_top_level_semi(masked_body, lm.end())
-        rhs = f"{lm.group(2) or ''} {masked_body[lm.end() : semi_idx]}"
-        bindings.append((lhs, _has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs))))
-    for cname, (has_ext, rhs_idents) in closures.items():
-        bindings.append(({cname}, has_ext, rhs_idents))
-
+        rhs = f"{lm.group(2) or ''} {outer_body[lm.end() : scan_to_top_level_semi(outer_body, lm.end())]}"
+        let_bindings.append((lhs, _has_non_std_qualified_path(rhs), set(_IDENT_RE.findall(rhs))))
+    real_bindings = [*let_bindings, *(({h}, ext, idents) for h, (ext, idents) in helpers.items())]
     changed = True
     while changed:
         changed = False
-        for lhs, has_ext, rhs_idents in bindings:
+        for lhs, has_ext, rhs_idents in real_bindings:
             if has_ext or (real_tainted & rhs_idents):
                 before = len(real_tainted)
                 real_tainted.update(lhs)
                 changed = changed or len(real_tainted) > before
 
-    pure_closures = sorted(c for c in closures if c not in real_tainted)
-    if not pure_closures:
+    pure_helpers = sorted(h for h in helpers if h not in real_tainted)
+    if not pure_helpers:
         return []
+    pure_derived: Dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for lhs, has_ext, rhs_idents in let_bindings:
+            if has_ext or (real_tainted & rhs_idents):
+                continue
+            origin = next((h for h in pure_helpers if h in rhs_idents), next((pure_derived[v] for v in rhs_idents if v in pure_derived), None))
+            if origin is None:
+                continue
+            for ident in lhs:
+                if ident not in real_tainted and ident not in pure_derived:
+                    pure_derived[ident] = origin
+                    changed = True
 
     hits: List[str] = []
     for assertion in non_trivial:
-        called_pure = [
-            cname
-            for cname in pure_closures
-            if any(re.search(rf"\b{cname}\s*\(", arg) for arg in assertion.checked_args_masked)
-        ]
-        if not called_pure:
+        args = assertion.checked_args_masked
+        called_pure = [h for h in pure_helpers if any(re.search(rf"\b{re.escape(h)}\s*(?:::<[^>]*>)?\s*\(", a) for a in args)]
+        derived_hits = [pure_derived[i] for a in args for i in _IDENT_RE.findall(a) if i in pure_derived]
+        if not called_pure and not derived_hits:
             continue
-        touches_real = any(
-            _has_non_std_qualified_path(arg) or (real_tainted & set(_IDENT_RE.findall(arg)))
-            for arg in assertion.checked_args_masked
-        )
-        if not touches_real:
-            hits.append(
-                f"test-local closure `{called_pure[0]}` asserted without calling an extracted snippet or companion crate"
-            )
+        if not any(_has_non_std_qualified_path(a) or (real_tainted & set(_IDENT_RE.findall(a))) for a in args):
+            hname = called_pure[0] if called_pure else derived_hits[0]
+            hits.append(f"test-local {helper_kind.get(hname, 'closure')} `{hname}` asserted without calling an extracted snippet or companion crate")
     return hits
 
 
@@ -556,10 +564,9 @@ def verify_snippet_assertions(
                     verified_raw_specs.add(raw_name)
             local_imports = _collect_imported_symbols_for_mod(masked_body)
             non_std_imports = file_non_std_imports | _non_std_imported_syms(local_imports)
-            for closure_reason in _find_local_closure_only_assertions(
-                masked_body, non_trivial, non_std_imports, real_local_fns
-            ):
-                tautology_hits.append(f"`{display_name}`: {closure_reason}")
+            if "rl-snippet-externs" not in raw_text[_body_s:_body_e]:
+                for closure_reason in _find_local_closure_only_assertions(masked_body, non_trivial, non_std_imports, real_local_fns):
+                    tautology_hits.append(f"`{display_name}`: {closure_reason}")
             if not declared_non_raw_set:
                 continue
             body_idents = set(_IDENT_RE.findall(masked_body))

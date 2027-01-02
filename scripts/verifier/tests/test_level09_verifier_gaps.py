@@ -506,6 +506,38 @@ class TestLevel09SplitSnippetAndSecurityRegressions(unittest.TestCase):
         )
         self.assertEqual(self._run_l9_guard(rel, good), [])
 
+    def test_nested_generic_verified_program_noop_and_self_ctor_outside_verify(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+        nested_noop = (
+            "```rust\n"
+            "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "impl<'a> VerifiedProgram<'a> {\n"
+            "    pub fn verify<'b, T: AsRef<[u8]>>(code: &'a [u8], _m: &'b T) -> Result<Self, ()>\n"
+            "    where T: Send {\n"
+            "        Ok(Self(code))\n"
+            "    }\n"
+            "}\n"
+            "```\n"
+        )
+        errs_noop = self._run_l9_guard(rel, nested_noop)
+        self.assertTrue(any("level09-vm-typestate lint" in e for e in errs_noop), errs_noop)
+
+        self_outside = (
+            "```rust\n"
+            "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "impl<'a> VerifiedProgram<'a> {\n"
+            "    pub fn verify(code: &'a [u8]) -> Result<Self, ()> {\n"
+            "        if code.len() > 256 { return Err(()); }\n"
+            "        for &op in code { if op > 9 { return Err(()); } }\n"
+            "        Ok(Self(code))\n"
+            "    }\n"
+            "    fn backdoor(code: &'a [u8]) -> Self { Self(code) }\n"
+            "}\n"
+            "```\n"
+        )
+        errs_backdoor = self._run_l9_guard(rel, self_outside)
+        self.assertTrue(any("level09-vm-typestate lint" in e for e in errs_backdoor), errs_backdoor)
+
 
 if __name__ == "__main__":
     unittest.main()
