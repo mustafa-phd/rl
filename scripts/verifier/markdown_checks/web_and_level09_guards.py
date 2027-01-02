@@ -6,12 +6,13 @@ import pathlib
 import re
 from typing import List, Optional, Sequence, Set, Tuple
 from verifier.core import (
+    FN_OPEN_RECORD_RE,
     HARDENING_APPENDIX_HEADING_RE,
     CodeBlock,
     INLINE_CODE_RE,
-    ARABIC_CHAR_RE, EXACT_ERROR_CODE_RE, FN_OPEN_RECORD_RE, NUMBERED_H2_PREFIX_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
+    ARABIC_CHAR_RE, EXACT_ERROR_CODE_RE, NUMBERED_H2_PREFIX_RE, NUMBERED_LIST_LINE_RE, RUST_IDENT_CAPTURE_RE,
 )
-from verifier.rust_audit import classify_block
+from verifier.rust_audit import audit_ast_checks_via_audit, classify_block, symbol_index_via_audit
 from verifier.parsers import is_rust_fence_info
 
 from .short_fn_main import _OPTIONAL_APPENDIX_HEADING_RE
@@ -314,9 +315,6 @@ _LEVEL_09_L1_FILENAME = "01-binary-protocols-and-zero-copy.md"
 _LEVEL_09_L2B_FILENAME = "02b-cryptographic-token-security-jwt-paseto-oauth.md"
 _LEVEL_09_L3_FILENAME = "03-quantum-threats-and-post-quantum-crypto.md"
 
-_L09_HYBRID_BITWISE_OR_RE = re.compile(r"is_all_zero\([^)]*\)\s*\|\s*is_all_zero\(")
-_L09_HYBRID_SHORT_CIRCUIT_RE = re.compile(r"is_all_zero\([^)]*\)\s*(?:&&|\|\|)\s*is_all_zero\(")
-
 
 def _verify_level09_technical_details(
     rel: pathlib.Path,
@@ -358,7 +356,9 @@ def _verify_level09_technical_details(
         hybrid_blocks = [
             b
             for b in blocks
-            if is_rust_fence_info(b.info) and "fn assemble_hybrid_ikm(" in b.body
+            if is_rust_fence_info(b.info)
+            and "assemble_hybrid_ikm" in b.body
+            and any(fn.name == "assemble_hybrid_ikm" for fn in symbol_index_via_audit(b.body).functions)
         ]
         if not hybrid_blocks:
             errors.append(
@@ -367,7 +367,8 @@ def _verify_level09_technical_details(
             )
         else:
             for blk in hybrid_blocks:
-                if _L09_HYBRID_SHORT_CIRCUIT_RE.search(blk.body) or not _L09_HYBRID_BITWISE_OR_RE.search(blk.body):
+                findings = audit_ast_checks_via_audit(blk.body, ("parity_and_bounds",), skip_cfg_test=False)
+                if any(f.get("kind") == "l09_hybrid_ikm_short_circuit" for f in findings):
                     errors.append(
                         f"{rel_posix}:{blk.line_no}: level09-technical-parity lint: "
                         "`assemble_hybrid_ikm` must combine zero-secret checks with non-short-circuiting `|`"
@@ -462,13 +463,20 @@ def verify_level09_pedagogy_and_parity_guards(
             and hardening_ln is not None
             and b.line_no >= hardening_ln
             and FN_OPEN_RECORD_RE.search(b.body)
+            and any(fn.name == "open_record" for fn in symbol_index_via_audit(b.body).functions)
         ]
         if not appendix_open_record_blocks:
             errors.append(
                 f"{rel_posix}:1: level09-open-record-parity lint: Lesson 9.2 hardening appendix "
                 "must define `open_record` enforcing `RecordIdTooLarge`"
             )
-        elif not any("RecordIdTooLarge" in b.body for b in appendix_open_record_blocks):
+        elif not any(
+            not any(
+                f.get("kind") == "l09_open_record_missing_record_id_too_large"
+                for f in audit_ast_checks_via_audit(b.body, ("parity_and_bounds",), skip_cfg_test=False)
+            )
+            for b in appendix_open_record_blocks
+        ):
             errors.append(
                 f"{rel_posix}:{appendix_open_record_blocks[0].line_no}: "
                 "level09-open-record-parity lint: Lesson 9.2 appendix `open_record` must enforce "
