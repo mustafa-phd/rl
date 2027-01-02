@@ -190,109 +190,103 @@ fn assert_drill01_probes() {
     );
 }
 
-fn assert_typestate_trait_probes(spec: &TypestateProbeSpec<'_>) {
-    let tag = spec.tag;
-    let file = spec.file_name;
-    let ok_traits = run_forbid_trait_probe_checks(
-        &format!("ex20_{tag}_ok_traits"),
-        file,
-        spec.stub,
-        &[
-            (spec.witness_path, "Copy"),
-            (spec.witness_path, "Clone"),
-            (spec.witness_path, DEFAULT_TRAIT),
-            (spec.wrapper_a_path, "Copy"),
-            (spec.wrapper_a_path, "Clone"),
-            (spec.wrapper_a_path, DEFAULT_TRAIT),
-            (spec.wrapper_b_path, "Copy"),
-            (spec.wrapper_b_path, "Clone"),
-            (spec.wrapper_b_path, DEFAULT_TRAIT),
-        ],
-    );
-    assert!(
-        ok_traits.is_empty(),
-        "{tag} valid stub must pass all trait-forbid probes: {ok_traits:?}"
-    );
+fn run_batched_typestate_ok_probes(spec: &TypestateProbeSpec<'_>) -> Vec<String> {
+    let label = format!("ex20_{}_ok_all", spec.tag);
+    let tmp = ex_guard_kit::drills::TempDirGuard::new(&label);
+    std::fs::write(tmp.path().join(spec.file_name), spec.stub).expect("write valid stub");
+    let mut suite = DrillSuite::new(&label, env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(tmp.path())
+        .add_lib_with_driver(spec.file_name, "drill", true, PROBE_NOOP_DRIVER);
+    for p in [
+        spec.p_trans,
+        spec.p_witness,
+        spec.p_field,
+        spec.p_seal,
+        spec.p_move,
+        spec.p_trans_move,
+    ] {
+        suite = suite.expect_external_compile_fail(spec.file_name, p.0, p.1, p.2, p.3);
+    }
+    for ty in [spec.witness_path, spec.wrapper_a_path, spec.wrapper_b_path] {
+        for tr in ["Copy", "Clone", DEFAULT_TRAIT] {
+            suite = suite.forbid_trait_compile_fail(spec.file_name, ty, tr);
+        }
+    }
+    suite.run_collecting_errors()
+}
 
-    let witness_decl = format!("pub struct {}(());", spec.witness_name);
-    for (suffix, derive_attr, trait_path) in [
+fn assert_typestate_trait_probes(spec: &TypestateProbeSpec<'_>) {
+    let (tag, file) = (spec.tag, spec.file_name);
+    let wit_decl = format!("pub struct {}(());", spec.witness_name);
+    let mut tasks = Vec::with_capacity(9);
+    for (sfx, attr, tr) in [
         ("wit_copy", "#[derive(Copy, Clone)]", "Copy"),
         ("wit_clone", "#[derive(Clone)]", "Clone"),
         ("wit_default", "#[derive(Default)]", DEFAULT_TRAIT),
     ] {
         let mutated = spec
             .stub
-            .replace(&witness_decl, &format!("{derive_attr}\n    {witness_decl}"));
-        assert!(
-            !run_forbid_trait_probe_checks(
-                &format!("ex20_{tag}_bad_{suffix}"),
-                file,
-                &mutated,
-                &[(spec.witness_path, trait_path)],
-            )
-            .is_empty(),
-            "{tag} witness with {derive_attr} must fail {trait_path} compile-fail probe"
-        );
+            .replace(&wit_decl, &format!("{attr}\n    {wit_decl}"));
+        tasks.push((
+            format!("ex20_{tag}_bad_{sfx}"),
+            mutated,
+            spec.witness_path,
+            tr,
+            format!("{tag} witness {attr} must fail {tr}"),
+        ));
     }
-
-    for (state_tag, state_ty, wrap_path) in [
+    for (st_tag, st_ty, wrap_path) in [
         ("a", spec.state_a, spec.wrapper_a_path),
         ("b", spec.state_b, spec.wrapper_b_path),
     ] {
-        let w_ty = format!("{}<{state_ty}>", spec.wrapper_name);
-        let mutations = [
+        let w = format!("{}<{st_ty}>", spec.wrapper_name);
+        for (kind, tr, code) in [
             (
                 "clone",
                 "Clone",
-                format!("impl Clone for {w_ty} {{ fn clone(&self) -> Self {{ todo!() }} }}"),
+                format!("impl Clone for {w} {{ fn clone(&self) -> Self {{ todo!() }} }}"),
             ),
             (
                 "copy",
                 "Copy",
                 format!(
-                    "impl Clone for {w_ty} {{ fn clone(&self) -> Self {{ *self }} }}\n    \
-                     impl Copy for {w_ty} {{}}"
+                    "impl Clone for {w} {{ fn clone(&self) -> Self {{ *self }} }}\n    impl Copy for {w} {{}}"
                 ),
             ),
             (
                 "default",
                 DEFAULT_TRAIT,
-                format!("impl Default for {w_ty} {{ fn default() -> Self {{ todo!() }} }}"),
+                format!("impl Default for {w} {{ fn default() -> Self {{ todo!() }} }}"),
             ),
-        ];
-        for (kind, trait_path, impl_code) in mutations {
-            let mutated = inject_inside_module(spec.stub, &impl_code);
-            assert!(
-                !run_forbid_trait_probe_checks(
-                    &format!("ex20_{tag}_bad_wrap_{state_tag}_{kind}"),
-                    file,
-                    &mutated,
-                    &[(wrap_path, trait_path)],
-                )
-                .is_empty(),
-                "{tag} {kind} wrapper<{state_ty}> must fail {trait_path} compile-fail probe"
-            );
+        ] {
+            tasks.push((
+                format!("ex20_{tag}_bad_wrap_{st_tag}_{kind}"),
+                inject_inside_module(spec.stub, &code),
+                wrap_path,
+                tr,
+                format!("{tag} {kind} wrapper<{st_ty}> must fail {tr}"),
+            ));
         }
     }
+    std::thread::scope(|s| {
+        for (lbl, src, ty, tr, msg) in &tasks {
+            s.spawn(move || {
+                assert!(
+                    !run_forbid_trait_probe_checks(lbl, file, src, &[(*ty, *tr)]).is_empty(),
+                    "{msg}"
+                );
+            });
+        }
+    });
 }
 
 fn assert_typestate_drill_probes(spec: &TypestateProbeSpec<'_>) {
-    let tag = spec.tag;
-    let file = spec.file_name;
-    for (name, probe) in [
-        ("trans", spec.p_trans),
-        ("witness", spec.p_witness),
-        ("field", spec.p_field),
-        ("seal", spec.p_seal),
-        ("move", spec.p_move),
-        ("trans_move", spec.p_trans_move),
-    ] {
-        let ok = run_single_probe_check(&format!("ex20_{tag}_ok_{name}"), file, spec.stub, probe);
-        assert!(
-            ok.is_empty(),
-            "{tag} valid stub must pass {name} probe: {ok:?}"
-        );
-    }
+    let (tag, file) = (spec.tag, spec.file_name);
+    let ok = run_batched_typestate_ok_probes(spec);
+    assert!(
+        ok.is_empty(),
+        "{tag} valid stub must pass batched probes: {ok:?}"
+    );
 
     let sealed_decl = format!("pub trait {}: sealed::Sealed {{}}", spec.stage_trait);
     let bad_seal = spec
@@ -310,42 +304,38 @@ fn assert_typestate_drill_probes(spec: &TypestateProbeSpec<'_>) {
             &format!("    impl sealed::Sealed for {} {{}}\n", spec.state_b),
             "",
         );
-    for (suffix, mutated, probe, msg) in [
+    let mut tasks = vec![
         (
-            "bad_trans",
+            format!("ex20_{tag}_bad_trans"),
             spec.stub.replace(
                 &format!("impl {}<{}>", spec.wrapper_name, spec.state_b),
                 &format!("impl<S: {}> {}<S>", spec.stage_trait, spec.wrapper_name),
             ),
             spec.p_trans,
-            "unguarded terminal transition must fail E0599 probe",
+            "unguarded terminal transition must fail E0599",
         ),
         (
-            "bad_witness",
+            format!("ex20_{tag}_bad_witness"),
             spec.stub.replace(
                 &format!("pub struct {}(());", spec.witness_name),
                 &format!("pub struct {}(pub ());", spec.witness_name),
             ),
             spec.p_witness,
-            "public witness field must fail E0603 probe",
+            "public witness field must fail E0603",
         ),
         (
-            "bad_field",
+            format!("ex20_{tag}_bad_field"),
             spec.stub.replace(spec.field_private, spec.field_public),
             spec.p_field,
-            "public wrapper fields must fail E0451 probe",
+            "public wrapper fields must fail E0451",
         ),
         (
-            "bad_seal",
+            format!("ex20_{tag}_bad_seal"),
             bad_seal,
             spec.p_seal,
-            "unsealed stage trait must fail E0277 probe",
+            "unsealed stage trait must fail E0277",
         ),
-    ] {
-        let errs = run_single_probe_check(&format!("ex20_{tag}_{suffix}"), file, &mutated, probe);
-        assert!(!errs.is_empty(), "{tag} {msg}");
-    }
-
+    ];
     for (kind, from_sig, to_sig, probe) in [
         (
             "bad_move",
@@ -362,13 +352,23 @@ fn assert_typestate_drill_probes(spec: &TypestateProbeSpec<'_>) {
     ] {
         let mutated = spec.stub.replace(&from_sig, &to_sig);
         assert_ne!(mutated, spec.stub, "{tag} stub must contain `{from_sig}`");
-        let label = format!("ex20_{tag}_{kind}");
-        assert!(
-            !run_single_probe_check(&label, file, &mutated, probe).is_empty(),
-            "{tag} &self receiver ({kind}) must fail E0382 probe"
-        );
+        tasks.push((
+            format!("ex20_{tag}_{kind}"),
+            mutated,
+            probe,
+            "&self receiver must fail E0382",
+        ));
     }
-
+    std::thread::scope(|s| {
+        for (lbl, src, probe, msg) in &tasks {
+            s.spawn(move || {
+                assert!(
+                    !run_single_probe_check(lbl, file, src, *probe).is_empty(),
+                    "{tag} {msg}"
+                );
+            });
+        }
+    });
     assert_typestate_trait_probes(spec);
 }
 

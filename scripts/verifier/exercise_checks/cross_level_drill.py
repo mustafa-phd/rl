@@ -22,6 +22,7 @@ from verifier.rust_audit import classify_block, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
+from .exercise_test_counts import parse_cargo_test_output
 from .extract_challenge_requested import (
     _collect_unified_drill_symbols, _extract_top_level_rust_symbols,
 )
@@ -302,11 +303,13 @@ def verify_drill_stub_rejection_for_crates(
                 pkg_name = m.group(1)
 
         test_target = _drill_test_target_name(crate_dir)
-        drills_test_rs = crate_dir / "tests" / "drills.rs"
+        test_target_rs = (
+            crate_dir / "tests" / f"{test_target}.rs" if test_target is not None else None
+        )
         has_self_checks = (
-            test_target == "drills"
-            and snapshot_is_file(drills_test_rs)
-            and "fn drill_harness_self_checks(" in snapshot_read_text(drills_test_rs)
+            test_target_rs is not None
+            and snapshot_is_file(test_target_rs)
+            and "fn drill_harness_self_checks(" in snapshot_read_text(test_target_rs)
         )
         crates_with_drills.append((crate_dir.name, pkg_name, drill_files, test_target, has_self_checks))
 
@@ -374,6 +377,7 @@ def _run_crate_drill_self_checks(
     tmp_manifest: pathlib.Path, shared_target_dir: pathlib.Path, has_lockfile: bool,
     crate_dir_name: str, pkg_name: str, test_target: str, errors: List[str], *, verbose: bool = False,
 ) -> None:
+    rel_target = f"exercises/{crate_dir_name}/tests/{test_target}.rs"
     cmd = ["cargo", "test"]
     if has_lockfile:
         cmd.append("--locked")
@@ -385,18 +389,28 @@ def _run_crate_drill_self_checks(
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         errors.append(
-            f"exercises/{crate_dir_name}/tests/drills.rs: drill-harness-self-checks lint: "
+            f"{rel_target}: drill-harness-self-checks lint: "
             "`cargo test drill_harness_self_checks` timed out after 300s"
         )
         return
     if comp.returncode != 0:
         detail = ((comp.stderr or "") + "\n" + (comp.stdout or "")).strip()[:400] or f"exit code {comp.returncode}"
         errors.append(
-            f"exercises/{crate_dir_name}/tests/drills.rs: drill-harness-self-checks lint: "
+            f"{rel_target}: drill-harness-self-checks lint: "
             f"`cargo test drill_harness_self_checks` failed (rc={comp.returncode}): {detail}"
         )
+        return
+    summary = parse_cargo_test_output(comp.stdout or "", comp.stderr or "")
+    if summary.summaries_found < 1 or summary.passed < 1 or summary.failed > 0 or summary.ignored > 0:
+        detail = ((comp.stderr or "") + "\n" + (comp.stdout or "")).strip()[:400] or "missing cargo test summary"
+        errors.append(
+            f"{rel_target}: drill-harness-self-checks lint: "
+            "`cargo test drill_harness_self_checks` must run >= 1 passing test with 0 ignored "
+            f"(summaries={summary.summaries_found}, passed={summary.passed}, "
+            f"failed={summary.failed}, ignored={summary.ignored}): {detail}"
+        )
     elif verbose:
-        print(f"  [OK drill-harness-self-checks] exercises/{crate_dir_name}/tests/drills.rs ({pkg_name}): passed")
+        print(f"  [OK drill-harness-self-checks] {rel_target} ({pkg_name}): {summary.passed} passed")
 
 
 def _run_crate_drill_stub_rejection(

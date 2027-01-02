@@ -426,10 +426,10 @@ def _run_scoped_level06_parity_guards(
     pool: Optional[object] = None,
 ) -> None:
     """Run registered repo-wide guards scoped to `norm_levels`/`scoped_crates`."""
-    verify_no_option_unwrap_or_default_in_typestate_builders(
-        repo_root, errors, lesson_files=lesson_files
-    )
     raw_errors: List[str] = []
+    verify_no_option_unwrap_or_default_in_typestate_builders(
+        repo_root, raw_errors, lesson_files=lesson_files, scoped_crates=scoped_crates
+    )
     # Registered scoped guards (including verify_fail_closed_clock_and_instant_guard(repo_root, raw_errors))
     # are dispatched via `guard_registry.py`.
     if pool is not None and _FORK_SCOPED_GUARD_SPECS is not None:

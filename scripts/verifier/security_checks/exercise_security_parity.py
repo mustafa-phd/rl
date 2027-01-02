@@ -11,9 +11,10 @@ from verifier.core import (
     extract_fenced_blocks,
 )
 from verifier.core.rust_text_helpers import has_copy_or_clone, has_public_fields
+from verifier.core.shared_patterns import TYPESTATE_LINT_ALLOW_RE
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, classify_block, crate_id_for_rs_path, get_rust_symbol_index,
-    is_structural_only_rs_file, lex_rust2024_via_audit, should_skip_block,
+    audit_ast_checks_via_audit, classify_block, compute_rust_exempted_lines, crate_id_for_rs_path,
+    get_rust_symbol_index, is_structural_only_rs_file, lex_rust2024_via_audit, should_skip_block,
 )
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, get_active_snapshot, is_course_track_dir, snapshot_glob_files,
@@ -480,17 +481,31 @@ def _offset_defined_at_line(detail: str, line_offset: int) -> str:
 def _typestate_allow_directives(code: str) -> tuple[List[int], Set[int]]:
     allow_file_lines: List[int] = []
     allow_lines: Set[int] = set()
-    if "typestate-lint" not in code:
+    if "typestate-lint" not in code.lower():
         return allow_file_lines, allow_lines
-    for idx, raw_line in enumerate(code.splitlines(), start=1):
-        c_pos = raw_line.find("//")
-        if c_pos == -1:
-            continue
-        comment = " ".join(raw_line[c_pos + 2 :].split()).lower()
-        if "typestate-lint: allow-file" in comment or "typestate-lint:allow-file" in comment:
-            allow_file_lines.append(idx)
-        elif "typestate-lint: allow" in comment or "typestate-lint:allow" in comment:
-            allow_lines.add(idx)
+    lex = lex_rust2024_via_audit(code)
+    for span in lex.comment_spans:
+        for offset, seg in enumerate(span.text.splitlines()):
+            cleaned = seg.strip()
+            if cleaned.startswith("//") or cleaned.startswith("/*"):
+                cleaned = cleaned[2:]
+            if cleaned.endswith("*/"):
+                cleaned = cleaned[:-2]
+            comment = " ".join(cleaned.split()).lower()
+            if "typestate-lint: allow-file" in comment or "typestate-lint:allow-file" in comment:
+                allow_file_lines.append(span.line_no + offset)
+            elif "typestate-lint: allow" in comment or "typestate-lint:allow" in comment:
+                allow_lines.add(span.line_no + offset)
+    if allow_lines:
+        sanitized = list(code)
+        for s, e in lex.literal_spans:
+            for idx in range(s, e):
+                if sanitized[idx] != "\n":
+                    sanitized[idx] = " "
+        exempt_lines, _ = compute_rust_exempted_lines(
+            "".join(sanitized), lex, allow_re=TYPESTATE_LINT_ALLOW_RE
+        )
+        allow_lines |= exempt_lines - set(allow_file_lines)
     return allow_file_lines, allow_lines
 
 
@@ -535,6 +550,8 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
     repo_root: pathlib.Path,
     errors: List[str],
     lesson_files: Optional[Sequence[pathlib.Path]] = None,
+    *,
+    scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Reject `Option<...>` + `fn build` `.unwrap_or_default()` in generic Typestate Builders."""
     for root_name in RUST_WORKSPACE_ROOTS:
@@ -546,6 +563,8 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
                 continue
             rel = pathlib.PurePosixPath(_rel_rs_file)
             rel_posix = rel.as_posix()
+            if scoped_crates is not None and (len(rel.parts) < 2 or rel.parts[1] not in scoped_crates):
+                continue
             cid = crate_id_for_rs_path(rs_file, repo_root)
             if any(part in ("target", ".git") for part in rel.parts) or is_structural_only_rs_file(rel_posix, cid):
                 continue
