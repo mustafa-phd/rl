@@ -232,7 +232,11 @@ pub(super) fn field_access_is_secret(
             Member::Named(id) => {
                 with_stripped_ident(id, |name| info.secret_fields.contains_key(name))
             }
-            Member::Unnamed(idx) => info.secret_fields.contains_key(&idx.index.to_string()),
+            Member::Unnamed(idx) => {
+                super::guarded::with_tuple_index_key(idx.index as usize, |key| {
+                    info.secret_fields.contains_key(key)
+                })
+            }
         }
 }
 
