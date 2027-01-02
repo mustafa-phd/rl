@@ -3,6 +3,7 @@
 use ex_ast_core::ast::cfg::{CfgPolarity, attrs_any_effective_meta};
 use ex_ast_core::ast::pat_binds_ident;
 use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
+use ex_ast_core::shared::{path_is_ident_raw, path_last_ident_eq};
 use syn::{Attribute, Block, Expr, FnArg, Lit, Meta, Signature};
 
 use super::unwind::{UnwindShadow, block_is_unwind_safe};
@@ -34,9 +35,7 @@ pub(super) fn audit_outbound_ffi_fn(
         return;
     }
     let ln = sig.ident.span().start().line.max(1);
-    let is_test = attrs
-        .iter()
-        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
+    let is_test = attrs.iter().any(|a| path_last_ident_eq(a.path(), "test"));
     if is_test || ctx.test_fn_lines.iter().any(|&(s, e)| ln >= s && ln <= e) {
         return;
     }
@@ -89,7 +88,7 @@ fn parse_nested_keys(
     keys: &[&str],
     found: &mut bool,
 ) -> syn::Result<()> {
-    if keys.iter().any(|k| m.path.is_ident(k)) {
+    if keys.iter().any(|k| path_is_ident_raw(&m.path, k)) {
         *found = true;
     }
     if m.input.peek(syn::Token![=]) {
@@ -111,11 +110,11 @@ fn parse_nested_keys(
 }
 
 fn meta_matches_keys(meta: &Meta, wrap: &str, keys: &[&str], direct: bool) -> bool {
-    if direct && keys.iter().any(|k| meta.path().is_ident(k)) {
+    if direct && keys.iter().any(|k| path_is_ident_raw(meta.path(), k)) {
         return true;
     }
     if !wrap.is_empty()
-        && meta.path().is_ident(wrap)
+        && path_is_ident_raw(meta.path(), wrap)
         && let Meta::List(list) = meta
     {
         let mut found = false;
@@ -139,7 +138,7 @@ pub(super) fn attrs_match(
 
 pub(super) fn attrs_doc_matches(attrs: &[Attribute], needles: &[&str]) -> bool {
     attrs.iter().any(|a| {
-        a.path().is_ident("doc")
+        path_is_ident_raw(a.path(), "doc")
             && matches!(&a.meta, Meta::NameValue(nv) if matches!(&nv.value, Expr::Lit(el) if matches!(&el.lit, Lit::Str(s) if {
                 let v = s.value();
                 let low = v.to_ascii_lowercase();

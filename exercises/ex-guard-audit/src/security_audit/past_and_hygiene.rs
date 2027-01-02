@@ -4,7 +4,8 @@
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prod_prunable, walk_file_prunable};
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of, with_stripped_ident,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    path_last_ident_eq, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Expr, ExprLit, Lit, Pat, Stmt, Type};
@@ -33,7 +34,7 @@ fn expr_contains_ident(expr: &Expr, target: &str) -> bool {
     let mut found = false;
     let _ = walk_expr_prod_prunable(expr, false, |ev, _| {
         if let AstEvent::Ident(id) = ev
-            && id == target
+            && ident_eq_raw(id, target)
         {
             found = true;
             return WalkAction::Break;
@@ -51,7 +52,9 @@ fn is_router_new(expr: &Expr) -> bool {
         return false;
     };
     let segs = &ep.path.segments;
-    segs.len() >= 2 && segs[segs.len() - 2].ident == "Router" && segs[segs.len() - 1].ident == "new"
+    segs.len() >= 2
+        && ident_eq_raw(&segs[segs.len() - 2].ident, "Router")
+        && ident_eq_raw(&segs[segs.len() - 1].ident, "new")
 }
 
 fn is_service_builder_new(expr: &Expr) -> bool {
@@ -63,17 +66,13 @@ fn is_service_builder_new(expr: &Expr) -> bool {
     };
     let segs = &ep.path.segments;
     segs.len() >= 2
-        && segs[segs.len() - 2].ident == "ServiceBuilder"
-        && segs[segs.len() - 1].ident == "new"
+        && ident_eq_raw(&segs[segs.len() - 2].ident, "ServiceBuilder")
+        && ident_eq_raw(&segs[segs.len() - 1].ident, "new")
 }
 
 fn check_test_attrs(attrs: &[syn::Attribute], has_test_attr: &mut bool) {
     for attr in attrs {
-        if attr
-            .path()
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "test")
+        if path_last_ident_eq(attr.path(), "test")
             || attrs_is_skipped_in_prod(std::slice::from_ref(attr))
         {
             *has_test_attr = true;
@@ -106,7 +105,7 @@ fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<Securit
                 match cur {
                     Expr::Paren(p) => cur = &p.expr,
                     Expr::MethodCall(inner) => {
-                        if inner.method == "route" {
+                        if ident_eq_raw(&inner.method, "route") {
                             routes += 1;
                         }
                         cur = &inner.receiver;
@@ -131,7 +130,8 @@ fn check_past_method_call(node: &syn::ExprMethodCall, findings: &mut Vec<Securit
                 match cur {
                     Expr::Paren(p) => cur = &p.expr,
                     Expr::MethodCall(inner) => {
-                        if (inner.method == "layer" || inner.method == "layer_fn")
+                        if (ident_eq_raw(&inner.method, "layer")
+                            || ident_eq_raw(&inner.method, "layer_fn"))
                             && inner
                                 .args
                                 .iter()
@@ -202,7 +202,7 @@ pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<Sec
             AstEvent::Expr(Expr::Struct(es)) => {
                 for fv in &es.fields {
                     if let syn::Member::Named(id) = &fv.member
-                        && id == "safety_preserved"
+                        && ident_eq_raw(id, "safety_preserved")
                         && matches!(
                             &fv.expr,
                             Expr::Lit(ExprLit {
@@ -230,11 +230,15 @@ pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<Sec
                     )
                 {
                     let is_sp = match &loc.pat {
-                        Pat::Ident(pi) => pi.ident == "safety_preserved" && pi.mutability.is_none(),
+                        Pat::Ident(pi) => {
+                            ident_eq_raw(&pi.ident, "safety_preserved") && pi.mutability.is_none()
+                        }
                         Pat::Type(pt) => {
                             matches!(
                                 pt.pat.as_ref(),
-                                Pat::Ident(pi) if pi.ident == "safety_preserved" && pi.mutability.is_none()
+                                Pat::Ident(pi)
+                                    if ident_eq_raw(&pi.ident, "safety_preserved")
+                                        && pi.mutability.is_none()
                             )
                         }
                         _ => false,
@@ -276,7 +280,7 @@ pub fn audit_hardcoded_past_and_router(ctx: &crate::AuditContext<'_>) -> Vec<Sec
 fn type_mentions_binary_heap(ty: &Type) -> bool {
     match ty {
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            seg.ident == "BinaryHeap"
+            ident_eq_raw(&seg.ident, "BinaryHeap")
                 || match &seg.arguments {
                     syn::PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| {
                         matches!(arg, syn::GenericArgument::Type(inner) if type_mentions_binary_heap(inner))
@@ -355,7 +359,7 @@ pub fn audit_ttl_and_cookie_extra(ctx: &crate::AuditContext<'_>) -> Vec<Security
                 }
                 record_ttl_fn_name(&f.sig.ident, &mut findings, &mut evict_expired_line);
             }
-            AstEvent::Ident(id) if id == "BinaryHeap" => has_binary_heap = true,
+            AstEvent::Ident(id) if ident_eq_raw(id, "BinaryHeap") => has_binary_heap = true,
             AstEvent::Expr(Expr::Lit(ExprLit {
                 lit: Lit::Str(ls), ..
             })) => {

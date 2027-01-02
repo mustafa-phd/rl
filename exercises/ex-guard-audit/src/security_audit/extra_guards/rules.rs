@@ -12,7 +12,7 @@ use ex_ast_core::ast::{
 };
 use ex_ast_core::shared::{
     LocalTypeResolver, format_tokens_display, ident_to_owned_stripped, last_type_ident,
-    with_stripped_ident,
+    path_is_ident_raw, with_stripped_ident,
 };
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
@@ -171,7 +171,7 @@ fn audit_policy_enum_item(
     let missing_ne = !node
         .attrs
         .iter()
-        .any(|a| a.path().is_ident("non_exhaustive"));
+        .any(|a| path_is_ident_raw(a.path(), "non_exhaustive"));
     let derives_de =
         ex_ast_core::ast::attrs_may_have_derive_with_aliases(&node.attrs, "Deserialize", aliases);
     let line = line_of(node.ident.span());

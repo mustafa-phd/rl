@@ -14,7 +14,7 @@ use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;
 use ex_ast_core::ast::ParsedSource;
 use ex_ast_core::ast::walker::AstTraversalKernel;
-use ex_ast_core::shared::{ident_to_owned, with_raw_ident};
+use ex_ast_core::shared::{ident_to_owned, path_last_ident_eq, with_raw_ident};
 
 /// سلسلة نصية مستخرجة ومفكوكة التهريب من ملف تدريب أو اختبار.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,9 +159,7 @@ impl<'a> ExerciseCollector<'a> {
     }
 
     fn record_ct_eq_if_applicable(&mut self, attrs: &[syn::Attribute], ident: &syn::Ident) {
-        let is_test = attrs
-            .iter()
-            .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"));
+        let is_test = attrs.iter().any(|a| path_last_ident_eq(a.path(), "test"));
         if !is_test {
             with_raw_ident(ident, |name| {
                 if is_ct_equality_helper_name(name) {

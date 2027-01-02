@@ -465,21 +465,6 @@ const RAW_IDENT_SENSITIVE_ATTR_NAMES: &[&str] = &[
     "target_feature",
 ];
 
-const LEGACY_RAW_IDENT_ATTR_ALLOWLIST: &[&str] = &[
-    "shared/type_resolver.rs",
-    "ast/fn_body.rs",
-    "ffi_audit/outbound.rs",
-    "ffi_audit/collect.rs",
-    "exercise_inspect.rs",
-    "safety.rs",
-    "security_audit/async_blocking.rs",
-    "security_audit/extra_guards/rules.rs",
-    "security_audit/guard_hygiene_extra.rs",
-    "security_audit/past_and_hygiene.rs",
-    "verifier_audit/drop_audit/helpers.rs",
-    "verifier_audit/guarded.rs",
-];
-
 fn expr_str_lit_value(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Lit(syn::ExprLit {
@@ -531,9 +516,6 @@ pub fn audit_no_raw_ident_attr_bypasses(
     let mut sink = FindingSink::new("self_audit", &mut findings);
 
     for &(rel_path, parsed) in files {
-        if LEGACY_RAW_IDENT_ATTR_ALLOWLIST.contains(&rel_path) {
-            continue;
-        }
         let _ = walk_file_prunable(parsed.file(), true, |ev, _| {
             match ev {
                 AstEvent::Expr(Expr::MethodCall(mc))

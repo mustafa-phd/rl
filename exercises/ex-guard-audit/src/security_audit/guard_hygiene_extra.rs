@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, is_single_ident_expr, path_last_ident, unwrap_expr,
-    use_tree_mentions_any_ident,
+    ident_eq_raw, ident_to_owned_stripped, is_single_ident_expr, path_is_ident_raw,
+    path_last_ident, unwrap_expr, use_tree_mentions_any_ident,
 };
 use proc_macro2::TokenTree;
 use syn::spanned::Spanned;
@@ -277,7 +277,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, sink: &mut FindingS
 
 fn check_attrs_unsafe(attrs: &[syn::Attribute], sink: &mut FindingSink<'_>) {
     for attr in attrs {
-        if attr.path().is_ident("unsafe") {
+        if path_is_ident_raw(attr.path(), "unsafe") {
             sink.push(
                 "production_unsafe",
                 attr.pound_token.span.start().line,

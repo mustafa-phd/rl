@@ -13,7 +13,7 @@ use syn::{Attribute, Block, Expr, Item, Path, Stmt, UseTree};
 use super::SecurityAuditFinding;
 use ex_ast_core::ast::LexicalScopeStack;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned, with_raw_ident};
+use ex_ast_core::shared::{ident_eq_raw, ident_to_owned, path_is_ident_raw, with_raw_ident};
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
@@ -21,16 +21,16 @@ use ex_ast_core::shared::{ident_eq_raw, ident_to_owned, with_raw_ident};
 
 pub(super) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !path_is_ident_raw(attr.path(), "cfg") {
             return false;
         }
         let mut is_test = false;
         let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("test") {
+            if path_is_ident_raw(&meta.path, "test") {
                 is_test = true;
-            } else if meta.path.is_ident("all") {
+            } else if path_is_ident_raw(&meta.path, "all") {
                 let _ = meta.parse_nested_meta(|inner| {
-                    if inner.path.is_ident("test") {
+                    if path_is_ident_raw(&inner.path, "test") {
                         is_test = true;
                     }
                     Ok(())

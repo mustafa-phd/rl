@@ -8,8 +8,8 @@ use super::{BlockZeroizeItem, DropEnv};
 use ex_ast_core::ast::ident_matches_with_aliases;
 use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, item_attrs, last_type_ident, unwrap_type_parens_groups,
-    with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, item_attrs, last_type_ident, path_is_ident_raw,
+    unwrap_type_parens_groups, with_stripped_ident,
 };
 
 pub(super) struct DropHelperIndex<'a> {
@@ -32,7 +32,7 @@ pub(super) fn is_zeroize_helper_name(name: &str) -> bool {
 fn attrs_derive_zeroize(attrs: &[syn::Attribute], aliases: &HashMap<String, Vec<String>>) -> bool {
     let mut found = false;
     for attr in attrs {
-        if !attr.path().is_ident("derive") {
+        if !path_is_ident_raw(attr.path(), "derive") {
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
@@ -152,7 +152,7 @@ fn record_impl_drop_helpers<'a>(
     };
     if is_canonical_zeroize_trait {
         if let Some(m) = imp.items.iter().find_map(|ii| match ii {
-            ImplItem::Fn(f) if f.sig.ident == "zeroize" => Some(f),
+            ImplItem::Fn(f) if ident_eq_raw(&f.sig.ident, "zeroize") => Some(f),
             _ => None,
         }) {
             idx.trait_zeroize_impls

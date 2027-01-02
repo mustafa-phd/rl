@@ -122,7 +122,7 @@ fn collect_unsafe_sites_and_scopes(
                 if ex_ast_core::ast::cfg::any_effective_meta_with_polarity(
                     &attr.meta,
                     ex_ast_core::ast::cfg::CfgPolarity::MayHold,
-                    &mut |meta| meta.path().is_ident("unsafe"),
+                    &mut |meta| path_is_ident_raw(meta.path(), "unsafe"),
                 ) =>
             {
                 let start = attr.pound_token.span.start();
@@ -332,7 +332,7 @@ pub fn check_missing_safety_docs(raw_src: &str) -> Result<(), String> {
     check_missing_safety_docs_for_parsed(&parsed)
 }
 
-use ex_ast_core::shared::{compute_line_ranges, line_col_to_byte};
+use ex_ast_core::shared::{compute_line_ranges, line_col_to_byte, path_is_ident_raw};
 
 fn is_doc_comment(comment: &str) -> bool {
     comment.starts_with("//!")
@@ -469,7 +469,7 @@ fn line_is_safety_heading(line: &str) -> bool {
 
 fn attrs_have_safety_doc(attrs: &[syn::Attribute]) -> bool {
     for attr in attrs {
-        if !attr.path().is_ident("doc") {
+        if !path_is_ident_raw(attr.path(), "doc") {
             continue;
         }
         let syn::Meta::NameValue(nv) = &attr.meta else {
