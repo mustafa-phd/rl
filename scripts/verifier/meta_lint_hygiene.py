@@ -256,6 +256,77 @@ def check_ex_guard_audit_test_feature_gates(repo_root: pathlib.Path, errors: Lis
         )
 
 
+_RUST_SYNTAX_KW_IN_REGEX_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])|\\b)(fn|struct|impl|enum|match)(?:(?![A-Za-z0-9_])|\\b|\\s)"
+)
+_RUST_SYNTAX_REGEX_CHECKED_PREFIXES = (
+    "scripts/verifier/security_checks/",
+    "scripts/verifier/cargo_checks/",
+    "scripts/verifier/markdown_checks/",
+    "scripts/verifier/exercise_checks/",
+    "scripts/verifier/cli/",
+)
+# Tight per-file ratchet for approved Markdown prose / legacy snippet parsers.
+# `security_checks/`, `cargo_checks/`, and `cli/` have a strict 0-regex ceiling.
+_RUST_SYNTAX_REGEX_BASELINE_CAPS: Dict[str, int] = {
+    "scripts/verifier/markdown_checks/bincode_ban_markdown.py": 7,
+    "scripts/verifier/markdown_checks/concept_ordering_and_structural_guards.py": 1,
+    "scripts/verifier/markdown_checks/lesson_code_block.py": 2,
+    "scripts/verifier/markdown_checks/lesson_readme_backlink.py": 5,
+    "scripts/verifier/markdown_checks/level01_02_pedagogy_tables.py": 4,
+    "scripts/verifier/markdown_checks/level03_04_pedagogy_tables.py": 1,
+    "scripts/verifier/markdown_checks/level06_appendix_guards.py": 7,
+    "scripts/verifier/markdown_checks/level07_regression_guards.py": 3,
+    "scripts/verifier/markdown_checks/level08_level12_regression_guards.py": 6,
+    "scripts/verifier/markdown_checks/level09_and_toolchain_guards.py": 5,
+    "scripts/verifier/markdown_checks/level10_extra_guardrails.py": 9,
+    "scripts/verifier/markdown_checks/level10_parity_guardrails.py": 6,
+    "scripts/verifier/markdown_checks/level10_xdp_mmio_guardrails.py": 7,
+    "scripts/verifier/markdown_checks/level11_regression_guards.py": 1,
+    "scripts/verifier/markdown_checks/parity_rules.py": 1,
+    "scripts/verifier/markdown_checks/pedagogical_ordering.py": 1,
+    "scripts/verifier/markdown_checks/predict_spoiler_guard.py": 1,
+    "scripts/verifier/markdown_checks/rust_block_length.py": 7,
+    "scripts/verifier/markdown_checks/security_markdown_rules.py": 8,
+    "scripts/verifier/markdown_checks/short_fn_main.py": 1,
+    "scripts/verifier/markdown_checks/snippet_assertion_gate.py": 1,
+    "scripts/verifier/markdown_checks/snippet_replacement_gate.py": 4,
+    "scripts/verifier/exercise_checks/drill_comment_spoilers.py": 1,
+    "scripts/verifier/exercise_checks/embedded_drill_solutions.py": 6,
+    "scripts/verifier/exercise_checks/exercise_guard_anti.py": 4,
+    "scripts/verifier/exercise_checks/exercise_structural_and.py": 2,
+    "scripts/verifier/exercise_checks/lesson_exercise_anti.py": 4,
+    "scripts/verifier/exercise_checks/lesson_prose_symbol.py": 14,
+    "scripts/verifier/exercise_checks/level09_structural_anti.py": 7,
+    "scripts/verifier/exercise_checks/starter_tests_fail.py": 4,
+}
+
+
+def check_no_new_rust_syntax_regexes(
+    verifier_re_literals: List[Tuple[str, List[List[Any]]]],
+    errors: List[str],
+) -> None:
+    """Reject new `re.compile` patterns matching Rust syntax keywords (`fn`, `struct`, `impl`, `enum`, `match`)."""
+    for rel_posix, items in verifier_re_literals:
+        if not rel_posix.startswith(_RUST_SYNTAX_REGEX_CHECKED_PREFIXES):
+            continue
+        hits: List[Tuple[int, str, str]] = []
+        for pat, lineno in items:
+            if not isinstance(pat, str):
+                continue
+            m = _RUST_SYNTAX_KW_IN_REGEX_RE.search(pat)
+            if m is not None:
+                hits.append((int(lineno), m.group(1), pat))
+        cap = _RUST_SYNTAX_REGEX_BASELINE_CAPS.get(rel_posix, 0)
+        if len(hits) > cap:
+            first_ln, kw, pat = hits[cap]
+            errors.append(
+                f"{rel_posix}:{first_ln}: verifier-meta-lint: new `re.compile` pattern matching "
+                f"Rust syntax keyword `{kw}` (`{pat[:60]}`): found {len(hits)} pattern(s) > "
+                f"ceiling {cap}; query `verifier.rust_audit` (`symbol_index_via_audit` / `ast_queries`) instead"
+            )
+
+
 def run_meta_lint_hygiene_checks(
     verifier_dir: pathlib.Path,
     repo_root: pathlib.Path,
@@ -263,8 +334,9 @@ def run_meta_lint_hygiene_checks(
     *,
     ast_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     cache_path: Optional[pathlib.Path] = None,
+    verifier_re_literals: Optional[List[Tuple[str, List[List[Any]]]]] = None,
 ) -> bool:
-    """Run all anti-regression hygiene guards (test caps, snippet roots, helper dedup, feature gates)."""
+    """Run all anti-regression hygiene guards (test caps, snippet roots, helper dedup, feature gates, AST regex ratchet)."""
     cache_dirty = check_python_test_function_line_caps(
         repo_root, errors, ast_cache=ast_cache, cache_path=cache_path
     )
@@ -272,4 +344,6 @@ def run_meta_lint_hygiene_checks(
     check_lesson_snippets_root_caps(repo_root, errors)
     check_cross_subpackage_private_helpers(verifier_dir, repo_root, errors)
     check_ex_guard_audit_test_feature_gates(repo_root, errors)
+    if verifier_re_literals is not None:
+        check_no_new_rust_syntax_regexes(verifier_re_literals, errors)
     return cache_dirty

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import pathlib
+import threading
 from typing import Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from verifier.cargo_checks import (
@@ -62,11 +63,10 @@ from verifier.markdown_checks.structure_rules import (
 )
 from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.security_checks import (
-    verify_bft_no_hardcoded_safety_preserved,
-    verify_canonical_ed25519_key_guardrails,
+    get_registry_repo_guard_specs,
+    run_shared_ast_policy_pass_by_guard,
     verify_canonical_encoder_no_panics,
     verify_capstone_safety_guard,
-    verify_csp_policy_guard,
     verify_durable_persistent_honesty,
     verify_encapsulation_and_ctor_guard,
     verify_examples_target_feature_safety,
@@ -78,10 +78,8 @@ from verifier.security_checks import (
     verify_level12_backpressure_guard,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
-    verify_poisoned_lock_guard,
     verify_primitive_facade_guard,
     verify_primitives_boilerplate_guard,
-    verify_safe_raw_ptr_write_repo_guard,
     verify_single_global_alloc_harness,
     verify_stack_buf_and_zeroization_guardrails,
     verify_token_issuer_secret_string_returns,
@@ -122,6 +120,7 @@ class RepoGuardSpec:
     cache_kwarg: Optional[str] = None
     include_in_full_repo: bool = True
     include_in_scoped: bool = True
+    from_rust_registry: bool = False
 
     def matches_scope(self, norm_levels: Set[str], scoped_crates: Set[str]) -> bool:
         """Return True if this guard should run for the requested `--only-level` scope."""
@@ -134,7 +133,7 @@ class RepoGuardSpec:
         return bool(norm_levels & self.levels)
 
 
-REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
+_STATIC_REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_level1_redaction_hardening", verify_level1_redaction_hardening),
     RepoGuardSpec(
         "verify_level05_pedagogical_security_parity",
@@ -189,7 +188,6 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_bincode_ban_manifests", verify_bincode_ban_manifests),
     RepoGuardSpec("verify_manifest_split_debuginfo", verify_manifest_split_debuginfo),
     RepoGuardSpec("verify_unsafe_code_governance", verify_unsafe_code_governance),
-    RepoGuardSpec("verify_poisoned_lock_guard", verify_poisoned_lock_guard),
     RepoGuardSpec("verify_verifier_sealing_and_secret_derives", verify_verifier_sealing_and_secret_derives),
     RepoGuardSpec(
         "verify_examples_target_feature_safety",
@@ -203,8 +201,6 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
         requires_scoped_crates=True,
     ),
     RepoGuardSpec("verify_token_issuer_secret_string_returns", verify_token_issuer_secret_string_returns),
-    RepoGuardSpec("verify_canonical_ed25519_key_guardrails", verify_canonical_ed25519_key_guardrails),
-    RepoGuardSpec("verify_csp_policy_guard", verify_csp_policy_guard),
     RepoGuardSpec("verify_encapsulation_and_ctor_guard", verify_encapsulation_and_ctor_guard),
     RepoGuardSpec("verify_ttl_store_consumer_hygiene", verify_ttl_store_consumer_hygiene),
     RepoGuardSpec("verify_monotonic_replay_watermark_guard", verify_monotonic_replay_watermark_guard),
@@ -215,8 +211,6 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_protocol_struct_encapsulation", verify_protocol_struct_encapsulation),
     RepoGuardSpec("verify_canonical_encoder_no_panics", verify_canonical_encoder_no_panics),
     RepoGuardSpec("verify_durable_persistent_honesty", verify_durable_persistent_honesty),
-    RepoGuardSpec("verify_bft_no_hardcoded_safety_preserved", verify_bft_no_hardcoded_safety_preserved),
-    RepoGuardSpec("verify_safe_raw_ptr_write_repo_guard", verify_safe_raw_ptr_write_repo_guard),
     RepoGuardSpec("verify_guard_stack_hygiene", verify_guard_stack_hygiene),
     RepoGuardSpec("verify_capstone_duplication_guard", verify_capstone_duplication_guard, requires_dir="capstones"),
     RepoGuardSpec("verify_capstone_safety_guard", verify_capstone_safety_guard, requires_dir="capstones"),
@@ -339,6 +333,40 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     ),
 )
 
+
+def _build_rust_registry_guard_specs(
+    existing_names: Set[str],
+) -> Tuple[RepoGuardSpec, ...]:
+    """Auto-generate `RepoGuardSpec` entries from declarative Rust `AUDIT_REGISTRY` metadata."""
+    specs: List[RepoGuardSpec] = []
+    for guard_name, (guard_fn, entry) in sorted(get_registry_repo_guard_specs().items()):
+        if guard_name in existing_names:
+            continue
+        raw_levels = entry.get("level_tags")
+        levels = (
+            frozenset(str(lv) for lv in raw_levels if isinstance(lv, str))
+            if isinstance(raw_levels, list) and raw_levels
+            else None
+        )
+        req_dir_raw = entry.get("requires_dir")
+        req_dir = str(req_dir_raw) if isinstance(req_dir_raw, str) and req_dir_raw else None
+        specs.append(
+            RepoGuardSpec(
+                guard_name,
+                guard_fn,
+                levels=levels,
+                requires_dir=req_dir,
+                include_in_scoped=bool(entry.get("include_in_scoped", True)),
+                from_rust_registry=True,
+            )
+        )
+    return tuple(specs)
+
+
+_STATIC_GUARD_NAMES: Set[str] = {spec.name for spec in _STATIC_REPO_GUARD_REGISTRY}
+REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
+    _STATIC_REPO_GUARD_REGISTRY + _build_rust_registry_guard_specs(_STATIC_GUARD_NAMES)
+)
 REPO_GUARD_BY_NAME: Dict[str, RepoGuardSpec] = {spec.name: spec for spec in REPO_GUARD_REGISTRY}
 
 
@@ -386,12 +414,37 @@ def build_full_repo_guard_tasks(
 ) -> List[Callable[[List[str]], None]]:
     """Build full-repo readonly guard task callables from `REPO_GUARD_REGISTRY`."""
     tasks: List[Callable[[List[str]], None]] = []
+    shared_registry_guards: List[str] = []
+    eligible_specs: List[Tuple[RepoGuardSpec, bool]] = []
     for spec in REPO_GUARD_REGISTRY:
         if not spec.include_in_full_repo:
             continue
         if spec.requires_dir is not None and not snapshot_is_dir(repo_root / spec.requires_dir):
             continue
         if spec.requires_file is not None and not snapshot_is_file(repo_root / spec.requires_file):
+            continue
+        has_override = override_ns is not None and callable(override_ns.get(spec.name))
+        use_shared = spec.from_rust_registry and not has_override
+        if use_shared:
+            shared_registry_guards.append(spec.name)
+        eligible_specs.append((spec, use_shared))
+
+    shared_lock = threading.Lock()
+    shared_buckets: Optional[Dict[str, List[str]]] = None
+    bound_shared_guards = tuple(shared_registry_guards)
+
+    def _run_shared_guard(guard_name: str, errs: List[str]) -> None:
+        nonlocal shared_buckets
+        with shared_lock:
+            if shared_buckets is None:
+                shared_buckets = run_shared_ast_policy_pass_by_guard(
+                    repo_root, guard_names=bound_shared_guards
+                )
+        errs.extend(shared_buckets.get(guard_name, ()))
+
+    for spec, use_shared in eligible_specs:
+        if use_shared:
+            tasks.append(lambda errs, _name=spec.name: _run_shared_guard(_name, errs))
             continue
 
         def _make_task(bound_spec: RepoGuardSpec) -> Callable[[List[str]], None]:

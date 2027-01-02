@@ -275,7 +275,6 @@ def verify_authority_primitives_boundaries(
             )
 
 
-_PAE_DEF_IN_RUST_RE = re.compile(r"\bfn\s+(?:pae|encode_pae|encode_kv_transcript)\s*\(")
 _TOKEN_PRIM_CONST_RE = re.compile(
     r"\bpub\s+const\s+(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*:\s*u64\s*=\s*([0-9_]+)\s*;"
 )

@@ -16,11 +16,10 @@ from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
     audit_ast_checks_via_audit,
     classify_block,
-    crate_id_for_rs_path,
-    is_structural_only_rs_file,
 )
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, is_course_track_dir, snapshot_is_dir, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix
+from verifier.snapshot import is_course_track_dir, snapshot_rel_posix
 
+from .ast_policy_dispatcher import run_registry_audit_guard
 from .constant_time_helper import is_vulnerable_demo_block
 
 
@@ -95,28 +94,4 @@ def verify_safe_raw_ptr_write_repo_guard(
 ) -> None:
     """Scan all non-test `.rs` files in `examples/` and `exercises/` for unsound safe functions
     dereferencing or writing caller-supplied raw pointers."""
-    for subdir in RUST_WORKSPACE_ROOTS:
-        root_sub = repo_root / subdir
-        if not snapshot_is_dir(root_sub):
-            continue
-        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(root_sub, repo_root):
-            rel = pathlib.PurePosixPath(_rel_rs_file)
-            rel_posix = rel.as_posix()
-            cid = crate_id_for_rs_path(rs_file, repo_root)
-            if (
-                "tests" in rel.parts
-                or "benches" in rel.parts
-                or rel.name.endswith(("_tests.rs", "_test.rs"))
-                or is_structural_only_rs_file(rel_posix, cid)
-            ):
-                continue
-            raw_text = snapshot_read_text(rs_file)
-            verify_safe_raw_ptr_write_code(
-                raw_text,
-                rel_posix,
-                errors,
-                skip_cfg_test=True,
-                require_inline_mod=False,
-                repo_root=repo_root,
-                crate_id=cid,
-            )
+    run_registry_audit_guard("safe_raw_ptr_write", repo_root, errors)

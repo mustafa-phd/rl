@@ -5,13 +5,14 @@ from __future__ import annotations
 import pathlib
 from typing import Dict, List, Optional, Sequence, Tuple
 from verifier.core import MARKDOWN_HR_RE, strip_fenced_blocks_for_links
+from verifier.rust_audit import has_ast_fn
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, snapshot_rel_posix
 
 from .examples_readme_inventory import (
     _HSM_CANONICAL_REQUIRED_MARKERS, _HSM_INTERNALS_MARKERS, _JWKS_ROTATION_STAGE_RES,
     _JWT_ATTACK_ALG_NONE_RE, _JWT_ATTACK_JKU_X5U_RE, _JWT_ATTACK_KID_RE, _LESSON_CONST_VAL_RE,
     _OAUTH_NONCE_RE, _OAUTH_STATE_NONCE_WALKTHROUGH_MARKERS, _OAUTH_STATE_RE,
-    _PAE_DEF_IN_RUST_RE, _TOKEN_PRIM_CONST_RE, _TRANSPORT_DEEP_DIVE_MARKERS,
+    _TOKEN_PRIM_CONST_RE, _TRANSPORT_DEEP_DIVE_MARKERS,
     _extract_rust_block_bodies_with_lines, _has_jwt_vs_paseto_table, _iter_markdown_tables,
 )
 
@@ -155,15 +156,16 @@ def verify_canonical_auth_ownership(
     t61 = snapshot_read_text(l61)
     t92b = snapshot_read_text(l92b)
 
+    pae_fn_names = ("pae", "encode_pae", "encode_kv_transcript")
     for path, txt in ((l53, t53), (l61, t61)):
         rel = pathlib.PurePosixPath(snapshot_rel_posix(path, repo_root))
         for start_line, body in _extract_rust_block_bodies_with_lines(txt):
-            if _PAE_DEF_IN_RUST_RE.search(body):
+            if has_ast_fn(body, names=pae_fn_names):
                 errors.append(
                     f"{rel}:{start_line}: auth-ownership lint: runnable PAE framing code "
                     "belongs canonically in Lesson 9.2b; keep only a conceptual anchor and link"
                 )
-    if not any(_PAE_DEF_IN_RUST_RE.search(body) for _, body in _extract_rust_block_bodies_with_lines(t92b)):
+    if not any(has_ast_fn(body, names=pae_fn_names) for _, body in _extract_rust_block_bodies_with_lines(t92b)):
         errors.append(
             f"{pathlib.PurePosixPath(snapshot_rel_posix(l92b, repo_root))}:1: auth-ownership lint: canonical owner Lesson 9.2b "
             "must include the runnable PAE framing implementation"

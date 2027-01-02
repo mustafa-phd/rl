@@ -18,7 +18,7 @@ from verifier.snapshot import (
     snapshot_rel_posix,
 )
 
-META_LINT_RULE_VERSION = "meta-lint-v7"
+META_LINT_RULE_VERSION = "meta-lint-v8"
 _DEFAULT_CACHE_PATH = pathlib.Path(tempfile.gettempdir()) / "rust_course_meta_lint_cache.json"
 _IN_MEMORY_CACHE: Dict[str, Dict[str, Any]] = {}
 _DISK_LOADED_PATHS: Set[str] = set()
@@ -559,7 +559,14 @@ def check_security_guards_wired_in_cli(
                 fn_refs.setdefault(k, set()).update(v)
             cli_roots.update(wf.get("cli_roots", ()))
     reachable: Set[str] = set(cli_roots)
-    queue: List[str] = list(cli_roots)
+    if "get_registry_repo_guard_specs" in reachable:
+        from verifier.rust_audit import dump_audit_registry
+
+        for entry in dump_audit_registry(repo_root).values():
+            rg = entry.get("repo_guard_name")
+            if isinstance(rg, str) and rg:
+                reachable.add(rg)
+    queue: List[str] = list(reachable)
     while queue:
         cur = queue.pop()
         for nxt in fn_refs.get(cur, ()):

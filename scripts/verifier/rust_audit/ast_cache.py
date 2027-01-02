@@ -12,15 +12,16 @@ from typing import Dict, Iterable, List, MutableMapping, Optional, Sequence, Tup
 from .rust_comment_span import _REAL_SUBPROCESS_RUN, resolve_ex_guard_audit_bin
 
 _AUDIT_REGISTRY_CACHE: Dict[str, Dict[str, Dict[str, object]]] = {}
+_AUDIT_REGISTRY_PAYLOAD_CACHE: Dict[str, Dict[str, object]] = {}
 
 
-def dump_audit_registry(
+def dump_audit_registry_payload(
     repo_root: Optional[pathlib.Path] = None,
-) -> Dict[str, Dict[str, object]]:
-    """Query `ex-guard-audit --dump-registry` once per repo root and return `{name: entry}`."""
+) -> Dict[str, object]:
+    """Query `ex-guard-audit --dump-registry` once per repo root and return full JSON payload."""
     bin_path = resolve_ex_guard_audit_bin(repo_root)
     cache_key = str(bin_path)
-    cached = _AUDIT_REGISTRY_CACHE.get(cache_key)
+    cached = _AUDIT_REGISTRY_PAYLOAD_CACHE.get(cache_key)
     if cached is not None:
         return cached
     try:
@@ -39,15 +40,35 @@ def dump_audit_registry(
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return {}
-    raw_audits = payload.get("audits") if isinstance(payload, dict) else None
-    if not isinstance(raw_audits, list):
+    if not isinstance(payload, dict) or not isinstance(payload.get("audits"), list):
         return {}
+    _AUDIT_REGISTRY_PAYLOAD_CACHE[cache_key] = payload
     registry: Dict[str, Dict[str, object]] = {}
-    for entry in raw_audits:
+    for entry in payload["audits"]:
         if isinstance(entry, dict) and isinstance(entry.get("name"), str):
             registry[entry["name"]] = entry
     _AUDIT_REGISTRY_CACHE[cache_key] = registry
-    return registry
+    return payload
+
+
+def dump_audit_registry(
+    repo_root: Optional[pathlib.Path] = None,
+) -> Dict[str, Dict[str, object]]:
+    """Query `ex-guard-audit --dump-registry` once per repo root and return `{name: entry}`."""
+    bin_path = resolve_ex_guard_audit_bin(repo_root)
+    cache_key = str(bin_path)
+    cached = _AUDIT_REGISTRY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    dump_audit_registry_payload(repo_root)
+    return _AUDIT_REGISTRY_CACHE.get(cache_key, {})
+
+
+def registry_str_tuple(raw: object) -> Tuple[str, ...]:
+    """Decode a JSON string-array field from `dump_audit_registry()` into a tuple of strings."""
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(x) for x in raw if isinstance(x, str))
 
 
 _DEFAULT_REGISTRY = dump_audit_registry()

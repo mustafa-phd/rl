@@ -6,14 +6,8 @@ import pathlib
 from typing import List
 
 from verifier.rust_audit import audit_ast_checks_via_audit
-from verifier.snapshot import (
-    snapshot_is_dir,
-    snapshot_iter_rs_entries,
-    snapshot_iterdir,
-    snapshot_read_text,
-)
 
-from .constant_time_helper import _strip_rust_file_exemptions
+from .ast_policy_dispatcher import run_registry_audit_guard
 
 
 def verify_ffi_foreign_mod_guardrails(
@@ -58,33 +52,4 @@ def verify_canonical_ed25519_key_guardrails(
     """Ensure EdDSA verification functions across all `examples/*/src` crates accept
     `&CanonicalEd25519Key` rather than raw `&VerifyingKey` or `&[u8; 32]` via
     `ex-guard-audit` (`canonical_ed25519_key`)."""
-    examples_dir = repo_root / "examples"
-    if not snapshot_is_dir(examples_dir):
-        return
-    for crate_dir in sorted(p for p in snapshot_iterdir(examples_dir) if snapshot_is_dir(p)):
-        src_dir = crate_dir / "src"
-        if not snapshot_is_dir(src_dir):
-            continue
-        for _rel_rs_file, rs_file in snapshot_iter_rs_entries(src_dir, repo_root):
-            rel_path = pathlib.PurePosixPath(_rel_rs_file)
-            if any(part in (".git", "target") for part in rel_path.parts):
-                continue
-            if "tests" in rel_path.parts and "ui" in rel_path.parts:
-                continue
-            raw = snapshot_read_text(rs_file)
-            low_raw = raw.lower()
-            if "eddsa" not in low_raw and "ed25519" not in low_raw:
-                continue
-            filtered = _strip_rust_file_exemptions(raw, rule="canonical_ed25519_key")
-            rel_posix = rel_path.as_posix()
-            for finding in audit_ast_checks_via_audit(
-                filtered,
-                ["canonical_ed25519_key"],
-                skip_cfg_test=True,
-                repo_root=repo_root,
-            ):
-                detail = str(finding.get("detail", ""))
-                if not detail:
-                    continue
-                line_no = int(finding.get("line", 0) or 1)
-                errors.append(f"{rel_posix}:{line_no}: {detail}")
+    run_registry_audit_guard("canonical_ed25519_key", repo_root, errors)

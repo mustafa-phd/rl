@@ -14,6 +14,7 @@ from verifier.markdown_checks.arabic_glossary_registry import (
 from verifier.markdown_checks.arabic_prose_coverage import _has_local_arabic_gloss
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import (
+    has_ast_struct,
     lex_rust2024_via_audit,
     register_lex_prewarm_collector,
     strip_cfg_test_via_audit,
@@ -96,7 +97,6 @@ _L09_02B_STALE_SINGLE_LETTER_RES: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\|\s*a\s*,\s*\(\s*&x\s*,\s*&y\s*\)\s*\|"), "|a, (&x, &y)|"),
 )
 
-_L09_SHADOW_FRAME_DECODER_RE = re.compile(r"\bpub\s+struct\s+FrameDecoder\b")
 _L09_DRIFTED_EDDSA_ARG_RE = re.compile(r"\bSafeJwtHeader::eddsa\s*\(\s*[\"']")
 _ENGLISH_GLOSSARY_HEADER_RE = re.compile(r"^\|\s*المصطلح\s+الإنجليزي\s*\|\s*المصطلح\s+العربي")
 
@@ -369,7 +369,7 @@ def verify_level09_wave37_parity_and_glosses(
         if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
             continue
         masked = lex_rust2024_via_audit(block.body).masked_code
-        if rel == _L09_01_REL and _L09_SHADOW_FRAME_DECODER_RE.search(masked):
+        if rel == _L09_01_REL and has_ast_struct(block.body, name="FrameDecoder", public_only=True):
             errors.append(
                 f"{rel}:{block.line_no}: level09-api-parity lint: Lesson 9.1 simplified inline "
                 "decoder must use `MiniDecoder` (not shadow `pub struct FrameDecoder` from "

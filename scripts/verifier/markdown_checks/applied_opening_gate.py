@@ -24,7 +24,6 @@ LEVEL_20_DIR_NAME = "level-20-network-edge-and-protocols"
 _LOCAL_PROTOCOL_EXCHANGE_RE = re.compile(
     r"\b(?:TcpListener|TcpStream|UdpSocket|UnixStream|UnixListener|mpsc::channel|axum::serve)\b"
 )
-_UNIT_FN_MAIN_RE = re.compile(r"\b(?:async\s+)?fn\s+main\s*\(\s*\)\s*\{")
 _EXEMPT_FENCE_TOKENS = frozenset({"ignore", "no_run", "compile_fail", "should_panic", "lib", "test"})
 
 
@@ -60,18 +59,14 @@ def _is_unit_fn_main(body: str) -> bool:
             or sym_idx.crate_attrs.cfg_attr_no_std
         ):
             return False
-        main_fns = [fn for fn in sym_idx.functions if fn.name == "main" and not fn.in_fn_body]
-        if not main_fns:
-            return False
-        raw_lines = body.splitlines()
-        for fn in main_fns:
-            start = max(0, fn.start_line - 1)
-            end = min(len(raw_lines), max(fn.end_line, fn.start_line))
-            window = "\n".join(raw_lines[start : min(end, start + 3)])
-            if _UNIT_FN_MAIN_RE.search(window):
-                return True
-        return False
-    return bool(_UNIT_FN_MAIN_RE.search(lex_rust2024_via_audit(body).masked_code))
+        return any(
+            fn.name == "main"
+            and not fn.in_fn_body
+            and not fn.param_types
+            and not fn.return_type
+            for fn in sym_idx.functions
+        )
+    return False
 
 
 def verify_applied_opening_gate(

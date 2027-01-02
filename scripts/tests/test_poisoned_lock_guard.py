@@ -16,11 +16,6 @@ from verifier.security_checks import verify_poisoned_lock_guard
 
 
 class PoisonedLockGuardTests(unittest.TestCase):
-    def test_repo_passes_poisoned_lock_guard(self) -> None:
-        errors: list[str] = []
-        verify_poisoned_lock_guard(REPO_ROOT, errors)
-        self.assertEqual(errors, [])
-
     def test_rejects_production_poison_error_into_inner(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

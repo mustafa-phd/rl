@@ -300,3 +300,101 @@ fn audit_registry_is_strictly_sorted_and_searchable_via_cli() {
         "registered audit must resolve in find_audit and emit parse_error, got: {parse_err_stdout}"
     );
 }
+
+#[test]
+fn dump_registry_emits_declarative_policy_metadata_and_prewarm_contracts() {
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let output = Command::new(bin)
+        .arg("--dump-registry")
+        .output()
+        .expect("run ex-guard-audit --dump-registry");
+    assert!(
+        output.status.success(),
+        "--dump-registry must succeed, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("registry utf8");
+    let parsed = parse_json(&stdout).expect("parse --dump-registry JSON");
+    let audits = parsed
+        .get("audits")
+        .and_then(JsonValue::as_array)
+        .expect("registry JSON must have `audits` array");
+    let contracts = parsed
+        .get("prewarm_contracts")
+        .and_then(JsonValue::as_array)
+        .expect("registry JSON must have `prewarm_contracts` array");
+    assert!(
+        contracts.len() >= 14,
+        "expected declarative prewarm_contracts from Rust registry, got {}",
+        contracts.len()
+    );
+
+    let mut saw_poisoned = false;
+    let mut saw_csp = false;
+    let mut saw_bft = false;
+    for entry in audits {
+        let name = entry
+            .get("name")
+            .and_then(JsonValue::as_str)
+            .expect("audit name");
+        assert!(
+            entry
+                .get("default_skip_cfg_test")
+                .and_then(JsonValue::as_bool)
+                .is_some(),
+            "audit `{name}` must emit `default_skip_cfg_test`"
+        );
+        assert!(
+            entry
+                .get("path_prefixes")
+                .and_then(JsonValue::as_array)
+                .is_some(),
+            "audit `{name}` must emit `path_prefixes`"
+        );
+        assert!(
+            entry
+                .get("exclude_path_parts")
+                .and_then(JsonValue::as_array)
+                .is_some(),
+            "audit `{name}` must emit `exclude_path_parts`"
+        );
+        assert!(
+            entry
+                .get("level_tags")
+                .and_then(JsonValue::as_array)
+                .is_some(),
+            "audit `{name}` must emit `level_tags`"
+        );
+        assert!(
+            entry
+                .get("message_template")
+                .and_then(JsonValue::as_str)
+                .is_some(),
+            "audit `{name}` must emit `message_template`"
+        );
+        if name == "poisoned_lock_guard" {
+            saw_poisoned = entry.get("repo_guard_name").and_then(JsonValue::as_str)
+                == Some("verify_poisoned_lock_guard")
+                && entry
+                    .get("default_skip_cfg_test")
+                    .and_then(JsonValue::as_bool)
+                    == Some(true);
+        } else if name == "csp_policy" {
+            saw_csp = entry.get("repo_guard_name").and_then(JsonValue::as_str)
+                == Some("verify_csp_policy_guard");
+        } else if name == "hardcoded_past_and_router" {
+            saw_bft = entry.get("repo_guard_name").and_then(JsonValue::as_str)
+                == Some("verify_bft_no_hardcoded_safety_preserved")
+                && entry.get("facade_export").and_then(JsonValue::as_bool) == Some(true);
+        }
+    }
+    assert!(
+        saw_poisoned,
+        "poisoned_lock_guard declarative repo_guard metadata missing"
+    );
+    assert!(saw_csp, "csp_policy declarative repo_guard metadata missing");
+    assert!(
+        saw_bft,
+        "hardcoded_past_and_router declarative BFT repo_guard metadata missing"
+    );
+}
