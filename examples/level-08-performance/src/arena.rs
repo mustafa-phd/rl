@@ -102,8 +102,8 @@ pub fn alloc_from<T: Copy>(
     let end = pad
         .checked_add(size_of::<T>())
         .filter(|&e| e <= buf.len())?;
-    let (head, rest) = buf.split_at_mut(end);
-    let slot = head[pad..].as_mut_ptr().cast::<MaybeUninit<T>>();
+    let (head, rest) = buf.split_at_mut_checked(end)?;
+    let slot = head.get_mut(pad..)?.as_mut_ptr().cast::<MaybeUninit<T>>();
     // SAFETY: `head[pad..]` شريحة حصرية بطول `size_of::<T>()` ومحاذية لـ `align_of::<T>()`
     // ومفصولة تمامًا عن `rest` عبر `split_at_mut`، و`MaybeUninit::write` يهيّئها بـ `val`
     // ويعيد مرجعًا حصريًا `&'a mut T` مرتبطًا بعمر `buf`.

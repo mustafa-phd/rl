@@ -5,7 +5,7 @@ use super::scratch::{
     FuzzedJwsHeaderPresence, TokenFuzzScratch, encode_base64url_into_buf,
     populate_fuzzed_jws_claims, set_str, sign_fuzzed_jws_into_scratch, take_bounded_str_into,
 };
-use crate::take_bounded_bytes;
+use crate::{assert_ok, assert_some, take_bounded_bytes};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 
@@ -56,8 +56,8 @@ fn assert_paseto_tampered_rejected(
         mutated_token.push_str(fb64);
     }
     assert_eq!(
-        tokens::open_paseto_v4_local(paseto_key, mutated_token, implicit_assertion).unwrap_err(),
-        tokens::PrimitiveError::PasetoDecryptionFailed
+        tokens::open_paseto_v4_local(paseto_key, mutated_token, implicit_assertion).err(),
+        Some(tokens::PrimitiveError::PasetoDecryptionFailed)
     );
 }
 
@@ -69,7 +69,9 @@ fn assert_paseto_body_flip_rejected(
     pos: usize,
     mask: u8,
 ) {
-    scratch.paseto_body[pos] ^= mask;
+    if let Some(byte) = scratch.paseto_body.get_mut(pos) {
+        *byte ^= mask;
+    }
     let body_b64 = encode_base64url_into_buf(&scratch.paseto_body, &mut scratch.paseto_body_b64);
     assert_paseto_tampered_rejected(
         &mut scratch.paseto_mutated_token,
@@ -78,7 +80,9 @@ fn assert_paseto_body_flip_rejected(
         footer_b64,
         implicit_assertion,
     );
-    scratch.paseto_body[pos] ^= mask;
+    if let Some(byte) = scratch.paseto_body.get_mut(pos) {
+        *byte ^= mask;
+    }
 }
 
 pub(super) fn assert_jws_roundtrip(
@@ -88,19 +92,17 @@ pub(super) fn assert_jws_roundtrip(
     expected_typ: Option<&str>,
     claims: &tokens::JwtClaims,
 ) {
-    assert_eq!(
-        tokens::verify_jwt_hs256(token, key, policy)
-            .expect("verify_jwt_hs256 must accept signed token"),
-        *claims
+    let verified = assert_ok(
+        tokens::verify_jwt_hs256(token, key, policy),
+        "verify_jwt_hs256",
     );
-    let typ_policy = policy
-        .try_with_expected_typ(expected_typ)
-        .expect("validated expected_typ must succeed");
-    assert_eq!(
-        tokens::verify_jwt_hs256(token, key, &typ_policy)
-            .expect("verify_jwt_hs256 with expected_typ must accept signed token"),
-        *claims
+    assert_eq!(verified, *claims);
+    let typ_policy = assert_ok(policy.try_with_expected_typ(expected_typ), "expected_typ");
+    let verified_typ = assert_ok(
+        tokens::verify_jwt_hs256(token, key, &typ_policy),
+        "verify_jwt_hs256 typ",
     );
+    assert_eq!(verified_typ, *claims);
 }
 
 fn populate_fuzzed_jws_header_fields(
@@ -246,7 +248,11 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         scratch,
     );
 
-    let expected_typ = [None, Some("at+jwt"), Some("JWT")][usize::from(expected_typ_sel % 3)];
+    let expected_typ = match expected_typ_sel % 3 {
+        0 => None,
+        1 => Some("at+jwt"),
+        _ => Some("JWT"),
+    };
     let clamp = |in_bounds: bool, raw: u64, cap: u64| if in_bounds { raw % (cap + 1) } else { raw };
     let leeway_secs = clamp(
         leeway_in_bounds,
@@ -369,9 +375,10 @@ pub(super) fn fuzz_structured_paseto(
     ) else {
         return;
     };
-    let (opened_pt, opened_footer) =
-        tokens::open_paseto_v4_local(paseto_key, sealed.as_str(), implicit_assertion)
-            .expect("sealed PASETO v4.local token must open with matching assertion");
+    let (opened_pt, opened_footer) = assert_ok(
+        tokens::open_paseto_v4_local(paseto_key, sealed.as_str(), implicit_assertion),
+        "sealed PASETO v4.local token must open with matching assertion",
+    );
     assert_eq!(opened_pt.as_slice(), plaintext);
     assert_eq!(opened_footer.as_slice(), footer);
     scratch.tampered_assertion.clear();
@@ -381,29 +388,33 @@ pub(super) fn fuzz_structured_paseto(
     scratch.tampered_assertion.push(0xFF);
     assert_eq!(
         tokens::open_paseto_v4_local(paseto_key, sealed.as_str(), &scratch.tampered_assertion)
-            .unwrap_err(),
-        tokens::PrimitiveError::PasetoDecryptionFailed
+            .err(),
+        Some(tokens::PrimitiveError::PasetoDecryptionFailed)
     );
 
     // العبث ببايتات `nonce` والنص المشفّر ووسم المصادقة والتذييل داخل رمز PASETO v4.local
     // مع إعادة استخدام مخازن TokenFuzzScratch لتحقيق صفر تخصيص إضافي في الحالة المستقرة.
     const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
-    let payload_and_footer = sealed
-        .as_str()
-        .strip_prefix(tokens::PASETO_V4_LOCAL_HEADER)
-        .expect("sealed PASETO v4.local token must start with v4.local.");
+    let payload_and_footer = assert_some(
+        sealed.as_str().strip_prefix(tokens::PASETO_V4_LOCAL_HEADER),
+        "sealed PASETO v4.local token must start with v4.local.",
+    );
     let (body_b64, footer_b64) = match payload_and_footer.split_once('.') {
         Some((body_part, footer_part)) => (body_part, Some(footer_part)),
         None => (payload_and_footer, None),
     };
     let expected_body_len =
         tokens::PASETO_V4_LOCAL_NONCE_LEN + plaintext.len() + PASETO_V4_LOCAL_TAG_LEN;
-    let decoded_len = token_primitives::base64url_decoded_len_validated(body_b64)
-        .expect("sealed PASETO v4.local body must have valid base64url length");
+    let decoded_len = assert_ok(
+        token_primitives::base64url_decoded_len_validated(body_b64),
+        "sealed PASETO v4.local body must have valid base64url length",
+    );
     assert_eq!(decoded_len, expected_body_len);
     scratch.paseto_body.resize(decoded_len, 0);
-    let decoded_body = token_primitives::base64url_decode_into(body_b64, &mut scratch.paseto_body)
-        .expect("sealed PASETO v4.local body must decode as base64url");
+    let decoded_body = assert_ok(
+        token_primitives::base64url_decode_into(body_b64, &mut scratch.paseto_body),
+        "sealed PASETO v4.local body must decode as base64url",
+    );
     assert_eq!(decoded_body.len(), expected_body_len);
 
     let mut_sel = unstructured.arbitrary::<u8>().unwrap_or(0) % 4;
@@ -441,7 +452,9 @@ pub(super) fn fuzz_structured_paseto(
         if !footer.is_empty() {
             scratch.paseto_footer.extend_from_slice(footer);
             let fpos = mut_idx % scratch.paseto_footer.len();
-            scratch.paseto_footer[fpos] ^= 0x01;
+            if let Some(byte) = scratch.paseto_footer.get_mut(fpos) {
+                *byte ^= 0x01;
+            }
         } else {
             scratch.paseto_footer.extend_from_slice(b"injected-footer");
         }
@@ -470,12 +483,17 @@ pub(super) fn fuzz_pae_and_revocation(data: &[u8]) {
             *slot = piece;
             actual_count += 1;
         }
-        let pieces = &pieces[..actual_count];
-        let encoded =
-            tokens::pae_encode(pieces).expect("bounded PAE pieces cannot overflow encoded length");
+        let pieces = pieces.get(..actual_count).unwrap_or(&[]);
+        let encoded = assert_ok(
+            tokens::pae_encode(pieces),
+            "bounded PAE pieces cannot overflow encoded length",
+        );
         let expected_len: usize = 8 + pieces.iter().map(|piece| 8 + piece.len()).sum::<usize>();
         assert_eq!(encoded.len(), expected_len);
-        assert_eq!(&encoded[..8], &(pieces.len() as u64).to_le_bytes());
+        assert_eq!(
+            encoded.get(..8),
+            Some((pieces.len() as u64).to_le_bytes().as_slice())
+        );
     }
 
     // 4) اختبار حساب لحظة الاحتفاظ بإلغاء JWT وحدود هامش الساعة المشبع.

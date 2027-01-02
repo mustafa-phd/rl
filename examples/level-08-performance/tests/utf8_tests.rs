@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_08_performance::utf8::*;
 
 fn assert_matches_std_utf8(input: &[u8]) {

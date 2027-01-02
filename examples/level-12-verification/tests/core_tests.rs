@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_12_verification::*;
 use proptest::prelude::*;
 

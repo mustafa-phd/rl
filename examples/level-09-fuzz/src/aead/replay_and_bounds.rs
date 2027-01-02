@@ -1,5 +1,6 @@
 //! مساعدات اختبار حدود `AeadOpener::open_bounded` ونافذة منع الإعادة (`ReplayWindow`).
 
+use crate::{assert_ok, assert_some};
 use level_09_crypto_pqc::aead;
 
 pub(super) fn new_sealer_opener(
@@ -23,9 +24,10 @@ pub(super) fn fuzz_aead_open_bounded(
     let (bounded_sealer, mut bounded_opener) = new_sealer_opener(key_bytes, static_iv);
     bounded_ct.clear();
     bounded_ct.extend_from_slice(plaintext);
-    let (sample_seq, _step) = bounded_sealer
-        .seal_in_place(aad, bounded_ct)
-        .expect("fresh sealer must seal sample frame");
+    let (sample_seq, _step) = assert_ok(
+        bounded_sealer.seal_in_place(aad, bounded_ct),
+        "fresh sealer must seal sample frame",
+    );
     assert_eq!(
         bounded_opener
             .open_bounded(
@@ -34,26 +36,27 @@ pub(super) fn fuzz_aead_open_bounded(
                 &[0u8; aead::AES_GCM_TAG_LEN - 1],
                 plaintext.len()
             )
-            .unwrap_err(),
-        aead::AeadError::CiphertextTooShort {
+            .err(),
+        Some(aead::AeadError::CiphertextTooShort {
             ciphertext_len: aead::AES_GCM_TAG_LEN - 1,
             min_ciphertext_len: aead::AES_GCM_TAG_LEN,
-        }
+        })
     );
     if let Some(smaller) = plaintext.len().checked_sub(1) {
         assert_eq!(
             bounded_opener
                 .open_bounded(sample_seq, aad, bounded_ct, smaller)
-                .unwrap_err(),
-            aead::AeadError::CiphertextTooLarge {
+                .err(),
+            Some(aead::AeadError::CiphertextTooLarge {
                 ciphertext_len: bounded_ct.len(),
                 max_ciphertext_len: smaller.saturating_add(aead::AES_GCM_TAG_LEN),
-            }
+            })
         );
     }
-    let opened_max = bounded_opener
-        .open_bounded(sample_seq, aad, bounded_ct, usize::MAX)
-        .expect("open_bounded with usize::MAX must saturate without overflow");
+    let opened_max = assert_ok(
+        bounded_opener.open_bounded(sample_seq, aad, bounded_ct, usize::MAX),
+        "open_bounded with usize::MAX must saturate without overflow",
+    );
     assert_eq!(opened_max.as_slice(), plaintext);
 }
 
@@ -65,36 +68,43 @@ pub(super) fn fuzz_aead_replay_window(key_bytes: [u8; 32], static_iv: [u8; 12], 
     let mut frame_buf = aead::SecretStackBuf::<FRAME_CT_LEN>::new();
     for (idx, dst) in sealed_frames.iter_mut().enumerate() {
         frame_buf.clear();
-        frame_buf
-            .try_extend_from_slice(&(idx as u64).to_le_bytes())
-            .expect("8-byte payload fits in 24-byte stack buffer");
-        let (seq, step) = win_sealer
-            .seal_in_place(aad, &mut frame_buf)
-            .expect("sealing 70 frames must succeed");
-        win_sealer = step
-            .into_active()
-            .expect("sealing 70 frames under default limit must remain Active");
+        assert_ok(
+            frame_buf.try_extend_from_slice(&(idx as u64).to_le_bytes()),
+            "8-byte payload fits in 24-byte stack buffer",
+        );
+        let (seq, step) = assert_ok(
+            win_sealer.seal_in_place(aad, &mut frame_buf),
+            "sealing 70 frames must succeed",
+        );
+        win_sealer = assert_ok(
+            step.into_active(),
+            "sealing 70 frames under default limit must remain Active",
+        );
         assert_eq!(seq, idx as u64);
         dst.copy_from_slice(frame_buf.as_bytes());
     }
     let assert_open_ok =
         |opener: &mut aead::AeadOpener, buf: &mut aead::SecretStackBuf<FRAME_CT_LEN>, i: usize| {
             buf.clear();
-            buf.try_extend_from_slice(&sealed_frames[i])
-                .expect("24-byte ciphertext fits in stack buffer");
-            opener
-                .open_in_place(i as u64, aad, buf)
-                .expect("frame must open");
+            let frame = assert_some(sealed_frames.get(i), "frame index in bounds");
+            assert_ok(
+                buf.try_extend_from_slice(frame),
+                "24-byte ciphertext fits in stack buffer",
+            );
+            assert_ok(opener.open_in_place(i as u64, aad, buf), "frame must open");
             assert_eq!(buf.as_bytes(), &(i as u64).to_le_bytes());
         };
     let assert_replay =
         |opener: &mut aead::AeadOpener, buf: &mut aead::SecretStackBuf<FRAME_CT_LEN>, i: usize| {
             buf.clear();
-            buf.try_extend_from_slice(&sealed_frames[i])
-                .expect("24-byte ciphertext fits in stack buffer");
+            let frame = assert_some(sealed_frames.get(i), "frame index in bounds");
+            assert_ok(
+                buf.try_extend_from_slice(frame),
+                "24-byte ciphertext fits in stack buffer",
+            );
             assert_eq!(
-                opener.open_in_place(i as u64, aad, buf).unwrap_err(),
-                aead::AeadError::ReplayDetected
+                opener.open_in_place(i as u64, aad, buf),
+                Err(aead::AeadError::ReplayDetected)
             );
         };
     // استلام الإطار 0 ثم القفز إلى 5 ثم الاستلام المتأخر لـ 2 داخل النافذة ورفض إعادته

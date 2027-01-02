@@ -174,10 +174,12 @@ pub(crate) fn validate_disjoint_page_intervals(
 ) -> Result<(), PageIntervalError> {
     intervals.sort_unstable();
     for pair in intervals.windows(2) {
-        if pair[1].page_start < pair[0].page_end {
+        if let [first, second] = pair
+            && second.page_start < first.page_end
+        {
             return Err(PageIntervalError::Overlap {
-                first_index: pair[0].index.min(pair[1].index),
-                second_index: pair[0].index.max(pair[1].index),
+                first_index: first.index.min(second.index),
+                second_index: first.index.max(second.index),
             });
         }
     }

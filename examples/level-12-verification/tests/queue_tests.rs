@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_12_verification::queue::*;
 use proptest::prelude::*;
 use std::collections::VecDeque;

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! اختبارات التوافق الموحّدة لمرشّح `Seccomp` واحتواء مسارات `Landlock` عبر `rl-test-utils`.
 
 rl_test_utils::define_level10_sandbox_conformance_tests!(

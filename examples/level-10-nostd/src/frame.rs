@@ -121,12 +121,13 @@ pub fn compute_xor_tag(payload: &[u8]) -> u8 {
 impl<'a> SecureFrame<'a, Unverified> {
     /// يحلّل إطارًا خامًا بصيغة `[suite: u16 BE][seq: u32 BE][payload: >=1B]` دون نسخ أو `panic!`.
     pub fn parse(raw: &'a [u8]) -> Result<Self, KernelErr> {
-        let (hdr, rest) = raw.split_at_checked(6).ok_or(KernelErr::Truncated)?;
-        let suite_id = u16::from_be_bytes([hdr[0], hdr[1]]);
+        let (&[s0, s1, q0, q1, q2, q3], rest) =
+            raw.split_first_chunk::<6>().ok_or(KernelErr::Truncated)?;
+        let suite_id = u16::from_be_bytes([s0, s1]);
         if suite_id != HYBRID_PQC_SUITE_ID {
             return Err(KernelErr::UnsupportedSuite);
         }
-        let seq = u32::from_be_bytes([hdr[2], hdr[3], hdr[4], hdr[5]]);
+        let seq = u32::from_be_bytes([q0, q1, q2, q3]);
         if rest.is_empty() {
             return Err(KernelErr::Truncated);
         }

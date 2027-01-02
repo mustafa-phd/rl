@@ -3,7 +3,7 @@
 use super::TokenFuzzBranchCoverage;
 use super::jws_paseto::{PINNED_KID, assert_jws_roundtrip};
 use super::scratch::{TokenFuzzScratch, encode_base64url_into_buf, set_str, take_bounded_str_into};
-use crate::take_bounded_bytes;
+use crate::{assert_ok, take_bounded_bytes};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 use std::borrow::Cow;
@@ -22,44 +22,50 @@ fn assert_sign_jwt_hs256_variants(
         pinned_kid: Option<&'a str>,
         base_now: u64,
     ) -> tokens::JwtValidationPolicy<'a> {
-        let built_policy = tokens::JwtValidationPolicy::try_strict(
-            policy.expected_iss(),
-            policy.expected_aud(),
-            expected_typ,
-            base_now,
-            30,
-            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-        )
-        .expect("validated policy inputs must succeed");
+        let built_policy = assert_ok(
+            tokens::JwtValidationPolicy::try_strict(
+                policy.expected_iss(),
+                policy.expected_aud(),
+                expected_typ,
+                base_now,
+                30,
+                tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            ),
+            "validated policy inputs must succeed",
+        );
         match pinned_kid {
-            Some(kid) => built_policy
-                .try_with_pinned_kid(kid)
-                .expect("validated kid must succeed"),
+            Some(kid) => assert_ok(
+                built_policy.try_with_pinned_kid(kid),
+                "validated kid must succeed",
+            ),
             None => built_policy,
         }
     }
 
     let sign_jws_res = tokens::sign_jwt_hs256(sign_key, Some(kid_str), Some("JWT"), claims);
     if token_primitives::validate_safe_kid(kid_str).is_ok() {
-        let signed = sign_jws_res.expect("sign_jwt_hs256 must succeed for valid kid");
+        let signed = assert_ok(sign_jws_res, "sign_jwt_hs256 must succeed for valid kid");
         let jwt_policy = make_policy(policy, Some("JWT"), Some(kid_str), base_now);
         assert_jws_roundtrip(signed.as_str(), sign_key, &jwt_policy, Some("JWT"), claims);
     } else {
-        assert_eq!(sign_jws_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        assert_eq!(sign_jws_res.err(), Some(tokens::JwtError::UnsafeKid));
     }
 
     let opt_typ_valid =
         opt_typ.is_none_or(|typ| token_primitives::jwt::normalize_jwt_typ(typ).is_some());
     let sign_with_typ_res = tokens::sign_jwt_hs256(sign_key, Some(kid_str), opt_typ, claims);
     if token_primitives::validate_safe_kid(kid_str).is_err() {
-        assert_eq!(sign_with_typ_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        assert_eq!(sign_with_typ_res.err(), Some(tokens::JwtError::UnsafeKid));
     } else if !opt_typ_valid {
         assert!(matches!(
-            sign_with_typ_res.unwrap_err(),
-            tokens::JwtError::InvalidTokenType { .. }
+            sign_with_typ_res,
+            Err(tokens::JwtError::InvalidTokenType { .. })
         ));
     } else {
-        let signed = sign_with_typ_res.expect("sign_jwt_hs256 must succeed for valid kid and typ");
+        let signed = assert_ok(
+            sign_with_typ_res,
+            "sign_jwt_hs256 must succeed for valid kid and typ",
+        );
         let typ_policy = make_policy(policy, opt_typ, Some(kid_str), base_now);
         assert_jws_roundtrip(signed.as_str(), sign_key, &typ_policy, opt_typ, claims);
     }
@@ -153,19 +159,22 @@ pub(super) fn fuzz_jws_signing_roundtrip(
     };
 
     let make_policy = |expected_typ, pinned_kid| {
-        let built_policy = tokens::JwtValidationPolicy::try_strict(
-            policy.expected_iss(),
-            policy.expected_aud(),
-            expected_typ,
-            base_now,
-            30,
-            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-        )
-        .expect("validated policy inputs must succeed");
+        let built_policy = assert_ok(
+            tokens::JwtValidationPolicy::try_strict(
+                policy.expected_iss(),
+                policy.expected_aud(),
+                expected_typ,
+                base_now,
+                30,
+                tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            ),
+            "validated policy inputs must succeed",
+        );
         match pinned_kid {
-            Some(kid) => built_policy
-                .try_with_pinned_kid(kid)
-                .expect("validated kid must succeed"),
+            Some(kid) => assert_ok(
+                built_policy.try_with_pinned_kid(kid),
+                "validated kid must succeed",
+            ),
             None => built_policy,
         }
     };
@@ -179,14 +188,17 @@ pub(super) fn fuzz_jws_signing_roundtrip(
         opt_typ.is_none_or(|typ| token_primitives::jwt::normalize_jwt_typ(typ).is_some());
     let sign_jwt_res = tokens::sign_jwt_hs256(&sign_key, opt_kid, opt_typ, claims);
     if !opt_kid_valid {
-        assert_eq!(sign_jwt_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        assert_eq!(sign_jwt_res.err(), Some(tokens::JwtError::UnsafeKid));
     } else if !opt_typ_valid {
         assert!(matches!(
-            sign_jwt_res.unwrap_err(),
-            tokens::JwtError::InvalidTokenType { .. }
+            sign_jwt_res,
+            Err(tokens::JwtError::InvalidTokenType { .. })
         ));
     } else {
-        let signed_jwt = sign_jwt_res.expect("sign_jwt_hs256 must succeed for valid kid and typ");
+        let signed_jwt = assert_ok(
+            sign_jwt_res,
+            "sign_jwt_hs256 must succeed for valid kid and typ",
+        );
         let roundtrip_policy = make_policy(opt_typ, opt_kid);
         assert_jws_roundtrip(
             signed_jwt.as_str(),
@@ -198,26 +210,31 @@ pub(super) fn fuzz_jws_signing_roundtrip(
 
         let mut safe_header = tokens::SafeJwtHeader::hs256();
         if let Some(kid) = opt_kid {
-            safe_header = safe_header
-                .with_kid(kid)
-                .expect("validated kid must be accepted by SafeJwtHeader::with_kid");
+            safe_header = assert_ok(
+                safe_header.with_kid(kid),
+                "validated kid must be accepted by SafeJwtHeader::with_kid",
+            );
         }
         if let Some(typ) = opt_typ {
-            safe_header = safe_header
-                .with_typ(typ)
-                .expect("validated typ must be accepted by SafeJwtHeader::with_typ");
+            safe_header = assert_ok(
+                safe_header.with_typ(typ),
+                "validated typ must be accepted by SafeJwtHeader::with_typ",
+            );
         }
-        let compact =
+        let compact = assert_ok(
             token_primitives::sign_jws_compact::<32, _, _>(&safe_header, claims, |input| {
                 let mut tag = [0u8; 32];
                 tag.copy_from_slice(tokens::compute_hs256_mac(&sign_key, input).as_slice());
                 tag
-            })
-            .expect("sign_jws_compact must succeed for SafeJwtHeader");
+            }),
+            "sign_jws_compact must succeed for SafeJwtHeader",
+        );
         assert_eq!(compact.as_str(), signed_jwt.as_str());
         assert_eq!(
-            tokens::verify_jwt_hs256(compact.as_str(), &sign_key, &roundtrip_policy)
-                .expect("verify_jwt_hs256 must accept sign_jws_compact token"),
+            assert_ok(
+                tokens::verify_jwt_hs256(compact.as_str(), &sign_key, &roundtrip_policy),
+                "verify_jwt_hs256 must accept sign_jws_compact token"
+            ),
             *claims
         );
     }
@@ -300,14 +317,16 @@ fn fuzz_forged_jwt_header(
             if crit_vec.is_empty() {
                 crit_vec.push(String::new());
             }
-            set_str(
-                &mut crit_vec[0],
-                if extra.is_empty() {
-                    "exp"
-                } else {
-                    extra.as_str()
-                },
-            );
+            if let Some(first) = crit_vec.first_mut() {
+                set_str(
+                    first,
+                    if extra.is_empty() {
+                        "exp"
+                    } else {
+                        extra.as_str()
+                    },
+                );
+            }
             &*hdr
         }
         4 => {
@@ -326,17 +345,21 @@ fn fuzz_forged_jwt_header(
         }
     };
 
-    let strict_policy = tokens::JwtValidationPolicy::try_strict(
-        policy.expected_iss(),
-        policy.expected_aud(),
-        Some("JWT"),
-        base_now,
-        30,
-        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    )
-    .expect("fixed strict policy must be valid")
-    .try_with_pinned_kid(PINNED_KID)
-    .expect("fixed pinned kid must be valid");
+    let base_strict = assert_ok(
+        tokens::JwtValidationPolicy::try_strict(
+            policy.expected_iss(),
+            policy.expected_aud(),
+            Some("JWT"),
+            base_now,
+            30,
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        ),
+        "fixed strict policy must be valid",
+    );
+    let strict_policy = assert_ok(
+        base_strict.try_with_pinned_kid(PINNED_KID),
+        "fixed pinned kid must be valid",
+    );
 
     if let Ok(forged_token) =
         token_primitives::sign_jwt_hs256_with_unvalidated_header(sign_key, forged_header, claims)
@@ -368,14 +391,18 @@ pub(super) fn fuzz_encoding_and_safe_header(
     // 2) hex_decode_fixed على النص الخام (بصفر تخصيصات)
     if let Some(decoded16) = token_primitives::hex_decode_fixed::<16>(text) {
         let mut buf = [0u8; 32];
-        let reencoded = token_primitives::hex_encode_into(&decoded16, &mut buf)
-            .expect("32-byte buffer must fit 16-byte lowercase hex");
+        let reencoded = assert_ok(
+            token_primitives::hex_encode_into(&decoded16, &mut buf),
+            "32-byte buffer must fit 16-byte lowercase hex",
+        );
         assert!(reencoded.eq_ignore_ascii_case(text));
     }
     if let Some(decoded32) = token_primitives::hex_decode_fixed::<32>(text) {
         let mut buf = [0u8; 64];
-        let reencoded = token_primitives::hex_encode_into(&decoded32, &mut buf)
-            .expect("64-byte buffer must fit 32-byte lowercase hex");
+        let reencoded = assert_ok(
+            token_primitives::hex_encode_into(&decoded32, &mut buf),
+            "64-byte buffer must fit 32-byte lowercase hex",
+        );
         assert!(reencoded.eq_ignore_ascii_case(text));
     }
 
@@ -383,15 +410,19 @@ pub(super) fn fuzz_encoding_and_safe_header(
     let mut unstructured = Unstructured::new(data);
     if let Ok(raw_bytes) = take_bounded_bytes(&mut unstructured, 64) {
         let mut hex_dst = [0u8; 128];
-        let encoded = token_primitives::hex_encode_into(raw_bytes, &mut hex_dst)
-            .expect("128-byte stack buffer must fit up to 64 encoded bytes");
+        let encoded = assert_ok(
+            token_primitives::hex_encode_into(raw_bytes, &mut hex_dst),
+            "128-byte stack buffer must fit up to 64 encoded bytes",
+        );
         assert_eq!(encoded.len(), raw_bytes.len() * 2);
         if !raw_bytes.is_empty() {
             let mut short_dst = [0u8; 127];
-            assert_eq!(
-                token_primitives::hex_encode_into(raw_bytes, &mut short_dst[..encoded.len() - 1]),
-                Err(tokens::PrimitiveError::MalformedToken)
-            );
+            if let Some(short) = short_dst.get_mut(..encoded.len() - 1) {
+                assert_eq!(
+                    token_primitives::hex_encode_into(raw_bytes, short),
+                    Err(tokens::PrimitiveError::MalformedToken)
+                );
+            }
         }
         if raw_bytes.len() == 16 {
             assert_eq!(
@@ -442,24 +473,28 @@ fn fuzz_safe_header_borrowed_validation(
     take_bounded_str_into(&mut u_hdr, 32, &mut scratch.enc_typ);
     take_bounded_str_into(&mut u_hdr, 64, &mut scratch.enc_kid);
 
-    let hs256_typ_hdr = tokens::JwtHeaderRef::try_new(
-        Cow::Borrowed("HS256"),
-        Some(Cow::Borrowed(scratch.enc_typ.as_str())),
-        None,
-        None,
-        None,
-        None,
-    )
-    .expect("non-empty HS256 header");
-    let eddsa_typ_hdr = tokens::JwtHeaderRef::try_new(
-        Cow::Borrowed("EdDSA"),
-        Some(Cow::Borrowed(scratch.enc_typ.as_str())),
-        None,
-        None,
-        None,
-        None,
-    )
-    .expect("non-empty EdDSA header");
+    let hs256_typ_hdr = assert_ok(
+        tokens::JwtHeaderRef::try_new(
+            Cow::Borrowed("HS256"),
+            Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+            None,
+            None,
+            None,
+            None,
+        ),
+        "non-empty HS256 header",
+    );
+    let eddsa_typ_hdr = assert_ok(
+        tokens::JwtHeaderRef::try_new(
+            Cow::Borrowed("EdDSA"),
+            Some(Cow::Borrowed(scratch.enc_typ.as_str())),
+            None,
+            None,
+            None,
+            None,
+        ),
+        "non-empty EdDSA header",
+    );
     let typ_res = tokens::SafeJwtHeader::validate_ref(&hs256_typ_hdr);
     let eddsa_typ_res = tokens::SafeJwtHeader::validate_ref(&eddsa_typ_hdr);
     if token_primitives::jwt::normalize_jwt_typ(&scratch.enc_typ).is_some() {
@@ -467,41 +502,45 @@ fn fuzz_safe_header_borrowed_validation(
         assert_eq!(eddsa_typ_res, Ok("EdDSA"));
     } else {
         assert!(matches!(
-            typ_res.unwrap_err(),
-            tokens::JwtError::InvalidTokenType { .. }
+            typ_res,
+            Err(tokens::JwtError::InvalidTokenType { .. })
         ));
         assert!(matches!(
-            eddsa_typ_res.unwrap_err(),
-            tokens::JwtError::InvalidTokenType { .. }
+            eddsa_typ_res,
+            Err(tokens::JwtError::InvalidTokenType { .. })
         ));
     }
 
-    let hs256_kid_hdr = tokens::JwtHeaderRef::try_new(
-        Cow::Borrowed("HS256"),
-        None,
-        Some(Cow::Borrowed(scratch.enc_kid.as_str())),
-        None,
-        None,
-        None,
-    )
-    .expect("non-empty HS256 header");
-    let eddsa_kid_hdr = tokens::JwtHeaderRef::try_new(
-        Cow::Borrowed("EdDSA"),
-        None,
-        Some(Cow::Borrowed(scratch.enc_kid.as_str())),
-        None,
-        None,
-        None,
-    )
-    .expect("non-empty EdDSA header");
+    let hs256_kid_hdr = assert_ok(
+        tokens::JwtHeaderRef::try_new(
+            Cow::Borrowed("HS256"),
+            None,
+            Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+            None,
+            None,
+            None,
+        ),
+        "non-empty HS256 header",
+    );
+    let eddsa_kid_hdr = assert_ok(
+        tokens::JwtHeaderRef::try_new(
+            Cow::Borrowed("EdDSA"),
+            None,
+            Some(Cow::Borrowed(scratch.enc_kid.as_str())),
+            None,
+            None,
+            None,
+        ),
+        "non-empty EdDSA header",
+    );
     let kid_res = tokens::SafeJwtHeader::validate_ref(&hs256_kid_hdr);
     let eddsa_kid_res = tokens::SafeJwtHeader::validate_ref(&eddsa_kid_hdr);
     if token_primitives::validate_safe_kid(&scratch.enc_kid).is_ok() {
         assert_eq!(kid_res, Ok("HS256"));
         assert_eq!(eddsa_kid_res, Ok("EdDSA"));
     } else {
-        assert_eq!(kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
-        assert_eq!(eddsa_kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        assert_eq!(kid_res, Err(tokens::JwtError::UnsafeKid));
+        assert_eq!(eddsa_kid_res, Err(tokens::JwtError::UnsafeKid));
     }
 
     match alg_sel % 5 {

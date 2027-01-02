@@ -101,7 +101,7 @@ fn tape_sink<'a>(
             Token {
                 kind,
                 pos,
-                slice: &buf[start..start + len],
+                slice: buf.get(start..start + len).unwrap_or_default(),
             }
         },
     )
@@ -168,12 +168,25 @@ fn structural_kind(byte: u8) -> Option<TokenKind> {
 /// جدول بحث ثابت (`256 B`) لتحويل أي بايت هيكلي إلى `Option<TokenKind>` مع إعادة تحقق دفاعي في المرحلة 2.
 const STRUCT_KIND_LUT: [Option<TokenKind>; 256] = {
     let mut lut = [None; 256];
-    lut[b'{' as usize] = Some(TokenKind::LBrace);
-    lut[b'}' as usize] = Some(TokenKind::RBrace);
-    lut[b'[' as usize] = Some(TokenKind::LBracket);
-    lut[b']' as usize] = Some(TokenKind::RBracket);
-    lut[b':' as usize] = Some(TokenKind::Colon);
-    lut[b',' as usize] = Some(TokenKind::Comma);
+    let mut idx = 0usize;
+    while idx < 256 {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "const LUT initialization with idx < 256"
+        )]
+        {
+            lut[idx] = match idx as u8 {
+                b'{' => Some(TokenKind::LBrace),
+                b'}' => Some(TokenKind::RBrace),
+                b'[' => Some(TokenKind::LBracket),
+                b']' => Some(TokenKind::RBracket),
+                b':' => Some(TokenKind::Colon),
+                b',' => Some(TokenKind::Comma),
+                _ => None,
+            };
+        }
+        idx += 1;
+    }
     lut
 };
 
@@ -284,7 +297,9 @@ impl<'a, S: crate::SpanSink<TokenKind>> SwarState<'a, S> {
             let bit = combined.trailing_zeros() as usize;
             combined &= combined - 1;
             let pos = base + bit;
-            let byte = input[pos];
+            let Some(&byte) = input.get(pos) else {
+                continue;
+            };
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
                     self.out
@@ -324,7 +339,9 @@ fn scan_swar_sink<S: crate::SpanSink<TokenKind>>(
     // معالجة البايتات المتبقية (الذيل < 8 بايت) دون نسخ المدخل الأصلي أو تجاوز الحدود
     if !remainder.is_empty() {
         let mut tail = [0u8; 8];
-        tail[..remainder.len()].copy_from_slice(remainder);
+        if let Some(dst) = tail.get_mut(..remainder.len()) {
+            dst.copy_from_slice(remainder);
+        }
         let valid_mask = (1u8 << remainder.len()) - 1;
         state.process_word(
             u64::from_le_bytes(tail),
@@ -397,7 +414,9 @@ impl<'a, S: crate::SpanSink<TokenKind>> BlockState64<'a, S> {
             let bit = combined.trailing_zeros() as usize;
             combined &= combined - 1;
             let pos = base + bit;
-            let byte = input[pos];
+            let Some(&byte) = input.get(pos) else {
+                continue;
+            };
             if byte == b'"' {
                 if let Some(start) = self.open_quote.take() {
                     self.out
@@ -405,7 +424,7 @@ impl<'a, S: crate::SpanSink<TokenKind>> BlockState64<'a, S> {
                 } else {
                     self.open_quote = Some(pos);
                 }
-            } else if let Some(kind) = STRUCT_KIND_LUT[byte as usize] {
+            } else if let Some(kind) = STRUCT_KIND_LUT.get(byte as usize).copied().flatten() {
                 self.out.push_span(kind, pos, 1);
             }
         }

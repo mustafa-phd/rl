@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 //! Zero-allocation error-path tests for Level 20 bounded cloud primitives.

@@ -149,10 +149,8 @@ pub fn encode_frame(version: u8, flags: u8, payload: &[u8]) -> Result<Vec<u8>, P
 
 /// يحلّل سجل TLV (`[tag: u8][len: u8][value: len bytes]`) بأمان صفري النسخ.
 pub fn parse_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-    let (hdr, rest) = input.split_at_checked(2)?;
-    let tag = hdr[0];
-    let len = usize::from(hdr[1]);
-    let (value, tail) = rest.split_at_checked(len)?;
+    let (&[tag, len_byte], rest) = input.split_first_chunk::<2>()?;
+    let (value, tail) = rest.split_at_checked(usize::from(len_byte))?;
     Some((tag, value, tail))
 }
 
@@ -180,7 +178,11 @@ fn read_bounded_frame_inner(
     buf.reserve(frame_len);
     buf.extend_from_slice(&raw_hdr);
     buf.resize(frame_len, 0);
-    if let Err(err) = read_exact(&mut buf[HEADER_LEN..]) {
+    let Some(payload_dst) = buf.get_mut(HEADER_LEN..) else {
+        buf.clear();
+        return Err(io::Error::from(ErrorKind::InvalidData));
+    };
+    if let Err(err) = read_exact(payload_dst) {
         buf.clear();
         return Err(err);
     }
@@ -223,7 +225,10 @@ fn read_exact_until_deadline<R: Read>(
                 return Err(io::Error::from(ErrorKind::UnexpectedEof));
             }
             Ok(n) => {
-                dst = &mut dst[n..];
+                let Some((_, rest)) = dst.split_at_mut_checked(n) else {
+                    return Err(io::Error::from(ErrorKind::InvalidData));
+                };
+                dst = rest;
                 if !dst.is_empty() && Instant::now() >= deadline {
                     return Err(io::Error::from(ErrorKind::TimedOut));
                 }
@@ -509,9 +514,13 @@ impl FrameDecoder {
                     }
                     let start = self.read_pos;
                     let end = start + len;
+                    if end > self.buf.len() {
+                        self.poison();
+                        return Err(DecodeError::Truncated);
+                    }
                     self.read_pos = end;
                     self.state = DecoderState::ReadingHeader;
-                    let payload = &self.buf[start..end];
+                    let payload = self.buf.get(start..end).ok_or(DecodeError::Truncated)?;
                     return Ok(Some(Frame {
                         version,
                         flags,

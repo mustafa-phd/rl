@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::future::Future;
 use std::mem::size_of;
 use std::sync::Arc;

@@ -89,9 +89,15 @@ struct Utf8State {
 impl Utf8State {
     #[inline]
     fn check_byte(&mut self, curr: u8) {
-        let b1h = BYTE_1_HIGH[(self.prev1 >> 4) as usize];
-        let b1l = BYTE_1_LOW[(self.prev1 & 0x0F) as usize];
-        let b2h = BYTE_2_HIGH[(curr >> 4) as usize];
+        let b1h = BYTE_1_HIGH
+            .get((self.prev1 >> 4) as usize)
+            .copied()
+            .unwrap_or(0);
+        let b1l = BYTE_1_LOW
+            .get((self.prev1 & 0x0F) as usize)
+            .copied()
+            .unwrap_or(0);
+        let b2h = BYTE_2_HIGH.get((curr >> 4) as usize).copied().unwrap_or(0);
         let is_third_or_fourth = u8::from(self.prev2 >= 0xE0 || self.prev3 >= 0xF0) << 7;
         self.error |= (b1h & b1l & b2h) ^ is_third_or_fourth;
 
@@ -112,17 +118,23 @@ impl Utf8State {
             if self.is_incomplete() {
                 self.error |= TOO_SHORT;
             }
-            if let Some(&last) = block.last() {
-                let len = block.len();
-                self.prev3 = if len >= 3 {
-                    block[len - 3]
-                } else if len == 2 {
-                    self.prev1
-                } else {
-                    self.prev2
-                };
-                self.prev2 = if len >= 2 { block[len - 2] } else { self.prev1 };
-                self.prev1 = last;
+            match block {
+                [.., a, b, c] => {
+                    self.prev3 = *a;
+                    self.prev2 = *b;
+                    self.prev1 = *c;
+                }
+                [b, c] => {
+                    self.prev3 = self.prev1;
+                    self.prev2 = *b;
+                    self.prev1 = *c;
+                }
+                [c] => {
+                    self.prev3 = self.prev2;
+                    self.prev2 = self.prev1;
+                    self.prev1 = *c;
+                }
+                [] => {}
             }
             return;
         }
@@ -146,13 +158,10 @@ impl Utf8State {
     #[inline]
     fn finish_from_tail(last_chunk: Option<&[u8]>, remainder: &[u8]) -> bool {
         let mut tail_state = Self::default();
-        if let Some(last) = last_chunk
-            && last.len() >= 3
-        {
-            let len = last.len();
-            tail_state.prev3 = last[len - 3];
-            tail_state.prev2 = last[len - 2];
-            tail_state.prev1 = last[len - 1];
+        if let Some([.., a, b, c]) = last_chunk {
+            tail_state.prev3 = *a;
+            tail_state.prev2 = *b;
+            tail_state.prev1 = *c;
         }
         if !remainder.is_empty() {
             tail_state.check_block_portable(remainder);

@@ -1,6 +1,6 @@
 //! أهداف الاختبار العشوائي للتشفير ما بعد الكمّي (`ML-KEM-768`، `HKDF-SHA256`، و`ML-DSA-65`).
 
-use crate::take_bounded_bytes;
+use crate::{assert_ok, take_bounded_bytes};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::{aead, pqc};
 use std::sync::OnceLock;
@@ -46,10 +46,10 @@ fn build_valid_kem_ciphertext(
         valid_kem_ct.copy_from_slice(kem_ciphertext);
     } else {
         for (idx, dst) in valid_kem_ct.iter_mut().enumerate() {
-            *dst = kem_ciphertext
-                .get(idx)
-                .copied()
-                .unwrap_or_else(|| classical_shared_raw[idx % 32] ^ pqc_shared_raw[(idx + 7) % 32]);
+            *dst = kem_ciphertext.get(idx).copied().unwrap_or_else(|| {
+                classical_shared_raw.get(idx % 32).copied().unwrap_or(0)
+                    ^ pqc_shared_raw.get((idx + 7) % 32).copied().unwrap_or(0)
+            });
         }
     }
     valid_kem_ct
@@ -63,8 +63,10 @@ fn parse_x25519_or_fallback<'a>(
         Ok(pk) => pk,
         Err(err) => {
             assert_eq!(err, pqc::PqcError::InvalidX25519PublicKey);
-            assert_x25519_32_parity(fallback)
-                .expect("non-low-order fallback X25519 key must be accepted")
+            assert_ok(
+                assert_x25519_32_parity(fallback),
+                "non-low-order fallback X25519 key must be accepted",
+            )
         }
     }
 }
@@ -97,9 +99,13 @@ fn fuzz_shared_secret_boundary_mutator(
         2 => ([0u8; 32], [0u8; 32], true),
         _ => {
             let mut one_bit_a = [0u8; 32];
-            one_bit_a[bit_pos / 8] = 1u8 << (bit_pos % 8);
+            if let Some(byte) = one_bit_a.get_mut(bit_pos / 8) {
+                *byte = 1u8 << (bit_pos % 8);
+            }
             let mut one_bit_b = [0u8; 32];
-            one_bit_b[(255 - bit_pos) / 8] = 1u8 << ((255 - bit_pos) % 8);
+            if let Some(byte) = one_bit_b.get_mut((255 - bit_pos) / 8) {
+                *byte = 1u8 << ((255 - bit_pos) % 8);
+            }
             (one_bit_a, one_bit_b, false)
         }
     };
@@ -195,54 +201,61 @@ fn assert_hybrid_kdf_invariants(
         } => transcript_context.is_empty(),
     };
     if domain_label.is_empty() {
-        assert_eq!(
-            role_x25519_res.unwrap_err(),
-            pqc::PqcError::EmptyDomainLabel
-        );
-        assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+        assert_eq!(role_x25519_res.err(), Some(pqc::PqcError::EmptyDomainLabel));
+        assert_eq!(role_p256_res.err(), Some(pqc::PqcError::EmptyDomainLabel));
         return;
     }
     if info_empty {
         assert_eq!(
-            role_x25519_res.unwrap_err(),
-            pqc::PqcError::EmptyTranscriptContext
+            role_x25519_res.err(),
+            Some(pqc::PqcError::EmptyTranscriptContext)
         );
         assert_eq!(
-            role_p256_res.unwrap_err(),
-            pqc::PqcError::EmptyTranscriptContext
+            role_p256_res.err(),
+            Some(pqc::PqcError::EmptyTranscriptContext)
         );
         return;
     }
     if any_zero_secret {
         assert_eq!(
-            role_x25519_res.unwrap_err(),
-            pqc::PqcError::AllZeroSharedSecret
+            role_x25519_res.err(),
+            Some(pqc::PqcError::AllZeroSharedSecret)
         );
         assert_eq!(
-            role_p256_res.unwrap_err(),
-            pqc::PqcError::AllZeroSharedSecret
+            role_p256_res.err(),
+            Some(pqc::PqcError::AllZeroSharedSecret)
         );
         return;
     }
 
-    let kp1 = role_p256_res.expect("valid SecP256r1 role-pinned derivation must succeed");
-    let kp2 = pqc::derive_hybrid_session_key_with_roles(
-        classical_shared,
-        pqc_shared,
-        domain_label,
-        p256_binding,
-    )
-    .expect("repeated SecP256r1 role-pinned derivation must succeed");
+    let kp1 = assert_ok(
+        role_p256_res,
+        "valid SecP256r1 role-pinned derivation must succeed",
+    );
+    let kp2 = assert_ok(
+        pqc::derive_hybrid_session_key_with_roles(
+            classical_shared,
+            pqc_shared,
+            domain_label,
+            p256_binding,
+        ),
+        "repeated SecP256r1 role-pinned derivation must succeed",
+    );
     assert!(aead::constant_time_eq(kp1.as_bytes(), kp2.as_bytes()));
 
-    let kx1 = role_x25519_res.expect("valid X25519 role-pinned derivation must succeed");
-    let kx2 = pqc::derive_hybrid_session_key_with_roles(
-        classical_shared,
-        pqc_shared,
-        domain_label,
-        x25519_binding,
-    )
-    .expect("repeated X25519 role-pinned derivation must succeed");
+    let kx1 = assert_ok(
+        role_x25519_res,
+        "valid X25519 role-pinned derivation must succeed",
+    );
+    let kx2 = assert_ok(
+        pqc::derive_hybrid_session_key_with_roles(
+            classical_shared,
+            pqc_shared,
+            domain_label,
+            x25519_binding,
+        ),
+        "repeated X25519 role-pinned derivation must succeed",
+    );
     assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
     assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
     if let pqc::HybridKeyBinding::X25519MlKem768 {
@@ -253,18 +266,20 @@ fn assert_hybrid_kdf_invariants(
     } = x25519_binding
         && initiator_public != responder_public
     {
-        let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
-            classical_shared,
-            pqc_shared,
-            domain_label,
-            pqc::HybridKeyBinding::X25519MlKem768 {
-                initiator_public: responder_public,
-                responder_public: initiator_public,
-                kem_ciphertext,
-                transcript_context,
-            },
-        )
-        .expect("swapped X25519 role-pinned derivation must succeed");
+        let kx_swapped = assert_ok(
+            pqc::derive_hybrid_session_key_with_roles(
+                classical_shared,
+                pqc_shared,
+                domain_label,
+                pqc::HybridKeyBinding::X25519MlKem768 {
+                    initiator_public: responder_public,
+                    responder_public: initiator_public,
+                    kem_ciphertext,
+                    transcript_context,
+                },
+            ),
+            "swapped X25519 role-pinned derivation must succeed",
+        );
         assert!(!aead::constant_time_eq(
             kx1.as_bytes(),
             kx_swapped.as_bytes()
@@ -331,10 +346,14 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     assert_eq!(x25519_binding.suite_id(), pqc::SuiteId::X25519MlKem768);
 
     let (p256_init_buf, p256_resp_buf) = build_p256_key_buffers(suite_bit);
-    let p256_init_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_buf)
-        .expect("valid on-curve compressed P-256 generator must be accepted");
-    let p256_resp_pk = pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_buf)
-        .expect("valid on-curve uncompressed P-256 2G point must be accepted");
+    let p256_init_pk = assert_ok(
+        pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_buf),
+        "valid on-curve compressed P-256 generator must be accepted",
+    );
+    let p256_resp_pk = assert_ok(
+        pqc::SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_buf),
+        "valid on-curve uncompressed P-256 2G point must be accepted",
+    );
     let p256_binding = pqc::HybridKeyBinding::SecP256r1MlKem768 {
         initiator_public: p256_init_pk,
         responder_public: p256_resp_pk,
@@ -386,7 +405,9 @@ pub fn fuzz_ml_kem_768_decapsulate(data: &[u8]) {
     ));
 
     let mut mutated_ct = valid_ct;
-    mutated_ct[flip_idx] ^= flip_mask;
+    if let Some(byte) = mutated_ct.get_mut(flip_idx) {
+        *byte ^= flip_mask;
+    }
     let rej_a = pqc::ml_kem_768_decapsulate(dk, pqc::MlKem768Ciphertext::from_array(&mutated_ct));
     let rej_b = dk.decapsulate(pqc::MlKem768Ciphertext::from_array(&mutated_ct));
     assert!(!aead::constant_time_eq(
@@ -400,11 +421,13 @@ pub fn fuzz_ml_kem_768_decapsulate(data: &[u8]) {
     let rest = unstructured.take_rest();
     if !rest.is_empty() {
         for (i, dst) in arbitrary_ct.iter_mut().enumerate() {
-            *dst = rest[i % rest.len()] ^ flip_mask.wrapping_add(i as u8);
+            *dst = rest.get(i % rest.len()).copied().unwrap_or(0) ^ flip_mask.wrapping_add(i as u8);
         }
     }
-    let arb_ct_typed = pqc::MlKem768Ciphertext::try_from_bytes(&arbitrary_ct)
-        .expect("1088-byte array must construct MlKem768Ciphertext");
+    let arb_ct_typed = assert_ok(
+        pqc::MlKem768Ciphertext::try_from_bytes(&arbitrary_ct),
+        "1088-byte array must construct MlKem768Ciphertext",
+    );
     let arb_ss_1 = pqc::ml_kem_768_decapsulate(dk, arb_ct_typed);
     let arb_ss_2 = pqc::ml_kem_768_decapsulate(dk, arb_ct_typed);
     assert!(aead::constant_time_eq(

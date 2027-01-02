@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_10_nostd::xdp::*;
 
 const fn min_l4_len_for_proto(proto: u8) -> usize {

@@ -50,7 +50,10 @@ fn scan_xml_naive_sink<S: crate::SpanSink<XmlTokenKind>>(
     let len = input.len();
 
     while i < len {
-        if input[i] != b'<' {
+        let Some(&cur) = input.get(i) else {
+            break;
+        };
+        if cur != b'<' {
             i += 1;
             continue;
         }
@@ -59,7 +62,8 @@ fn scan_xml_naive_sink<S: crate::SpanSink<XmlTokenKind>>(
         }
 
         let open_pos = i;
-        if input[i..].starts_with(b"<![CDATA[") {
+        let tail = input.get(i..).unwrap_or_default();
+        if tail.starts_with(b"<![CDATA[") {
             let content_start = i + 9;
             let Some(end) = find_delim3(input, content_start, b"]]>") else {
                 out.clear();
@@ -68,7 +72,7 @@ fn scan_xml_naive_sink<S: crate::SpanSink<XmlTokenKind>>(
             out.push_span(XmlTokenKind::CData, open_pos, end - content_start);
             i = end + 3;
             text_start = i;
-        } else if input[i..].starts_with(b"<!--") {
+        } else if tail.starts_with(b"<!--") {
             let content_start = i + 4;
             let Some(end) = find_delim3(input, content_start, b"-->") else {
                 out.clear();
@@ -77,7 +81,7 @@ fn scan_xml_naive_sink<S: crate::SpanSink<XmlTokenKind>>(
             out.push_span(XmlTokenKind::Comment, open_pos, end - content_start);
             i = end + 3;
             text_start = i;
-        } else if input.get(i + 1) == Some(&b'!') && is_forbidden_dtd_decl(&input[i..]) {
+        } else if input.get(i + 1) == Some(&b'!') && is_forbidden_dtd_decl(tail) {
             out.clear();
             return Err(XmlScanError::ForbiddenDoctypeOrEntity { pos: open_pos });
         } else {
@@ -85,8 +89,7 @@ fn scan_xml_naive_sink<S: crate::SpanSink<XmlTokenKind>>(
             let mut j = if is_end { i + 2 } else { i + 1 };
             let mut active_quote: Option<u8> = None;
             let mut closed = false;
-            while j < len {
-                let b = input[j];
+            while let Some(&b) = input.get(j) {
                 match active_quote {
                     Some(q) if b == q => active_quote = None,
                     Some(_) => {}
@@ -190,7 +193,8 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
                 .push_span(XmlTokenKind::Text, text_start, pos - text_start);
         }
 
-        if input[pos..].starts_with(b"<![CDATA[") {
+        let tail = input.get(pos..).unwrap_or_default();
+        if tail.starts_with(b"<![CDATA[") {
             let content_start = pos + 9;
             self.mode = ScanMode::CData {
                 open_pos: pos,
@@ -198,7 +202,7 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
             };
             // `]]>` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2`
             self.cursor = content_start + 2;
-        } else if input[pos..].starts_with(b"<!--") {
+        } else if tail.starts_with(b"<!--") {
             let content_start = pos + 4;
             self.mode = ScanMode::Comment {
                 open_pos: pos,
@@ -206,7 +210,7 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
             };
             // `-->` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2` (يمنع `<!-->`)
             self.cursor = content_start + 2;
-        } else if input.get(pos + 1) == Some(&b'!') && is_forbidden_dtd_decl(&input[pos..]) {
+        } else if input.get(pos + 1) == Some(&b'!') && is_forbidden_dtd_decl(tail) {
             self.out.clear();
             return Err(XmlScanError::ForbiddenDoctypeOrEntity { pos });
         } else if input.get(pos + 1) == Some(&b'/') {
@@ -319,7 +323,9 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
             let bit = events.trailing_zeros() as usize;
             events &= events - 1;
             let pos = base + bit;
-            let b = input[pos];
+            let Some(&b) = input.get(pos) else {
+                continue;
+            };
             match active_quote {
                 Some(q) if b == q => active_quote = None,
                 Some(_) => {}

@@ -108,18 +108,17 @@ impl VmStack {
     }
 
     fn push(&mut self, value: i64) -> Result<(), VmError> {
-        if self.len >= MAX_STACK {
-            return Err(VmError::StackOverflow);
-        }
-        self.slots[self.len] = value;
+        let slot = self.slots.get_mut(self.len).ok_or(VmError::StackOverflow)?;
+        *slot = value;
         self.len += 1;
         Ok(())
     }
 
     fn pop(&mut self) -> Result<i64, VmError> {
         let idx = self.len.checked_sub(1).ok_or(VmError::StackUnderflow)?;
+        let val = *self.slots.get(idx).ok_or(VmError::StackUnderflow)?;
         self.len = idx;
-        Ok(self.slots[idx])
+        Ok(val)
     }
 }
 
@@ -141,7 +140,7 @@ impl VmOutput {
 
     /// يعيد شريحة القيم الصادرة فعليًا (`0..=MAX_EMIT`).
     pub fn as_slice(&self) -> &[i64] {
-        &self.slots[..self.len]
+        self.slots.get(..self.len).unwrap_or(&self.slots)
     }
 
     /// يعيد عدد القيم الصادرة فعليًا.
@@ -155,10 +154,11 @@ impl VmOutput {
     }
 
     fn push(&mut self, value: i64) -> Result<(), VmError> {
-        if self.len >= MAX_EMIT {
-            return Err(VmError::OutputLimitExceeded);
-        }
-        self.slots[self.len] = value;
+        let slot = self
+            .slots
+            .get_mut(self.len)
+            .ok_or(VmError::OutputLimitExceeded)?;
+        *slot = value;
         self.len += 1;
         Ok(())
     }
@@ -288,8 +288,10 @@ impl<'a> VerifiedProgram<'a> {
         let mut ip = 0usize;
 
         while ip < code.len() {
-            if ip < 256 {
-                valid_offsets[ip >> 6] |= 1u64 << (ip & 63);
+            if ip < 256
+                && let Some(word) = valid_offsets.get_mut(ip >> 6)
+            {
+                *word |= 1u64 << (ip & 63);
             }
             let (instr, next) = decode_instruction(code, ip)?;
             match instr {
@@ -302,7 +304,9 @@ impl<'a> VerifiedProgram<'a> {
                 | DecodedInstr::Jz(target)
                 | DecodedInstr::Jnz(target) => {
                     let target = usize::from(target);
-                    jump_targets[target >> 6] |= 1u64 << (target & 63);
+                    if let Some(word) = jump_targets.get_mut(target >> 6) {
+                        *word |= 1u64 << (target & 63);
+                    }
                 }
                 DecodedInstr::Halt
                 | DecodedInstr::PushU8(_)
@@ -316,8 +320,8 @@ impl<'a> VerifiedProgram<'a> {
             ip = next;
         }
 
-        for w in 0..4 {
-            if (jump_targets[w] & !valid_offsets[w]) != 0 {
+        for (jump, valid) in jump_targets.into_iter().zip(valid_offsets) {
+            if (jump & !valid) != 0 {
                 return Err(VmError::InvalidJumpTarget);
             }
         }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::cgroup::{CgroupError, CgroupV2};
 
 #[test]

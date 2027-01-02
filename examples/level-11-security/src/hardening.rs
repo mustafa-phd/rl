@@ -68,5 +68,5 @@ pub fn spectre_safe_get(buf: &[u8], idx: usize) -> Option<u8> {
         return None;
     }
     let mask = array_index_mask_nospec(idx, buf.len());
-    Some(buf[idx & mask])
+    buf.get(idx & mask).copied()
 }

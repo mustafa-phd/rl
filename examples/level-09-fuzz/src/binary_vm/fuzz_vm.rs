@@ -55,7 +55,10 @@ pub fn encode_vm_program(insns: &[VmInsn], resolve_jumps: bool, clamp_slots: boo
 
     let resolve_target = |raw: u8| -> u8 {
         if resolve_jumps && !valid_jump_offsets.is_empty() {
-            valid_jump_offsets[usize::from(raw) % valid_jump_offsets.len()]
+            valid_jump_offsets
+                .get(usize::from(raw) % valid_jump_offsets.len())
+                .copied()
+                .unwrap_or(raw)
         } else {
             raw
         }

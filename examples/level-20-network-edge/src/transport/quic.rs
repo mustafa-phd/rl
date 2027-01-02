@@ -139,7 +139,9 @@ pub fn encode_quic_varint(value: u64, out: &mut [u8; 8]) -> Result<usize, Transp
     let encoded = quic_varint_primitives::encode_quic_varint(value)
         .map_err(|_| TransportError::InvalidQuicVarInt)?;
     let len = encoded.len();
-    out[..len].copy_from_slice(encoded.as_slice());
+    out.get_mut(..len)
+        .ok_or(TransportError::InvalidQuicVarInt)?
+        .copy_from_slice(encoded.as_slice());
     Ok(len)
 }
 

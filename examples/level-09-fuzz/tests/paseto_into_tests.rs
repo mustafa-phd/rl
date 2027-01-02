@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use level_09_fuzz::tokens_paseto_into::{

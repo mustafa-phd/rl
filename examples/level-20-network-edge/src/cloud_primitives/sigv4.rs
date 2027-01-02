@@ -291,16 +291,29 @@ fn validate_and_dedup_signed_headers<'a>(
         if raw_bytes > MAX_SIGNED_HEADERS_BYTES {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
-        buf[idx] = trimmed;
+        if let Some(slot) = buf.get_mut(idx) {
+            *slot = trimmed;
+        }
     }
-    let slice = &mut buf[..raw.len()];
+    let slice = buf
+        .get_mut(..raw.len())
+        .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
     slice.sort_unstable_by(|left, right| cmp_ascii_case_insensitive(left, right));
     let mut unique = 0usize;
     let mut total_len = 0usize;
     for idx in 0..slice.len() {
-        if unique == 0 || !slice[idx].eq_ignore_ascii_case(slice[unique - 1]) {
-            total_len += slice[idx].len() + usize::from(unique > 0);
-            slice[unique] = slice[idx];
+        let Some(&current) = slice.get(idx) else {
+            break;
+        };
+        let is_dup = unique
+            .checked_sub(1)
+            .and_then(|prev| slice.get(prev))
+            .is_some_and(|prev| current.eq_ignore_ascii_case(prev));
+        if !is_dup {
+            total_len += current.len() + usize::from(unique > 0);
+            if let Some(dst) = slice.get_mut(unique) {
+                *dst = current;
+            }
             unique += 1;
         }
     }
@@ -318,25 +331,42 @@ pub fn canonicalize_signed_headers_into<'a>(
     if total_len > out_buf.len() {
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
+    let unique_headers = stack_headers
+        .get(..unique)
+        .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
     let mut written = 0usize;
-    for (idx, header) in stack_headers[..unique].iter().enumerate() {
+    for (idx, header) in unique_headers.iter().enumerate() {
         if idx > 0 {
-            out_buf[written] = b';';
+            let slot = out_buf
+                .get_mut(written)
+                .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
+            *slot = b';';
             written += 1;
         }
         for byte in header.bytes() {
-            out_buf[written] = byte.to_ascii_lowercase();
+            let slot = out_buf
+                .get_mut(written)
+                .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
+            *slot = byte.to_ascii_lowercase();
             written += 1;
         }
     }
-    std::str::from_utf8(&out_buf[..written]).map_err(|_| CloudPrimitivesError::InvalidSigV4Input)
+    let written_slice = out_buf
+        .get(..written)
+        .ok_or(CloudPrimitivesError::InvalidSigV4Input)?;
+    std::str::from_utf8(written_slice).map_err(|_| CloudPrimitivesError::InvalidSigV4Input)
 }
 
 fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitivesError> {
     let mut stack_headers = [""; MAX_SIGNED_HEADERS];
     let (unique, total_len) = validate_and_dedup_signed_headers(headers, &mut stack_headers)?;
     let mut out = String::with_capacity(total_len);
-    for (idx, header) in stack_headers[..unique].iter().enumerate() {
+    for (idx, header) in stack_headers
+        .get(..unique)
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
         if idx > 0 {
             out.push(';');
         }

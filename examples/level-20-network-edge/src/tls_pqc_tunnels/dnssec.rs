@@ -106,7 +106,9 @@ fn stream_ascii_lowercase(mut feed: impl FnMut(&[u8]), input: &str) {
         for (dst, &src) in chunk.iter_mut().zip(slice.iter()) {
             *dst = src.to_ascii_lowercase();
         }
-        feed(&chunk[..slice.len()]);
+        if let Some(out) = chunk.get(..slice.len()) {
+            feed(out);
+        }
     }
 }
 

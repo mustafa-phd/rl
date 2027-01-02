@@ -163,11 +163,9 @@ fn is_valid_tag_name(name: &str) -> bool {
 }
 
 fn contains_disallowed_entity(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut byte_idx = 0;
-    while byte_idx < bytes.len() {
-        if bytes[byte_idx] == b'&' {
-            let rest = &text[byte_idx..];
+    for (byte_idx, &byte) in text.as_bytes().iter().enumerate() {
+        if byte == b'&' {
+            let rest = text.get(byte_idx..).unwrap_or("");
             let allowed = rest.starts_with("&lt;")
                 || rest.starts_with("&gt;")
                 || rest.starts_with("&amp;")
@@ -177,7 +175,6 @@ fn contains_disallowed_entity(text: &str) -> bool {
                 return true;
             }
         }
-        byte_idx += 1;
     }
     false
 }

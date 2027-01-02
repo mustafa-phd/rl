@@ -26,11 +26,14 @@ pub const MAX_SYSCALL_NAME_LEN: usize = 64;
 /// وطوله بين `1` و [`MAX_SYSCALL_NAME_LEN`] بايت دون بايتات تحكم أو `NUL` أو محارف غير ASCII.
 pub fn is_valid_syscall_name(name: &str) -> bool {
     let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_SYSCALL_NAME_LEN {
+    if bytes.len() > MAX_SYSCALL_NAME_LEN {
         return false;
     }
-    let first_ok = matches!(bytes[0], b'a'..=b'z' | b'_');
-    let rest_ok = bytes[1..]
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    let first_ok = matches!(first, b'a'..=b'z' | b'_');
+    let rest_ok = rest
         .iter()
         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
     first_ok && rest_ok

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_09_crypto_pqc::binary_vm::*;
 use rl_test_utils::elf64::{
     Elf64PhdrSpec, build_le_elf64_with_phdrs, build_pn_xnum_elf, build_xindex_elf, mutate_bytes,

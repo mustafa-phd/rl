@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_09_fuzz::aead::*;
 
 #[test]

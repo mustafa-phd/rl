@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_08_performance::*;
 
 #[test]

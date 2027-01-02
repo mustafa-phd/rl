@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use core::fmt::Write;
 use core::hash::{Hash, Hasher};
 use level_10_nostd::fixed_buf::*;

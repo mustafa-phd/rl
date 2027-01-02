@@ -23,10 +23,9 @@ impl Elf64ImageBuilder {
             elf: vec![0u8; 0x3000],
             is_le,
         };
-        builder.elf[0..4].copy_from_slice(b"\x7fELF");
-        builder.elf[4] = 2; // ELFCLASS64
-        builder.elf[5] = if is_le { 1 } else { 2 };
-        builder.elf[6] = 1; // EI_VERSION
+        if let Some(hdr) = builder.elf.get_mut(0..7) {
+            hdr.copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, if is_le { 1 } else { 2 }, 1]);
+        }
         builder.put_u16(16, 3); // ET_DYN
         builder.put_u16(18, if is_le { 0x3E } else { 0x16 });
         builder.put_u32(20, 1); // e_version = 1
@@ -42,7 +41,9 @@ impl Elf64ImageBuilder {
         } else {
             value.to_be_bytes()
         };
-        self.elf[off..off + 2].copy_from_slice(&bytes);
+        if let Some(slot) = self.elf.get_mut(off..off + 2) {
+            slot.copy_from_slice(&bytes);
+        }
     }
 
     pub(super) fn put_u32(&mut self, off: usize, value: u32) {
@@ -51,7 +52,9 @@ impl Elf64ImageBuilder {
         } else {
             value.to_be_bytes()
         };
-        self.elf[off..off + 4].copy_from_slice(&bytes);
+        if let Some(slot) = self.elf.get_mut(off..off + 4) {
+            slot.copy_from_slice(&bytes);
+        }
     }
 
     pub(super) fn put_u64(&mut self, off: usize, value: u64) {
@@ -60,7 +63,9 @@ impl Elf64ImageBuilder {
         } else {
             value.to_be_bytes()
         };
-        self.elf[off..off + 8].copy_from_slice(&bytes);
+        if let Some(slot) = self.elf.get_mut(off..off + 8) {
+            slot.copy_from_slice(&bytes);
+        }
     }
 
     pub(super) fn write_phdr(&mut self, idx: usize, spec: PhdrSpec) {

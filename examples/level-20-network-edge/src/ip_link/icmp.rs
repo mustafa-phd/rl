@@ -14,14 +14,14 @@ pub enum IcmpMessage {
 
 /// يحلّل ترويسة `ICMPv4` بصفر نسخ دون `panic!`.
 pub fn parse_icmpv4(raw: &[u8]) -> Result<IcmpMessage, IpLinkError> {
-    let (hdr, _) = raw.split_at_checked(8).ok_or(IpLinkError::TruncatedIcmp {
-        needed: 8,
-        actual: raw.len(),
-    })?;
-    let msg_type = hdr[0];
-    let code = hdr[1];
-    let rest_hi = u16::from_be_bytes([hdr[4], hdr[5]]);
-    let rest_lo = u16::from_be_bytes([hdr[6], hdr[7]]);
+    let (&[msg_type, code, _, _, r4, r5, r6, r7], _) =
+        raw.split_first_chunk::<8>()
+            .ok_or(IpLinkError::TruncatedIcmp {
+                needed: 8,
+                actual: raw.len(),
+            })?;
+    let rest_hi = u16::from_be_bytes([r4, r5]);
+    let rest_lo = u16::from_be_bytes([r6, r7]);
     Ok(match (msg_type, code) {
         (0, 0) => IcmpMessage::EchoReply {
             id: rest_hi,
@@ -54,23 +54,23 @@ pub enum Icmpv6Message {
 
 /// يحلّل ترويسة `ICMPv6` بصفر نسخ؛ لاحظ أهمية عدم حظر النوع 2 (`PacketTooBig`) والأنواع 133–136.
 pub fn parse_icmpv6(raw: &[u8]) -> Result<Icmpv6Message, IpLinkError> {
-    let (hdr, _) = raw.split_at_checked(8).ok_or(IpLinkError::TruncatedIcmp {
-        needed: 8,
-        actual: raw.len(),
-    })?;
-    let msg_type = hdr[0];
-    let code = hdr[1];
+    let (&[msg_type, code, _, _, r4, r5, r6, r7], _) =
+        raw.split_first_chunk::<8>()
+            .ok_or(IpLinkError::TruncatedIcmp {
+                needed: 8,
+                actual: raw.len(),
+            })?;
     Ok(match (msg_type, code) {
         (2, 0) => Icmpv6Message::PacketTooBig {
-            mtu: u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]),
+            mtu: u32::from_be_bytes([r4, r5, r6, r7]),
         },
         (128, 0) => Icmpv6Message::EchoRequest {
-            id: u16::from_be_bytes([hdr[4], hdr[5]]),
-            seq: u16::from_be_bytes([hdr[6], hdr[7]]),
+            id: u16::from_be_bytes([r4, r5]),
+            seq: u16::from_be_bytes([r6, r7]),
         },
         (129, 0) => Icmpv6Message::EchoReply {
-            id: u16::from_be_bytes([hdr[4], hdr[5]]),
-            seq: u16::from_be_bytes([hdr[6], hdr[7]]),
+            id: u16::from_be_bytes([r4, r5]),
+            seq: u16::from_be_bytes([r6, r7]),
         },
         (133, 0) => Icmpv6Message::RouterSolicitation,
         (134, 0) => Icmpv6Message::RouterAdvertisement,

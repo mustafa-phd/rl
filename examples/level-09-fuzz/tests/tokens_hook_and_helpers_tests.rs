@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_09_crypto_pqc::binary_vm::{BinaryParseError, slice_checked_region};
 use level_09_crypto_pqc::tokens;
 use level_09_fuzz::{

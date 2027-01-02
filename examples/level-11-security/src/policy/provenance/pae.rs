@@ -21,11 +21,15 @@ impl UsizeDecimal {
         let mut pos = buf.len();
         if value == 0 {
             pos -= 1;
-            buf[pos] = b'0';
+            if let Some(slot) = buf.get_mut(pos) {
+                *slot = b'0';
+            }
         } else {
-            while value > 0 {
+            while value > 0 && pos > 0 {
                 pos -= 1;
-                buf[pos] = b'0' + (value % 10) as u8;
+                if let Some(slot) = buf.get_mut(pos) {
+                    *slot = b'0' + (value % 10) as u8;
+                }
                 value /= 10;
             }
         }
@@ -33,7 +37,7 @@ impl UsizeDecimal {
     }
 
     fn as_bytes(&self) -> &[u8] {
-        &self.buf[self.start..]
+        self.buf.get(self.start..).unwrap_or_default()
     }
 }
 

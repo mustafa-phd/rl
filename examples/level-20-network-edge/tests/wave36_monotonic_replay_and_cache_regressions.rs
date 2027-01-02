@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use level_20_network_edge::zero_trust_security::AccessAssertionInput;

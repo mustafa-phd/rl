@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! اختبارات التوافق الموحّدة لطبقة تجريد العتاد في `level-10-nostd` عبر `rl-test-utils`.
 
 rl_test_utils::define_level10_hal_conformance_tests!(

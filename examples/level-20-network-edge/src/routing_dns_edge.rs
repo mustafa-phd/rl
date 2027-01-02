@@ -113,8 +113,8 @@ impl RoaTable {
         let mut table = Self::new();
         for &roa in roas {
             let plen = usize::from(roa.prefix.prefix_len());
-            if plen < table.by_prefix_len.len() {
-                table.by_prefix_len[plen].push(roa);
+            if let Some(bucket) = table.by_prefix_len.get_mut(plen) {
+                bucket.push(roa);
             }
         }
         for bucket in &mut table.by_prefix_len {
@@ -150,14 +150,17 @@ impl RoaTable {
         let mut covered = false;
 
         for plen in 0..=target_len {
-            let bucket = &self.by_prefix_len[usize::from(plen)];
-            if bucket.is_empty() {
+            let Some(bucket) = self
+                .by_prefix_len
+                .get(usize::from(plen))
+                .filter(|b| !b.is_empty())
+            else {
                 continue;
-            }
+            };
             let mask = (!0u32).checked_shl(32 - u32::from(plen)).unwrap_or(0);
             let masked_net = target_ip & mask;
             let start = bucket.partition_point(|roa| u32::from(roa.prefix.network()) < masked_net);
-            for roa in &bucket[start..] {
+            for roa in bucket.iter().skip(start) {
                 if u32::from(roa.prefix.network()) != masked_net {
                     break;
                 }
@@ -250,7 +253,9 @@ where
         {
             continue;
         }
-        let neighbor_as = route.as_path[0];
+        let Some(&neighbor_as) = route.as_path.first() else {
+            continue;
+        };
         if let Some(map) = overflow.as_mut() {
             map.entry(neighbor_as)
                 .and_modify(|(ci, cr)| {
@@ -259,20 +264,22 @@ where
                     }
                 })
                 .or_insert((idx, route));
-        } else if let Some(slot) = stack[..stack_len]
+        } else if let Some(slot) = stack
             .iter_mut()
+            .take(stack_len)
             .flatten()
             .find(|(asn, _, _)| *asn == neighbor_as)
         {
             if cmp_bgp_within_neighbor_as(route, slot.2) == std::cmp::Ordering::Less {
                 (slot.1, slot.2) = (idx, route);
             }
-        } else if stack_len < STACK_CAP {
-            stack[stack_len] = Some((neighbor_as, idx, route));
+        } else if let Some(slot) = stack.get_mut(stack_len) {
+            *slot = Some((neighbor_as, idx, route));
             stack_len += 1;
         } else {
-            let mut map: BTreeMap<_, _> = stack[..stack_len]
+            let mut map: BTreeMap<_, _> = stack
                 .iter()
+                .take(stack_len)
                 .flatten()
                 .map(|&(asn, wi, wr)| (asn, (wi, wr)))
                 .collect();
@@ -295,8 +302,9 @@ where
         map.into_values()
             .for_each(|(idx, route)| consider(idx, route));
     } else {
-        stack[..stack_len]
+        stack
             .iter()
+            .take(stack_len)
             .flatten()
             .for_each(|&(_, idx, route)| consider(idx, route));
     }
@@ -340,10 +348,13 @@ pub fn select_best_bgp_path<'a>(
             covered = true;
             if roa.origin_asn != 0
                 && target_prefix.prefix_len() <= roa.max_length
-                && !valid_asns[..valid_len].contains(&roa.origin_asn)
+                && !valid_asns
+                    .iter()
+                    .take(valid_len)
+                    .any(|&asn| asn == roa.origin_asn)
             {
-                if valid_len < VALID_ASN_STACK_CAP {
-                    valid_asns[valid_len] = roa.origin_asn;
+                if let Some(slot) = valid_asns.get_mut(valid_len) {
+                    *slot = roa.origin_asn;
                     valid_len += 1;
                 } else {
                     overflowed = true;
@@ -357,7 +368,11 @@ pub fn select_best_bgp_path<'a>(
             RpkiState::Invalid
         } else if !covered {
             RpkiState::NotFound
-        } else if valid_asns[..valid_len].contains(&origin_asn) {
+        } else if valid_asns
+            .iter()
+            .take(valid_len)
+            .any(|&asn| asn == origin_asn)
+        {
             RpkiState::Valid
         } else if overflowed {
             validate_rpki_roa(prefix, origin_asn, roas)
@@ -383,7 +398,7 @@ pub fn select_anycast_pop(flow_hash: u64, pops: &[AnycastPop]) -> Result<&str, R
             let mut hasher = Sha256::new();
             hasher.update(flow_hash.to_be_bytes());
             hasher.update(pop.id.as_bytes());
-            let digest = hasher.finalize();
+            let digest: [u8; 32] = hasher.finalize().into();
             let raw = u64::from_be_bytes([
                 digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6],
                 digest[7],
@@ -428,12 +443,15 @@ pub fn decode_dns_qname_into<'a>(
                 return Err(RoutingEdgeError::DnsTruncated { offset: target });
             }
             if target >= offset
-                || visited[..visited_len].contains(&target)
+                || visited.iter().take(visited_len).any(|&v| v == target)
                 || jumps >= MAX_DNS_POINTER_JUMPS
             {
                 return Err(RoutingEdgeError::DnsCompressionLoop { offset: target });
             }
-            visited[visited_len] = target;
+            let slot = visited
+                .get_mut(visited_len)
+                .ok_or(RoutingEdgeError::DnsCompressionLoop { offset: target })?;
+            *slot = target;
             visited_len += 1;
             if !jumped {
                 next_after_name = offset + 2;
@@ -465,22 +483,23 @@ pub fn decode_dns_qname_into<'a>(
         }
         let _ = std::str::from_utf8(slice).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
         if out_len > 0 {
-            if out_len >= out_buf.len() {
-                return Err(RoutingEdgeError::DnsNameTooLong);
-            }
-            out_buf[out_len] = b'.';
+            *out_buf
+                .get_mut(out_len)
+                .ok_or(RoutingEdgeError::DnsNameTooLong)? = b'.';
             out_len += 1;
         }
-        if out_len + label_len > out_buf.len() {
-            return Err(RoutingEdgeError::DnsNameTooLong);
-        }
-        out_buf[out_len..out_len + label_len].copy_from_slice(slice);
+        out_buf
+            .get_mut(out_len..out_len + label_len)
+            .ok_or(RoutingEdgeError::DnsNameTooLong)?
+            .copy_from_slice(slice);
         out_len += label_len;
         offset = end;
     }
 
-    let decoded =
-        std::str::from_utf8(&out_buf[..out_len]).map_err(|_| RoutingEdgeError::DnsNameTooLong)?;
+    let decoded = out_buf
+        .get(..out_len)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .ok_or(RoutingEdgeError::DnsNameTooLong)?;
     Ok((decoded, next_after_name))
 }
 
@@ -522,15 +541,19 @@ impl CacheDirectives {
         let mut stale_while_revalidate: Option<u64> = None;
         let bytes = header.as_bytes();
         let mut idx = 0usize;
+        let min_opt = |slot: &mut Option<u64>, val: Option<&str>| {
+            if let Some(parsed) = val.and_then(parse_directive_u64) {
+                *slot = Some(slot.map_or(parsed, |prev| prev.min(parsed)));
+            }
+        };
         while idx < bytes.len() {
-            while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b',') {
+            while matches!(bytes.get(idx), Some(b' ' | b'\t' | b',')) {
                 idx += 1;
             }
             let start = idx;
-            let mut in_quotes = false;
-            let mut escaped = false;
-            while idx < bytes.len() {
-                match bytes[idx] {
+            let (mut in_quotes, mut escaped) = (false, false);
+            while let Some(&byte) = bytes.get(idx) {
+                match byte {
                     _ if escaped => escaped = false,
                     b'\\' if in_quotes => escaped = true,
                     b'"' => in_quotes = !in_quotes,
@@ -539,13 +562,11 @@ impl CacheDirectives {
                 }
                 idx += 1;
             }
-            let part = header[start..idx].trim();
-            if idx < bytes.len() && bytes[idx] == b',' {
-                idx += 1;
-            }
-            let (name, val) = part.split_once('=').map_or((part, None), |(key, value)| {
-                (key.trim(), Some(value.trim()))
-            });
+            let part = header.get(start..idx).unwrap_or("").trim();
+            idx += usize::from(bytes.get(idx) == Some(&b','));
+            let (name, val) = part
+                .split_once('=')
+                .map_or((part, None), |(k, v)| (k.trim(), Some(v.trim())));
             if name.eq_ignore_ascii_case("no-store") {
                 directives.no_store = true;
             } else if name.eq_ignore_ascii_case("no-cache") {
@@ -557,20 +578,11 @@ impl CacheDirectives {
             } else if name.eq_ignore_ascii_case("private") {
                 directives.private = true;
             } else if name.eq_ignore_ascii_case("max-age") {
-                if let Some(parsed) = val.and_then(parse_directive_u64) {
-                    directives.max_age =
-                        Some(directives.max_age.map_or(parsed, |prev| prev.min(parsed)));
-                }
+                min_opt(&mut directives.max_age, val);
             } else if name.eq_ignore_ascii_case("s-maxage") {
-                if let Some(parsed) = val.and_then(parse_directive_u64) {
-                    directives.s_maxage =
-                        Some(directives.s_maxage.map_or(parsed, |prev| prev.min(parsed)));
-                }
-            } else if name.eq_ignore_ascii_case("stale-while-revalidate")
-                && let Some(parsed) = val.and_then(parse_directive_u64)
-            {
-                stale_while_revalidate =
-                    Some(stale_while_revalidate.map_or(parsed, |prev| prev.min(parsed)));
+                min_opt(&mut directives.s_maxage, val);
+            } else if name.eq_ignore_ascii_case("stale-while-revalidate") {
+                min_opt(&mut stale_while_revalidate, val);
             }
         }
         directives.stale_while_revalidate = stale_while_revalidate.unwrap_or(0);
@@ -578,10 +590,9 @@ impl CacheDirectives {
     }
 
     pub fn effective_edge_ttl(&self) -> Option<u64> {
-        if self.no_store || self.private || self.no_cache {
-            return None;
-        }
-        self.s_maxage.or(self.max_age)
+        (!self.no_store && !self.private && !self.no_cache)
+            .then(|| self.s_maxage.or(self.max_age))
+            .flatten()
     }
 }
 

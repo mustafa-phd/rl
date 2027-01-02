@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::noise_transport::{
     MAX_NOISE_MESSAGE_LEN, NoiseError, NoiseSession, Pinned, Unpinned, establish_xx_session_pair,
 };

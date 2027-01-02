@@ -262,9 +262,8 @@ pub fn normalize_path(path: &str) -> Cow<'_, str> {
 
 /// الضرب النقطي القياسي (Scalar) كخط أساس للمقارنة.
 pub fn dot_product_scalar(lhs: &[f32], rhs: &[f32]) -> f32 {
-    let len = lhs.len().min(rhs.len());
     let mut sum = 0.0f32;
-    for (&left, &right) in lhs[..len].iter().zip(&rhs[..len]) {
+    for (&left, &right) in lhs.iter().zip(rhs) {
         sum += left * right;
     }
     sum
@@ -273,16 +272,16 @@ pub fn dot_product_scalar(lhs: &[f32], rhs: &[f32]) -> f32 {
 /// الضرب النقطي الصديق للتحويل التلقائي (**Auto-Vectorization**) باستخدام `as_chunks::<8>()` و 8 مجمّعات.
 pub fn dot_product_auto_simd(lhs: &[f32], rhs: &[f32]) -> f32 {
     let len = lhs.len().min(rhs.len());
-    let lhs = &lhs[..len];
-    let rhs = &rhs[..len];
+    let lhs = lhs.get(..len).unwrap_or_default();
+    let rhs = rhs.get(..len).unwrap_or_default();
 
     let mut acc = [0.0f32; 8];
     let (a_chunks, a_rem) = lhs.as_chunks::<8>();
     let (b_chunks, b_rem) = rhs.as_chunks::<8>();
 
     for (ac, bc) in a_chunks.iter().zip(b_chunks) {
-        for lane in 0..8 {
-            acc[lane] += ac[lane] * bc[lane];
+        for ((acc_lane, &a_val), &b_val) in acc.iter_mut().zip(ac).zip(bc) {
+            *acc_lane += a_val * b_val;
         }
     }
 
@@ -298,8 +297,8 @@ pub fn dot_product_auto_simd(lhs: &[f32], rhs: &[f32]) -> f32 {
 /// الضرب النقطي باستخدام SIMD محمول على Rust المستقر عبر `wide::f32x8`.
 pub fn dot_product_wide(lhs: &[f32], rhs: &[f32]) -> f32 {
     let len = lhs.len().min(rhs.len());
-    let lhs = &lhs[..len];
-    let rhs = &rhs[..len];
+    let lhs = lhs.get(..len).unwrap_or_default();
+    let rhs = rhs.get(..len).unwrap_or_default();
 
     let mut acc = f32x8::ZERO;
     let (a_chunks, a_rem) = lhs.as_chunks::<8>();
@@ -363,15 +362,20 @@ pub fn add_i32x8(lhs: [i32; 8], rhs: [i32; 8]) -> [i32; 8] {
     simd_ops::dispatch_simd!(
         avx2: simd_ops::kernels::add_i32x8_avx2,
         neon: simd_ops::kernels::add_i32x8_neon,
-        fallback: core::array::from_fn(|lane| lhs[lane].wrapping_add(rhs[lane])),
+        fallback: {
+            let mut out = [0i32; 8];
+            for ((dst, &a), &b) in out.iter_mut().zip(&lhs).zip(&rhs) {
+                *dst = a.wrapping_add(b);
+            }
+            out
+        },
         args: (lhs, rhs)
     )
 }
 
 /// جمع شريحتَي `i32` قياسيًا (`wrapping_add`) كخط أساس ومسار احتياطي لجميع المعماريات.
 pub fn add_slices_i32_scalar(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
-    let len = lhs.len().min(rhs.len()).min(out.len());
-    for ((&left, &right), dst) in lhs[..len].iter().zip(&rhs[..len]).zip(&mut out[..len]) {
+    for ((&left, &right), dst) in lhs.iter().zip(rhs).zip(out) {
         *dst = left.wrapping_add(right);
     }
 }
@@ -425,9 +429,11 @@ fn add_slices_i32_neon(_token: simd_ops::NeonToken, lhs: &[i32], rhs: &[i32], ou
 /// والأطوال غير المتساوية (`min(lhs.len(), rhs.len(), out.len())`)، وحالات الفيضان.
 pub fn add_slices_i32_simd(lhs: &[i32], rhs: &[i32], out: &mut [i32]) {
     let len = lhs.len().min(rhs.len()).min(out.len());
-    let lhs = &lhs[..len];
-    let rhs = &rhs[..len];
-    let out = &mut out[..len];
+    let Some(lhs) = lhs.get(..len) else { return };
+    let Some(rhs) = rhs.get(..len) else { return };
+    let Some(out) = out.get_mut(..len) else {
+        return;
+    };
 
     simd_ops::dispatch_simd!(
         avx2: simd_ops::kernels::add_slices_i32_avx2,
@@ -491,11 +497,12 @@ pub fn count_unique_cache_sets(
         for step in 0..steps {
             let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
             let set = cache_set_index(offset, line_bytes, num_sets);
-            let word = &mut seen[set >> 6];
-            let bit = 1u64 << (set & 63);
-            if (*word & bit) == 0 {
-                *word |= bit;
-                unique += 1;
+            if let Some(word) = seen.get_mut(set >> 6) {
+                let bit = 1u64 << (set & 63);
+                if (*word & bit) == 0 {
+                    *word |= bit;
+                    unique += 1;
+                }
             }
         }
         unique
@@ -521,7 +528,9 @@ pub fn strided_sum_u64(buf: &[u64], stride_elems: usize, steps: usize) -> u64 {
     let mut idx = 0usize;
     let mut acc = 0u64;
     for _ in 0..steps {
-        acc = acc.wrapping_add(buf[idx]);
+        if let Some(&val) = buf.get(idx) {
+            acc = acc.wrapping_add(val);
+        }
         let dist = len - idx;
         idx = if step < dist { idx + step } else { step - dist };
     }

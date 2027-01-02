@@ -85,7 +85,7 @@ fn token_tape_sink<'a>(
         |buf: &'a [u8], class: PreTokenKind, pos: usize, len: usize| PreToken {
             class,
             pos,
-            slice: &buf[pos..pos + len],
+            slice: buf.get(pos..pos + len).unwrap_or_default(),
         },
     )
 }
@@ -100,19 +100,16 @@ pub const fn is_utf8_continuation(byte: u8) -> bool {
 }
 
 /// جدول تصنيف ثابت (`256 B`) يحوّل كل بايت إلى فئته (`TokenClass`) في قراءة واحدة بلا تفرّع.
+#[expect(clippy::indexing_slicing, reason = "const LUT init with idx < 256")]
 const BYTE_CLASS_LUT: [TokenClass; 256] = {
     let mut lut = [TokenClass::Punctuation; 256];
     let mut idx = 0usize;
     while idx < 256 {
-        let byte = idx as u8;
-        lut[idx] = if byte >= 0x80 || byte.is_ascii_alphabetic() || byte == b'_' {
-            TokenClass::Word
-        } else if byte.is_ascii_digit() {
-            TokenClass::Digit
-        } else if matches!(byte, b' ' | b'\t' | b'\n' | b'\r') {
-            TokenClass::Whitespace
-        } else {
-            TokenClass::Punctuation
+        lut[idx] = match idx as u8 {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' | 0x80..=0xFF => TokenClass::Word,
+            b'0'..=b'9' => TokenClass::Digit,
+            b' ' | b'\t' | b'\n' | b'\r' => TokenClass::Whitespace,
+            _ => TokenClass::Punctuation,
         };
         idx += 1;
     }
@@ -121,6 +118,7 @@ const BYTE_CLASS_LUT: [TokenClass; 256] = {
 
 /// تصنيف بايت واحد إلى فئته (`TokenClass`).
 #[inline]
+#[expect(clippy::indexing_slicing, reason = "u8 index 0..=255 fits 256 LUT")]
 pub const fn classify_byte(byte: u8) -> TokenClass {
     BYTE_CLASS_LUT[byte as usize]
 }
@@ -128,23 +126,26 @@ pub const fn classify_byte(byte: u8) -> TokenClass {
 #[inline]
 fn tokenize_naive_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut S) {
     out.clear();
-    if input.is_empty() {
+    let Some((&first, rest)) = input.split_first() else {
         return;
-    }
+    };
 
     let mut start = 0usize;
-    let mut prev_class = classify_byte(input[0]);
+    let mut start_class = classify_byte(first);
+    let mut prev_class = start_class;
 
-    for (pos, &byte) in input.iter().enumerate().skip(1) {
+    for (offset, &byte) in rest.iter().enumerate() {
+        let pos = offset + 1;
         let class = classify_byte(byte);
         if class != prev_class && !is_utf8_continuation(byte) {
-            out.push_span(classify_byte(input[start]), start, pos - start);
+            out.push_span(start_class, start, pos - start);
             start = pos;
+            start_class = class;
         }
         prev_class = class;
     }
 
-    out.push_span(classify_byte(input[start]), start, input.len() - start);
+    out.push_span(start_class, start, input.len() - start);
 }
 
 /// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`] دون تخصيص جديد على الكومة.
@@ -228,9 +229,10 @@ impl<'a, S: crate::SpanSink<PreTokenKind>> GigaState<'a, S> {
             let bit = boundary.trailing_zeros() as usize;
             boundary &= boundary - 1;
             let pos = base + bit;
-            if let Some(start) = self.current_start {
-                self.out
-                    .push_span(classify_byte(input[start]), start, pos - start);
+            if let Some(start) = self.current_start
+                && let Some(&b) = input.get(start)
+            {
+                self.out.push_span(classify_byte(b), start, pos - start);
             }
             self.current_start = Some(pos);
         }
@@ -238,9 +240,11 @@ impl<'a, S: crate::SpanSink<PreTokenKind>> GigaState<'a, S> {
 
     #[inline]
     fn finish(self, input: &[u8]) {
-        if let Some(start) = self.current_start {
+        if let Some(start) = self.current_start
+            && let Some(&b) = input.get(start)
+        {
             self.out
-                .push_span(classify_byte(input[start]), start, input.len() - start);
+                .push_span(classify_byte(b), start, input.len() - start);
         }
     }
 }
@@ -248,20 +252,17 @@ impl<'a, S: crate::SpanSink<PreTokenKind>> GigaState<'a, S> {
 /// تصنيف كتلة 64 بايت عبر المسار المحمول الآمن (`Safe Rust`) لإنتاج أقنعة 64-بت.
 #[inline]
 fn classify_block_64_portable(block: &[u8; 64]) -> ClassMasks64 {
-    let mut word = 0u64;
-    let mut digit = 0u64;
-    let mut ws = 0u64;
-    let mut cont = 0u64;
+    let (mut word, mut digit, mut ws, mut cont) = (0u64, 0u64, 0u64, 0u64);
 
-    for (i, &b) in block.iter().enumerate() {
+    for (i, &byte) in block.iter().enumerate() {
         let bit = 1u64 << i;
-        match BYTE_CLASS_LUT[b as usize] {
+        match classify_byte(byte) {
             TokenClass::Word => word |= bit,
             TokenClass::Digit => digit |= bit,
             TokenClass::Whitespace => ws |= bit,
             TokenClass::Punctuation => {}
         }
-        if is_utf8_continuation(b) {
+        if is_utf8_continuation(byte) {
             cont |= bit;
         }
     }

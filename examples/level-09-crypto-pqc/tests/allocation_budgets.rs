@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 rl_alloc_counter::allocation_budget_suite! {

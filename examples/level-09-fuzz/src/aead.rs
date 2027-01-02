@@ -1,6 +1,6 @@
 //! أهداف الاختبار العشوائي للتشفير المصادَق (`AES-256-GCM`) ومولّد قيم `Nonce` والتشفير المغلَّف.
 
-use crate::take_bounded_bytes;
+use crate::{assert_ok, take_bounded_bytes};
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::aead;
 use std::num::NonZeroU64;
@@ -31,9 +31,10 @@ fn assert_reseals_identically(
     let sealer = aead::AeadSealer::new(key, aead::SecretKeyBytes::new(nonce_bytes));
     buf.clear();
     buf.extend_from_slice(plaintext);
-    let (seq, _step) = sealer
-        .seal_in_place(aad, buf)
-        .expect("decrypted AES-256-GCM plaintext must re-seal");
+    let (seq, _step) = assert_ok(
+        sealer.seal_in_place(aad, buf),
+        "decrypted AES-256-GCM plaintext must re-seal",
+    );
     assert_eq!(seq, 0);
     assert_eq!(buf.as_slice(), ciphertext);
 }
@@ -155,10 +156,11 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
     for _ in 0..steps {
         let res = seq_gen.next_nonce();
         if expected_emitted >= seq_gen.max_messages() {
-            assert_eq!(res.unwrap_err(), aead::AeadError::RekeyRequired);
+            assert_eq!(res.err(), Some(aead::AeadError::RekeyRequired));
             assert_eq!(seq_gen.emitted(), expected_emitted);
         } else if let Some(exp_seq) = expected_next_seq {
-            let (nonce, seq) = res.expect("NonceSequence below limit and u64::MAX must succeed");
+            let (nonce, seq) =
+                assert_ok(res, "NonceSequence below limit and u64::MAX must succeed");
             assert_eq!(seq, exp_seq);
             if let Some(prev) = prev_seq {
                 assert!(seq > prev);
@@ -166,64 +168,75 @@ pub fn fuzz_nonce_sequence(data: &[u8]) {
             let nonce_bytes = nonce.consume_with(|bytes| *bytes);
             assert_eq!(nonce_bytes, aead::derive_nonce(&static_iv, seq));
             assert!(
-                !seen_nonces[..seen_len].contains(&nonce_bytes),
+                !seen_nonces
+                    .get(..seen_len)
+                    .is_some_and(|seen| seen.contains(&nonce_bytes)),
                 "NonceSequence must never emit duplicate nonces"
             );
-            seen_nonces[seen_len] = nonce_bytes;
+            if let Some(slot) = seen_nonces.get_mut(seen_len) {
+                *slot = nonce_bytes;
+            }
             seen_len += 1;
             prev_seq = Some(seq);
             expected_next_seq = seq.checked_add(1);
             expected_emitted += 1;
             assert_eq!(seq_gen.emitted(), expected_emitted);
         } else {
-            assert_eq!(res.unwrap_err(), aead::AeadError::NonceOverflow);
+            assert_eq!(res.err(), Some(aead::AeadError::NonceOverflow));
             assert_eq!(seq_gen.emitted(), expected_emitted);
         }
     }
 }
 
 fn fuzz_directional_channel_exchange(master_key: [u8; 32], aad: &[u8], msg_a: &[u8], msg_b: &[u8]) {
-    let (mut init_sealer, mut init_opener) = aead::derive_directional_channels(
-        aead::SecretKey::new(master_key),
-        aead::PeerRole::Initiator,
-    )
-    .expect("derive_directional_channels(Initiator) must succeed");
-    let (resp_sealer, mut resp_opener) = aead::derive_directional_channels(
-        aead::SecretKey::new(master_key),
-        aead::PeerRole::Responder,
-    )
-    .expect("derive_directional_channels(Responder) must succeed");
+    let (mut init_sealer, mut init_opener) = assert_ok(
+        aead::derive_directional_channels(
+            aead::SecretKey::new(master_key),
+            aead::PeerRole::Initiator,
+        ),
+        "derive_directional_channels(Initiator) must succeed",
+    );
+    let (resp_sealer, mut resp_opener) = assert_ok(
+        aead::derive_directional_channels(
+            aead::SecretKey::new(master_key),
+            aead::PeerRole::Responder,
+        ),
+        "derive_directional_channels(Responder) must succeed",
+    );
 
     let mut stack_buf = aead::SecretStackBuf::<{ 64 + aead::AES_GCM_TAG_LEN }>::new();
     for (expected_seq, payload) in [(0u64, msg_a), (1u64, msg_b)] {
         stack_buf.clear();
-        stack_buf
-            .try_extend_from_slice(payload)
-            .expect("payload <= 64B fits with 16B tag");
-        let (seq, step) = init_sealer
-            .seal_in_place(aad, &mut stack_buf)
-            .expect("directional Initiator seal_in_place must succeed");
+        assert_ok(
+            stack_buf.try_extend_from_slice(payload),
+            "payload <= 64B fits with 16B tag",
+        );
+        let (seq, step) = assert_ok(
+            init_sealer.seal_in_place(aad, &mut stack_buf),
+            "directional Initiator seal_in_place must succeed",
+        );
         assert_eq!(seq, expected_seq);
-        init_sealer = step
-            .into_active()
-            .expect("default limit stays Active for 2 frames");
+        init_sealer = assert_ok(
+            step.into_active(),
+            "default limit stays Active for 2 frames",
+        );
 
         // انعكاس الإطار على init_opener يفشل ولا يحرّك نافذة منع إعادة التشغيل
         let mut reflected = aead::SecretStackBuf::<{ 64 + aead::AES_GCM_TAG_LEN }>::new();
-        reflected
-            .try_extend_from_slice(stack_buf.as_bytes())
-            .expect("ciphertext <= 80B fits in stack buffer");
+        assert_ok(
+            reflected.try_extend_from_slice(stack_buf.as_bytes()),
+            "ciphertext <= 80B fits in stack buffer",
+        );
         assert_eq!(
-            init_opener
-                .open_in_place(seq, aad, &mut reflected)
-                .unwrap_err(),
-            aead::AeadError::AuthenticationFailed
+            init_opener.open_in_place(seq, aad, &mut reflected),
+            Err(aead::AeadError::AuthenticationFailed)
         );
         assert_eq!(init_opener.highest_seq(), None);
 
-        resp_opener
-            .open_in_place(seq, aad, &mut stack_buf)
-            .expect("Responder opener must open Initiator frame in place");
+        assert_ok(
+            resp_opener.open_in_place(seq, aad, &mut stack_buf),
+            "Responder opener must open Initiator frame in place",
+        );
         assert_eq!(stack_buf.as_bytes(), payload);
     }
 
@@ -232,13 +245,15 @@ fn fuzz_directional_channel_exchange(master_key: [u8; 32], aad: &[u8], msg_a: &[
         let mut scratch = cell.borrow_mut();
         scratch.reusable_vec.clear();
         scratch.reusable_vec.extend_from_slice(msg_b);
-        let (resp_seq, _resp_step) = resp_sealer
-            .seal_in_place(aad, &mut scratch.reusable_vec)
-            .expect("Responder seal_in_place must succeed");
+        let (resp_seq, _resp_step) = assert_ok(
+            resp_sealer.seal_in_place(aad, &mut scratch.reusable_vec),
+            "Responder seal_in_place must succeed",
+        );
         assert_eq!(resp_seq, 0);
-        init_opener
-            .open_in_place(resp_seq, aad, &mut scratch.reusable_vec)
-            .expect("Initiator opener must open Responder frame in place");
+        assert_ok(
+            init_opener.open_in_place(resp_seq, aad, &mut scratch.reusable_vec),
+            "Initiator opener must open Responder frame in place",
+        );
         assert_eq!(scratch.reusable_vec.as_slice(), msg_b);
     });
 }
@@ -249,9 +264,12 @@ fn assert_short_oneshot_rejected<const N: usize>(
     aad: &[u8],
     payload: &[u8; 32],
 ) -> aead::SecretStackBuf<N> {
-    let (nonce, _) = seq_gen.next_nonce().expect("next nonce");
+    let (nonce, _) = assert_ok(seq_gen.next_nonce(), "next nonce");
     let mut buf = aead::SecretStackBuf::<N>::new();
-    buf.try_extend_from_slice(payload).unwrap();
+    assert_ok(
+        buf.try_extend_from_slice(payload),
+        "32-byte payload fits in stack buffer",
+    );
     assert_eq!(
         aead::seal_aes_256_gcm_in_place(key, nonce, aad, &mut buf),
         Err(aead::AeadError::EncryptionFailed)
@@ -267,36 +285,47 @@ fn fuzz_stack_buf_capacity_edges(
     msg_a: &[u8],
 ) {
     let mut exact_payload = [0u8; 32];
-    for (i, dst) in exact_payload.iter_mut().enumerate() {
-        *dst = msg_a.get(i).copied().unwrap_or(master_key[i]);
+    for ((i, dst), &fallback) in exact_payload.iter_mut().enumerate().zip(&master_key) {
+        *dst = msg_a.get(i).copied().unwrap_or(fallback);
     }
 
     // oneshot: سعة مطابقة تمامًا تنجح وتُعاد للمخزن ذاته، وسعة ناقصة ترفض مغلقًا دون تعديل البايتات
     let oneshot_key = aead::SecretKey::new(master_key);
     let mut seq_gen = aead::NonceSequence::new(aead::SecretKeyBytes::new(static_iv));
-    let (nonce_ok, s_ok) = seq_gen.next_nonce().expect("fresh nonce");
+    let (nonce_ok, s_ok) = assert_ok(seq_gen.next_nonce(), "fresh nonce");
     let mut exact_buf = aead::SecretStackBuf::<{ 32 + aead::AES_GCM_TAG_LEN }>::new();
-    exact_buf.try_extend_from_slice(&exact_payload).unwrap();
-    aead::seal_aes_256_gcm_in_place(&oneshot_key, nonce_ok, aad, &mut exact_buf)
-        .expect("exact-capacity SecretStackBuf must succeed");
+    assert_ok(
+        exact_buf.try_extend_from_slice(&exact_payload),
+        "32-byte payload fits in exact buffer",
+    );
+    assert_ok(
+        aead::seal_aes_256_gcm_in_place(&oneshot_key, nonce_ok, aad, &mut exact_buf),
+        "exact-capacity SecretStackBuf must succeed",
+    );
     let mut alloc_seq_gen = aead::NonceSequence::new(aead::SecretKeyBytes::new(static_iv));
-    let (nonce_alloc, s_alloc) = alloc_seq_gen.next_nonce().expect("fresh alloc nonce");
+    let (nonce_alloc, s_alloc) = assert_ok(alloc_seq_gen.next_nonce(), "fresh alloc nonce");
     assert_eq!(s_alloc, s_ok);
-    let alloc_ct = aead::seal_aes_256_gcm(&oneshot_key, nonce_alloc, aad, &exact_payload)
-        .expect("allocating seal_aes_256_gcm must succeed");
+    let alloc_ct = assert_ok(
+        aead::seal_aes_256_gcm(&oneshot_key, nonce_alloc, aad, &exact_payload),
+        "allocating seal_aes_256_gcm must succeed",
+    );
     assert_eq!(alloc_ct.as_slice(), exact_buf.as_bytes());
     let inbound_ok = aead::derive_inbound_nonce(&static_iv, s_ok);
-    let opened_alloc = aead::open_aes_256_gcm(
-        &oneshot_key,
-        &inbound_ok,
-        aad,
-        &alloc_ct,
-        exact_payload.len(),
-    )
-    .expect("open_aes_256_gcm must open seal_aes_256_gcm ciphertext");
+    let opened_alloc = assert_ok(
+        aead::open_aes_256_gcm(
+            &oneshot_key,
+            &inbound_ok,
+            aad,
+            &alloc_ct,
+            exact_payload.len(),
+        ),
+        "open_aes_256_gcm must open seal_aes_256_gcm ciphertext",
+    );
     assert_eq!(opened_alloc.as_slice(), &exact_payload);
-    aead::open_aes_256_gcm_in_place(&oneshot_key, &inbound_ok, aad, &mut exact_buf)
-        .expect("exact-capacity SecretStackBuf must open in place");
+    assert_ok(
+        aead::open_aes_256_gcm_in_place(&oneshot_key, &inbound_ok, aad, &mut exact_buf),
+        "exact-capacity SecretStackBuf must open in place",
+    );
     assert_eq!(exact_buf.as_bytes(), &exact_payload);
 
     let mut short_by_one = assert_short_oneshot_rejected::<{ 32 + aead::AES_GCM_TAG_LEN - 1 }>(
@@ -308,17 +337,17 @@ fn fuzz_stack_buf_capacity_edges(
     let _ = assert_short_oneshot_rejected::<32>(&oneshot_key, &mut seq_gen, aad, &exact_payload);
 
     // AeadSealer::seal_in_place على SecretStackBuf ناقص ببايت واحد ومعدوم الاحتياطي
-    let (sealer_short, _opener_short) = aead::derive_directional_channels_with_limit(
-        aead::SecretKey::new(master_key),
-        aead::PeerRole::Initiator,
-        NonZeroU64::new(1).expect("1 is non-zero"),
-    )
-    .expect("derive_directional_channels_with_limit must succeed");
+    let (sealer_short, _opener_short) = assert_ok(
+        aead::derive_directional_channels_with_limit(
+            aead::SecretKey::new(master_key),
+            aead::PeerRole::Initiator,
+            NonZeroU64::MIN,
+        ),
+        "derive_directional_channels_with_limit must succeed",
+    );
     assert_eq!(
-        sealer_short
-            .seal_in_place(aad, &mut short_by_one)
-            .unwrap_err(),
-        aead::AeadError::EncryptionFailed
+        sealer_short.seal_in_place(aad, &mut short_by_one).err(),
+        Some(aead::AeadError::EncryptionFailed)
     );
     assert_eq!(short_by_one.as_bytes(), &exact_payload);
 }

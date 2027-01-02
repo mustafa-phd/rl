@@ -122,8 +122,8 @@ impl WireGuardCryptokeyRouter {
         for peer in peers {
             for cidr in peer.allowed_ips {
                 let plen = usize::from(cidr.prefix_len());
-                if plen < by_prefix_len.len() {
-                    by_prefix_len[plen].push((u32::from(cidr.network()), peer.public_key));
+                if let Some(bucket) = by_prefix_len.get_mut(plen) {
+                    bucket.push((u32::from(cidr.network()), peer.public_key));
                 }
             }
         }
@@ -147,14 +147,18 @@ impl WireGuardCryptokeyRouter {
     pub fn route_outbound(&self, dst_ip: Ipv4Addr) -> Option<[u8; 32]> {
         let target = u32::from(dst_ip);
         for plen in (0u8..=32).rev() {
-            let bucket = &self.by_prefix_len[usize::from(plen)];
+            let Some(bucket) = self.by_prefix_len.get(usize::from(plen)) else {
+                continue;
+            };
             if bucket.is_empty() {
                 continue;
             }
             let mask = (!0u32).checked_shl(32 - u32::from(plen)).unwrap_or(0);
             let masked_net = target & mask;
-            if let Ok(idx) = bucket.binary_search_by_key(&masked_net, |&(net, _)| net) {
-                return Some(bucket[idx].1);
+            if let Ok(idx) = bucket.binary_search_by_key(&masked_net, |&(net, _)| net)
+                && let Some(&(_, key)) = bucket.get(idx)
+            {
+                return Some(key);
             }
         }
         None
@@ -280,9 +284,9 @@ impl Ipv4CidrSet {
         };
         for cidr in cidrs {
             let plen = cidr.prefix_len();
-            if plen <= 32 {
+            if let Some(bucket) = set.by_prefix_len.get_mut(usize::from(plen)) {
                 set.active_prefix_mask |= 1u64 << plen;
-                set.by_prefix_len[usize::from(plen)].insert(u32::from(cidr.network()));
+                bucket.insert(u32::from(cidr.network()));
             }
         }
         Ok(set)
@@ -294,7 +298,11 @@ impl Ipv4CidrSet {
             let plen = rem.trailing_zeros();
             rem &= rem - 1;
             let mask = (!0u32).checked_shl(32 - plen).unwrap_or(0);
-            if self.by_prefix_len[plen as usize].contains(&(ip_bits & mask)) {
+            if self
+                .by_prefix_len
+                .get(plen as usize)
+                .is_some_and(|bucket| bucket.contains(&(ip_bits & mask)))
+            {
                 return true;
             }
         }

@@ -134,7 +134,7 @@ pub(super) fn xml_tape_sink<'a>(
             XmlToken {
                 kind,
                 pos,
-                slice: &buf[start..start + len],
+                slice: buf.get(start..start + len).unwrap_or_default(),
             }
         },
     )
