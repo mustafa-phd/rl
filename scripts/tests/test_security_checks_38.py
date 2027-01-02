@@ -526,9 +526,8 @@ pub fn verify_jwt_eddsa() {
                 f"expected signature-first error, got: {errors}",
             )
 
-    def test_commonmark_spacing_removed_lesson_9_2_legacy_budget(self) -> None:
-        lesson_9_2 = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
-        self.assertNotIn(lesson_9_2, commonmark_spacing._LEGACY_MD022_MD031_BUDGET)
+    def test_commonmark_spacing_removed_legacy_budget(self) -> None:
+        self.assertFalse(hasattr(commonmark_spacing, "_LEGACY_MD022_MD031_BUDGET"))
 
     def test_level09_snippet_coverage_floors_raised(self) -> None:
         self.assertGreaterEqual(

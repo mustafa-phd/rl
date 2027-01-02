@@ -192,6 +192,7 @@ unsafe {
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`hi`** بلا تسريب ولا UB! لأن `*ptr = ...` كان سيستدعي `Drop` على بايتات غير مهيّأة كأنها `String` قديم، كما أن `ptr.drop_in_place()` يحرّر مخزن `String` الداخلي قبل `dealloc`.
+
 </details>
 
 ## تحدي

@@ -336,6 +336,7 @@ println!(
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`&XorHash=8 | &dyn Hasher=16`**؛ المرجع العادي مؤشر واحد (8 بايت)، بينما `&dyn Trait` مؤشر عريض (`data_ptr` + `vtable_ptr`). وبفضل تحسين الفجوات على المؤشر غير الفارغ، يظل حجم `Option<&dyn Hasher>` مساويًا لـ **16 بايت** أيضًا.
+
 </details>
 
 ## تحدي

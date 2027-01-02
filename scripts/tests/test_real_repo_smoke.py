@@ -897,7 +897,7 @@ class TestRealRepoSmoke(unittest.TestCase):
             "level-09-networking-crypto-and-pqc/"
             "02-classical-crypto-constant-time-and-zeroize.md"
         )
-        self.assertNotIn(lesson_9_2, commonmark_spacing._LEGACY_MD022_MD031_BUDGET)
+        self.assertFalse(hasattr(commonmark_spacing, "_LEGACY_MD022_MD031_BUDGET"))
         lesson_path = REPO_ROOT / lesson_9_2
         spacing_errors: list[str] = []
         commonmark_spacing.verify_commonmark_spacing(

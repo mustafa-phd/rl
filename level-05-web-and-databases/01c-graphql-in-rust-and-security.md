@@ -483,6 +483,7 @@ println!("without={without_dataloader} | with={with_dataloader}");
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`without=11 | with=2`**؛ بدون `DataLoader` تقع في مشكلة **`N+1`** (`1` للطلبات + `10` لكل عميل = `11` استعلامًا)، بينما يجمع `DataLoader` معرّفات العملاء الأربعة الفريدين في **استعلام دفعي واحد** (`WHERE id IN (...)`، أي `1 + 1 = 2` استعلام فقط).
+
 </details>
 
 ## تحدي

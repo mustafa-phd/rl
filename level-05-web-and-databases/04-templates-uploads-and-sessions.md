@@ -314,6 +314,7 @@ println!(
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`old=None | new=Some("ali")`**؛ لأن حذف معرّف ما قبل الدخول (`sid_old`) وإصدار معرّف جديد (`sid_new`) يُسقطان هجوم تثبيت الجلسة (`Session Fixation`) فورًا.
+
 </details>
 
 ## تحدي

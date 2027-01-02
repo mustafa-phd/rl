@@ -201,6 +201,7 @@ println!("value={value}");
 <details><summary>تحقق من توقعك</summary>
 
 تُترجم بلا أي تحذير حتى تحت `-D warnings` وتطبع **`value=77`**! لأن التفكيك `*ptr` محصور داخل كتلة `unsafe { ... }` صريحة مع `// SAFETY:`.
+
 </details>
 
 ## تحدي

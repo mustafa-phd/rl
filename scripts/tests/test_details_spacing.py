@@ -116,6 +116,23 @@ class DetailsSpacingTests(unittest.TestCase):
             errors = self._run_check(rel_posix, lesson.read_text(encoding="utf-8"))
             self.assertEqual(errors, [], f"Unexpected errors in {rel_posix}: {errors}")
 
+    def test_legacy_budget_removed_and_zero_budget_enforced(self) -> None:
+        from verifier.markdown_checks import details_spacing
+
+        self.assertFalse(hasattr(details_spacing, "_LEGACY_DETAILS_SPACING_BUDGET"))
+        text = (
+            "Intro.\n\n"
+            "<details><summary>Hint</summary>\n\n"
+            "Body.\n"
+            "</details>\n"
+        )
+        errors = self._run_check(
+            "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+            text,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("before `</details>`", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

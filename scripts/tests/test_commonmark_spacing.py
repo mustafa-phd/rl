@@ -145,6 +145,18 @@ class CommonMarkSpacingTests(unittest.TestCase):
         self.assertIn("MD058", errors[0])
         self.assertIn(":5:", errors[0])
 
+    def test_legacy_budget_removed_and_zero_budget_enforced(self) -> None:
+        from verifier.markdown_checks import commonmark_spacing
+
+        self.assertFalse(hasattr(commonmark_spacing, "_LEGACY_MD022_MD031_BUDGET"))
+        text = "# Title\nImmediate text.\n"
+        errors = self._run_check(
+            "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
+            text,
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("MD022", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

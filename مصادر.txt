@@ -71,6 +71,7 @@
 - توثيق std::io — https://doc.rust-lang.org/std/io/index.html
 - std::process::Command — https://doc.rust-lang.org/std/process/struct.Command.html
 - docs.rs Metadata Docs — https://docs.rs/about/metadata
+- NVD CVE-2024-24576 (Rust Command Argument Injection on Windows) — https://nvd.nist.gov/vuln/detail/CVE-2024-24576
 
 ## المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع
 - Rust Atomics and Locks (Mara Bos) — https://mara.nl/atomics/foreword.html
@@ -239,6 +240,7 @@
 - mimalloc (Daan Leijen) — https://www.microsoft.com/en-us/research/publication/mimalloc-free-list-sharding-in-action/
 - Intel 64 and IA-32 Architectures Optimization Reference Manual — https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html
 - ARM Cortex-A Series Programmer's Guide for ARMv8-A — https://developer.arm.com/documentation/den0024/latest/
+- NVD CVE-2022-40982 (Intel Downfall / Gather Data Sampling) — https://nvd.nist.gov/vuln/detail/CVE-2022-40982
 
 ## المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي
 - NIST FIPS 203 — ML-KEM (Post-Quantum Key Encapsulation) — https://csrc.nist.gov/pubs/fips/203/final

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pathlib
 import re
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from verifier.core import DETAILS_CLOSE_ONLY_LINE_RE, MARKDOWN_HEADING_RE
 from verifier.snapshot import (
@@ -33,14 +33,6 @@ _HTML_COMMENT_RE = re.compile(r"^\s*<!--.*-->\s*$")
 _TABLE_SEPARATOR_RE = re.compile(
     r"^\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*$"
 )
-
-# Frozen per-file baseline for pre-existing untouched lessons outside the Wave 42
-# restoration scope. Any new MD022/MD031 violation in any file fails immediately,
-# and `</summary>` violations have zero budget everywhere.
-_LEGACY_MD022_MD031_BUDGET: Dict[str, int] = {
-    "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
-    "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 2,
-}
 
 
 def _is_exempt_adjacent(line: str) -> bool:
@@ -148,10 +140,6 @@ def verify_commonmark_spacing(
                         "after pipe table"
                     )
 
-    # `</summary>` and MD058 pipe-table violations are never budgeted.
     errors.extend(summary_errors)
     errors.extend(table_errors)
-
-    budget = _LEGACY_MD022_MD031_BUDGET.get(rel_str, 0)
-    if len(md_errors) > budget:
-        errors.extend(md_errors[budget:])
+    errors.extend(md_errors)

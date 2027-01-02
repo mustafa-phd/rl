@@ -34,14 +34,6 @@ from .cross_level_topic import format_level_label
 
 _CVE_IDENTIFIER_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 _HTTPS_MARKDOWN_LINK_CAPTURE_RE = re.compile(r"\[([^\]]+)\]\((https://[^)\s]+)\)")
-_LEGACY_UNCITED_CVE_ALLOWLIST: Dict[str, frozenset[str]] = {
-    "level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md": frozenset(
-        {"CVE-2024-24576"}
-    ),
-    "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md": frozenset(
-        {"CVE-2022-40982"}
-    ),
-}
 
 
 def _verify_uncited_cves(
@@ -66,9 +58,8 @@ def _verify_uncited_cves(
             body_cves.setdefault(match.upper(), line_no)
     if not body_cves:
         return
-    allowlisted = _LEGACY_UNCITED_CVE_ALLOWLIST.get(rel.as_posix(), frozenset())
     for cve_id, first_line_no in sorted(body_cves.items()):
-        if cve_id in cited_cves or cve_id in allowlisted:
+        if cve_id in cited_cves:
             continue
         errors.append(
             f"{rel}:{first_line_no}: uncited-cve lint: `{cve_id}` is referenced in lesson prose "

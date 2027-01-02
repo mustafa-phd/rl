@@ -309,6 +309,7 @@ println!("String={} | Plan={}", std::mem::size_of::<String>(), std::mem::size_of
 <details><summary>تحقق من توقعك</summary>
 
 الحجمان **متطابقان تمامًا** (`24` بايت على معمارية 64 بت). لأن `PhantomData<fn() -> S>` نوع صفري الحجم (`0` بايت)، يُزال كليًا بعد فحص الأنواع وقت الترجمة.
+
 </details>
 
 ## تحدي
