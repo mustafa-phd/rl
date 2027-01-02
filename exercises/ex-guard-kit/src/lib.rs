@@ -46,12 +46,14 @@ pub use ex_guard_audit::safety;
 #[cfg(feature = "verifier-audit")]
 pub use ex_guard_audit::verifier_audit;
 
+#[cfg(feature = "taint")]
+pub use contract::TaintedCtRuleInput;
 pub use contract::{
     BypassCase, BypassMutator, DrillContract, assert_guard_rejects_bypasses,
     mutate_inject_unsafe_helper, mutate_prepend_decoy, mutate_pub_crate_field, mutate_pub_field,
     mutate_pub_sealed_mod,
 };
-pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
+pub use drills::{CompileErrorInFnSpec, DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use ex_ast_core::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
 #[cfg(feature = "safety")]
 pub use ex_guard_audit::{

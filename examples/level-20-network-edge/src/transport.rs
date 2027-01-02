@@ -468,6 +468,6 @@ mod quic_stream {
 }
 pub use quic::{
     PathChallenged, PathMigrationError, PathValidated, QUIC_VARINT_MAX, QuicConnection,
-    QuicPathMigration, QuicPathState, decode_quic_varint, encode_quic_varint,
+    QuicConnectionLimits, QuicPathMigration, QuicPathState, decode_quic_varint, encode_quic_varint,
 };
 pub use quic_stream::QuicStreamBuffer;

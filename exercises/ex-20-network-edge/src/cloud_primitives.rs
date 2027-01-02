@@ -103,13 +103,21 @@ impl S3PresignedState for VerifiedS3Scope {}
 ///
 /// ```compile_fail,E0382
 /// use ex_20_network_edge::cloud_primitives::{
-///     S3PresignSigner, check_s3_presigned_scope,
+///     S3PresignSigner, S3PresignedScopeTarget, check_s3_presigned_scope,
 /// };
 ///
 /// let signer = S3PresignSigner::new([0xA5u8; 32]);
 /// let req = signer.sign("GET", "docs", "a/b.pdf", "sha256:abc", 100, 1_000);
 /// let verified = check_s3_presigned_scope(
-///     &signer, &req, "GET", "docs", "a/b.pdf", "sha256:abc", 500,
+///     &signer,
+///     &req,
+///     S3PresignedScopeTarget {
+///         method: "GET",
+///         bucket: "docs",
+///         key: "a/b.pdf",
+///         content_sha256: "sha256:abc",
+///     },
+///     500,
 /// )
 /// .unwrap();
 /// let _first = verified.execute_once(|_, _, key, _| key.len());
@@ -287,13 +295,22 @@ pub fn build_saga_compensation_plan(_completed_compensations: &[&str]) -> Vec<St
     todo!("أعد إجراءات تعويض Saga بالترتيب العكسي")
 }
 
+/// هدف عملية `S3` المقترض للتحقق من نطاق رابط مسبق التوقيع بحقول مسمّاة بصفر تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct S3PresignedScopeTarget<'a> {
+    pub method: &'a str,
+    pub bucket: &'a str,
+    pub key: &'a str,
+    pub content_sha256: &'a str,
+}
+
 /// التمرين 26 (درس 20.8): تحقّق من رابط `S3` مسبق التوقيع بصفر تخصيص وبالترتيب الآمن المغلق على الفشل:
-/// 1. ارفض أي حقل في `req` أو الأهداف يحتوي `\r` أو `\n` أو `\0` بـ `Err(CloudDrillError::InvalidInput)`.
+/// 1. ارفض أي حقل في `req` أو `target` يحتوي `\r` أو `\n` أو `\0` بـ `Err(CloudDrillError::InvalidInput)`.
 /// 2. تحقّق من توقيع `SigV4 HMAC` بزمن ثابت عبر [`S3PresignSigner::verify_mac`]؛
 ///    عند الفشل أعد `Err(CloudDrillError::InvalidSignature)` (قبل فحص النطاق أو انتهاء الصلاحية
 ///    لمنع تسريب أوراكل التوقيت للطلبات المزوّرة).
-/// 3. تحقّق من تطابق `req.method == target_method` و`req.bucket == target_bucket`
-///    و`req.key == target_key` و`req.content_sha256 == target_content_sha256`؛
+/// 3. تحقّق من تطابق `req.method == target.method` و`req.bucket == target.bucket`
+///    و`req.key == target.key` و`req.content_sha256 == target.content_sha256`؛
 ///    عند الاختلاف أعد `Err(CloudDrillError::ScopeMismatch)`.
 /// 4. افرض سقف الصلاحية القياسي لـ 7 أيام (`MAX_SIGV4_EXPIRES_SECS = 604_800` ثانية) بحساب خالٍ من الفيضان:
 ///    إذا كان `req.expires_at <= req.issued_at || req.expires_at.saturating_sub(req.issued_at) > MAX_SIGV4_EXPIRES_SECS`
@@ -301,14 +318,10 @@ pub fn build_saga_compensation_plan(_completed_compensations: &[&str]) -> Vec<St
 /// 5. تحقّق من نافذة الزمن الحالية: إذا كان `now < req.issued_at || req.expires_at <= now`
 ///    أعد `Err(CloudDrillError::PresignedExpired)`.
 /// 6. أعد شاهدًا مختومًا أُحادي الاستهلاك `Ok(S3PresignedWitness<'a, VerifiedS3Scope>)`.
-#[allow(clippy::too_many_arguments)]
 pub fn check_s3_presigned_scope<'a>(
     _signer: &S3PresignSigner,
     _req: &'a S3PresignedRequest<'a>,
-    _target_method: &str,
-    _target_bucket: &str,
-    _target_key: &str,
-    _target_content_sha256: &str,
+    _target: S3PresignedScopeTarget<'_>,
     _now: u64,
 ) -> Result<S3PresignedWitness<'a, VerifiedS3Scope>, CloudDrillError> {
     todo!("تحقّق من وسم SigV4 HMAC وcontent_sha256 وسقف 7 أيام وأعد شاهدًا مختومًا")

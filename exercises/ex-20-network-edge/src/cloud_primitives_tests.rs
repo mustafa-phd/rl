@@ -56,8 +56,18 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
     let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     let valid = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
-    let witness = check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 999)
-        .expect("valid SigV4 presigned request must yield VerifiedS3Scope witness");
+    let witness = check_s3_presigned_scope(
+        &signer,
+        &valid,
+        S3PresignedScopeTarget {
+            method: "GET",
+            bucket: "docs",
+            key: "a/b.pdf",
+            content_sha256: sha,
+        },
+        999,
+    )
+    .expect("valid SigV4 presigned request must yield VerifiedS3Scope witness");
     assert_eq!(witness.authorized_method(), "GET");
     assert_eq!(witness.authorized_bucket(), "docs");
     assert_eq!(witness.authorized_key(), "a/b.pdf");
@@ -67,7 +77,17 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
 
     // Forged signature (wrong key or flipped bit) must fail with InvalidSignature
     assert_eq!(
-        check_s3_presigned_scope(&other_signer, &valid, "GET", "docs", "a/b.pdf", sha, 500),
+        check_s3_presigned_scope(
+            &other_signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            500
+        ),
         Err(CloudDrillError::InvalidSignature)
     );
     let mut forged = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
@@ -79,10 +99,12 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         check_s3_presigned_scope(
             &signer,
             &forged,
-            "PUT",
-            "other-bucket",
-            "other.pdf",
-            "tampered",
+            S3PresignedScopeTarget {
+                method: "PUT",
+                bucket: "other-bucket",
+                key: "other.pdf",
+                content_sha256: "tampered"
+            },
             2_000
         ),
         Err(CloudDrillError::InvalidSignature)
@@ -95,10 +117,12 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         check_s3_presigned_scope(
             &signer,
             &tampered_key,
-            "GET",
-            "docs",
-            "a/other.pdf",
-            sha,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/other.pdf",
+                content_sha256: sha
+            },
             500
         ),
         Err(CloudDrillError::InvalidSignature)
@@ -106,29 +130,66 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
 
     // Scope mismatches (method, bucket, key, content_sha256)
     assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "PUT", "docs", "a/b.pdf", sha, 500),
-        Err(CloudDrillError::ScopeMismatch)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "GET", "other-bucket", "a/b.pdf", sha, 500),
-        Err(CloudDrillError::ScopeMismatch)
-    );
-    assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/other.pdf", sha, 500),
+        check_s3_presigned_scope(
+            &signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "PUT",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            500
+        ),
         Err(CloudDrillError::ScopeMismatch)
     );
     assert_eq!(
         check_s3_presigned_scope(
             &signer,
             &valid,
-            "GET",
-            "docs",
-            "a/b.pdf",
-            "0000000000000000000000000000000000000000000000000000000000000000",
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "other-bucket",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
             500
         ),
         Err(CloudDrillError::ScopeMismatch)
     );
+    assert_eq!(
+        check_s3_presigned_scope(
+            &signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/other.pdf",
+                content_sha256: sha
+            },
+            500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_eq!(
+        check_s3_presigned_scope(
+            &signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            500
+        ),
+        Err(CloudDrillError::ScopeMismatch)
+    );
+    assert_s3_presigned_scope_ttl_and_window(&signer, sha);
+}
+
+fn assert_s3_presigned_scope_ttl_and_window(signer: &S3PresignSigner, sha: &str) {
+    let valid = signer.sign("GET", "docs", "a/b.pdf", sha, 100, 1_000);
 
     // 7-day MAX_SIGV4_EXPIRES_SECS cap: exact 7 days passes, 7 days + 1s fails, inverted window fails
     let exact_7d = signer.sign(
@@ -140,7 +201,18 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         100 + MAX_SIGV4_EXPIRES_SECS,
     );
     assert!(
-        check_s3_presigned_scope(&signer, &exact_7d, "GET", "docs", "a/b.pdf", sha, 500).is_ok()
+        check_s3_presigned_scope(
+            signer,
+            &exact_7d,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            500
+        )
+        .is_ok()
     );
 
     let over_7d = signer.sign(
@@ -152,34 +224,94 @@ fn s3_presigned_scope_enforces_sigv4_mac_ttl_cap_and_sealed_witness() {
         100 + MAX_SIGV4_EXPIRES_SECS + 1,
     );
     assert_eq!(
-        check_s3_presigned_scope(&signer, &over_7d, "GET", "docs", "a/b.pdf", sha, 500),
+        check_s3_presigned_scope(
+            signer,
+            &over_7d,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            500
+        ),
         Err(CloudDrillError::ExpirationTooLong)
     );
 
     let inverted_ttl = signer.sign("GET", "docs", "a/b.pdf", sha, 1_000, 1_000);
     assert_eq!(
-        check_s3_presigned_scope(&signer, &inverted_ttl, "GET", "docs", "a/b.pdf", sha, 1_000),
+        check_s3_presigned_scope(
+            signer,
+            &inverted_ttl,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            1_000
+        ),
         Err(CloudDrillError::ExpirationTooLong)
     );
 
     // Temporal validity window: inclusive start boundary now == issued_at succeeds,
     // while before issued_at and at/after expires_at fail with PresignedExpired
-    let at_issued = check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 100)
-        .expect("inclusive start boundary now == issued_at must succeed");
+    let at_issued = check_s3_presigned_scope(
+        signer,
+        &valid,
+        S3PresignedScopeTarget {
+            method: "GET",
+            bucket: "docs",
+            key: "a/b.pdf",
+            content_sha256: sha,
+        },
+        100,
+    )
+    .expect("inclusive start boundary now == issued_at must succeed");
     assert_eq!(at_issued.authorized_key(), "a/b.pdf");
     assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 99),
+        check_s3_presigned_scope(
+            signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            99
+        ),
         Err(CloudDrillError::PresignedExpired)
     );
     assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 1_000),
+        check_s3_presigned_scope(
+            signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            1_000
+        ),
         Err(CloudDrillError::PresignedExpired)
     );
     assert_eq!(
-        check_s3_presigned_scope(&signer, &valid, "GET", "docs", "a/b.pdf", sha, 1_001),
+        check_s3_presigned_scope(
+            signer,
+            &valid,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            1_001
+        ),
         Err(CloudDrillError::PresignedExpired)
     );
-    assert_s3_presigned_scope_control_bytes_and_overflow(&signer, sha);
+    assert_s3_presigned_scope_control_bytes_and_overflow(signer, sha);
 }
 
 fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner, sha: &str) {
@@ -193,17 +325,47 @@ fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner
     ] {
         let injected = signer.sign(method, bucket, key, hash, 100, 1_000);
         assert_eq!(
-            check_s3_presigned_scope(signer, &injected, method, bucket, key, hash, 500),
+            check_s3_presigned_scope(
+                signer,
+                &injected,
+                S3PresignedScopeTarget {
+                    method,
+                    bucket,
+                    key,
+                    content_sha256: hash,
+                },
+                500
+            ),
             Err(CloudDrillError::InvalidInput)
         );
         // Clean signed request paired with injected target_* must also fail with InvalidInput
         assert_eq!(
-            check_s3_presigned_scope(signer, &clean, method, bucket, key, hash, 500),
+            check_s3_presigned_scope(
+                signer,
+                &clean,
+                S3PresignedScopeTarget {
+                    method,
+                    bucket,
+                    key,
+                    content_sha256: hash,
+                },
+                500
+            ),
             Err(CloudDrillError::InvalidInput)
         );
         // Injected signed request paired with clean target_* must also fail with InvalidInput
         assert_eq!(
-            check_s3_presigned_scope(signer, &injected, "GET", "docs", "a/b.pdf", sha, 500),
+            check_s3_presigned_scope(
+                signer,
+                &injected,
+                S3PresignedScopeTarget {
+                    method: "GET",
+                    bucket: "docs",
+                    key: "a/b.pdf",
+                    content_sha256: sha
+                },
+                500
+            ),
             Err(CloudDrillError::InvalidInput)
         );
     }
@@ -214,10 +376,12 @@ fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner
         check_s3_presigned_scope(
             signer,
             &near_max,
-            "GET",
-            "docs",
-            "a/b.pdf",
-            sha,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
             u64::MAX - 5
         )
         .is_ok()
@@ -227,17 +391,29 @@ fn assert_s3_presigned_scope_control_bytes_and_overflow(signer: &S3PresignSigner
         check_s3_presigned_scope(
             signer,
             &max_zero_ttl,
-            "GET",
-            "docs",
-            "a/b.pdf",
-            sha,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
             u64::MAX
         ),
         Err(CloudDrillError::ExpirationTooLong)
     );
     let max_span = signer.sign("GET", "docs", "a/b.pdf", sha, 100, u64::MAX);
     assert_eq!(
-        check_s3_presigned_scope(signer, &max_span, "GET", "docs", "a/b.pdf", sha, 500),
+        check_s3_presigned_scope(
+            signer,
+            &max_span,
+            S3PresignedScopeTarget {
+                method: "GET",
+                bucket: "docs",
+                key: "a/b.pdf",
+                content_sha256: sha
+            },
+            500
+        ),
         Err(CloudDrillError::ExpirationTooLong)
     );
 }

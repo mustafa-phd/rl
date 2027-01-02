@@ -4,11 +4,20 @@ use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, MAX_SIGV4_EXPIRES_SECS, SigV4Signer, sign_presigned_s3_request,
     verify_presigned_s3_request,
 };
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, SigV4Scope,
+    SigV4ValidityWindow,
+};
+use level_20_network_edge::routing_dns_edge::{
+    ChildVerifyingKey, DnssecChainVerifyInput, DnssecRrsetInput, DnssecValidityWindow,
+    ParentDsDigest,
+};
 use level_20_network_edge::routing_dns_edge::{
     DnssecRrset, DnssecSigningKey, Ed25519SigningKey, Ed25519VerifyingKey, RoutingEdgeError,
     compute_ds_digest, verify_dnssec_chain,
 };
 use level_20_network_edge::transport::{QuicConnection, TransportError};
+use level_20_network_edge::zero_trust_security::AccessAssertionInput;
 use level_20_network_edge::zero_trust_security::{
     DevicePosture, ZeroTrustError, ZeroTrustVerifier, evaluate_zero_trust_access,
     issue_access_assertion,
@@ -110,17 +119,19 @@ fn ed25519_rejects_small_order_keys_non_canonical_encodings_and_malleable_sigs()
     let mut forged_id_sig = [0u8; 64];
     forged_id_sig[0] = 1; // R = I, s = 0
     assert_eq!(
-        verify_dnssec_chain(
-            "evil.example",
-            &ds_for_identity,
-            &identity_key,
-            1,
-            100,
-            200,
-            150,
-            b"rdata",
-            &forged_id_sig,
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "evil.example",
+            parent_ds_digest: ParentDsDigest::new(ds_for_identity),
+            child_verifying_key: ChildVerifyingKey::new(identity_key),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 100,
+                expiration: 200
+            },
+            now_secs: 150,
+            canonical_rdata: b"rdata",
+            rrsig_ed25519: &forged_id_sig
+        }),
         Err(RoutingEdgeError::DnssecSignatureInvalid)
     );
 
@@ -223,24 +234,38 @@ fn dnssec_blocks_public_key_forgery_inverted_window_and_null_framing_collisions(
     let attacker = DnssecSigningKey::from_seed(vk);
     let forged_sig = attacker.sign_rrset("example.com", 1, 100, 200, &rdata);
     assert_eq!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk,
-            1,
-            100,
-            200,
-            150,
-            &rdata,
-            &forged_sig
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 100,
+                expiration: 200
+            },
+            now_secs: 150,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &forged_sig
+        }),
         Err(RoutingEdgeError::DnssecSignatureInvalid)
     );
 
     // Inverted validity window (inception > expiration) is rejected
     let inv_sig = sk.sign_rrset("example.com", 1, 300, 200, &rdata);
     assert_eq!(
-        verify_dnssec_chain("example.com", &ds, &vk, 1, 300, 200, 250, &rdata, &inv_sig),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 300,
+                expiration: 200
+            },
+            now_secs: 250,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &inv_sig
+        }),
         Err(RoutingEdgeError::DnssecSignatureExpired)
     );
 
@@ -251,9 +276,20 @@ fn dnssec_blocks_public_key_forgery_inverted_window_and_null_framing_collisions(
 
     // Sealed typestate verification promotes UnverifiedDnssec -> VerifiedDnssec
     let valid_sig = sk.sign_rrset("example.com", 1, 100, 200, &rdata);
-    let unverified =
-        DnssecRrset::new_unverified("example.com", vk, 1, 100, 200, rdata.to_vec(), valid_sig);
-    let verified = unverified.verify(&ds, 150).expect("valid dnssec chain");
+    let unverified = DnssecRrset::new_unverified(DnssecRrsetInput {
+        zone_name: "example.com",
+        child_verifying_key: ChildVerifyingKey::new(vk),
+        rrtype: 1,
+        validity: DnssecValidityWindow {
+            inception: 100,
+            expiration: 200,
+        },
+        canonical_rdata: rdata.to_vec(),
+        rrsig_ed25519: valid_sig,
+    });
+    let verified = unverified
+        .verify(ParentDsDigest::new(ds), 150)
+        .expect("valid dnssec chain");
     assert_eq!(verified.rdata(), &rdata);
 }
 
@@ -366,13 +402,15 @@ fn zero_trust_rejects_tampered_posture_mtls_mismatch_future_nbf_and_jti_replay()
     };
     let assertion = issue_access_assertion(
         &verifier,
-        "eng-42",
-        "sre",
-        "prod-admin",
-        120,
-        200,
-        [0x42; 16],
-        posture,
+        AccessAssertionInput {
+            principal: "eng-42",
+            role: "sre",
+            audience: "prod-admin",
+            nbf: 120,
+            expires_at: 200,
+            jti: [0x42; 16],
+            posture,
+        },
     );
 
     // Future nbf rejected
@@ -447,15 +485,23 @@ fn sigv4_matches_aws_official_kdf_vector_and_enforces_7day_cap_and_content_sha25
     assert_eq!(
         sign_presigned_s3_request(
             &aws_signer,
-            "20261227",
-            "us-east-1",
-            "PUT",
-            "bucket",
-            "obj.bin",
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            &["host", "x-amz-content-sha256"],
-            1_000,
-            1_000 + MAX_SIGV4_EXPIRES_SECS + 1,
+            PresignedS3SignInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "us-east-1"
+                },
+                target: PresignedS3Target {
+                    method: "PUT",
+                    bucket: "bucket",
+                    key: "obj.bin",
+                    content_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                },
+                signed_headers: &["host", "x-amz-content-sha256"],
+                validity: SigV4ValidityWindow {
+                    issued_at: 1_000,
+                    expires_at: 1_000 + MAX_SIGV4_EXPIRES_SECS + 1
+                }
+            }
         ),
         Err(CloudPrimitivesError::PresignedExpirationTooLong {
             duration_secs: MAX_SIGV4_EXPIRES_SECS + 1,
@@ -466,28 +512,42 @@ fn sigv4_matches_aws_official_kdf_vector_and_enforces_7day_cap_and_content_sha25
     // content_sha256 integrity is verified
     let req = sign_presigned_s3_request(
         &aws_signer,
-        "20261227",
-        "us-east-1",
-        "PUT",
-        "bucket",
-        "obj.bin",
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        &["host"],
-        1_000,
-        1_000 + 3600,
+        PresignedS3SignInput {
+            scope: SigV4Scope {
+                date_scope: "20261227",
+                region: "us-east-1",
+            },
+            target: PresignedS3Target {
+                method: "PUT",
+                bucket: "bucket",
+                key: "obj.bin",
+                content_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            },
+            signed_headers: &["host"],
+            validity: SigV4ValidityWindow {
+                issued_at: 1_000,
+                expires_at: 1_000 + 3600,
+            },
+        },
     )
     .unwrap();
     assert_eq!(
         verify_presigned_s3_request(
             &aws_signer,
-            "20261227",
-            "us-east-1",
             &req,
-            "PUT",
-            "bucket",
-            "obj.bin",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            2_000,
+            PresignedS3VerifyInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "us-east-1"
+                },
+                target: PresignedS3Target {
+                    method: "PUT",
+                    bucket: "bucket",
+                    key: "obj.bin",
+                    content_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+                },
+                now: 2_000
+            }
         ),
         Err(CloudPrimitivesError::InvalidPresignedSignature)
     );

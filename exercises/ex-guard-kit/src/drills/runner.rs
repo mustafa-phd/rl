@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// مواصفات اختبار كناري مترجم مربوط بنطاق دالة محدّدة (`compile_expect_error_in_fn`).
+#[derive(Debug, Clone, Copy)]
+pub struct CompileErrorInFnSpec<'a> {
+    pub name: &'a str,
+    pub src: &'a str,
+    pub args: &'a [&'a str],
+    pub target_fn: &'a str,
+    pub code: &'a str,
+    pub sym: &'a str,
+    pub ok_msg: &'a str,
+}
+
 pub(super) fn run_lib_with_driver_drill(
     src_path: &Path,
     out_dir: &Path,

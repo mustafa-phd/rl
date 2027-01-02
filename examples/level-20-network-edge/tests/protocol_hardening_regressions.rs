@@ -1,14 +1,19 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::S3BucketLimits;
 use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, S3BucketStore};
 use level_20_network_edge::http_edge::{
     Http1BodyFraming, HttpEdgeError, ReverseProxySanitizer, validate_http1_framing,
 };
 use level_20_network_edge::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use level_20_network_edge::routing_dns_edge::{
+    ChildVerifyingKey, DnssecChainVerifyInput, DnssecValidityWindow, ParentDsDigest,
+};
+use level_20_network_edge::routing_dns_edge::{
     DnssecSigningKey, Ed25519SigningKey, EdgeCache, RoaRecord, RoutingEdgeError, RpkiState,
     compute_ds_digest, validate_rpki_roa, verify_dnssec_chain,
 };
+use level_20_network_edge::transport::QuicConnectionLimits;
 use level_20_network_edge::transport::{QuicStreamBuffer, TransportError};
 use level_20_network_edge::zero_trust_security::{
     FirewallAction, FirewallRule, PacketMeta, StatefulFirewall, TrafficDirection,
@@ -291,31 +296,35 @@ fn dnssec_bounds_and_s3_complete_multipart_atomicity() {
     let rdata_10k = vec![0x99u8; 10_240];
     let sig_10k = sk.sign_rrset("example.com", 16, 100, 200, &rdata_10k);
     assert_eq!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk,
-            16,
-            100,
-            200,
-            150,
-            &rdata_10k,
-            &sig_10k
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk),
+            rrtype: 16,
+            validity: DnssecValidityWindow {
+                inception: 100,
+                expiration: 200
+            },
+            now_secs: 150,
+            canonical_rdata: &rdata_10k,
+            rrsig_ed25519: &sig_10k
+        }),
         Ok(())
     );
     assert_eq!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk,
-            16,
-            100,
-            200,
-            150,
-            &vec![0u8; 65_536],
-            &sig_10k,
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk),
+            rrtype: 16,
+            validity: DnssecValidityWindow {
+                inception: 100,
+                expiration: 200
+            },
+            now_secs: 150,
+            canonical_rdata: &vec![0u8; 65_536],
+            rrsig_ed25519: &sig_10k
+        }),
         Err(RoutingEdgeError::DnssecRdataTooLong)
     );
     let ed_sk = Ed25519SigningKey::from_bytes([0x22u8; 32]);
@@ -323,7 +332,15 @@ fn dnssec_bounds_and_s3_complete_multipart_atomicity() {
     assert!(!ed_vk.verify_parts(&[&[1u8; 2_500], &[2u8; 2_000]], &[0u8; 64]));
 
     // S3 MultipartUploadGuard rejects empty completion and cleans up on error/drop
-    let mut s3 = S3BucketStore::with_limits("artifacts", true, 1, 2, 4, 16);
+    let mut s3 = S3BucketStore::with_limits(
+        "artifacts",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(1)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(4)
+            .with_max_parts_per_upload(16),
+    );
     let guard = s3.begin_multipart("releases/v2.bin").unwrap();
     let uid = guard.upload_id();
     assert_eq!(
@@ -348,7 +365,15 @@ fn dnssec_bounds_and_s3_complete_multipart_atomicity() {
 
 #[test]
 fn s3_rejected_put_object_preserves_next_version_and_caps_multipart() {
-    let mut s3 = S3BucketStore::with_limits("artifacts", true, 1, 4, 1, 16);
+    let mut s3 = S3BucketStore::with_limits(
+        "artifacts",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(1)
+            .with_max_versions_per_key(4)
+            .with_max_multipart_uploads(1)
+            .with_max_parts_per_upload(16),
+    );
     let v1 = s3
         .put_object("releases/v1.bin", b"v1".to_vec(), None, false)
         .unwrap();
@@ -425,8 +450,18 @@ fn quic_zero_rtt_expiry_recovers_via_watermark_and_explicit_prune() {
     use std::net::SocketAddr;
 
     let peer: SocketAddr = "203.0.113.10:4433".parse().unwrap();
-    let mut quic =
-        QuicConnection::with_limits([1u8; 8], peer, [0x42u8; 32], true, 8, 4096, 4096, 8192, 2);
+    let mut quic = QuicConnection::with_limits(
+        [1u8; 8],
+        peer,
+        [0x42u8; 32],
+        true,
+        QuicConnectionLimits::default()
+            .with_max_streams(8)
+            .with_max_stream_pending_bytes(4096)
+            .with_max_stream_delivered_bytes(4096)
+            .with_max_total_pending_bytes(8192)
+            .with_max_zero_rtt_nonces(2),
+    );
 
     // Fill capacity (2) with TTL=10 at t=100.
     quic.admit_zero_rtt_at(true, [0x01; 16], 100, 10).unwrap();
@@ -442,8 +477,18 @@ fn quic_zero_rtt_expiry_recovers_via_watermark_and_explicit_prune() {
     quic.admit_zero_rtt(true, [0x03; 16]).unwrap();
 
     // Also verify advancing clock via admit_zero_rtt_at updates the watermark for subsequent admit_zero_rtt.
-    let mut quic2 =
-        QuicConnection::with_limits([2u8; 8], peer, [0x42u8; 32], true, 8, 4096, 4096, 8192, 2);
+    let mut quic2 = QuicConnection::with_limits(
+        [2u8; 8],
+        peer,
+        [0x42u8; 32],
+        true,
+        QuicConnectionLimits::default()
+            .with_max_streams(8)
+            .with_max_stream_pending_bytes(4096)
+            .with_max_stream_delivered_bytes(4096)
+            .with_max_total_pending_bytes(8192)
+            .with_max_zero_rtt_nonces(2),
+    );
     quic2.admit_zero_rtt_at(true, [0x11; 16], 100, 10).unwrap();
     quic2.admit_zero_rtt_at(true, [0x12; 16], 100, 10).unwrap();
     // At t=120 both earlier entries expired, so admit_zero_rtt_at succeeds and advances watermark to 120.

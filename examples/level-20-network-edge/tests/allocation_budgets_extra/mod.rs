@@ -1,3 +1,5 @@
+use level_20_network_edge::routing_dns_edge::{ChildVerifyingKey, DnssecChainVerifyInput, DnssecValidityWindow, ParentDsDigest};
+use level_20_network_edge::zero_trust_security::{AccessAssertionInput, SignedAccessWireParts};
 pub(crate) mod wave33;
 pub(crate) mod wave42;
 pub(crate) mod wave45;
@@ -144,7 +146,7 @@ fn check_zero_trust_all_reject_paths() {
         mtls_cert_valid: true,
         cert_sha256: [0x11u8; 32],
     };
-    let valid = verifier.issue("eng-1", "sre", "prod-admin", 100, 200, [0x09; 16], healthy);
+    let valid = verifier.issue(AccessAssertionInput { principal: "eng-1", role: "sre", audience: "prod-admin", nbf: 100, expires_at: 200, jti: [0x09; 16], posture: healthy });
 
     // Warm up replay cache with one valid assertion so replay rejection is steady-state zero-alloc
     assert!(
@@ -152,16 +154,7 @@ fn check_zero_trust_all_reject_paths() {
             .is_ok()
     );
 
-    let forged = SignedAccessRequest::from_wire_parts(
-        "eng-1",
-        "sre",
-        "prod-admin",
-        100,
-        200,
-        [0x10; 16],
-        healthy,
-        [0xFF; 32],
-    );
+    let forged = SignedAccessRequest::from_wire_parts(SignedAccessWireParts { claims: AccessAssertionInput { principal: "eng-1", role: "sre", audience: "prod-admin", nbf: 100, expires_at: 200, jti: [0x10; 16], posture: healthy }, signature: [0xFF; 32] });
     assert_eq!(
         ALLOC.assert_zero_allocs("evaluate_zero_trust_access(invalid_sig)", || {
             evaluate_zero_trust_access(&mut verifier, &forged, healthy, "prod-admin", &["sre"], 150)
@@ -169,7 +162,7 @@ fn check_zero_trust_all_reject_paths() {
         Err(ZeroTrustError::InvalidAssertionSignature)
     );
 
-    let future = verifier.issue("eng-1", "sre", "prod-admin", 300, 400, [0x11; 16], healthy);
+    let future = verifier.issue(AccessAssertionInput { principal: "eng-1", role: "sre", audience: "prod-admin", nbf: 300, expires_at: 400, jti: [0x11; 16], posture: healthy });
     assert_eq!(
         ALLOC.assert_zero_allocs("evaluate_zero_trust_access(not_yet_valid)", || {
             evaluate_zero_trust_access(&mut verifier, &future, healthy, "prod-admin", &["sre"], 150)
@@ -209,15 +202,7 @@ fn check_zero_trust_all_reject_paths() {
         disk_encrypted: false,
         ..healthy
     };
-    let unhealthy_req = verifier.issue(
-        "eng-1",
-        "sre",
-        "prod-admin",
-        100,
-        200,
-        [0x12; 16],
-        unhealthy,
-    );
+    let unhealthy_req = verifier.issue(AccessAssertionInput { principal: "eng-1", role: "sre", audience: "prod-admin", nbf: 100, expires_at: 200, jti: [0x12; 16], posture: unhealthy });
     assert!(matches!(
         ALLOC.assert_zero_allocs("evaluate_zero_trust_access(unhealthy)", || {
             evaluate_zero_trust_access(
@@ -260,33 +245,13 @@ fn check_dnssec_and_vary_reject_budgets() {
     let bad_ds = [0xAAu8; 32];
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_dnssec_chain(ds_mismatch)", || {
-            verify_dnssec_chain(
-                "example.com",
-                &bad_ds,
-                &vk_bytes,
-                1,
-                100,
-                200,
-                150,
-                &rdata,
-                &sig,
-            )
+            verify_dnssec_chain(DnssecChainVerifyInput { zone_name: "example.com", parent_ds_digest: ParentDsDigest::new(bad_ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 1, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 150, canonical_rdata: &rdata, rrsig_ed25519: &sig })
         }),
         Err(RoutingEdgeError::DnssecDsMismatch)
     );
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_dnssec_chain(expired)", || {
-            verify_dnssec_chain(
-                "example.com",
-                &ds,
-                &vk_bytes,
-                1,
-                100,
-                200,
-                250,
-                &rdata,
-                &sig,
-            )
+            verify_dnssec_chain(DnssecChainVerifyInput { zone_name: "example.com", parent_ds_digest: ParentDsDigest::new(ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 1, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 250, canonical_rdata: &rdata, rrsig_ed25519: &sig })
         }),
         Err(RoutingEdgeError::DnssecSignatureExpired)
     );
@@ -294,17 +259,7 @@ fn check_dnssec_and_vary_reject_budgets() {
     bad_sig[0] ^= 0xFF;
     let rdata_10k = vec![0x42u8; 10_240];
     let (bad_sig_res, bad_sig_stats) = ALLOC.measure_stats(|| {
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk_bytes,
-            16,
-            100,
-            200,
-            150,
-            &rdata_10k,
-            &bad_sig,
-        )
+        verify_dnssec_chain(DnssecChainVerifyInput { zone_name: "example.com", parent_ds_digest: ParentDsDigest::new(ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 16, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 150, canonical_rdata: &rdata_10k, rrsig_ed25519: &bad_sig })
     });
     assert_eq!(bad_sig_res, Err(RoutingEdgeError::DnssecSignatureInvalid));
     assert!(
@@ -315,41 +270,21 @@ fn check_dnssec_and_vary_reject_budgets() {
     let sig_10k = sk.sign_rrset("example.com", 16, 100, 200, &rdata_10k);
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_dnssec_chain(10k_valid)", || {
-            verify_dnssec_chain(
-                "example.com",
-                &ds,
-                &vk_bytes,
-                16,
-                100,
-                200,
-                150,
-                &rdata_10k,
-                &sig_10k,
-            )
+            verify_dnssec_chain(DnssecChainVerifyInput { zone_name: "example.com", parent_ds_digest: ParentDsDigest::new(ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 16, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 150, canonical_rdata: &rdata_10k, rrsig_ed25519: &sig_10k })
         }),
         Ok(())
     );
     let rdata_oversized = vec![0x55u8; 65_536];
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_dnssec_chain(oversized_rdata)", || {
-            verify_dnssec_chain(
-                "example.com",
-                &ds,
-                &vk_bytes,
-                16,
-                100,
-                200,
-                150,
-                &rdata_oversized,
-                &sig,
-            )
+            verify_dnssec_chain(DnssecChainVerifyInput { zone_name: "example.com", parent_ds_digest: ParentDsDigest::new(ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 16, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 150, canonical_rdata: &rdata_oversized, rrsig_ed25519: &sig })
         }),
         Err(RoutingEdgeError::DnssecRdataTooLong)
     );
     let long_zone = "a".repeat(512);
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_dnssec_chain(oversized_zone)", || {
-            verify_dnssec_chain(&long_zone, &ds, &vk_bytes, 1, 100, 200, 150, &rdata, &sig)
+            verify_dnssec_chain(DnssecChainVerifyInput { zone_name: &long_zone, parent_ds_digest: ParentDsDigest::new(ds), child_verifying_key: ChildVerifyingKey::new(vk_bytes), rrtype: 1, validity: DnssecValidityWindow { inception: 100, expiration: 200 }, now_secs: 150, canonical_rdata: &rdata, rrsig_ed25519: &sig })
         }),
         Err(RoutingEdgeError::DnsNameTooLong)
     );
@@ -553,4 +488,52 @@ fn check_http2_gateway_nat_and_pqc_budgets() {
         combine_hybrid_pqc_secrets(&[0u8; 32], &mlkem, &transcript)
     });
     assert_eq!(pqc_err, Err(TlsTunnelError::WeakHybridSharedSecret));
+}
+
+pub(super) fn check_xmlrpc_budgets() {
+    use level_20_network_edge::rpc_mqtt::{RpcMqttError, parse_xmlrpc_bounded};
+    assert_eq!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(too_large)", || {
+            parse_xmlrpc_bounded("<methodCall><methodName>x</methodName></methodCall>", 16)
+        }),
+        Err(RpcMqttError::XmlTooLarge { max_bytes: 16 })
+    );
+    assert_eq!(
+        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(xxe_doctype)", || {
+            parse_xmlrpc_bounded("<!DOCTYPE foo><methodCall/>", 256)
+        }),
+        Err(RpcMqttError::XxeOrDtdForbidden)
+    );
+    for (label, xml) in [
+        ("comment", "<!-- comment --><methodCall/>"),
+        (
+            "missing_closing_tag",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params>",
+        ),
+        (
+            "invalid_int",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param><param><value><int>abc</int></value></param></params></methodCall>",
+        ),
+        (
+            "invalid_boolean",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><boolean>2</boolean></value></param></params></methodCall>",
+        ),
+        (
+            "trailing_tokens",
+            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params></methodCall><extra/>",
+        ),
+    ] {
+        assert!(matches!(
+            ALLOC.assert_zero_allocs(label, || parse_xmlrpc_bounded(xml, 512)),
+            Err(RpcMqttError::MalformedXmlRpc { .. })
+        ));
+    }
+    let (xml_ok, xml_allocs) = ALLOC.measure_stats(|| {
+        parse_xmlrpc_bounded(
+            "<methodCall><methodName>edge.ping</methodName></methodCall>",
+            256,
+        )
+    });
+    assert_eq!(xml_ok.unwrap().method_name, "edge.ping");
+    assert!(xml_allocs.allocs <= 1, "allocs={}", xml_allocs.allocs);
 }

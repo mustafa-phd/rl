@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::zero_trust_security::AccessAssertionInput;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
@@ -53,8 +54,24 @@ fn zero_trust_jti_replay_is_rejected_after_pruning_and_clock_rollback() {
         cert_sha256: [0x11u8; 32],
     };
 
-    let assertion_a = verifier.issue("eng-a", "sre", "prod-admin", 100, 200, [0xAA; 16], posture);
-    let assertion_b = verifier.issue("eng-b", "sre", "prod-admin", 200, 300, [0xBB; 16], posture);
+    let assertion_a = verifier.issue(AccessAssertionInput {
+        principal: "eng-a",
+        role: "sre",
+        audience: "prod-admin",
+        nbf: 100,
+        expires_at: 200,
+        jti: [0xAA; 16],
+        posture,
+    });
+    let assertion_b = verifier.issue(AccessAssertionInput {
+        principal: "eng-b",
+        role: "sre",
+        audience: "prod-admin",
+        nbf: 200,
+        expires_at: 300,
+        jti: [0xBB; 16],
+        posture,
+    });
 
     // Redeem A at t = 150.
     let tok_a = evaluate_zero_trust_access(

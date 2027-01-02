@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use core::net::Ipv4Addr;
+use ex_20_network_edge::cloud_primitives::S3PresignedScopeTarget;
 use ex_20_network_edge::cloud_primitives::{
     CloudDrillError, QueueDisposition, S3PresignSigner, check_s3_presigned_scope,
     decide_queue_disposition,
@@ -454,10 +455,12 @@ fn check_cloud_budgets() {
                 check_s3_presigned_scope(
                     &s3_signer,
                     &s3_req,
-                    "GET",
-                    "docs",
-                    "a/b.pdf",
-                    "sha256:abc",
+                    S3PresignedScopeTarget {
+                        method: "GET",
+                        bucket: "docs",
+                        key: "a/b.pdf",
+                        content_sha256: "sha256:abc",
+                    },
                     999,
                 )
             })
@@ -469,10 +472,12 @@ fn check_cloud_budgets() {
             check_s3_presigned_scope(
                 &s3_signer,
                 &s3_req,
-                "GET",
-                "docs",
-                "a/b.pdf",
-                "sha256:abc",
+                S3PresignedScopeTarget {
+                    method: "GET",
+                    bucket: "docs",
+                    key: "a/b.pdf",
+                    content_sha256: "sha256:abc",
+                },
                 1_000,
             )
         }),
@@ -483,10 +488,12 @@ fn check_cloud_budgets() {
             check_s3_presigned_scope(
                 &s3_signer,
                 &s3_req,
-                "GET",
-                "other",
-                "a/b.pdf",
-                "sha256:abc",
+                S3PresignedScopeTarget {
+                    method: "GET",
+                    bucket: "other",
+                    key: "a/b.pdf",
+                    content_sha256: "sha256:abc",
+                },
                 500,
             )
         }),

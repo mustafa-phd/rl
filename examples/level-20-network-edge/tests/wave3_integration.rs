@@ -4,12 +4,17 @@ use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, EdgeQueue, S3BucketStore, SigV4Signer, WorkflowEngine,
     compute_backoff_ms, sha256_hex, sign_presigned_s3_request, verify_presigned_s3_request,
 };
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, SigV4Scope,
+    SigV4ValidityWindow,
+};
 use level_20_network_edge::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use level_20_network_edge::rpc_mqtt::{
     GrpcEnvelope, GrpcStatus, MqttAclRule, MqttQos, MqttQosStage, MqttQosTracker, ProtoField,
     RpcMqttError, XmlRpcValue, authorize_mqtt_topic, decode_proto_field, encode_proto_field,
     mqtt_topic_matches, parse_xmlrpc_bounded,
 };
+use level_20_network_edge::zero_trust_security::{AccessAssertionInput, SignedAccessWireParts};
 use level_20_network_edge::zero_trust_security::{
     BoundedRingAuditSink, DevicePosture, DomainCategory, FirewallAction, FirewallRule,
     OutboundGateway, PacketMeta, SignedAccessRequest, StatefulFirewall, TrafficDirection,
@@ -145,13 +150,15 @@ fn zero_trust_access_verifies_hmac_expiry_posture_and_outbound_gateway() {
     };
     let assertion = issue_access_assertion(
         &verifier,
-        "eng-42",
-        "sre",
-        "prod-admin",
-        100,
-        200,
-        [0xAA; 16],
-        healthy,
+        AccessAssertionInput {
+            principal: "eng-42",
+            role: "sre",
+            audience: "prod-admin",
+            nbf: 100,
+            expires_at: 200,
+            jti: [0xAA; 16],
+            posture: healthy,
+        },
     );
 
     let verified = evaluate_zero_trust_access(
@@ -166,16 +173,18 @@ fn zero_trust_access_verifies_hmac_expiry_posture_and_outbound_gateway() {
     assert_eq!(verified.principal(), "eng-42");
 
     // تلاعب بالدور يُبطل التوقيع فورًا (الحقول خاصة فلا يمكن تعديلها إلا عبر تزييف السلك).
-    let forged = SignedAccessRequest::from_wire_parts(
-        assertion.principal(),
-        "root",
-        assertion.audience(),
-        assertion.nbf(),
-        assertion.expires_at(),
-        [0xBB; 16],
-        assertion.posture(),
-        *assertion.signature_bytes(),
-    );
+    let forged = SignedAccessRequest::from_wire_parts(SignedAccessWireParts {
+        claims: AccessAssertionInput {
+            principal: assertion.principal(),
+            role: "root",
+            audience: assertion.audience(),
+            nbf: assertion.nbf(),
+            expires_at: assertion.expires_at(),
+            jti: [0xBB; 16],
+            posture: assertion.posture(),
+        },
+        signature: *assertion.signature_bytes(),
+    });
     assert_eq!(
         evaluate_zero_trust_access(
             &mut verifier,
@@ -191,13 +200,15 @@ fn zero_trust_access_verifies_hmac_expiry_posture_and_outbound_gateway() {
     // انتهاء الصلاحية وجهاز غير سليم يُرفضان.
     let exp_assertion = issue_access_assertion(
         &verifier,
-        "eng-42",
-        "sre",
-        "prod-admin",
-        100,
-        200,
-        [0xCC; 16],
-        healthy,
+        AccessAssertionInput {
+            principal: "eng-42",
+            role: "sre",
+            audience: "prod-admin",
+            nbf: 100,
+            expires_at: 200,
+            jti: [0xCC; 16],
+            posture: healthy,
+        },
     );
     assert!(matches!(
         evaluate_zero_trust_access(
@@ -489,55 +500,81 @@ fn durable_queue_workflow_saga_and_s3_sigv4_work_end_to_end() {
     let signer = SigV4Signer::new([0xA5u8; 32]);
     let presigned = sign_presigned_s3_request(
         &signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        &["host"],
-        500,
-        1_000,
+        PresignedS3SignInput {
+            scope: SigV4Scope {
+                date_scope: "20261227",
+                region: "eu-central-1",
+            },
+            target: PresignedS3Target {
+                method: "GET",
+                bucket: "edge-artifacts",
+                key: "releases/v1.bin",
+                content_sha256: "UNSIGNED-PAYLOAD",
+            },
+            signed_headers: &["host"],
+            validity: SigV4ValidityWindow {
+                issued_at: 500,
+                expires_at: 1_000,
+            },
+        },
     )
     .expect("valid sigv4");
     let verified_s3 = verify_presigned_s3_request(
         &signer,
-        "20261227",
-        "eu-central-1",
         &presigned,
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        999,
+        PresignedS3VerifyInput {
+            scope: SigV4Scope {
+                date_scope: "20261227",
+                region: "eu-central-1",
+            },
+            target: PresignedS3Target {
+                method: "GET",
+                bucket: "edge-artifacts",
+                key: "releases/v1.bin",
+                content_sha256: "UNSIGNED-PAYLOAD",
+            },
+            now: 999,
+        },
     )
     .expect("verified s3");
     assert_eq!(verified_s3.authorized_key(), "releases/v1.bin");
     assert!(matches!(
         verify_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
             &presigned,
-            "PUT",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            999,
+            PresignedS3VerifyInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1"
+                },
+                target: PresignedS3Target {
+                    method: "PUT",
+                    bucket: "edge-artifacts",
+                    key: "releases/v1.bin",
+                    content_sha256: "UNSIGNED-PAYLOAD"
+                },
+                now: 999
+            }
         ),
         Err(CloudPrimitivesError::InvalidPresignedSignature)
     ));
     assert!(matches!(
         verify_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
             &presigned,
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            1_000,
+            PresignedS3VerifyInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1"
+                },
+                target: PresignedS3Target {
+                    method: "GET",
+                    bucket: "edge-artifacts",
+                    key: "releases/v1.bin",
+                    content_sha256: "UNSIGNED-PAYLOAD"
+                },
+                now: 1_000
+            }
         ),
         Err(CloudPrimitivesError::PresignedExpired { .. })
     ));

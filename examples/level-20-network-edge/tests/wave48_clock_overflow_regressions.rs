@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, PresignedS3WireParts,
+    SigV4Scope, SigV4ValidityWindow,
+};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use level_20_network_edge::cloud_primitives::{
@@ -516,75 +520,5 @@ fn edge_queue_enqueue_commits_monotonic_clock_and_blocks_rollback_and_stale_leas
     assert_eq!(q.nack(l_j3, 205), Ok(false));
 }
 
-#[test]
-fn sigv4_unified_canonicalizer_caps_and_pre_hmac_signed_headers_validation() {
-    use CloudPrimitivesError as E;
-    let names: Vec<String> = (0..=MAX_SIGNED_HEADERS)
-        .map(|i| {
-            if i == 0 {
-                "host".into()
-            } else {
-                format!("x-hdr-{i:02}")
-            }
-        })
-        .collect();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let signer = SigV4Signer::new([0x5Au8; 32]);
-    let (d, r, m, b, k, p) = (
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "b",
-        "k",
-        "UNSIGNED-PAYLOAD",
-    );
-    let req64 = sign_presigned_s3_request(
-        &signer,
-        d,
-        r,
-        m,
-        b,
-        k,
-        p,
-        &refs[..MAX_SIGNED_HEADERS],
-        100,
-        200,
-    )
-    .unwrap();
-    let mut buf = [0u8; MAX_SIGNED_HEADERS_BYTES + 64];
-    {
-        let c = canonicalize_signed_headers_into(&refs[..MAX_SIGNED_HEADERS], &mut buf).unwrap();
-        assert_eq!(
-            (c.split(';').count(), req64.signed_headers()),
-            (MAX_SIGNED_HEADERS, c)
-        );
-    }
-    assert_eq!(
-        canonicalize_signed_headers_into(&refs, &mut buf),
-        Err(E::InvalidSigV4Input)
-    );
-    let (exact, over) = (
-        "a".repeat(MAX_SIGNED_HEADERS_BYTES),
-        "a".repeat(MAX_SIGNED_HEADERS_BYTES + 1),
-    );
-    assert_eq!(
-        canonicalize_signed_headers_into(&[exact.as_str()], &mut buf),
-        Ok(exact.as_str())
-    );
-    assert_eq!(
-        canonicalize_signed_headers_into(&[over.as_str()], &mut buf),
-        Err(E::InvalidSigV4Input)
-    );
-    for bad in ["", over.as_str()] {
-        let w = PresignedS3Request::from_wire_parts(m, b, k, p, bad, 100, 200, [0u8; 32]);
-        assert_eq!(
-            verify_presigned_s3_request(&signer, d, r, &w, m, b, k, p, 150),
-            Err(E::InvalidSigV4Input)
-        );
-    }
-    let mut s3 = S3BucketStore::new("edge", true).with_starting_upload_id(u64::MAX);
-    assert_eq!(
-        (s3.begin_multipart("k").unwrap_err(), s3.multipart_count()),
-        (E::ClockOverflow, 0)
-    );
-}
+#[path = "wave48_clock_overflow_regressions_extra/mod.rs"]
+mod extra;

@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// مدخلات قاعدة الفحص ثابت الزمن بين الدوال بحقول مسمّاة بدل قائمة معاملات موضعية طويلة.
+#[cfg(feature = "taint")]
+#[derive(Debug, Clone, Copy)]
+pub struct TaintedCtRuleInput<'a> {
+    pub secret_param_indices: &'a [usize],
+    pub extra_secret_seeds: &'a [&'static str],
+    pub secret_producers: &'a [&'static str],
+    pub secret_fields: &'a [&'static str],
+    pub allowed_ct_helpers: &'a [&'static str],
+    pub allow_inline_ct: bool,
+    pub allow_unique_helper_def: bool,
+}
+
 impl DrillContract {
     /// يفرض أن تكون الدالة الوحيدة `fn_name` معرّفة بـ `unsafe fn`.
     #[must_use]
@@ -418,27 +431,21 @@ impl DrillContract {
     /// يفرض تحققًا ثابت الزمن بين الدوال على دالة حرة مع فحص تظليل المساعدين ومنع الخروج المبكر من الحلقات.
     #[cfg(feature = "taint")]
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub fn require_tainted_ct_fn(
         mut self,
         fn_name: &'static str,
-        secret_param_indices: &[usize],
-        secret_producers: &[&'static str],
-        secret_fields: &[&'static str],
-        allowed_ct_helpers: &[&'static str],
-        allow_inline_ct: bool,
-        allow_unique_helper_def: bool,
+        rule: TaintedCtRuleInput<'_>,
     ) -> Self {
         self.rules.push(ContractRule::RequireTaintedCtCheck(
             security_rules::legacy_guards::TaintedCtSpec {
                 target: security_rules::legacy_guards::TargetKind::FreeFn { fn_name },
-                secret_param_indices: secret_param_indices.to_vec(),
-                extra_secret_seeds: Vec::new(),
-                secret_producers: secret_producers.to_vec(),
-                secret_fields: secret_fields.to_vec(),
-                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
-                allow_inline_ct,
-                allow_unique_helper_def,
+                secret_param_indices: rule.secret_param_indices.to_vec(),
+                extra_secret_seeds: rule.extra_secret_seeds.to_vec(),
+                secret_producers: rule.secret_producers.to_vec(),
+                secret_fields: rule.secret_fields.to_vec(),
+                allowed_ct_helpers: rule.allowed_ct_helpers.to_vec(),
+                allow_inline_ct: rule.allow_inline_ct,
+                allow_unique_helper_def: rule.allow_unique_helper_def,
                 delegate_method: None,
             },
         ));
@@ -449,18 +456,11 @@ impl DrillContract {
     /// مع فحص تظليل المساعدين ومنع المقارنة قصيرة الدائرة والخروج المبكر من الحلقات.
     #[cfg(feature = "taint")]
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub fn require_tainted_ct_method(
         mut self,
         type_name: &'static str,
         method_name: &'static str,
-        secret_param_indices: &[usize],
-        extra_secret_seeds: &[&'static str],
-        secret_producers: &[&'static str],
-        secret_fields: &[&'static str],
-        allowed_ct_helpers: &[&'static str],
-        allow_inline_ct: bool,
-        allow_unique_helper_def: bool,
+        rule: TaintedCtRuleInput<'_>,
     ) -> Self {
         self.rules.push(ContractRule::RequireTaintedCtCheck(
             security_rules::legacy_guards::TaintedCtSpec {
@@ -468,13 +468,13 @@ impl DrillContract {
                     type_name,
                     method_name,
                 },
-                secret_param_indices: secret_param_indices.to_vec(),
-                extra_secret_seeds: extra_secret_seeds.to_vec(),
-                secret_producers: secret_producers.to_vec(),
-                secret_fields: secret_fields.to_vec(),
-                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
-                allow_inline_ct,
-                allow_unique_helper_def,
+                secret_param_indices: rule.secret_param_indices.to_vec(),
+                extra_secret_seeds: rule.extra_secret_seeds.to_vec(),
+                secret_producers: rule.secret_producers.to_vec(),
+                secret_fields: rule.secret_fields.to_vec(),
+                allowed_ct_helpers: rule.allowed_ct_helpers.to_vec(),
+                allow_inline_ct: rule.allow_inline_ct,
+                allow_unique_helper_def: rule.allow_unique_helper_def,
                 delegate_method: None,
             },
         ));
@@ -485,10 +485,15 @@ impl DrillContract {
     /// إلى أسلوب شقيق محدّد (`delegate_method` مثل `*_at`) بعد فرض الفحص الكامل عليه.
     ///
     /// ```
-    /// use ex_guard_kit::DrillContract;
+    /// use ex_guard_kit::{DrillContract, TaintedCtRuleInput};
+    /// let rule = TaintedCtRuleInput {
+    ///     secret_param_indices: &[0], extra_secret_seeds: &["k"], secret_producers: &[],
+    ///     secret_fields: &["k"], allowed_ct_helpers: &["ct_eq"],
+    ///     allow_inline_ct: false, allow_unique_helper_def: false,
+    /// };
     /// let c = DrillContract::new("s.rs")
-    ///     .require_tainted_ct_method_with_delegate("S", "f", "f_at", &[0], &["k"], &[], &["k"], &["ct_eq"], false, false)
-    ///     .require_tainted_ct_method("S", "f_at", &[0], &["k"], &[], &["k"], &["ct_eq"], false, false);
+    ///     .require_tainted_ct_method_with_delegate("S", "f", "f_at", rule)
+    ///     .require_tainted_ct_method("S", "f_at", rule);
     /// assert!(c.verify("impl S { fn f(&mut self, k: &[u8]) -> bool { self.f_at(k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }").is_ok());
     /// assert!(c.verify("impl S { fn f(&mut self, k: &[u8]) -> bool { Self::f_at(self, k, 1) } fn f_at(&mut self, k: &[u8], _: u64) -> bool { bool::from(self.k.ct_eq(k)) } }").is_ok());
     /// c.assert_rejects_bypasses(&[
@@ -499,19 +504,12 @@ impl DrillContract {
     /// ```
     #[cfg(feature = "taint")]
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub fn require_tainted_ct_method_with_delegate(
         mut self,
         type_name: &'static str,
         method_name: &'static str,
         delegate_method: &'static str,
-        secret_param_indices: &[usize],
-        extra_secret_seeds: &[&'static str],
-        secret_producers: &[&'static str],
-        secret_fields: &[&'static str],
-        allowed_ct_helpers: &[&'static str],
-        allow_inline_ct: bool,
-        allow_unique_helper_def: bool,
+        rule: TaintedCtRuleInput<'_>,
     ) -> Self {
         self.rules.push(ContractRule::RequireTaintedCtCheck(
             security_rules::legacy_guards::TaintedCtSpec {
@@ -519,13 +517,13 @@ impl DrillContract {
                     type_name,
                     method_name,
                 },
-                secret_param_indices: secret_param_indices.to_vec(),
-                extra_secret_seeds: extra_secret_seeds.to_vec(),
-                secret_producers: secret_producers.to_vec(),
-                secret_fields: secret_fields.to_vec(),
-                allowed_ct_helpers: allowed_ct_helpers.to_vec(),
-                allow_inline_ct,
-                allow_unique_helper_def,
+                secret_param_indices: rule.secret_param_indices.to_vec(),
+                extra_secret_seeds: rule.extra_secret_seeds.to_vec(),
+                secret_producers: rule.secret_producers.to_vec(),
+                secret_fields: rule.secret_fields.to_vec(),
+                allowed_ct_helpers: rule.allowed_ct_helpers.to_vec(),
+                allow_inline_ct: rule.allow_inline_ct,
+                allow_unique_helper_def: rule.allow_unique_helper_def,
                 delegate_method: Some(delegate_method),
             },
         ));

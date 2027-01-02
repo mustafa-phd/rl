@@ -1,3 +1,5 @@
+use level_20_network_edge::cloud_primitives::{PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, PresignedS3WireParts, S3BucketLimits, SigV4Scope, SigV4ValidityWindow};
+use level_20_network_edge::transport::{QuicConnectionLimits};
 use super::{ALLOC, NoopAuditSink};
 use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, EdgeQueue, MAX_SIGNED_HEADERS, MAX_SIGNED_HEADERS_BYTES,
@@ -13,7 +15,9 @@ use level_20_network_edge::tls_pqc_tunnels::{
     MAX_SPLIT_CIDRS, TlsTunnelError, WarpEncapsulationPolicy,
 };
 use level_20_network_edge::transport::{QuicConnection, TransportError};
-use level_20_network_edge::zero_trust_security::OutboundGateway;
+use level_20_network_edge::zero_trust_security::{
+    DomainCategory, OutboundGateway, ZeroTrustError, canonicalize_waf_input,
+};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 
@@ -26,7 +30,7 @@ pub(super) fn assert_expanded_level20_error_paths_are_zero_alloc() {
 }
 
 fn assert_s3_overflow_and_begin_multipart_zero_alloc() {
-    let mut overflow_bucket = S3BucketStore::with_limits("overflow-bucket", true, 4, 2, 2, 8)
+    let mut overflow_bucket = S3BucketStore::with_limits("overflow-bucket", true, S3BucketLimits::default().with_max_objects(4).with_max_versions_per_key(2).with_max_multipart_uploads(2).with_max_parts_per_upload(8))
         .with_starting_version(u64::MAX);
     let payload = vec![0xABu8; 4_096];
     let put_err = ALLOC.assert_zero_allocs("S3BucketStore::put_object(clock_overflow)", || {
@@ -50,7 +54,7 @@ fn assert_s3_overflow_and_begin_multipart_zero_alloc() {
     assert_eq!(overflow_bucket.multipart_count(), 0);
     assert_eq!(overflow_bucket.object_count(), 0);
 
-    let mut single_slot_bucket = S3BucketStore::with_limits("mp-cap-bucket", true, 4, 2, 1, 8);
+    let mut single_slot_bucket = S3BucketStore::with_limits("mp-cap-bucket", true, S3BucketLimits::default().with_max_objects(4).with_max_versions_per_key(2).with_max_multipart_uploads(1).with_max_parts_per_upload(8));
     let leaked_guard = single_slot_bucket.begin_multipart("slot-1.bin").unwrap();
     std::mem::forget(leaked_guard);
     assert_eq!(single_slot_bucket.multipart_count(), 1);
@@ -65,7 +69,7 @@ fn assert_s3_overflow_and_begin_multipart_zero_alloc() {
     );
 
     let mut upload_id_overflow_bucket =
-        S3BucketStore::with_limits("mp-id-overflow", true, 4, 2, 2, 8)
+        S3BucketStore::with_limits("mp-id-overflow", true, S3BucketLimits::default().with_max_objects(4).with_max_versions_per_key(2).with_max_multipart_uploads(2).with_max_parts_per_upload(8))
             .with_starting_upload_id(u64::MAX);
     let begin_overflow_err = ALLOC
         .assert_zero_allocs("S3BucketStore::begin_multipart(clock_overflow)", || {
@@ -89,47 +93,15 @@ fn assert_sigv4_signed_header_caps_zero_alloc() {
         .collect();
     let too_many_headers: Vec<&str> = header_names.iter().map(String::as_str).collect();
     let count_err = ALLOC.assert_zero_allocs("sign_presigned_s3_request(too_many_headers)", || {
-        sign_presigned_s3_request(
-            &signer,
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            &too_many_headers,
-            1_000,
-            1_600,
-        )
+        sign_presigned_s3_request(&signer, PresignedS3SignInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: &too_many_headers, validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 } })
     });
     assert_eq!(count_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 
     let valid_64_headers = &too_many_headers[..MAX_SIGNED_HEADERS];
-    let signed_64 = sign_presigned_s3_request(
-        &signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        valid_64_headers,
-        1_000,
-        1_600,
-    )
+    let signed_64 = sign_presigned_s3_request(&signer, PresignedS3SignInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: valid_64_headers, validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 } })
     .expect("valid 64 signed headers within byte cap must succeed");
     assert!(
-        verify_presigned_s3_request(
-            &signer,
-            "20261227",
-            "eu-central-1",
-            &signed_64,
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            1_200,
-        )
+        verify_presigned_s3_request(&signer, &signed_64, PresignedS3VerifyInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, now: 1_200 })
         .is_ok()
     );
 
@@ -137,18 +109,7 @@ fn assert_sigv4_signed_header_caps_zero_alloc() {
     let over_bytes_headers = ["host", half_oversized.as_str(), half_oversized.as_str()];
     let bytes_err =
         ALLOC.assert_zero_allocs("sign_presigned_s3_request(headers_bytes_cap)", || {
-            sign_presigned_s3_request(
-                &signer,
-                "20261227",
-                "eu-central-1",
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                &over_bytes_headers,
-                1_000,
-                1_600,
-            )
+            sign_presigned_s3_request(&signer, PresignedS3SignInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: &over_bytes_headers, validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 } })
         });
     assert_eq!(bytes_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 
@@ -165,29 +126,19 @@ fn assert_sigv4_signed_header_caps_zero_alloc() {
         });
     assert_eq!(into_bytes_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 
-    let empty_wire = PresignedS3Request::from_wire_parts(
-        "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", "", 1_000, 1_600, [0u8; 32],
-    );
+    let empty_wire = PresignedS3Request::from_wire_parts(PresignedS3WireParts { target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: "", validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 }, signature: [0u8; 32] });
     let empty_verify_err = ALLOC
         .assert_zero_allocs("verify_presigned_s3_request(empty_signed_headers)", || {
-            verify_presigned_s3_request(
-                &signer, "20261227", "eu-central-1", &empty_wire,
-                "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", 1_200,
-            )
+            verify_presigned_s3_request(&signer, &empty_wire, PresignedS3VerifyInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, now: 1_200 })
             .map(|_| ())
         });
     assert_eq!(empty_verify_err, Err(CloudPrimitivesError::InvalidSigV4Input));
 
-    let oversized_wire = PresignedS3Request::from_wire_parts(
-        "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD",
-        "h".repeat(MAX_SIGNED_HEADERS_BYTES + 1), 1_000, 1_600, [0u8; 32],
-    );
+    let oversized_headers = "h".repeat(MAX_SIGNED_HEADERS_BYTES + 1);
+    let oversized_wire = PresignedS3Request::from_wire_parts(PresignedS3WireParts { target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: &oversized_headers, validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 }, signature: [0u8; 32] });
     let oversized_verify_err = ALLOC
         .assert_zero_allocs("verify_presigned_s3_request(oversized_signed_headers)", || {
-            verify_presigned_s3_request(
-                &signer, "20261227", "eu-central-1", &oversized_wire,
-                "GET", "edge-artifacts", "releases/v1.bin", "UNSIGNED-PAYLOAD", 1_200,
-            )
+            verify_presigned_s3_request(&signer, &oversized_wire, PresignedS3VerifyInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, now: 1_200 })
             .map(|_| ())
         });
     assert_eq!(oversized_verify_err, Err(CloudPrimitivesError::InvalidSigV4Input));
@@ -236,7 +187,7 @@ fn assert_edge_queue_lease_ack_nack_zero_alloc() {
 
 fn assert_quic_stream_and_zero_rtt_zero_alloc() {
     let peer: SocketAddr = "203.0.113.10:443".parse().unwrap();
-    let mut quic = QuicConnection::with_limits([1; 8], peer, [0x77; 32], true, 1, 8, 64, 8, 1);
+    let mut quic = QuicConnection::with_limits([1; 8], peer, [0x77; 32], true, QuicConnectionLimits::default().with_max_streams(1).with_max_stream_pending_bytes(8).with_max_stream_delivered_bytes(64).with_max_total_pending_bytes(8).with_max_zero_rtt_nonces(1));
     quic.push_stream_frame(0, 0, b"hi").unwrap();
 
     let stream_limit_err = ALLOC.assert_zero_allocs(
@@ -418,4 +369,91 @@ fn assert_edge_proxy_lb_warp_gateway_zero_alloc() {
             .to_string()
             .contains("allowed egress port count (8193) exceeds maximum (8192)")
     );
+}
+
+pub(super) fn assert_s3_capped_and_gateway_waf_zero_alloc() {
+    let mut capped_s3 = S3BucketStore::with_limits(
+        "capped-bucket",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(4)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(2)
+            .with_max_parts_per_upload(8)
+            .with_max_part_bytes(8)
+            .with_max_multipart_total_bytes(16)
+            .with_max_object_bytes(8)
+            .with_max_total_bytes(10),
+    );
+    let oversized_obj = vec![0xAAu8; 9];
+    let too_large_err =
+        ALLOC.assert_zero_allocs("S3BucketStore::put_object(object_too_large)", || {
+            capped_s3
+                .put_object("too-big.bin", oversized_obj, None, false)
+                .map(|_| ())
+        });
+    assert_eq!(
+        too_large_err,
+        Err(CloudPrimitivesError::ObjectTooLarge {
+            size: 9,
+            max_bytes: 8,
+        })
+    );
+    capped_s3
+        .put_object("seed.bin", vec![0x11u8; 6], None, false)
+        .unwrap();
+    let over_total_obj = vec![0x22u8; 5];
+    let total_err =
+        ALLOC.assert_zero_allocs("S3BucketStore::put_object(bucket_byte_limit)", || {
+            capped_s3
+                .put_object("second.bin", over_total_obj, None, false)
+                .map(|_| ())
+        });
+    assert_eq!(
+        total_err,
+        Err(CloudPrimitivesError::BucketByteLimitExceeded {
+            size: 11,
+            max_bytes: 10,
+        })
+    );
+
+    let mut mp_over = capped_s3.begin_multipart("mp-over.bin").unwrap();
+    mp_over
+        .upload_part(NonZeroU16::new(1).unwrap(), vec![0x33u8; 5])
+        .unwrap();
+    let mp_total_err = ALLOC
+        .assert_zero_allocs("MultipartUploadGuard::complete(bucket_byte_limit)", || {
+            mp_over.complete().map(|_| ())
+        });
+    assert_eq!(
+        mp_total_err,
+        Err(CloudPrimitivesError::BucketByteLimitExceeded {
+            size: 11,
+            max_bytes: 10,
+        })
+    );
+    assert_eq!(capped_s3.multipart_count(), 0);
+
+    let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
+    let oversized_dns = "a".repeat(65_536);
+    let gw_reject =
+        ALLOC.assert_zero_allocs("OutboundGateway::evaluate_egress(64k_invalid_dns)", || {
+            gw.evaluate_egress(
+                10,
+                Ipv4Addr::new(10, 0, 0, 1),
+                &oversized_dns,
+                443,
+                DomainCategory::CorporateAllowed,
+            )
+        });
+    assert!(!gw_reject);
+
+    for (label, payload) in [
+        ("waf_double_nul", "/path/%2500"),
+        ("waf_invalid_utf8", "/path/%ff"),
+        ("waf_five_round_residual", "/path/%252525252e"),
+    ] {
+        let waf_err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
+        assert_eq!(waf_err, Err(ZeroTrustError::MalformedEncoding));
+    }
 }

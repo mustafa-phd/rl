@@ -50,20 +50,25 @@ impl SigV4State for VerifiedS3Request {}
 /// غير قابل للنسخ أو الاستنساخ (`!Copy` و`!Clone`) ليُستهلك بالقيمة مرة واحدة فقط عند تنفيذ عملية الكائن.
 ///
 /// ```compile_fail,E0599
-/// use level_20_network_edge::cloud_primitives::{S3PresignedEnvelope, SigV4Signer, sign_presigned_s3_request};
+/// use level_20_network_edge::cloud_primitives::{
+///     PresignedS3SignInput, PresignedS3Target, S3PresignedEnvelope, SigV4Scope, SigV4Signer,
+///     SigV4ValidityWindow, sign_presigned_s3_request,
+/// };
 ///
 /// let signer = SigV4Signer::new([0xA5u8; 32]);
 /// let req = sign_presigned_s3_request(
 ///     &signer,
-///     "20261227",
-///     "eu-central-1",
-///     "GET",
-///     "edge-artifacts",
-///     "releases/v1.bin",
-///     "UNSIGNED-PAYLOAD",
-///     &["host"],
-///     100,
-///     1_000,
+///     PresignedS3SignInput {
+///         scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" },
+///         target: PresignedS3Target {
+///             method: "GET",
+///             bucket: "edge-artifacts",
+///             key: "releases/v1.bin",
+///             content_sha256: "UNSIGNED-PAYLOAD",
+///         },
+///         signed_headers: &["host"],
+///         validity: SigV4ValidityWindow { issued_at: 100, expires_at: 1_000 },
+///     },
 /// ).unwrap();
 /// let unverified = S3PresignedEnvelope::from_unverified(&req);
 /// // ❌ لا يُترجم: لا يمكن قراءة authorized_key قبل اجتياز التحقق إلى VerifiedS3Request
@@ -72,35 +77,32 @@ impl SigV4State for VerifiedS3Request {}
 ///
 /// ```compile_fail,E0382
 /// use level_20_network_edge::cloud_primitives::{
-///     SigV4Signer, sign_presigned_s3_request, verify_presigned_s3_request,
+///     PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, SigV4Scope, SigV4Signer,
+///     SigV4ValidityWindow, sign_presigned_s3_request, verify_presigned_s3_request,
 /// };
 ///
 /// let signer = SigV4Signer::new([0xA5u8; 32]);
+/// let scope = SigV4Scope { date_scope: "20261227", region: "eu-central-1" };
+/// let target = PresignedS3Target {
+///     method: "GET",
+///     bucket: "edge-artifacts",
+///     key: "releases/v1.bin",
+///     content_sha256: "UNSIGNED-PAYLOAD",
+/// };
 /// let req = sign_presigned_s3_request(
 ///     &signer,
-///     "20261227",
-///     "eu-central-1",
-///     "GET",
-///     "edge-artifacts",
-///     "releases/v1.bin",
-///     "UNSIGNED-PAYLOAD",
-///     &["host"],
-///     100,
-///     1_000,
-/// )
-/// .unwrap();
+///     PresignedS3SignInput {
+///         scope,
+///         target,
+///         signed_headers: &["host"],
+///         validity: SigV4ValidityWindow { issued_at: 100, expires_at: 1_000 },
+///     },
+/// ).unwrap();
 /// let verified = verify_presigned_s3_request(
 ///     &signer,
-///     "20261227",
-///     "eu-central-1",
 ///     &req,
-///     "GET",
-///     "edge-artifacts",
-///     "releases/v1.bin",
-///     "UNSIGNED-PAYLOAD",
-///     500,
-/// )
-/// .unwrap();
+///     PresignedS3VerifyInput { scope, target, now: 500 },
+/// ).unwrap();
 /// let _first = verified.execute_once(|_, _, key, _| key.len());
 /// // ❌ لا يُترجم (E0382): المظروف الموثّق أُحادي الاستهلاك وقد نُقلت ملكيته بالفعل
 /// let _second = verified.execute_once(|_, _, key, _| key.len());
@@ -208,46 +210,40 @@ impl SigV4Signer {
         Ok(finalize_hmac_digest(k_signing_mac))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compute_mac(
         &self,
-        date_scope: &str,
-        region: &str,
-        method: &str,
-        bucket: &str,
-        key: &str,
-        content_sha256: &str,
+        scope: SigV4Scope<'_>,
+        target: PresignedS3Target<'_>,
         signed_headers: &str,
-        issued_at: u64,
-        expires_at: u64,
+        validity: SigV4ValidityWindow,
     ) -> Result<CtDigest32, CloudPrimitivesError> {
         if signed_headers.is_empty() || signed_headers.len() > MAX_SIGNED_HEADERS_BYTES {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
         for field in [
-            date_scope,
-            region,
-            method,
-            bucket,
-            key,
-            content_sha256,
+            scope.date_scope,
+            scope.region,
+            target.method,
+            target.bucket,
+            target.key,
+            target.content_sha256,
             signed_headers,
         ] {
             if has_forbidden_sigv4_bytes(field) {
                 return Err(CloudPrimitivesError::InvalidSigV4Input);
             }
         }
-        let signing_key = self.derive_signing_key(date_scope, region, "s3")?;
-        let issued_be = issued_at.to_be_bytes();
-        let exp_be = expires_at.to_be_bytes();
+        let signing_key = self.derive_signing_key(scope.date_scope, scope.region, "s3")?;
+        let issued_be = validity.issued_at.to_be_bytes();
+        let exp_be = validity.expires_at.to_be_bytes();
         Ok(compute_hs256_mac_length_prefixed(
             signing_key.as_slice(),
             &[
                 b"level20-s3-presign-v2",
-                method.as_bytes(),
-                bucket.as_bytes(),
-                key.as_bytes(),
-                content_sha256.as_bytes(),
+                target.method.as_bytes(),
+                target.bucket.as_bytes(),
+                target.key.as_bytes(),
+                target.content_sha256.as_bytes(),
                 signed_headers.as_bytes(),
                 &issued_be,
                 &exp_be,
@@ -349,6 +345,55 @@ fn canonicalize_signed_headers(headers: &[&str]) -> Result<String, CloudPrimitiv
     Ok(out)
 }
 
+/// نطاق اشتقاق مفتاح `AWS SigV4` المقترض (التاريخ والمنطقة) بصفر تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigV4Scope<'a> {
+    pub date_scope: &'a str,
+    pub region: &'a str,
+}
+
+/// هدف عملية `S3` المقترض (الطريقة، الدلو، المفتاح، وبصمة المحتوى) بصفر تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresignedS3Target<'a> {
+    pub method: &'a str,
+    pub bucket: &'a str,
+    pub key: &'a str,
+    pub content_sha256: &'a str,
+}
+
+/// نافذة صلاحية توقيع `SigV4` (`issued_at` و`expires_at` بالثواني).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigV4ValidityWindow {
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
+/// مدخلات توقيع رابط `S3` مسبق التوقيع بحقول مسمّاة ومقترضة بصفر تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresignedS3SignInput<'a> {
+    pub scope: SigV4Scope<'a>,
+    pub target: PresignedS3Target<'a>,
+    pub signed_headers: &'a [&'a str],
+    pub validity: SigV4ValidityWindow,
+}
+
+/// مدخلات التحقق من رابط `S3` مسبق التوقيع بحقول مسمّاة ومقترضة بصفر تخصيص.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresignedS3VerifyInput<'a> {
+    pub scope: SigV4Scope<'a>,
+    pub target: PresignedS3Target<'a>,
+    pub now: u64,
+}
+
+/// أجزاء سلكية لبناء [`PresignedS3Request`] بحقول مسمّاة بدل قائمة معاملات موضعية طويلة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresignedS3WireParts<'a> {
+    pub target: PresignedS3Target<'a>,
+    pub signed_headers: &'a str,
+    pub validity: SigV4ValidityWindow,
+    pub signature: [u8; 32],
+}
+
 /// طلب رابط مسبق التوقيع بنمط `AWS SigV4` بحقول خاصة وتوقيع محجوب في `Debug`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PresignedS3Request {
@@ -363,26 +408,16 @@ pub struct PresignedS3Request {
 }
 
 impl PresignedS3Request {
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_wire_parts(
-        method: impl Into<String>,
-        bucket: impl Into<String>,
-        key: impl Into<String>,
-        content_sha256: impl Into<String>,
-        signed_headers: impl Into<String>,
-        issued_at: u64,
-        expires_at: u64,
-        signature: [u8; 32],
-    ) -> Self {
+    pub fn from_wire_parts(parts: PresignedS3WireParts<'_>) -> Self {
         Self {
-            method: method.into(),
-            bucket: bucket.into(),
-            key: key.into(),
-            content_sha256: content_sha256.into(),
-            signed_headers: signed_headers.into(),
-            issued_at,
-            expires_at,
-            signature: CtDigest32::new(signature),
+            method: parts.target.method.to_owned(),
+            bucket: parts.target.bucket.to_owned(),
+            key: parts.target.key.to_owned(),
+            content_sha256: parts.target.content_sha256.to_owned(),
+            signed_headers: parts.signed_headers.to_owned(),
+            issued_at: parts.validity.issued_at,
+            expires_at: parts.validity.expires_at,
+            signature: CtDigest32::new(parts.signature),
         }
     }
 
@@ -420,126 +455,95 @@ impl PresignedS3Request {
 }
 
 /// يحسب توقيع `SigV4` والترويسات المطبَّعة داخل مخزن مكدس `headers_buf` بصفر تخصيص على الكومة.
-#[allow(clippy::too_many_arguments)]
 pub fn sign_presigned_s3_signature_into<'a>(
     signer: &SigV4Signer,
-    date_scope: &str,
-    region: &str,
-    method: &str,
-    bucket: &str,
-    key: &str,
-    content_sha256: &str,
-    signed_headers: &[&str],
-    issued_at: u64,
-    expires_at: u64,
+    input: PresignedS3SignInput<'_>,
     headers_buf: &'a mut [u8],
 ) -> Result<(CtDigest32, &'a str), CloudPrimitivesError> {
-    if expires_at <= issued_at || expires_at - issued_at > MAX_SIGV4_EXPIRES_SECS {
+    let validity = input.validity;
+    if validity.expires_at <= validity.issued_at
+        || validity.expires_at - validity.issued_at > MAX_SIGV4_EXPIRES_SECS
+    {
         return Err(CloudPrimitivesError::PresignedExpirationTooLong {
-            duration_secs: expires_at.saturating_sub(issued_at),
+            duration_secs: validity.expires_at.saturating_sub(validity.issued_at),
             max_secs: MAX_SIGV4_EXPIRES_SECS,
         });
     }
-    let canonical_headers = canonicalize_signed_headers_into(signed_headers, headers_buf)?;
-    let signature = signer.compute_mac(
-        date_scope,
-        region,
-        method,
-        bucket,
-        key,
-        content_sha256,
-        canonical_headers,
-        issued_at,
-        expires_at,
-    )?;
+    let canonical_headers = canonicalize_signed_headers_into(input.signed_headers, headers_buf)?;
+    let signature = signer.compute_mac(input.scope, input.target, canonical_headers, validity)?;
     Ok((signature, canonical_headers))
 }
 
 /// يوقّع طلب `S3` مسبق التوقيع عبر [`SigV4Signer`] مع فرض سقف 7 أيام (`604_800` ثانية)
 /// وربط `content_sha256` والترويسات الموقّعة.
-#[allow(clippy::too_many_arguments)]
 pub fn sign_presigned_s3_request(
     signer: &SigV4Signer,
-    date_scope: &str,
-    region: &str,
-    method: &str,
-    bucket: &str,
-    key: &str,
-    content_sha256: &str,
-    signed_headers: &[&str],
-    issued_at: u64,
-    expires_at: u64,
+    input: PresignedS3SignInput<'_>,
 ) -> Result<PresignedS3Request, CloudPrimitivesError> {
-    if expires_at <= issued_at || expires_at - issued_at > MAX_SIGV4_EXPIRES_SECS {
+    let validity = input.validity;
+    if validity.expires_at <= validity.issued_at
+        || validity.expires_at - validity.issued_at > MAX_SIGV4_EXPIRES_SECS
+    {
         return Err(CloudPrimitivesError::PresignedExpirationTooLong {
-            duration_secs: expires_at.saturating_sub(issued_at),
+            duration_secs: validity.expires_at.saturating_sub(validity.issued_at),
             max_secs: MAX_SIGV4_EXPIRES_SECS,
         });
     }
-    for field in [date_scope, region, method, bucket, key, content_sha256] {
+    for field in [
+        input.scope.date_scope,
+        input.scope.region,
+        input.target.method,
+        input.target.bucket,
+        input.target.key,
+        input.target.content_sha256,
+    ] {
         if has_forbidden_sigv4_bytes(field) {
             return Err(CloudPrimitivesError::InvalidSigV4Input);
         }
     }
-    let canonical_headers = canonicalize_signed_headers(signed_headers)?;
-    let signature = signer.compute_mac(
-        date_scope,
-        region,
-        method,
-        bucket,
-        key,
-        content_sha256,
-        &canonical_headers,
-        issued_at,
-        expires_at,
-    )?;
+    let canonical_headers = canonicalize_signed_headers(input.signed_headers)?;
+    let signature = signer.compute_mac(input.scope, input.target, &canonical_headers, validity)?;
     Ok(PresignedS3Request {
-        method: method.to_string(),
-        bucket: bucket.to_string(),
-        key: key.to_string(),
-        content_sha256: content_sha256.to_string(),
+        method: input.target.method.to_string(),
+        bucket: input.target.bucket.to_string(),
+        key: input.target.key.to_string(),
+        content_sha256: input.target.content_sha256.to_string(),
         signed_headers: canonical_headers,
-        issued_at,
-        expires_at,
+        issued_at: validity.issued_at,
+        expires_at: validity.expires_at,
         signature,
     })
 }
 
 /// يتحقق من رابط `S3` مسبق التوقيع بالترتيب الآمن: التوقيع التشفيري أولًا، ثم النطاق و`content_sha256`،
 /// ثم سقف الأيام السبعة (`7` أيام) ونافذة الزمن، ويعيد مظروفًا مختومًا [`S3PresignedEnvelope<VerifiedS3Request>`].
-#[allow(clippy::too_many_arguments)]
 pub fn verify_presigned_s3_request<'a>(
     signer: &SigV4Signer,
-    date_scope: &str,
-    region: &str,
     req: &'a PresignedS3Request,
-    target_method: &str,
-    target_bucket: &str,
-    target_object_path: &str,
-    target_content_sha256: &str,
-    now: u64,
+    input: PresignedS3VerifyInput<'_>,
 ) -> Result<S3PresignedEnvelope<'a, VerifiedS3Request>, CloudPrimitivesError> {
-    let expected = signer.compute_mac(
-        date_scope,
-        region,
-        &req.method,
-        &req.bucket,
-        &req.key,
-        &req.content_sha256,
-        &req.signed_headers,
-        req.issued_at,
-        req.expires_at,
-    )?;
+    let req_target = PresignedS3Target {
+        method: &req.method,
+        bucket: &req.bucket,
+        key: &req.key,
+        content_sha256: &req.content_sha256,
+    };
+    let req_validity = SigV4ValidityWindow {
+        issued_at: req.issued_at,
+        expires_at: req.expires_at,
+    };
+    let expected =
+        signer.compute_mac(input.scope, req_target, &req.signed_headers, req_validity)?;
     if req.signature != expected {
         return Err(CloudPrimitivesError::InvalidPresignedSignature);
     }
     if !req.signed_headers.split(';').any(|h| h == "host") {
         return Err(CloudPrimitivesError::InvalidSigV4Input);
     }
-    if req.method != target_method
-        || req.bucket != target_bucket
-        || req.key != target_object_path
-        || req.content_sha256 != target_content_sha256
+    if req.method != input.target.method
+        || req.bucket != input.target.bucket
+        || req.key != input.target.key
+        || req.content_sha256 != input.target.content_sha256
     {
         return Err(CloudPrimitivesError::InvalidPresignedSignature);
     }
@@ -549,10 +553,10 @@ pub fn verify_presigned_s3_request<'a>(
             max_secs: MAX_SIGV4_EXPIRES_SECS,
         });
     }
-    if now < req.issued_at || req.expires_at <= now {
+    if input.now < req.issued_at || req.expires_at <= input.now {
         return Err(CloudPrimitivesError::PresignedExpired {
             expires_at: req.expires_at,
-            now,
+            now: input.now,
         });
     }
     Ok(S3PresignedEnvelope {

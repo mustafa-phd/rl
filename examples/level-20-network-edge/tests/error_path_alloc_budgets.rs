@@ -6,6 +6,10 @@ use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, EdgeQueue, S3BucketStore, SigV4Signer, WorkflowEngine, WorkflowLimits,
     sign_presigned_s3_request, verify_presigned_s3_request,
 };
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, S3BucketLimits, SigV4Scope,
+    SigV4ValidityWindow,
+};
 use level_20_network_edge::ip_link::{
     DhcpLeaseTable, DhcpMode, FiveTuple, IpLinkError, MacAddr, NatMode, NatTable, NeighborCache,
     TransportProto,
@@ -14,10 +18,7 @@ use level_20_network_edge::routing_dns_edge::{CacheDecision, EdgeCache};
 use level_20_network_edge::rpc_mqtt::{
     MqttQos, MqttQosTracker, RpcMqttError, extract_tag_inner, parse_xmlrpc_bounded,
 };
-use level_20_network_edge::zero_trust_security::{
-    AuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway, ZeroTrustError,
-    canonicalize_waf_input,
-};
+use level_20_network_edge::zero_trust_security::{AuditSink, GatewayAuditRecord};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 
@@ -27,7 +28,15 @@ impl AuditSink for NoopAuditSink {
 }
 
 fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
-    let mut s3 = S3BucketStore::with_limits("edge-bucket", true, 1, 2, 1, 8);
+    let mut s3 = S3BucketStore::with_limits(
+        "edge-bucket",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(1)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(1)
+            .with_max_parts_per_upload(8),
+    );
     s3.put_object("existing.bin", b"v1".to_vec(), None, false)
         .unwrap();
 
@@ -80,7 +89,15 @@ fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
         Err(CloudPrimitivesError::WorkflowStepLimitExceeded { max_steps: 1 })
     );
 
-    let mut digest_s3 = S3BucketStore::with_limits("digest-bucket", true, 4, 2, 1, 8);
+    let mut digest_s3 = S3BucketStore::with_limits(
+        "digest-bucket",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(4)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(1)
+            .with_max_parts_per_upload(8),
+    );
     let payload = b"edge-object-payload".to_vec();
     let wrong_digest = "0".repeat(64);
     let digest_err = ALLOC.assert_zero_allocs("S3BucketStore::put_object(digest_mismatch)", || {
@@ -90,80 +107,7 @@ fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
     });
     assert_eq!(digest_err, Err(CloudPrimitivesError::ContentDigestMismatch));
 
-    let mut capped_s3 =
-        S3BucketStore::with_object_byte_limits("capped-bucket", true, 4, 2, 2, 8, 8, 16, 8, 10);
-    let oversized_obj = vec![0xAAu8; 9];
-    let too_large_err =
-        ALLOC.assert_zero_allocs("S3BucketStore::put_object(object_too_large)", || {
-            capped_s3
-                .put_object("too-big.bin", oversized_obj, None, false)
-                .map(|_| ())
-        });
-    assert_eq!(
-        too_large_err,
-        Err(CloudPrimitivesError::ObjectTooLarge {
-            size: 9,
-            max_bytes: 8,
-        })
-    );
-    capped_s3
-        .put_object("seed.bin", vec![0x11u8; 6], None, false)
-        .unwrap();
-    let over_total_obj = vec![0x22u8; 5];
-    let total_err =
-        ALLOC.assert_zero_allocs("S3BucketStore::put_object(bucket_byte_limit)", || {
-            capped_s3
-                .put_object("second.bin", over_total_obj, None, false)
-                .map(|_| ())
-        });
-    assert_eq!(
-        total_err,
-        Err(CloudPrimitivesError::BucketByteLimitExceeded {
-            size: 11,
-            max_bytes: 10,
-        })
-    );
-
-    let mut mp_over = capped_s3.begin_multipart("mp-over.bin").unwrap();
-    mp_over
-        .upload_part(NonZeroU16::new(1).unwrap(), vec![0x33u8; 5])
-        .unwrap();
-    let mp_total_err = ALLOC
-        .assert_zero_allocs("MultipartUploadGuard::complete(bucket_byte_limit)", || {
-            mp_over.complete().map(|_| ())
-        });
-    assert_eq!(
-        mp_total_err,
-        Err(CloudPrimitivesError::BucketByteLimitExceeded {
-            size: 11,
-            max_bytes: 10,
-        })
-    );
-    assert_eq!(capped_s3.multipart_count(), 0);
-
-    let mut gw = OutboundGateway::new(vec!["evil.example".to_string()], vec![443], NoopAuditSink);
-    let oversized_dns = "a".repeat(65_536);
-    let gw_reject =
-        ALLOC.assert_zero_allocs("OutboundGateway::evaluate_egress(64k_invalid_dns)", || {
-            gw.evaluate_egress(
-                10,
-                Ipv4Addr::new(10, 0, 0, 1),
-                &oversized_dns,
-                443,
-                DomainCategory::CorporateAllowed,
-            )
-        });
-    assert!(!gw_reject);
-
-    for (label, payload) in [
-        ("waf_double_nul", "/path/%2500"),
-        ("waf_invalid_utf8", "/path/%ff"),
-        ("waf_five_round_residual", "/path/%252525252e"),
-    ] {
-        let waf_err = ALLOC.assert_zero_allocs(label, || canonicalize_waf_input(payload, 4_096));
-        assert_eq!(waf_err, Err(ZeroTrustError::MalformedEncoding));
-    }
-
+    extra::assert_s3_capped_and_gateway_waf_zero_alloc();
     assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc();
 }
 
@@ -274,15 +218,23 @@ fn assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc() {
     let sigv4_err = ALLOC.assert_zero_allocs("sign_presigned_s3_request(>16_bad_headers)", || {
         sign_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            &bad_headers,
-            1_000,
-            1_600,
+            PresignedS3SignInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1",
+                },
+                target: PresignedS3Target {
+                    method: "GET",
+                    bucket: "edge-artifacts",
+                    key: "releases/v1.bin",
+                    content_sha256: "UNSIGNED-PAYLOAD",
+                },
+                signed_headers: &bad_headers,
+                validity: SigV4ValidityWindow {
+                    issued_at: 1_000,
+                    expires_at: 1_600,
+                },
+            },
         )
     });
     assert_eq!(sigv4_err, Err(CloudPrimitivesError::InvalidSigV4Input));
@@ -402,6 +354,20 @@ fn assert_protocol_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
     assert_eq!(queue.len(), 0);
 
     // 5) SigV4 RFC 9110 non-tchar header rejection & missing host verification
+    let scope = SigV4Scope {
+        date_scope: "20261227",
+        region: "eu-central-1",
+    };
+    let target = PresignedS3Target {
+        method: "GET",
+        bucket: "edge-artifacts",
+        key: "releases/v1.bin",
+        content_sha256: "UNSIGNED-PAYLOAD",
+    };
+    let validity = SigV4ValidityWindow {
+        issued_at: 1_000,
+        expires_at: 1_600,
+    };
     for (label, bad_hdr) in [
         ("sigv4_non_tchar_space", "x-bad header"),
         ("sigv4_non_tchar_colon", "x-bad:hdr"),
@@ -410,44 +376,36 @@ fn assert_protocol_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
         let err = ALLOC.assert_zero_allocs(label, || {
             sign_presigned_s3_request(
                 signer,
-                "20261227",
-                "eu-central-1",
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                &[bad_hdr],
-                1_000,
-                1_600,
+                PresignedS3SignInput {
+                    scope,
+                    target,
+                    signed_headers: &[bad_hdr],
+                    validity,
+                },
             )
         });
         assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));
     }
     let no_host_req = sign_presigned_s3_request(
         signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        &["x-amz-date"],
-        1_000,
-        1_600,
+        PresignedS3SignInput {
+            scope,
+            target,
+            signed_headers: &["x-amz-date"],
+            validity,
+        },
     )
     .unwrap();
     assert_eq!(
         ALLOC.assert_zero_allocs("verify_presigned_s3_request(missing_host)", || {
             verify_presigned_s3_request(
                 signer,
-                "20261227",
-                "eu-central-1",
                 &no_host_req,
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                1_200,
+                PresignedS3VerifyInput {
+                    scope,
+                    target,
+                    now: 1_200,
+                },
             )
         }),
         Err(CloudPrimitivesError::InvalidSigV4Input)
@@ -472,75 +430,80 @@ fn assert_protocol_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
 
 fn assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(signer: &SigV4Signer) {
     let valid_headers = ["host", "x-amz-date"];
+    let base_scope = SigV4Scope {
+        date_scope: "20261227",
+        region: "eu-central-1",
+    };
+    let base_target = PresignedS3Target {
+        method: "GET",
+        bucket: "edge-artifacts",
+        key: "releases/v1.bin",
+        content_sha256: "UNSIGNED-PAYLOAD",
+    };
+    let validity = SigV4ValidityWindow {
+        issued_at: 1_000,
+        expires_at: 1_600,
+    };
     let bad_metadata_cases = [
         (
             "sigv4_bad_date_scope",
-            "20261227\r\n",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
+            SigV4Scope {
+                date_scope: "20261227\r\n",
+                ..base_scope
+            },
+            base_target,
         ),
         (
             "sigv4_bad_region",
-            "20261227",
-            "eu-central-1\n",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
+            SigV4Scope {
+                region: "eu-central-1\n",
+                ..base_scope
+            },
+            base_target,
         ),
         (
             "sigv4_bad_method",
-            "20261227",
-            "eu-central-1",
-            "GET\r",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
+            base_scope,
+            PresignedS3Target {
+                method: "GET\r",
+                ..base_target
+            },
         ),
         (
             "sigv4_bad_bucket",
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge\0artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
+            base_scope,
+            PresignedS3Target {
+                bucket: "edge\0artifacts",
+                ..base_target
+            },
         ),
         (
             "sigv4_bad_key",
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/\nv1.bin",
-            "UNSIGNED-PAYLOAD",
+            base_scope,
+            PresignedS3Target {
+                key: "releases/\nv1.bin",
+                ..base_target
+            },
         ),
         (
             "sigv4_bad_content_sha256",
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD\r\n",
+            base_scope,
+            PresignedS3Target {
+                content_sha256: "UNSIGNED-PAYLOAD\r\n",
+                ..base_target
+            },
         ),
     ];
-    for (label, date_scope, region, method, bucket, key, content_sha256) in bad_metadata_cases {
+    for (label, scope, target) in bad_metadata_cases {
         let err = ALLOC.assert_zero_allocs(label, || {
             sign_presigned_s3_request(
                 signer,
-                date_scope,
-                region,
-                method,
-                bucket,
-                key,
-                content_sha256,
-                &valid_headers,
-                1_000,
-                1_600,
+                PresignedS3SignInput {
+                    scope,
+                    target,
+                    signed_headers: &valid_headers,
+                    validity,
+                },
             )
         });
         assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));
@@ -553,15 +516,12 @@ fn assert_sigv4_metadata_and_crlf_reject_paths_are_zero_alloc(signer: &SigV4Sign
         let err = ALLOC.assert_zero_allocs(label, || {
             sign_presigned_s3_request(
                 signer,
-                "20261227",
-                "eu-central-1",
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                &[header],
-                1_000,
-                1_600,
+                PresignedS3SignInput {
+                    scope: base_scope,
+                    target: base_target,
+                    signed_headers: &[header],
+                    validity,
+                },
             )
         });
         assert_eq!(err, Err(CloudPrimitivesError::InvalidSigV4Input));

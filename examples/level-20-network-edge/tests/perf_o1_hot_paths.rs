@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::S3BucketLimits;
 use level_20_network_edge::cloud_primitives::{EdgeQueue, S3BucketStore};
 use level_20_network_edge::ip_link::{DhcpLeaseTable, DhcpMode, IpLinkError};
 use std::net::{IpAddr, Ipv4Addr};
@@ -7,7 +8,15 @@ use std::time::Instant;
 
 #[test]
 fn s3_version_eviction_preserves_latest_and_bounds_versions() {
-    let mut s3 = S3BucketStore::with_limits("edge-bench", true, 16, 3, 4, 4);
+    let mut s3 = S3BucketStore::with_limits(
+        "edge-bench",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(16)
+            .with_max_versions_per_key(3)
+            .with_max_multipart_uploads(4)
+            .with_max_parts_per_upload(4),
+    );
     for i in 1u64..=8 {
         let payload = format!("v{i}").into_bytes();
         let ver = s3.put_object("obj.bin", payload, None, false).unwrap();
@@ -102,7 +111,15 @@ fn dhcp_lease_table_lazy_expiry_renewal_release_and_dedup() {
 #[test]
 fn hot_path_release_timing_probe() {
     // 1) S3 version eviction: 4_000-version ring, 8_000 puts (4_000 evictions)
-    let mut s3 = S3BucketStore::with_limits("bench", true, 16, 4_000, 4, 4);
+    let mut s3 = S3BucketStore::with_limits(
+        "bench",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(16)
+            .with_max_versions_per_key(4_000)
+            .with_max_multipart_uploads(4)
+            .with_max_parts_per_upload(4),
+    );
     let t0 = Instant::now();
     for i in 0u64..8_000 {
         let _ = s3
@@ -526,60 +543,6 @@ fn edge_queue_resists_clock_rollback_and_forged_token_clock_poisoning() {
     let l_k2 = q.lease_next(50).unwrap();
     assert_eq!(l_k2.msg_id(), id2);
     assert_eq!(q.leased_message(&l_k2).unwrap().visible_at, 125); // watermark(115) + visibility_timeout(10)
-}
-
-#[test]
-fn l7_load_balancer_o1_hot_paths_and_incremental_ring_at_2k_backends() {
-    use level_20_network_edge::http_edge::{BackendNode, L7LoadBalancer};
-
-    const N: usize = 2_000;
-    let ids: Vec<String> = (0..N).map(|i| format!("edge-{i:04}")).collect();
-    let backends: Vec<BackendNode> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| BackendNode::healthy_with_inflight(id.as_str(), (i % 17) as u32))
-        .collect();
-    let mut lb = L7LoadBalancer::new(backends, 2, 16);
-
-    let t_p2c = Instant::now();
-    for seed in 0..20_000u64 {
-        assert!(
-            !lb.select_p2c(seed)
-                .expect("healthy backend")
-                .id()
-                .is_empty()
-        );
-    }
-    let p2c_elapsed = t_p2c.elapsed();
-
-    let t_mut = Instant::now();
-    for i in 0..20_000usize {
-        let id = &ids[i % N];
-        assert!(lb.increment_inflight(id) && lb.decrement_inflight(id));
-    }
-    let mut_elapsed = t_mut.elapsed();
-
-    let t_ring = Instant::now();
-    for i in 0..200usize {
-        let id = &ids[i * 10];
-        assert!(lb.start_drain(id) && lb.start_drain(id));
-        lb.mark_healthy(id);
-        lb.mark_healthy(id);
-    }
-    let ring_elapsed = t_ring.elapsed();
-
-    assert!(lb.start_drain(&ids[N - 1]) && !lb.set_inflight("missing-node", 5));
-    assert!(!lb.record_failure(&ids[0]) && lb.record_failure(&ids[0]));
-    lb.mark_healthy(&ids[N - 1]);
-    lb.mark_healthy(&ids[0]);
-    assert!(lb.select_consistent("session:hot-key").is_ok());
-
-    eprintln!(
-        "L7_LB_2K_TIMING: p2c_20k={p2c_elapsed:?} inflight_40k={mut_elapsed:?} drain_heal_200={ring_elapsed:?}"
-    );
-    assert!(p2c_elapsed.as_secs() < 1);
-    assert!(mut_elapsed.as_secs() < 1);
-    assert!(ring_elapsed.as_secs() < 1);
 }
 
 #[path = "perf_o1_hot_paths_extra/mod.rs"]

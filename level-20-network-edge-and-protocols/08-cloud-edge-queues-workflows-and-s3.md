@@ -187,12 +187,13 @@ println!("logs_prefix_count={count}");
 لكن الفضاء المسطّح وحده لا يحمي خادم الحافة من استنزاف الذاكرة (`OOM DoS`): إذا سمح المخزن لمهاجم برفع أجزاء غير محدودة الحجم أو فتح عشرات عمليات الرفع متعددة الأجزاء وتركها معلّقة عند حدوث خطأ مبكر عبر `?` أو ذعر، امتلأت الذاكرة بسرعة.
 
 لإغلاق هاتين الثغرتين معًا، يجمع التصميم المرجعي بين طبقتين متكاملتين:
-1. **سقوف صريحة لحجم الكائنات والدلو (`S3BucketStore::with_object_byte_limits`):** تفرض الدالة البانية في [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) سقوفًا بالبايت لكل جزء وللرفع المتعدد وللكائن الواحد ولإجمالي الدلو قبل تخزين أي نسخة **`S3ObjectVersion`**، وتعتمد على الثابت الخاص **`DEFAULT_S3_MAX_OBJECT_BYTES = 32 * 1024 * 1024`** (`32 MiB`) في [`cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs).
+1. **سقوف صريحة لحجم الكائنات والدلو (`S3BucketStore::with_limits`):** تستقبل الدالة البانية في [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) هيكل الإعدادات `S3BucketLimits` (`Default`) لفرض سقوف لكل جزء وكائن والدلو قبل تخزين **`S3ObjectVersion`**، معتمدةً على **`DEFAULT_S3_MAX_OBJECT_BYTES = 32 * 1024 * 1024`** (`32 MiB`) في [`s3_limits.rs`](../examples/level-20-network-edge/src/cloud_primitives/s3_limits.rs).
 2. **حارس تخصيص الموارد المرتبط بعمر الكائن (RAII) عبر `MultipartUploadGuard`:** تعيد `S3BucketStore::begin_multipart` في [`multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) حارسًا يطبّق `Drop` لتحرير الفتحة عند الخروج المبكر. وتستلم **`MultipartUploadGuard::upload_part(&mut self, part_number: NonZeroU16, bytes: Vec<u8>)`** رقم جزء غير صفري وملكية البايتات (`Vec<u8>`) لنقلها مباشرةً بلا `clone()` إضافي.
 
-نبدأ بنموذج مركّز لضبط سقوف البايتات النشطة (سقف الجزء وسقف الكائن) مع الثابت الافتراضي `DEFAULT_S3_MAX_OBJECT_BYTES` (بينما توسّعه الدالة البانية الإنتاجية في المرجع بإعدادات اسم الدلو وسقوف العدد والوصول العام):
+نبدأ بنموذج مركّز لضبط سقوف البايتات النشطة عبر هيكل إعدادات مسمّى يطبّق `Default` مع الثابت الافتراضي `DEFAULT_S3_MAX_OBJECT_BYTES` (وهو النمط نفسه المستخدم في الدالة البانية الإنتاجية لضبط سقوف العدد وإجمالي بايتات الدلو):
 
 ```rust
+const DEFAULT_S3_MAX_PART_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_S3_MAX_OBJECT_BYTES: usize = 32 * 1024 * 1024;
 
 struct S3ByteLimits {
@@ -200,22 +201,31 @@ struct S3ByteLimits {
     max_object_bytes: usize,
 }
 
-impl S3ByteLimits {
-    fn new(max_part_bytes: usize, max_object_bytes: usize) -> Self {
+impl Default for S3ByteLimits {
+    fn default() -> Self {
         Self {
-            max_part_bytes: max_part_bytes.max(1),
-            max_object_bytes: max_object_bytes.max(1),
+            max_part_bytes: DEFAULT_S3_MAX_PART_BYTES,
+            max_object_bytes: DEFAULT_S3_MAX_OBJECT_BYTES,
         }
     }
 }
 
-let limits = S3ByteLimits::new(1_024, DEFAULT_S3_MAX_OBJECT_BYTES);
+impl S3ByteLimits {
+    fn normalized(self) -> Self {
+        Self {
+            max_part_bytes: self.max_part_bytes.max(1),
+            max_object_bytes: self.max_object_bytes.max(1),
+        }
+    }
+}
+
+let limits = S3ByteLimits { max_part_bytes: 1_024, ..S3ByteLimits::default() }.normalized();
 println!("max_part={} max_object={}", limits.max_part_bytes, limits.max_object_bytes);
 // max_part=1024 max_object=33554432
 ```
 
-**لماذا نفصل سقف الجزء (`max_part_bytes`) عن سقف الكائن (`max_object_bytes`) عند بناء المخزن؟**
-لأن المهاجم قد يرسل جزءًا واحدًا عملاقًا قبل اكتمال الرفع، أو يرسل مئات الأجزاء الصغيرة التي تتجاوز بمجموعها حجم الكائن المسموح؛ وضبط الحد الأدنى بـ `max(1)` يمنع تهيئة مخزن مشلول بسقف صفري.
+**لماذا نجمع السقوف في هيكل إعدادات مسمّى يطبّق `Default` بدل تمريرها كمعاملات موضعية؟**
+لأن فصل سقف الجزء (`max_part_bytes`) عن سقف الكائن (`max_object_bytes`) يمنع المهاجم من إرسال جزء واحد عملاق أو مئات الأجزاء الصغيرة التي تتجاوز حجم الكائن، بينما يمنع الهيكل المسمّى تبديل الحقول العددية بالخطأ ويتيح تعديل السقف المطلوب فقط مع إبقاء بقية السقوف على قيمها الآمنة عبر `..S3ByteLimits::default()`، ويضمن `max(1)` عدم تهيئة مخزن مشلول بسقف صفري.
 
 والآن ننتقل إلى المرحلة الثانية: أولًا نرى كيف يضمن `Drop` في `MultipartUploadGuard` تحرير الفتحة حتميًا عند أي خروج مبكر قبل استدعاء `complete`:
 
@@ -317,7 +327,9 @@ println!("too_long={} public={} target={target}", too_long.is_some(), public_buc
 
 وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
 
-ولحماية مسار التوقيع من طلبات تحمل قوائم ترويسات متضخّمة تستنزف الذاكرة، يطبّع `canonicalize_signed_headers_into` أسماء الترويسات الموقّعة ويحسب `sign_presigned_s3_signature_into` التوقيع مباشرةً على المكدّس بصفر تخصيص على الكومة لما يصل إلى `16` ترويسة مع ترتيب وإزالة تكرار غير حسّاس لحالة الأحرف اللاتينية.
+ولحماية مسار التوقيع من طلبات تحمل قوائم ترويسات متضخّمة تستنزف الذاكرة، يطبّع `canonicalize_signed_headers_into` أسماء الترويسات الموقّعة ويحسب `sign_presigned_s3_signature_into` التوقيع على المكدّس بصفر تخصيص لما يصل إلى `16` ترويسة مع ترتيب وإزالة تكرار غير حسّاس لحالة الأحرف اللاتينية.
+
+وفي [`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs)، تستقبل هذه الدالة مدخلاتها عبر الهيكل المقترض `PresignedS3SignInput` (الذي يجمع `SigV4Scope` و`PresignedS3Target` و`SigV4ValidityWindow` بشرائح `&str` و`&[&str]`) لحفظ أسماء الحقول صريحةً دون أي تخصيص على الكومة.
 
 أما في مسار التطبيع العام داخل `canonicalize_signed_headers`، فتُفحَص صلاحية كل ترويسة وتُفرَض السقوف المغلقة على الفشل لعدد الترويسات (`MAX_SIGNED_HEADERS` = `64` ترويسة) وإجمالي حجمها شاملًا فواصل `;` (`MAX_SIGNED_HEADERS_BYTES` = `4_096` بايت)، ثم تُرتَّب الترويسات وتُزال المكرّرة منها موضعيًا على مصفوفة مكدّس ثابتة بصفر تخصيص على الكومة **قبل** تخصيص سلسلة `String` النهائية بسعتها الدقيقة.
 
@@ -432,7 +444,7 @@ println!(
 
 ## تحدي
 
-أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs) لقرار الطابور و`DLQ`، وخطة تعويض `Saga`، وحارس روابط `S3` مسبقة التوقيع (`check_s3_presigned_scope`) الذي يتحقق من وسم `SigV4 HMAC` بزمن ثابت عبر `S3PresignSigner` ثم يربط `content_sha256` ويفرض سقف 7 أيام (`MAX_SIGV4_EXPIRES_SECS`) ويعيد `S3PresignedWitness<VerifiedS3Scope>`.
+أكمل الدوال الثلاث في [`exercises/ex-20-network-edge/src/cloud_primitives.rs`](../exercises/ex-20-network-edge/src/cloud_primitives.rs): قرار الطابور و`DLQ`، وخطة تعويض `Saga`، وحارس روابط `S3` مسبقة التوقيع (`check_s3_presigned_scope` عبر `S3PresignedScopeTarget` و`S3PresignSigner`) مع ربط `content_sha256` وسقف `MAX_SIGV4_EXPIRES_SECS` وإعادة `S3PresignedWitness<VerifiedS3Scope>`.
 
 ثم أصلح تدريب المترجم [`exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs`](../exercises/ex-20-network-edge/drills/06_s3_presigned_typestate.rs) لفرض تصريح `SigV4` قبل بث الكائن.
 
@@ -441,7 +453,8 @@ println!(
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
 
 - [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) — أسماء الدلاء والطوابير وسير العمل (`InlineBucketName` و`QueueMessage` و`WorkflowLimits` و`WorkflowStepRecord`).
-- [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) — الرفع متعدد الأجزاء وتصاريح التوقيع (`SigV4State` و`UnsignedS3Request` و`PresignedS3Request` وثوابت `MAX_SIGV4_EXPIRES_SECS` و`MAX_SIGNED_HEADERS` و`MAX_SIGNED_HEADERS_BYTES`).
+- [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`s3_limits.rs`](../examples/level-20-network-edge/src/cloud_primitives/s3_limits.rs) — سقوف الدلو والرفع متعدد الأجزاء (`S3BucketLimits` مع `S3BucketStore::with_limits` و`MultipartUploadGuard`).
+- [`examples/level-20-network-edge/src/cloud_primitives/sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) — تصاريح التوقيع (`SigV4State` و`UnsignedS3Request` و`PresignedS3Request` وهياكل المدخلات المقترضة `SigV4Scope` و`PresignedS3Target` و`SigV4ValidityWindow` و`PresignedS3SignInput` و`PresignedS3VerifyInput` و`PresignedS3WireParts`).
 
 ---
 

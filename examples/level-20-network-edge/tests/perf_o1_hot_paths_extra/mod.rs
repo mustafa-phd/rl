@@ -274,3 +274,57 @@ fn dhcp_o1_exhausted_ipv4_with_expired_ipv6_rejects_without_scan_or_clock_advanc
         .expect("reclaim expired v4");
     assert!(reclaimed.ip().is_ipv4());
 }
+
+#[test]
+fn l7_load_balancer_o1_hot_paths_and_incremental_ring_at_2k_backends() {
+    use level_20_network_edge::http_edge::{BackendNode, L7LoadBalancer};
+
+    const N: usize = 2_000;
+    let ids: Vec<String> = (0..N).map(|i| format!("edge-{i:04}")).collect();
+    let backends: Vec<BackendNode> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| BackendNode::healthy_with_inflight(id.as_str(), (i % 17) as u32))
+        .collect();
+    let mut lb = L7LoadBalancer::new(backends, 2, 16);
+
+    let t_p2c = Instant::now();
+    for seed in 0..20_000u64 {
+        assert!(
+            !lb.select_p2c(seed)
+                .expect("healthy backend")
+                .id()
+                .is_empty()
+        );
+    }
+    let p2c_elapsed = t_p2c.elapsed();
+
+    let t_mut = Instant::now();
+    for i in 0..20_000usize {
+        let id = &ids[i % N];
+        assert!(lb.increment_inflight(id) && lb.decrement_inflight(id));
+    }
+    let mut_elapsed = t_mut.elapsed();
+
+    let t_ring = Instant::now();
+    for i in 0..200usize {
+        let id = &ids[i * 10];
+        assert!(lb.start_drain(id) && lb.start_drain(id));
+        lb.mark_healthy(id);
+        lb.mark_healthy(id);
+    }
+    let ring_elapsed = t_ring.elapsed();
+
+    assert!(lb.start_drain(&ids[N - 1]) && !lb.set_inflight("missing-node", 5));
+    assert!(!lb.record_failure(&ids[0]) && lb.record_failure(&ids[0]));
+    lb.mark_healthy(&ids[N - 1]);
+    lb.mark_healthy(&ids[0]);
+    assert!(lb.select_consistent("session:hot-key").is_ok());
+
+    eprintln!(
+        "L7_LB_2K_TIMING: p2c_20k={p2c_elapsed:?} inflight_40k={mut_elapsed:?} drain_heal_200={ring_elapsed:?}"
+    );
+    assert!(p2c_elapsed.as_secs() < 1);
+    assert!(mut_elapsed.as_secs() < 1);
+    assert!(ring_elapsed.as_secs() < 1);
+}

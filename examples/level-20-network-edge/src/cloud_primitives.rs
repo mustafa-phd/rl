@@ -17,14 +17,6 @@ const DEFAULT_QUEUE_MAX_KEY_BYTES: usize = 256;
 const DEFAULT_WORKFLOW_MAX_STEPS: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_COMPENSATED: usize = 1_024;
 const DEFAULT_WORKFLOW_MAX_PAYLOAD_BYTES: usize = 64 * 1024;
-const DEFAULT_S3_MAX_OBJECTS: usize = 1_024;
-const DEFAULT_S3_MAX_VERSIONS: usize = 16;
-const DEFAULT_S3_MAX_MULTIPART: usize = 128;
-const DEFAULT_S3_MAX_PARTS: usize = 1_000;
-const DEFAULT_S3_MAX_PART_BYTES: usize = 5 * 1024 * 1024;
-const DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES: usize = 32 * 1024 * 1024;
-const DEFAULT_S3_MAX_OBJECT_BYTES: usize = 32 * 1024 * 1024;
-const DEFAULT_S3_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 
 /// اسم دلو `S3` مخزَّن على المكدس (حتى 64 بايت) بصفر تخصيص على الكومة للاستخدام في مسارات الخطأ.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -587,12 +579,13 @@ pub use token_primitives::sha256_hex;
 pub(crate) use token_primitives::sha256_hex_bytes;
 
 mod multipart;
-pub use multipart::{MultipartUploadGuard, S3BucketStore, S3ObjectVersion};
-
+mod s3_limits;
+pub use multipart::{MultipartUploadGuard, S3BucketLimits, S3BucketStore, S3ObjectVersion};
 mod sigv4;
 pub use sigv4::{
     MAX_SIGNED_HEADERS, MAX_SIGNED_HEADERS_BYTES, MAX_SIGV4_EXPIRES_SECS, PresignedS3Request,
-    S3PresignedEnvelope, SigV4Signer, SigV4State, UnsignedS3Request, VerifiedS3Request,
-    canonicalize_signed_headers_into, sign_presigned_s3_request, sign_presigned_s3_signature_into,
-    verify_presigned_s3_request,
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, PresignedS3WireParts,
+    S3PresignedEnvelope, SigV4Scope, SigV4Signer, SigV4State, SigV4ValidityWindow,
+    UnsignedS3Request, VerifiedS3Request, canonicalize_signed_headers_into,
+    sign_presigned_s3_request, sign_presigned_s3_signature_into, verify_presigned_s3_request,
 };

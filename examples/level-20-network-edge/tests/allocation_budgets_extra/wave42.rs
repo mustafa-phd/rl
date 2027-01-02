@@ -1,3 +1,4 @@
+use level_20_network_edge::cloud_primitives::{PresignedS3SignInput, PresignedS3Target, SigV4Scope, SigV4ValidityWindow};
 use super::ALLOC;
 use level_20_network_edge::cloud_primitives::{
     SigV4Signer, canonicalize_signed_headers_into, sign_presigned_s3_request,
@@ -78,34 +79,11 @@ pub(crate) fn check_wave42_zero_alloc_budgets() {
 
     let mut sign_hdr_buf = [0u8; 128];
     let zero_alloc_sig = ALLOC.assert_zero_allocs("sign_presigned_s3_signature_into", || {
-        sign_presigned_s3_signature_into(
-            &signer,
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            &["Host", "host"],
-            1_000,
-            1_600,
-            &mut sign_hdr_buf,
-        )
+        sign_presigned_s3_signature_into(&signer, PresignedS3SignInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: &["Host", "host"], validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 } }, &mut sign_hdr_buf)
     });
     let (sig_digest, sig_hdrs) = zero_alloc_sig.expect("zero-alloc signature");
     assert_eq!(sig_hdrs, "host");
-    let valid_s3 = sign_presigned_s3_request(
-        &signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        &["host"],
-        1_000,
-        1_600,
-    )
+    let valid_s3 = sign_presigned_s3_request(&signer, PresignedS3SignInput { scope: SigV4Scope { date_scope: "20261227", region: "eu-central-1" }, target: PresignedS3Target { method: "GET", bucket: "edge-artifacts", key: "releases/v1.bin", content_sha256: "UNSIGNED-PAYLOAD" }, signed_headers: &["host"], validity: SigV4ValidityWindow { issued_at: 1_000, expires_at: 1_600 } })
     .expect("valid presigned request");
     assert_eq!(sig_digest.as_bytes(), valid_s3.signature_bytes());
 }

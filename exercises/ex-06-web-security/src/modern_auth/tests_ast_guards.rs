@@ -1,3 +1,4 @@
+use ex_guard_kit::TaintedCtRuleInput;
 pub(super) fn parsed_modern_auth_source() -> ex_guard_kit::ParsedSource {
     ex_guard_kit::ParsedSource::parse(include_str!("session_oauth.rs"))
         .expect("session_oauth.rs must parse cleanly")
@@ -11,24 +12,28 @@ pub(super) fn verify_assertion_contract() -> ex_guard_kit::DrillContract {
             "WebAuthnVerifier",
             "verify_assertion",
             "verify_assertion_at",
-            &[],
-            &[],
-            &[],
-            &["rp_id_hash", "expected_rp_id_hash"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[],
+                extra_secret_seeds: &[],
+                secret_producers: &[],
+                secret_fields: &["rp_id_hash", "expected_rp_id_hash"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
         .require_tainted_ct_method(
             "WebAuthnVerifier",
             "verify_assertion_at",
-            &[],
-            &[],
-            &[],
-            &["rp_id_hash", "expected_rp_id_hash"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[],
+                extra_secret_seeds: &[],
+                secret_producers: &[],
+                secret_fields: &["rp_id_hash", "expected_rp_id_hash"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
 }
 
@@ -38,24 +43,28 @@ fn verify_and_rotate_contract() -> ex_guard_kit::DrillContract {
             "RememberMeStore",
             "verify_and_rotate",
             "verify_and_rotate_at",
-            &[],
-            &[],
-            &["hash_sha256_digest", "Sha256::digest", "CtDigest32::new"],
-            &["validator_hash"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[],
+                extra_secret_seeds: &[],
+                secret_producers: &["hash_sha256_digest", "Sha256::digest", "CtDigest32::new"],
+                secret_fields: &["validator_hash"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
         .require_tainted_ct_method(
             "RememberMeStore",
             "verify_and_rotate_at",
-            &[],
-            &[],
-            &["hash_sha256_digest", "Sha256::digest", "CtDigest32::new"],
-            &["validator_hash"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[],
+                extra_secret_seeds: &[],
+                secret_producers: &["hash_sha256_digest", "Sha256::digest", "CtDigest32::new"],
+                secret_fields: &["validator_hash"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
 }
 
@@ -65,24 +74,28 @@ fn verify_callback_contract() -> ex_guard_kit::DrillContract {
             "OAuthMixUpGuard",
             "verify_callback",
             "verify_callback_at",
-            &[1],
-            &["session_id"],
-            &[],
-            &["session_id"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[1],
+                extra_secret_seeds: &["session_id"],
+                secret_producers: &[],
+                secret_fields: &["session_id"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
         .require_tainted_ct_method(
             "OAuthMixUpGuard",
             "verify_callback_at",
-            &[1],
-            &["session_id"],
-            &[],
-            &["session_id"],
-            CT_HELPERS,
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[1],
+                extra_secret_seeds: &["session_id"],
+                secret_producers: &[],
+                secret_fields: &["session_id"],
+                allowed_ct_helpers: CT_HELPERS,
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         )
 }
 
