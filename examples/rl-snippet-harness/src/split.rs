@@ -3,8 +3,8 @@
 
 use crate::lexer::{Token, TokenKind, tokenize};
 use crate::visibility::{
-    is_fn_item_start, skip_attributes, skip_balanced, skip_to_item_end, skip_to_semicolon,
-    skip_visibility,
+    HeaderScanControl, is_fn_item_start, scan_generic_header, skip_attributes, skip_balanced,
+    skip_to_item_end, skip_to_semicolon, skip_visibility,
 };
 
 const STATEMENT_MACROS: &[&str] = &[
@@ -30,38 +30,19 @@ const STATEMENT_MACROS: &[&str] = &[
     "writeln",
 ];
 
-fn skip_impl_or_struct_end(tokens: &[Token], mut i: usize) -> usize {
-    let mut angle_depth = 0usize;
-    while i < tokens.len() {
-        if tokens[i].is_punct('<') {
-            angle_depth += 1;
-            i += 1;
-            continue;
+fn skip_impl_or_struct_end(tokens: &[Token], i: usize) -> usize {
+    scan_generic_header(tokens, i, |idx| {
+        if tokens[idx].is_punct('(') || tokens[idx].is_punct('[') {
+            return HeaderScanControl::SkipGroup;
         }
-        if tokens[i].is_punct('>') {
-            angle_depth = angle_depth.saturating_sub(1);
-            i += 1;
-            continue;
+        if tokens[idx].is_punct('{') {
+            return HeaderScanControl::Stop(skip_balanced(tokens, idx, '{', '}'));
         }
-        if tokens[i].is_punct('(') {
-            i = skip_balanced(tokens, i, '(', ')');
-            continue;
+        if tokens[idx].is_punct(';') {
+            return HeaderScanControl::Stop(idx + 1);
         }
-        if tokens[i].is_punct('[') {
-            i = skip_balanced(tokens, i, '[', ']');
-            continue;
-        }
-        if angle_depth == 0 {
-            if tokens[i].is_punct('{') {
-                return skip_balanced(tokens, i, '{', '}');
-            }
-            if tokens[i].is_punct(';') {
-                return i + 1;
-            }
-        }
-        i += 1;
-    }
-    tokens.len()
+        HeaderScanControl::Continue
+    })
 }
 
 fn try_skip_macro_item(src: &str, tokens: &[Token], item_start: usize) -> Option<usize> {

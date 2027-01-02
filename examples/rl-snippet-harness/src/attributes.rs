@@ -1,7 +1,7 @@
 //! تحليل السمات الداخلية (`#![...]`) وسمات نقطة الدخول (`#[tokio::main]`, `#[test]`,
 //! `#[unsafe(no_mangle)]`) بالاعتماد على ماسح الرموز الصفري التبعيات.
 
-use crate::lexer::{Token, TokenKind, tokenize};
+use crate::lexer::{Token, tokenize};
 use crate::visibility::skip_balanced;
 
 /// نتيجة تحليل السمات الداخلية المستخرجة من بداية المقتطف.
@@ -304,39 +304,55 @@ pub fn rewrite_main_entrypoint(
     (source.to_owned(), false, false)
 }
 
-/// يتحقق بالاعتماد على الرموز ما إذا كان النص يمثل محاولة لحذف سمة أمان أو `no_std` أو `no_mangle`.
-pub fn is_forbidden_attr_strip_target(from_str: &str, to_str: &str) -> Option<&'static str> {
-    if !to_str.trim().is_empty() {
-        return None;
+#[derive(Default)]
+struct ProtectedAttrCounts {
+    no_std: usize,
+    forbid_unsafe_code: usize,
+    no_mangle: usize,
+}
+
+fn is_forbid_unsafe_code_attr(src: &str, inner_tokens: &[Token]) -> bool {
+    if inner_tokens.len() < 4
+        || !inner_tokens[0].is_ident(src, "forbid")
+        || !inner_tokens[1].is_punct('(')
+    {
+        return false;
     }
-    let tokens = tokenize(from_str);
+    let close_end = skip_balanced(inner_tokens, 1, '(', ')');
+    close_end > 2
+        && inner_tokens[close_end - 1].is_punct(')')
+        && inner_tokens[2..(close_end - 1)]
+            .iter()
+            .any(|tok| tok.is_ident(src, "unsafe_code"))
+}
+
+fn count_protected_attrs(src: &str) -> ProtectedAttrCounts {
+    let tokens = tokenize(src);
+    let mut counts = ProtectedAttrCounts::default();
     let mut i = 0usize;
     while i < tokens.len() {
         if tokens[i].is_punct('#') {
             if i + 2 < tokens.len() && tokens[i + 1].is_punct('!') && tokens[i + 2].is_punct('[') {
                 let end = skip_balanced(&tokens, i + 2, '[', ']');
-                let inner = &tokens[(i + 3)..end.saturating_sub(1)];
-                if is_no_std_inner_attr(from_str, inner) {
-                    return Some(
-                        "stripping `#![no_std]` / `#![cfg_attr(..., no_std)]` is forbidden",
-                    );
-                }
-                if inner.len() >= 4
-                    && inner[0].is_ident(from_str, "forbid")
-                    && inner[1].is_punct('(')
-                    && inner[2].is_ident(from_str, "unsafe_code")
-                    && inner[3].is_punct(')')
-                {
-                    return Some("stripping `#![forbid(unsafe_code)]` is forbidden");
+                if end > i + 3 && tokens[end - 1].is_punct(']') {
+                    let inner = &tokens[(i + 3)..(end - 1)];
+                    if is_no_std_inner_attr(src, inner) {
+                        counts.no_std += 1;
+                    }
+                    if is_forbid_unsafe_code_attr(src, inner) {
+                        counts.forbid_unsafe_code += 1;
+                    }
                 }
                 i = end;
                 continue;
             }
             if i + 1 < tokens.len() && tokens[i + 1].is_punct('[') {
                 let end = skip_balanced(&tokens, i + 1, '[', ']');
-                let inner = &tokens[(i + 2)..end.saturating_sub(1)];
-                if is_unsafe_no_mangle_attr(from_str, inner) {
-                    return Some("stripping `#[unsafe(no_mangle)]` is forbidden");
+                if end > i + 2 && tokens[end - 1].is_punct(']') {
+                    let inner = &tokens[(i + 2)..(end - 1)];
+                    if is_unsafe_no_mangle_attr(src, inner) {
+                        counts.no_mangle += 1;
+                    }
                 }
                 i = end;
                 continue;
@@ -344,7 +360,26 @@ pub fn is_forbidden_attr_strip_target(from_str: &str, to_str: &str) -> Option<&'
         }
         i += 1;
     }
-    let _ = TokenKind::Other;
+    counts
+}
+
+/// يتحقق بالاعتماد على الرموز ما إذا كان الاستبدال يحذف أو يُضعف سمة أمان أو `no_std` أو `no_mangle`.
+pub fn is_forbidden_attr_strip_target(from_str: &str, to_str: &str) -> Option<&'static str> {
+    let from_counts = count_protected_attrs(from_str);
+    if from_counts.no_std == 0 && from_counts.forbid_unsafe_code == 0 && from_counts.no_mangle == 0
+    {
+        return None;
+    }
+    let to_counts = count_protected_attrs(to_str);
+    if to_counts.no_std < from_counts.no_std {
+        return Some("stripping `#![no_std]` / `#![cfg_attr(..., no_std)]` is forbidden");
+    }
+    if to_counts.forbid_unsafe_code < from_counts.forbid_unsafe_code {
+        return Some("stripping `#![forbid(unsafe_code)]` is forbidden");
+    }
+    if to_counts.no_mangle < from_counts.no_mangle {
+        return Some("stripping `#[unsafe(no_mangle)]` is forbidden");
+    }
     None
 }
 
