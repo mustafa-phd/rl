@@ -345,35 +345,29 @@ pub fn encode_frame(frame: FrameRef<'_>) -> Vec<u8> {
 
 /// فك ترميز إطار واحد من مقدمة تدفق بايتات غير موثوق، وإعادة `(FrameRef, consumed_bytes)`.
 pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError> {
-    let (hdr, rest) = input
-        .split_at_checked(HEADER_LEN)
-        .ok_or(ProtocolError::TruncatedHeader {
-            actual: input.len(),
-            expected: HEADER_LEN,
-        })?;
+    let (hdr, rest) =
+        input
+            .split_first_chunk::<HEADER_LEN>()
+            .ok_or(ProtocolError::TruncatedHeader {
+                actual: input.len(),
+                expected: HEADER_LEN,
+            })?;
 
-    let header_prefix: [u8; 10] = [
-        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7], hdr[8], hdr[9],
-    ];
+    let &[m0, m1, version, kind_raw, s0, s1, s2, s3, l0, l1, c0, c1] = hdr;
+    let header_prefix: [u8; 10] = [m0, m1, version, kind_raw, s0, s1, s2, s3, l0, l1];
 
-    let magic = u16::from_be_bytes([header_prefix[0], header_prefix[1]]);
+    let magic = u16::from_be_bytes([m0, m1]);
     if magic != MAGIC_U16 {
         return Err(ProtocolError::InvalidMagic { found: magic });
     }
 
-    let version = header_prefix[2];
     if version != PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion { found: version });
     }
 
-    let kind = FrameKind::from_u8(header_prefix[3])?;
-    let seq = u32::from_be_bytes([
-        header_prefix[4],
-        header_prefix[5],
-        header_prefix[6],
-        header_prefix[7],
-    ]);
-    let declared_len = usize::from(u16::from_be_bytes([header_prefix[8], header_prefix[9]]));
+    let kind = FrameKind::from_u8(kind_raw)?;
+    let seq = u32::from_be_bytes([s0, s1, s2, s3]);
+    let declared_len = usize::from(u16::from_be_bytes([l0, l1]));
     if declared_len > MAX_PAYLOAD_LEN {
         return Err(ProtocolError::PayloadTooLarge {
             declared: declared_len,
@@ -381,7 +375,7 @@ pub fn decode_frame(input: &[u8]) -> Result<(FrameRef<'_>, usize), ProtocolError
         });
     }
 
-    let expected_checksum = u16::from_be_bytes([hdr[10], hdr[11]]);
+    let expected_checksum = u16::from_be_bytes([c0, c1]);
     let payload = rest
         .get(..declared_len)
         .ok_or(ProtocolError::TruncatedPayload {

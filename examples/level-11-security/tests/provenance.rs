@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::borrow::Cow;
 
 use ed25519_dalek::{Signer, SigningKey};

@@ -3,6 +3,7 @@
 
 use super::jws_paseto::{PINNED_KID, assert_verified_jwt_claims};
 use super::scratch::{TOKEN_FUZZ_SCRATCH, TokenFuzzScratch, set_str, take_bounded_str_into};
+use crate::assert_ok;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 
@@ -62,10 +63,12 @@ pub(super) fn fuzz_claims_hooks_and_header_validate_surface(
     if let Ok(claims) = hs_ok {
         assert_verified_jwt_claims(&claims, policy);
     }
-    let surface_key = tokens::CanonicalEd25519Key::try_from_verifying_key(
-        ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key(),
-    )
-    .expect("fixed Ed25519 test key is canonical");
+    let surface_key = assert_ok(
+        tokens::CanonicalEd25519Key::try_from_verifying_key(
+            ed25519_dalek::SigningKey::from_bytes(&[0x33u8; 32]).verifying_key(),
+        ),
+        "fixed Ed25519 test key is canonical",
+    );
     if let Ok(parts) = tokens::split_jwt_parts(text, tokens::SignatureRequirement::Required)
         && let Ok(hdr) =
             tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy)
@@ -89,12 +92,18 @@ fn fuzz_hs256_claims_hook_roundtrip(
     reject_jti: bool,
 ) {
     let hs256_key = tokens::Hs256Key::new(key_bytes);
-    let tok = tokens::sign_jwt_hs256(&hs256_key, Some(PINNED_KID), expected_typ, claims)
-        .expect("valid HS256 token must sign");
-    let parts = tokens::split_jwt_parts(tok.as_str(), tokens::SignatureRequirement::Required)
-        .expect("signed HS256 token must split");
-    let hdr = tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["HS256"], policy)
-        .expect("HS256 header must validate under HS256 allowlist");
+    let tok = assert_ok(
+        tokens::sign_jwt_hs256(&hs256_key, Some(PINNED_KID), expected_typ, claims),
+        "valid HS256 token must sign",
+    );
+    let parts = assert_ok(
+        tokens::split_jwt_parts(tok.as_str(), tokens::SignatureRequirement::Required),
+        "signed HS256 token must split",
+    );
+    let hdr = assert_ok(
+        tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["HS256"], policy),
+        "HS256 header must validate under HS256 allowlist",
+    );
     assert_eq!(hdr.alg(), "HS256");
     assert_eq!(hdr.kid(), Some(PINNED_KID));
     assert!(matches!(
@@ -151,18 +160,25 @@ fn fuzz_eddsa_claims_hook_roundtrip(
     policy: &tokens::JwtValidationPolicy<'_>,
     reject_jti: bool,
 ) {
-    let mut safe_hdr = tokens::SafeJwtHeader::eddsa()
-        .with_kid(PINNED_KID)
-        .expect("pinned kid is valid");
+    let mut safe_hdr = assert_ok(
+        tokens::SafeJwtHeader::eddsa().with_kid(PINNED_KID),
+        "pinned kid is valid",
+    );
     if let Some(typ) = expected_typ {
-        safe_hdr = safe_hdr.with_typ(typ).expect("expected typ is valid");
+        safe_hdr = assert_ok(safe_hdr.with_typ(typ), "expected typ is valid");
     }
-    let tok = tokens::sign_jwt_eddsa_with_header(sk, &safe_hdr, claims)
-        .expect("valid EdDSA token must sign");
-    let parts = tokens::split_jwt_parts(tok.as_str(), tokens::SignatureRequirement::Required)
-        .expect("signed EdDSA token must split");
-    let proof = tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy)
-        .expect("EdDSA header must validate");
+    let tok = assert_ok(
+        tokens::sign_jwt_eddsa_with_header(sk, &safe_hdr, claims),
+        "valid EdDSA token must sign",
+    );
+    let parts = assert_ok(
+        tokens::split_jwt_parts(tok.as_str(), tokens::SignatureRequirement::Required),
+        "signed EdDSA token must split",
+    );
+    let proof = assert_ok(
+        tokens::ValidatedJwtHeader::validate(parts.header_b64(), &["EdDSA"], policy),
+        "EdDSA header must validate",
+    );
     let res: Result<tokens::JwtClaims, HookFuzzError> =
         tokens::verify_eddsa_signature_and_claims_with_hook(
             parts,
@@ -233,17 +249,21 @@ pub(super) fn fuzz_jwt_claims_hooks_with_scratch(data: &[u8], scratch: &mut Toke
         1 => Some("JWT"),
         _ => Some("at+jwt"),
     };
-    let policy = tokens::JwtValidationPolicy::try_strict(
-        "https://auth.example.internal",
-        "billing-api",
-        expected_typ,
-        now,
-        30,
-        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    )
-    .expect("fixed fuzz policy must be valid")
-    .try_with_pinned_kid(PINNED_KID)
-    .expect("fixed pinned kid must be valid");
+    let base_policy = assert_ok(
+        tokens::JwtValidationPolicy::try_strict(
+            "https://auth.example.internal",
+            "billing-api",
+            expected_typ,
+            now,
+            30,
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        ),
+        "fixed fuzz policy must be valid",
+    );
+    let policy = assert_ok(
+        base_policy.try_with_pinned_kid(PINNED_KID),
+        "fixed pinned kid must be valid",
+    );
 
     let claims = if use_multi_aud {
         let target_claims = &mut scratch.hook_claims_multi;
@@ -255,8 +275,10 @@ pub(super) fn fuzz_jwt_claims_hooks_with_scratch(data: &[u8], scratch: &mut Toke
             if auds.len() < 2 {
                 auds.resize_with(2, String::new);
             }
-            take_bounded_str_into(&mut unstructured, 16, &mut auds[0]);
-            set_str(&mut auds[1], policy.expected_aud());
+            if let [first, second, ..] = auds.as_mut_slice() {
+                take_bounded_str_into(&mut unstructured, 16, first);
+                set_str(second, policy.expected_aud());
+            }
         }
         target_claims.iat = Some(now - 10);
         target_claims.exp = now + 300;

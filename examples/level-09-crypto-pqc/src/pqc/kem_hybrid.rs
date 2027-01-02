@@ -266,10 +266,10 @@ impl<'a> SecP256r1PublicKey<'a> {
                 }
             }
             [0x04, rest @ ..] if rest.len() == 64 => {
-                let x: &[u8; 32] = rest[..32]
-                    .try_into()
-                    .map_err(|_| PqcError::InvalidSecP256r1PublicKey)?;
-                let y: &[u8; 32] = rest[32..]
+                let Some((x, y_slice)) = rest.split_first_chunk::<32>() else {
+                    return Err(PqcError::InvalidSecP256r1PublicKey);
+                };
+                let y: &[u8; 32] = y_slice
                     .try_into()
                     .map_err(|_| PqcError::InvalidSecP256r1PublicKey)?;
                 if p256_field::is_valid_uncompressed(x, y) {

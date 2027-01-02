@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use core::error::Error;
 use core::fmt::Write;
 use core::marker::PhantomData;

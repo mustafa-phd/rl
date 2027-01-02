@@ -50,9 +50,12 @@ pub fn fuzz_bounded_frame_spec(data: &[u8]) {
     if let Ok(spec) = BoundedFrameSpec::arbitrary(&mut unstructured) {
         assert_eq!(spec.flags & !framing::ALLOWED_FLAGS_MASK, 0);
         assert!(spec.payload.len() <= usize::from(MAX_PAYLOAD));
-        let wire = framing::encode_frame(framing::PROTOCOL_VERSION, spec.flags, spec.payload)
-            .expect("BoundedFrameSpec always obeys PROTOCOL_VERSION, flags mask, and MAX_PAYLOAD");
-        let (decoded, tail) = framing::parse_frame(&wire).expect("encoded frame must roundtrip");
+        let wire = crate::assert_ok(
+            framing::encode_frame(framing::PROTOCOL_VERSION, spec.flags, spec.payload),
+            "BoundedFrameSpec always obeys PROTOCOL_VERSION, flags mask, and MAX_PAYLOAD",
+        );
+        let (decoded, tail) =
+            crate::assert_ok(framing::parse_frame(&wire), "encoded frame must roundtrip");
         assert!(tail.is_empty());
         assert_eq!(decoded.flags, spec.flags);
         assert_eq!(decoded.payload, spec.payload);
@@ -101,22 +104,32 @@ pub fn fuzz_parse_raw(data: &[u8]) {
     match framing::parse_tlv(data) {
         Some((tag, value, tail)) => {
             assert!(data.len() >= 2);
-            assert_eq!(tag, data[0]);
-            let len = usize::from(data[1]);
+            assert_eq!(Some(&tag), data.first());
+            let Some(&len_byte) = data.get(1) else {
+                return;
+            };
+            let len = usize::from(len_byte);
             assert_eq!(value.len(), len);
-            assert_eq!(value, &data[2..2 + len]);
-            assert_eq!(tail, &data[2 + len..]);
+            assert_eq!(Some(value), data.get(2..2 + len));
+            assert_eq!(Some(tail), data.get(2 + len..));
             assert_eq!(2 + value.len() + tail.len(), data.len());
         }
         None => {
-            assert!(data.len() < 2 || data.len() - 2 < usize::from(data[1]));
+            assert!(
+                data.len() < 2
+                    || data
+                        .get(1)
+                        .is_some_and(|&byte| data.len() - 2 < usize::from(byte))
+            );
         }
     }
     if let Ok((val, rest)) = framing::decode_quic_varint(data) {
         assert!(val <= framing::QUIC_VARINT_MAX);
         let consumed = data.len() - rest.len();
-        let reencoded = framing::encode_quic_varint(val)
-            .expect("decoded QUIC varint must re-encode canonically");
+        let reencoded = crate::assert_ok(
+            framing::encode_quic_varint(val),
+            "decoded QUIC varint must re-encode canonically",
+        );
         assert!(reencoded.len() <= consumed);
         assert_eq!(
             framing::decode_quic_varint(reencoded.as_slice()),
@@ -126,9 +139,11 @@ pub fn fuzz_parse_raw(data: &[u8]) {
     if let Ok((frame_type, rest)) = framing::decode_quic_frame_type(data) {
         assert!(frame_type <= framing::QUIC_VARINT_MAX);
         let consumed = data.len() - rest.len();
-        let reencoded = framing::encode_quic_varint(frame_type)
-            .expect("decoded QUIC frame type must re-encode canonically");
-        assert_eq!(reencoded.as_slice(), &data[..consumed]);
+        let reencoded = crate::assert_ok(
+            framing::encode_quic_varint(frame_type),
+            "decoded QUIC frame type must re-encode canonically",
+        );
+        assert_eq!(Some(reencoded.as_slice()), data.get(..consumed));
     }
 }
 

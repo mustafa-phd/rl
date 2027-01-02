@@ -29,14 +29,19 @@ impl InlineBucketName {
     pub fn from_str_truncated(name: &str) -> Self {
         let mut buf = [0u8; 64];
         let len = name.floor_char_boundary(name.len().min(buf.len()));
-        buf[..len].copy_from_slice(&name.as_bytes()[..len]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..len), name.as_bytes().get(..len)) {
+            dst.copy_from_slice(src);
+        }
         Self {
             buf,
             len: len as u8,
         }
     }
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+        self.buf
+            .get(..usize::from(self.len))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 }
 
@@ -566,7 +571,7 @@ impl WorkflowEngine {
             self.compensated.drain(..excess);
         }
         let start = self.compensated.len().saturating_sub(added);
-        &self.compensated[start..]
+        self.compensated.get(start..).unwrap_or(&[])
     }
 
     pub fn compensated_history(&self) -> &[String] {

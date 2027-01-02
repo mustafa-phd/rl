@@ -418,11 +418,15 @@ pub(crate) fn set_str(out: &mut String, value: &str) {
 }
 
 pub(crate) fn encode_base64url_into_buf<'a>(input: &[u8], buf: &'a mut Vec<u8>) -> &'a str {
-    let encoded_len = token_primitives::base64url_encoded_len(input.len())
-        .expect("fuzz input base64url length fits in usize");
+    let encoded_len = crate::assert_some(
+        token_primitives::base64url_encoded_len(input.len()),
+        "fuzz input base64url length fits in usize",
+    );
     buf.resize(encoded_len, 0);
-    token_primitives::base64url_encode_into(input, buf)
-        .expect("resized buffer fits base64url output")
+    crate::assert_ok(
+        token_primitives::base64url_encode_into(input, buf),
+        "resized buffer fits base64url output",
+    )
 }
 
 pub(crate) fn write_jws_header_json(

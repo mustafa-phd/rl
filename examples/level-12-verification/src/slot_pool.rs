@@ -44,11 +44,15 @@ impl FrameSlot {
         self.kind = frame_ref.kind();
         self.seq = frame_ref.seq();
         self.len = copy_len;
-        self.payload[..copy_len].copy_from_slice(&src[..copy_len]);
+        if let (Some(dst), Some(src_slice)) =
+            (self.payload.get_mut(..copy_len), src.get(..copy_len))
+        {
+            dst.copy_from_slice(src_slice);
+        }
     }
 
     fn payload(&self) -> &[u8] {
-        &self.payload[..self.len]
+        self.payload.get(..self.len).unwrap_or(&[])
     }
 }
 

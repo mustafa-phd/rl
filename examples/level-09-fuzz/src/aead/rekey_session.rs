@@ -4,7 +4,7 @@ use super::replay_and_bounds::{
     fuzz_aead_open_bounded, fuzz_aead_replay_window, new_sealer_opener,
 };
 use super::scratch::{AEAD_FUZZ_SCRATCH, AeadFuzzScratch};
-use crate::take_bounded_bytes;
+use crate::{assert_ok, assert_some, take_bounded_bytes};
 use arbitrary::{Arbitrary, Unstructured};
 use level_09_crypto_pqc::aead;
 use std::num::NonZeroU64;
@@ -45,25 +45,25 @@ fn run_limited_epoch(
     for expected_seq in 0..cfg.limit.get() {
         scratch.epoch_ct.clear();
         scratch.epoch_ct.extend_from_slice(cfg.plaintext);
-        let (seq, step) = sealer
-            .seal_in_place(cfg.aad, &mut scratch.epoch_ct)
-            .expect("AeadSealer::seal_in_place below NonZeroU64 limit must succeed");
+        let (seq, step) = assert_ok(
+            sealer.seal_in_place(cfg.aad, &mut scratch.epoch_ct),
+            "AeadSealer::seal_in_place below NonZeroU64 limit must succeed",
+        );
         assert_eq!(seq, expected_seq);
         scratch.epoch_open.clear();
         scratch.epoch_open.extend_from_slice(&scratch.epoch_ct);
-        opener
-            .open_in_place(seq, cfg.aad, &mut scratch.epoch_open)
-            .expect("sealed frame below NonZeroU64 limit must open");
+        assert_ok(
+            opener.open_in_place(seq, cfg.aad, &mut scratch.epoch_open),
+            "sealed frame below NonZeroU64 limit must open",
+        );
         assert_eq!(scratch.epoch_open.as_slice(), cfg.plaintext);
         assert_eq!(opener.highest_seq(), Some(expected_seq));
         if cfg.check_replay {
             scratch.epoch_open.clear();
             scratch.epoch_open.extend_from_slice(&scratch.epoch_ct);
             assert_eq!(
-                opener
-                    .open_in_place(seq, cfg.aad, &mut scratch.epoch_open)
-                    .unwrap_err(),
-                aead::AeadError::ReplayDetected
+                opener.open_in_place(seq, cfg.aad, &mut scratch.epoch_open),
+                Err(aead::AeadError::ReplayDetected)
             );
         }
         if first_seq.is_none() {
@@ -82,20 +82,25 @@ fn run_limited_epoch(
         }
         if expected_seq + 1 == cfg.limit.get() {
             assert!(step.is_rekey_needed());
-            let locked = step
-                .into_rekey_needed()
-                .expect("sealer reaching NonZeroU64 limit must transition to RekeyNeeded");
+            let locked = assert_ok(
+                step.into_rekey_needed(),
+                "sealer reaching NonZeroU64 limit must transition to RekeyNeeded",
+            );
             assert!(locked.needs_rekey());
             locked_sealer = Some(locked);
             break;
         }
-        sealer = step
-            .into_active()
-            .expect("sealer below NonZeroU64 limit must remain Active");
+        sealer = assert_ok(
+            step.into_active(),
+            "sealer below NonZeroU64 limit must remain Active",
+        );
     }
     (
-        first_seq.expect("NonZeroU64 limit always seals at least one frame"),
-        locked_sealer.expect("loop always reaches NonZeroU64 limit"),
+        assert_some(
+            first_seq,
+            "NonZeroU64 limit always seals at least one frame",
+        ),
+        assert_some(locked_sealer, "loop always reaches NonZeroU64 limit"),
     )
 }
 
@@ -113,10 +118,8 @@ fn rekey_opener_and_reject(
         scratch_open.clear();
         scratch_open.extend_from_slice(old_ct);
         assert_eq!(
-            opener
-                .open_in_place(old_seq, aad, scratch_open)
-                .unwrap_err(),
-            aead::AeadError::AuthenticationFailed
+            opener.open_in_place(old_seq, aad, scratch_open),
+            Err(aead::AeadError::AuthenticationFailed)
         );
     }
     assert_eq!(opener.highest_seq(), None);
@@ -131,8 +134,10 @@ fn fuzz_aead_rekey_epochs(
     scratch: &mut AeadFuzzScratch,
 ) {
     // تمرين AeadSealer::with_limit مع NonZeroU64 والانتقال الأفيني الإلزامي إلى SealerStep::RekeyNeeded
-    let nonzero_limit =
-        NonZeroU64::new(u64::from((key_bytes[0] % 4) + 1)).expect("1..=4 is always non-zero");
+    let nonzero_limit = assert_some(
+        NonZeroU64::new(u64::from((key_bytes[0] % 4) + 1)),
+        "1..=4 is always non-zero",
+    );
     let limited_sealer = aead::AeadSealer::with_limit(
         aead::SecretKey::new(key_bytes),
         aead::SecretKeyBytes::new(static_iv),
@@ -197,8 +202,10 @@ fn fuzz_aead_rekey_epochs(
     epoch3_key[30] ^= 0x96;
     epoch3_iv[1] ^= 0x55;
     epoch3_iv[10] ^= 0xAA;
-    let epoch3_limit = NonZeroU64::new(if nonzero_limit.get() == 1 { 2 } else { 1 })
-        .expect("epoch3 limit is non-zero");
+    let epoch3_limit = assert_some(
+        NonZeroU64::new(if nonzero_limit.get() == 1 { 2 } else { 1 }),
+        "epoch3 limit is non-zero",
+    );
 
     let rekeyed_limit_sealer = locked_epoch2.rekey_with_limit(
         aead::SecretKey::new(epoch3_key),
@@ -274,27 +281,27 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         let (sealer, mut opener) = new_sealer_opener(key_bytes, static_iv);
         scratch.ciphertext.clear();
         scratch.ciphertext.extend_from_slice(plaintext);
-        let (seq, step) = sealer
-            .seal_in_place(aad, &mut scratch.ciphertext)
-            .expect("AeadSealer::seal_in_place must succeed on fresh sealer");
+        let (seq, step) = assert_ok(
+            sealer.seal_in_place(aad, &mut scratch.ciphertext),
+            "AeadSealer::seal_in_place must succeed on fresh sealer",
+        );
         assert_eq!(seq, 0);
         assert!(!step.is_rekey_needed());
         assert_eq!(scratch.ciphertext.len(), plaintext.len() + 16);
 
         scratch.opened_buf.clear();
         scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
-        opener
-            .open_in_place(seq, aad, &mut scratch.opened_buf)
-            .expect("unmutated AeadSealer ciphertext must open in place");
+        assert_ok(
+            opener.open_in_place(seq, aad, &mut scratch.opened_buf),
+            "unmutated AeadSealer ciphertext must open in place",
+        );
         assert_eq!(scratch.opened_buf.as_slice(), plaintext);
         // إعادة تشغيل نفس رقم التسلسل مرفوضة بـ ReplayDetected
         scratch.opened_buf.clear();
         scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
         assert_eq!(
-            opener
-                .open_in_place(seq, aad, &mut scratch.opened_buf)
-                .unwrap_err(),
-            aead::AeadError::ReplayDetected
+            opener.open_in_place(seq, aad, &mut scratch.opened_buf),
+            Err(aead::AeadError::ReplayDetected)
         );
 
         // قناة فتح جديدة لاختبار رفض الطفرات بـ AuthenticationFailed قبل وصول ReplayDetected
@@ -305,39 +312,37 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         let inbound = aead::derive_inbound_nonce(&static_iv, seq);
 
         match mutation {
-            AeadMutation::FlipCiphertextByte(idx, mask) => {
-                let pos = if plaintext.is_empty() {
-                    0
-                } else {
-                    usize::from(idx) % plaintext.len()
+            AeadMutation::FlipCiphertextByte(_, _) | AeadMutation::FlipTagByte(_, _) => {
+                let (pos, mask) = match mutation {
+                    AeadMutation::FlipTagByte(idx, mask) => {
+                        (plaintext.len() + (usize::from(idx) % 16), mask)
+                    }
+                    AeadMutation::FlipCiphertextByte(idx, mask) => (
+                        if plaintext.is_empty() {
+                            0
+                        } else {
+                            usize::from(idx) % plaintext.len()
+                        },
+                        mask,
+                    ),
+                    _ => return,
                 };
                 scratch.opened_buf.clear();
                 scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
-                scratch.opened_buf[pos] ^= mask | 1;
+                if let Some(byte) = scratch.opened_buf.get_mut(pos) {
+                    *byte ^= mask | 1;
+                }
                 assert_eq!(
-                    fresh_opener
-                        .open_in_place(seq, aad, &mut scratch.opened_buf)
-                        .unwrap_err(),
-                    aead::AeadError::AuthenticationFailed
-                );
-                assert_eq!(fresh_opener.highest_seq(), None);
-            }
-            AeadMutation::FlipTagByte(idx, mask) => {
-                let pos = plaintext.len() + (usize::from(idx) % 16);
-                scratch.opened_buf.clear();
-                scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
-                scratch.opened_buf[pos] ^= mask | 1;
-                assert_eq!(
-                    fresh_opener
-                        .open_in_place(seq, aad, &mut scratch.opened_buf)
-                        .unwrap_err(),
-                    aead::AeadError::AuthenticationFailed
+                    fresh_opener.open_in_place(seq, aad, &mut scratch.opened_buf),
+                    Err(aead::AeadError::AuthenticationFailed)
                 );
                 assert_eq!(fresh_opener.highest_seq(), None);
             }
             AeadMutation::FlipNonceByte(idx, mask) => {
                 let mut mutated_nonce = *inbound.as_bytes();
-                mutated_nonce[usize::from(idx) % 12] ^= mask | 1;
+                if let Some(byte) = mutated_nonce.get_mut(usize::from(idx) % 12) {
+                    *byte ^= mask | 1;
+                }
                 let bad_inbound = aead::AesGcmInboundNonce::from_bytes(mutated_nonce);
                 let key = aead::SecretKey::new(key_bytes);
                 scratch.opened_buf.clear();
@@ -348,35 +353,37 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
                         &bad_inbound,
                         aad,
                         &mut scratch.opened_buf
-                    )
-                    .unwrap_err(),
-                    aead::AeadError::AuthenticationFailed
+                    ),
+                    Err(aead::AeadError::AuthenticationFailed)
                 );
             }
             AeadMutation::FlipAadByte(_, _) | AeadMutation::AppendAadByte(_) => {
                 scratch.mutated_aad.clear();
                 scratch.mutated_aad.extend_from_slice(aad);
-                match mutation {
-                    AeadMutation::FlipAadByte(i, m) if !scratch.mutated_aad.is_empty() => {
-                        let pos = usize::from(i) % scratch.mutated_aad.len();
-                        scratch.mutated_aad[pos] ^= m | 1;
+                if let AeadMutation::FlipAadByte(idx, mask) = mutation {
+                    if let Some(byte) = (!scratch.mutated_aad.is_empty())
+                        .then(|| usize::from(idx) % scratch.mutated_aad.len())
+                        .and_then(|pos| scratch.mutated_aad.get_mut(pos))
+                    {
+                        *byte ^= mask | 1;
+                    } else {
+                        scratch.mutated_aad.push(mask | 1);
                     }
-                    AeadMutation::FlipAadByte(_, m) => scratch.mutated_aad.push(m | 1),
-                    AeadMutation::AppendAadByte(b) => scratch.mutated_aad.push(b),
-                    _ => unreachable!(),
+                } else if let AeadMutation::AppendAadByte(byte) = mutation {
+                    scratch.mutated_aad.push(byte);
                 }
                 scratch.opened_buf.clear();
                 scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
                 assert_eq!(
-                    fresh_opener
-                        .open_in_place(seq, &scratch.mutated_aad, &mut scratch.opened_buf)
-                        .unwrap_err(),
-                    aead::AeadError::AuthenticationFailed
+                    fresh_opener.open_in_place(seq, &scratch.mutated_aad, &mut scratch.opened_buf),
+                    Err(aead::AeadError::AuthenticationFailed)
                 );
             }
             AeadMutation::WrongKeyByte(idx, mask) => {
                 let mut wrong_key_bytes = key_bytes;
-                wrong_key_bytes[usize::from(idx) % 32] ^= mask | 1;
+                if let Some(byte) = wrong_key_bytes.get_mut(usize::from(idx) % 32) {
+                    *byte ^= mask | 1;
+                }
                 let wrong_key = aead::SecretKey::new(wrong_key_bytes);
                 scratch.opened_buf.clear();
                 scratch.opened_buf.extend_from_slice(&scratch.ciphertext);
@@ -386,9 +393,8 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
                         &inbound,
                         aad,
                         &mut scratch.opened_buf
-                    )
-                    .unwrap_err(),
-                    aead::AeadError::AuthenticationFailed
+                    ),
+                    Err(aead::AeadError::AuthenticationFailed)
                 );
             }
         }
@@ -404,29 +410,33 @@ fn fuzz_allocating_vs_in_place_parity(
 ) -> (aead::AeadOpener, u64) {
     let (alloc_sealer, mut alloc_opener) = new_sealer_opener(key_bytes, static_iv);
     let (ip_sealer, mut ip_opener) = new_sealer_opener(key_bytes, static_iv);
-    let (mut ct, seq, step) = alloc_sealer
-        .seal(aad, plaintext)
-        .expect("AeadSealer::seal must succeed on fresh sealer");
+    let (mut ct, seq, step) = assert_ok(
+        alloc_sealer.seal(aad, plaintext),
+        "AeadSealer::seal must succeed on fresh sealer",
+    );
     let mut ip_buf = plaintext.to_vec();
-    let (ip_seq, ip_step) = ip_sealer
-        .seal_in_place(aad, &mut ip_buf)
-        .expect("AeadSealer::seal_in_place must succeed");
+    let (ip_seq, ip_step) = assert_ok(
+        ip_sealer.seal_in_place(aad, &mut ip_buf),
+        "AeadSealer::seal_in_place must succeed",
+    );
     assert_eq!(
         (seq, step.is_rekey_needed(), ct.as_slice()),
         (ip_seq, ip_step.is_rekey_needed(), ip_buf.as_slice())
     );
 
-    let opened = alloc_opener
-        .open(seq, aad, &ct)
-        .expect("AeadOpener::open must open ciphertext from AeadSealer::seal");
-    ip_opener
-        .open_in_place(ip_seq, aad, &mut ip_buf)
-        .expect("AeadOpener::open_in_place must match AeadOpener::open");
+    let opened = assert_ok(
+        alloc_opener.open(seq, aad, &ct),
+        "AeadOpener::open must open ciphertext from AeadSealer::seal",
+    );
+    assert_ok(
+        ip_opener.open_in_place(ip_seq, aad, &mut ip_buf),
+        "AeadOpener::open_in_place must match AeadOpener::open",
+    );
     assert_eq!(opened.as_slice(), plaintext);
     assert_eq!(opened.as_slice(), ip_buf.as_slice());
     assert_eq!(
-        alloc_opener.open(seq, aad, &ct).unwrap_err(),
-        aead::AeadError::ReplayDetected
+        alloc_opener.open(seq, aad, &ct).err(),
+        Some(aead::AeadError::ReplayDetected)
     );
 
     let mut fresh_opener = aead::AeadOpener::new(
@@ -436,16 +446,18 @@ fn fuzz_allocating_vs_in_place_parity(
     assert_eq!(
         fresh_opener
             .open(seq, aad, &[0u8; aead::AES_GCM_TAG_LEN - 1])
-            .unwrap_err(),
-        aead::AeadError::CiphertextTooShort {
+            .err(),
+        Some(aead::AeadError::CiphertextTooShort {
             ciphertext_len: aead::AES_GCM_TAG_LEN - 1,
             min_ciphertext_len: aead::AES_GCM_TAG_LEN,
-        }
+        })
     );
-    ct[0] ^= 0x01;
+    if let Some(byte) = ct.first_mut() {
+        *byte ^= 0x01;
+    }
     assert_eq!(
-        fresh_opener.open(seq, aad, &ct).unwrap_err(),
-        aead::AeadError::AuthenticationFailed
+        fresh_opener.open(seq, aad, &ct).err(),
+        Some(aead::AeadError::AuthenticationFailed)
     );
     assert_eq!(fresh_opener.highest_seq(), None);
     (fresh_opener, seq)
@@ -458,7 +470,10 @@ fn fuzz_allocating_rekey_limit(
     aad: &[u8],
     plaintext: &[u8],
 ) {
-    let limit = NonZeroU64::new(u64::from((mode % 4) + 1)).expect("1..=4 is non-zero");
+    let limit = assert_some(
+        NonZeroU64::new(u64::from((mode % 4) + 1)),
+        "1..=4 is non-zero",
+    );
     let mut lim_sealer = aead::AeadSealer::with_limit(
         aead::SecretKey::new(key_bytes),
         aead::SecretKeyBytes::new(static_iv),
@@ -471,31 +486,29 @@ fn fuzz_allocating_rekey_limit(
     let mut locked = None;
     let mut epoch1_ct = Vec::new();
     for expected_seq in 0..limit.get() {
-        let (frame_ct, seq, st) = lim_sealer
-            .seal(aad, plaintext)
-            .expect("limited seal must succeed");
+        let (frame_ct, seq, st) = assert_ok(lim_sealer.seal(aad, plaintext), "limited seal");
         assert_eq!(seq, expected_seq);
         assert_eq!(
-            lim_opener.open(seq, aad, &frame_ct).unwrap().as_slice(),
+            assert_ok(lim_opener.open(seq, aad, &frame_ct), "limited open").as_slice(),
             plaintext
         );
         if expected_seq == 0 {
             epoch1_ct = frame_ct;
         }
         if expected_seq + 1 == limit.get() {
-            locked = Some(
-                st.into_rekey_needed()
-                    .expect("limit must transition to RekeyNeeded"),
-            );
+            locked = Some(assert_ok(
+                st.into_rekey_needed(),
+                "limit must transition to RekeyNeeded",
+            ));
             break;
         }
-        lim_sealer = st.into_active().expect("below limit must remain Active");
+        lim_sealer = assert_ok(st.into_active(), "below limit must remain Active");
     }
     let mut next_key = key_bytes;
     let mut next_iv = static_iv;
     next_key[0] ^= 0x5A;
     next_iv[0] ^= 0x3C;
-    let rekeyed_sealer = locked.expect("locked sealer").rekey(
+    let rekeyed_sealer = assert_some(locked, "locked sealer").rekey(
         aead::SecretKey::new(next_key),
         aead::SecretKeyBytes::new(next_iv),
     );
@@ -504,15 +517,16 @@ fn fuzz_allocating_rekey_limit(
         aead::SecretKeyBytes::new(next_iv),
     );
     assert_eq!(
-        rekeyed_opener.open(0, aad, &epoch1_ct).unwrap_err(),
-        aead::AeadError::AuthenticationFailed
+        rekeyed_opener.open(0, aad, &epoch1_ct).err(),
+        Some(aead::AeadError::AuthenticationFailed)
     );
-    let (epoch2_ct, epoch2_seq, _) = rekeyed_sealer.seal(aad, plaintext).expect("rekeyed seal");
+    let (epoch2_ct, epoch2_seq, _) = assert_ok(rekeyed_sealer.seal(aad, plaintext), "rekeyed seal");
     assert_eq!(
-        rekeyed_opener
-            .open(epoch2_seq, aad, &epoch2_ct)
-            .unwrap()
-            .as_slice(),
+        assert_ok(
+            rekeyed_opener.open(epoch2_seq, aad, &epoch2_ct),
+            "rekeyed open"
+        )
+        .as_slice(),
         plaintext
     );
 }
@@ -531,20 +545,20 @@ fn fuzz_allocating_max_plaintext_edge(
         [0x5Au8; aead::DEFAULT_MAX_PLAINTEXT_LEN];
 
     assert_eq!(
-        fresh_opener.open(seq, aad, &OVERSIZED_CT).unwrap_err(),
-        aead::AeadError::CiphertextTooLarge {
+        fresh_opener.open(seq, aad, &OVERSIZED_CT).err(),
+        Some(aead::AeadError::CiphertextTooLarge {
             ciphertext_len: OVERSIZED_CT.len(),
             max_ciphertext_len: aead::DEFAULT_MAX_PLAINTEXT_LEN + aead::AES_GCM_TAG_LEN,
-        }
+        })
     );
     if mode & 0x04 != 0 {
         let (max_sealer, mut max_opener) = new_sealer_opener(key_bytes, static_iv);
-        let (max_ct, max_seq, _) = max_sealer
-            .seal(aad, &MAX_PT)
-            .expect("64 KiB seal must succeed");
-        let max_opened = max_opener
-            .open(max_seq, aad, &max_ct)
-            .expect("64 KiB open must succeed");
+        let (max_ct, max_seq, _) =
+            assert_ok(max_sealer.seal(aad, &MAX_PT), "64 KiB seal must succeed");
+        let max_opened = assert_ok(
+            max_opener.open(max_seq, aad, &max_ct),
+            "64 KiB open must succeed",
+        );
         assert_eq!(max_opened.as_slice(), &MAX_PT);
     }
 }

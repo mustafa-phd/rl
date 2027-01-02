@@ -91,19 +91,31 @@ fn write_vary_slots<'a>(
     });
     let mut unique = 0usize;
     for idx in 0..slots.len() {
-        if unique == 0 || !slots[idx].name.eq_ignore_ascii_case(slots[unique - 1].name) {
-            slots[unique] = slots[idx];
+        let Some(&current) = slots.get(idx) else {
+            break;
+        };
+        let is_dup = unique
+            .checked_sub(1)
+            .and_then(|prev| slots.get(prev))
+            .is_some_and(|prev| current.name.eq_ignore_ascii_case(prev.name));
+        if !is_dup {
+            if let Some(dst) = slots.get_mut(unique) {
+                *dst = current;
+            }
             unique += 1;
         }
     }
-    let unique_slots = &mut slots[..unique];
+    let Some(unique_slots) = slots.get_mut(..unique) else {
+        return;
+    };
     for (header_name, header_val) in request_headers {
         if let Ok(pos) =
             unique_slots.binary_search_by(|slot| cmp_ascii_case_insensitive(slot.name, header_name))
+            && let Some(slot) = unique_slots.get_mut(pos)
         {
-            unique_slots[pos].match_count += 1;
-            if unique_slots[pos].first_val.is_none() {
-                unique_slots[pos].first_val = Some(header_val.as_str());
+            slot.match_count += 1;
+            if slot.first_val.is_none() {
+                slot.first_val = Some(header_val.as_str());
             }
         }
     }
@@ -227,8 +239,8 @@ impl EdgeCache {
             if vary.is_empty() {
                 continue;
             }
-            if count < MAX_STACK_VARY_HEADERS {
-                stack_slots[count] = VarySlot {
+            if let Some(slot) = stack_slots.get_mut(count) {
+                *slot = VarySlot {
                     name: vary,
                     orig_idx: idx,
                     first_val: None,
@@ -242,7 +254,9 @@ impl EdgeCache {
         }
 
         if !overflowed {
-            write_vary_slots(&mut stack_slots[..count], request_headers, out);
+            if let Some(active) = stack_slots.get_mut(..count) {
+                write_vary_slots(active, request_headers, out);
+            }
         } else {
             let mut heap_slots: Vec<VarySlot<'_>> = vary_headers
                 .iter()

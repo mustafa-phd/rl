@@ -230,7 +230,9 @@ fn write_envelope_aad(
 ) {
     let mut pos = 0usize;
     let mut push = |bytes: &[u8]| {
-        dst[pos..pos + bytes.len()].copy_from_slice(bytes);
+        if let Some(slot) = dst.get_mut(pos..pos + bytes.len()) {
+            slot.copy_from_slice(bytes);
+        }
         pos += bytes.len();
     };
     push(ENVELOPE_AAD_DOMAIN_V2);
@@ -267,27 +269,28 @@ fn with_envelope_aad<R>(
     let total_len = envelope_aad_len(record_id.len(), wrapped_dek.len())?;
     if total_len <= ENVELOPE_AAD_STACK_CAP {
         let mut stack_buf = [0u8; ENVELOPE_AAD_STACK_CAP];
-        write_envelope_aad(
-            &mut stack_buf[..total_len],
-            slot_id,
-            key_version,
-            key_commitment,
-            record_id,
-            wrapped_dek,
-        );
-        Ok(f(&stack_buf[..total_len]))
-    } else {
-        let mut heap_buf = vec![0u8; total_len];
-        write_envelope_aad(
-            &mut heap_buf,
-            slot_id,
-            key_version,
-            key_commitment,
-            record_id,
-            wrapped_dek,
-        );
-        Ok(f(&heap_buf))
+        if let Some(aad_buf) = stack_buf.get_mut(..total_len) {
+            write_envelope_aad(
+                aad_buf,
+                slot_id,
+                key_version,
+                key_commitment,
+                record_id,
+                wrapped_dek,
+            );
+            return Ok(f(aad_buf));
+        }
     }
+    let mut heap_buf = vec![0u8; total_len];
+    write_envelope_aad(
+        &mut heap_buf,
+        slot_id,
+        key_version,
+        key_commitment,
+        record_id,
+        wrapped_dek,
+    );
+    Ok(f(&heap_buf))
 }
 
 /// يشفّر سجلًا بنمط التشفير المغلَّف مع ربط البيانات الوصفية (**Wrap-Before-Encrypt**)

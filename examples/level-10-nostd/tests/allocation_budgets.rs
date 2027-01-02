@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use level_10_nostd::fixed_buf::FixedStr;

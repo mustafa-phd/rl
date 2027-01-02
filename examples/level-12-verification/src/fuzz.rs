@@ -75,15 +75,17 @@ fn fuzz_target_bytes_with(
         let encoded = encode_into(frame, wire_scratch);
         assert!(encoded.is_ok());
         if let Ok(written) = encoded {
-            assert_eq!(&wire_scratch[..written], data);
+            assert_eq!(wire_scratch.get(..written), Some(data));
         }
     }
 
     // 2) تمرير تدفق بايتات متقطع/مشوّه عبر decode_frame -> RingQueue<FuzzSlot, 8>
     let mut cursor = 0usize;
 
-    while cursor < data.len() {
-        let slice = &data[cursor..];
+    while let Some(slice) = data.get(cursor..) {
+        if slice.is_empty() {
+            break;
+        }
         match decode_frame(slice) {
             Ok((frame_ref, consumed)) => {
                 assert!(consumed >= HEADER_LEN);
@@ -103,7 +105,7 @@ fn fuzz_target_bytes_with(
             Err(_) => {
                 report.decode_errors += 1;
                 // محاكاة مستهلك متقطع بناءً على بايتات التدفق لضغط التفاف الطابور
-                if slice[0] & 0x03 == 0 && queue.try_pop().is_some() {
+                if slice.first().is_some_and(|b| b & 0x03 == 0) && queue.try_pop().is_some() {
                     report.frames_dequeued += 1;
                 }
                 cursor += 1;
@@ -189,11 +191,14 @@ pub fn run_deterministic_fuzz_corpus(iterations: usize, seed: u64) -> FuzzReport
         scratch.clear();
         if i % 3 == 0 && !seeds.is_empty() {
             // طفرة على بذرة صالحة/حدّية لاختبار حدود الترويسة ومجموع التحقق
-            let base = &seeds[(rng.next_u64() as usize) % seeds.len()];
-            scratch.extend_from_slice(base);
+            if let Some(base) = seeds.get((rng.next_u64() as usize) % seeds.len()) {
+                scratch.extend_from_slice(base);
+            }
             if !scratch.is_empty() {
                 let pos = (rng.next_u64() as usize) % scratch.len();
-                scratch[pos] ^= rng.next_byte();
+                if let Some(slot) = scratch.get_mut(pos) {
+                    *slot ^= rng.next_byte();
+                }
             }
             if rng.next_byte() & 1 == 1 {
                 scratch.push(rng.next_byte());

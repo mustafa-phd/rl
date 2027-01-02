@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_09_crypto_pqc::aead::*;
 
 #[test]

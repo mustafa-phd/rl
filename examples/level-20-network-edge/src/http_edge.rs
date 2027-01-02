@@ -367,7 +367,7 @@ impl L7LoadBalancer {
         }
         if backends.len() <= 64 {
             for (backend_index, node) in backends.iter().enumerate() {
-                if backends[..backend_index].iter().any(|p| p.id == node.id) {
+                if backends.iter().take(backend_index).any(|p| p.id == node.id) {
                     return Err(HttpEdgeError::DuplicateBackendId { backend_index });
                 }
             }
@@ -409,13 +409,15 @@ impl L7LoadBalancer {
     ) -> Self {
         let mut id_to_idx = HashMap::with_capacity(backends.len());
         let mut healthy_indices = Vec::with_capacity(backends.len());
-        let mut healthy_pos = vec![None; backends.len()];
+        let mut healthy_pos = Vec::with_capacity(backends.len());
         for (idx, node) in backends.iter().enumerate() {
             id_to_idx.insert(Arc::clone(&node.id), idx);
-            if node.state == BackendState::Healthy {
-                healthy_pos[idx] = Some(healthy_indices.len());
+            let slot = (node.state == BackendState::Healthy).then(|| {
+                let pos = healthy_indices.len();
                 healthy_indices.push(idx);
-            }
+                pos
+            });
+            healthy_pos.push(slot);
         }
         let mut lb = Self {
             backends,
@@ -429,7 +431,7 @@ impl L7LoadBalancer {
             ring: BTreeMap::new(),
         };
         for idx in 0..lb.backends.len() {
-            if lb.healthy_pos[idx].is_some() {
+            if lb.healthy_pos.get(idx).is_some_and(Option::is_some) {
                 lb.insert_backend_into_ring(idx);
             }
         }
@@ -442,46 +444,54 @@ impl L7LoadBalancer {
         hasher.update(label.as_bytes());
         hasher.update(b"#");
         hasher.update(replica.to_be_bytes());
-        let digest = hasher.finalize();
+        let digest: [u8; 32] = hasher.finalize().into();
         u64::from_be_bytes([
             digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
         ])
     }
 
+    fn backend_mut(&mut self, id: &str) -> Option<(usize, &mut BackendNode)> {
+        let &idx = self.id_to_idx.get(id)?;
+        self.backends.get_mut(idx).map(|node| (idx, node))
+    }
+
     fn insert_backend_into_ring(&mut self, idx: usize) {
-        let id = &self.backends[idx].id;
-        for replica in 0..self.virtual_nodes {
-            self.ring.insert(Self::hash_key(id, replica), idx);
+        if let Some(node) = self.backends.get(idx) {
+            for replica in 0..self.virtual_nodes {
+                self.ring.insert(Self::hash_key(&node.id, replica), idx);
+            }
         }
     }
 
     fn remove_backend_from_ring(&mut self, idx: usize) {
-        let id = &self.backends[idx].id;
-        for replica in 0..self.virtual_nodes {
-            let key = Self::hash_key(id, replica);
-            if let btree_map::Entry::Occupied(entry) = self.ring.entry(key)
-                && *entry.get() == idx
-            {
-                entry.remove();
+        if let Some(node) = self.backends.get(idx) {
+            for replica in 0..self.virtual_nodes {
+                let key = Self::hash_key(&node.id, replica);
+                if let btree_map::Entry::Occupied(entry) = self.ring.entry(key)
+                    && *entry.get() == idx
+                {
+                    entry.remove();
+                }
             }
         }
     }
 
     fn add_to_healthy(&mut self, idx: usize) {
-        if self.healthy_pos[idx].is_none() {
-            let pos = self.healthy_indices.len();
+        if let Some(slot @ None) = self.healthy_pos.get_mut(idx) {
+            *slot = Some(self.healthy_indices.len());
             self.healthy_indices.push(idx);
-            self.healthy_pos[idx] = Some(pos);
             self.insert_backend_into_ring(idx);
         }
     }
 
     fn remove_from_healthy(&mut self, idx: usize) {
-        if let Some(pos) = self.healthy_pos[idx].take() {
+        if let Some(pos) = self.healthy_pos.get_mut(idx).and_then(Option::take) {
             let removed_idx = self.healthy_indices.swap_remove(pos);
             debug_assert_eq!(removed_idx, idx);
-            if let Some(&moved_idx) = self.healthy_indices.get(pos) {
-                self.healthy_pos[moved_idx] = Some(pos);
+            if let Some(&moved_idx) = self.healthy_indices.get(pos)
+                && let Some(slot) = self.healthy_pos.get_mut(moved_idx)
+            {
+                *slot = Some(pos);
             }
             self.remove_backend_from_ring(idx);
         }
@@ -489,108 +499,96 @@ impl L7LoadBalancer {
 
     /// يضع عقدة في حالة تصريف هادئ (`Draining`): لا تستقبل طلبات جديدة بينما تُكمل الجارية.
     pub fn start_drain(&mut self, backend_id: &str) -> bool {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
+        let Some((idx, node)) = self.backend_mut(backend_id) else {
             return false;
         };
-        self.backends[idx].state = BackendState::Draining;
+        node.state = BackendState::Draining;
         self.remove_from_healthy(idx);
         true
     }
 
     /// يسجل فشل طلب للخلفية ويطردها تلقائيًا عند بلوغ عتبة الشواذ (`Outlier Ejection`).
     pub fn record_failure(&mut self, backend_id: &str) -> bool {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
+        let threshold = self.outlier_threshold;
+        let Some((idx, node)) = self.backend_mut(backend_id) else {
             return false;
         };
-        let node = &mut self.backends[idx];
         node.consecutive_failures = node.consecutive_failures.saturating_add(1);
-        if node.consecutive_failures >= self.outlier_threshold {
+        let ejected = node.consecutive_failures >= threshold;
+        if ejected {
             node.state = BackendState::Ejected;
             self.remove_from_healthy(idx);
-            return true;
         }
-        false
+        ejected
     }
 
     /// يعيد عقدة مطرودة إلى الخدمة بعد نجاح فحص الصحة النشط.
     pub fn mark_healthy(&mut self, backend_id: &str) {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
-            return;
-        };
-        let node = &mut self.backends[idx];
-        node.state = BackendState::Healthy;
-        node.consecutive_failures = 0;
-        self.add_to_healthy(idx);
+        if let Some((idx, node)) = self.backend_mut(backend_id) {
+            node.state = BackendState::Healthy;
+            node.consecutive_failures = 0;
+            self.add_to_healthy(idx);
+        }
+    }
+
+    fn update_inflight(&mut self, id: &str, update: impl FnOnce(u32) -> u32) -> bool {
+        self.backend_mut(id)
+            .map(|(_, node)| node.inflight = update(node.inflight))
+            .is_some()
     }
 
     /// يحدّث عدّاد الطلبات الجارية لعقدة عبر موازن الأحمال دون تعريض الحقول الداخلية.
     pub fn set_inflight(&mut self, backend_id: &str, inflight: u32) -> bool {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
-            return false;
-        };
-        self.backends[idx].inflight = inflight;
-        true
+        self.update_inflight(backend_id, |_| inflight)
     }
 
     /// يزيد عدّاد الطلبات الجارية لعقدة بمقدار واحد بأمان ضد الفيضان.
     pub fn increment_inflight(&mut self, backend_id: &str) -> bool {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
-            return false;
-        };
-        self.backends[idx].inflight = self.backends[idx].inflight.saturating_add(1);
-        true
+        self.update_inflight(backend_id, |count| count.saturating_add(1))
     }
 
     /// ينقص عدّاد الطلبات الجارية لعقدة بمقدار واحد بأمان ضد الطفح السفلي.
     pub fn decrement_inflight(&mut self, backend_id: &str) -> bool {
-        let Some(&idx) = self.id_to_idx.get(backend_id) else {
-            return false;
-        };
-        self.backends[idx].inflight = self.backends[idx].inflight.saturating_sub(1);
-        true
+        self.update_inflight(backend_id, |count| count.saturating_sub(1))
     }
 
     /// يختار خادمًا سليمًا عبر حلقة التجزئة المتسقة (`Consistent Hash Ring`) لثبات الذاكرة المؤقتة.
     pub fn select_consistent(&self, routing_key: &str) -> Result<&BackendNode, HttpEdgeError> {
-        if self.ring.is_empty() {
-            return Err(HttpEdgeError::NoHealthyBackend);
-        }
         let target = Self::hash_key(routing_key, 0);
-        let idx = self
-            .ring
+        self.ring
             .range(target..)
             .next()
             .or_else(|| self.ring.iter().next())
-            .map(|(_, &idx)| idx)
-            .ok_or(HttpEdgeError::NoHealthyBackend)?;
-        Ok(&self.backends[idx])
+            .and_then(|(_, &idx)| self.backends.get(idx))
+            .ok_or(HttpEdgeError::NoHealthyBackend)
     }
 
     /// يختار خادمًا سليمًا بأسلوب «قوة خيارين» (`Power of Two Choices — P2C`):
     /// يختار مرشحين سليمين بحتمية من `seed` ويعيد الأقل انشغالًا (`inflight`).
     pub fn select_p2c(&self, seed: u64) -> Result<&BackendNode, HttpEdgeError> {
-        let healthy_count = self.healthy_indices.len();
-        if healthy_count == 0 {
+        let count = self.healthy_indices.len();
+        if count == 0 {
             return Err(HttpEdgeError::NoHealthyBackend);
         }
-        let pick_a = (seed as usize) % healthy_count;
-        let pick_b = if healthy_count == 1 {
+        let pick_a = (seed as usize) % count;
+        let pick_b = if count == 1 {
             0
         } else {
-            let mixed = seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15;
-            let mut second_pick = (mixed as usize) % healthy_count;
-            if second_pick == pick_a {
-                second_pick = (second_pick + 1) % healthy_count;
-            }
-            second_pick
+            let cand = ((seed.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15) as usize) % count;
+            (cand + usize::from(cand == pick_a)) % count
         };
-        let first = &self.backends[self.healthy_indices[pick_a]];
-        let second = &self.backends[self.healthy_indices[pick_b]];
-        if first.inflight <= second.inflight {
-            Ok(first)
+        let get = |pick: usize| {
+            self.healthy_indices
+                .get(pick)
+                .and_then(|&idx| self.backends.get(idx))
+                .ok_or(HttpEdgeError::NoHealthyBackend)
+        };
+        let (first, second) = (get(pick_a)?, get(pick_b)?);
+        Ok(if first.inflight <= second.inflight {
+            first
         } else {
-            Ok(second)
-        }
+            second
+        })
     }
 }
 

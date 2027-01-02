@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::abi::{
     ManglingScheme, VtableHeader, classify_rust_symbol, parse_vtable_header, recover_re_vault_key,
     rotl32,

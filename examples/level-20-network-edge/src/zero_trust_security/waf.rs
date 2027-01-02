@@ -35,8 +35,10 @@ impl WafMatchedRules {
             (RULE_DOUBLE_ENCODING, "DOUBLE_ENCODING"),
             (RULE_EXCESSIVE_ENCODING, "EXCESSIVE_ENCODING"),
         ] {
-            if mask & bit != 0 {
-                rules[len] = name;
+            if mask & bit != 0
+                && let Some(slot) = rules.get_mut(len)
+            {
+                *slot = name;
                 len += 1;
             }
         }
@@ -45,7 +47,7 @@ impl WafMatchedRules {
 
     /// يعيد شريحة أسماء القواعد المطابقة دون أي تخصيص.
     pub fn as_slice(&self) -> &[&'static str] {
-        &self.rules[..self.len]
+        self.rules.get(..self.len).unwrap_or(&[])
     }
 
     /// يعيد قناع البتّات المضغوط للقواعد المطابقة.
@@ -84,20 +86,26 @@ fn canonicalize_waf_slice(
 ) -> Result<(usize, bool), ZeroTrustError> {
     let mut decode_rounds = 0usize;
     for round in 0..MAX_WAF_DECODE_ROUNDS {
-        let (new_len, changed) = percent_decode_in_place(&mut buf[..*len], round == 0)?;
+        let active = buf
+            .get_mut(..*len)
+            .ok_or(ZeroTrustError::MalformedEncoding)?;
+        let (new_len, changed) = percent_decode_in_place(active, round == 0)?;
         *len = new_len;
         if !changed {
             break;
         }
         decode_rounds += 1;
     }
-    let residual_encoding = contains_percent_encoding(&buf[..*len]);
+    let active = buf
+        .get_mut(..*len)
+        .ok_or(ZeroTrustError::MalformedEncoding)?;
+    let residual_encoding = contains_percent_encoding(active);
     if reject_residual && residual_encoding {
         return Err(ZeroTrustError::MalformedEncoding);
     }
 
-    let mut in_query = !buf[..*len].starts_with(b"/");
-    for byte in &mut buf[..*len] {
+    let mut in_query = !active.starts_with(b"/");
+    for byte in active.iter_mut() {
         if *byte == b'?' {
             in_query = true;
         } else if in_query && *byte == b'+' {
@@ -109,8 +117,9 @@ fn canonicalize_waf_slice(
         }
     }
 
-    *len = normalize_sql_comments_and_whitespace(&mut buf[..*len]);
-    let _ = std::str::from_utf8(&buf[..*len]).map_err(|_| ZeroTrustError::MalformedEncoding)?;
+    *len = normalize_sql_comments_and_whitespace(active);
+    let final_slice = buf.get(..*len).ok_or(ZeroTrustError::MalformedEncoding)?;
+    let _ = std::str::from_utf8(final_slice).map_err(|_| ZeroTrustError::MalformedEncoding)?;
     Ok((decode_rounds, residual_encoding))
 }
 
@@ -130,17 +139,26 @@ where
     if raw.len() <= WAF_STACK_SCRATCH_BYTES {
         let mut scratch = [0u8; WAF_STACK_SCRATCH_BYTES];
         let mut len = raw.len();
-        scratch[..len].copy_from_slice(raw.as_bytes());
+        scratch
+            .get_mut(..len)
+            .ok_or(ZeroTrustError::MalformedEncoding)?
+            .copy_from_slice(raw.as_bytes());
         let (decode_rounds, residual_encoding) =
             canonicalize_waf_slice(&mut scratch, &mut len, reject_residual)?;
-        return Ok(inspect(&scratch[..len], decode_rounds, residual_encoding));
+        let out = scratch
+            .get(..len)
+            .ok_or(ZeroTrustError::MalformedEncoding)?;
+        return Ok(inspect(out, decode_rounds, residual_encoding));
     }
 
     let mut heap_buf = raw.as_bytes().to_vec();
     let mut len = heap_buf.len();
     let (decode_rounds, residual_encoding) =
         canonicalize_waf_slice(&mut heap_buf, &mut len, reject_residual)?;
-    Ok(inspect(&heap_buf[..len], decode_rounds, residual_encoding))
+    let out = heap_buf
+        .get(..len)
+        .ok_or(ZeroTrustError::MalformedEncoding)?;
+    Ok(inspect(out, decode_rounds, residual_encoding))
 }
 
 /// يفكّ ترميز النسبة المئوية (`%XX`) حتى 4 جولات مع تطبيع `+` وتعليقات `SQL` والمسافات موضعيًا.
@@ -151,17 +169,16 @@ pub fn canonicalize_waf_input(raw: &str, max_bytes: usize) -> Result<String, Zer
 }
 
 fn contains_percent_encoding(bytes: &[u8]) -> bool {
-    let mut idx = 0;
-    while idx + 2 < bytes.len() {
-        if bytes[idx] == b'%'
-            && hex_digit_value(bytes[idx + 1]).is_some()
-            && hex_digit_value(bytes[idx + 2]).is_some()
-        {
-            return true;
-        }
-        idx += 1;
+    bytes.windows(3).any(|w| {
+        matches!(w, [b'%', hi, lo] if hex_digit_value(*hi).is_some() && hex_digit_value(*lo).is_some())
+    })
+}
+
+fn push_waf_byte(buf: &mut [u8], write: &mut usize, byte: u8) {
+    if let Some(slot) = buf.get_mut(*write) {
+        *slot = byte;
+        *write += 1;
     }
-    false
 }
 
 fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
@@ -172,46 +189,43 @@ fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
     let mut no_more_close_comment = false;
 
     while read < len {
-        if !no_more_close_comment && read + 1 < len && buf[read] == b'/' && buf[read + 1] == b'*' {
+        if !no_more_close_comment && buf.get(read..read + 2) == Some(b"/*") {
             let mut close = read + 2;
-            while close + 1 < len && !(buf[close] == b'*' && buf[close + 1] == b'/') {
+            while close + 1 < len && buf.get(close..close + 2) != Some(b"*/") {
                 close += 1;
             }
             if close + 1 < len {
-                let is_mysql_exec = read + 2 < close && buf[read + 2] == b'!';
+                let is_mysql_exec = read + 2 < close && buf.get(read + 2) == Some(&b'!');
                 if is_mysql_exec {
                     let mut inner = read + 3;
-                    while inner < close && buf[inner].is_ascii_digit() {
+                    while inner < close && buf.get(inner).is_some_and(u8::is_ascii_digit) {
                         inner += 1;
                     }
                     if write > 0 && !prev_space {
-                        buf[write] = b' ';
-                        write += 1;
+                        push_waf_byte(buf, &mut write, b' ');
                         prev_space = true;
                     }
                     while inner < close {
-                        let byte = buf[inner];
+                        let Some(&byte) = buf.get(inner) else {
+                            break;
+                        };
                         inner += 1;
                         if byte.is_ascii_whitespace() {
                             if !prev_space {
-                                buf[write] = b' ';
-                                write += 1;
+                                push_waf_byte(buf, &mut write, b' ');
                                 prev_space = true;
                             }
                         } else {
-                            buf[write] = byte;
-                            write += 1;
+                            push_waf_byte(buf, &mut write, byte);
                             prev_space = false;
                         }
                     }
                     if !prev_space {
-                        buf[write] = b' ';
-                        write += 1;
+                        push_waf_byte(buf, &mut write, b' ');
                         prev_space = true;
                     }
                 } else if !prev_space {
-                    buf[write] = b' ';
-                    write += 1;
+                    push_waf_byte(buf, &mut write, b' ');
                     prev_space = true;
                 }
                 read = close + 2;
@@ -219,17 +233,17 @@ fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
             }
             no_more_close_comment = true;
         }
-        let byte = buf[read];
+        let Some(&byte) = buf.get(read) else {
+            break;
+        };
         read += 1;
         if byte.is_ascii_whitespace() {
             if !prev_space {
-                buf[write] = b' ';
-                write += 1;
+                push_waf_byte(buf, &mut write, b' ');
                 prev_space = true;
             }
         } else {
-            buf[write] = byte;
-            write += 1;
+            push_waf_byte(buf, &mut write, byte);
             prev_space = false;
         }
     }
@@ -238,16 +252,17 @@ fn normalize_sql_comments_and_whitespace(buf: &mut [u8]) -> usize {
 
 fn validate_percent_bytes(bytes: &[u8]) -> Result<(), ZeroTrustError> {
     let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == 0 {
+    while let Some(&byte) = bytes.get(idx) {
+        if byte == 0 {
             return Err(ZeroTrustError::MalformedEncoding);
         }
-        if bytes[idx] == b'%' {
-            if idx + 2 >= bytes.len() {
-                return Err(ZeroTrustError::MalformedEncoding);
-            }
-            let hi = hex_digit_value(bytes[idx + 1]).ok_or(ZeroTrustError::MalformedEncoding)?;
-            let lo = hex_digit_value(bytes[idx + 2]).ok_or(ZeroTrustError::MalformedEncoding)?;
+        if byte == b'%' {
+            let &[hi_b, lo_b] = bytes
+                .get(idx + 1..idx + 3)
+                .and_then(|s| s.try_into().ok())
+                .ok_or(ZeroTrustError::MalformedEncoding)?;
+            let hi = hex_digit_value(hi_b).ok_or(ZeroTrustError::MalformedEncoding)?;
+            let lo = hex_digit_value(lo_b).ok_or(ZeroTrustError::MalformedEncoding)?;
             if ((hi << 4) | lo) == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
@@ -263,36 +278,34 @@ fn percent_decode_in_place(buf: &mut [u8], strict: bool) -> Result<(usize, bool)
     let mut read = 0;
     let mut write = 0;
     let mut changed = false;
-    while read < buf.len() {
-        if buf[read] == b'%' {
-            let decoded = if read + 2 < buf.len() {
-                hex_digit_value(buf[read + 1])
-                    .zip(hex_digit_value(buf[read + 2]))
-                    .map(|(hi, lo)| (hi << 4) | lo)
-            } else {
-                None
-            };
+    while let Some(&byte) = buf.get(read) {
+        if byte == b'%' {
+            let decoded = buf
+                .get(read + 1..read + 3)
+                .and_then(|s| <[u8; 2]>::try_from(s).ok())
+                .and_then(|[hi_b, lo_b]| {
+                    hex_digit_value(hi_b)
+                        .zip(hex_digit_value(lo_b))
+                        .map(|(hi, lo)| (hi << 4) | lo)
+                });
             if let Some(val) = decoded {
                 if val == 0 {
                     return Err(ZeroTrustError::MalformedEncoding);
                 }
-                buf[write] = val;
-                write += 1;
+                push_waf_byte(buf, &mut write, val);
                 read += 3;
                 changed = true;
             } else if strict {
                 return Err(ZeroTrustError::MalformedEncoding);
             } else {
-                buf[write] = b'%';
-                write += 1;
+                push_waf_byte(buf, &mut write, b'%');
                 read += 1;
             }
         } else {
-            if buf[read] == 0 {
+            if byte == 0 {
                 return Err(ZeroTrustError::MalformedEncoding);
             }
-            buf[write] = buf[read];
-            write += 1;
+            push_waf_byte(buf, &mut write, byte);
             read += 1;
         }
     }
@@ -309,8 +322,13 @@ fn scan_waf_signatures_single_pass(canonical: &[u8]) -> u8 {
         if mask == ALL_PATTERN_RULES {
             break;
         }
-        let rest = &canonical[idx..];
-        match rest[0] {
+        let Some(rest) = canonical.get(idx..) else {
+            break;
+        };
+        let Some(&first) = rest.first() else {
+            break;
+        };
+        match first {
             b'.' if (mask & RULE_PATH_TRAVERSAL) == 0
                 && (rest.starts_with(b"../")
                     || rest.starts_with(b"..?")

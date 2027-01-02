@@ -100,49 +100,43 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
     if raw.len() < binary_vm::ELF64_HEADER_LEN {
         return None;
     }
-    if &raw[0..4] != b"\x7fELF" || raw[4] != 2 || raw[6] != 1 {
+    if raw.get(0..4) != Some(b"\x7fELF".as_slice())
+        || raw.get(4) != Some(&2)
+        || raw.get(6) != Some(&1)
+    {
         return None;
     }
-    let is_le = match raw[5] {
-        1 => true,
-        2 => false,
+    let is_le = match raw.get(5) {
+        Some(&1) => true,
+        Some(&2) => false,
         _ => return None,
     };
-    let u16_at = |off: usize| {
-        let bytes = [raw[off], raw[off + 1]];
-        if is_le {
+    let u16_at = |off: usize| -> Option<u16> {
+        let bytes: [u8; 2] = raw.get(off..off + 2)?.try_into().ok()?;
+        Some(if is_le {
             u16::from_le_bytes(bytes)
         } else {
             u16::from_be_bytes(bytes)
-        }
+        })
     };
-    let u32_at = |off: usize| {
-        let bytes = [raw[off], raw[off + 1], raw[off + 2], raw[off + 3]];
-        if is_le {
+    let u32_at = |off: usize| -> Option<u32> {
+        let bytes: [u8; 4] = raw.get(off..off + 4)?.try_into().ok()?;
+        Some(if is_le {
             u32::from_le_bytes(bytes)
         } else {
             u32::from_be_bytes(bytes)
-        }
+        })
     };
-    let u64_at = |off: usize| {
-        let bytes = [
-            raw[off],
-            raw[off + 1],
-            raw[off + 2],
-            raw[off + 3],
-            raw[off + 4],
-            raw[off + 5],
-            raw[off + 6],
-            raw[off + 7],
-        ];
-        if is_le {
+    let u64_at = |off: usize| -> Option<u64> {
+        let bytes: [u8; 8] = raw.get(off..off + 8)?.try_into().ok()?;
+        Some(if is_le {
             u64::from_le_bytes(bytes)
         } else {
             u64::from_be_bytes(bytes)
-        }
+        })
     };
 
-    if u32_at(20) != 1 || u16_at(52) != binary_vm::ELF64_HEADER_LEN as u16 {
+    if u32_at(20)? != 1 || u16_at(52)? != binary_vm::ELF64_HEADER_LEN as u16 {
         return None;
     }
 
@@ -152,16 +146,16 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
         } else {
             binary_vm::Endianness::Big
         },
-        e_type: u16_at(16),
-        machine: u16_at(18),
-        entry_point: u64_at(24),
-        e_phoff: u64_at(32),
-        e_phentsize: u16_at(54),
-        e_phnum: u16_at(56),
-        e_shoff: u64_at(40),
-        e_shentsize: u16_at(58),
-        e_shnum: u16_at(60),
-        e_shstrndx: u16_at(62),
+        e_type: u16_at(16)?,
+        machine: u16_at(18)?,
+        entry_point: u64_at(24)?,
+        e_phoff: u64_at(32)?,
+        e_phentsize: u16_at(54)?,
+        e_phnum: u16_at(56)?,
+        e_shoff: u64_at(40)?,
+        e_shentsize: u16_at(58)?,
+        e_shnum: u16_at(60)?,
+        e_shstrndx: u16_at(62)?,
     };
 
     let (phnum, _, _) = elf64_table_counts_oracle(raw, &hdr)?;
@@ -275,7 +269,9 @@ pub(super) fn elf64_program_headers_oracle<'a>(
 
     load_pages.sort_unstable();
     for pair in load_pages.windows(2) {
-        if pair[1].0 < pair[0].1 {
+        if let [first, second] = pair
+            && second.0 < first.1
+        {
             return None;
         }
     }

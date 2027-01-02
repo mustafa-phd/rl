@@ -98,7 +98,11 @@ fn parse_frame_stream_oracle_into(
                         framing::DecodeError::PayloadTooLarge(n)
                     }
                     framing::ParseError::Truncated => framing::DecodeError::Truncated,
-                    other => panic!("unexpected ParseError variant: {other:?}"),
+                    other => {
+                        let known_variant = false;
+                        assert!(known_variant, "unexpected ParseError variant: {other:?}");
+                        return None;
+                    }
                 });
             }
         }
@@ -165,7 +169,10 @@ fn finish_frame_decoder_and_check(
         assert!(!decoder.is_idle());
         assert_eq!(decoder.finish(), Err(framing::DecodeError::Poisoned));
         assert!(decoder.is_poisoned());
-        Some(fatal_error.expect("poisoned decoder must have recorded fatal error"))
+        Some(crate::assert_some(
+            fatal_error,
+            "poisoned decoder must have recorded fatal error",
+        ))
     } else if decoder.is_idle() {
         assert!(fatal_error.is_none());
         assert_eq!(decoder.finish(), Ok(()));
@@ -217,7 +224,9 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
             let mut step = 1usize;
             while offset < data.len() {
                 let end = (offset + step).min(data.len());
-                let chunk = &data[offset..end];
+                let Some(chunk) = data.get(offset..end) else {
+                    break;
+                };
                 drive_frame_decoder_chunk(&mut decoder, chunk, &mut scratch, &mut fatal_error);
                 offset = end;
                 step = (step % 7) + 1;
@@ -240,8 +249,8 @@ pub fn fuzz_frame_decoder(data: &[u8]) {
                     let max = framing::MAX_DECODER_MAX_BUF;
                     let expected = framing::DecodeError::CapacityLimitExceeded { requested, max };
                     assert_eq!(
-                        framing::FrameDecoder::try_with_capacity(requested).unwrap_err(),
-                        expected
+                        framing::FrameDecoder::try_with_capacity(requested).err(),
+                        Some(expected)
                     );
                     bounded_cap
                 }

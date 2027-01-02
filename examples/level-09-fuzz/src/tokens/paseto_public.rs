@@ -2,7 +2,7 @@
 //! مع إعادة استخدام مخازن مسودة محلية للخيط لتحقيق استقرار التخصيص.
 
 use super::scratch::utf8_lossy_into;
-use crate::take_bounded_bytes;
+use crate::{assert_ok, take_bounded_bytes};
 use arbitrary::Unstructured;
 use std::cell::RefCell;
 
@@ -55,13 +55,16 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
     };
 
     utf8_lossy_into(
-        &data[..data.len().min(SCRATCH_TOKEN_CAP)],
+        data.get(..data.len().min(SCRATCH_TOKEN_CAP))
+            .unwrap_or(data),
         &mut scratch.raw_text,
     );
-    let fixed_vk = CanonicalEd25519Key::try_from_verifying_key(
-        SigningKey::from_bytes(&[0x55u8; 32]).verifying_key(),
-    )
-    .expect("fixed Ed25519 verifying key is canonical");
+    let fixed_vk = assert_ok(
+        CanonicalEd25519Key::try_from_verifying_key(
+            SigningKey::from_bytes(&[0x55u8; 32]).verifying_key(),
+        ),
+        "fixed Ed25519 verifying key is canonical",
+    );
 
     scratch.msg_out.fill(0xA5);
     scratch.footer_out.fill(0x5A);
@@ -113,17 +116,21 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
         }
         Err(_) => return,
     };
-    let token_str = std::str::from_utf8(&scratch.token_buf[..signed_len])
-        .expect("signed PASETO v4.public token must be valid UTF-8");
+    let token_str = assert_ok(
+        std::str::from_utf8(scratch.token_buf.get(..signed_len).unwrap_or(&[])),
+        "signed PASETO v4.public token must be valid UTF-8",
+    );
 
-    let (v_msg, v_footer) = verify_paseto_v4_public_into(
-        &verifying_key,
-        token_str,
-        implicit,
-        &mut scratch.msg_out,
-        &mut scratch.footer_out,
-    )
-    .expect("valid signed PASETO v4.public token must verify");
+    let (v_msg, v_footer) = assert_ok(
+        verify_paseto_v4_public_into(
+            &verifying_key,
+            token_str,
+            implicit,
+            &mut scratch.msg_out,
+            &mut scratch.footer_out,
+        ),
+        "valid signed PASETO v4.public token must verify",
+    );
     assert_eq!(v_msg, message);
     assert_eq!(v_footer, footer);
 
@@ -162,17 +169,40 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
         Err(PrimitiveError::PasetoVerificationFailed)
     );
 
-    scratch.tampered_buf[..signed_len].copy_from_slice(&scratch.token_buf[..signed_len]);
+    assert_tampered_paseto_public_rejected(&verifying_key, signed_len, flip_idx, implicit, scratch);
+
+    let mut tiny = [0u8; 4];
+    assert!(matches!(
+        sign_paseto_v4_public_into(&signing_key, message, footer, implicit, &mut tiny),
+        Err(PrimitiveError::OutputBufferTooSmall { .. })
+    ));
+}
+
+fn assert_tampered_paseto_public_rejected(
+    verifying_key: &level_09_crypto_pqc::tokens::CanonicalEd25519Key,
+    signed_len: usize,
+    flip_idx: usize,
+    implicit: &[u8],
+    scratch: &mut PasetoPublicFuzzScratch,
+) {
+    use level_09_crypto_pqc::tokens::verify_paseto_v4_public_into;
+
+    if let (Some(dst), Some(src)) = (
+        scratch.tampered_buf.get_mut(..signed_len),
+        scratch.token_buf.get(..signed_len),
+    ) {
+        dst.copy_from_slice(src);
+    }
     let pos = flip_idx % signed_len;
-    scratch.tampered_buf[pos] = if scratch.tampered_buf[pos] == b'A' {
-        b'B'
-    } else {
-        b'A'
-    };
-    if let Ok(tampered_str) = std::str::from_utf8(&scratch.tampered_buf[..signed_len]) {
+    if let Some(slot) = scratch.tampered_buf.get_mut(pos) {
+        *slot = if *slot == b'A' { b'B' } else { b'A' };
+    }
+    if let Ok(tampered_str) =
+        std::str::from_utf8(scratch.tampered_buf.get(..signed_len).unwrap_or(&[]))
+    {
         assert!(
             verify_paseto_v4_public_into(
-                &verifying_key,
+                verifying_key,
                 tampered_str,
                 implicit,
                 &mut scratch.msg_out,
@@ -181,10 +211,4 @@ fn fuzz_paseto_v4_public_with_scratch(data: &[u8], scratch: &mut PasetoPublicFuz
             .is_err()
         );
     }
-
-    let mut tiny = [0u8; 4];
-    assert!(matches!(
-        sign_paseto_v4_public_into(&signing_key, message, footer, implicit, &mut tiny),
-        Err(PrimitiveError::OutputBufferTooSmall { .. })
-    ));
 }

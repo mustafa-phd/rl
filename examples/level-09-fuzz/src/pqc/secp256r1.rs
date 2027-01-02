@@ -44,8 +44,8 @@ pub(super) fn assert_sec1_invariant(candidate: &[u8]) {
         Ok(pk) => {
             let bytes = pk.as_bytes();
             assert!(
-                (bytes.len() == 33 && matches!(bytes[0], 0x02 | 0x03))
-                    || (bytes.len() == 65 && bytes[0] == 0x04)
+                (bytes.len() == 33 && matches!(bytes.first().copied(), Some(0x02 | 0x03)))
+                    || (bytes.len() == 65 && bytes.first().copied() == Some(0x04))
             );
         }
         Err(err) => {
@@ -74,17 +74,19 @@ pub(super) fn fuzz_secp256r1_boundary_mutator(unstructured: &mut Unstructured<'_
             // x = p (>= p) مرفوض دائمًا سواء مضغوطًا أو غير مضغوط
             compressed[1..].copy_from_slice(&P256_PRIME_P);
             assert_eq!(
-                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&compressed).unwrap_err(),
-                pqc::PqcError::InvalidSecP256r1PublicKey
+                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&compressed).err(),
+                Some(pqc::PqcError::InvalidSecP256r1PublicKey)
             );
             uncompressed[1..33].copy_from_slice(&P256_PRIME_P);
             uncompressed[33..].copy_from_slice(&P256_GY);
             assert_eq!(
-                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).unwrap_err(),
-                pqc::PqcError::InvalidSecP256r1PublicKey
+                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).err(),
+                Some(pqc::PqcError::InvalidSecP256r1PublicKey)
             );
             // طفرة قريبة من p
-            compressed[1 + flip_idx] ^= flip_mask;
+            if let Some(byte) = compressed.get_mut(1 + flip_idx) {
+                *byte ^= flip_mask;
+            }
             assert_sec1_invariant(&compressed);
         }
         1 => {
@@ -94,39 +96,43 @@ pub(super) fn fuzz_secp256r1_boundary_mutator(unstructured: &mut Unstructured<'_
             uncompressed[1..33].copy_from_slice(&P256_PRIME_MINUS_1);
             uncompressed[33..].copy_from_slice(&P256_PRIME_MINUS_1);
             assert_sec1_invariant(&uncompressed);
-            compressed[1 + flip_idx] ^= flip_mask;
+            if let Some(byte) = compressed.get_mut(1 + flip_idx) {
+                *byte ^= flip_mask;
+            }
             assert_sec1_invariant(&compressed);
         }
         2 => {
             // x = p + 1 (> p) مرفوض دائمًا، وكذلك y = p + 1 مع x = GX
             compressed[1..].copy_from_slice(&P256_PRIME_PLUS_1);
             assert_eq!(
-                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&compressed).unwrap_err(),
-                pqc::PqcError::InvalidSecP256r1PublicKey
+                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&compressed).err(),
+                Some(pqc::PqcError::InvalidSecP256r1PublicKey)
             );
             uncompressed[1..33].copy_from_slice(&P256_GX);
             uncompressed[33..].copy_from_slice(&P256_PRIME_PLUS_1);
             assert_eq!(
-                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).unwrap_err(),
-                pqc::PqcError::InvalidSecP256r1PublicKey
+                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).err(),
+                Some(pqc::PqcError::InvalidSecP256r1PublicKey)
             );
-            uncompressed[1 + flip_idx] ^= flip_mask;
+            if let Some(byte) = uncompressed.get_mut(1 + flip_idx) {
+                *byte ^= flip_mask;
+            }
             assert_sec1_invariant(&uncompressed);
         }
         3 => {
             // x = 0: النقطة (0, 0) ليست على المنحنى (0 != b mod p)، وفحص المضغوط عند x = 0
             assert_sec1_invariant(&compressed);
             assert_eq!(
-                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).unwrap_err(),
-                pqc::PqcError::InvalidSecP256r1PublicKey
+                pqc::SecP256r1PublicKey::try_from_sec1_bytes(&uncompressed).err(),
+                Some(pqc::PqcError::InvalidSecP256r1PublicKey)
             );
         }
         4 => {
             // نقطة اللانهاية SEC1 (0x00) بأطوال مختلفة مرفوضة دائمًا
             for inf in [&[0x00u8][..], &[0x00u8; 33][..], &[0x00u8; 65][..]] {
                 assert_eq!(
-                    pqc::SecP256r1PublicKey::try_from_sec1_bytes(inf).unwrap_err(),
-                    pqc::PqcError::InvalidSecP256r1PublicKey
+                    pqc::SecP256r1PublicKey::try_from_sec1_bytes(inf).err(),
+                    Some(pqc::PqcError::InvalidSecP256r1PublicKey)
                 );
             }
         }
@@ -142,13 +148,17 @@ pub(super) fn fuzz_secp256r1_boundary_mutator(unstructured: &mut Unstructured<'_
             // طفرة على إحداثي y للمولّد G (غير مضغوط) يجب أن تكسر معادلة المنحنى
             uncompressed[1..33].copy_from_slice(&P256_GX);
             uncompressed[33..].copy_from_slice(&P256_GY);
-            uncompressed[33 + flip_idx] ^= flip_mask;
+            if let Some(byte) = uncompressed.get_mut(33 + flip_idx) {
+                *byte ^= flip_mask;
+            }
             assert_sec1_invariant(&uncompressed);
         }
         _ => {
             // طفرة على إحداثي x للمولّد G (مضغوط) وعلى البادئة
             compressed[1..].copy_from_slice(&P256_GX);
-            compressed[1 + flip_idx] ^= flip_mask;
+            if let Some(byte) = compressed.get_mut(1 + flip_idx) {
+                *byte ^= flip_mask;
+            }
             assert_sec1_invariant(&compressed);
             compressed[0] = unstructured.arbitrary::<u8>().unwrap_or(0x05);
             assert_sec1_invariant(&compressed);

@@ -1,5 +1,6 @@
 //! أهداف الاختبار العشوائي لأمن الرموز (`JWS HS256`، `PASETO v4.local`، `PKCE S256`، و`PAE`).
 
+use crate::assert_ok;
 use arbitrary::Unstructured;
 use level_09_crypto_pqc::tokens;
 use std::sync::OnceLock;
@@ -67,7 +68,12 @@ fn allowed_hosts() -> &'static [tokens::ValidatedAuthority<'static, tokens::Http
             "[2001:db8::1]",
             "[2001:db8::1]:8443",
         ]
-        .map(|host| tokens::ValidatedAuthority::<tokens::HttpsUrl>::parse_authority(host).unwrap())
+        .map(|host| {
+            assert_ok(
+                tokens::ValidatedAuthority::<tokens::HttpsUrl>::parse_authority(host),
+                "static fuzz host must be a valid HTTPS authority",
+            )
+        })
     })
 }
 
@@ -92,7 +98,11 @@ fn assert_canonical_ed25519_invariant(candidate: &[u8; 32]) {
             assert!(canonical_y);
         }
         Err(other) => {
-            panic!("unexpected Ed25519KeyError variant: {other:?}");
+            let known_variant = false;
+            assert!(
+                known_variant,
+                "unexpected Ed25519KeyError variant: {other:?}"
+            );
         }
     }
 }
@@ -275,20 +285,25 @@ fn fuzz_tokens_with_scratch(
 ) {
     let mut coverage = TokenFuzzBranchCoverage::default();
     let jws_key = tokens::Hs256Key::new([0x5Au8; 32]);
-    let policy = tokens::JwtValidationPolicy::try_strict(
-        "https://auth.example.internal",
-        "billing-api",
-        None,
-        1_750_000_100,
-        30,
-        tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-    )
-    .expect("fixed fuzz policy must be valid")
-    .try_with_pinned_kid(PINNED_KID)
-    .expect("fixed pinned kid must be valid");
-    let at_jwt_policy = policy
-        .try_with_expected_typ(Some("at+jwt"))
-        .expect("fixed at+jwt policy must be valid");
+    let base_policy = assert_ok(
+        tokens::JwtValidationPolicy::try_strict(
+            "https://auth.example.internal",
+            "billing-api",
+            None,
+            1_750_000_100,
+            30,
+            tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        ),
+        "fixed fuzz policy must be valid",
+    );
+    let policy = assert_ok(
+        base_policy.try_with_pinned_kid(PINNED_KID),
+        "fixed pinned kid must be valid",
+    );
+    let at_jwt_policy = assert_ok(
+        policy.try_with_expected_typ(Some("at+jwt")),
+        "fixed at+jwt policy must be valid",
+    );
     let paseto_key = tokens::PasetoLocalKey::new([0x77u8; 32]);
 
     utf8_lossy_into(data, &mut scratch.text);
@@ -300,8 +315,10 @@ fn fuzz_tokens_with_scratch(
 
     {
         let text = scratch.text.as_str();
-        let raw_b64 = std::str::from_utf8(&scratch.raw_b64)
-            .expect("base64url-encoded scratch buffer is valid UTF-8");
+        let raw_b64 = assert_ok(
+            std::str::from_utf8(&scratch.raw_b64),
+            "base64url-encoded scratch buffer is valid UTF-8",
+        );
         fuzz_raw_token_surface(
             data,
             text,

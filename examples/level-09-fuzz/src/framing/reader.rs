@@ -96,7 +96,12 @@ impl Read for FragmentedInterruptedReader<'_> {
         let max_chunk = (usize::from(code) % 7) + 1;
         let remaining = self.data.len() - self.pos;
         let count = remaining.min(buf.len()).min(max_chunk);
-        buf[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
+        if let (Some(dst), Some(src)) = (
+            buf.get_mut(..count),
+            self.data.get(self.pos..self.pos + count),
+        ) {
+            dst.copy_from_slice(src);
+        }
         self.pos += count;
         if count < buf.len() {
             self.partial_reads += 1;
@@ -140,8 +145,10 @@ fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut ReaderFuzzScr
         (Ok(()), Ok(())) => {
             assert_eq!(scratch.cursor_buf, scratch.frag_buf);
             assert!(scratch.cursor_buf.len() <= framing::MAX_FRAME_LEN);
-            let (frame, tail) = framing::parse_frame(&scratch.cursor_buf)
-                .expect("read_bounded_frame output must parse cleanly");
+            let (frame, tail) = crate::assert_ok(
+                framing::parse_frame(&scratch.cursor_buf),
+                "read_bounded_frame output must parse cleanly",
+            );
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
             assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
@@ -152,9 +159,13 @@ fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut ReaderFuzzScr
             assert!(scratch.cursor_buf.is_empty());
             assert!(scratch.frag_buf.is_empty());
         }
-        _ => panic!(
-            "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame: {cursor_res:?} vs {frag_res:?}"
-        ),
+        _ => {
+            assert_eq!(
+                cursor_res.is_ok(),
+                frag_res.is_ok(),
+                "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame: {cursor_res:?} vs {frag_res:?}"
+            );
+        }
     }
 
     let mut future_cursor = Cursor::new(data);
@@ -179,8 +190,10 @@ fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut ReaderFuzzScr
             assert_eq!(scratch.future_buf, scratch.future_frag_buf);
             assert_eq!(scratch.future_buf, scratch.cursor_buf);
             assert!(scratch.future_buf.len() <= framing::MAX_FRAME_LEN);
-            let (frame, tail) = framing::parse_frame(&scratch.future_buf)
-                .expect("read_bounded_frame_with_deadline output must parse cleanly");
+            let (frame, tail) = crate::assert_ok(
+                framing::parse_frame(&scratch.future_buf),
+                "read_bounded_frame_with_deadline output must parse cleanly",
+            );
             assert!(tail.is_empty());
             assert_eq!(frame.version, framing::PROTOCOL_VERSION);
             assert_eq!(frame.flags & !framing::ALLOWED_FLAGS_MASK, 0);
@@ -191,9 +204,13 @@ fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut ReaderFuzzScr
             assert!(scratch.future_buf.is_empty());
             assert!(scratch.future_frag_buf.is_empty());
         }
-        _ => panic!(
-            "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame_with_deadline: {deadline_cursor_res:?} vs {deadline_frag_res:?}"
-        ),
+        _ => {
+            assert_eq!(
+                deadline_cursor_res.is_ok(),
+                deadline_frag_res.is_ok(),
+                "Cursor vs FragmentedInterruptedReader mismatch in read_bounded_frame_with_deadline: {deadline_cursor_res:?} vs {deadline_frag_res:?}"
+            );
+        }
     }
 
     let mut expired_cursor = Cursor::new(data);
@@ -201,12 +218,14 @@ fn fuzz_read_bounded_frame_with_scratch(data: &[u8], scratch: &mut ReaderFuzzScr
     let expired_deadline = Instant::now()
         .checked_sub(Duration::from_millis(1))
         .unwrap_or_else(Instant::now);
-    let err = framing::read_bounded_frame_with_deadline(
-        &mut expired_cursor,
-        &mut expired_buf,
-        expired_deadline,
-    )
-    .expect_err("already-expired deadline must fail with TimedOut");
+    let err = crate::assert_err(
+        framing::read_bounded_frame_with_deadline(
+            &mut expired_cursor,
+            &mut expired_buf,
+            expired_deadline,
+        ),
+        "already-expired deadline must fail with TimedOut",
+    );
     assert_eq!(err.kind(), ErrorKind::TimedOut);
     assert!(expired_buf.is_empty());
     assert_eq!(expired_buf.capacity(), 0);

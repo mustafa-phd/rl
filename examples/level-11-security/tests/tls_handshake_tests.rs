@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::io::{Read, Write};
 use std::sync::Arc;
 

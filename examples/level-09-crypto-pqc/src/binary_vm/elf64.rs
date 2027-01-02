@@ -214,19 +214,22 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
     let hdr = raw
         .get(..ELF64_HEADER_LEN)
         .ok_or(BinaryParseError::Truncated)?;
-    if hdr.get(0..4) != Some(b"\x7fELF".as_slice()) {
+    let [b0, b1, b2, b3, class, data, ident_ver, ..] = *hdr else {
+        return Err(BinaryParseError::Truncated);
+    };
+    if [b0, b1, b2, b3] != *b"\x7fELF" {
         return Err(BinaryParseError::InvalidMagic);
     }
-    if hdr[4] != 2 {
-        return Err(BinaryParseError::UnsupportedClass(hdr[4]));
+    if class != 2 {
+        return Err(BinaryParseError::UnsupportedClass(class));
     }
-    let endianness = match hdr[5] {
+    let endianness = match data {
         1 => Endianness::Little,
         2 => Endianness::Big,
         other => return Err(BinaryParseError::InvalidEndianness(other)),
     };
-    if hdr[6] != 1 {
-        return Err(BinaryParseError::UnsupportedVersion(hdr[6]));
+    if ident_ver != 1 {
+        return Err(BinaryParseError::UnsupportedVersion(ident_ver));
     }
 
     let e_version = read_u32_endian(hdr, 20, endianness)?;

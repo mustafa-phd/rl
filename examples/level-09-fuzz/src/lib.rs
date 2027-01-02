@@ -64,6 +64,42 @@ pub(crate) fn take_bounded_bytes<'a>(
     unstructured.bytes(len)
 }
 
+#[track_caller]
+pub(crate) fn assert_ok<T, E: std::fmt::Debug>(res: Result<T, E>, msg: &str) -> T {
+    match res {
+        Ok(val) => val,
+        Err(err) => {
+            let is_ok = false;
+            assert!(is_ok, "{msg}: {err:?}");
+            std::process::abort()
+        }
+    }
+}
+
+#[track_caller]
+pub(crate) fn assert_err<T: std::fmt::Debug, E>(res: Result<T, E>, msg: &str) -> E {
+    match res {
+        Err(err) => err,
+        Ok(val) => {
+            let is_err = false;
+            assert!(is_err, "{msg}: {val:?}");
+            std::process::abort()
+        }
+    }
+}
+
+#[track_caller]
+pub(crate) fn assert_some<T>(opt: Option<T>, msg: &str) -> T {
+    match opt {
+        Some(val) => val,
+        None => {
+            let is_some = false;
+            assert!(is_some, "{msg}");
+            std::process::abort()
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

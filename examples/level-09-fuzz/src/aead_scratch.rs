@@ -69,7 +69,7 @@ impl FuzzKms {
         let mut hasher = Sha256::new();
         hasher.update(b"fuzz-kms-iv-v2");
         hasher.update(master_secret);
-        let digest = hasher.finalize();
+        let digest: [u8; 32] = hasher.finalize().into();
         let mut iv_seed = [0u8; 12];
         iv_seed.copy_from_slice(&digest[..12]);
         Self {
@@ -139,10 +139,9 @@ impl aead::KekProvider for FuzzKms {
         if wrapped.len() != FUZZ_KMS_WRAPPED_LEN {
             return Err(aead::KmsError::InvalidWrappedDek);
         }
-        let nonce_bytes: [u8; 12] = wrapped[..12]
-            .try_into()
-            .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
-        let ct_and_tag = &wrapped[12..];
+        let (&nonce_bytes, ct_and_tag) = wrapped
+            .split_first_chunk::<12>()
+            .ok_or(aead::KmsError::InvalidWrappedDek)?;
         let aad = Self::wrap_aad(kek);
         let key = aead::SecretKey::new(self.master_secret);
         let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);

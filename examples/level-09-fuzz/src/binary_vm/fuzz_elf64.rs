@@ -98,9 +98,10 @@ pub fn fuzz_parse_binary(data: &[u8]) {
             assert!(data.len() >= binary_vm::ELF64_HEADER_LEN);
             assert_eq!(data.get(0..4), Some(b"\x7fELF".as_slice()));
             assert_eq!(data.get(6), Some(&1));
-            let counts = hdr
-                .resolve_table_counts(data)
-                .expect("validated ELF64 header must resolve table counts");
+            let counts = crate::assert_ok(
+                hdr.resolve_table_counts(data),
+                "validated ELF64 header must resolve table counts",
+            );
             if counts.phnum > 0 {
                 assert!(hdr.e_phoff >= binary_vm::ELF64_HEADER_LEN as u64);
                 assert_eq!(hdr.e_phentsize, 56);
@@ -123,22 +124,25 @@ pub fn fuzz_parse_binary(data: &[u8]) {
                         .filter(|phdr| phdr.p_type == binary_vm::PT_LOAD && phdr.p_memsz > 0)
                         .map(|phdr| {
                             let page_start = phdr.p_vaddr & !(binary_vm::ELF64_PAGE_SIZE - 1);
-                            let vaddr_end = phdr
-                                .p_vaddr
-                                .checked_add(phdr.p_memsz)
-                                .expect("validated PT_LOAD vaddr_end");
-                            let page_end = vaddr_end
-                                .checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE)
-                                .expect("validated PT_LOAD page_end");
+                            let vaddr_end = crate::assert_some(
+                                phdr.p_vaddr.checked_add(phdr.p_memsz),
+                                "validated PT_LOAD vaddr_end",
+                            );
+                            let page_end = crate::assert_some(
+                                vaddr_end.checked_next_multiple_of(binary_vm::ELF64_PAGE_SIZE),
+                                "validated PT_LOAD page_end",
+                            );
                             (page_start, page_end)
                         }),
                 );
                 load_pages.sort_unstable();
                 for pair in load_pages.windows(2) {
-                    assert!(
-                        pair[1].0 >= pair[0].1,
-                        "validated PT_LOAD page ranges must not overlap"
-                    );
+                    if let [first, second] = pair {
+                        assert!(
+                            second.0 >= first.1,
+                            "validated PT_LOAD page ranges must not overlap"
+                        );
+                    }
                 }
             } else {
                 assert!(
@@ -400,9 +404,13 @@ pub fn fuzz_parse_elf64_program_headers_parity(data: &[u8]) {
             assert!(into_out.is_empty());
             assert_eq!(e_into, e_alloc);
         }
-        (into_res, alloc_res) => panic!(
-            "parse_elf64_program_headers vs parse_elf64_program_headers_into mismatch: {into_res:?} vs {alloc_res:?}"
-        ),
+        (into_res, alloc_res) => {
+            assert_eq!(
+                into_res.is_ok(),
+                alloc_res.is_ok(),
+                "parse_elf64_program_headers vs parse_elf64_program_headers_into mismatch: {into_res:?} vs {alloc_res:?}"
+            );
+        }
     }
 }
 
@@ -436,7 +444,8 @@ pub fn fuzz_slice_checked_region(data: &[u8]) {
     } else if end > rest.len() as u128 {
         Err(binary_vm::BinaryParseError::OutOfBounds)
     } else {
-        Ok(&rest[offset as usize..end as usize])
+        rest.get(offset as usize..end as usize)
+            .ok_or(binary_vm::BinaryParseError::OutOfBounds)
     };
     assert_eq!(actual, expected);
 }

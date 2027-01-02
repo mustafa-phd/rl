@@ -322,7 +322,10 @@ mod quic_stream {
             }
             let (eff_offset, eff_data) = if offset < self.next_offset {
                 let skip = (self.next_offset - offset) as usize;
-                (self.next_offset, &data[skip..])
+                let Some(tail) = data.get(skip..) else {
+                    return Ok(());
+                };
+                (self.next_offset, tail)
             } else {
                 (offset, data)
             };
@@ -407,11 +410,15 @@ mod quic_stream {
                 if let Some(old) = self.pending.remove(&k) {
                     self.pending_bytes = self.pending_bytes.saturating_sub(old.len());
                     let dst_off = (k - merged_start) as usize;
-                    merged[dst_off..dst_off + old.len()].copy_from_slice(&old);
+                    if let Some(dst) = merged.get_mut(dst_off..dst_off + old.len()) {
+                        dst.copy_from_slice(&old);
+                    }
                 }
             }
             let in_off = (eff_offset - merged_start) as usize;
-            merged[in_off..in_off + eff_data.len()].copy_from_slice(eff_data);
+            if let Some(dst) = merged.get_mut(in_off..in_off + eff_data.len()) {
+                dst.copy_from_slice(eff_data);
+            }
 
             if merged_start == self.next_offset {
                 self.next_offset = self.next_offset.saturating_add(merged.len() as u64);
@@ -443,7 +450,7 @@ mod quic_stream {
                 let e_idx = (ov_start - existing_off) as usize;
                 let n_idx = (ov_start - new_off) as usize;
                 let len = (ov_end - ov_start) as usize;
-                if existing[e_idx..e_idx + len] != new_data[n_idx..n_idx + len] {
+                if existing.get(e_idx..e_idx + len) != new_data.get(n_idx..n_idx + len) {
                     return Err(TransportError::StreamFrameConflict {
                         stream_id,
                         offset: ov_start,

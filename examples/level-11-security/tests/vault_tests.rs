@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::vault::{HmacVault, RateLimitedVault, VaultError, VaultKeyRef};
 use rl_test_utils::assert_send_sync;
 

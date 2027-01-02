@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(unexpected_cfgs)]
 
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 8 المستخرجة حيًّا عبر `rl-snippet-harness`.

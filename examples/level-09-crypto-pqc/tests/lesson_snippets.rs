@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! اختبارات انحدار مترجمة لمقتطفات دروس المستوى 9 المستخرجة حيًّا عبر `rl-snippet-harness`.
 
 include!(concat!(env!("OUT_DIR"), "/lesson_snippets_gen.rs"));

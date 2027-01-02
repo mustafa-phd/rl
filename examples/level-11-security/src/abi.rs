@@ -42,22 +42,22 @@ fn is_v0_mangled(symbol: &str) -> bool {
     while let Some(tail) = bytes.strip_prefix(b"I") {
         bytes = tail;
     }
-    if bytes.len() < 2 {
+    let [first, second, ..] = *bytes else {
         return false;
-    }
-    match bytes[0] {
+    };
+    match first {
         // مسار متداخل: `N <namespace> <path> <ident>` (أحرف صغيرة أو `C` للدالة المغلقة (`closure`) أو `S` لطبقة التكييف (`shim`))
-        b'N' => matches!(bytes[1], b'a'..=b'z' | b'C' | b'S'),
+        b'N' => matches!(second, b'a'..=b'z' | b'C' | b'S'),
         // جذر حزمة: `C [<disambiguator 's'>] ["u"] <decimal-len> ...`
-        b'C' => matches!(bytes[1], b's' | b'u' | b'0'..=b'9'),
+        b'C' => matches!(second, b's' | b'u' | b'0'..=b'9'),
         // تنفيذ متأصّل أو لسمة: `M`/`X` متبوعة بـ `'s'` أو وسم مسار
-        b'M' | b'X' => bytes[1] == b's' || is_v0_path_tag(bytes[1]),
+        b'M' | b'X' => second == b's' || is_v0_path_tag(second),
         // تعريف سمة: `Y <type> <path>`
         b'Y' => {
-            bytes[1].is_ascii_lowercase()
-                || is_v0_path_tag(bytes[1])
+            second.is_ascii_lowercase()
+                || is_v0_path_tag(second)
                 || matches!(
-                    bytes[1],
+                    second,
                     b'A' | b'S' | b'T' | b'R' | b'Q' | b'P' | b'F' | b'O' | b'D' | b'B'
                 )
         }
@@ -100,12 +100,16 @@ pub struct VtableHeader {
 /// - يرفض أي شريحة أقصر أو أطول من 24 بايت بإعادة `None`.
 /// - يرفض أي قيمة محاذاة ليست قوة للعدد 2 (بما في ذلك الصفر) بإعادة `None`.
 pub fn parse_vtable_header(bytes: &[u8]) -> Option<VtableHeader> {
-    if bytes.len() != 24 {
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    if !rem.is_empty() {
         return None;
     }
-    let drop_ptr = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
-    let size = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-    let align = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let [drop_bytes, size_bytes, align_bytes] = *chunks else {
+        return None;
+    };
+    let drop_ptr = u64::from_le_bytes(drop_bytes);
+    let size = u64::from_le_bytes(size_bytes);
+    let align = u64::from_le_bytes(align_bytes);
 
     if !align.is_power_of_two() {
         return None;

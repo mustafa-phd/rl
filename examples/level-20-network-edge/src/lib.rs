@@ -88,8 +88,8 @@ pub(crate) mod ed25519 {
         /// يوقّع رسالة مجزّأة إلى شرائح متعددة بمسار مكدس صفري التخصيص حتى 4096 بايت،
         /// ويُعيد `None` للحمولات متعددة الشرائح الأكبر دون أي تخصيص على الكومة.
         pub fn sign_parts(&self, parts: &[&[u8]]) -> Option<[u8; 64]> {
-            if parts.len() == 1 {
-                return Some(self.inner.sign(parts[0]).to_bytes());
+            if let [single] = parts {
+                return Some(self.inner.sign(single).to_bytes());
             }
             let total_len = parts
                 .iter()
@@ -101,10 +101,10 @@ pub(crate) mod ed25519 {
             let mut offset = 0usize;
             for part in parts {
                 let end = offset + part.len();
-                stack_buf[offset..end].copy_from_slice(part);
+                stack_buf.get_mut(offset..end)?.copy_from_slice(part);
                 offset = end;
             }
-            Some(self.inner.sign(&stack_buf[..total_len]).to_bytes())
+            Some(self.inner.sign(stack_buf.get(..total_len)?).to_bytes())
         }
     }
 
@@ -143,8 +143,8 @@ pub(crate) mod ed25519 {
                 return false;
             };
             let sig = Signature::from_bytes(signature);
-            if parts.len() == 1 {
-                return self.inner.verify_strict(parts[0], &sig).is_ok();
+            if let [single] = parts {
+                return self.inner.verify_strict(single, &sig).is_ok();
             }
             if total_len > STACK_MSG_CAPACITY {
                 return false;
@@ -153,12 +153,15 @@ pub(crate) mod ed25519 {
             let mut offset = 0usize;
             for part in parts {
                 let end = offset + part.len();
-                stack_buf[offset..end].copy_from_slice(part);
+                let Some(dst) = stack_buf.get_mut(offset..end) else {
+                    return false;
+                };
+                dst.copy_from_slice(part);
                 offset = end;
             }
-            self.inner
-                .verify_strict(&stack_buf[..total_len], &sig)
-                .is_ok()
+            stack_buf
+                .get(..total_len)
+                .is_some_and(|msg| self.inner.verify_strict(msg, &sig).is_ok())
         }
     }
 }

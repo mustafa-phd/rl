@@ -188,8 +188,8 @@ pub struct ParsedPacket {
 #[inline]
 fn read_be_u16(pkt: &[u8], offset: usize) -> Option<u16> {
     let end = offset.checked_add(2)?;
-    let bytes = pkt.get(offset..end)?;
-    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+    let bytes: [u8; 2] = pkt.get(offset..end)?.try_into().ok()?;
+    Some(u16::from_be_bytes(bytes))
 }
 
 #[inline]
@@ -254,10 +254,35 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     let min_end = offset
         .checked_add(IPV4_MIN_HLEN)
         .ok_or(ParseError::TruncatedIpv4)?;
-    let hdr = pkt.get(offset..min_end).ok_or(ParseError::TruncatedIpv4)?;
+    let hdr: &[u8; IPV4_MIN_HLEN] = pkt
+        .get(offset..min_end)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(ParseError::TruncatedIpv4)?;
+    let [
+        ver_ihl,
+        _,
+        tot0,
+        tot1,
+        _,
+        _,
+        ff0,
+        ff1,
+        _,
+        proto,
+        _,
+        _,
+        s0,
+        s1,
+        s2,
+        s3,
+        d0,
+        d1,
+        d2,
+        d3,
+    ] = *hdr;
 
-    let version = hdr[0] >> 4;
-    let ihl = (hdr[0] & 0x0F) as usize;
+    let version = ver_ihl >> 4;
+    let ihl = (ver_ihl & 0x0F) as usize;
     if version != 4 || ihl < 5 {
         return Err(ParseError::MalformedIpv4);
     }
@@ -272,7 +297,7 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
 
     // التحقق من حقل total_length (البايتان 2..4) وتقييد تحليل L4 بحدود حزمة IPv4 المعلنة
     // لمنع تهريب حزم محشوّة بحشو Ethernet الصفري (60 بايت مع total_length = 20).
-    let total_length = usize::from(u16::from_be_bytes([hdr[2], hdr[3]]));
+    let total_length = usize::from(u16::from_be_bytes([tot0, tot1]));
     if total_length < ipv4_hlen {
         return Err(ParseError::MalformedIpv4);
     }
@@ -283,7 +308,7 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
 
     // رفض شظايا IPv4 غير الأولية (`frag_offset != 0`) والشظايا الأولية (`MF = 1`, `frag_offset == 0`)
     // التي لا يكون طول حمولتها مضاعفًا موجبًا لـ 8 بايت (RFC 791) بسياسة Fail-Closed.
-    let flags_frag = u16::from_be_bytes([hdr[6], hdr[7]]);
+    let flags_frag = u16::from_be_bytes([ff0, ff1]);
     if (flags_frag & 0x1FFF) != 0 {
         return Err(ParseError::FragmentedIpv4);
     }
@@ -295,9 +320,8 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         }
     }
 
-    let proto = hdr[9];
-    let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
-    let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
+    let src = [s0, s1, s2, s3];
+    let dst = [d0, d1, d2, d3];
     let l4_ports = match proto {
         IPPROTO_TCP => Some(parse_tcp_ports(ip_pkt, ipv4_hlen)?),
         IPPROTO_UDP => Some(parse_udp_ports(ip_pkt, ipv4_hlen, is_more_fragments)?),
@@ -321,25 +345,28 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         .checked_add(IPV6_HLEN)
         .ok_or(ParseError::TruncatedIpv6)?;
     let hdr = pkt.get(offset..ipv6_end).ok_or(ParseError::TruncatedIpv6)?;
+    let (&[ver_tc, _, _, _, pl0, pl1, mut next_header, _], addr_bytes) = hdr
+        .split_first_chunk::<8>()
+        .ok_or(ParseError::TruncatedIpv6)?;
+    let (&src, dst_slice) = addr_bytes
+        .split_first_chunk::<16>()
+        .ok_or(ParseError::TruncatedIpv6)?;
+    let dst: [u8; 16] = dst_slice
+        .try_into()
+        .map_err(|_| ParseError::TruncatedIpv6)?;
 
-    let version = hdr[0] >> 4;
+    let version = ver_tc >> 4;
     if version != 6 {
         return Err(ParseError::MalformedIpv6);
     }
 
     // التحقق من حقل payload_length (البايتان 4..6) وتقييد تتبّع الامتدادات وتحليل L4
     // بحدود حزمة IPv6 المعلنة فقط دون قراءة حشو Ethernet اللاحق.
-    let payload_length = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+    let payload_length = usize::from(u16::from_be_bytes([pl0, pl1]));
     let ip_end = ipv6_end
         .checked_add(payload_length)
         .ok_or(ParseError::TruncatedIpv6)?;
     let ip_pkt = pkt.get(offset..ip_end).ok_or(ParseError::TruncatedIpv6)?;
-
-    let mut next_header = hdr[6];
-    let mut src = [0u8; 16];
-    let mut dst = [0u8; 16];
-    src.copy_from_slice(&hdr[8..24]);
-    dst.copy_from_slice(&hdr[24..40]);
 
     let mut cursor = IPV6_HLEN;
     let mut seen_fragment = false;
@@ -355,10 +382,11 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
             }
             IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_DSTOPTS => {
                 let prefix_end = cursor.checked_add(2).ok_or(ParseError::TruncatedIpv6Ext)?;
-                let prefix = ip_pkt
+                let [ext_next, ext_hdr_len] = ip_pkt
                     .get(cursor..prefix_end)
+                    .and_then(|s| <[u8; 2]>::try_from(s).ok())
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
-                let ext_units = usize::from(prefix[1])
+                let ext_units = usize::from(ext_hdr_len)
                     .checked_add(1)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
                 let ext_len = ext_units
@@ -373,8 +401,9 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                 if next_header == IPPROTO_ROUTING {
                     // RFC 5095 وRFC 8200 §4.4: رفض ترويسة RH0 وأي نوع توجيه غير معروف عند `segments_left > 0`؛
                     // لا تُمرَّر ترويسة التوجيه إلا عندما يكون `segments_left == 0`.
-                    let routing_type = ext[2];
-                    let segments_left = ext[3];
+                    let [_, _, routing_type, segments_left, ..] = *ext else {
+                        return Err(ParseError::TruncatedIpv6Ext);
+                    };
                     if segments_left > 0 {
                         return Err(if routing_type == 0 {
                             ParseError::DeprecatedIpv6Routing
@@ -383,7 +412,7 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                         });
                     }
                 }
-                next_header = prefix[0];
+                next_header = ext_next;
                 cursor = next_cursor;
             }
             IPPROTO_FRAGMENT => {
@@ -398,9 +427,12 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                 let frag = ip_pkt
                     .get(cursor..next_cursor)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
+                let [frag_next, _, fo0, fo1, ..] = *frag else {
+                    return Err(ParseError::TruncatedIpv6Ext);
+                };
                 // في ترويسة شظية IPv6 (RFC 8200 §4.5): أعلى 13 بتّ من البايتين [2..4] هي frag_offset
                 // والبتّ الأدنى (0x0001) هو علم M (More Fragments).
-                let frag_off_flags = u16::from_be_bytes([frag[2], frag[3]]);
+                let frag_off_flags = u16::from_be_bytes([fo0, fo1]);
                 if (frag_off_flags & 0xFFF8) != 0 {
                     return Err(ParseError::FragmentedIpv6);
                 }
@@ -411,7 +443,7 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                     }
                     is_more_fragments = true;
                 }
-                next_header = frag[0];
+                next_header = frag_next;
                 cursor = next_cursor;
             }
             IPPROTO_ESP | IPPROTO_AH => {
@@ -466,9 +498,12 @@ fn parse_tcp_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseE
     let tcp = ip_pkt
         .get(l4_offset..min_end)
         .ok_or(ParseError::TruncatedL4)?;
+    let [sp0, sp1, dp0, dp1, _, _, _, _, _, _, _, _, off_byte, ..] = *tcp else {
+        return Err(ParseError::TruncatedL4);
+    };
     // RFC 9293 §3.1: حقل Data Offset (أعلى 4 بتّات من البايت 12) بعدد كلمات 32-بت:
     // يجب أن يكون `>= 5` (20 بايت) وألا يتجاوز الطول المتبقي من حزمة L3.
-    let data_offset = usize::from(tcp[12] >> 4);
+    let data_offset = usize::from(off_byte >> 4);
     if data_offset < 5 {
         return Err(ParseError::MalformedL4);
     }
@@ -480,8 +515,8 @@ fn parse_tcp_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseE
     if tcp_hlen > remaining {
         return Err(ParseError::MalformedL4);
     }
-    let src_port = u16::from_be_bytes([tcp[0], tcp[1]]);
-    let dst_port = u16::from_be_bytes([tcp[2], tcp[3]]);
+    let src_port = u16::from_be_bytes([sp0, sp1]);
+    let dst_port = u16::from_be_bytes([dp0, dp1]);
     Ok((src_port, dst_port))
 }
 
@@ -496,10 +531,13 @@ fn parse_udp_ports(
     let udp = ip_pkt
         .get(l4_offset..min_end)
         .ok_or(ParseError::TruncatedL4)?;
+    let [sp0, sp1, dp0, dp1, len0, len1, ..] = *udp else {
+        return Err(ParseError::TruncatedL4);
+    };
     // RFC 768: حقل UDP Length (البايتان 4..6) يعبّر عن طول رزمة UDP الكاملة:
     // - عند عدم وجود شظايا لاحقة (`is_more_fragments == false`): يجب أن يحقّق `UDP_MIN_HLEN <= udp_len <= remaining`.
     // - في الشظية الأولية المتبوعة بشظايا (`MF = 1` / `M = 1`): يجب أن يتجاوز طول الشظية الحالية (`udp_len > remaining`).
-    let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
+    let udp_len = usize::from(u16::from_be_bytes([len0, len1]));
     let remaining = ip_pkt
         .len()
         .checked_sub(l4_offset)
@@ -512,8 +550,8 @@ fn parse_udp_ports(
     if !valid_len {
         return Err(ParseError::MalformedL4);
     }
-    let src_port = u16::from_be_bytes([udp[0], udp[1]]);
-    let dst_port = u16::from_be_bytes([udp[2], udp[3]]);
+    let src_port = u16::from_be_bytes([sp0, sp1]);
+    let dst_port = u16::from_be_bytes([dp0, dp1]);
     Ok((src_port, dst_port))
 }
 

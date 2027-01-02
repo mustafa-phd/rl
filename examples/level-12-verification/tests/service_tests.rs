@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN, ProtocolError};
 use level_12_verification::service::*;
 use std::sync::{Arc, Mutex};

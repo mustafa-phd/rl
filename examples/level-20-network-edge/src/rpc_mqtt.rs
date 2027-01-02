@@ -119,7 +119,7 @@ pub fn decode_proto_field(bytes: &[u8]) -> Result<(ProtoField<'_>, usize), RpcMq
     if field_number == 0 {
         return Err(RpcMqttError::InvalidProtobufField { wire_type });
     }
-    let rest = &bytes[tag_len..];
+    let rest = bytes.get(tag_len..).ok_or(RpcMqttError::InvalidVarint)?;
     match wire_type {
         0 => {
             let (value, val_len) = decode_proto_varint(rest)?;
@@ -139,16 +139,10 @@ pub fn decode_proto_field(bytes: &[u8]) -> Result<(ProtoField<'_>, usize), RpcMq
             let data_end = data_start
                 .checked_add(len_usize)
                 .ok_or(RpcMqttError::InvalidProtobufField { wire_type })?;
-            if data_end > bytes.len() {
-                return Err(RpcMqttError::InvalidProtobufField { wire_type });
-            }
-            Ok((
-                ProtoField::Bytes {
-                    field_number,
-                    data: &bytes[data_start..data_end],
-                },
-                data_end,
-            ))
+            let data = bytes
+                .get(data_start..data_end)
+                .ok_or(RpcMqttError::InvalidProtobufField { wire_type })?;
+            Ok((ProtoField::Bytes { field_number, data }, data_end))
         }
         other => Err(RpcMqttError::InvalidProtobufField { wire_type: other }),
     }

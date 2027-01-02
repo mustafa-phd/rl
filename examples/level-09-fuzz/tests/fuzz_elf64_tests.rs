@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_09_crypto_pqc::binary_vm;
 use level_09_fuzz::binary_vm::*;
 use rl_test_utils::elf64::{

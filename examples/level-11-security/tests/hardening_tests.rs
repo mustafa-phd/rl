@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::hardening::{
     SecretBuffer, SecretMaterial, array_index_mask_nospec, ct_lookup, spectre_safe_get,
     verify_pinned_fingerprint,

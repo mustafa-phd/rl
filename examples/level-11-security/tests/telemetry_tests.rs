@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use level_11_security::telemetry::parse_traceparent;
 
 #[test]

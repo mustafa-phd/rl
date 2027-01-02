@@ -121,15 +121,11 @@ impl NoiseSession<Pinned> {
             return Err(NoiseError::PayloadTooLarge { max: max_plaintext });
         }
         let required = plaintext.len() + AEAD_TAG_LEN;
-        if out.len() < required {
-            return Err(NoiseError::OutputBufferTooSmall {
-                required,
-                provided: out.len(),
-            });
-        }
-        let written = self
-            .transport
-            .write_message(plaintext, &mut out[..required])?;
+        let provided = out.len();
+        let dst = out
+            .get_mut(..required)
+            .ok_or(NoiseError::OutputBufferTooSmall { required, provided })?;
+        let written = self.transport.write_message(plaintext, dst)?;
         Ok(written)
     }
 
@@ -213,16 +209,25 @@ pub fn establish_xx_session_pair()
     let mut scratch = Zeroizing::new([0u8; 1024]);
 
     // الرسالة 1: Initiator -> Responder (e)
-    let len = initiator.write_message(&[], &mut msg[..])?;
-    responder.read_message(&msg[..len], &mut scratch[..])?;
+    let len = initiator.write_message(&[], msg.as_mut_slice())?;
+    let frame = msg
+        .get(..len)
+        .ok_or(NoiseError::MessageTooLarge { max: msg.len() })?;
+    responder.read_message(frame, scratch.as_mut_slice())?;
 
     // الرسالة 2: Responder -> Initiator (e, ee, s, es)
-    let len = responder.write_message(&[], &mut msg[..])?;
-    initiator.read_message(&msg[..len], &mut scratch[..])?;
+    let len = responder.write_message(&[], msg.as_mut_slice())?;
+    let frame = msg
+        .get(..len)
+        .ok_or(NoiseError::MessageTooLarge { max: msg.len() })?;
+    initiator.read_message(frame, scratch.as_mut_slice())?;
 
     // الرسالة 3: Initiator -> Responder (s, se)
-    let len = initiator.write_message(&[], &mut msg[..])?;
-    responder.read_message(&msg[..len], &mut scratch[..])?;
+    let len = initiator.write_message(&[], msg.as_mut_slice())?;
+    let frame = msg
+        .get(..len)
+        .ok_or(NoiseError::MessageTooLarge { max: msg.len() })?;
+    responder.read_message(frame, scratch.as_mut_slice())?;
 
     let initiator_transport = initiator.into_transport_mode()?;
     let responder_transport = responder.into_transport_mode()?;

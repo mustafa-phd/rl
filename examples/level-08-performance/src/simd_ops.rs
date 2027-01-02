@@ -22,7 +22,9 @@ macro_rules! for_each_block_64 {
         }
         if !remainder.is_empty() {
             let mut tail = [0u8; 64];
-            tail[..remainder.len()].copy_from_slice(remainder);
+            if let Some(dst) = tail.get_mut(..remainder.len()) {
+                dst.copy_from_slice(remainder);
+            }
             let $block = &tail;
             let $valid_mask = (1u64 << remainder.len()) - 1;
             let $base = chunks.len() * 64;
@@ -456,6 +458,10 @@ mod arch_x86_64 {
     #[inline]
     pub(crate) fn load_u8x64(src: &[u8; 64]) -> (__m256i, __m256i) {
         let (halves, _) = src.as_chunks::<32>();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "src is &[u8; 64], so as_chunks::<32>() always yields exactly 2 chunks"
+        )]
         (load_u8x32(&halves[0]), load_u8x32(&halves[1]))
     }
 

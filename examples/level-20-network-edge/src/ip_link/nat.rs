@@ -126,14 +126,14 @@ impl NatTable {
         let deadline = pending
             .try_deadline(self.idle_ttl_secs.max(1))
             .map_err(|_| IpLinkError::ClockOverflow)?;
-        let proto_idx = tuple.proto as usize;
         let key = (tuple.src_ip, tuple.src_port);
-        let store = match tuple.proto {
-            TransportProto::Tcp => &self.by_internal_tcp,
-            TransportProto::Udp => &self.by_internal_udp,
+        let [tcp_ports, udp_ports] = &self.ports;
+        let (store, port_pool) = match tuple.proto {
+            TransportProto::Tcp => (&self.by_internal_tcp, tcp_ports),
+            TransportProto::Udp => (&self.by_internal_udp, udp_ports),
         };
         if store.get_live(&key, effective_now).is_none()
-            && !self.ports[proto_idx].has_available()
+            && !port_pool.has_available()
             && !store
                 .earliest_live_expiry()
                 .is_some_and(|exp| exp <= effective_now)
@@ -144,14 +144,11 @@ impl NatTable {
         self.evict_expired(now);
         let expires_at = deadline.as_unix();
 
-        let (ports, by_external, internal) = (
-            &mut self.ports[proto_idx],
-            &mut self.by_external,
-            match tuple.proto {
-                TransportProto::Tcp => &mut self.by_internal_tcp,
-                TransportProto::Udp => &mut self.by_internal_udp,
-            },
-        );
+        let [tcp_ports, udp_ports] = &mut self.ports;
+        let (ports, by_external, internal) = match tuple.proto {
+            TransportProto::Tcp => (tcp_ports, &mut self.by_external, &mut self.by_internal_tcp),
+            TransportProto::Udp => (udp_ports, &mut self.by_external, &mut self.by_internal_udp),
+        };
         let external_port = match internal.entry(key) {
             TtlEntry::Occupied(mut occ) => {
                 if occ.get().expires_at == expires_at {
