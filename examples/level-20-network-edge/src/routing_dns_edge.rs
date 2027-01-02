@@ -8,7 +8,8 @@ use thiserror::Error;
 
 pub use crate::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
 pub use crate::tls_pqc_tunnels::dnssec::{
-    DnssecRrset, DnssecSigningKey, DnssecState, UnverifiedDnssec, VerifiedDnssec,
+    ChildVerifyingKey, DnssecChainVerifyInput, DnssecRrset, DnssecRrsetInput, DnssecSigningKey,
+    DnssecState, DnssecValidityWindow, ParentDsDigest, UnverifiedDnssec, VerifiedDnssec,
     compute_ds_digest, verify_dnssec_chain,
 };
 

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::S3BucketLimits;
 use level_20_network_edge::cloud_primitives::{CloudPrimitivesError, S3BucketStore};
 use level_20_network_edge::ip_link::{
     DhcpLeaseTable, DhcpMode, Icmpv6Message, IpLinkError, parse_icmpv6,
@@ -198,7 +199,15 @@ fn quic_stream_buffer_rejects_oversized_overlapping_frames_atomically() {
 
 #[test]
 fn s3_complete_multipart_cleans_up_slot_on_bucket_capacity_error() {
-    let mut store = S3BucketStore::with_limits("artifacts", true, 1, 2, 4, 4);
+    let mut store = S3BucketStore::with_limits(
+        "artifacts",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(1)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(4)
+            .with_max_parts_per_upload(4),
+    );
     store
         .put_object("existing.bin", b"full".to_vec(), None, false)
         .expect("fill bucket to max_objects=1");

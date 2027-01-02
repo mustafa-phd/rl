@@ -3,6 +3,7 @@
 mod crate_probes;
 mod runner;
 use crate_probes::*;
+pub use runner::CompileErrorInFnSpec;
 use runner::*;
 
 use std::path::{Path, PathBuf};
@@ -549,39 +550,36 @@ impl DrillSuite {
     }
 
     /// مساعد لاختبارات الكناري المربوطة بنطاق دالة محدّدة عبر `--error-format=json` لمنع التحايل بدالة طُعم.
-    #[allow(clippy::too_many_arguments)]
     pub fn compile_expect_error_in_fn(
         out: &Path,
-        name: &str,
-        src: &str,
-        args: &[&str],
-        target_fn: &str,
-        code: &str,
-        sym: &str,
-        ok_msg: &str,
+        spec: CompileErrorInFnSpec<'_>,
     ) -> Result<(), String> {
-        let parsed = ParsedSource::parse(src)?;
-        let body = parsed.unique_fn_body(name, target_fn)?;
+        let parsed = ParsedSource::parse(spec.src)?;
+        let body = parsed.unique_fn_body(spec.name, spec.target_fn)?;
         let start = body.sig().map_or_else(
             || body.block().brace_token.span.open().start().line,
             |s| syn::spanned::Spanned::span(s).start().line,
         );
         let end = body.block().brace_token.span.close().end().line;
         let mut flags = vec!["--edition=2024", "-Dwarnings", "--error-format=json"];
-        flags.extend_from_slice(args);
-        let c = invoke_rustc(out, name, src, &flags)?;
+        flags.extend_from_slice(spec.args);
+        let c = invoke_rustc(out, spec.name, spec.src, &flags)?;
         if c.status.success() {
-            return Err(ok_msg.to_string());
+            return Err(spec.ok_msg.to_string());
         }
         let stderr = String::from_utf8_lossy(&c.stderr);
-        let code = code.trim_start_matches("error[").trim_end_matches(']');
-        let (cn, fn_need) = (format!("\"code\":\"{code}\""), format!("{name}.rs\""));
-        let ok = stderr
-            .lines()
-            .any(|l| l.contains(&cn) && l.contains(sym) && json_span_in(l, &fn_need, start, end));
+        let code = spec.code.trim_start_matches("error[").trim_end_matches(']');
+        let (cn, fn_need) = (
+            format!("\"code\":\"{code}\""),
+            format!("{}.rs\"", spec.name),
+        );
+        let ok = stderr.lines().any(|l| {
+            l.contains(&cn) && l.contains(spec.sym) && json_span_in(l, &fn_need, start, end)
+        });
         if !ok {
             return Err(format!(
-                "فشل اختبار الكناري المربوط بالدالة `{target_fn}` (الأسطر {start}..={end}): لم يُصدر المترجم `{code}` لـ `{sym}` داخل نطاق `{target_fn}`.\n{stderr}"
+                "فشل اختبار الكناري المربوط بالدالة `{}` (الأسطر {start}..={end}): لم يُصدر المترجم `{code}` لـ `{}` داخل نطاق `{}`.\n{stderr}",
+                spec.target_fn, spec.sym, spec.target_fn
             ));
         }
         Ok(())

@@ -6,6 +6,8 @@
 //! ويستدعي `check_safety_comments_for_unsafe_blocks` تلقائيًا عند تفعيل أي قاعدة `unsafe`.
 
 mod builders;
+#[cfg(feature = "taint")]
+pub use builders::TaintedCtRuleInput;
 pub use builders::assert_guard_rejects_bypasses;
 mod bypasses;
 pub use bypasses::{

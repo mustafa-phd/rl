@@ -1,3 +1,4 @@
+use ex_guard_kit::CompileErrorInFnSpec;
 #[allow(unused_imports)]
 use ex_guard_kit::{
     DrillContract, DrillSuite, ParsedBlock, ParsedSource, VerifierAuditKind,
@@ -451,13 +452,15 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
 "#;
     let decoy_err = DrillSuite::compile_expect_error_in_fn(
         scratch.path(),
-        "decoy_case",
-        decoy_src,
-        &["--crate-type=lib"],
-        "evaluate_mutation_policy",
-        "E0004",
-        "__ExhaustivenessCanary",
-        "unexpected success",
+        CompileErrorInFnSpec {
+            name: "decoy_case",
+            src: decoy_src,
+            args: &["--crate-type=lib"],
+            target_fn: "evaluate_mutation_policy",
+            code: "E0004",
+            sym: "__ExhaustivenessCanary",
+            ok_msg: "unexpected success",
+        },
     );
     assert!(
         decoy_err.is_err(),
@@ -475,13 +478,15 @@ pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
 "#;
     let valid_res = DrillSuite::compile_expect_error_in_fn(
         scratch.path(),
-        "valid_case",
-        valid_src,
-        &["--crate-type=lib"],
-        "evaluate_mutation_policy",
-        "E0004",
-        "__ExhaustivenessCanary",
-        "unexpected success",
+        CompileErrorInFnSpec {
+            name: "valid_case",
+            src: valid_src,
+            args: &["--crate-type=lib"],
+            target_fn: "evaluate_mutation_policy",
+            code: "E0004",
+            sym: "__ExhaustivenessCanary",
+            ok_msg: "unexpected success",
+        },
     );
     assert!(
         valid_res.is_ok(),

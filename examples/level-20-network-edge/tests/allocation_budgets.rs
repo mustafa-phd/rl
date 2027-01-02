@@ -1,9 +1,17 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, PresignedS3WireParts,
+    SigV4Scope, SigV4ValidityWindow,
+};
 use level_20_network_edge::ip_link::{
     IcmpMessage, Icmpv6Message, Ipv4Cidr, Ipv4Class, Ipv6Cidr, Ipv6Class, classify_ipv4,
     classify_ipv6, parse_icmpv4, parse_icmpv6,
 };
+use level_20_network_edge::routing_dns_edge::{
+    ChildVerifyingKey, DnssecChainVerifyInput, DnssecValidityWindow, ParentDsDigest,
+};
+use level_20_network_edge::zero_trust_security::AccessAssertionInput;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 rl_alloc_counter::allocation_budget_suite! {
@@ -150,15 +158,15 @@ fn check_pre_auth_reject_paths() {
         mtls_cert_valid: true,
         cert_sha256: [0x11u8; 32],
     };
-    let assertion = verifier.issue(
-        "eng-42",
-        "viewer",
-        "prod-admin",
-        100,
-        200,
-        [0x01; 16],
-        healthy,
-    );
+    let assertion = verifier.issue(AccessAssertionInput {
+        principal: "eng-42",
+        role: "viewer",
+        audience: "prod-admin",
+        nbf: 100,
+        expires_at: 200,
+        jti: [0x01; 16],
+        posture: healthy,
+    });
     let denied = ALLOC.assert_zero_allocs("evaluate_zero_trust_access(role_denied)", || {
         evaluate_zero_trust_access(
             &mut verifier,
@@ -232,17 +240,19 @@ fn check_expanded_routing_and_dns_budgets() {
         sk.sign_rrset("EXAMPLE.COM", 1, 1000, 2000, &rdata)
     });
     let verified = ALLOC.assert_zero_allocs("verify_dnssec_chain", || {
-        verify_dnssec_chain(
-            "EXAMPLE.COM",
-            &ds,
-            &vk_bytes,
-            1,
-            1000,
-            2000,
-            1500,
-            &rdata,
-            &sig,
-        )
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "EXAMPLE.COM",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk_bytes),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 1000,
+                expiration: 2000,
+            },
+            now_secs: 1500,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &sig,
+        })
     });
     assert!(verified.is_ok());
 
@@ -454,12 +464,28 @@ fn check_waf_zt_and_cloud_budgets() {
         mtls_cert_valid: true,
         cert_sha256: [0x11u8; 32],
     };
-    let warmup = verifier.issue("eng-0", "sre", "prod-admin", 100, 200, [0x01; 16], healthy);
+    let warmup = verifier.issue(AccessAssertionInput {
+        principal: "eng-0",
+        role: "sre",
+        audience: "prod-admin",
+        nbf: 100,
+        expires_at: 200,
+        jti: [0x01; 16],
+        posture: healthy,
+    });
     assert!(
         evaluate_zero_trust_access(&mut verifier, &warmup, healthy, "prod-admin", &["sre"], 150)
             .is_ok()
     );
-    let assertion = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x02; 16], healthy);
+    let assertion = verifier.issue(AccessAssertionInput {
+        principal: "eng-42",
+        role: "sre",
+        audience: "prod-admin",
+        nbf: 100,
+        expires_at: 200,
+        jti: [0x02; 16],
+        posture: healthy,
+    });
     let token = ALLOC.assert_zero_allocs("evaluate_zero_trust_access(allow)", || {
         evaluate_zero_trust_access(
             &mut verifier,
@@ -489,28 +515,42 @@ fn check_waf_zt_and_cloud_budgets() {
     let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
     let valid_s3 = sign_presigned_s3_request(
         &signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        &["host"],
-        1_000,
-        1_600,
+        PresignedS3SignInput {
+            scope: SigV4Scope {
+                date_scope: "20261227",
+                region: "eu-central-1",
+            },
+            target: PresignedS3Target {
+                method: "GET",
+                bucket: "edge-artifacts",
+                key: "releases/v1.bin",
+                content_sha256: "UNSIGNED-PAYLOAD",
+            },
+            signed_headers: &["host"],
+            validity: SigV4ValidityWindow {
+                issued_at: 1_000,
+                expires_at: 1_600,
+            },
+        },
     )
     .expect("valid presigned request");
     let verify_s3 = |req: &PresignedS3Request| {
         verify_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
             req,
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            1_200,
+            PresignedS3VerifyInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1",
+                },
+                target: PresignedS3Target {
+                    method: "GET",
+                    bucket: "edge-artifacts",
+                    key: "releases/v1.bin",
+                    content_sha256: "UNSIGNED-PAYLOAD",
+                },
+                now: 1_200,
+            },
         )
         .map(|env| env.authorized_key() == "releases/v1.bin")
     };
@@ -518,69 +558,25 @@ fn check_waf_zt_and_cloud_budgets() {
         verify_s3(&valid_s3)
     });
     assert_eq!(ok_s3, Ok(true));
-    let forged_s3 = PresignedS3Request::from_wire_parts(
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        "host",
-        1_000,
-        1_600,
-        [0xFFu8; 32],
-    );
+    let forged_s3 = PresignedS3Request::from_wire_parts(PresignedS3WireParts {
+        target: PresignedS3Target {
+            method: "GET",
+            bucket: "edge-artifacts",
+            key: "releases/v1.bin",
+            content_sha256: "UNSIGNED-PAYLOAD",
+        },
+        signed_headers: "host",
+        validity: SigV4ValidityWindow {
+            issued_at: 1_000,
+            expires_at: 1_600,
+        },
+        signature: [0xFFu8; 32],
+    });
     let err_s3 = ALLOC.assert_zero_allocs("verify_presigned_s3_request(invalid)", || {
         verify_s3(&forged_s3)
     });
     assert_eq!(err_s3, Err(CloudPrimitivesError::InvalidPresignedSignature));
 
     // parse_xmlrpc_bounded: zero allocs on early and late reject paths, bounded on clean call
-    check_xmlrpc_budgets();
-}
-
-fn check_xmlrpc_budgets() {
-    use level_20_network_edge::rpc_mqtt::{RpcMqttError, parse_xmlrpc_bounded};
-    assert_eq!(
-        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(too_large)", || {
-            parse_xmlrpc_bounded("<methodCall><methodName>x</methodName></methodCall>", 16)
-        }),
-        Err(RpcMqttError::XmlTooLarge { max_bytes: 16 })
-    );
-    assert_eq!(
-        ALLOC.assert_zero_allocs("parse_xmlrpc_bounded(xxe_doctype)", || {
-            parse_xmlrpc_bounded("<!DOCTYPE foo><methodCall/>", 256)
-        }),
-        Err(RpcMqttError::XxeOrDtdForbidden)
-    );
-    for (label, xml) in [
-        ("comment", "<!-- comment --><methodCall/>"),
-        (
-            "missing_closing_tag",
-            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params>",
-        ),
-        (
-            "invalid_int",
-            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param><param><value><int>abc</int></value></param></params></methodCall>",
-        ),
-        (
-            "invalid_boolean",
-            "<methodCall><methodName>edge.ping</methodName><params><param><value><boolean>2</boolean></value></param></params></methodCall>",
-        ),
-        (
-            "trailing_tokens",
-            "<methodCall><methodName>edge.ping</methodName><params><param><value><string>ok</string></value></param></params></methodCall><extra/>",
-        ),
-    ] {
-        assert!(matches!(
-            ALLOC.assert_zero_allocs(label, || parse_xmlrpc_bounded(xml, 512)),
-            Err(RpcMqttError::MalformedXmlRpc { .. })
-        ));
-    }
-    let (xml_ok, xml_allocs) = ALLOC.measure_stats(|| {
-        parse_xmlrpc_bounded(
-            "<methodCall><methodName>edge.ping</methodName></methodCall>",
-            256,
-        )
-    });
-    assert_eq!(xml_ok.unwrap().method_name, "edge.ping");
-    assert!(xml_allocs.allocs <= 1, "allocs={}", xml_allocs.allocs);
+    extra::check_xmlrpc_budgets();
 }

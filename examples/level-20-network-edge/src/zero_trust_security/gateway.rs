@@ -254,17 +254,17 @@ pub(super) mod access {
     ///
     /// ```compile_fail,E0599
     /// use level_20_network_edge::zero_trust_security::{
-    ///     DevicePosture, ZeroTrustAccessToken, ZeroTrustVerifier,
+    ///     AccessAssertionInput, DevicePosture, ZeroTrustAccessToken, ZeroTrustVerifier,
     /// };
     ///
     /// let verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     /// let posture = DevicePosture {
-    ///     disk_encrypted: true,
-    ///     os_patch_current: true,
-    ///     mtls_cert_valid: true,
-    ///     cert_sha256: [0x11u8; 32],
+    ///     disk_encrypted: true, os_patch_current: true, mtls_cert_valid: true, cert_sha256: [0x11u8; 32],
     /// };
-    /// let req = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x22u8; 16], posture);
+    /// let req = verifier.issue(AccessAssertionInput {
+    ///     principal: "eng-42", role: "sre", audience: "prod-admin",
+    ///     nbf: 100, expires_at: 200, jti: [0x22u8; 16], posture,
+    /// });
     /// let unauth = ZeroTrustAccessToken::from_unverified(&req);
     /// // ❌ لا يُترجم: لا يمكن قراءة principal() قبل اجتياز التحقق إلى VerifiedAccess
     /// let _ = unauth.principal();
@@ -272,17 +272,17 @@ pub(super) mod access {
     ///
     /// ```compile_fail,E0382
     /// use level_20_network_edge::zero_trust_security::{
-    ///     DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access,
+    ///     AccessAssertionInput, DevicePosture, ZeroTrustVerifier, evaluate_zero_trust_access,
     /// };
     ///
     /// let mut verifier = ZeroTrustVerifier::new([0x5Au8; 32]);
     /// let posture = DevicePosture {
-    ///     disk_encrypted: true,
-    ///     os_patch_current: true,
-    ///     mtls_cert_valid: true,
-    ///     cert_sha256: [0x11u8; 32],
+    ///     disk_encrypted: true, os_patch_current: true, mtls_cert_valid: true, cert_sha256: [0x11u8; 32],
     /// };
-    /// let req = verifier.issue("eng-42", "sre", "prod-admin", 100, 200, [0x22u8; 16], posture);
+    /// let req = verifier.issue(AccessAssertionInput {
+    ///     principal: "eng-42", role: "sre", audience: "prod-admin",
+    ///     nbf: 100, expires_at: 200, jti: [0x22u8; 16], posture,
+    /// });
     /// let verified =
     ///     evaluate_zero_trust_access(&mut verifier, &req, posture, "prod-admin", &["sre"], 150)
     ///         .unwrap();
@@ -357,6 +357,25 @@ pub(super) mod access {
         }
     }
 
+    /// مطالبات تأكيد وصول الثقة الصفرية المقترضة بحقول مسمّاة تمنع خلط السلاسل أو الأزمان.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AccessAssertionInput<'a> {
+        pub principal: &'a str,
+        pub role: &'a str,
+        pub audience: &'a str,
+        pub nbf: u64,
+        pub expires_at: u64,
+        pub jti: [u8; 16],
+        pub posture: DevicePosture,
+    }
+
+    /// أجزاء سلكية لبناء [`SignedAccessRequest`] بحقول مسمّاة مع التوقيع الخام.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct SignedAccessWireParts<'a> {
+        pub claims: AccessAssertionInput<'a>,
+        pub signature: [u8; 32],
+    }
+
     /// مدقّق ومُصدِر تأكيدات وصول الثقة الصفرية عبر `DomainHmacVerifier` مع سجل منع إعادة تشغيل `jti`.
     #[derive(Debug)]
     pub struct ZeroTrustVerifier {
@@ -398,25 +417,15 @@ pub(super) mod access {
             ])
         }
 
-        #[allow(clippy::too_many_arguments)]
-        pub fn issue(
-            &self,
-            principal: &str,
-            role: &str,
-            audience: &str,
-            nbf: u64,
-            expires_at: u64,
-            jti: [u8; 16],
-            posture: DevicePosture,
-        ) -> SignedAccessRequest {
+        pub fn issue(&self, input: AccessAssertionInput<'_>) -> SignedAccessRequest {
             let mut req = SignedAccessRequest {
-                principal: principal.to_string(),
-                role: role.to_string(),
-                audience: audience.to_string(),
-                nbf,
-                expires_at,
-                jti,
-                posture,
+                principal: input.principal.to_string(),
+                role: input.role.to_string(),
+                audience: input.audience.to_string(),
+                nbf: input.nbf,
+                expires_at: input.expires_at,
+                jti: input.jti,
+                posture: input.posture,
                 signature: CtDigest32::new([0u8; 32]),
             };
             req.signature = self.compute_request_tag(&req);
@@ -447,26 +456,16 @@ pub(super) mod access {
     }
 
     impl SignedAccessRequest {
-        #[allow(clippy::too_many_arguments)]
-        pub fn from_wire_parts(
-            principal: impl Into<String>,
-            role: impl Into<String>,
-            audience: impl Into<String>,
-            nbf: u64,
-            expires_at: u64,
-            jti: [u8; 16],
-            posture: DevicePosture,
-            signature: [u8; 32],
-        ) -> Self {
+        pub fn from_wire_parts(parts: SignedAccessWireParts<'_>) -> Self {
             Self {
-                principal: principal.into(),
-                role: role.into(),
-                audience: audience.into(),
-                nbf,
-                expires_at,
-                jti,
-                posture,
-                signature: CtDigest32::new(signature),
+                principal: parts.claims.principal.to_owned(),
+                role: parts.claims.role.to_owned(),
+                audience: parts.claims.audience.to_owned(),
+                nbf: parts.claims.nbf,
+                expires_at: parts.claims.expires_at,
+                jti: parts.claims.jti,
+                posture: parts.claims.posture,
+                signature: CtDigest32::new(parts.signature),
             }
         }
 
@@ -504,18 +503,11 @@ pub(super) mod access {
     }
 
     /// يُصدر تأكيد وصول قصير العمر موقّعًا بـ `HMAC-SHA256` عبر [`ZeroTrustVerifier`].
-    #[allow(clippy::too_many_arguments)]
     pub fn issue_access_assertion(
         verifier: &ZeroTrustVerifier,
-        principal: &str,
-        role: &str,
-        audience: &str,
-        nbf: u64,
-        expires_at: u64,
-        jti: [u8; 16],
-        posture: DevicePosture,
+        input: AccessAssertionInput<'_>,
     ) -> SignedAccessRequest {
-        verifier.issue(principal, role, audience, nbf, expires_at, jti, posture)
+        verifier.issue(input)
     }
 
     /// يتحقق في كل طلب من: التوقيع التشفيري أولًا، ثم `nbf <= now < expires_at`، ثم تطابق وصحة `DevicePosture`

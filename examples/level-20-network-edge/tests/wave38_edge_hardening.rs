@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, SigV4Scope, SigV4ValidityWindow,
+};
 use level_20_network_edge::http_edge::{BackendNode, HttpEdgeError, L7LoadBalancer};
 use level_20_network_edge::ip_link::{FiveTuple, Ipv4Cidr, MacAddr, NeighborCache, TransportProto};
 use level_20_network_edge::routing_dns_edge::{
@@ -358,15 +361,23 @@ fn sigv4_rejects_pre_trim_crlf_headers_in_stack_and_heap_paths() {
         assert_eq!(
             sign_presigned_s3_request(
                 &signer,
-                "20261227",
-                "eu-central-1",
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                &[bad_header],
-                1_000,
-                1_600,
+                PresignedS3SignInput {
+                    scope: SigV4Scope {
+                        date_scope: "20261227",
+                        region: "eu-central-1"
+                    },
+                    target: PresignedS3Target {
+                        method: "GET",
+                        bucket: "edge-artifacts",
+                        key: "releases/v1.bin",
+                        content_sha256: "UNSIGNED-PAYLOAD"
+                    },
+                    signed_headers: &[bad_header],
+                    validity: SigV4ValidityWindow {
+                        issued_at: 1_000,
+                        expires_at: 1_600
+                    }
+                }
             ),
             Err(CloudPrimitivesError::InvalidSigV4Input),
             "stack sign must reject {bad_header:?}"
@@ -379,15 +390,23 @@ fn sigv4_rejects_pre_trim_crlf_headers_in_stack_and_heap_paths() {
         assert_eq!(
             sign_presigned_s3_request(
                 &signer,
-                "20261227",
-                "eu-central-1",
-                "GET",
-                "edge-artifacts",
-                "releases/v1.bin",
-                "UNSIGNED-PAYLOAD",
-                &heap_headers,
-                1_000,
-                1_600,
+                PresignedS3SignInput {
+                    scope: SigV4Scope {
+                        date_scope: "20261227",
+                        region: "eu-central-1"
+                    },
+                    target: PresignedS3Target {
+                        method: "GET",
+                        bucket: "edge-artifacts",
+                        key: "releases/v1.bin",
+                        content_sha256: "UNSIGNED-PAYLOAD"
+                    },
+                    signed_headers: &heap_headers,
+                    validity: SigV4ValidityWindow {
+                        issued_at: 1_000,
+                        expires_at: 1_600
+                    }
+                }
             ),
             Err(CloudPrimitivesError::InvalidSigV4Input),
             "heap sign must reject {bad_header:?}"

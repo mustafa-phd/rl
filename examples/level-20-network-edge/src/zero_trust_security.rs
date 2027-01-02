@@ -308,8 +308,9 @@ pub use waf::{WafMatchedRules, WafVerdict, canonicalize_waf_input, inspect_waf_r
 
 mod gateway;
 pub use gateway::access::{
-    AccessAuthState, DevicePosture, SignedAccessRequest, UnauthenticatedAccess, VerifiedAccess,
-    ZeroTrustAccessToken, ZeroTrustVerifier, evaluate_zero_trust_access, issue_access_assertion,
+    AccessAssertionInput, AccessAuthState, DevicePosture, SignedAccessRequest,
+    SignedAccessWireParts, UnauthenticatedAccess, VerifiedAccess, ZeroTrustAccessToken,
+    ZeroTrustVerifier, evaluate_zero_trust_access, issue_access_assertion,
 };
 pub use gateway::{
     AuditSink, BoundedRingAuditSink, DomainCategory, GatewayAuditRecord, OutboundGateway,

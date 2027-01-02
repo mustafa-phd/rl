@@ -397,6 +397,7 @@ println!("slight_skew={slight_skew} past_grace={past_grace} inverted={inverted}"
 - [`examples/level-20-network-edge/src/zero_trust_security.rs`](../examples/level-20-network-edge/src/zero_trust_security.rs) — الجدار الناري ذو الحالة عبر `FirewallRule` و`FirewallAction` و`TrafficDirection` و`ConntrackEntry` و`ConntrackState` و`PacketMeta` و`AccessDenyReason`، مع قرار التصفية `WafVerdict` في [`examples/level-20-network-edge/src/zero_trust_security/waf.rs`](../examples/level-20-network-edge/src/zero_trust_security/waf.rs).
 - [`examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs`](../examples/level-20-network-edge/src/zero_trust_security/tcp_fsm.rs) — آلة حالة المصافحة الثلاثية الصارمة وعلامة حالتها `TcpStateMarker`.
 - [`examples/level-20-network-edge/src/zero_trust_security/gateway.rs`](../examples/level-20-network-edge/src/zero_trust_security/gateway.rs) — بوابة الخروج الآمنة والتحقق عبر `GatewayAuditRecord` و`AuditSink` و`DomainCategory` و`DevicePosture` و`SignedAccessRequest` و`ZeroTrustVerifier` وسمة الحالة `AccessAuthState` مع `UnauthenticatedAccess`.
+  - تُمرَّر مدخلات الإصدار والشبكة عبر الهيكلين المقترضين `AccessAssertionInput` و`SignedAccessWireParts` بحقول مسمّاة وبصفر تخصيص إضافي.
 - [`examples/ttl-store/src/replay.rs`](../examples/ttl-store/src/replay.rs) — مخزن منع إعادة التشغيل الرتيب (`MonotonicReplayStore`) الذي يحمي تذاكر الجلسات ومعرّفات الرموز من هجمات تراجع ساعة النظام عبر علامة مائية رتيبة (`MonotonicWatermark`).
 
 ---

@@ -5,6 +5,7 @@ use level_20_network_edge::ip_link::{
 };
 use level_20_network_edge::routing_dns_edge::{CacheDirectives, EdgeCache};
 use level_20_network_edge::tls_pqc_tunnels::WireGuardCryptokeyRouter;
+use level_20_network_edge::transport::QuicConnectionLimits;
 use level_20_network_edge::transport::{QuicConnection, SynCookieEngine, TransportError};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -72,7 +73,18 @@ fn neighbor_edge_cache_and_quic_enforce_capacity_bounds_under_flood() {
 
     // 3) QuicConnection bounds streams, per-stream/total bytes, and 0-RTT nonces
     let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
-    let mut quic = QuicConnection::with_limits([1; 8], client, [0x77; 32], false, 2, 16, 32, 20, 2);
+    let mut quic = QuicConnection::with_limits(
+        [1; 8],
+        client,
+        [0x77; 32],
+        false,
+        QuicConnectionLimits::default()
+            .with_max_streams(2)
+            .with_max_stream_pending_bytes(16)
+            .with_max_stream_delivered_bytes(32)
+            .with_max_total_pending_bytes(20)
+            .with_max_zero_rtt_nonces(2),
+    );
     quic.push_stream_frame(0, 4, b"12345678").unwrap();
     quic.push_stream_frame(4, 4, b"12345678").unwrap();
     assert_eq!(

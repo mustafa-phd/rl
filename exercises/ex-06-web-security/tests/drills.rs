@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use ex_guard_kit::CompileErrorInFnSpec;
 mod drill_drivers;
 mod drills_self_checks;
 
@@ -146,13 +147,15 @@ fn verify_drill_04(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
     let canary_src = inject_fetch_site_canary(&raw_src)?;
     DrillSuite::compile_expect_error_in_fn(
         out_dir,
-        "drill_04_pass2_canary",
-        &canary_src,
-        &["--crate-type", "lib", "-F", "unsafe_code"],
-        "evaluate_mutation_policy",
-        "E0004",
-        "__ExhaustivenessCanary",
-        "انتهاك التغطية الشاملة (فشل اختبار الكناري E0004): قبلت `evaluate_mutation_policy` المتغير الاصطناعي `FetchSite::__ExhaustivenessCanary`، ما يثبت وجود ذراع شاملة (`_`) أو ربط عام أو `matches!`. طابق كل حالات `FetchSite` صراحةً.",
+        CompileErrorInFnSpec {
+            name: "drill_04_pass2_canary",
+            src: &canary_src,
+            args: &["--crate-type", "lib", "-F", "unsafe_code"],
+            target_fn: "evaluate_mutation_policy",
+            code: "E0004",
+            sym: "__ExhaustivenessCanary",
+            ok_msg: "انتهاك التغطية الشاملة (فشل اختبار الكناري E0004): قبلت `evaluate_mutation_policy` المتغير الاصطناعي `FetchSite::__ExhaustivenessCanary`، ما يثبت وجود ذراع شاملة (`_`) أو ربط عام أو `matches!`. طابق كل حالات `FetchSite` صراحةً.",
+        },
     )
 }
 

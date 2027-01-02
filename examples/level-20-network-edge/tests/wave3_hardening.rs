@@ -4,8 +4,13 @@ use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, EdgeQueue, PresignedS3Request, S3BucketStore, SigV4Signer,
     sign_presigned_s3_request, verify_presigned_s3_request,
 };
+use level_20_network_edge::cloud_primitives::{
+    PresignedS3SignInput, PresignedS3Target, PresignedS3VerifyInput, PresignedS3WireParts,
+    S3BucketLimits, SigV4Scope, SigV4ValidityWindow,
+};
 use level_20_network_edge::ip_link::{FiveTuple, Ipv4Cidr, TransportProto};
 use level_20_network_edge::rpc_mqtt::{MqttQos, MqttQosTracker, RpcMqttError};
+use level_20_network_edge::zero_trust_security::AccessAssertionInput;
 use level_20_network_edge::zero_trust_security::{
     AuditSink, BoundedRingAuditSink, DevicePosture, DomainCategory, FirewallAction, FirewallRule,
     GatewayAuditRecord, OutboundGateway, PacketMeta, StatefulFirewall, TrafficDirection,
@@ -24,16 +29,24 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
         cert_sha256: [0x11u8; 32],
     };
     let big_principal = "a".repeat(65_536);
-    let a1 = verifier.issue(&big_principal, "r", "aud", 100, 500, [1; 16], posture);
-    let a2 = verifier.issue(
-        "",
-        &format!("{big_principal}r"),
-        "aud",
-        100,
-        500,
-        [1; 16],
+    let a1 = verifier.issue(AccessAssertionInput {
+        principal: &big_principal,
+        role: "r",
+        audience: "aud",
+        nbf: 100,
+        expires_at: 500,
+        jti: [1; 16],
         posture,
-    );
+    });
+    let a2 = verifier.issue(AccessAssertionInput {
+        principal: "",
+        role: &format!("{big_principal}r"),
+        audience: "aud",
+        nbf: 100,
+        expires_at: 500,
+        jti: [1; 16],
+        posture,
+    });
     assert_ne!(a1.signature_bytes(), a2.signature_bytes());
     let dbg_a1 = format!("{a1:?}");
     assert!(
@@ -45,30 +58,46 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
     assert_eq!(
         sign_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
-            "GET",
-            "b",
-            "a\nb",
-            "UNSIGNED-PAYLOAD",
-            &["host"],
-            0,
-            100,
+            PresignedS3SignInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1"
+                },
+                target: PresignedS3Target {
+                    method: "GET",
+                    bucket: "b",
+                    key: "a\nb",
+                    content_sha256: "UNSIGNED-PAYLOAD"
+                },
+                signed_headers: &["host"],
+                validity: SigV4ValidityWindow {
+                    issued_at: 0,
+                    expires_at: 100
+                }
+            }
         ),
         Err(CloudPrimitivesError::InvalidSigV4Input)
     );
     assert_eq!(
         sign_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
-            "GET\r",
-            "b",
-            "k",
-            "UNSIGNED-PAYLOAD",
-            &["host"],
-            0,
-            100,
+            PresignedS3SignInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1"
+                },
+                target: PresignedS3Target {
+                    method: "GET\r",
+                    bucket: "b",
+                    key: "k",
+                    content_sha256: "UNSIGNED-PAYLOAD"
+                },
+                signed_headers: &["host"],
+                validity: SigV4ValidityWindow {
+                    issued_at: 0,
+                    expires_at: 100
+                }
+            }
         ),
         Err(CloudPrimitivesError::InvalidSigV4Input)
     );
@@ -76,40 +105,58 @@ fn framing_sigv4_crlf_mac_first_and_redacted_debug_are_enforced() {
     // 3) MAC-first verification: tampered expired request MUST fail with InvalidPresignedSignature
     let valid = sign_presigned_s3_request(
         &signer,
-        "20261227",
-        "eu-central-1",
-        "GET",
-        "edge-artifacts",
-        "releases/v1.bin",
-        "UNSIGNED-PAYLOAD",
-        &["host"],
-        0,
-        100,
+        PresignedS3SignInput {
+            scope: SigV4Scope {
+                date_scope: "20261227",
+                region: "eu-central-1",
+            },
+            target: PresignedS3Target {
+                method: "GET",
+                bucket: "edge-artifacts",
+                key: "releases/v1.bin",
+                content_sha256: "UNSIGNED-PAYLOAD",
+            },
+            signed_headers: &["host"],
+            validity: SigV4ValidityWindow {
+                issued_at: 0,
+                expires_at: 100,
+            },
+        },
     )
     .unwrap();
     let mut bad_sig = *valid.signature_bytes();
     bad_sig[0] ^= 0x01;
-    let tampered_expired = PresignedS3Request::from_wire_parts(
-        valid.method(),
-        valid.bucket(),
-        valid.key(),
-        valid.content_sha256(),
-        valid.signed_headers(),
-        valid.issued_at(),
-        valid.expires_at(),
-        bad_sig,
-    );
+    let tampered_expired = PresignedS3Request::from_wire_parts(PresignedS3WireParts {
+        target: PresignedS3Target {
+            method: valid.method(),
+            bucket: valid.bucket(),
+            key: valid.key(),
+            content_sha256: valid.content_sha256(),
+        },
+        signed_headers: valid.signed_headers(),
+        validity: SigV4ValidityWindow {
+            issued_at: valid.issued_at(),
+            expires_at: valid.expires_at(),
+        },
+        signature: bad_sig,
+    });
     assert_eq!(
         verify_presigned_s3_request(
             &signer,
-            "20261227",
-            "eu-central-1",
             &tampered_expired,
-            "GET",
-            "edge-artifacts",
-            "releases/v1.bin",
-            "UNSIGNED-PAYLOAD",
-            999,
+            PresignedS3VerifyInput {
+                scope: SigV4Scope {
+                    date_scope: "20261227",
+                    region: "eu-central-1"
+                },
+                target: PresignedS3Target {
+                    method: "GET",
+                    bucket: "edge-artifacts",
+                    key: "releases/v1.bin",
+                    content_sha256: "UNSIGNED-PAYLOAD"
+                },
+                now: 999
+            }
         ),
         Err(CloudPrimitivesError::InvalidPresignedSignature)
     );
@@ -176,7 +223,15 @@ fn firewall_mqtt_queue_s3_and_audit_sink_enforce_bounds_under_flood() {
     assert_eq!(q.dlq().len(), 2);
 
     // 4) S3BucketStore bounds objects and multipart uploads (and RAII Drop frees slots)
-    let mut s3 = S3BucketStore::with_limits("b", true, 2, 2, 2, 2);
+    let mut s3 = S3BucketStore::with_limits(
+        "b",
+        true,
+        S3BucketLimits::default()
+            .with_max_objects(2)
+            .with_max_versions_per_key(2)
+            .with_max_multipart_uploads(2)
+            .with_max_parts_per_upload(2),
+    );
     s3.put_object("a", b"1".to_vec(), None, false).unwrap();
     s3.put_object("b", b"2".to_vec(), None, false).unwrap();
     assert_eq!(

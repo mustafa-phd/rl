@@ -1,12 +1,7 @@
 //! عمليات تخزين الكائنات والرفع متعدد الأجزاء المحمي بحارس `RAII` (`MultipartUploadGuard`)
 //! وأرقام أجزاء غير صفرية (`NonZeroU16`) تمنع تسرب فتحات الرفع والتحقق الصفري وقت التشغيل.
 
-use super::{
-    CloudPrimitivesError, DEFAULT_S3_MAX_MULTIPART, DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES,
-    DEFAULT_S3_MAX_OBJECT_BYTES, DEFAULT_S3_MAX_OBJECTS, DEFAULT_S3_MAX_PART_BYTES,
-    DEFAULT_S3_MAX_PARTS, DEFAULT_S3_MAX_TOTAL_BYTES, DEFAULT_S3_MAX_VERSIONS, InlineBucketName,
-    sha256_hex_bytes,
-};
+use super::{CloudPrimitivesError, InlineBucketName, sha256_hex_bytes};
 use secret_primitives::constant_time_eq;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
@@ -59,6 +54,8 @@ struct MultipartUpload {
     total_bytes: usize,
 }
 
+pub use super::s3_limits::S3BucketLimits;
+
 /// مخزن كائنات `S3` محدود السعة عبر `BoundedTtlStore` مع سقوف بايتات لكل كائن وإجمالي الدلو والرفع المتعدد الأجزاء.
 #[derive(Debug, Clone)]
 pub struct S3BucketStore {
@@ -82,86 +79,30 @@ impl S3BucketStore {
         Self::with_limits(
             bucket_name,
             public_access_blocked,
-            DEFAULT_S3_MAX_OBJECTS,
-            DEFAULT_S3_MAX_VERSIONS,
-            DEFAULT_S3_MAX_MULTIPART,
-            DEFAULT_S3_MAX_PARTS,
+            S3BucketLimits::default(),
         )
     }
 
     pub fn with_limits(
         bucket_name: &str,
         public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-    ) -> Self {
-        Self::with_byte_limits(
-            bucket_name,
-            public_access_blocked,
-            max_objects,
-            max_versions_per_key,
-            max_multipart_uploads,
-            max_parts_per_upload,
-            DEFAULT_S3_MAX_PART_BYTES,
-            DEFAULT_S3_MAX_MULTIPART_TOTAL_BYTES,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_byte_limits(
-        bucket_name: &str,
-        public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-        max_part_bytes: usize,
-        max_multipart_total_bytes: usize,
-    ) -> Self {
-        Self::with_object_byte_limits(
-            bucket_name,
-            public_access_blocked,
-            max_objects,
-            max_versions_per_key,
-            max_multipart_uploads,
-            max_parts_per_upload,
-            max_part_bytes,
-            max_multipart_total_bytes,
-            DEFAULT_S3_MAX_OBJECT_BYTES,
-            DEFAULT_S3_MAX_TOTAL_BYTES,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_object_byte_limits(
-        bucket_name: &str,
-        public_access_blocked: bool,
-        max_objects: usize,
-        max_versions_per_key: usize,
-        max_multipart_uploads: usize,
-        max_parts_per_upload: usize,
-        max_part_bytes: usize,
-        max_multipart_total_bytes: usize,
-        max_object_bytes: usize,
-        max_total_bytes: usize,
+        limits: S3BucketLimits,
     ) -> Self {
         Self {
             bucket_name: InlineBucketName::from_str_truncated(bucket_name),
             public_access_blocked,
             next_version: CheckedMonotonicCounter::new(1),
             next_upload_id: CheckedMonotonicCounter::new(1),
-            max_versions_per_key: max_versions_per_key.max(1),
-            max_parts_per_upload: max_parts_per_upload.max(1),
-            max_part_bytes: max_part_bytes.max(1),
-            max_multipart_total_bytes: max_multipart_total_bytes.max(1),
-            max_object_bytes: max_object_bytes.max(1),
-            max_total_bytes: max_total_bytes.max(1),
+            max_versions_per_key: limits.max_versions_per_key(),
+            max_parts_per_upload: limits.max_parts_per_upload(),
+            max_part_bytes: limits.max_part_bytes(),
+            max_multipart_total_bytes: limits.max_multipart_total_bytes(),
+            max_object_bytes: limits.max_object_bytes(),
+            max_total_bytes: limits.max_total_bytes(),
             stored_total_bytes: 0,
-            objects: BoundedTtlStore::new(max_objects.max(1), OverflowPolicy::RejectOnFull),
+            objects: BoundedTtlStore::new(limits.max_objects(), OverflowPolicy::RejectOnFull),
             multipart: BoundedTtlStore::new(
-                max_multipart_uploads.max(1),
+                limits.max_multipart_uploads(),
                 OverflowPolicy::RejectOnFull,
             ),
         }
@@ -572,8 +513,19 @@ mod tests {
     fn s3_byte_limits_fail_closed_on_usize_max_overflow() {
         let max = usize::MAX;
         let (bk_err, mp_err) = (Err(bucket_bytes_err(max, max)), Err(mp_total_err(max, max)));
-        let mut s3 =
-            S3BucketStore::with_object_byte_limits("ovf", true, 4, 2, 2, 8, 64, max, 64, max);
+        let mut s3 = S3BucketStore::with_limits(
+            "ovf",
+            true,
+            S3BucketLimits::default()
+                .with_max_objects(4)
+                .with_max_versions_per_key(2)
+                .with_max_multipart_uploads(2)
+                .with_max_parts_per_upload(8)
+                .with_max_part_bytes(64)
+                .with_max_multipart_total_bytes(max)
+                .with_max_object_bytes(64)
+                .with_max_total_bytes(max),
+        );
         s3.stored_total_bytes = max - 2;
         assert_eq!(s3.put_object("k1", vec![0u8; 4], None, false), bk_err);
         let mut g = s3.begin_multipart("mp").unwrap();

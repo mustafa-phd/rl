@@ -5,6 +5,7 @@
 use ex_guard_kit::DrillContract;
 #[cfg(feature = "verifier-audit")]
 use ex_guard_kit::DrillSuite;
+use ex_guard_kit::TaintedCtRuleInput;
 
 #[cfg(feature = "mmio-guard")]
 #[test]
@@ -391,13 +392,15 @@ fn tainted_ct_method_allows_super_and_auth_access_imports_but_rejects_shadowing(
         .require_tainted_ct_method(
             "WebAuthnVerifier",
             "verify_assertion",
-            &[],
-            &[],
-            &[],
-            &["rp_id_hash", "expected_rp_id_hash"],
-            &["lab_ct_eq", "constant_time_eq", "ct_eq"],
-            false,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[],
+                extra_secret_seeds: &[],
+                secret_producers: &[],
+                secret_fields: &["rp_id_hash", "expected_rp_id_hash"],
+                allowed_ct_helpers: &["lab_ct_eq", "constant_time_eq", "ct_eq"],
+                allow_inline_ct: false,
+                allow_unique_helper_def: false,
+            },
         );
 
     let mk_src = |header: &str, call: &str| {

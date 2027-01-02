@@ -390,6 +390,8 @@ println!("chain={short_chain:?} direct={direct_a:?} deep={too_deep:?}");
 
 كما تُعيد [`routing_dns_edge.rs`](../examples/level-20-network-edge/src/routing_dns_edge.rs) تصدير أنواع التحقق الأمني لنطاقات DNS علنًا: `DnssecState` و`UnverifiedDnssec` و`VerifiedDnssec` و`DnssecSigningKey` و`DnssecRrset`.
 
+وتستخدم الدوال المرجعية في [`dnssec.rs`](../examples/level-20-network-edge/src/tls_pqc_tunnels/dnssec.rs) أنواعًا مميَّزة (`ParentDsDigest` و`ChildVerifyingKey`) وهياكل مدخلات مقترضة (`DnssecValidityWindow` و`DnssecChainVerifyInput` و`DnssecRrsetInput`) لمنع خلط بصمة الأب بمفتاح الابن وقت الترجمة.
+
 ---
 
 ## ملحق التحصين الإنتاجي: حماية التوجيه وأسماء النطاقات والحافة

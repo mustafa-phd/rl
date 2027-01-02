@@ -10,6 +10,9 @@ use level_20_network_edge::routing_dns_edge::{
     RoaRecord, RoutingEdgeError, RpkiState, compute_ds_digest, decode_dns_qname,
     select_anycast_pop, select_best_bgp_path, validate_rpki_roa, verify_dnssec_chain,
 };
+use level_20_network_edge::routing_dns_edge::{
+    ChildVerifyingKey, DnssecChainVerifyInput, DnssecValidityWindow, ParentDsDigest,
+};
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -266,47 +269,53 @@ fn dns_qname_guards_compression_loops_and_dnssec_and_cdn_work() {
     let rdata = [93, 184, 216, 34];
     let sig = sk.sign_rrset("example.com", 1, 1000, 2000, &rdata);
     assert!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk_bytes,
-            1,
-            1000,
-            2000,
-            1500,
-            &rdata,
-            &sig
-        )
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk_bytes),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 1000,
+                expiration: 2000
+            },
+            now_secs: 1500,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &sig
+        })
         .is_ok()
     );
     let mut bad_sig = sig;
     bad_sig[0] ^= 0xFF;
     assert_eq!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk_bytes,
-            1,
-            1000,
-            2000,
-            1500,
-            &rdata,
-            &bad_sig
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk_bytes),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 1000,
+                expiration: 2000
+            },
+            now_secs: 1500,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &bad_sig
+        }),
         Err(RoutingEdgeError::DnssecSignatureInvalid)
     );
     assert_eq!(
-        verify_dnssec_chain(
-            "example.com",
-            &ds,
-            &vk_bytes,
-            1,
-            1000,
-            2000,
-            2500,
-            &rdata,
-            &sig
-        ),
+        verify_dnssec_chain(DnssecChainVerifyInput {
+            zone_name: "example.com",
+            parent_ds_digest: ParentDsDigest::new(ds),
+            child_verifying_key: ChildVerifyingKey::new(vk_bytes),
+            rrtype: 1,
+            validity: DnssecValidityWindow {
+                inception: 1000,
+                expiration: 2000
+            },
+            now_secs: 2500,
+            canonical_rdata: &rdata,
+            rrsig_ed25519: &sig
+        }),
         Err(RoutingEdgeError::DnssecSignatureExpired)
     );
 

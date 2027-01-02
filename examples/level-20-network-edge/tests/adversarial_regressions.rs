@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use level_20_network_edge::cloud_primitives::S3BucketLimits;
 use level_20_network_edge::cloud_primitives::{
     CloudPrimitivesError, EdgeQueue, S3BucketStore, WorkflowEngine, WorkflowLimits,
 };
@@ -15,6 +16,7 @@ use level_20_network_edge::rpc_mqtt::{
     MqttAclRule, MqttQos, MqttQosStage, MqttQosTracker, RpcMqttError, XmlRpcValue,
     authorize_mqtt_topic, mqtt_topic_matches, parse_xmlrpc_bounded,
 };
+use level_20_network_edge::transport::QuicConnectionLimits;
 use level_20_network_edge::transport::{QuicConnection, QuicStreamBuffer, TransportError};
 use level_20_network_edge::zero_trust_security::{
     BoundedRingAuditSink, DomainCategory, FirewallAction, FirewallRule, OutboundGateway,
@@ -64,7 +66,18 @@ fn quic_reassembler_trims_overlaps_bounds_empty_floods_and_keeps_total_pending_a
 
     // 4) QuicConnection::push_stream_frame never diverges total_pending_bytes on error
     let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
-    let mut conn = QuicConnection::with_limits([1; 8], client, [0x77; 32], true, 4, 16, 8, 32, 4);
+    let mut conn = QuicConnection::with_limits(
+        [1; 8],
+        client,
+        [0x77; 32],
+        true,
+        QuicConnectionLimits::default()
+            .with_max_streams(4)
+            .with_max_stream_pending_bytes(16)
+            .with_max_stream_delivered_bytes(8)
+            .with_max_total_pending_bytes(32)
+            .with_max_zero_rtt_nonces(4),
+    );
     conn.push_stream_frame(0, 4, b"567890").unwrap(); // 6 pending bytes
     assert_eq!(conn.total_pending_bytes(), 6);
     // Delivering offset 0..4 + pending 4..10 = 10 > max_delivered_bytes (8) must fail atomically
@@ -533,58 +546,7 @@ fn xmlrpc_mqtt_queue_workflow_and_s3_enforce_protocol_and_budget_invariants() {
         Err(CloudPrimitivesError::WorkflowStepLimitExceeded { max_steps: 2 })
     );
     assert_eq!(wf.compensate_all(), vec!["c2", "c1"]);
-
-    // S3BucketStore per-part and total byte caps with RAII MultipartUploadGuard
-    let mut s3 = S3BucketStore::with_byte_limits("b", true, 4, 2, 2, 10, 4, 6);
-    let mut upload = s3.begin_multipart("obj").unwrap();
-    let p1 = std::num::NonZeroU16::new(1).unwrap();
-    let p2 = std::num::NonZeroU16::new(2).unwrap();
-    assert_eq!(
-        upload.upload_part(p1, vec![0u8; 5]),
-        Err(CloudPrimitivesError::MultipartPartTooLarge {
-            size: 5,
-            max_bytes: 4,
-        })
-    );
-    upload.upload_part(p1, vec![1u8; 4]).unwrap();
-    assert_eq!(
-        upload.upload_part(p2, vec![2u8; 3]),
-        Err(CloudPrimitivesError::MultipartTotalTooLarge {
-            size: 7,
-            max_bytes: 6,
-        })
-    );
-    upload.upload_part(p2, vec![2u8; 2]).unwrap();
-    let obj = upload.complete().unwrap();
-    assert_eq!(obj.bytes.len(), 6);
-
-    // S3BucketStore per-object & total bucket byte caps with version eviction accounting
-    let mut capped = S3BucketStore::with_object_byte_limits("c", true, 4, 2, 2, 8, 8, 16, 8, 12);
-    assert_eq!(
-        capped.put_object("huge", vec![0u8; 9], None, false),
-        Err(CloudPrimitivesError::ObjectTooLarge {
-            size: 9,
-            max_bytes: 8,
-        })
-    );
-    assert_eq!(capped.stored_total_bytes(), 0);
-
-    capped.put_object("k1", vec![1u8; 6], None, false).unwrap();
-    capped.put_object("k1", vec![2u8; 6], None, false).unwrap();
-    assert_eq!(capped.stored_total_bytes(), 12);
-
-    // Adding a new key exceeds total cap (12 + 1 > 12)
-    assert_eq!(
-        capped.put_object("k2", vec![3u8; 1], None, false),
-        Err(CloudPrimitivesError::BucketByteLimitExceeded {
-            size: 13,
-            max_bytes: 12,
-        })
-    );
-    // Overwriting k1 evicts oldest 6-byte version, so a 4-byte v3 succeeds (12 - 6 + 4 = 10)
-    capped.put_object("k1", vec![4u8; 4], None, false).unwrap();
-    assert_eq!(capped.stored_total_bytes(), 10);
-    // Now a 2-byte object on k2 fits exactly (10 + 2 = 12)
-    capped.put_object("k2", vec![5u8; 2], None, false).unwrap();
-    assert_eq!(capped.stored_total_bytes(), 12);
 }
+
+#[path = "adversarial_regressions_extra/mod.rs"]
+mod extra;

@@ -196,6 +196,62 @@ impl fmt::Debug for QuicConnection {
     }
 }
 
+/// سقوف سعة اتصال `QUIC` وتدفقاته وذاكرة منع إعادة تشغيل `0-RTT` بحقول خاصة عبر [`Default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicConnectionLimits {
+    max_streams: usize,
+    max_stream_pending_bytes: usize,
+    max_stream_pending_frames: usize,
+    max_stream_delivered_bytes: usize,
+    max_total_pending_bytes: usize,
+    max_zero_rtt_nonces: usize,
+}
+
+impl Default for QuicConnectionLimits {
+    fn default() -> Self {
+        Self {
+            max_streams: DEFAULT_QUIC_MAX_STREAMS,
+            max_stream_pending_bytes: DEFAULT_QUIC_STREAM_PENDING_BYTES,
+            max_stream_pending_frames: DEFAULT_QUIC_STREAM_PENDING_FRAMES,
+            max_stream_delivered_bytes: DEFAULT_QUIC_STREAM_DELIVERED_BYTES,
+            max_total_pending_bytes: DEFAULT_QUIC_TOTAL_PENDING_BYTES,
+            max_zero_rtt_nonces: DEFAULT_QUIC_ZERO_RTT_NONCES,
+        }
+    }
+}
+
+impl QuicConnectionLimits {
+    pub const fn with_max_streams(mut self, max_streams: usize) -> Self {
+        self.max_streams = max_streams;
+        self
+    }
+
+    pub const fn with_max_stream_pending_bytes(mut self, bytes: usize) -> Self {
+        self.max_stream_pending_bytes = bytes;
+        self
+    }
+
+    pub const fn with_max_stream_pending_frames(mut self, frames: usize) -> Self {
+        self.max_stream_pending_frames = if frames == 0 { 1 } else { frames };
+        self
+    }
+
+    pub const fn with_max_stream_delivered_bytes(mut self, bytes: usize) -> Self {
+        self.max_stream_delivered_bytes = bytes;
+        self
+    }
+
+    pub const fn with_max_total_pending_bytes(mut self, bytes: usize) -> Self {
+        self.max_total_pending_bytes = bytes;
+        self
+    }
+
+    pub const fn with_max_zero_rtt_nonces(mut self, nonces: usize) -> Self {
+        self.max_zero_rtt_nonces = nonces;
+        self
+    }
+}
+
 impl QuicConnection {
     pub fn new(
         connection_id: [u8; 8],
@@ -208,25 +264,16 @@ impl QuicConnection {
             peer_addr,
             retry_secret,
             address_validated,
-            DEFAULT_QUIC_MAX_STREAMS,
-            DEFAULT_QUIC_STREAM_PENDING_BYTES,
-            DEFAULT_QUIC_STREAM_DELIVERED_BYTES,
-            DEFAULT_QUIC_TOTAL_PENDING_BYTES,
-            DEFAULT_QUIC_ZERO_RTT_NONCES,
+            QuicConnectionLimits::default(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn with_limits(
         connection_id: [u8; 8],
         peer_addr: SocketAddr,
         retry_secret: [u8; 32],
         address_validated: bool,
-        max_streams: usize,
-        max_stream_pending_bytes: usize,
-        max_stream_delivered_bytes: usize,
-        max_total_pending_bytes: usize,
-        max_zero_rtt_nonces: usize,
+        limits: QuicConnectionLimits,
     ) -> Self {
         Self {
             connection_id,
@@ -240,12 +287,12 @@ impl QuicConnection {
             redeemed_retry_tokens: MonotonicReplayStore::new(DEFAULT_QUIC_RETRY_TOKENS),
             path_challenge_clock: MonotonicWatermark::new(),
             pending_path_challenge: None,
-            streams: BoundedTtlStore::new(max_streams, OverflowPolicy::RejectOnFull),
-            seen_zero_rtt_nonces: MonotonicReplayStore::new(max_zero_rtt_nonces),
-            max_stream_pending_bytes,
-            max_stream_pending_frames: DEFAULT_QUIC_STREAM_PENDING_FRAMES,
-            max_stream_delivered_bytes,
-            max_total_pending_bytes,
+            streams: BoundedTtlStore::new(limits.max_streams, OverflowPolicy::RejectOnFull),
+            seen_zero_rtt_nonces: MonotonicReplayStore::new(limits.max_zero_rtt_nonces),
+            max_stream_pending_bytes: limits.max_stream_pending_bytes,
+            max_stream_pending_frames: limits.max_stream_pending_frames.max(1),
+            max_stream_delivered_bytes: limits.max_stream_delivered_bytes,
+            max_total_pending_bytes: limits.max_total_pending_bytes,
             total_pending_bytes: 0,
         }
     }
@@ -523,68 +570,5 @@ impl QuicConnection {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_rtt_clock_rollback_blocks_replay_and_enforces_capacity() {
-        let peer: SocketAddr = "203.0.113.10:54321".parse().unwrap();
-        let mut quic =
-            QuicConnection::with_limits([1; 8], peer, [0x77; 32], true, 4, 64, 64, 128, 2);
-
-        // Advance monotonic watermark to 1_000.
-        quic.admit_zero_rtt_at(true, [0xA1; 16], 1_000, 10)
-            .expect("first 0-RTT nonce admitted");
-        assert_eq!(quic.zero_rtt_nonce_count(), 1);
-
-        // Roll clock back to 900 with ttl=10 (raw 900 + 10 <= watermark 1_000).
-        // Nonce must still be stored with watermark-derived deadline (1_010).
-        quic.admit_zero_rtt_at(true, [0xB2; 16], 900, 10)
-            .expect("second 0-RTT nonce admitted under rollback");
-        assert_eq!(quic.zero_rtt_nonce_count(), 2);
-
-        // Replaying the rolled-back nonce must be rejected.
-        assert_eq!(
-            quic.admit_zero_rtt_at(true, [0xB2; 16], 900, 10),
-            Err(TransportError::ZeroRttRejected)
-        );
-        assert_eq!(
-            quic.admit_zero_rtt_at(true, [0xB2; 16], 1_005, 10),
-            Err(TransportError::ZeroRttRejected)
-        );
-
-        // Store is full (max_zero_rtt_nonces = 2): RejectOnFull must hold under rollback.
-        assert_eq!(
-            quic.admit_zero_rtt_at(true, [0xC3; 16], 850, 5),
-            Err(TransportError::ZeroRttRejected)
-        );
-        assert_eq!(quic.zero_rtt_nonce_count(), 2);
-
-        // Once watermark reaches 1_010, both nonces expire and new admission succeeds.
-        assert_eq!(quic.prune_expired_zero_rtt(1_010), 2);
-        quic.admit_zero_rtt_at(true, [0xC3; 16], 1_010, 10)
-            .expect("admission succeeds after expiry");
-        assert_eq!(quic.zero_rtt_nonce_count(), 1);
-    }
-
-    #[test]
-    fn path_challenge_fails_closed_on_clock_overflow_without_poisoning_clock() {
-        let client: SocketAddr = "203.0.113.10:54321".parse().unwrap();
-        let cellular: SocketAddr = "198.51.100.44:60000".parse().unwrap();
-        let mut quic = QuicConnection::new([1; 8], client, [0x77; 32], true);
-
-        let overflow_mig = quic.initiate_path_challenge(cellular, [0xAA; 8], u64::MAX);
-        let overflow_err = quic
-            .complete_path_migration(overflow_mig, [1; 8], [0xAA; 8], u64::MAX)
-            .unwrap_err();
-        assert_eq!(overflow_err.error, TransportError::InvalidPathResponse);
-        assert!(overflow_err.pending.is_none());
-
-        // Clock was not poisoned, so a subsequent valid challenge succeeds.
-        let valid_mig = quic.initiate_path_challenge(cellular, [0xBB; 8], 1_000);
-        let validated = quic
-            .complete_path_migration(valid_mig, [1; 8], [0xBB; 8], 1_005)
-            .expect("valid migration succeeds after rejected overflow");
-        assert_eq!(validated.validated_peer_addr(), cellular);
-    }
-}
+#[path = "quic_tests.rs"]
+mod tests;
