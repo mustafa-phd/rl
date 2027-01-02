@@ -300,7 +300,7 @@ pub(super) fn record_finding_str(
 }
 
 fn attrs_have_ignore_attr(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("ignore"))
+    super::attrs_have_effective_ident(attrs, "ignore", ex_ast_core::ast::cfg::CfgPolarity::MayHold)
 }
 
 /// Extracts all positive `assert_non_exhaustive`, `assert_newtype_private`, and

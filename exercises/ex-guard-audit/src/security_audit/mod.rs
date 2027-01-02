@@ -171,6 +171,46 @@ impl<'a> FindingSink<'a> {
     }
 }
 
+/// يفحص سمة واحدة بحثًا عن مسار معرّف فعّال (مع تطبيع `r#` وفكّ `#[cfg_attr(...)]` وفق القطبية).
+#[must_use]
+pub(super) fn attr_has_effective_ident(
+    attr: &syn::Attribute,
+    ident: &str,
+    polarity: ex_ast_core::ast::cfg::CfgPolarity,
+) -> bool {
+    ex_ast_core::ast::cfg::any_effective_meta_with_polarity(&attr.meta, polarity, &mut |meta| {
+        ex_ast_core::shared::path_is_ident_raw(meta.path(), ident)
+    })
+}
+
+/// يفحص قائمة سمات بحثًا عن أي سمة فعّالة تطابق المعرّف `ident` (مع تطبيع `r#` وفكّ `#[cfg_attr(...)]`).
+#[must_use]
+pub(super) fn attrs_have_effective_ident(
+    attrs: &[syn::Attribute],
+    ident: &str,
+    polarity: ex_ast_core::ast::cfg::CfgPolarity,
+) -> bool {
+    attrs
+        .iter()
+        .any(|attr| attr_has_effective_ident(attr, ident, polarity))
+}
+
+/// يفحص سمة واحدة بحثًا عن `Meta::NameValue` فعّال يطابق المعرّف `ident` ويحقق المحمول `predicate`.
+pub(super) fn any_effective_ident_name_value(
+    attr: &syn::Attribute,
+    ident: &str,
+    polarity: ex_ast_core::ast::cfg::CfgPolarity,
+    predicate: &mut impl FnMut(&syn::MetaNameValue) -> bool,
+) -> bool {
+    ex_ast_core::ast::cfg::any_effective_meta_with_polarity(&attr.meta, polarity, &mut |meta| {
+        matches!(
+            meta,
+            syn::Meta::NameValue(nv)
+                if ex_ast_core::shared::path_is_ident_raw(&nv.path, ident) && predicate(nv)
+        )
+    })
+}
+
 pub(super) fn collect_concat_literals_cursor(
     mut cursor: syn::buffer::Cursor<'_>,
     out: &mut String,

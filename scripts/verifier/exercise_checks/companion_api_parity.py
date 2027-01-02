@@ -48,7 +48,16 @@ _LEADING_GENERIC_LIFETIME_RE = re.compile(r"<\s*'(?!static\b)[A-Za-z_][A-Za-z0-9
 # in levels not yet migrated to full parity. Levels 01-04, 06, 10-12 have zero entries.
 STARTER_REFERENCE_LEGACY_SIG_ALLOWLIST: frozenset[Tuple[str, str, str]] = frozenset(
     {
+        # GraphQL guard primitives (`examples/graphql-guard-primitives/src`):
+        # starter `exercises/ex-05-web-db/src/graphql_guard.rs` uses simplified
+        # concrete types (`QueryGuardConfig`, `&HashMap<String, Vec<String>>`,
+        # `GraphqlGuardError`) while reference uses `GraphQlGuardPolicy`,
+        # generic `&HashMap<K, V, S>`, and `GraphQlGuardError`.
+        ("level-05", "", "detect_cyclic_fragments"),
         ("level-05", "", "paginate_keyset"),
+        ("level-05", "", "require_field_scope"),
+        ("level-05", "", "validate_fragment_graph"),
+        ("level-05", "", "validate_selection_tree"),
         ("level-05", "ApiKeyStore", "issue"),
         ("level-05", "ApiKeyStore", "rotate_with_grace"),
         ("level-05", "AuthToken", "from_raw"),
@@ -261,11 +270,16 @@ def check_companion_public_api_coverage(
 
     for src_rel in companion_srcs:
         api = collect_companion_public_api(src_rel, repo_root, generic_exempt)
+        is_primitives_crate = src_rel.startswith("examples/") and src_rel.endswith("-primitives/src")
         for type_name, (kind, rel_src) in sorted(api.types.items()):
             companion_watched.setdefault(type_name, (kind, rel_src))
-            if type_name not in level_tokens and (
-                _WORD_TOKEN_RE.fullmatch(type_name)
-                or not re.search(rf"\b{re.escape(type_name)}\b", combined_level_text)
+            if (
+                not is_primitives_crate
+                and type_name not in level_tokens
+                and (
+                    _WORD_TOKEN_RE.fullmatch(type_name)
+                    or not re.search(rf"\b{re.escape(type_name)}\b", combined_level_text)
+                )
             ):
                 errors.append(
                     f"{level_dir_rel}: companion-symbol-coverage lint: public {kind} "
@@ -273,9 +287,13 @@ def check_companion_public_api_coverage(
                     f"`{level_dir_rel}`"
                 )
         for const_name, rel_src in sorted(api.consts.items()):
-            if const_name not in level_tokens and (
-                _WORD_TOKEN_RE.fullmatch(const_name)
-                or not re.search(rf"\b{re.escape(const_name)}\b", combined_level_text)
+            if (
+                not is_primitives_crate
+                and const_name not in level_tokens
+                and (
+                    _WORD_TOKEN_RE.fullmatch(const_name)
+                    or not re.search(rf"\b{re.escape(const_name)}\b", combined_level_text)
+                )
             ):
                 errors.append(
                     f"{level_dir_rel}: companion-symbol-coverage lint: public constant "

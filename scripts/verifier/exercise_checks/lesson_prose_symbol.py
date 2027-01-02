@@ -35,13 +35,17 @@ _CAPSTONE_LEVEL_CRATES: Dict[str, Tuple[str, ...]] = {
     "06": ("mini-cms-core", "mini-cms"),
 }
 
+_EXTRA_EXAMPLE_LEVEL_CRATES: Dict[str, Tuple[str, ...]] = {
+    "05": ("graphql-guard-primitives",),
+}
+
 
 def discover_companion_crate_mappings(
     repo_root: pathlib.Path,
     errors: Optional[List[str]] = None,
 ) -> List[Tuple[str, str, Tuple[str, ...], Tuple[str, ...]]]:
     """Pair each `level-NN-*` directory with its `exercises/ex-NN-*/src`, mapped
-    `examples/level-NN-*/src` crates, and mapped `capstones/*/src` crates."""
+    `examples/level-NN-*/src` (and explicit shared example) crates, and mapped `capstones/*/src` crates."""
     base_mappings = discover_anti_spoiler_level_mappings(repo_root, errors)
     examples_by_num: Dict[str, List[str]] = {}
     examples_root = repo_root / "examples"
@@ -59,7 +63,12 @@ def discover_companion_crate_mappings(
     for level_dir_rel, exercise_src_rel in base_mappings:
         match = ANTI_SPOILER_LEVEL_DIR_RE.match(level_dir_rel)
         num = match.group(1) if match is not None else ""
-        ex_examples = tuple(examples_by_num.get(num, ()))
+        ex_examples_list: List[str] = list(examples_by_num.get(num, ()))
+        for extra_crate in _EXTRA_EXAMPLE_LEVEL_CRATES.get(num, ()):
+            extra_rel = f"examples/{extra_crate}/src"
+            if extra_rel not in ex_examples_list and snapshot_is_dir(repo_root / extra_rel):
+                ex_examples_list.append(extra_rel)
+        ex_examples = tuple(ex_examples_list)
         cap_srcs: List[str] = []
         for cap_name in _CAPSTONE_LEVEL_CRATES.get(num, ()):
             if snapshot_is_dir(repo_root / "capstones" / cap_name / "src"):

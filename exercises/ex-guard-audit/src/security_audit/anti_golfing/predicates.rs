@@ -356,7 +356,13 @@ pub(super) fn find_inline_outer_attr_line(attrs: &[Attribute], decl_line: usize)
         return None;
     }
     for attr in attrs {
-        if !matches!(attr.style, syn::AttrStyle::Outer) || attr.path().is_ident("doc") {
+        if !matches!(attr.style, syn::AttrStyle::Outer)
+            || super::super::attr_has_effective_ident(
+                attr,
+                "doc",
+                ex_ast_core::ast::cfg::CfgPolarity::MayHold,
+            )
+        {
             continue;
         }
         let attr_line = attr.bracket_token.span.close().end().line;
