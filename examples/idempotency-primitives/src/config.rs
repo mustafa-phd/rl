@@ -152,6 +152,8 @@ pub enum IdempotencyError {
     Clock(ClockError),
     /// تعذّر الحصول على عشوائية النظام لتهيئة معمّي المفاتيح.
     RandomnessUnavailable(getrandom::Error),
+    /// تسمّم قفل مخزن التكافؤ بعد ذعر خيط آخر أثناء التعديل (فشل مغلق).
+    StatePoisoned,
 }
 
 impl fmt::Display for IdempotencyError {
@@ -179,6 +181,7 @@ impl fmt::Display for IdempotencyError {
                     "OS CSPRNG unavailable for idempotency key blinder: {err}"
                 )
             }
+            Self::StatePoisoned => f.write_str("idempotency store lock poisoned"),
         }
     }
 }
@@ -192,7 +195,8 @@ impl Error for IdempotencyError {
             | Self::InFlightConflict
             | Self::PayloadMismatch
             | Self::CapacityExceeded
-            | Self::StaleLease => None,
+            | Self::StaleLease
+            | Self::StatePoisoned => None,
         }
     }
 }

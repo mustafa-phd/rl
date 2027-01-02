@@ -19,8 +19,24 @@ async fn mutex_dropped_before_await_is_send() {
         Arc::clone(&shared),
         20,
     ));
-    assert_eq!(fut.await, 2);
+    assert_eq!(fut.await, Ok(2));
     assert_eq!(*shared.lock().unwrap(), vec![10, 20]);
+}
+
+#[tokio::test]
+async fn poisoned_mutex_append_fails_closed() {
+    let shared = Arc::new(Mutex::new(vec![10]));
+    let poisoned = Arc::clone(&shared);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().unwrap();
+        panic!("inject mutex poison");
+    })
+    .join();
+
+    assert_eq!(
+        append_without_holding_lock_across_await(shared, 20).await,
+        Err(StoreError::StatePoisoned)
+    );
 }
 
 #[tokio::test]

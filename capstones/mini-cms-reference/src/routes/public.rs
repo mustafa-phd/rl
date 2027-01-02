@@ -76,7 +76,7 @@ pub(super) async fn get_public_post_html(
     match state.store().lookup_public_post_meta_by_slug(&slug).await? {
         PublicPostMetaLookup::Published(post) => {
             let nonce = generate_csp_nonce()?;
-            let sanitized_body = match state.html_cache().get(post.content_id(), post.version()) {
+            let sanitized_body = match state.html_cache().get(post.content_id(), post.version())? {
                 Some(hit) => hit,
                 None => {
                     let body_md = state
@@ -86,7 +86,7 @@ pub(super) async fn get_public_post_html(
                         .ok_or(CmsError::NotFound)?;
                     state
                         .html_cache()
-                        .get_or_render(post.content_id(), post.version(), &body_md)
+                        .get_or_render(post.content_id(), post.version(), &body_md)?
                 }
             };
             let tpl = PostPageTemplate::from_sanitized(

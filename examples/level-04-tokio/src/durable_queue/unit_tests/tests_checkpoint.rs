@@ -334,13 +334,13 @@ pub(super) async fn assert_post_rename_scratch_parity(
     let reopened = DurableJobStore::open_with_policy(db_path, policy)
         .await
         .unwrap();
-    assert!(reopened.get_job(pruned_job).is_none());
+    assert!(reopened.get_job(pruned_job).unwrap().is_none());
     assert_eq!(
-        reopened.get_job(retained_done).unwrap().status,
+        reopened.get_job(retained_done).unwrap().unwrap().status,
         JobStatus::Completed
     );
     assert_eq!(
-        reopened.get_job(active_job).unwrap().status,
+        reopened.get_job(active_job).unwrap().unwrap().status,
         JobStatus::Queued
     );
 }

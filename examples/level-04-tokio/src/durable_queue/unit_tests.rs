@@ -295,6 +295,57 @@ fn assert_plan_claim_locked_routes_exhausted_queued_jobs_to_dlq_without_overflow
     assert!(inner.queued_index.is_empty());
 }
 
+#[tokio::test]
+async fn poisoned_durable_store_fails_closed_across_operations() {
+    let store = DurableJobStore::new();
+    let now = Instant::now();
+    let EnqueueOutcome::Enqueued(job_id) = store
+        .enqueue("poison-k1", "payload", ATTEMPTS_2, now)
+        .await
+        .unwrap()
+    else {
+        panic!("expected enqueued job");
+    };
+    let leased = store
+        .claim_next("worker-1", Duration::from_secs(30), now)
+        .await
+        .unwrap()
+        .expect("claimed job");
+
+    let inner = Arc::clone(&store.inner);
+    let _ = std::thread::spawn(move || {
+        let _guard = inner.lock().unwrap();
+        panic!("inject durable store lock poison");
+    })
+    .join();
+
+    assert_eq!(
+        store.enqueue("poison-k2", "payload", ATTEMPTS_2, now).await,
+        Err(StoreError::StatePoisoned)
+    );
+    assert_eq!(
+        store
+            .claim_next("worker-1", Duration::from_secs(30), now)
+            .await,
+        Err(StoreError::StatePoisoned)
+    );
+    assert_eq!(
+        store
+            .renew_lease(&leased, Duration::from_secs(30), now)
+            .await,
+        Err(StoreError::StatePoisoned)
+    );
+    assert_eq!(
+        store.ack_completed(leased).await,
+        Err(StoreError::StatePoisoned)
+    );
+    assert_eq!(store.next_wake_deadline(), Err(StoreError::StatePoisoned));
+    assert!(matches!(
+        store.get_job(job_id),
+        Err(StoreError::StatePoisoned)
+    ));
+}
+
 #[path = "unit_tests/tests_checkpoint.rs"]
 mod tests_checkpoint;
 #[path = "unit_tests/tests_wal.rs"]

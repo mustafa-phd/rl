@@ -51,13 +51,13 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
     let reopened = DurableJobStore::open(&db_path)
         .await
         .expect("reload persisted durable store");
-    let rec_completed = reopened.get_job(completed_id).unwrap();
+    let rec_completed = reopened.get_job(completed_id).unwrap().unwrap();
     assert_eq!(rec_completed.status, JobStatus::Completed);
     assert_eq!(rec_completed.payload.as_ref(), "إيصال\nمتعدد السطور");
     assert_dead_letter(&reopened, dlq_id, "schema error");
     assert_leased_by(&reopened, leased_id, "worker-a", leased_token);
     assert_eq!(
-        reopened.get_job(queued_id).unwrap().status,
+        reopened.get_job(queued_id).unwrap().unwrap().status,
         JobStatus::Queued
     );
 
@@ -124,7 +124,10 @@ async fn worker_pool_reports_store_errors_on_claim_and_ack_without_dead_letterin
         report1.termination,
         PoolTermination::StoreError(StoreError::Persistence(_))
     ));
-    assert_eq!(store1.get_job(jid(1)).unwrap().status, JobStatus::Queued);
+    assert_eq!(
+        store1.get_job(jid(1)).unwrap().unwrap().status,
+        JobStatus::Queued
+    );
     dir1.set_readonly(false).await;
 
     // 2) فشل القرص أثناء ack_completed
@@ -159,7 +162,7 @@ async fn worker_pool_reports_store_errors_on_claim_and_ack_without_dead_letterin
     let report2 = worker_task.await.unwrap();
     assert_single_persistence_error(&report2);
     assert!(matches!(
-        store2.get_job(jid(1)).unwrap().status,
+        store2.get_job(jid(1)).unwrap().unwrap().status,
         JobStatus::Leased { .. }
     ));
     dir2.set_readonly(false).await;

@@ -23,7 +23,7 @@ pub use durable_queue::StoreError;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
@@ -42,21 +42,23 @@ pub struct JobRequest {
 /// # async fn main() {
 /// use std::sync::{Arc, Mutex};
 /// let data = Arc::new(Mutex::new(vec![1, 2]));
-/// let len = level_04_tokio::append_without_holding_lock_across_await(data, 99).await;
+/// let len = level_04_tokio::append_without_holding_lock_across_await(data, 99)
+///     .await
+///     .unwrap();
 /// assert_eq!(len, 3);
 /// # }
 /// ```
 pub async fn append_without_holding_lock_across_await(
     data: Arc<Mutex<Vec<u32>>>,
     value: u32,
-) -> usize {
+) -> Result<usize, StoreError> {
     let len = {
-        let mut guard = data.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = data.lock().map_err(|_| StoreError::StatePoisoned)?;
         guard.push(value);
         guard.len()
     }; // سقوط MutexGuard هنا قبل أي نقطة .await
     tokio::task::yield_now().await;
-    len
+    Ok(len)
 }
 
 /// نقل عمل حسابي كثيف إلى `spawn_blocking` حتى لا يحجب خيوط منفّذ Tokio.

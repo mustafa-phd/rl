@@ -29,7 +29,9 @@ async fn rotate_signing_key(
 ) -> Result<String, StatusCode> {
     let token = headers.get("x-session").and_then(|val| val.to_str().ok()).unwrap_or("");
     if token.starts_with("primary-") || token.starts_with("stepup-") {
-        let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
+        let mut version = key_version
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         *version += 1;
         return Ok(format!("rotated signing key to v{}", *version)); // ثغرة: يقبل جلسة بلا MFA!
     }
@@ -71,7 +73,9 @@ async fn rotate_signing_key(
 ) -> Result<String, StatusCode> {
     match headers.get("x-session").and_then(|value| value.to_str().ok()) {
         Some("stepup-9f2a") => {
-            let mut version = key_version.lock().unwrap_or_else(|err| err.into_inner());
+            let mut version = key_version
+                .lock()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             let next_version = version.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             *version = next_version;
             Ok(format!("rotated signing key to v{next_version}"))
@@ -89,7 +93,7 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-فصل الحالات عبر `match` يضمن ثابتًا أمنيًا واضحًا: لا تتغيّر حالة الخادم أبدًا إلا بعد إثبات ترقية `MFA`، وتبقى رموز الخطأ دقيقة (`403` لقصور مستوى الثقة مقابل `401` لغياب المصادقة). في التطبيق الإنتاجي تُستبدل القيم الثابتة بالتحقق من الجلسة في مخزن خادمي موثوق.
+فصل الحالات عبر `match` يضمن ثابتًا أمنيًا واضحًا: لا تتغيّر حالة الخادم أبدًا إلا بعد إثبات ترقية `MFA`، وتبقى رموز الخطأ دقيقة (`403` لقصور مستوى الثقة مقابل `401` لغياب المصادقة، مع الفشل المغلق بـ `503 Service Unavailable` إذا تسمّم القفل إثر ذعر سابق حتى لا تُعدَّل حالة ممزّقة). في التطبيق الإنتاجي تُستبدل القيم الثابتة بالتحقق من الجلسة في مخزن خادمي موثوق.
 
 ### إثبات الصدّ بالطلب نفسه (`curl`)
 

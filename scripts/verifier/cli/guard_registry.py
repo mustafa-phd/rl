@@ -78,6 +78,7 @@ from verifier.security_checks import (
     verify_level12_backpressure_guard,
     verify_level1_redaction_hardening,
     verify_monotonic_replay_watermark_guard,
+    verify_poisoned_lock_guard,
     verify_primitive_facade_guard,
     verify_primitives_boilerplate_guard,
     verify_safe_raw_ptr_write_repo_guard,
@@ -188,6 +189,7 @@ REPO_GUARD_REGISTRY: Tuple[RepoGuardSpec, ...] = (
     RepoGuardSpec("verify_bincode_ban_manifests", verify_bincode_ban_manifests),
     RepoGuardSpec("verify_manifest_split_debuginfo", verify_manifest_split_debuginfo),
     RepoGuardSpec("verify_unsafe_code_governance", verify_unsafe_code_governance),
+    RepoGuardSpec("verify_poisoned_lock_guard", verify_poisoned_lock_guard),
     RepoGuardSpec("verify_verifier_sealing_and_secret_derives", verify_verifier_sealing_and_secret_derives),
     RepoGuardSpec(
         "verify_examples_target_feature_safety",

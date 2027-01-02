@@ -101,13 +101,13 @@ impl RateLimiter {
     }
 
     /// يعيد عدد مفاتيح حدّ المعدّل المتتبَّعة حاليًا.
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> Result<usize, CmsError> {
         todo!("المرحلة 5: أعد عدد المفاتيح المتتبَّعة من `FixedWindowLimiter::len()`")
     }
 
     /// يعيد `true` إذا لم توجد مفاتيح متتبَّعة حاليًا.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn is_empty(&self) -> Result<bool, CmsError> {
+        Ok(self.len()? == 0)
     }
 
     /// يعيد السقف الأقصى المضبوط لعدد مفاتيح حدّ المعدّل المتتبَّعة.

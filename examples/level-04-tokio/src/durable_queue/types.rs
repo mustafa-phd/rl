@@ -456,6 +456,8 @@ pub enum StoreError {
         entry_bytes: usize,
         max_bytes: usize,
     },
+    #[error("durable store internal lock poisoned")]
+    StatePoisoned,
 }
 
 /// حالة صحة ضغط نقاط التحقّق (`Checkpoint Compaction`) للمخزن الدائم.

@@ -20,13 +20,13 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     let revocations = RevocationList::try_new().unwrap();
     assert_eq!(revocations.max_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
     let jti = claims.jti.as_deref().unwrap();
-    revocations.revoke_until(jti, claims.exp);
+    revocations.revoke_until(jti, claims.exp).unwrap();
 
     // تقليم عند claims.exp أو قبل نهاية نافذة التسامح الزمني (`leeway`) بثانية لا يحذف القيد
-    assert_eq!(revocations.prune_expired(claims.exp), 0);
+    assert_eq!(revocations.prune_expired(claims.exp), Ok(0));
     assert_eq!(
         revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
-        0
+        Ok(0)
     );
 
     // طوال [claims.exp, claims.exp + 30) يظل الرمز الملغى مرفوضًا بـ TokenRevoked
@@ -73,7 +73,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
     );
     assert_eq!(
         revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),
-        1
+        Ok(1)
     );
     assert!(revocations.is_empty());
 }
@@ -85,8 +85,8 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
     }
 
     impl RevocationStore for RawExpStore {
-        fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
-            self.entries.get(jti).is_some_and(|&exp| now_unix < exp)
+        fn is_revoked_at(&self, jti: &str, now_unix: u64) -> Result<bool, RevocationError> {
+            Ok(self.entries.get(jti).is_some_and(|&exp| now_unix < exp))
         }
 
         fn retention_leeway_secs(&self) -> u64 {
@@ -166,9 +166,9 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
 fn revocation_list_with_max_leeway_validates_ceiling_and_saturates_u64_max() {
     let zero = RevocationList::with_max_leeway(0).unwrap();
     assert_eq!(zero.max_leeway_secs(), 0);
-    zero.revoke_until("jti-zero", 1_000);
-    assert_eq!(zero.prune_expired(999), 0);
-    assert_eq!(zero.prune_expired(1_000), 1);
+    zero.revoke_until("jti-zero", 1_000).unwrap();
+    assert_eq!(zero.prune_expired(999), Ok(0));
+    assert_eq!(zero.prune_expired(1_000), Ok(1));
 
     assert_eq!(
         RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS + 1).unwrap_err(),
@@ -179,12 +179,12 @@ fn revocation_list_with_max_leeway_validates_ceiling_and_saturates_u64_max() {
     );
 
     let bounded = RevocationList::with_max_leeway(DEFAULT_JWT_MAX_LEEWAY_SECS).unwrap();
-    bounded.revoke_until("jti-max", u64::MAX - 5);
-    assert!(bounded.is_revoked_at("jti-max", u64::MAX - 1));
-    assert_eq!(bounded.prune_expired(u64::MAX - 1), 0);
-    assert_eq!(bounded.prune_expired(u64::MAX), 0);
-    assert!(bounded.is_revoked_at("jti-max", u64::MAX));
-    assert!(bounded.is_revoked("jti-max"));
+    bounded.revoke_until("jti-max", u64::MAX - 5).unwrap();
+    assert_eq!(bounded.is_revoked_at("jti-max", u64::MAX - 1), Ok(true));
+    assert_eq!(bounded.prune_expired(u64::MAX - 1), Ok(0));
+    assert_eq!(bounded.prune_expired(u64::MAX), Ok(0));
+    assert_eq!(bounded.is_revoked_at("jti-max", u64::MAX), Ok(true));
+    assert_eq!(bounded.is_revoked("jti-max"), Ok(true));
 }
 
 #[tokio::test]
@@ -197,9 +197,9 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     }
 
     impl RevocationStore for SpyRevocationStore {
-        fn is_revoked_at(&self, _jti: &str, _now_unix: u64) -> bool {
+        fn is_revoked_at(&self, _jti: &str, _now_unix: u64) -> Result<bool, RevocationError> {
             self.lookup_calls.fetch_add(1, Ordering::SeqCst);
-            false
+            Ok(false)
         }
 
         fn retention_leeway_secs(&self) -> u64 {
@@ -225,8 +225,10 @@ async fn verifier_fails_closed_when_revocation_store_leeway_is_shorter_than_poli
     // ويمنع بعث الرمز الملغى أثناء نافذة انحراف الساعة (claims.exp + 10)
     let zero_store = RevocationList::with_max_leeway(0).unwrap();
     assert_eq!(zero_store.retention_leeway_secs(), 0);
-    zero_store.revoke_until(claims.jti.as_deref().unwrap(), claims.exp);
-    assert_eq!(zero_store.prune_expired(claims.exp), 1);
+    zero_store
+        .revoke_until(claims.jti.as_deref().unwrap(), claims.exp)
+        .unwrap();
+    assert_eq!(zero_store.prune_expired(claims.exp), Ok(1));
 
     let leeway_policy = sample_jwt_policy(claims.exp + 10)
         .try_with_separate_leeways(30, 30)
@@ -309,8 +311,8 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
 
     // إلغاء الرمز ثم التقليم عند exp لا يزيل القيد قبل exp + 5، فيظل مرفوضًا أثناء نافذة التسامح الزمني (`leeway`)
     let jti = claims.jti.as_deref().unwrap();
-    exact_store.revoke_until(jti, claims.exp);
-    assert_eq!(exact_store.prune_expired(claims.exp), 0);
+    exact_store.revoke_until(jti, claims.exp).unwrap();
+    assert_eq!(exact_store.prune_expired(claims.exp), Ok(0));
     let leeway_policy = sample_jwt_policy(claims.exp + 4)
         .try_with_separate_leeways(5, 5)
         .unwrap();

@@ -121,15 +121,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let recovered = DurableJobStore::open(&snapshot_path).await?;
     println!(
         "بعد إعادة الفتح من القرص — المهمة 1: {:?} | المهمة 2: {:?}",
-        recovered.get_job(first_id).map(|j| j.status),
-        recovered.get_job(second_id).map(|j| j.status)
+        recovered.get_job(first_id)?.map(|j| j.status),
+        recovered.get_job(second_id)?.map(|j| j.status)
     );
     assert_eq!(
-        recovered.get_job(first_id).unwrap().status,
+        recovered.get_job(first_id)?.unwrap().status,
         JobStatus::Completed
     );
     assert!(matches!(
-        recovered.get_job(second_id).unwrap().status,
+        recovered.get_job(second_id)?.unwrap().status,
         JobStatus::DeadLetter { .. }
     ));
     tokio::task::spawn_blocking(move || {

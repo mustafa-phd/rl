@@ -8,6 +8,8 @@ mod guard_audit_regressions;
 mod helper_dedup_guard;
 #[path = "audit_guards/hygiene_primitives_and_registry.rs"]
 mod hygiene_primitives_and_registry;
+#[path = "audit_guards/poisoned_lock_guard_tests.rs"]
+mod poisoned_lock_guard_tests;
 
 use ex_ast_core::ast::ParsedSource;
 use ex_guard_audit::{

@@ -47,6 +47,8 @@ pub enum LibsqlError {
     InMemoryAdditionalConnectionUnsupported,
     #[error("file connection pool has been closed")]
     PoolClosed,
+    #[error("file connection pool lock poisoned")]
+    StatePoisoned,
 }
 
 /// مجمّع اتصالات محدود لوضع الملفات يطبّق إعدادات `PRAGMA` مرة واحدة عند إنشاء كل اتصال
@@ -87,7 +89,7 @@ impl FilePool {
         let reused = self
             .idle
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_err(|_| LibsqlError::StatePoisoned)?
             .pop();
 
         let conn = match reused {
@@ -117,10 +119,9 @@ impl FilePool {
     }
 
     fn return_connection(&self, conn: Connection) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(conn);
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.push(conn);
+        }
     }
 
     #[cfg(test)]
@@ -130,9 +131,6 @@ impl FilePool {
 
     #[cfg(test)]
     pub(super) fn idle_len(&self) -> usize {
-        self.idle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        self.idle.lock().map(|guard| guard.len()).unwrap_or(0)
     }
 }

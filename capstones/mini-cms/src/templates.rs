@@ -78,12 +78,17 @@ impl SanitizedHtmlCache {
         Self { _private: () }
     }
 
-    pub fn get(&self, content_id: &str, version: i64) -> Option<SanitizedHtml> {
+    pub fn get(&self, content_id: &str, version: i64) -> Result<Option<SanitizedHtml>, CmsError> {
         let _ = (content_id, version);
         todo!("المرحلة 3: ابحث عن متن HTML المعقَّم المخزَّن مؤقتًا بالمفتاح `(content_id, version)`")
     }
 
-    pub fn get_or_render(&self, content_id: &str, version: i64, body_md: &str) -> SanitizedHtml {
+    pub fn get_or_render(
+        &self,
+        content_id: &str,
+        version: i64,
+        body_md: &str,
+    ) -> Result<SanitizedHtml, CmsError> {
         let _ = (content_id, version, body_md);
         todo!("المرحلة 3: أعد HTML المعقَّم من الذاكرة المؤقتة أو صيّر `body_md` وخزّنه مؤقتًا")
     }

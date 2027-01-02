@@ -142,10 +142,7 @@ impl CmsStore {
                     .await
                     .map_err(|_| CmsError::Internal(Cow::Borrowed("WAL reader pool closed")))?;
 
-                let reused = idle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .pop();
+                let reused = idle.lock().map_err(|_| CmsError::StatePoisoned)?.pop();
 
                 let conn = match reused {
                     Some(conn) => conn,
@@ -157,10 +154,11 @@ impl CmsStore {
                 };
 
                 let result = op(&conn).await;
-                if result.is_ok() && conn.is_autocommit() {
-                    idle.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(conn);
+                if result.is_ok()
+                    && conn.is_autocommit()
+                    && let Ok(mut guard) = idle.lock()
+                {
+                    guard.push(conn);
                 }
                 // On error, open transaction, panic, or cancellation:
                 // `conn` is dropped before `_permit` (reverse declaration order)

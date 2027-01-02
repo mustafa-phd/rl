@@ -250,9 +250,9 @@ fn inflight_conflict_paths_report_inflight_and_payload_mismatch_without_eviction
         reserve_cms_idempotency(&store, "alice", "admin:create", "conflict-key", digest_b),
         Err(CmsError::Idempotency(IdempotencyError::PayloadMismatch))
     ));
-    assert_eq!(store.len(), 1);
+    assert_eq!(store.len().unwrap(), 1);
     drop(lease);
-    assert_eq!(store.len(), 0);
+    assert_eq!(store.len().unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

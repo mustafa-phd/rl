@@ -146,7 +146,7 @@ async fn duplicate_enqueue_performs_zero_arc_str_allocations() {
         EnqueueOutcome::Duplicate(jid(1))
     );
 
-    let stored = store.get_job(jid(1)).unwrap();
+    let stored = store.get_job(jid(1)).unwrap().unwrap();
     assert!(Arc::ptr_eq(&stored.idempotency_key, &initial_key));
     assert!(Arc::ptr_eq(&stored.payload, &initial_payload));
 }
@@ -327,7 +327,7 @@ async fn graceful_shutdown_drains_inflight_and_releases_cancelled_leases() {
     assert_eq!(seen.load(Ordering::Acquire), 2);
     assert_status(&store, jid(1), JobStatus::Completed);
     assert_status(&store, jid(2), JobStatus::Queued);
-    assert_eq!(store.get_job(jid(2)).unwrap().attempts, 0);
+    assert_eq!(store.get_job(jid(2)).unwrap().unwrap().attempts, 0);
 }
 
 #[tokio::test(start_paused = true)]

@@ -31,7 +31,7 @@ async fn wait_for_completed(store: &DurableJobStore, job_id: JobId, timeout: Dur
     tokio::time::timeout(timeout, async {
         loop {
             if matches!(
-                store.get_job(job_id).map(|job| job.status),
+                store.get_job(job_id).unwrap().map(|job| job.status),
                 Some(JobStatus::Completed)
             ) {
                 return;
@@ -163,7 +163,12 @@ async fn assert_none_claimable(
 }
 
 fn active_lease_token(store: &DurableJobStore, job_id: JobId) -> LeaseToken {
-    match store.get_job(job_id).expect("job must exist").status {
+    match store
+        .get_job(job_id)
+        .expect("unpoisoned store")
+        .expect("job must exist")
+        .status
+    {
         JobStatus::Leased { lease_token, .. } => lease_token,
         other => panic!("expected Leased status for {job_id}, got {other:?}"),
     }
@@ -189,7 +194,7 @@ async fn enqueue_claim_ack(
 }
 
 fn assert_status(store: &DurableJobStore, job_id: JobId, expected: JobStatus) {
-    assert_eq!(store.get_job(job_id).unwrap().status, expected);
+    assert_eq!(store.get_job(job_id).unwrap().unwrap().status, expected);
 }
 
 fn assert_leased_by(
@@ -199,7 +204,7 @@ fn assert_leased_by(
     expected_token: LeaseToken,
 ) {
     assert!(matches!(
-        store.get_job(job_id).unwrap().status,
+        store.get_job(job_id).unwrap().unwrap().status,
         JobStatus::Leased { ref owner, lease_token, .. }
             if owner.as_ref() == expected_owner && lease_token == expected_token
     ));

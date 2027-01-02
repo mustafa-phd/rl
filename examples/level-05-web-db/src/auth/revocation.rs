@@ -29,6 +29,8 @@ pub enum RevocationError {
     },
     #[error("OS CSPRNG unavailable while initializing revocation store")]
     RngUnavailable,
+    #[error("revocation store lock poisoned")]
+    StatePoisoned,
 }
 
 pub(super) fn enforce_jti_revocation(
@@ -47,7 +49,7 @@ pub(super) fn enforce_jti_revocation(
     if jti.trim().is_empty() {
         return Err(RevocationError::MissingJti);
     }
-    if revocations.is_revoked_at(jti, now_unix.saturating_sub(leeway_secs)) {
+    if revocations.is_revoked_at(jti, now_unix.saturating_sub(leeway_secs))? {
         return Err(RevocationError::TokenRevoked(InlineLabel::from_str_trunc(
             jti,
         )));
@@ -57,8 +59,9 @@ pub(super) fn enforce_jti_revocation(
 
 /// سمة تجريدية لمخزن إلغاء الرموز (`jti` Denylist) آمنة للمشاركة بين الخيوط (`Send + Sync`).
 pub trait RevocationStore: Send + Sync {
-    /// يعيد `true` إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`.
-    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool;
+    /// يعيد `Ok(true)` إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`،
+    /// أو `Err(RevocationError::StatePoisoned)` عند تسمّم قفل المخزن (فشل مغلق).
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> Result<bool, RevocationError>;
 
     /// يعيد هامش الاحتفاظ بالثواني الذي يضمن المخزن بقاء قيود الإلغاء خلاله بعد انتهاء صلاحية الرمز (`exp`).
     fn retention_leeway_secs(&self) -> u64;
@@ -158,9 +161,8 @@ impl Drop for RevocationList {
     fn drop(&mut self) {
         // Dropping every `BlindedKey` in `store` triggers `BlindedKey`'s `ZeroizeOnDrop`,
         // and `self.blinder` (`KeyBlinder`) automatically zeroizes its HMAC key on drop.
-        match self.state.get_mut() {
-            Ok(state) => state.store.clear(),
-            Err(poisoned) => poisoned.into_inner().store.clear(),
+        if let Ok(state) = self.state.get_mut() {
+            state.store.clear();
         }
     }
 }
@@ -212,16 +214,16 @@ impl RevocationList {
         })
     }
 
-    fn read_state(&self) -> RwLockReadGuard<'_, RevocationState> {
+    fn read_state(&self) -> Result<RwLockReadGuard<'_, RevocationState>, RevocationError> {
         self.state
             .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_err(|_| RevocationError::StatePoisoned)
     }
 
-    fn write_state(&self) -> RwLockWriteGuard<'_, RevocationState> {
+    fn write_state(&self) -> Result<RwLockWriteGuard<'_, RevocationState>, RevocationError> {
         self.state
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map_err(|_| RevocationError::StatePoisoned)
     }
 
     fn sync_fast_state(&self, guard: &RevocationState) {
@@ -242,20 +244,21 @@ impl RevocationList {
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم (بلا وقت انتهاء).
-    pub fn revoke(&self, jti: impl AsRef<str>) {
+    pub fn revoke(&self, jti: impl AsRef<str>) -> Result<(), RevocationError> {
         let blinded = self.blinder.blind(jti.as_ref());
-        let mut guard = self.write_state();
+        let mut guard = self.write_state()?;
         if guard.store.insert_permanent(blinded, ()).is_err() {
             guard.saturation = SaturationState::Permanent;
         }
         self.sync_fast_state(&guard);
+        Ok(())
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء بشكل دائم مع تقليم القيود المنتهية عند `now_unix`
     /// قبل الدخول في وضع الفشل المغلق الدائم عند امتلاء السعة.
-    pub fn revoke_at(&self, jti: impl AsRef<str>, now_unix: u64) {
+    pub fn revoke_at(&self, jti: impl AsRef<str>, now_unix: u64) -> Result<(), RevocationError> {
         let blinded = self.blinder.blind(jti.as_ref());
-        let mut guard = self.write_state();
+        let mut guard = self.write_state()?;
         if guard.store.len() >= guard.store.max_entries() && guard.store.get(&blinded).is_none() {
             guard.prune_expired_and_clear_saturation(now_unix);
         } else {
@@ -265,6 +268,7 @@ impl RevocationList {
             guard.saturation = SaturationState::Permanent;
         }
         self.sync_fast_state(&guard);
+        Ok(())
     }
 
     /// يضيف معرّف الرمز `jti` إلى قائمة الإلغاء حتى `expires_at_unix.checked_add(self.max_leeway_secs)`
@@ -273,25 +277,39 @@ impl RevocationList {
     ///
     /// إذا كان `jti` ملغًى بشكل دائم مسبقًا فإنه يحتفظ بالإلغاء الدائم؛ وإذا كان له وقت احتفاظ سابق
     /// يُحتفَظ بالأطول حتى لا يُضعَف الإلغاء القائم.
-    pub fn revoke_until(&self, jti: impl AsRef<str>, expires_at_unix: u64) {
-        self.revoke_until_inner(jti.as_ref(), expires_at_unix, None);
+    pub fn revoke_until(
+        &self,
+        jti: impl AsRef<str>,
+        expires_at_unix: u64,
+    ) -> Result<(), RevocationError> {
+        self.revoke_until_inner(jti.as_ref(), expires_at_unix, None)
     }
 
     /// يضيف معرّف الرمز `jti` بوقت انتهاء `expires_at_unix` مع تقليم القيود المنتهية عند `now_unix`
     /// قبل الدخول في وضع الفشل المغلق المؤقت (`saturated_until_unix`) عند امتلاء السعة.
-    pub fn revoke_until_at(&self, jti: impl AsRef<str>, expires_at_unix: u64, now_unix: u64) {
-        self.revoke_until_inner(jti.as_ref(), expires_at_unix, Some(now_unix));
+    pub fn revoke_until_at(
+        &self,
+        jti: impl AsRef<str>,
+        expires_at_unix: u64,
+        now_unix: u64,
+    ) -> Result<(), RevocationError> {
+        self.revoke_until_inner(jti.as_ref(), expires_at_unix, Some(now_unix))
     }
 
-    fn revoke_until_inner(&self, jti: &str, expires_at_unix: u64, prune_now_unix: Option<u64>) {
+    fn revoke_until_inner(
+        &self,
+        jti: &str,
+        expires_at_unix: u64,
+        prune_now_unix: Option<u64>,
+    ) -> Result<(), RevocationError> {
         let retain_until_unix = expires_at_unix.checked_add(self.max_leeway_secs);
         if let (Some(now_unix), Some(retain_until_unix)) = (prune_now_unix, retain_until_unix)
             && retain_until_unix <= now_unix
         {
-            return;
+            return Ok(());
         }
         let blinded = self.blinder.blind(jti);
-        let mut guard = self.write_state();
+        let mut guard = self.write_state()?;
         if let Some(now_unix) = prune_now_unix {
             if guard.store.len() >= guard.store.max_entries() && guard.store.get(&blinded).is_none()
             {
@@ -330,46 +348,54 @@ impl RevocationList {
             },
         }
         self.sync_fast_state(&guard);
+        Ok(())
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` مسجّلًا في قائمة الإلغاء (بصرف النظر عن الساعة)،
-    /// ويعيد `true` (فشل مغلق) إذا كانت القائمة في حالة تشبّع.
-    pub fn is_revoked(&self, jti: &str) -> bool {
+    /// ويعيد `Ok(true)` (فشل مغلق) إذا كانت القائمة في حالة تشبّع، أو `Err(RevocationError::StatePoisoned)` عند تسمّم القفل.
+    pub fn is_revoked(&self, jti: &str) -> Result<bool, RevocationError> {
+        if self.state.is_poisoned() {
+            return Err(RevocationError::StatePoisoned);
+        }
         let packed = self.fast_state.load(Ordering::Acquire);
         if is_fast_saturated(packed) {
-            return true;
+            return Ok(true);
         }
         if fast_len(packed) == 0 {
-            return false;
+            return Ok(false);
         }
         let blinded = self.blinder.blind(jti);
-        let guard = self.read_state();
-        guard.is_saturated() || guard.store.get(&blinded).is_some()
+        let guard = self.read_state()?;
+        Ok(guard.is_saturated() || guard.store.get(&blinded).is_some())
     }
 
     /// يتحقق مما إذا كان معرّف الرمز `jti` ملغًى وفعّالًا عند اللحظة `now_unix`
-    /// (`now_unix < retain_until_unix` للقيود المؤقتة)، ويعيد `true` (فشل مغلق) عند التشبّع.
-    pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+    /// (`now_unix < retain_until_unix` للقيود المؤقتة)، ويعيد `Ok(true)` (فشل مغلق) عند التشبّع،
+    /// أو `Err(RevocationError::StatePoisoned)` عند تسمّم القفل.
+    pub fn is_revoked_at(&self, jti: &str, now_unix: u64) -> Result<bool, RevocationError> {
+        if self.state.is_poisoned() {
+            return Err(RevocationError::StatePoisoned);
+        }
         let packed = self.fast_state.load(Ordering::Acquire);
         if is_fast_saturated(packed) {
-            return true;
+            return Ok(true);
         }
         if fast_len(packed) == 0 {
-            return false;
+            return Ok(false);
         }
         let blinded = self.blinder.blind(jti);
-        let guard = self.read_state();
-        guard.is_saturated() || guard.store.get_live(&blinded, now_unix).is_some()
+        let guard = self.read_state()?;
+        Ok(guard.is_saturated() || guard.store.get_live(&blinded, now_unix).is_some())
     }
 
     /// يقلّم جميع قيود الإلغاء التي انقضت نافذة الاحتفاظ بها (`retain_until_unix <= now_unix`)
     /// بزمن `O(k log n)` لمنع نمو الذاكرة بلا حد، ويزيل التشبّع المؤقت فور بلوغ
     /// `now_unix >= saturated_until_unix` ما لم يحدث تشبّع دائم، ويعيد عدد القيود التي أُزيلت.
-    pub fn prune_expired(&self, now_unix: u64) -> usize {
-        let mut guard = self.write_state();
+    pub fn prune_expired(&self, now_unix: u64) -> Result<usize, RevocationError> {
+        let mut guard = self.write_state()?;
         let removed = guard.prune_expired_and_clear_saturation(now_unix);
         self.sync_fast_state(&guard);
-        removed
+        Ok(removed)
     }
 
     /// عدد الرموز الملغاة المسجّلة حاليًا.
@@ -384,7 +410,7 @@ impl RevocationList {
 }
 
 impl RevocationStore for RevocationList {
-    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> bool {
+    fn is_revoked_at(&self, jti: &str, now_unix: u64) -> Result<bool, RevocationError> {
         RevocationList::is_revoked_at(self, jti, now_unix)
     }
 

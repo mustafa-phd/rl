@@ -134,11 +134,23 @@ thread::spawn(move || {
 
 ### أ) تعطّب `Mutex` عند الذعر (`Mutex Poisoning`)
 
-إذا انهار خيط بـ `panic!` وهو ممسك بقفل `Mutex`، قد تبقى البيانات نصف محدّثة. لذلك يوسم الحارس القفل بأنه «مُعطَّب» (`Poisoned`) عند سقوطه فتُرجع كل `.lock()` لاحقة `Err(PoisonError)` كإنذار صريح يمنعك من قراءة حالة فاسدة دون انتباه؛ ولا تسترد الحارس عبر `into_inner()` إلا بعد التحقق من الثوابت:
+لنفترض أن خيطًا يمسك قفل `Mutex` لتحديث حقلين مرتبطين (مثل إدراج سجل وتحديث فهرس مقابل)، ثم ينهار بـ `panic!` في منتصف العملية. النتيجة تُسمّى **ثابتًا ممزّقًا (`Torn Invariant`)**: حالة صالحة من ناحية الذاكرة في Rust، لكنها مكسورة منطقيًا لأن التحديث لم يكتمل.
+
+لذلك يوسم `MutexGuard` القفل عند سقوطه أثناء الذعر بأنه «مُعطَّب» (`Poisoned`)، فتُرجع كل `.lock()` لاحقة خطأ تسمّم كإنذار صريح يمنع قراءة حالة نصف محدّثة. في شيفرة الإنتاج نعتمد **الفشل المغلق (`Fail-Closed`)** عبر تحويل الخطأ إلى `StoreError::StatePoisoned` بدل الاستمرار بقراءة بيانات غير متسقة:
 
 ```rust
 use std::panic;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, PartialEq, Eq)]
+enum StoreError {
+    StatePoisoned,
+}
+
+fn read_len(shared: &Mutex<Vec<u32>>) -> Result<usize, StoreError> {
+    let guard = shared.lock().map_err(|_| StoreError::StatePoisoned)?;
+    Ok(guard.len())
+}
 
 let shared = Arc::new(Mutex::new(vec![10u32, 20]));
 let worker = Arc::clone(&shared);
@@ -148,13 +160,13 @@ let caught = panic::catch_unwind(move || {
     panic!("فشل أثناء تحديث السجل");
 });
 assert!(caught.is_err() && shared.is_poisoned());
-let recovered = shared.lock().unwrap_or_else(|poison| poison.into_inner());
-assert_eq!(*recovered, vec![10, 20, 30]);
-println!("poisoned={} | len={}", shared.is_poisoned(), recovered.len());
-// poisoned=true | len=3
+let outcome = read_len(&shared);
+assert_eq!(outcome, Err(StoreError::StatePoisoned));
+println!("poisoned={} | err={}", shared.is_poisoned(), outcome.is_err());
+// poisoned=true | err=true
 ```
 
-عندما ينهار الخيط داخل `panic::catch_unwind` أثناء حيازته `guard`، يوسم سقوط الحارس القفل تلقائيًا بأنه مُعطَّب (`is_poisoned() == true`) حتى لا يقرأ أي خيط آخر حالة نصف محدّثة دون وعي؛ ولا نسترد الحارس عبر `unwrap_or_else(|poison| poison.into_inner())` إلا بعد التحقق من سلامة ثوابت المتجه (`[10, 20, 30]`).
+عندما ينهار الخيط داخل `panic::catch_unwind` أثناء حيازته `guard`، يوسم سقوط الحارس القفل تلقائيًا بأنه مُعطَّب (`is_poisoned() == true`). وعند أي محاولة قراءة لاحقة ترفض `read_len` الوصول فورًا عبر `Err(StoreError::StatePoisoned)` بدل تمرير بيانات قد تكون في حالة وسطية مكسورة؛ ولا يُستدعى `PoisonError::into_inner()` في الإنتاج أبدًا إلا في مسارات إصلاح مخصّصة تعيد بناء الثابت بالكامل وتتحقق منه صراحةً.
 
 ### ب) تسجيل الانهيارات بـ `panic::set_hook` دون جمود (`try_lock`)
 

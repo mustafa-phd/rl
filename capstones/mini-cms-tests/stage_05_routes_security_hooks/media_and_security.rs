@@ -359,7 +359,7 @@ async fn rate_limiter_bounded_capacity_idempotency_eviction_and_dummy_login() {
     for i in 0..64 {
         let _ = limiter.check(&format!("attacker-user-{i}"));
     }
-    assert!(limiter.len() <= limiter.max_entries());
+    assert!(limiter.len().unwrap() <= limiter.max_entries());
 
     // IdempotencyStore capacity overflow evicts soonest instead of wiping active keys.
     let idem = new_cms_idempotency_store(4).unwrap();
@@ -381,7 +381,7 @@ async fn rate_limiter_bounded_capacity_idempotency_eviction_and_dummy_login() {
             )
             .unwrap();
     }
-    assert_eq!(idem.len(), 4);
+    assert_eq!(idem.len().unwrap(), 4);
     assert!(matches!(
         reserve_cms_idempotency(&idem, "actor-1", "scope", "k-4", [4u8; 32]).unwrap(),
         IdempotencyDecision::Replay(_)

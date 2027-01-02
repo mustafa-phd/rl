@@ -338,13 +338,18 @@ fn assert_stack_csp_and_sanitizer_budgets() {
 
     // 3. Warm SanitizedHtmlCache::get and get_or_render hits perform zero heap allocations.
     let cache = SanitizedHtmlCache::default();
-    let cached_v1 = cache.get_or_render("cnt_budget", 1, sample_md);
+    let cached_v1 = cache.get_or_render("cnt_budget", 1, sample_md).unwrap();
     ALLOC.assert_zero_allocs("SanitizedHtmlCache::get warm hit", || {
-        let hit = cache.get("cnt_budget", 1).expect("warm cache entry");
+        let hit = cache
+            .get("cnt_budget", 1)
+            .expect("unpoisoned cache")
+            .expect("warm cache entry");
         assert_eq!(black_box(hit.as_str()), cached_v1.as_str());
     });
     ALLOC.assert_zero_allocs("SanitizedHtmlCache::get_or_render warm hit", || {
-        let hit = cache.get_or_render("cnt_budget", 1, sample_md);
+        let hit = cache
+            .get_or_render("cnt_budget", 1, sample_md)
+            .expect("unpoisoned cache");
         assert_eq!(black_box(hit.as_str()), cached_v1.as_str());
     });
 

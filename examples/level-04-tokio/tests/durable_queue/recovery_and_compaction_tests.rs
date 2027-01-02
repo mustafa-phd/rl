@@ -76,12 +76,12 @@ async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
         .unwrap();
     assert_status(&recovered, id_ack, JobStatus::Completed);
     assert_dead_letter(&recovered, id_dlq, "permanent crash test");
-    let rec_requeue = recovered.get_job(id_requeue).unwrap();
+    let rec_requeue = recovered.get_job(id_requeue).unwrap().unwrap();
     assert_eq!(
         (rec_requeue.status, rec_requeue.attempts),
         (JobStatus::Queued, 1)
     );
-    let rec_release = recovered.get_job(id_release).unwrap();
+    let rec_release = recovered.get_job(id_release).unwrap().unwrap();
     assert_eq!(
         (rec_release.status, rec_release.attempts),
         (JobStatus::Queued, 0)
@@ -262,7 +262,7 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
         store.sync_to_disk().await.unwrap();
 
         for pruned in [j1, j2, j3] {
-            assert!(store.get_job(pruned).is_none());
+            assert!(store.get_job(pruned).unwrap().is_none());
         }
         assert_status(&store, j4, JobStatus::Completed);
         assert_dead_letter(&store, j5_dlq, "poison");
@@ -277,7 +277,7 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
         .await
         .unwrap();
     for pruned in [j1, j2, j3] {
-        assert!(reopened.get_job(pruned).is_none());
+        assert!(reopened.get_job(pruned).unwrap().is_none());
     }
     assert_status(&reopened, j4, JobStatus::Completed);
     assert_dead_letter(&reopened, j5_dlq, "poison");

@@ -25,7 +25,7 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
         assert!(inner.jobs.len() == 10_000 && inner.queued_index.is_empty());
         assert!(inner.leased_index.is_empty());
     }
-    assert_eq!(store.next_wake_deadline(), None);
+    assert_eq!(store.next_wake_deadline().unwrap(), None);
 
     let active_key: Arc<str> = Arc::from("active:after-10k");
     let active_payload: Arc<str> = Arc::from("zero-copy-payload");
@@ -43,7 +43,7 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
         assert!(inner.queued_index.is_empty() && inner.leased_index.len() == 1);
     }
     assert!(store.ack_completed(claimed).await.unwrap());
-    assert_eq!(store.next_wake_deadline(), None);
+    assert_eq!(store.next_wake_deadline().unwrap(), None);
 }
 
 #[tokio::test]
@@ -205,10 +205,10 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
     dir.set_readonly(false).await;
     let reopened = DurableJobStore::open(&db_path).await.unwrap();
     assert!(
-        matches!(reopened.get_job(jid(1)).unwrap().status, JobStatus::Leased { lease_token, .. } if lease_token == tok)
+        matches!(reopened.get_job(jid(1)).unwrap().unwrap().status, JobStatus::Leased { lease_token, .. } if lease_token == tok)
     );
     assert_eq!(
-        reopened.get_job(queued_id).unwrap().status,
+        reopened.get_job(queued_id).unwrap().unwrap().status,
         JobStatus::Queued
     );
 }
@@ -329,9 +329,9 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
         .await
         .unwrap();
     for s in [&store, &reopened] {
-        assert!(s.get_job(j1).is_none());
-        assert_eq!(s.get_job(j2).unwrap().status, JobStatus::Completed);
-        assert_eq!(s.get_job(j3).unwrap().status, JobStatus::Queued);
+        assert!(s.get_job(j1).unwrap().is_none());
+        assert_eq!(s.get_job(j2).unwrap().unwrap().status, JobStatus::Completed);
+        assert_eq!(s.get_job(j3).unwrap().unwrap().status, JobStatus::Queued);
     }
     super::tests_checkpoint::assert_post_rename_scratch_parity(
         &store, &db_path, &wal_path, policy, j1, j2, j3,
@@ -360,8 +360,9 @@ async fn auto_compaction_post_rename_dir_sync_error_returns_ok_and_clears_on_syn
     assert!(wal_path.exists());
     let (wal_entries, wal_bytes) = store.disk_commit_stats().await.unwrap();
     assert_eq!(wal_entries, 0);
-    assert!(wal_bytes > 0 && store.get_job(j1).is_none());
-    assert_eq!(store.get_job(j2).unwrap().status, JobStatus::Queued);
+    assert!(wal_bytes > 0 && store.get_job(j1).unwrap().is_none());
+    let j2_status = store.get_job(j2).unwrap().unwrap().status;
+    assert_eq!(j2_status, JobStatus::Queued);
     store.sync_to_disk().await.unwrap();
     assert!(!wal_path.exists() && store.compaction_health().await.is_healthy());
     assert_eq!(store.disk_commit_stats().await, Some((0, 0)));
@@ -494,8 +495,11 @@ async fn assert_mid_wal_corruption_fails_closed_and_eof_torn_tail_recovers() {
     let (torn_db, torn_wal, _) =
         write_wal_raw(&dir, "eof_torn.snapshot", &[&f1, &f2[..f2.len() / 2]]).await;
     let recovered = DurableJobStore::open(&torn_db).await.unwrap();
-    assert_eq!(recovered.get_job(jid(1)).unwrap().status, JobStatus::Queued);
-    assert!(recovered.get_job(jid(2)).is_none());
+    assert_eq!(
+        recovered.get_job(jid(1)).unwrap().unwrap().status,
+        JobStatus::Queued
+    );
+    assert!(recovered.get_job(jid(2)).unwrap().is_none());
     assert_eq!(
         wal_file_len(&torn_wal).await,
         (WAL_MAGIC.len() + f1.len()) as u64
@@ -538,7 +542,7 @@ async fn wal_seq_exhaustion_fails_closed_at_u64_max_without_writing_unreplayable
     assert_eq!(wal_file_len(&wal).await, len_at_max);
     let reopened = DurableJobStore::open_with_policy(&db, pol).await.unwrap();
     assert!(matches!(
-        reopened.get_job(job_id).unwrap().status,
+        reopened.get_job(job_id).unwrap().unwrap().status,
         JobStatus::Leased { .. }
     ));
     assert_disk_admission_wal_cap_and_full_capacity_recovery().await;
@@ -582,7 +586,8 @@ async fn assert_disk_admission_wal_cap_and_full_capacity_recovery() {
     drop(s);
     let reopened = DurableJobStore::open(&db).await.unwrap();
     for id in [j1, j2, j3] {
-        assert_eq!(reopened.get_job(id).unwrap().status, JobStatus::Queued);
+        let st = reopened.get_job(id).unwrap().unwrap().status;
+        assert_eq!(st, JobStatus::Queued);
     }
     let tiny_db = dir.join("tiny_wal_cap.snapshot");
     let t = DurableJobStore::open_with_policies(&tiny_db, pol, lim, 16)

@@ -31,7 +31,7 @@ async fn login_flood_15k_usernames_does_not_evict_admin_rate_limit_buckets() {
         .rate_limiter()
         .check_parts(&[b"admin:media:upload", b"usr_alice"])
         .unwrap();
-    assert_eq!(state.rate_limiter().len(), 1);
+    assert_eq!(state.rate_limiter().len().unwrap(), 1);
 
     // Flood 15,000 unique usernames into the isolated login rate limiter.
     let mut buf = [0u8; 32];
@@ -44,7 +44,7 @@ async fn login_flood_15k_usernames_does_not_evict_admin_rate_limit_buckets() {
     }
 
     // The admin rate limiter must remain completely isolated and un-evicted.
-    assert_eq!(state.rate_limiter().len(), 1);
+    assert_eq!(state.rate_limiter().len().unwrap(), 1);
     assert!(
         state
             .rate_limiter()

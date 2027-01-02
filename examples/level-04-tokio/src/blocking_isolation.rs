@@ -11,7 +11,7 @@ use crate::ActiveCountGuard;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use tokio::sync::{Semaphore, TryAcquireError, oneshot};
 
@@ -31,6 +31,9 @@ pub enum BlockingError {
     /// فشل نظام التشغيل في إنشاء خيط عامل جديد.
     #[error("failed to spawn dedicated CPU worker thread: {0}")]
     ThreadSpawnFailed(String),
+    /// تسمّم القفل الداخلي للمجمّع إثر `panic!` سابق ولم تعد حالة الطابور موثوقة.
+    #[error("blocking/CPU pool internal lock poisoned")]
+    StatePoisoned,
 }
 
 /// غلاف إنتاجي فوق `tokio::task::spawn_blocking` يفرض سقف تزامن صارم عبر `Arc<Semaphore>`.
@@ -155,12 +158,9 @@ impl<'a> SlotReservation<'a> {
 
 impl Drop for SlotReservation<'_> {
     fn drop(&mut self) {
-        if self.active {
-            let mut guard = self
-                .queue
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+        if self.active
+            && let Ok(mut guard) = self.queue.state.lock()
+        {
             guard.reserved = guard.reserved.saturating_sub(1);
         }
     }
@@ -180,7 +180,10 @@ impl CpuQueue {
     }
 
     fn reserve_slot(&self) -> Result<SlotReservation<'_>, BlockingError> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| BlockingError::StatePoisoned)?;
         if guard.closed {
             return Err(BlockingError::Closed);
         }
@@ -192,9 +195,9 @@ impl CpuQueue {
     }
 
     fn close(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.closed = true;
-        drop(guard);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.closed = true;
+        }
         self.available.notify_all();
     }
 }
@@ -224,10 +227,9 @@ impl DedicatedCpuPool {
                 .spawn(move || {
                     loop {
                         let next_job = {
-                            let mut guard = worker_queue
-                                .state
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner);
+                            let Ok(mut guard) = worker_queue.state.lock() else {
+                                break;
+                            };
                             loop {
                                 if let Some(job) = guard.queue.pop_front() {
                                     break Some(job);
@@ -235,10 +237,10 @@ impl DedicatedCpuPool {
                                 if guard.closed {
                                     break None;
                                 }
-                                guard = worker_queue
-                                    .available
-                                    .wait(guard)
-                                    .unwrap_or_else(PoisonError::into_inner);
+                                match worker_queue.available.wait(guard) {
+                                    Ok(next_guard) => guard = next_guard,
+                                    Err(_) => break None,
+                                }
                             }
                         };
                         match next_job {
@@ -284,11 +286,11 @@ impl DedicatedCpuPool {
         });
 
         let rejected_job = {
-            let mut guard = self
-                .queue
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let Ok(mut guard) = self.queue.state.lock() else {
+                reservation.disarm();
+                drop(job);
+                return Err(BlockingError::StatePoisoned);
+            };
             reservation.disarm();
             guard.reserved = guard.reserved.saturating_sub(1);
             if guard.closed {

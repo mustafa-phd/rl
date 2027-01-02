@@ -146,7 +146,7 @@ async fn dedicated_cpu_pool_sheds_load_when_bounded_queue_is_full() {
         .queue
         .state
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .expect("unpoisoned queue state")
         .queue
         .is_empty()
     {
@@ -429,4 +429,23 @@ async fn dedicated_cpu_pool_high_contention_respects_capacity_and_drains_cleanly
         .ok()
         .expect("sole owner before shutdown");
     owned.shutdown().await;
+}
+
+#[tokio::test]
+async fn poisoned_cpu_pool_fails_closed_on_try_compute_and_shutdown() {
+    let cpu_pool =
+        DedicatedCpuPool::new(NonZeroUsize::new(1).unwrap(), NonZeroUsize::new(4).unwrap())
+            .unwrap();
+    let queue = Arc::clone(&cpu_pool.queue);
+    let _ = std::thread::spawn(move || {
+        let _guard = queue.state.lock().unwrap();
+        panic!("inject cpu pool lock poison");
+    })
+    .join();
+
+    assert_eq!(
+        cpu_pool.try_compute(|| 42u32).await,
+        Err(BlockingError::StatePoisoned)
+    );
+    cpu_pool.shutdown().await;
 }

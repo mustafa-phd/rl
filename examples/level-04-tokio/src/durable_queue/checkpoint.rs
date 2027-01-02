@@ -13,7 +13,7 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 
 pub(super) const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0003";
@@ -535,7 +535,7 @@ pub(super) fn compact_checkpoint_blocking(
 ) -> Result<(), StoreError> {
     let now_ms = try_now_epoch_ms()?;
     let header = {
-        let inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = inner_arc.lock().map_err(|_| StoreError::StatePoisoned)?;
         extract_checkpoint_data_into(
             &inner,
             policy.max_retained_terminal_jobs(),
@@ -558,27 +558,29 @@ pub(super) fn compact_checkpoint_blocking(
         #[cfg(test)]
         faults,
     ) {
-        Ok(()) => {
-            {
-                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(()) => match inner_arc.lock() {
+            Ok(mut inner) => {
                 inner.prune_terminal_ids(&commit_state.scratch.pruned_terminal_ids);
+                drop(inner);
+                remove_wal_after_checkpoint(wal_path);
+                commit_state.wal_entries = 0;
+                commit_state.wal_bytes = 0;
+                Ok(())
             }
-            remove_wal_after_checkpoint(wal_path);
-            commit_state.wal_entries = 0;
-            commit_state.wal_bytes = 0;
-            Ok(())
-        }
+            Err(_) => Err(StoreError::StatePoisoned),
+        },
         Err(CheckpointWriteError::PreRename(err)) => Err(err),
         Err(CheckpointWriteError::PostRenameDirSync(err)) => {
             // نجح `rename` بالفعل وأصبح الملف المضغوط هو المرجع الحي على القرص؛
             // نُطبّق التقليم نفسه على الذاكرة حتى لا تنقسم عن القرص، ونُبقي ملف `.wal` القديم
             // مع الحفاظ على `commit_state.wal_bytes` الفعلي على القرص حتى ينجح ضغط لاحق يزيله.
-            {
-                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Ok(mut inner) = inner_arc.lock() {
                 inner.prune_terminal_ids(&commit_state.scratch.pruned_terminal_ids);
+                commit_state.wal_entries = 0;
+                Err(err)
+            } else {
+                Err(StoreError::StatePoisoned)
             }
-            commit_state.wal_entries = 0;
-            Err(err)
         }
     };
 

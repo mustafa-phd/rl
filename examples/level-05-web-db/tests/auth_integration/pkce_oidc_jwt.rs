@@ -313,12 +313,12 @@ fn paseto_v4_local_roundtrip_domain_separation_and_tamper_rejection() {
 fn revocation_list_tracks_revoked_jtis_and_keys_redact_debug() {
     let list = RevocationList::try_new().unwrap();
     assert!(list.is_empty());
-    assert!(!list.is_revoked("jti-1"));
+    assert_eq!(list.is_revoked("jti-1"), Ok(false));
 
-    list.revoke("jti-1");
+    list.revoke("jti-1").unwrap();
     assert_eq!(list.len(), 1);
-    assert!(list.is_revoked("jti-1"));
-    assert!(!list.is_revoked("jti-2"));
+    assert_eq!(list.is_revoked("jti-1"), Ok(true));
+    assert_eq!(list.is_revoked("jti-2"), Ok(false));
 
     let hs_key = Hs256Key::new([0xAA; 32]);
     let paseto_key = PasetoLocalKey::new([0xBB; 32]);
@@ -355,9 +355,11 @@ fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
 
     // 3. رمز ملغى بـ TTL يُرفض رغم صحة التوقيع و iss/aud/nbf/exp
     let jti = claims.jti.as_deref().unwrap();
-    revocations.revoke_until(jti, claims.exp);
-    revocations.revoke_until("jti-short-lived", 1_700_000_150);
-    revocations.revoke("jti-permanent");
+    revocations.revoke_until(jti, claims.exp).unwrap();
+    revocations
+        .revoke_until("jti-short-lived", 1_700_000_150)
+        .unwrap();
+    revocations.revoke("jti-permanent").unwrap();
     assert_eq!(revocations.len(), 3);
     assert_eq!(
         verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &revocations),
@@ -368,25 +370,28 @@ fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
 
     // 4. تقليم القيود المنتهية يحافظ على القيود طوال نافذة هامش الساعة (30 ثانية افتراضيًا)
     //    ويزيلها فور انقضاء `expires_at_unix + DEFAULT_JWT_MAX_LEEWAY_SECS`
-    assert_eq!(revocations.prune_expired(1_700_000_150), 0);
+    assert_eq!(revocations.prune_expired(1_700_000_150), Ok(0));
     assert_eq!(
         revocations.prune_expired(1_700_000_150 + DEFAULT_JWT_MAX_LEEWAY_SECS - 1),
-        0
+        Ok(0)
     );
     assert_eq!(
         revocations.prune_expired(1_700_000_150 + DEFAULT_JWT_MAX_LEEWAY_SECS),
-        1
+        Ok(1)
     );
-    assert!(!revocations.is_revoked("jti-short-lived"));
-    assert!(revocations.is_revoked_at(jti, 1_700_000_150));
-    assert!(revocations.is_revoked_at("jti-permanent", 9_999_999_999));
+    assert_eq!(revocations.is_revoked("jti-short-lived"), Ok(false));
+    assert_eq!(revocations.is_revoked_at(jti, 1_700_000_150), Ok(true));
+    assert_eq!(
+        revocations.is_revoked_at("jti-permanent", 9_999_999_999),
+        Ok(true)
+    );
 
     // لا يُقلَّم قيد claims.jti عند claims.exp وحده بل بعد انتهاء نافذة التسامح الزمني (`leeway`) الكاملة
-    assert_eq!(revocations.prune_expired(claims.exp), 0);
+    assert_eq!(revocations.prune_expired(claims.exp), Ok(0));
     assert_eq!(
         revocations.prune_expired(claims.exp + DEFAULT_JWT_MAX_LEEWAY_SECS),
-        1
+        Ok(1)
     );
     assert_eq!(revocations.len(), 1);
-    assert!(revocations.is_revoked("jti-permanent"));
+    assert_eq!(revocations.is_revoked("jti-permanent"), Ok(true));
 }

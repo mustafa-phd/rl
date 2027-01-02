@@ -34,8 +34,21 @@ fn two_phase_state_machine_is_lazy_and_transitions_cleanly() {
 #[test]
 fn mini_executor_and_timer_reactor_wake_without_busy_spin() {
     let out = block_on_reactor(TimerFuture::new(Duration::from_millis(10)));
-    assert_eq!(out, "woken-by-reactor");
+    assert_eq!(out, Ok("woken-by-reactor"));
     assert_eq!(block_on_reactor(TwoPhaseStateMachine::new(5)), 50);
+}
+
+#[test]
+fn poisoned_timer_future_fails_closed() {
+    let timer = TimerFuture::new(Duration::from_secs(60));
+    let shared = Arc::clone(&timer.shared);
+    let _ = thread::spawn(move || {
+        let _guard = shared.0.lock().unwrap();
+        panic!("inject timer lock poison");
+    })
+    .join();
+
+    assert_eq!(block_on_reactor(timer), Err(TimerError::StatePoisoned));
 }
 
 #[tokio::test]
@@ -155,7 +168,7 @@ fn timer_future_supports_reentrant_waker_without_deadlock() {
             let waker = Waker::from(Arc::clone(&self));
             let mut cx = Context::from_waker(&waker);
             let mut fut = self.future.lock().expect("future lock poisoned");
-            if let Poll::Ready(val) = Pin::new(&mut *fut).poll(&mut cx) {
+            if let Poll::Ready(Ok(val)) = Pin::new(&mut *fut).poll(&mut cx) {
                 let _ = self.done_tx.send(val);
             }
         }

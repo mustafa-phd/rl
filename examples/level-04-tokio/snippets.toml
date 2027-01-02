@@ -225,10 +225,10 @@ return_ty = "bool"
 [[snippet]]
 module = "l41_mutex_poison_recovery"
 lesson = "01-threads-channels-and-sync.md"
-needles = ["shared.is_poisoned()", "poison.into_inner()"]
+needles = ["shared.is_poisoned()", "StoreError::StatePoisoned"]
 wrapper = "run_fn_return"
-return_expr = "(shared.is_poisoned(), recovered.len())"
-return_ty = "(bool, usize)"
+return_expr = "(shared.is_poisoned(), outcome.is_err())"
+return_ty = "(bool, bool)"
 
 [[snippet]]
 module = "l42_atomic_counter_threads"

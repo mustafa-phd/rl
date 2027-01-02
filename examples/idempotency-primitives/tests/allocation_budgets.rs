@@ -52,6 +52,6 @@ rl_alloc_counter::allocation_budget_suite! {
         };
         drop(drop_lease);
     });
-    assert_eq!(store.inflight_len(), 0);
+    assert_eq!(store.inflight_len(), Ok(0));
 }
 }

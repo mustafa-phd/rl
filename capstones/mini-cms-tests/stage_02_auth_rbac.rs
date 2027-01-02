@@ -96,7 +96,7 @@ fn signed_session_cookies_detect_tampering_rotate_and_revoke() {
         "user-42"
     );
 
-    sessions.revoke_session(sid2.as_str());
+    sessions.revoke_session(sid2.as_str()).unwrap();
     assert!(matches!(
         sessions.verify_session_cookie(cookie2.as_str()),
         Err(CmsError::Unauthorized)

@@ -148,13 +148,14 @@ impl SessionManager {
     #[inline]
     fn write_sessions(
         &self,
-    ) -> std::sync::RwLockWriteGuard<'_, BlindedSessionRegistry<SessionDomain, SessionRecord>> {
+    ) -> Result<
+        std::sync::RwLockWriteGuard<'_, BlindedSessionRegistry<SessionDomain, SessionRecord>>,
+        CmsError,
+    > {
         #[cfg(test)]
         self.write_lock_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.sessions.write().map_err(|_| CmsError::StatePoisoned)
     }
 
     /// Issues a brand-new server-side session and returns `(session_id, signed_cookie_value)`.
@@ -202,7 +203,7 @@ impl SessionManager {
         let session_id = SecretString::new(raw_sid);
         let user_id: Arc<str> = Arc::from(user_id);
 
-        let mut guard = self.write_sessions();
+        let mut guard = self.write_sessions()?;
         let deadline_unix = guard
             .effective_now(now_unix)
             .checked_add(self.ttl_secs)
@@ -246,10 +247,7 @@ impl SessionManager {
         }
         // Compute HMAC-SHA256 blinded key outside the RwLock.
         let blinded_key = self.blinder.blind(session_id);
-        let guard = self
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = self.sessions.read().map_err(|_| CmsError::StatePoisoned)?;
         guard
             .verify_blinded(&blinded_key, now_unix)
             .cloned()
@@ -257,13 +255,14 @@ impl SessionManager {
     }
 
     /// Immediately revokes a session on logout with lock-free HMAC blinding.
-    pub fn revoke_session(&self, session_id: &str) {
+    pub fn revoke_session(&self, session_id: &str) -> Result<(), CmsError> {
         if session_id.trim().is_empty() {
-            return;
+            return Ok(());
         }
         let blinded_key = self.blinder.blind(session_id);
-        let mut guard = self.write_sessions();
+        let mut guard = self.write_sessions()?;
         let _ = guard.revoke_blinded(&blinded_key);
+        Ok(())
     }
 
     /// Formats a hardened `Set-Cookie` header value (`HttpOnly; Secure; SameSite=Lax`)
@@ -442,7 +441,7 @@ mod tests {
             Err(CmsError::Unauthorized)
         ));
         assert!(manager.verify_session_cookie_at(c, 1_010).is_ok());
-        assert_eq!(manager.write_sessions().prune_expired(1_060), 1);
+        assert_eq!(manager.write_sessions().unwrap().prune_expired(1_060), 1);
         assert!(matches!(
             manager.verify_session_cookie_at(c, 1_010),
             Err(CmsError::Unauthorized)
@@ -501,10 +500,37 @@ mod tests {
             "user-1"
         );
 
-        let guard = manager
-            .sessions
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = manager.sessions.read().expect("unpoisoned sessions lock");
         assert!(guard.blinder().is_none());
+    }
+
+    #[test]
+    fn poisoned_session_registry_fails_closed_across_operations() {
+        let manager = Arc::new(SessionManager::try_with_capacity(4, 60).unwrap());
+        let (sid, cookie) = manager.create_session_at("user-1", 1_000).unwrap();
+
+        let poisoned = Arc::clone(&manager);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.sessions.write().unwrap();
+            panic!("inject session registry poison");
+        })
+        .join();
+
+        assert!(matches!(
+            manager.verify_session_cookie_at(cookie.as_str(), 1_010),
+            Err(CmsError::StatePoisoned)
+        ));
+        assert!(matches!(
+            manager.create_session_at("user-2", 1_010),
+            Err(CmsError::StatePoisoned)
+        ));
+        assert!(matches!(
+            manager.rotate_session_at(Some(cookie.as_str()), "user-1", 1_010),
+            Err(CmsError::StatePoisoned)
+        ));
+        assert!(matches!(
+            manager.revoke_session(sid.as_str()),
+            Err(CmsError::StatePoisoned)
+        ));
     }
 }

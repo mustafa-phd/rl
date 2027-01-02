@@ -27,7 +27,7 @@ async fn expired_lease_moves_to_dlq_at_max_attempts_instead_of_reclaiming_foreve
     let next = claim_some(&store, "worker-3", lease, t2).await;
     assert_eq!((next.id(), next.attempt()), (jid(2), 1));
 
-    let poison = store.get_job(jid(1)).unwrap();
+    let poison = store.get_job(jid(1)).unwrap().unwrap();
     assert_eq!(poison.attempts, 2);
     assert!(matches!(
         poison.status,
@@ -123,7 +123,10 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
             ..WorkerRunReport::default()
         }
     );
-    assert_eq!(store.get_job(jid(2)).unwrap().status, JobStatus::Completed);
+    assert_eq!(
+        store.get_job(jid(2)).unwrap().unwrap().status,
+        JobStatus::Completed
+    );
     assert_leased_by(&store, jid(1), "node-reclaimer", reclaimed_token);
 }
 
@@ -212,7 +215,7 @@ async fn assert_wakes_and_completes(
 #[tokio::test(start_paused = true)]
 async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_polling() {
     let store = DurableJobStore::new();
-    assert_eq!(store.next_wake_deadline(), None);
+    assert_eq!(store.next_wake_deadline().unwrap(), None);
 
     let cancel = CancellationToken::new();
     let processed_tx = Arc::new(Notify::new());
@@ -306,7 +309,9 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
         .await
         .unwrap()
         .expect("first job should be claimed");
-    let JobStatus::Leased { owner: owner1, .. } = store.get_job(lease1.id()).unwrap().status else {
+    let JobStatus::Leased { owner: owner1, .. } =
+        store.get_job(lease1.id()).unwrap().unwrap().status
+    else {
         panic!("expected Leased status");
     };
     assert!(
@@ -329,7 +334,8 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
             Arc::clone(&expected_worker_id),
         );
         async move {
-            let JobStatus::Leased { owner, .. } = store_check.get_job(job.id).unwrap().status
+            let JobStatus::Leased { owner, .. } =
+                store_check.get_job(job.id).unwrap().unwrap().status
             else {
                 panic!("expected Leased status inside handler");
             };
@@ -378,7 +384,7 @@ async fn permanent_job_error_moves_directly_to_dlq_and_fences_stale_leases() {
             .unwrap(),
         DeadLetterOutcome::MovedToDlq
     );
-    assert_eq!(store.get_job(job_id).unwrap().attempts, 2);
+    assert_eq!(store.get_job(job_id).unwrap().unwrap().attempts, 2);
     assert_dead_letter(&store, job_id, "invalid schema");
     assert_none_claimable(
         &store,
@@ -423,7 +429,7 @@ async fn permanent_job_error_moves_directly_to_dlq_and_fences_stale_leases() {
             ..WorkerRunReport::default()
         }
     );
-    assert_eq!(pool_store.get_job(jid(1)).unwrap().attempts, 1);
+    assert_eq!(pool_store.get_job(jid(1)).unwrap().unwrap().attempts, 1);
     assert_dead_letter(&pool_store, jid(1), "invalid json payload");
 
     // 3) تسييج JobError::Permanent عند استرداد العقد من عامل آخر قبل عودة المعالج
@@ -490,9 +496,9 @@ async fn cancelled_for_shutdown_outside_pool_shutdown_retries_and_exhausts_attem
         ),
         (0, 1, 1)
     );
-    assert_eq!(store.get_job(jid(1)).unwrap().attempts, 2);
+    assert_eq!(store.get_job(jid(1)).unwrap().unwrap().attempts, 2);
     assert!(matches!(
-        store.get_job(jid(1)).unwrap().status,
+        store.get_job(jid(1)).unwrap().unwrap().status,
         JobStatus::DeadLetter { .. }
     ));
 }

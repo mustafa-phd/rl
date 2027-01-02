@@ -57,7 +57,8 @@ async fn post_item_requires_authenticated_user_and_rejects_missing_or_invalid_to
     let revoked_token = sign_claims(&state, &revoked_claims);
     state
         .revocations()
-        .revoke_until("jti-post-revoked", revoked_claims.exp);
+        .revoke_until("jti-post-revoked", revoked_claims.exp)
+        .unwrap();
     let blank_sub_token = signed_bearer_for(&state, "   ", "jti-post-blank-sub");
 
     for bad_auth in [
@@ -307,7 +308,8 @@ async fn protected_me_route_accepts_valid_bearer_and_rejects_unauthorized_tokens
     // 6. رمز ملغى عبر jti -> 401 Unauthorized
     state
         .revocations()
-        .revoke_until("jti-session-1", valid_claims.exp);
+        .revoke_until("jti-session-1", valid_claims.exp)
+        .unwrap();
     assert_eq!(
         send_status(&app, get_bearer("/me", &valid_token)).await,
         StatusCode::UNAUTHORIZED

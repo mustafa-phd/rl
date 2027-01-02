@@ -245,39 +245,42 @@ impl SanitizedHtmlCache {
 
     /// Looks up cached sanitized HTML for `(content_id, version)` in `O(1)` time without
     /// allocating on the heap.
-    pub fn get(&self, content_id: &str, version: i64) -> Option<SanitizedHtml> {
-        let guard = self
-            .inner
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let &idx = guard.index.get(content_id)?;
-        let node = guard.nodes.get(idx)?.as_ref()?;
-        (node.version == version).then(|| node.html.clone())
+    pub fn get(&self, content_id: &str, version: i64) -> Result<Option<SanitizedHtml>, CmsError> {
+        let guard = self.inner.read().map_err(|_| CmsError::StatePoisoned)?;
+        let Some(&idx) = guard.index.get(content_id) else {
+            return Ok(None);
+        };
+        let Some(node) = guard.nodes.get(idx).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        Ok((node.version == version).then(|| node.html.clone()))
     }
 
     /// Returns cached sanitized HTML for `(content_id, version)` or renders, sanitizes, and
     /// caches `body_md` outside the cache lock on a miss.
-    pub fn get_or_render(&self, content_id: &str, version: i64, body_md: &str) -> SanitizedHtml {
-        if let Some(hit) = self.get(content_id, version) {
-            return hit;
+    pub fn get_or_render(
+        &self,
+        content_id: &str,
+        version: i64,
+        body_md: &str,
+    ) -> Result<SanitizedHtml, CmsError> {
+        if let Some(hit) = self.get(content_id, version)? {
+            return Ok(hit);
         }
         let rendered = SanitizedHtml::from_markdown(body_md);
-        self.insert(content_id, version, rendered.clone());
-        rendered
+        self.insert(content_id, version, rendered.clone())?;
+        Ok(rendered)
     }
 
-    fn insert(&self, content_id: &str, version: i64, html: SanitizedHtml) {
+    fn insert(&self, content_id: &str, version: i64, html: SanitizedHtml) -> Result<(), CmsError> {
         let entry_bytes = html.len();
-        let mut guard = self
-            .inner
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = self.inner.write().map_err(|_| CmsError::StatePoisoned)?;
 
         if self.max_entries == 0 || entry_bytes > self.max_bytes {
             if let Some(&idx) = guard.index.get(content_id) {
                 guard.evict_slot(idx);
             }
-            return;
+            return Ok(());
         }
 
         if let Some(&idx) = guard.index.get(content_id) {
@@ -296,7 +299,7 @@ impl SanitizedHtmlCache {
                     break;
                 }
             }
-            return;
+            return Ok(());
         }
 
         while guard.index.len() >= self.max_entries
@@ -318,28 +321,24 @@ impl SanitizedHtmlCache {
         guard.push_tail(idx);
         guard.index.insert(key, idx);
         guard.total_bytes = guard.total_bytes.saturating_add(entry_bytes);
+        Ok(())
     }
 
     /// Returns the number of cached post entries.
-    pub fn len(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .index
-            .len()
+    pub fn len(&self) -> Result<usize, CmsError> {
+        let guard = self.inner.read().map_err(|_| CmsError::StatePoisoned)?;
+        Ok(guard.index.len())
     }
 
     /// Returns `true` when the cache holds no entries.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn is_empty(&self) -> Result<bool, CmsError> {
+        Ok(self.len()? == 0)
     }
 
     /// Returns the total cached sanitized HTML byte count.
-    pub fn total_bytes(&self) -> usize {
-        self.inner
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .total_bytes
+    pub fn total_bytes(&self) -> Result<usize, CmsError> {
+        let guard = self.inner.read().map_err(|_| CmsError::StatePoisoned)?;
+        Ok(guard.total_bytes)
     }
 }
 
@@ -446,43 +445,47 @@ mod tests {
     #[test]
     fn sanitized_html_cache_reuses_entries_invalidates_on_version_and_enforces_bounds() {
         let cache = SanitizedHtmlCache::new(2, 128);
-        let v1 = cache.get_or_render("cnt_1", 1, "# Hello **v1** <script>alert(1)</script>");
+        let v1 = cache
+            .get_or_render("cnt_1", 1, "# Hello **v1** <script>alert(1)</script>")
+            .unwrap();
         assert!(v1.contains("<h1>Hello <strong>v1</strong>"));
         assert!(!v1.contains("<script"));
-        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.len().unwrap(), 1);
 
         // Warm hit for same (content_id, version) reuses the exact same Arc<str> allocation.
-        let v1_hit = cache.get_or_render("cnt_1", 1, "ignored on cache hit");
+        let v1_hit = cache
+            .get_or_render("cnt_1", 1, "ignored on cache hit")
+            .unwrap();
         assert!(Arc::ptr_eq(&v1.0, &v1_hit.0));
 
         // Advancing revision version invalidates and replaces the stale entry automatically.
-        let v2 = cache.get_or_render("cnt_1", 2, "# Hello **v2**");
+        let v2 = cache.get_or_render("cnt_1", 2, "# Hello **v2**").unwrap();
         assert!(v2.contains("v2"));
         assert!(!v2.contains("v1"));
-        assert!(cache.get("cnt_1", 1).is_none());
-        assert_eq!(cache.len(), 1);
+        assert!(cache.get("cnt_1", 1).unwrap().is_none());
+        assert_eq!(cache.len().unwrap(), 1);
 
         // Entry-count cap evicts oldest entry.
-        let _ = cache.get_or_render("cnt_2", 1, "Post two");
-        let _ = cache.get_or_render("cnt_3", 1, "Post three");
-        assert!(cache.len() <= 2);
-        assert!(cache.total_bytes() <= 128);
-        assert!(cache.get("cnt_1", 2).is_none());
-        assert!(cache.get("cnt_3", 1).is_some());
+        let _ = cache.get_or_render("cnt_2", 1, "Post two").unwrap();
+        let _ = cache.get_or_render("cnt_3", 1, "Post three").unwrap();
+        assert!(cache.len().unwrap() <= 2);
+        assert!(cache.total_bytes().unwrap() <= 128);
+        assert!(cache.get("cnt_1", 2).unwrap().is_none());
+        assert!(cache.get("cnt_3", 1).unwrap().is_some());
 
         // Oversized entry is still rendered safely without exceeding byte cap.
         let huge_md = "x".repeat(256);
-        let huge = cache.get_or_render("cnt_3", 2, &huge_md);
+        let huge = cache.get_or_render("cnt_3", 2, &huge_md).unwrap();
         assert!(huge.len() > 128);
-        assert!(cache.get("cnt_3", 1).is_none());
-        assert!(cache.total_bytes() <= 128);
+        assert!(cache.get("cnt_3", 1).unwrap().is_none());
+        assert!(cache.total_bytes().unwrap() <= 128);
     }
 
     #[test]
     fn sanitized_html_cache_shares_single_arc_key_reuses_slots_and_updates_recency() {
         let cache = SanitizedHtmlCache::new(2, 1024);
-        let _ = cache.get_or_render("cnt_a", 1, "Alpha");
-        let _ = cache.get_or_render("cnt_b", 1, "Beta");
+        let _ = cache.get_or_render("cnt_a", 1, "Alpha").unwrap();
+        let _ = cache.get_or_render("cnt_b", 1, "Beta").unwrap();
 
         // Verify each entry shares one Arc<str> between index and slab node (strong count == 2).
         {
@@ -495,19 +498,43 @@ mod tests {
         }
 
         // Updating cnt_a moves it to MRU, so inserting cnt_c must evict cnt_b (oldest).
-        let _ = cache.get_or_render("cnt_a", 2, "Alpha v2");
-        let _ = cache.get_or_render("cnt_c", 1, "Gamma");
-        assert!(cache.get("cnt_b", 1).is_none());
-        assert!(cache.get("cnt_a", 2).is_some());
-        assert!(cache.get("cnt_c", 1).is_some());
+        let _ = cache.get_or_render("cnt_a", 2, "Alpha v2").unwrap();
+        let _ = cache.get_or_render("cnt_c", 1, "Gamma").unwrap();
+        assert!(cache.get("cnt_b", 1).unwrap().is_none());
+        assert!(cache.get("cnt_a", 2).unwrap().is_some());
+        assert!(cache.get("cnt_c", 1).unwrap().is_some());
 
         // Repeated evictions must reuse freed slab slots so nodes.len() stays bounded by max_entries.
         for i in 0..32 {
             let id = format!("cnt_churn_{i}");
-            let _ = cache.get_or_render(&id, 1, "Churn body");
+            let _ = cache.get_or_render(&id, 1, "Churn body").unwrap();
         }
-        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.len().unwrap(), 2);
         let guard = cache.inner.read().unwrap();
         assert_eq!(guard.nodes.len(), 2);
+    }
+
+    #[test]
+    fn poisoned_html_cache_fails_closed_on_read_and_write() {
+        let cache = Arc::new(SanitizedHtmlCache::new(4, 1024));
+        let _ = cache.get_or_render("cnt_1", 1, "Hello").unwrap();
+
+        let poisoned = Arc::clone(&cache);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.inner.write().unwrap();
+            panic!("inject html cache poison");
+        })
+        .join();
+
+        assert!(matches!(
+            cache.get("cnt_1", 1),
+            Err(CmsError::StatePoisoned)
+        ));
+        assert!(matches!(
+            cache.get_or_render("cnt_1", 1, "Hello"),
+            Err(CmsError::StatePoisoned)
+        ));
+        assert!(matches!(cache.len(), Err(CmsError::StatePoisoned)));
+        assert!(matches!(cache.total_bytes(), Err(CmsError::StatePoisoned)));
     }
 }

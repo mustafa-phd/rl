@@ -416,7 +416,7 @@ fn idempotency_store_drops_unsettled_lease_and_prevents_cross_store_completion()
         .unwrap_err()
         .into_lease()
         .expect("expected StoreMismatch returning unconsumed lease");
-    assert_eq!(store.inflight_len(), 1);
+    assert_eq!(store.inflight_len(), Ok(1));
     assert_eq!(
         begin_rest_idempotency(&store, "tenant-a", "pay-3", "POST", "/payments", body, 1003),
         Err(RestPatternError::InFlightConflict)
@@ -447,7 +447,7 @@ fn begin_rest_idempotency_preserves_clock_overflow_without_leaking_inflight() {
     )
     .unwrap_err();
     assert_eq!(err, RestPatternError::Clock(ClockError::ClockOverflow));
-    assert_eq!(store.inflight_len(), 0);
+    assert_eq!(store.inflight_len(), Ok(0));
 }
 
 #[test]

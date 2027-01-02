@@ -71,18 +71,21 @@ pub(crate) fn assert_revocation_list_zero_key_allocs() {
     let list = RevocationList::try_with_max_entries(64).unwrap();
     // Warm up internal HashMap and BinaryHeap tables so steady-state inserts measure key allocations only.
     for i in 0..16u64 {
-        list.revoke_until(format!("warmup-jti-{i}"), 1_000 + i);
+        let _ = list.revoke_until(format!("warmup-jti-{i}"), 1_000 + i);
     }
-    assert_eq!(list.prune_expired(2_000), 16);
+    assert_eq!(list.prune_expired(2_000), Ok(16));
 
-    assert_zero_allocs(&ALLOC, "RevocationList::revoke_until", || {
-        list.revoke_until("steady-jti-zero-alloc-1", 3_000);
-    });
+    assert_eq!(
+        assert_zero_allocs(&ALLOC, "RevocationList::revoke_until", || {
+            list.revoke_until("steady-jti-zero-alloc-1", 3_000)
+        }),
+        Ok(())
+    );
 
     let revoked = assert_zero_allocs(&ALLOC, "RevocationList::is_revoked_at", || {
         list.is_revoked_at("steady-jti-zero-alloc-1", 3_000)
     });
-    assert!(revoked);
+    assert_eq!(revoked, Ok(true));
 }
 
 pub(crate) fn assert_eddsa_oversized_rejects_with_zero_allocs() {
@@ -369,10 +372,10 @@ fn assert_preauth_jwks_and_revocation_rejections_zero_allocs() {
 
     // Revocation check + RevocationError::TokenRevoked performs zero extra heap allocations.
     let revocations = RevocationList::try_with_max_entries(16).unwrap();
-    revocations.revoke_until("jti-revoked-zero-alloc", 1_750_000_600);
+    let _ = revocations.revoke_until("jti-revoked-zero-alloc", 1_750_000_600);
     let rev_err: Result<(), RevocationError> =
         assert_zero_allocs(&ALLOC, "revocation lookup + TokenRevoked error", || {
-            if revocations.is_revoked_at("jti-revoked-zero-alloc", 1_750_000_100) {
+            if revocations.is_revoked_at("jti-revoked-zero-alloc", 1_750_000_100)? {
                 Err(RevocationError::TokenRevoked(InlineLabel::from_str_trunc(
                     "jti-revoked-zero-alloc",
                 )))
