@@ -202,8 +202,14 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
         unreachable!();
     };
 
+    let base_claims = || TokenClaims {
+        sub: "alice@example.com".into(),
+        jti: "jti-ok".into(),
+        roles: vec!["writer".into()],
+        exp: 2_000,
+    };
     let unsigned = GatewayAuth::BearerToken {
-        claims: valid_claims.clone(),
+        claims: base_claims(),
         mac: CtDigest32::new([0u8; 32]),
     };
     let wrong_key = signed_bearer(
@@ -213,9 +219,9 @@ fn gateway_enforces_auth_and_payload_guards_before_idempotency_or_db() {
         &["writer"],
         2_000,
     );
-    let mut tampered_sub = valid_claims.clone();
+    let mut tampered_sub = base_claims();
     tampered_sub.sub = "admin@example.com".into();
-    let mut tampered_roles = valid_claims.clone();
+    let mut tampered_roles = base_claims();
     tampered_roles.roles.push("admin".into());
     let mut tampered_exp = valid_claims;
     tampered_exp.exp = 9_999;

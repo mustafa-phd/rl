@@ -144,8 +144,9 @@ fn jwks_two_step_enforces_phase2_expected_typ_and_normalization() {
             &entry,
             &strict_at_policy,
             None,
-        ),
-        Ok(claims.clone())
+        )
+        .as_ref(),
+        Ok(&claims)
     );
 
     // 4. Oversized typ fails closed at step-1 validation.

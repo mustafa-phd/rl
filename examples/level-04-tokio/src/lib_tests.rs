@@ -137,7 +137,7 @@ async fn graceful_shutdown_drains_all_5000_accepted_requests_and_rejects_new_one
 
     let (tx, rx) = mpsc::channel::<String>(TOTAL_ACCEPTED);
     let cancel = CancellationToken::new();
-    let worker = spawn_cancellable_worker(rx, cancel.clone());
+    let worker = spawn_cancellable_worker(rx, cancel.child_token());
 
     // 1) قبول (5,000 - 32) طلبًا مباشرةً في القناة
     for i in 0..(TOTAL_ACCEPTED - RESERVED_IN_FLIGHT) {
@@ -149,8 +149,7 @@ async fn graceful_shutdown_drains_all_5000_accepted_requests_and_rejects_new_one
     let mut in_flight_permits = Vec::with_capacity(RESERVED_IN_FLIGHT);
     for _ in 0..RESERVED_IN_FLIGHT {
         in_flight_permits.push(
-            tx.clone()
-                .reserve_owned()
+            tx.reserve()
                 .await
                 .expect("permit before shutdown must be granted"),
         );
@@ -201,8 +200,7 @@ async fn watch_shutdown_drains_all_5000_accepted_requests_and_rejects_new_ones()
     let mut in_flight_permits = Vec::with_capacity(RESERVED_IN_FLIGHT as usize);
     for _ in 0..RESERVED_IN_FLIGHT {
         in_flight_permits.push(
-            tx.clone()
-                .reserve_owned()
+            tx.reserve()
                 .await
                 .expect("permit before watch shutdown must be granted"),
         );

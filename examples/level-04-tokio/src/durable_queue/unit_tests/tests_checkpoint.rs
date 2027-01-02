@@ -570,7 +570,7 @@ async fn assert_decode_snapshot_and_open_reject_u64_max_persisted_timestamps() {
     // 3) التحقّق عبر المسار الكامل DurableJobStore::open_with_policy
     let dir = TempDirGuard::new("corrupt_snapshot_ts");
     let run_at_path = dir.join("bad_run_at.snapshot");
-    let run_at_write_path = run_at_path.clone();
+    let run_at_write_path = run_at_path.to_path_buf();
     tokio::task::spawn_blocking(move || std::fs::write(run_at_write_path, bad_run_at))
         .await
         .unwrap()
@@ -583,7 +583,7 @@ async fn assert_decode_snapshot_and_open_reject_u64_max_persisted_timestamps() {
     assert!(matches!(open_run_at_err, StoreError::Persistence(_)));
 
     let locked_path = dir.join("bad_locked_until.snapshot");
-    let locked_write_path = locked_path.clone();
+    let locked_write_path = locked_path.to_path_buf();
     tokio::task::spawn_blocking(move || std::fs::write(locked_write_path, bad_locked_until))
         .await
         .unwrap()

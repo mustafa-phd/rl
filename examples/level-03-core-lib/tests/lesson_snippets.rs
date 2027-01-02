@@ -13,6 +13,12 @@ mod external_and_extra;
 #[path = "lesson_snippets/principal_judgment.rs"]
 mod principal_judgment;
 
+static PANIC_HOOK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_panic_hook() -> std::sync::MutexGuard<'static, ()> {
+    PANIC_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn l31_extracted_emit_build_directives_rejects_empty_tag_and_formats_const() {
     l31_emit_build_directives::run();
@@ -38,6 +44,7 @@ fn l32_extracted_auth_error_validate_token_checks_empty_short_and_valid() {
 
 #[test]
 fn l32b_extracted_run_isolated_contains_panics_and_preserves_ok_values() {
+    let _guard = lock_panic_hook();
     l32b_run_isolated::run();
     assert_eq!(l32b_run_isolated::run_isolated(|| 99u32), Ok(99));
     assert_eq!(
@@ -98,6 +105,7 @@ fn l35_extracted_filter_log_counts_and_writes_matching_lines() {
 
 #[test]
 fn l35_ext_bounded_io_primitives_enforces_line_and_byte_caps() {
+    let _guard = lock_panic_hook();
     assert!(
         std::panic::catch_unwind(l35_ext_bounded_io_primitives::bounded_io_primitives_demo).is_ok()
     );
@@ -268,8 +276,11 @@ fn l3_companion_crate_parity_and_expanded_snippets() {
     assert!(l31_release_gate_mod::run());
     assert_eq!(l32_safe_div::run(), (Ok(10), Err("قسمة على صفر")));
     assert_eq!(l32_bind_port_error::run(), (true, true));
-    assert_eq!(l32b_catch_unwind::run(), Some(30));
-    assert_eq!(l32b_extract_panic_msg::run(), "فشل معالجة مدخل شاذ");
+    {
+        let _guard = lock_panic_hook();
+        assert_eq!(l32b_catch_unwind::run(), Some(30));
+        assert_eq!(l32b_extract_panic_msg::run(), "فشل معالجة مدخل شاذ");
+    }
     assert_eq!(l32b_collect_chain::run(), vec![String::from("انقطع")]);
     assert_eq!(l33_apply_discount::run(), (850, 0));
     assert_eq!(l33_unprivileged_port::run(), (true, false));

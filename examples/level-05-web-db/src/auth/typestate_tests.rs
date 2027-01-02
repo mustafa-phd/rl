@@ -234,7 +234,7 @@ fn email_username_with_at_sign_succeeds_while_forged_and_wrong_key_fail() {
 
     // Tampered payload with original MAC fails with InvalidSignature
     let (_orig_payload, orig_mac) = signed.as_str().split_once('.').unwrap();
-    let mut forged_claims = claims.clone();
+    let mut forged_claims = claims;
     forged_claims.sub = "admin@example.com".to_string();
     let forged_payload = base64url_encode(&serde_json::to_vec(&forged_claims).unwrap());
     assert_eq!(

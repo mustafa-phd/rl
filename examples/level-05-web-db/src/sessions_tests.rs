@@ -37,9 +37,10 @@ fn session_cookie_sets_httponly_secure_samesite_and_verifies_roundtrip() {
 
 #[test]
 fn session_cookie_rejects_tampering_wrong_key_and_supports_rotation_and_logout() {
-    let config = SessionCookieConfig::try_new("__Host-sid", SameSite::Strict, true, 600).unwrap();
-    let mut store = SessionStore::try_new(Hs256Key::new([0x62; 32]), config.clone()).unwrap();
-    let other_store = SessionStore::try_new(Hs256Key::new([0x73; 32]), config).unwrap();
+    let make_config =
+        || SessionCookieConfig::try_new("__Host-sid", SameSite::Strict, true, 600).unwrap();
+    let mut store = SessionStore::try_new(Hs256Key::new([0x62; 32]), make_config()).unwrap();
+    let other_store = SessionStore::try_new(Hs256Key::new([0x73; 32]), make_config()).unwrap();
     let now = 1_750_000_000;
 
     let issued = store

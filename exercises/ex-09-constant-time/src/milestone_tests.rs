@@ -220,7 +220,7 @@ fn milestone_rejects_framing_tlv_and_hybrid_binding_violations() {
         verify_gateway_packet(&[0x01, 0x00], &hybrid, &policy),
         Err(GatewayError::Frame(FrameError::Truncated))
     );
-    let valid_wire = build_valid_packet(
+    let mut valid_wire = build_valid_packet(
         0x01,
         "HS256",
         "gw-key-2026.v1",
@@ -233,12 +233,13 @@ fn milestone_rejects_framing_tlv_and_hybrid_binding_violations() {
         b"ping",
         &hybrid,
     );
-    let mut with_trailing = valid_wire.clone();
-    with_trailing.extend_from_slice(&[0xDE, 0xAD]);
+    let orig_len = valid_wire.len();
+    valid_wire.extend_from_slice(&[0xDE, 0xAD]);
     assert_eq!(
-        verify_gateway_packet(&with_trailing, &hybrid, &policy),
+        verify_gateway_packet(&valid_wire, &hybrid, &policy),
         Err(GatewayError::TrailingBytes(2))
     );
+    valid_wire.truncate(orig_len);
     // 2) تكرار وسم TLV (Parser Differential defense)
     let mut dup_payload = Vec::new();
     encode_tlv(&mut dup_payload, TAG_COMMAND, b"a");

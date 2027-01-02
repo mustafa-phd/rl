@@ -145,11 +145,14 @@ fn l3_full_coverage_errors_panics_testing_macros_cli_semver() {
         l32_config_error_display::run(),
         (String::from("فارغ"), String::from("خارج النطاق: 80"))
     );
-    assert_eq!(
-        l32b_resume_unwind_audit::run(),
-        (true, 1, vec!["panic-recorded"])
-    );
-    assert!(l32b_custom_panic_hook_restore::run());
+    {
+        let _guard = lock_panic_hook();
+        assert_eq!(
+            l32b_resume_unwind_audit::run(),
+            (true, 1, vec!["panic-recorded"])
+        );
+        assert!(l32b_custom_panic_hook_restore::run());
+    }
 
     l33_doctest_percent::run();
     assert_eq!(l33_doctest_percent::percent(25, 100), Some(25));
@@ -166,7 +169,12 @@ fn l3_full_coverage_errors_panics_testing_macros_cli_semver() {
     );
 
     assert_eq!(l33_must_nonzero_should_panic::must_nonzero(5), 5);
-    assert!(std::panic::catch_unwind(|| l33_must_nonzero_should_panic::must_nonzero(0)).is_err());
+    {
+        let _guard = lock_panic_hook();
+        assert!(
+            std::panic::catch_unwind(|| l33_must_nonzero_should_panic::must_nonzero(0)).is_err()
+        );
+    }
 
     assert_eq!(l34_tagged_crate_path::tag_value(42), "v=42");
     assert_eq!(crate::tagged!(7), "v=7");

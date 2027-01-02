@@ -565,7 +565,7 @@ async fn wal_seq_exhaustion_fails_closed_at_u64_max_without_writing_unreplayable
     let leased = claim_some(&store, "worker-1", Duration::from_secs(5), t0).await;
     assert_eq!(leased.id(), job_id);
     let wal_len = || {
-        let p = wal.clone();
+        let p = wal.to_path_buf();
         async move {
             tokio::task::spawn_blocking(move || std::fs::metadata(&p).unwrap().len())
                 .await

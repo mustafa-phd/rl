@@ -2,11 +2,20 @@ use super::*;
 use std::sync::atomic::AtomicBool;
 use tokio_util::sync::CancellationToken;
 
+static PANIC_HOOK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_panic_hook() -> std::sync::MutexGuard<'static, ()> {
+    PANIC_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn l4_sync_atomic_and_future_extra_snippets_verify_behavior() {
     assert_eq!(l41_scoped_threads::run(), 100);
     assert!(l41_sync_channel_mpsc::run());
-    assert_eq!(l41_mutex_poison_recovery::run(), (true, 3));
+    {
+        let _guard = lock_panic_hook();
+        assert_eq!(l41_mutex_poison_recovery::run(), (true, 3));
+    }
     assert_eq!(l42_atomic_counter_threads::run(), 4_000);
     assert!(!l43_flag_guard_drop::run());
 
@@ -88,11 +97,14 @@ async fn l4_external_tokio_and_backoff_future_snippets_work_in_process() {
 
 #[test]
 fn l4_full_coverage_sync_atomics_futures_and_consensus() {
-    let saved_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let recorded = l41_panic_hook_telemetry::run();
-    std::panic::set_hook(saved_hook);
-    assert_eq!(recorded, vec![String::from("فشل فحص التوقيع")]);
+    {
+        let _guard = lock_panic_hook();
+        let saved_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let recorded = l41_panic_hook_telemetry::run();
+        std::panic::set_hook(saved_hook);
+        assert_eq!(recorded, vec![String::from("فشل فحص التوقيع")]);
+    }
 
     assert_eq!(l43_seqlock_read_fence::run(), (0, 0));
 
@@ -103,12 +115,15 @@ fn l4_full_coverage_sync_atomics_futures_and_consensus() {
     let mut cx = Context::from_waker(Waker::noop());
     assert_eq!(hs.as_mut().poll(&mut cx), Poll::Pending);
     assert_eq!(hs.as_mut().poll(&mut cx), Poll::Ready(0x0011));
-    assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = hs.as_mut().poll(&mut cx);
-        }))
-        .is_err()
-    );
+    {
+        let _guard = lock_panic_hook();
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = hs.as_mut().poll(&mut cx);
+            }))
+            .is_err()
+        );
+    }
 
     assert!(l44_timer_future_drop_cancel::run());
 
