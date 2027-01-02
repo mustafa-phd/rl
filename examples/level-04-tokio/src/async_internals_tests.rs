@@ -189,6 +189,34 @@ fn timer_future_early_drop_terminates_background_thread_immediately() {
     exit_rx
         .recv_timeout(Duration::from_secs(1))
         .expect("background timer thread must exit immediately when TimerFuture is dropped");
+
+    assert_timer_future_duration_max_exits_cleanly_on_drop();
+}
+
+fn assert_timer_future_duration_max_exits_cleanly_on_drop() {
+    let (exit_tx, exit_rx) = std_mpsc::channel();
+    let timer = TimerFuture::spawn_timer(Duration::MAX, Some(exit_tx));
+    let shared = Arc::clone(&timer.shared);
+    {
+        let mut pinned = std::pin::pin!(timer);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(pinned.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(
+            matches!(
+                exit_rx.recv_timeout(Duration::from_millis(30)),
+                Err(std_mpsc::RecvTimeoutError::Timeout)
+            ),
+            "Duration::MAX timer thread must remain parked without panicking before drop"
+        );
+    }
+
+    exit_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("Duration::MAX timer thread must exit immediately when TimerFuture is dropped");
+    assert!(
+        shared.0.lock().is_ok(),
+        "TimerFuture state mutex must not be poisoned"
+    );
 }
 
 #[test]

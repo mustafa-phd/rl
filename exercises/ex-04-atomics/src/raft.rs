@@ -430,7 +430,7 @@ impl<S: RaftStorage> RaftNode<S> {
     ///   منه وما بعده، وألحق القيود الجديدة غير الموجودة فقط (لحماية السجل من الرسائل المتأخرة أو المكررة)،
     ///   واحفظ الحالة الدائمة عند تعديل السجل.
     /// - حدّث `commit_index`: إذا كان `args.leader_commit > self.commit_index` فارفعه إلى
-    ///   `args.leader_commit.min(args.prev_log_index + args.entries.len() as u64)` (بشرط عدم خفضه).
+    ///   `args.leader_commit.min(args.prev_log_index + args.entries.len())` (بشرط عدم خفضه).
     pub fn handle_append_entries(&mut self, _args: AppendEntriesArgs) -> AppendEntriesReply {
         todo!("نفّذ فحص اتساق السجل واقتطاع التعارضات وحفظ السجل وتحديث commit_index")
     }
