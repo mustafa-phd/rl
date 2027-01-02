@@ -325,14 +325,19 @@ class UnifiedAstPrewarmBatchTests(unittest.TestCase):
                 self.assertEqual(len(dispatched_batches), 1)
                 batch = dispatched_batches[0]
 
+                def _req_text(req: dict[str, object]) -> str:
+                    if "source" in req:
+                        return str(req["source"])
+                    return pathlib.Path(str(req["path"])).read_text(encoding="utf-8")
+
                 # Clean file (no cfg(test)) must NOT produce an extra exast: request.
-                clean_reqs = [r for r in batch if r["source"] == clean_src]
+                clean_reqs = [r for r in batch if _req_text(r) == clean_src]
                 self.assertEqual(len(clean_reqs), 1, clean_reqs)
                 self.assertIn("newtype_privacy", clean_reqs[0]["checks"])  # type: ignore[operator]
                 self.assertIn("generic_zeroize_on_drop", clean_reqs[0]["checks"])  # type: ignore[operator]
 
                 # File with #[cfg(test)] merges into the single primary rs: request via options.check_skip_cfg_test (0 exast: duplicates).
-                cfg_reqs = [r for r in batch if r["source"] == cfg_test_src]
+                cfg_reqs = [r for r in batch if _req_text(r) == cfg_test_src]
                 self.assertEqual(len(cfg_reqs), 1, cfg_reqs)
                 self.assertTrue(str(cfg_reqs[0]["id"]).startswith("rs:"), cfg_reqs[0]["id"])
                 cfg_overrides = cfg_reqs[0]["options"].get("check_skip_cfg_test", {})  # type: ignore[union-attr]

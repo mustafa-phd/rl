@@ -9,7 +9,7 @@ from verifier.snapshot import RUST_WORKSPACE_ROOTS
 from .ast_cache import dump_audit_registry
 from .rust_exemption_index import mask_typestate_allow_lines_unified
 
-STRUCTURAL_CHECKS: Tuple[str, ...] = ("lex", "exercise_inspect", "symbol_index")
+STRUCTURAL_CHECKS: Tuple[str, ...] = ("lex", "symbol_index")
 
 
 def _needs_ident_tokens_for_rs(rel_posix: Optional[str], crate_id: Optional[str]) -> bool:
@@ -88,6 +88,32 @@ def is_structural_only_rs_file(
     return is_internal_tooling_crate(crate_id) or is_non_prod_test_or_drill_rel(rel_posix)
 
 
+def needs_exercise_inspect(
+    rel_posix: Optional[str],
+    crate_id: Optional[str],
+) -> bool:
+    """Return True iff `exercise_inspect` should run for this workspace `.rs` file."""
+    if is_internal_tooling_crate(crate_id):
+        return False
+    if crate_id and crate_id.startswith("exercises/ex-"):
+        return True
+    if rel_posix:
+        parts = rel_posix.split("/")
+        if len(parts) >= 3 and parts[0] == "exercises" and parts[1].startswith("ex-"):
+            return f"{parts[0]}/{parts[1]}" not in INTERNAL_TOOLING_CRATES
+    return False
+
+
+def _append_exercise_inspect_if_needed(
+    checks: List[str],
+    rel_posix: Optional[str],
+    crate_id: Optional[str],
+) -> List[str]:
+    if needs_exercise_inspect(rel_posix, crate_id) and "exercise_inspect" not in checks:
+        checks.append("exercise_inspect")
+    return checks
+
+
 def resolve_rs_batch_checks(
     rel_posix: Optional[str],
     crate_id: Optional[str],
@@ -96,7 +122,7 @@ def resolve_rs_batch_checks(
 ) -> List[str]:
     """Resolve the minimal sound set of `ex-guard-audit` checks for a workspace `.rs` file."""
     if is_structural_only_rs_file(rel_posix, crate_id):
-        checks = list(STRUCTURAL_CHECKS)
+        checks = _append_exercise_inspect_if_needed(list(STRUCTURAL_CHECKS), rel_posix, crate_id)
         if is_internal_tooling_crate(crate_id):
             checks.append("fn_length_budget")
         elif needs_safety_check(source) and (
@@ -106,18 +132,23 @@ def resolve_rs_batch_checks(
         return checks
     run_safety = needs_safety_check(source)
     if rel_posix and "/tests/" in f"/{rel_posix}":
-        checks = list(STRUCTURAL_CHECKS)
+        checks = _append_exercise_inspect_if_needed(list(STRUCTURAL_CHECKS), rel_posix, crate_id)
         for chk in _TEST_FILE_SECURITY_CHECKS:
             if chk == "safety" and not run_safety:
                 continue
             checks.append(chk)
         return checks
-    return [
+    include_exercise_inspect = needs_exercise_inspect(rel_posix, crate_id)
+    checks = [
         chk
         for chk in full_rs_checks
         if chk != "anti_golfing"
         and (chk != "safety" or run_safety)
+        and (chk != "exercise_inspect" or include_exercise_inspect)
     ]
+    if include_exercise_inspect and "exercise_inspect" not in checks:
+        checks.append("exercise_inspect")
+    return checks
 
 
 def mask_typestate_allow_lines(source: str) -> Optional[str]:
