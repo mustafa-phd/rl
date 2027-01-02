@@ -281,7 +281,9 @@ println!("too_long={} public={} target={target}", too_long.is_some(), public_buc
 
 وينفّذ [`SigV4Signer`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) اشتقاق المفاتيح مع تصفير المفاتيح الوسطية عبر [`secret-primitives`](../examples/secret-primitives/) والتحقق من التوقيع قبل فحص الانتهاء.
 
-كما يطبّع `canonicalize_signed_headers_into` أسماء الترويسات الموقّعة ويحسب `sign_presigned_s3_signature_into` التوقيع مباشرةً على المكدّس بصفر تخصيص على الكومة لما يصل إلى `16` ترويسة مع ترتيب وإزالة تكرار غير حسّاس لحالة الأحرف اللاتينية.
+ولحماية مسار التوقيع من طلبات تحمل قوائم ترويسات متضخّمة تستنزف الذاكرة، يطبّع `canonicalize_signed_headers_into` أسماء الترويسات الموقّعة ويحسب `sign_presigned_s3_signature_into` التوقيع مباشرةً على المكدّس بصفر تخصيص على الكومة لما يصل إلى `16` ترويسة مع ترتيب وإزالة تكرار غير حسّاس لحالة الأحرف اللاتينية.
+
+أما في مسار التطبيع العام داخل `canonicalize_signed_headers`، فتُفحَص صلاحية كل ترويسة وتُفرَض سقوف مغلقة على الفشل لعدد الترويسات (`MAX_SIGNED_HEADERS` = `64` ترويسة) وإجمالي حجمها شاملًا فواصل `;` (`MAX_SIGNED_HEADERS_BYTES` = `4_096` بايت) على المكدّس بصفر تخصيص على الكومة **قبل** أي تخصيص لـ `Vec` أو `String`.
 
 ### مقارنة سريعة بين البدائيات السحابية الثلاث
 
@@ -403,7 +405,7 @@ println!(
 بعد اجتياز الاختبارات، قارن حلك بالتنفيذ المرجعي الكامل في:
 
 - [`examples/level-20-network-edge/src/cloud_primitives.rs`](../examples/level-20-network-edge/src/cloud_primitives.rs) — أسماء الدلاء والطوابير وسير العمل (`InlineBucketName` و`QueueMessage` و`WorkflowLimits` و`WorkflowStepRecord`).
-- [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) — الرفع متعدد الأجزاء وتصاريح التوقيع (`SigV4State` و`UnsignedS3Request` و`PresignedS3Request` وثابت `MAX_SIGV4_EXPIRES_SECS`).
+- [`examples/level-20-network-edge/src/cloud_primitives/multipart.rs`](../examples/level-20-network-edge/src/cloud_primitives/multipart.rs) و[`sigv4.rs`](../examples/level-20-network-edge/src/cloud_primitives/sigv4.rs) — الرفع متعدد الأجزاء وتصاريح التوقيع (`SigV4State` و`UnsignedS3Request` و`PresignedS3Request` وثوابت `MAX_SIGV4_EXPIRES_SECS` و`MAX_SIGNED_HEADERS` و`MAX_SIGNED_HEADERS_BYTES`).
 
 ---
 
