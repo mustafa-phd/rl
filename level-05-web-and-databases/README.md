@@ -53,9 +53,9 @@
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### مختبر البداية العملي (`exercises` — 69 اختبارًا فاشلًا عمدًا + 20 اختبار توثيق `compile_fail`، الإجمالي 89 اختبارًا)
+### مختبر البداية العملي (`exercises` — 69 اختبارًا فاشلًا عمدًا + 24 اختبار توثيق `compile_fail`، الإجمالي 93 اختبارًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع `secret-primitives` و`ttl-store` و`zeroize` وتضم **69 اختبار بداية فاشلًا عمدًا** (`59` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`) + **20 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **89 اختبارًا** عبر `cargo test`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا تحت `#![forbid(unsafe_code)]` مع `secret-primitives` و`ttl-store` و`zeroize` وتضم **69 اختبار بداية فاشلًا عمدًا** (`59` تمرينًا + `drills_compile_and_pass` + `6` `milestone` + `2` `web_forms_structural` + `1` `allocation_budgets`) + **24 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **93 اختبارًا** عبر `cargo test`):
 
 #### التمارين الأساسية (1–12)
 
@@ -109,7 +109,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --exam
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** أكمِل `HardenedGateway` في [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` (89 اختبارًا: 69 بداية — التمارين 1–12 و4 `drills/` و6 `milestone` و`web_forms_structural` و`allocation_budgets` — إضافةً إلى 20 توثيقًا `compile_fail`)، ثم قارن حلّك بالمرجع في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
+- **المخرج العملي (Standalone Milestone):** أكمِل `HardenedGateway` في [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) مع جميع اختبارات `ex-05-web-db` (93 اختبارًا: 69 بداية — التمارين 1–12 و4 `drills/` و6 `milestone` و`web_forms_structural` و`allocation_budgets` — إضافةً إلى 24 توثيقًا `compile_fail`)، ثم قارن حلّك بالمرجع في [`../examples/level-05-web-db/`](../examples/level-05-web-db/).
 - **أمر معيار الإنجاز:**
 
 ```bash

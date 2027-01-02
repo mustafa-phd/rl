@@ -50,9 +50,9 @@
 
 > تُنفَّذ الأوامر التالية من جذر المستودع. ابدأ بمختبر البداية `ex-06-web-security` ومشروع المرحلة قبل مراجعة الحزمة المرجعية `examples/level-06-web-security`.
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 36 اختبارًا فاشلًا عمدًا + 31 اختبار توثيق `compile_fail`، الإجمالي 67 اختبارًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 39 اختبارًا فاشلًا عمدًا + 33 اختبار توثيق `compile_fail`، الإجمالي 72 اختبارًا)
 
-تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **36 اختبار بداية فاشلًا عمدًا** (**34 وحدة**: 30 تمرينًا و[`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs)، مع `tests/drills.rs` و`tests/allocation_budgets.rs`) + **31 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **67 اختبارًا** عبر `cargo test`):
+تضم الحزمة [`../exercises/ex-06-web-security/`](../exercises/ex-06-web-security/) (تحت `#![forbid(unsafe_code)]`) **39 اختبار بداية فاشلًا عمدًا** (**37 وحدة**: 32 تمرينًا و[`src/milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs)، مع `tests/drills.rs` و`tests/allocation_budgets.rs`) + **33 اختبار توثيق `compile_fail`** تنجح وقت الترجمة (بإجمالي **72 اختبارًا** عبر `cargo test`):
 
 - [`src/lib.rs`](../exercises/ex-06-web-security/src/lib.rs): جذر الحزمة وإعادة تصدير الوحدات الخمس.
 - [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`policy.rs`](../exercises/ex-06-web-security/src/policy.rs) و[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs): عزل المستأجرين، سياسات التفويض (`RBAC`/`ABAC`/`ReBAC`)، `MFA`، `WebAuthn`، و`OAuth`.
@@ -82,7 +82,7 @@ cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security 
 
 ## قائمة التحقق من الإتقان
 
-- [ ] تجتاز جميع الاختبارات (67 اختبارًا) في `ex-06-web-security` (36 اختبار بداية بما فيها `drills_compile_and_pass` و`milestone.rs` و`allocation_budgets.rs` + 31 اختبار توثيق `compile_fail`) بصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
+- [ ] تجتاز جميع الاختبارات (72 اختبارًا) في `ex-06-web-security` (39 اختبار بداية بما فيها `drills_compile_and_pass` و`milestone.rs` و`allocation_budgets.rs` + 33 اختبار توثيق `compile_fail`) بصفر `unsafe` وصفر `unwrap()` على مدخلات غير موثوقة.
 - [ ] تصمّم مصادقة `MFA` بـ `Typestate` وعزل بيانات بـ `TenantScoped<T>` يمنعان التجاوز وقت الترجمة.
 - [ ] تغلق `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint`، وتهريب الطلبات بمحلّل `chunked` صارم، و`Patch Bypass` بالتطبيع قبل تصنيف المسار.
 - [ ] تربط كل فئة ثغرة في `OWASP Top 10:2025` و`API 2023` بدفاع معماري محدد في Rust.
