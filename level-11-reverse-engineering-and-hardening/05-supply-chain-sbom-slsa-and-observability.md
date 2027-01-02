@@ -248,15 +248,16 @@ println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 // OTLP child span=2 parent=Some(1)
 ```
 
-**كيف يربط المقطع الفرعي الخدمات في رحلة واحدة؟** يرث `child` نفس `trace_id` وينشئ `span_id` جديدًا مع إسناد معرف الأب إلى `parent_id` لإعادة بناء المخطط الزمني؛ وفي الإنتاج نربط `tracing` بمصدّر `OTLP` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
+**كيف يربط المقطع الفرعي الخدمات في رحلة واحدة؟** يرث `child` معرّف الرحلة نفسه وينشئ معرّف مقطع جديدًا مرتبطًا بالأب؛ وفي الإنتاج لا نترك `tracing_opentelemetry::layer()` فارغةً (لأنها تركّب `NoopTracer` يُسقط المقاطع)، بل نحقن متتبّع `Tracer` مربوطًا بمصدّر `OTLP` عبر `.with_tracer(tracer)` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
 
 ```rust
-// [خارجي: tracing, tracing-subscriber, tracing-opentelemetry]
+// [خارجي: tracing, tracing-subscriber, tracing-opentelemetry, opentelemetry_sdk]
+use opentelemetry_sdk::trace::Tracer;
 use tracing::instrument;
 use tracing_subscriber::prelude::*;
 
-fn init_telemetry() {
-    let layer = tracing_opentelemetry::layer();
+fn init_telemetry(tracer: Tracer) {
+    let layer = tracing_opentelemetry::layer().with_tracer(tracer);
     tracing_subscriber::registry().with(layer).init();
 }
 
@@ -267,7 +268,7 @@ fn deploy_release(name: &str, secret: &str) {
 }
 ```
 
-**لماذا نمرّر `skip(secret)` داخل `#[instrument]`؟** تربط `init_telemetry` طبقة `tracing-opentelemetry` بـ `tracing_subscriber` لتصدير المقاطع عبر بروتوكول `OTLP` (بروتوكول بيانات المراقبة المفتوحة — *OpenTelemetry Protocol*)، بينما يستثني `skip(secret)` المعامل السرّي تمامًا من السجلات ويوثّق اسم الحزمة عبر `%name`.
+**لماذا نحقن `tracer` عبر `.with_tracer(tracer)` ونمرّر `skip(secret)`؟** استدعاء `tracing_opentelemetry::layer()` وحده يسجّل طبقة صامتة تُسقط المقاطع، أمّا `.with_tracer(tracer)` فيربط `tracing_subscriber` بمتتبّع `OpenTelemetry` فعّال لتصديرها عبر `OTLP`، بينما يستثني `skip(secret)` المعامل السرّي تمامًا ويوثّق اسم الحزمة عبر `%name`.
 
 ---
 
@@ -508,13 +509,15 @@ pub mod rel {
 
 **لماذا نختم `BundleState` داخل `mod sealed`؟** يحصر الختم حالات الإصدار داخل الوحدة، ويحمل `DraftBundle(())` و`SignedBundle(())` حقلًا خاصًا صفري الحجم (`size_of == 0`) فتستحيل صناعتهما من الخارج قبل فحص `BuildPolicy` في الخطوة التالية.
 
-ثانيًا، يُعيد التطبيق الإنتاجي تأطير حقول الإثبات عبر الترميز القانوني نفسه (`encode_canonical_fields` من القسم 3 داخل `DSSE PAE` المسبوق بالطول لمنع تصادم حقن `\0`)، ثم ننفّذ التحقّق التشفيري في `TrustedRootPolicy` بمفتاح Ed25519 محقون فوق البايتات المؤطَّرة لرفض أي مُصدِر غير موثوق (`UntrustedIssuer`) أو حزمة مزوّرة مثل `"backdoor"` (`ForgedAttestation`).
+ثانيًا، تؤطّر `frame_pair` زوج الحقلين `(artifact_name, issuer)` بأطوال `u64` بترتيب `Big-Endian` داخل ظرف `DSSEv1 PAE` مع حساب طول نوع الحمولة (`28` بايتًا) وطول الحمولة العشري ديناميكيًا لمنع تصادم `\0`، ثم تتحقّق `TrustedRootPolicy` بمفتاح `Ed25519` محقون لرفض أي مُصدِر غير موثوق (`UntrustedIssuer`) أو حزمة مزوّرة (`ForgedAttestation`).
 
 للاطلاع على التنفيذ المختوم الكامل لـ `Artifact` و`TrustedRootPolicy` بتوقيع Ed25519، راجع [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) و[`verify.rs`](../examples/level-11-security/src/policy/provenance/verify.rs):
 
 ```rust
 // [خارجي: يتطلب حزمة ed25519-dalek]
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+
+const DSSE_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolicyError {
@@ -528,13 +531,15 @@ struct TrustedRootPolicy<'a> {
 }
 
 fn frame_pair(artifact_name: &str, issuer: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"DSSEv1 29 application/vnd.in-toto+json ");
+    let mut payload = Vec::new();
     for field in [artifact_name, issuer] {
-        out.extend_from_slice(&(field.len() as u64).to_be_bytes());
-        out.extend_from_slice(field.as_bytes());
+        payload.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        payload.extend_from_slice(field.as_bytes());
     }
-    out
+    let hdr = format!("DSSEv1 {} {DSSE_PAYLOAD_TYPE} {} ", DSSE_PAYLOAD_TYPE.len(), payload.len());
+    let mut pae = hdr.into_bytes();
+    pae.extend_from_slice(&payload);
+    pae
 }
 
 fn verify(
@@ -547,10 +552,7 @@ fn verify(
         return Err(PolicyError::UntrustedIssuer);
     }
     let pae = frame_pair(artifact_name, issuer);
-    policy
-        .verifying_key
-        .verify_strict(&pae, signature)
-        .map_err(|_| PolicyError::ForgedAttestation)
+    policy.verifying_key.verify_strict(&pae, signature).map_err(|_| PolicyError::ForgedAttestation)
 }
 
 #[test]
@@ -571,7 +573,7 @@ fn demo_policy() {
 }
 ```
 
-**كيف تحمي `TrustedRootPolicy` بوابة النشر؟** يضمن التأطير الحتمي بالأطوال (`encode_policy_pae`) عدم تصادم الحقول عبر حقن `\0`، ثم تتحقّق `verify` أولًا من تطابق المُصدِر مع `policy.trusted_issuer` (`PolicyError::UntrustedIssuer`) وتفحص توقيع `Ed25519` عبر `verify_strict`؛ فتُرفض الحزمة المزوّرة `"backdoor"` بخطأ `PolicyError::ForgedAttestation`.
+**كيف تحمي `TrustedRootPolicy` بوابة النشر؟** تبني `frame_pair` الحمولة المسبوقة بأطوال `Big-Endian` أولًا ثم تسبقها بترويسة `DSSEv1` ذات الطول الدقيق (`28`) وطول الحمولة العشري لمنع تصادم `\0`، ثم تتحقّق `verify` من `policy.trusted_issuer` (`UntrustedIssuer`) وتفحص التوقيع عبر `verify_strict` لرفض `"backdoor"` بخطأ `ForgedAttestation`.
 
 - **بوابة السياسة وآلة حالة المخرجات:** تجمع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) آلة الحالة المختومة في [`examples/level-11-security/src/policy/artifact.rs`](../examples/level-11-security/src/policy/artifact.rs) (`Artifact<S: ArtifactState>` من `Unverified` إلى `ProvenanceVerified`).
 - **ترويسة التتبع على المكدّس (`telemetry.rs`):** يعالج [`examples/level-11-security/src/telemetry.rs`](../examples/level-11-security/src/telemetry.rs) سياق التتبع الموزَّع عبر `TraceContext` و`TraceparentHeader` بلا تخصيص كومة.

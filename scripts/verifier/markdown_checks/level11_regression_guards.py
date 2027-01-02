@@ -234,7 +234,20 @@ _L20_SNIPPET_TEST_PREFIXES = tuple(f"l20{i}_" for i in range(1, 9))
 
 
 _DSSE_ENCODER_DEF_RE = re.compile(
-    r"\bfn\s+(?:encode_canonical_fields|encode_policy_pae|encode_dsse_pae)\s*\("
+    r"\bfn\s+(?:encode_canonical_fields|encode_policy_pae|encode_dsse_pae|frame_pair)\s*\("
+)
+_DSSE_HARDCODED_TYPE_LEN_RE = re.compile(r'DSSEv1\s+(\d+)\s+([^\s"\\]+)')
+_DSSE_HAS_PAYLOAD_TYPE_RE = re.compile(
+    r"DSSE_PAYLOAD_TYPE|payload_type|application/[^\s\"\\]+|DSSEv1\s+\d+\s+\S+"
+)
+_DSSE_FORMAT_TWO_LENS_RE = re.compile(
+    r'"DSSEv1\s+(?:\{[^}]*\}|\d+)\s+\S+\s+(?:\{[^}]*\}|\d+)\s+"'
+)
+_DSSE_DYNAMIC_DECIMAL_LEN_RE = re.compile(
+    r"\.len\(\)\.to_string\(\)|UsizeDecimal::new\("
+)
+_BARE_OTEL_LAYER_RE = re.compile(
+    r"\btracing_opentelemetry::layer\s*\(\s*\)(?![^;]*\.with_tracer\s*\()"
 )
 _VERIFY_EDDSA_JWT_CRIT_PROSE_RE = re.compile(
     r"verify_eddsa_jwt[^\n]{0,120}(?:ترفض|يرفض|rejects?)[^\n]{0,40}`?crit`?",
@@ -251,29 +264,63 @@ def verify_level11_05_slsa_ed25519_dsse_pae_guard(
     rel_posix: Optional[str] = None,
     doc: Optional[ParsedMarkdownDoc] = None,
 ) -> None:
-    """Enforce per-block big-endian DSSE PAE framing and JWT `crit` prose accuracy across all
-    levels, plus Lesson 11.5 Ed25519 + `DSSEv1 ` retention."""
+    """Enforce per-block big-endian DSSE PAE framing, OpenTelemetry tracer wiring, and JWT
+    `crit` prose accuracy across all levels, plus Lesson 11.5 Ed25519 + `DSSEv1 ` retention."""
     rel = rel_posix or snapshot_rel_posix(file_path, repo_root)
     parsed = doc if doc is not None else get_parsed_markdown_doc(file_path, text)
     non_vuln_rust = [
         b for b in parsed.rust_blocks if not is_vulnerable_demo_block(b)
     ]
 
-    # Per-block check across all 12 levels: every DSSE/canonical-fields encoder block must use
-    # big-endian lengths (`to_be_bytes`) and `"DSSEv1 "` framing, never `to_le_bytes()`.
+    # Per-block checks across all 12 levels:
+    # 1. Every DSSE/canonical-fields encoder block (including `frame_pair` and any `DSSEv1` block)
+    #    must use big-endian lengths (`to_be_bytes`), accurate payload-type byte lengths, and
+    #    an ASCII decimal payload length before the body.
+    # 2. Every `tracing_opentelemetry::layer()` call must chain `.with_tracer(...)`.
     for block in non_vuln_rust:
-        if not _DSSE_ENCODER_DEF_RE.search(block.body):
-            continue
         loc = f"{rel}:{block.line_no}"
-        if ".to_le_bytes()" in block.body:
+        is_dsse_encoder = bool(_DSSE_ENCODER_DEF_RE.search(block.body))
+        has_dsse_v1 = "DSSEv1" in block.body
+
+        if is_dsse_encoder or has_dsse_v1:
+            if ".to_le_bytes()" in block.body:
+                errors.append(
+                    f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block uses "
+                    "`to_le_bytes()`; use big-endian `u64::to_be_bytes()` inside `\"DSSEv1 \"` framing"
+                )
+            if 'b"DSSEv1 ' not in block.body and '"DSSEv1 ' not in block.body:
+                errors.append(
+                    f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block omits "
+                    '`"DSSEv1 "` PAE framing'
+                )
+            for match in _DSSE_HARDCODED_TYPE_LEN_RE.finditer(block.body):
+                claimed_len = int(match.group(1))
+                payload_type = match.group(2)
+                actual_len = len(payload_type.encode("utf-8"))
+                if claimed_len != actual_len:
+                    errors.append(
+                        f"{loc}: level11-slsa-dsse lint: hardcoded DSSEv1 payload-type length "
+                        f"`{claimed_len}` does not match actual byte length `{actual_len}` of "
+                        f"`{payload_type}`"
+                    )
+            if (is_dsse_encoder or ("fn " in block.body and has_dsse_v1)) and (
+                _DSSE_HAS_PAYLOAD_TYPE_RE.search(block.body)
+            ):
+                has_format_two_lens = bool(_DSSE_FORMAT_TWO_LENS_RE.search(block.body))
+                has_dynamic_two_lens = (
+                    len(_DSSE_DYNAMIC_DECIMAL_LEN_RE.findall(block.body)) >= 2
+                )
+                if not (has_format_two_lens or has_dynamic_two_lens):
+                    errors.append(
+                        f"{loc}: level11-slsa-dsse lint: DSSEv1 encoder block omits the ASCII "
+                        "decimal payload length before the body (`DSSEv1 <len(type)> <type> "
+                        "<len(body)> <body>`)"
+                    )
+
+        if _BARE_OTEL_LAYER_RE.search(block.body):
             errors.append(
-                f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block uses "
-                "`to_le_bytes()`; use big-endian `u64::to_be_bytes()` inside `\"DSSEv1 \"` framing"
-            )
-        if 'b"DSSEv1 ' not in block.body and '"DSSEv1 ' not in block.body:
-            errors.append(
-                f"{loc}: level11-slsa-dsse lint: DSSE/canonical-fields encoder block omits "
-                '`"DSSEv1 "` PAE framing'
+                f"{loc}: level11-otel-noop-layer lint: bare `tracing_opentelemetry::layer()` "
+                "without `.with_tracer(...)` installs a `NoopTracer` and drops all spans"
             )
 
     # Prose accuracy check across all 12 levels: never claim `verify_eddsa_jwt` (which uses
