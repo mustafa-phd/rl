@@ -11,8 +11,16 @@ fn next_u64(state: &mut u64) -> u64 {
 
 fn assert_ledger_conservation_negative_cases(ledger: &Ledger<3>) {
     // اختبار سلبي: إفساد رصيد حساب لكسر ثابت حفظ الكتلة النقدية (مجموع الأرصدة != total_supply)
-    let mut drifted = ledger.clone();
-    drifted.balances[0] += 1;
+    let drifted = Ledger {
+        balances: [
+            ledger.balances[0] + 1,
+            ledger.balances[1],
+            ledger.balances[2],
+        ],
+        total_supply: ledger.total_supply,
+        applied_txs: ledger.applied_txs,
+        last_seq: ledger.last_seq,
+    };
     assert!(
         !drifted.verify_conservation(),
         "يجب أن تكتشف verify_conservation أي انحراف بين مجموع الأرصدة و total_supply"

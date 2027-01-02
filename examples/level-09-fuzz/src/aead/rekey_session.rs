@@ -404,7 +404,7 @@ fn fuzz_allocating_vs_in_place_parity(
 ) -> (aead::AeadOpener, u64) {
     let (alloc_sealer, mut alloc_opener) = new_sealer_opener(key_bytes, static_iv);
     let (ip_sealer, mut ip_opener) = new_sealer_opener(key_bytes, static_iv);
-    let (ct, seq, step) = alloc_sealer
+    let (mut ct, seq, step) = alloc_sealer
         .seal(aad, plaintext)
         .expect("AeadSealer::seal must succeed on fresh sealer");
     let mut ip_buf = plaintext.to_vec();
@@ -442,10 +442,9 @@ fn fuzz_allocating_vs_in_place_parity(
             min_ciphertext_len: aead::AES_GCM_TAG_LEN,
         }
     );
-    let mut tampered = ct.clone();
-    tampered[0] ^= 0x01;
+    ct[0] ^= 0x01;
     assert_eq!(
-        fresh_opener.open(seq, aad, &tampered).unwrap_err(),
+        fresh_opener.open(seq, aad, &ct).unwrap_err(),
         aead::AeadError::AuthenticationFailed
     );
     assert_eq!(fresh_opener.highest_seq(), None);
