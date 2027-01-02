@@ -8,10 +8,11 @@
 //! 7. `Artifact::verify`: `verify_strict` على `DSSE PAE` (`with_dsse_pae_bounded`) + تحقق ثابت الزمن بين الدوال بلا تظليل.
 //! 8. `HsmQuotaVault::verify` و`verify_noise_peer_pin`: تحقق ثابت الزمن بين الدوال بلا تظليل.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_11_hardening::SecretBuf;
-use ex_guard_kit::DrillContract;
+use ex_guard_kit::{DrillContract, TaintedCtRuleInput};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -42,12 +43,15 @@ fn dispatch_with_secret_contract() -> DrillContract {
     DrillContract::new("src/milestone.rs")
         .require_tainted_ct_fn(
             "dispatch_with_secret",
-            &[0, 1],
-            &["as_bytes"],
-            &[],
-            &["verify_pinned_fingerprint", "verify"],
-            true,
-            true,
+            TaintedCtRuleInput {
+                secret_param_indices: &[0, 1],
+                extra_secret_seeds: &[],
+                secret_producers: &["as_bytes"],
+                secret_fields: &[],
+                allowed_ct_helpers: &["verify_pinned_fingerprint", "verify"],
+                allow_inline_ct: true,
+                allow_unique_helper_def: true,
+            },
         )
         .custom(|parsed, _| {
             let body = parsed.unique_fn_body("src/milestone.rs", "dispatch_with_secret")?;
@@ -71,13 +75,15 @@ fn artifact_verify_contract() -> DrillContract {
         .require_tainted_ct_method(
             "Artifact",
             "verify",
-            &[1],
-            &[],
-            &["verify_strict", "with_dsse_pae_bounded"],
-            &["expected_sha256", "digest", "signature"],
-            &["verify_pinned_fingerprint"],
-            true,
-            true,
+            TaintedCtRuleInput {
+                secret_param_indices: &[1],
+                extra_secret_seeds: &[],
+                secret_producers: &["verify_strict", "with_dsse_pae_bounded"],
+                secret_fields: &["expected_sha256", "digest", "signature"],
+                allowed_ct_helpers: &["verify_pinned_fingerprint"],
+                allow_inline_ct: true,
+                allow_unique_helper_def: true,
+            },
         )
         .custom(|parsed, _| {
             let body = parsed.unique_method_body("src/lib.rs", "Artifact", "verify")?;
@@ -104,25 +110,30 @@ fn hsm_vault_verify_contract() -> DrillContract {
     DrillContract::new("src/hsm_transport.rs").require_tainted_ct_method(
         "HsmQuotaVault",
         "verify",
-        &[2],
-        &[],
-        &["compute_hs256_mac_framed", "compute_hs256_mac"],
-        &["secret"],
-        &["verify_pinned_fingerprint", "constant_time_eq"],
-        true,
-        false,
+        TaintedCtRuleInput {
+            secret_param_indices: &[2],
+            extra_secret_seeds: &[],
+            secret_producers: &["compute_hs256_mac_framed", "compute_hs256_mac"],
+            secret_fields: &["secret"],
+            allowed_ct_helpers: &["verify_pinned_fingerprint", "constant_time_eq"],
+            allow_inline_ct: true,
+            allow_unique_helper_def: false,
+        },
     )
 }
 
 fn verify_noise_peer_pin_contract() -> DrillContract {
     DrillContract::new("src/hsm_transport.rs").require_tainted_ct_fn(
         "verify_noise_peer_pin",
-        &[0, 1],
-        &[],
-        &[],
-        &["verify_pinned_fingerprint", "constant_time_eq"],
-        true,
-        false,
+        TaintedCtRuleInput {
+            secret_param_indices: &[0, 1],
+            extra_secret_seeds: &[],
+            secret_producers: &[],
+            secret_fields: &[],
+            allowed_ct_helpers: &["verify_pinned_fingerprint", "constant_time_eq"],
+            allow_inline_ct: true,
+            allow_unique_helper_def: false,
+        },
     )
 }
 

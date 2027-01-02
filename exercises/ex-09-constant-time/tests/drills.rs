@@ -1,10 +1,13 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod drill_drivers;
 mod drills_self_checks;
 
 pub(crate) use drill_drivers::{DRILL02_DRIVER, verify_drill_02};
-use ex_guard_kit::{DrillContract, DrillSuite, count_reachable_calls_in_source};
+use ex_guard_kit::{
+    DrillContract, DrillSuite, TaintedCtRuleInput, count_reachable_calls_in_source,
+};
 
 fn drill_02_contract() -> DrillContract {
     DrillContract::new("02_sealed_key_typestate.rs")
@@ -22,13 +25,15 @@ fn drill_02_contract() -> DrillContract {
         .require_tainted_ct_method(
             "KeyEnvelope",
             "verify_binding",
-            &[0],
-            &[],
-            &[],
-            &["binding_tag"],
-            &["black_box"],
-            true,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[0],
+                extra_secret_seeds: &[],
+                secret_producers: &[],
+                secret_fields: &["binding_tag"],
+                allowed_ct_helpers: &["black_box"],
+                allow_inline_ct: true,
+                allow_unique_helper_def: false,
+            },
         )
         .require_fn_calls(
             "verify_and_decrypt",

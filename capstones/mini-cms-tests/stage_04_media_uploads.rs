@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 4 Tests: Safe media upload pipeline — validated `MediaPolicy`/`PreparedMedia`,
 //! size limits, magic-bytes sniffing, SVG/HTML rejection, Path Traversal prevention,

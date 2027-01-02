@@ -392,7 +392,10 @@ fn dump_registry_emits_declarative_policy_metadata_and_prewarm_contracts() {
         saw_poisoned,
         "poisoned_lock_guard declarative repo_guard metadata missing"
     );
-    assert!(saw_csp, "csp_policy declarative repo_guard metadata missing");
+    assert!(
+        saw_csp,
+        "csp_policy declarative repo_guard metadata missing"
+    );
     assert!(
         saw_bft,
         "hardcoded_past_and_router declarative BFT repo_guard metadata missing"

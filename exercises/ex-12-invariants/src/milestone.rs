@@ -276,7 +276,7 @@ impl<const ACCOUNTS: usize> Ledger<ACCOUNTS> {
 
     /// اقرأ رصيد الحساب المحروس بفهرس [`BoundedIndex<ACCOUNTS>`].
     pub fn balance(&self, account: BoundedIndex<ACCOUNTS>) -> u64 {
-        self.balances[account.get()]
+        self.balances.get(account.get()).copied().unwrap_or(0)
     }
 
     /// المجموع الكلي الثابت للأرصدة في الدفتر.

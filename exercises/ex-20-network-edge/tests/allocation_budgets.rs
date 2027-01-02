@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use core::net::Ipv4Addr;

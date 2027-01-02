@@ -101,10 +101,7 @@ pub fn last_type_ident(ty: &Type) -> Option<&syn::Ident> {
     match ty {
         Type::Group(g) => last_type_ident(&g.elem),
         Type::Paren(p) => last_type_ident(&p.elem),
-        Type::Path(tp) => {
-            let len = tp.path.segments.len();
-            (len > 0).then(|| &tp.path.segments[len - 1].ident)
-        }
+        Type::Path(tp) => tp.path.segments.last().map(|seg| &seg.ident),
         _ => None,
     }
 }
@@ -116,10 +113,7 @@ pub fn extract_type_ident(ty: &Type) -> Option<&syn::Ident> {
         Type::Group(g) => extract_type_ident(&g.elem),
         Type::Paren(p) => extract_type_ident(&p.elem),
         Type::Reference(r) => extract_type_ident(&r.elem),
-        Type::Path(tp) => {
-            let len = tp.path.segments.len();
-            (len > 0).then(|| &tp.path.segments[len - 1].ident)
-        }
+        Type::Path(tp) => tp.path.segments.last().map(|seg| &seg.ident),
         _ => None,
     }
 }
@@ -130,10 +124,9 @@ pub fn compute_line_ranges(src: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut start = 0;
     let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let end = if i > start && bytes[i - 1] == b'\r' {
+    for (i, &byte) in bytes.iter().enumerate() {
+        if byte == b'\n' {
+            let end = if i > start && bytes.get(i - 1) == Some(&b'\r') {
                 i - 1
             } else {
                 i
@@ -141,10 +134,9 @@ pub fn compute_line_ranges(src: &str) -> Vec<(usize, usize)> {
             ranges.push((start, end));
             start = i + 1;
         }
-        i += 1;
     }
     if start <= bytes.len() {
-        let end = if bytes.len() > start && bytes[bytes.len() - 1] == b'\r' {
+        let end = if bytes.len() > start && bytes.last() == Some(&b'\r') {
             bytes.len() - 1
         } else {
             bytes.len()
@@ -162,11 +154,8 @@ pub fn line_col_to_byte(
     line_1based: usize,
     col_0based: usize,
 ) -> Option<usize> {
-    if line_1based == 0 || line_1based > line_ranges.len() {
-        return None;
-    }
-    let (line_start, line_end) = line_ranges[line_1based - 1];
-    let line_str = &raw_src[line_start..line_end];
+    let &(line_start, line_end) = line_ranges.get(line_1based.checked_sub(1)?)?;
+    let line_str = raw_src.get(line_start..line_end)?;
     let mut offset = line_start;
     for (idx, ch) in line_str.chars().enumerate() {
         if idx == col_0based {
@@ -403,8 +392,8 @@ pub fn unwrap_closure_expr_with_options(
                         ident_in_raw(&seg.ident, CLOSURE_WRAPPER_CALLEES)
                     })
                 );
-                if is_wrapper {
-                    expr = &ec.args[0];
+                if is_wrapper && let Some(arg) = ec.args.first() {
+                    expr = arg;
                 } else {
                     return None;
                 }

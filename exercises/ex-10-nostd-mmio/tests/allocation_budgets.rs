@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_10_nostd_mmio::{XdpAction, xdp_filter_packet};

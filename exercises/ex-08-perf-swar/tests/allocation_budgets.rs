@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_08_perf_swar::{count_structural_commas, delim_pair_mask_u64, prefix_or_u8};

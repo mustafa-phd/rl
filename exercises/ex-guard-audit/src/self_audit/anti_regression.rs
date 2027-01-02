@@ -14,10 +14,12 @@ const FORBIDDEN_LEGACY_RULE_MACROS: &[&str] = &[
 ];
 
 fn path_is_audit_kind_rule(path: &syn::Path) -> bool {
-    let len = path.segments.len();
-    len >= 2
-        && ident_eq_raw(&path.segments[len - 2].ident, "AuditKind")
-        && ident_eq_raw(&path.segments[len - 1].ident, "Rule")
+    let mut rev = path.segments.iter().rev();
+    matches!(
+        (rev.next(), rev.next()),
+        (Some(last), Some(prev))
+            if ident_eq_raw(&prev.ident, "AuditKind") && ident_eq_raw(&last.ident, "Rule")
+    )
 }
 
 fn check_raw_parse_body_with(rel_path: &str, parsed: &ParsedSource, sink: &mut FindingSink<'_>) {

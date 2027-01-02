@@ -105,8 +105,9 @@ pub(crate) fn body_has_ufcs_ptr_volatile_call(
                 type_is_raw_ptr(&qself.ty) || type_is_unshadowed_non_null(&qself.ty, parsed, body)
             } else {
                 let segs: Vec<&syn::PathSegment> = ep.path.segments.iter().collect();
-                segs.len() >= 2
-                    && path_is_unshadowed_non_null_prefix(&segs[..segs.len() - 1], parsed, body)
+                segs.split_last().is_some_and(|(_, prefix)| {
+                    !prefix.is_empty() && path_is_unshadowed_non_null_prefix(prefix, parsed, body)
+                })
             };
             if matched {
                 WalkAction::Break

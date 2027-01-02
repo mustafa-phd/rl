@@ -38,7 +38,6 @@ impl<'a> DropEnv<'a> {
             _ => false,
         }
     }
-
     /// يعيد الحقل السري ومستوى دقّة الهدف لتعبير مؤشر/شريحة (`WholeField` مقابل `LoopElement` مقابل `FixedElement`).
     pub(super) fn expr_volatile_target(
         &self,
@@ -126,7 +125,6 @@ impl<'a> DropEnv<'a> {
             _ => None,
         }
     }
-
     /// يعيد اسم الحقل السري الخام الذي يشير إليه التعبير (على مستوى الحقل الكامل فقط).
     pub(super) fn expr_secret_field(&self, expr: &Expr) -> Option<&'a str> {
         self.expr_volatile_target(expr)
@@ -361,14 +359,16 @@ fn with_active_helper<'a>(
                 *t == tag
                     && ov
                         .as_deref()
-                        .map_or(&buf[..*len as usize] == name.as_bytes(), |s| s == name)
+                        .map_or(buf.get(..*len as usize) == Some(name.as_bytes()), |s| {
+                            s == name
+                        })
             })
         {
             return false;
         }
         let mut buf = [0u8; 64];
-        let (len, ov) = if name.len() <= 64 {
-            buf[..name.len()].copy_from_slice(name.as_bytes());
+        let (len, ov) = if let Some(dst) = buf.get_mut(..name.len()) {
+            dst.copy_from_slice(name.as_bytes());
             (name.len() as u8, None)
         } else {
             (0, Some(Box::from(name)))
@@ -521,7 +521,7 @@ fn analyze_method_call<'a>(mc: &'a syn::ExprMethodCall, env: &mut DropEnv<'a>) -
             }
         } else if m == "write_volatile"
             && mc.args.len() == 1
-            && expr_is_proven_zero(&mc.args[0], env)
+            && mc.args.first().is_some_and(|a| expr_is_proven_zero(a, env))
             && let Some((field, gran)) = env.expr_volatile_target(&mc.receiver)
             && gran != VolatileTargetGranularity::FixedElement
         {
@@ -586,8 +586,9 @@ fn analyze_call<'a>(ec: &'a syn::ExprCall, env: &mut DropEnv<'a>) -> DropOutcome
     }
     if env.path_matches_canonical(ep, PTR_PREFIXES, "write_volatile")
         && ec.args.len() == 2
-        && expr_is_proven_zero(&ec.args[1], env)
-        && let Some((field, gran)) = env.expr_volatile_target(&ec.args[0])
+        && let (Some(a0), Some(a1)) = (ec.args.first(), ec.args.iter().nth(1))
+        && expr_is_proven_zero(a1, env)
+        && let Some((field, gran)) = env.expr_volatile_target(a0)
         && gran != VolatileTargetGranularity::FixedElement
     {
         out.mark_pending_volatile(field);

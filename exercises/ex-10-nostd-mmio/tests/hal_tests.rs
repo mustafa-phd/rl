@@ -3,6 +3,7 @@
 //! تستدعي هذه الحزمة مواصفة الاختبار المشتركة في `rl-test-utils` مع حراس البنية (`ex-guard-kit`)
 //! لضمان مطابقة تمرين البداية للمواصفة المرجعية في `examples/level-10-nostd`.
 
+#![cfg(test)]
 rl_test_utils::define_level10_hal_conformance_helpers!(
     hal = ex_10_nostd_mmio::hal,
     fixed_str = ex_10_nostd_mmio::fixed_buf::FixedStr,

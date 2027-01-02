@@ -297,8 +297,10 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
                         break;
                     }
                     if stmt_is_ct_early_exit(stmt, this.ct_calls, &this.ct_locals)
-                        && block.stmts[idx + 1..]
+                        && block
+                            .stmts
                             .iter()
+                            .skip(idx + 1)
                             .any(|s| stmt_contains_ct_call(s, this.ct_calls))
                     {
                         this.found = true;

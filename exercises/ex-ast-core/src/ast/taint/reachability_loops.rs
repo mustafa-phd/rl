@@ -244,15 +244,17 @@ pub(super) fn iter_loop_closure_arg(
 
     if mc.args.len() == 1
         && ONE_ARG_ITER_LOOPS.iter().any(|&m| mc.method == m)
-        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+        && let Some(arg0) = mc.args.first()
+        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg0)
     {
         return Some((None, closure));
     }
     if mc.args.len() == 2
         && TWO_ARG_ITER_LOOPS.iter().any(|&m| mc.method == m)
-        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[1])
+        && let (Some(arg0), Some(arg1)) = (mc.args.first(), mc.args.iter().nth(1))
+        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg1)
     {
-        return Some((Some(&mc.args[0]), closure));
+        return Some((Some(arg0), closure));
     }
     None
 }
@@ -274,7 +276,8 @@ pub fn iter_chain_repeat_with_closure(
             Expr::Call(ec) => {
                 if ec.args.len() == 1
                     && is_repeat_with_call(ec)
-                    && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.args[0])
+                    && let Some(arg0) = ec.args.first()
+                    && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg0)
                 {
                     return Some(closure);
                 }

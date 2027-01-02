@@ -347,9 +347,10 @@ impl TypeRewriter for ParamSubstRewriter<'_, '_, '_> {
         if tp.qself.is_none()
             && tp.path.leading_colon.is_none()
             && tp.path.segments.len() == 1
-            && matches!(tp.path.segments[0].arguments, PathArguments::None)
+            && let Some(seg) = tp.path.segments.first()
+            && matches!(seg.arguments, PathArguments::None)
         {
-            return with_stripped_ident(&tp.path.segments[0].ident, |name| {
+            return with_stripped_ident(&seg.ident, |name| {
                 self.subst.get(name).map(|rep| rep.as_ref().clone())
             });
         }

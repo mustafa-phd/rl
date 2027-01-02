@@ -287,21 +287,23 @@ fn unsafe_expr_directly_uses_tainted(expr: &Expr, scope: &TaintScope) -> bool {
 }
 
 fn propagate_call_taint(ec: &syn::ExprCall, scope: &mut TaintScope) {
+    let mut args = ec.args.iter();
     if ec.args.len() == 2
+        && let (Some(arg0), Some(arg1)) = (args.next(), args.next())
         && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
         && let Some(last) = ep.path.segments.last()
     {
         with_stripped_ident(&last.ident, |callee| {
-            if callee == "replace" && scope.expr_references_tainted(&ec.args[1]) {
-                scope.mark_assign_lhs_tainted(&ec.args[0]);
+            if callee == "replace" && scope.expr_references_tainted(arg1) {
+                scope.mark_assign_lhs_tainted(arg0);
             } else if callee == "swap" {
-                let a_tainted = scope.expr_references_tainted(&ec.args[0]);
-                let b_tainted = scope.expr_references_tainted(&ec.args[1]);
+                let a_tainted = scope.expr_references_tainted(arg0);
+                let b_tainted = scope.expr_references_tainted(arg1);
                 if a_tainted {
-                    scope.mark_assign_lhs_tainted(&ec.args[1]);
+                    scope.mark_assign_lhs_tainted(arg1);
                 }
                 if b_tainted {
-                    scope.mark_assign_lhs_tainted(&ec.args[0]);
+                    scope.mark_assign_lhs_tainted(arg0);
                 }
             }
         });

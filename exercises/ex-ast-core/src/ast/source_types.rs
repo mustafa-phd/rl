@@ -33,8 +33,10 @@ impl ParsedSource {
                     &node.fields,
                     syn::Fields::Unnamed(fields)
                         if fields.unnamed.len() == 1
-                            && matches!(fields.unnamed[0].vis, Visibility::Inherited)
-                            && matches!(&fields.unnamed[0].ty, Type::Tuple(t) if t.elems.is_empty())
+                            && fields.unnamed.first().is_some_and(|field| {
+                                matches!(field.vis, Visibility::Inherited)
+                                    && matches!(&field.ty, Type::Tuple(t) if t.elems.is_empty())
+                            })
                 );
             !is_valid
         });
@@ -132,7 +134,10 @@ impl ParsedSource {
                 &node.fields,
                 syn::Fields::Unnamed(fields)
                     if fields.unnamed.len() == 1
-                        && matches!(fields.unnamed[0].vis, Visibility::Inherited)
+                        && fields
+                            .unnamed
+                            .first()
+                            .is_some_and(|field| matches!(field.vis, Visibility::Inherited))
             );
             !is_private_newtype
         });

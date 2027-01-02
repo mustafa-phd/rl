@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_guard_kit::{DrillContract, ParsedSource, verify_volatile_read_write_guard};

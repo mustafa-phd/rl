@@ -61,10 +61,13 @@ fn expr_is_zero_val(
 }
 
 fn call_is_volatile_zero_write(ec: &ExprCall, env: &WalkEnv<'_>, ctx: &ZeroizeCtx<'_>) -> bool {
+    let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1)) else {
+        return false;
+    };
     call_matches_write_volatile(ec, ctx.file_source)
         && ec.args.len() == 2
-        && expr_is_secret(&ec.args[0], env.taint, env.const_bools)
-        && expr_is_zero_val(&ec.args[1], env.const_bools, ctx.file_source)
+        && expr_is_secret(arg0, env.taint, env.const_bools)
+        && expr_is_zero_val(arg1, env.const_bools, ctx.file_source)
 }
 
 fn method_call_is_volatile_zero_write(
@@ -75,7 +78,10 @@ fn method_call_is_volatile_zero_write(
     ident_eq(&mc.method, "write_volatile")
         && mc.args.len() == 1
         && expr_is_secret(&mc.receiver, env.taint, env.const_bools)
-        && expr_is_zero_val(&mc.args[0], env.const_bools, ctx.file_source)
+        && mc
+            .args
+            .first()
+            .is_some_and(|arg0| expr_is_zero_val(arg0, env.const_bools, ctx.file_source))
 }
 
 fn analyze_zeroize_expr(

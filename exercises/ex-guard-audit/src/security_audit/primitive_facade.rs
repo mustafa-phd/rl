@@ -86,10 +86,11 @@ fn is_path_ending(expr: &Expr, a: &str, b: &str) -> bool {
     let Expr::Path(ep) = expr else {
         return false;
     };
-    let segs: Vec<_> = ep.path.segments.iter().collect();
-    segs.len() >= 2
-        && ident_eq_raw(&segs[segs.len() - 2].ident, a)
-        && ident_eq_raw(&segs[segs.len() - 1].ident, b)
+    let mut rev = ep.path.segments.iter().rev();
+    matches!(
+        (rev.next(), rev.next()),
+        (Some(last), Some(prev)) if ident_eq_raw(&prev.ident, a) && ident_eq_raw(&last.ident, b)
+    )
 }
 
 fn check_cms_error_erasure(call: &syn::ExprCall, sink: &mut FindingSink<'_>) {
@@ -131,10 +132,13 @@ fn check_cms_error_erasure(call: &syn::ExprCall, sink: &mut FindingSink<'_>) {
 fn trait_has_sealed_supertrait(tr: &syn::ItemTrait) -> bool {
     let bound_is_sealed = |b: &TypeParamBound| -> bool {
         if let TypeParamBound::Trait(tb) = b {
-            let segs: Vec<_> = tb.path.segments.iter().collect();
-            segs.len() >= 2
-                && ident_eq_raw(&segs[segs.len() - 2].ident, "sealed")
-                && ident_eq_raw(&segs[segs.len() - 1].ident, "Sealed")
+            let mut rev = tb.path.segments.iter().rev();
+            matches!(
+                (rev.next(), rev.next()),
+                (Some(last), Some(prev))
+                    if ident_eq_raw(&prev.ident, "sealed")
+                        && ident_eq_raw(&last.ident, "Sealed")
+            )
         } else {
             false
         }
@@ -170,16 +174,15 @@ fn audit_eddsa_verify_fn(
             && let Expr::Path(ep) = c.func.as_ref()
         {
             seq += 1;
-            let segs: Vec<_> = ep.path.segments.iter().collect();
-            if segs
-                .last()
-                .is_some_and(|s| ident_eq_raw(&s.ident, "verify_eddsa_signature_only"))
+            let mut rev = ep.path.segments.iter().rev();
+            let last = rev.next();
+            let prev = rev.next();
+            if last.is_some_and(|s| ident_eq_raw(&s.ident, "verify_eddsa_signature_only"))
                 && sig_ord.is_none()
             {
                 sig_ord = Some(seq);
-            } else if segs.len() >= 2
-                && ident_eq_raw(&segs[segs.len() - 2].ident, "ValidatedJwtHeader")
-                && ident_eq_raw(&segs[segs.len() - 1].ident, "validate_eddsa")
+            } else if prev.is_some_and(|s| ident_eq_raw(&s.ident, "ValidatedJwtHeader"))
+                && last.is_some_and(|s| ident_eq_raw(&s.ident, "validate_eddsa"))
                 && hdr_ord.is_none()
             {
                 hdr_ord = Some(seq);

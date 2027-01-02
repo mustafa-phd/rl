@@ -111,9 +111,7 @@ const JSON_RBRACE: u8 = 0x7d;
 
 impl<'a> Parser<'a> {
     fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
-        {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\r' | b'\n')) {
             self.pos += 1;
         }
     }
@@ -146,7 +144,11 @@ impl<'a> Parser<'a> {
     }
 
     fn expect_lit(&mut self, lit: &[u8], val: JsonValue<'a>) -> Result<JsonValue<'a>, String> {
-        if self.bytes[self.pos..].starts_with(lit) {
+        if self
+            .bytes
+            .get(self.pos..)
+            .is_some_and(|s| s.starts_with(lit))
+        {
             self.pos += lit.len();
             Ok(val)
         } else {
@@ -162,8 +164,11 @@ impl<'a> Parser<'a> {
         while let Some(b'0'..=b'9') = self.peek() {
             self.pos += 1;
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| "invalid UTF-8 in number".to_owned())?;
+        let raw = self
+            .bytes
+            .get(start..self.pos)
+            .ok_or_else(|| "invalid number span".to_owned())?;
+        let s = std::str::from_utf8(raw).map_err(|_| "invalid UTF-8 in number".to_owned())?;
         s.parse::<i64>()
             .map(JsonValue::Number)
             .map_err(|e| format!("invalid JSON integer `{s}`: {e}"))
@@ -175,19 +180,25 @@ impl<'a> Parser<'a> {
         }
         self.pos += 1;
         let start = self.pos;
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
+        while let Some(b) = self.peek() {
             if b == b'"' {
                 let end = self.pos;
                 self.pos += 1;
-                return Ok(Cow::Borrowed(&self.input[start..end]));
+                let s = self
+                    .input
+                    .get(start..end)
+                    .ok_or_else(|| "invalid UTF-8 boundary in JSON string".to_owned())?;
+                return Ok(Cow::Borrowed(s));
             }
             if b == b'\\' {
                 let mut out = String::with_capacity(self.pos - start + 16);
-                out.push_str(&self.input[start..self.pos]);
+                let prefix = self
+                    .input
+                    .get(start..self.pos)
+                    .ok_or_else(|| "invalid UTF-8 boundary in JSON string".to_owned())?;
+                out.push_str(prefix);
                 self.parse_escape(&mut out)?;
-                while self.pos < self.bytes.len() {
-                    let c = self.bytes[self.pos];
+                while let Some(c) = self.peek() {
                     if c == b'"' {
                         self.pos += 1;
                         return Ok(Cow::Owned(out));
@@ -196,14 +207,17 @@ impl<'a> Parser<'a> {
                         self.parse_escape(&mut out)?;
                     } else {
                         let seg_start = self.pos;
-                        while self.pos < self.bytes.len() {
-                            let ch = self.bytes[self.pos];
+                        while let Some(ch) = self.peek() {
                             if ch == b'"' || ch == b'\\' {
                                 break;
                             }
                             self.pos += 1;
                         }
-                        out.push_str(&self.input[seg_start..self.pos]);
+                        let seg = self
+                            .input
+                            .get(seg_start..self.pos)
+                            .ok_or_else(|| "invalid UTF-8 boundary in JSON string".to_owned())?;
+                        out.push_str(seg);
                     }
                 }
                 return Err("unterminated JSON string".to_owned());
@@ -237,7 +251,11 @@ impl<'a> Parser<'a> {
     fn parse_unicode_escape(&mut self, out: &mut String) -> Result<(), String> {
         let code_unit = self.parse_hex4()?;
         if (0xD800..=0xDBFF).contains(&code_unit) {
-            if !self.bytes[self.pos..].starts_with(b"\\u") {
+            if !self
+                .bytes
+                .get(self.pos..)
+                .is_some_and(|s| s.starts_with(b"\\u"))
+            {
                 return Err("unpaired high surrogate in JSON string".to_owned());
             }
             self.pos += 2;
@@ -258,11 +276,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_hex4(&mut self) -> Result<u16, String> {
-        if self.pos + 4 > self.bytes.len() {
+        let Some(hex_bytes) = self.bytes.get(self.pos..self.pos + 4) else {
             return Err("truncated \\uXXXX escape".to_owned());
-        }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| "invalid UTF-8 in \\uXXXX".to_owned())?;
+        };
+        let s =
+            std::str::from_utf8(hex_bytes).map_err(|_| "invalid UTF-8 in \\uXXXX".to_owned())?;
         self.pos += 4;
         u16::from_str_radix(s, 16).map_err(|e| format!("invalid hex escape `{s}`: {e}"))
     }

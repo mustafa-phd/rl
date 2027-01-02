@@ -341,13 +341,16 @@ fn evaluate_quic_methods(methods: Vec<QuicMethodInfo>, findings: &mut Vec<Securi
     loop {
         let mut changed = false;
         for (idx, m) in methods.iter().enumerate() {
-            if mutates_peer[idx] || m.has_owned_path_challenged {
+            if mutates_peer.get(idx).copied().unwrap_or(false) || m.has_owned_path_challenged {
                 continue;
             }
-            if methods.iter().enumerate().any(|(j, other)| {
-                j != idx && mutates_peer[j] && m.callees.contains(other.name.as_str())
-            }) {
-                mutates_peer[idx] = true;
+            if methods.iter().zip(mutates_peer.iter()).enumerate().any(
+                |(j, (other, &other_mutates))| {
+                    j != idx && other_mutates && m.callees.contains(other.name.as_str())
+                },
+            ) && let Some(slot) = mutates_peer.get_mut(idx)
+            {
+                *slot = true;
                 changed = true;
             }
         }

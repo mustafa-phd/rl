@@ -24,11 +24,11 @@ impl<const N: usize> core::fmt::Write for StackIdentBuf<N> {
             self.overflowed = true;
             return Ok(());
         };
-        if end > N {
+        let Some(dest) = self.buf.get_mut(self.len..end) else {
             self.overflowed = true;
             return Ok(());
-        }
-        self.buf[self.len..end].copy_from_slice(bytes);
+        };
+        dest.copy_from_slice(bytes);
         self.len = end;
         Ok(())
     }
@@ -44,7 +44,7 @@ fn ident_keyword(ident: &Ident) -> Option<&'static str> {
     if buf.overflowed {
         return None;
     }
-    match &buf.buf[..buf.len] {
+    match buf.buf.get(..buf.len)? {
         b"pub" => Some("pub"),
         b"struct" => Some("struct"),
         b"enum" => Some("enum"),
@@ -57,7 +57,7 @@ fn ident_keyword(ident: &Ident) -> Option<&'static str> {
 fn compile_error(msg: &str) -> TokenStream {
     format!("::core::compile_error!({msg:?});")
         .parse()
-        .expect("valid compile_error! token stream")
+        .unwrap_or_default()
 }
 
 /// يستخرج معرّف البنية المسمّاة ومجموعة الحقول `{ ... }`.
@@ -136,7 +136,9 @@ pub fn derive_audit_fields(input: TokenStream) -> TokenStream {
             }}
         }}"
     );
-    expanded.parse().expect("valid generated impl block")
+    expanded
+        .parse()
+        .unwrap_or_else(|_| compile_error("failed to emit AuditFields impl"))
 }
 
 /// يستخرج نص الوسم من معامل سمة `#[trace_tag("...")]`.
@@ -204,7 +206,9 @@ pub fn trace_tag(attr: TokenStream, item: TokenStream) -> TokenStream {
             ::core::todo!(\"نفّذ إرجاع الوسم في #[trace_tag] لـ {clean_name}\")
         }}"
     );
-    let helper_ts: TokenStream = helper_src.parse().expect("valid generated helper fn");
+    let Ok(helper_ts): Result<TokenStream, _> = helper_src.parse() else {
+        return compile_error("failed to emit trace_tag helper");
+    };
 
     let mut out = item;
     out.extend(helper_ts);

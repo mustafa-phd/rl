@@ -45,43 +45,45 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
     let mut attr_is_outer = false;
     let mut attr_bracket_depth = 0usize;
 
-    while i < len {
+    let at = |map: &[usize], idx: usize| map.get(idx).copied().unwrap_or(0);
+
+    while let Some(&byte) = b.get(i) {
         // 1. Line comment `// ...`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
+        if b.get(i..i + 2) == Some(b"//") {
             let start = i;
             i += 2;
-            while i < len && b[i] != b'\n' {
+            while b.get(i).is_some_and(|&c| c != b'\n') {
                 i += 1;
             }
             comment_spans.push(ExportedCommentSpan {
-                start: byte_to_char[start],
-                end: byte_to_char[i],
-                line_no: byte_to_line[start],
-                col_start: byte_to_col[start],
-                end_line_no: byte_to_line[i],
-                col_end: byte_to_col[i],
+                start: at(&byte_to_char, start),
+                end: at(&byte_to_char, i),
+                line_no: at(&byte_to_line, start),
+                col_start: at(&byte_to_col, start),
+                end_line_no: at(&byte_to_line, i),
+                col_end: at(&byte_to_col, i),
                 is_block: false,
                 in_attr: attr_start_byte.is_some(),
             });
-            push_masked_segment(&mut masked, &src[start..i]);
+            push_masked_segment(&mut masked, src.get(start..i).unwrap_or(""));
             continue;
         }
 
         // 2. Nested block comment `/* ... */`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+        if b.get(i..i + 2) == Some(b"/*") {
             let start = i;
             i = scan_block_comment(b, i);
             comment_spans.push(ExportedCommentSpan {
-                start: byte_to_char[start],
-                end: byte_to_char[i],
-                line_no: byte_to_line[start],
-                col_start: byte_to_col[start],
-                end_line_no: byte_to_line[i],
-                col_end: byte_to_col[i],
+                start: at(&byte_to_char, start),
+                end: at(&byte_to_char, i),
+                line_no: at(&byte_to_line, start),
+                col_start: at(&byte_to_col, start),
+                end_line_no: at(&byte_to_line, i),
+                col_end: at(&byte_to_col, i),
                 is_block: true,
                 in_attr: attr_start_byte.is_some(),
             });
-            push_masked_segment(&mut masked, &src[start..i]);
+            push_masked_segment(&mut masked, src.get(start..i).unwrap_or(""));
             continue;
         }
 
@@ -97,13 +99,13 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
             continue;
         }
         if attr_start_byte.is_some() {
-            if b[i] == b'[' {
+            if byte == b'[' {
                 attr_bracket_depth += 1;
                 masked.push('[');
                 i += 1;
                 continue;
             }
-            if b[i] == b']' {
+            if byte == b']' {
                 attr_bracket_depth -= 1;
                 masked.push(']');
                 i += 1;
@@ -111,7 +113,7 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
                     && let Some(a_start) = attr_start_byte.take()
                 {
                     if attr_is_outer {
-                        attr_spans.push((byte_to_char[a_start], byte_to_char[i]));
+                        attr_spans.push((at(&byte_to_char, a_start), at(&byte_to_char, i)));
                     }
                     attr_is_outer = false;
                 }
@@ -121,15 +123,18 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
 
         // 4. String / raw / byte / c-string / char literals (respecting preceding ident boundary)
         let prev_is_ident = i > 0 && {
-            let prev_ch = src[..i].chars().next_back().unwrap_or(' ');
+            let prev_ch = src
+                .get(..i)
+                .and_then(|s| s.chars().next_back())
+                .unwrap_or(' ');
             prev_ch == '_' || prev_ch.is_alphanumeric()
         };
-        let is_prefixed_lit_start = matches!(b[i], b'r' | b'b' | b'c');
+        let is_prefixed_lit_start = matches!(byte, b'r' | b'b' | b'c');
         if !(prev_is_ident && is_prefixed_lit_start)
             && let Some(end) = try_scan_string_or_char_literal(src, i)
         {
-            literal_spans.push((byte_to_char[i], byte_to_char[end]));
-            push_masked_segment(&mut masked, &src[i..end]);
+            literal_spans.push((at(&byte_to_char, i), at(&byte_to_char, end)));
+            push_masked_segment(&mut masked, src.get(i..end).unwrap_or(""));
             i = end;
             continue;
         }
@@ -138,15 +143,15 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
         if is_ident_start(src, i) {
             let start = i;
             while i < len && is_ident_continue(src, i) {
-                let ch = src[i..].chars().next().unwrap_or(' ');
+                let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
                 i += ch.len_utf8();
             }
-            masked.push_str(&src[start..i]);
+            masked.push_str(src.get(start..i).unwrap_or(""));
             continue;
         }
 
         // 6. Any other code character
-        let ch = src[i..].chars().next().unwrap_or(' ');
+        let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
         masked.push(ch);
         i += ch.len_utf8();
     }
@@ -168,9 +173,15 @@ fn build_utf8_offset_maps(src: &str) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let mut l_no = 1usize;
     let mut col = 0usize;
     for (b_idx, ch) in src.char_indices() {
-        byte_to_char[b_idx] = c_idx;
-        byte_to_line[b_idx] = l_no;
-        byte_to_col[b_idx] = col;
+        if let Some(slot) = byte_to_char.get_mut(b_idx) {
+            *slot = c_idx;
+        }
+        if let Some(slot) = byte_to_line.get_mut(b_idx) {
+            *slot = l_no;
+        }
+        if let Some(slot) = byte_to_col.get_mut(b_idx) {
+            *slot = col;
+        }
         c_idx += 1;
         if ch == '\n' {
             l_no += 1;
@@ -179,9 +190,15 @@ fn build_utf8_offset_maps(src: &str) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
             col += 1;
         }
     }
-    byte_to_char[len] = c_idx;
-    byte_to_line[len] = l_no;
-    byte_to_col[len] = col;
+    if let Some(slot) = byte_to_char.get_mut(len) {
+        *slot = c_idx;
+    }
+    if let Some(slot) = byte_to_line.get_mut(len) {
+        *slot = l_no;
+    }
+    if let Some(slot) = byte_to_col.get_mut(len) {
+        *slot = col;
+    }
     (byte_to_char, byte_to_line, byte_to_col)
 }
 

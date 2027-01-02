@@ -40,10 +40,12 @@ fn closure_returns_unit(expr: &Expr) -> bool {
 /// Rule B: `.then_some(())` / `.then(|| ())` guard chains and negated-receiver `.then_some(...)`.
 pub(super) fn is_then_some_guard_chain(mc: &syn::ExprMethodCall) -> bool {
     if ident_eq_raw(&mc.method, "then_some") {
-        let has_unit_arg = mc.args.len() == 1 && expr_is_unit(&mc.args[0]);
+        let has_unit_arg = mc.args.len() == 1 && mc.args.first().is_some_and(expr_is_unit);
         return has_unit_arg || expr_is_negated_bool(&mc.receiver);
     }
-    ident_eq_raw(&mc.method, "then") && mc.args.len() == 1 && closure_returns_unit(&mc.args[0])
+    ident_eq_raw(&mc.method, "then")
+        && mc.args.len() == 1
+        && mc.args.first().is_some_and(closure_returns_unit)
 }
 
 fn bool_then_call_line(ec: &syn::ExprCall) -> Option<usize> {
@@ -62,15 +64,24 @@ fn bool_then_call_line(ec: &syn::ExprCall) -> Option<usize> {
             ex_ast_core::shared::unwrap_type_parens_groups(&qs.ty),
             syn::Type::Path(tp) if tp.qself.is_none() && tp.path.is_ident("bool")
         )
-    }) || (ep.path.segments.len() >= 2
-        && ident_eq_raw(&ep.path.segments[ep.path.segments.len() - 2].ident, "bool"));
+    }) || ep
+        .path
+        .segments
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|s| ident_eq_raw(&s.ident, "bool"));
     is_bool_receiver.then(|| last.ident.span().start().line)
 }
 
 /// Flags UFCS `bool::then(cond, || ())` / `<bool>::then(cond, || ())` guard chains.
 pub(super) fn is_bool_then_unit_call(ec: &syn::ExprCall) -> Option<usize> {
     let line = bool_then_call_line(ec)?;
-    closure_returns_unit(&ec.args[1]).then_some(line)
+    ec.args
+        .iter()
+        .nth(1)
+        .is_some_and(closure_returns_unit)
+        .then_some(line)
 }
 
 /// Statement-position side-effect `cond.then(|| ...);` or `bool::then(cond, || ...);`.
@@ -80,12 +91,18 @@ pub(super) fn is_statement_bool_then(expr: &Expr) -> Option<usize> {
             if !ident_eq_raw(&mc.method, "then") || mc.args.len() != 1 {
                 return None;
             }
-            matches!(unwrap_expr_parens_groups(&mc.args[0]), Expr::Closure(_))
+            mc.args
+                .first()
+                .is_some_and(|a| matches!(unwrap_expr_parens_groups(a), Expr::Closure(_)))
                 .then(|| mc.method.span().start().line)
         }
         Expr::Call(ec) => {
             let line = bool_then_call_line(ec)?;
-            matches!(unwrap_expr_parens_groups(&ec.args[1]), Expr::Closure(_)).then_some(line)
+            ec.args
+                .iter()
+                .nth(1)
+                .is_some_and(|a| matches!(unwrap_expr_parens_groups(a), Expr::Closure(_)))
+                .then_some(line)
         }
         _ => None,
     }

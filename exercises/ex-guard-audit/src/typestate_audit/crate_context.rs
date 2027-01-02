@@ -100,11 +100,11 @@ impl CrateTypestateContext {
         let mut changed = true;
         while changed {
             changed = false;
-            for (idx, (tname, bounds)) in outer_traits.iter().enumerate() {
-                if !is_sealed[idx]
+            for ((tname, bounds), sealed_flag) in outer_traits.iter().zip(is_sealed.iter_mut()) {
+                if !*sealed_flag
                     && bounds_ref_any(bounds, &is_direct_sealed, &sealed_traits_borrowed, None)
                 {
-                    is_sealed[idx] = true;
+                    *sealed_flag = true;
                     sealed_traits_borrowed.insert(tname.as_str());
                     changed = true;
                 }
@@ -134,12 +134,12 @@ impl CrateTypestateContext {
                     let seg_len = trait_path.segments.len();
                     let matches_sealed =
                         ex_ast_core::shared::with_raw_ident(&last.ident, |tname| {
-                            let is_qualified_sealed = seg_len >= 2
-                                && ex_ast_core::shared::with_raw_ident(
-                                    &trait_path.segments[seg_len - 2].ident,
-                                    |prev| matches!(prev, "sealed" | "private" | "super"),
-                                )
-                                && (tname.starts_with("Sealed")
+                            let is_qualified_sealed =
+                                trait_path.segments.iter().rev().nth(1).is_some_and(|s| {
+                                    ex_ast_core::shared::with_raw_ident(&s.ident, |prev| {
+                                        matches!(prev, "sealed" | "private" | "super")
+                                    })
+                                }) && (tname.starts_with("Sealed")
                                     || all_inner_sealed.contains(tname));
                             let is_unqualified_in_sealed = ctx.in_sealed_mod
                                 && (tname.starts_with("Sealed")

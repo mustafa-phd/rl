@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_07_unsafe_ffi::{OwnedBox, SharedCounter, split_at_mut_raw};

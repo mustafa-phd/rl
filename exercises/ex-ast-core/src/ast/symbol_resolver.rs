@@ -84,8 +84,8 @@ fn segs_match_prefix(
     if prefix.len() != expected.len() {
         return false;
     }
-    match (prefix.first(), expected.first()) {
-        (Some(first), Some(&exp_first)) => {
+    match (prefix, expected) {
+        ([first, rest_prefix @ ..], [exp_first, rest_expected @ ..]) => {
             if !ident_resolves_to_unshadowed_in_file(
                 &first.ident,
                 exp_first,
@@ -94,12 +94,12 @@ fn segs_match_prefix(
             ) {
                 return false;
             }
-            prefix[1..]
+            rest_prefix
                 .iter()
-                .zip(&expected[1..])
+                .zip(rest_expected)
                 .all(|(s, &e)| ident_eq(&s.ident, e))
         }
-        (None, None) => true,
+        ([], []) => true,
         _ => false,
     }
 }

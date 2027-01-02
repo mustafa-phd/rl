@@ -84,8 +84,9 @@ impl<'a> FnProbeState<'a> {
         if let Type::Path(tp) = unwrapped
             && tp.qself.is_none()
             && tp.path.segments.len() == 1
+            && let Some(first_seg) = tp.path.segments.first()
         {
-            let local_hit = with_stripped_ident(&tp.path.segments[0].ident, |name| {
+            let local_hit = with_stripped_ident(&first_seg.ident, |name| {
                 self.local_map_aliases
                     .iter()
                     .rev()
@@ -145,9 +146,12 @@ impl<'a> FnProbeState<'a> {
             return self.type_is_map(&qself.ty).then_some(method);
         }
         let n = ep.path.segments.len();
-        (n >= 2
-            && with_stripped_ident(&ep.path.segments[n - 2].ident, |ty_name| {
-                self.ident_resolves_to_map(ty_name, n == 2)
+        (n.checked_sub(2)
+            .and_then(|idx| ep.path.segments.get(idx))
+            .is_some_and(|seg| {
+                with_stripped_ident(&seg.ident, |ty_name| {
+                    self.ident_resolves_to_map(ty_name, n == 2)
+                })
             }))
         .then_some(method)
     }
@@ -192,7 +196,7 @@ impl<'a> FnProbeState<'a> {
         }
         let mut removed_base_keys = HashSet::new();
         let mut touched_keys = HashSet::new();
-        for &entry in &self.undo_log[mark..] {
+        for &entry in self.undo_log.get(mark..).unwrap_or_default() {
             match entry {
                 UndoEntry::Inserted(k) => {
                     touched_keys.insert(k);
@@ -386,19 +390,37 @@ impl<'a> FnProbeState<'a> {
         for arg in &mc.args {
             self.visit_expr(arg);
         }
-        if mc.args.len() == 1 && ident_eq_raw(&mc.method, "contains_key") {
+        if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "contains_key")
+            && let Some(arg0) = mc.args.first()
+        {
             let line = mc.method.span().start().line.max(1);
-            self.record_contains_key(&mc.receiver, &mc.args[0], line);
-        } else if mc.args.len() == 2 && ident_eq_raw(&mc.method, "insert") {
-            self.record_insert(&mc.receiver, &mc.args[0]);
-        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get") {
-            self.record_get(&mc.receiver, &mc.args[0], "get");
-        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_ref") {
-            self.record_get(&mc.receiver, &mc.args[0], "get_ref");
-        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_mut") {
-            self.record_get(&mc.receiver, &mc.args[0], "get_mut");
-        } else if mc.args.len() == 1 && ident_eq_raw(&mc.method, "get_key_value") {
-            self.record_get(&mc.receiver, &mc.args[0], "get_key_value");
+            self.record_contains_key(&mc.receiver, arg0, line);
+        } else if mc.args.len() == 2
+            && ident_eq_raw(&mc.method, "insert")
+            && let Some(arg0) = mc.args.first()
+        {
+            self.record_insert(&mc.receiver, arg0);
+        } else if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "get")
+            && let Some(arg0) = mc.args.first()
+        {
+            self.record_get(&mc.receiver, arg0, "get");
+        } else if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "get_ref")
+            && let Some(arg0) = mc.args.first()
+        {
+            self.record_get(&mc.receiver, arg0, "get_ref");
+        } else if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "get_mut")
+            && let Some(arg0) = mc.args.first()
+        {
+            self.record_get(&mc.receiver, arg0, "get_mut");
+        } else if mc.args.len() == 1
+            && ident_eq_raw(&mc.method, "get_key_value")
+            && let Some(arg0) = mc.args.first()
+        {
+            self.record_get(&mc.receiver, arg0, "get_key_value");
         } else if mc.args.len() == 1
             && ident_eq_raw(&mc.method, "join")
             && is_split_whitespace_collect_chain(&mc.receiver)
@@ -415,6 +437,7 @@ impl<'a> FnProbeState<'a> {
         }
         if let Expr::Path(ep) = unwrap_expr(&ec.func)
             && let Some(method) = self.ufcs_map_method(ep)
+            && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
         {
             if method == MapMethod::ContainsKey && ec.args.len() == 2 {
                 let line = ep
@@ -422,13 +445,13 @@ impl<'a> FnProbeState<'a> {
                     .segments
                     .last()
                     .map_or(1, |s| s.ident.span().start().line.max(1));
-                self.record_contains_key(&ec.args[0], &ec.args[1], line);
+                self.record_contains_key(arg0, arg1, line);
             } else if method == MapMethod::Insert && ec.args.len() == 3 {
-                self.record_insert(&ec.args[0], &ec.args[1]);
+                self.record_insert(arg0, arg1);
             } else if let MapMethod::Get(name) = method
                 && ec.args.len() == 2
             {
-                self.record_get(&ec.args[0], &ec.args[1], name);
+                self.record_get(arg0, arg1, name);
             }
         }
     }

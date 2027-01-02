@@ -76,7 +76,9 @@ impl CfgNormalizer {
 fn retain_by_outcomes<T>(items: &mut Vec<T>, outcomes: &[super::CfgOutcome]) {
     let mut idx = 0usize;
     items.retain(|_| {
-        let keep = !outcomes[idx].is_false_in_prod();
+        let keep = outcomes
+            .get(idx)
+            .is_none_or(|outcome| !outcome.is_false_in_prod());
         idx += 1;
         keep
     });
@@ -85,7 +87,7 @@ fn retain_by_outcomes<T>(items: &mut Vec<T>, outcomes: &[super::CfgOutcome]) {
 fn retain_by_flags<T>(items: &mut Vec<T>, keep_flags: &[bool]) {
     let mut idx = 0usize;
     items.retain(|_| {
-        let keep = keep_flags[idx];
+        let keep = keep_flags.get(idx).copied().unwrap_or(true);
         idx += 1;
         keep
     });

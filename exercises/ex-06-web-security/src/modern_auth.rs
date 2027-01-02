@@ -54,7 +54,9 @@ impl InlineLabel {
         while end > 0 && !input.is_char_boundary(end) {
             end -= 1;
         }
-        buf[..end].copy_from_slice(&input.as_bytes()[..end]);
+        if let (Some(dst), Some(src)) = (buf.get_mut(..end), input.as_bytes().get(..end)) {
+            dst.copy_from_slice(src);
+        }
         Self {
             buf,
             len: end as u8,
@@ -65,7 +67,10 @@ impl InlineLabel {
     /// يعيد النص المخزَّن كشريحة `&str` دون تخصيص.
     #[inline]
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+        self.buf
+            .get(..usize::from(self.len))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 
     /// يعيد `true` إذا تم قصّ الإدخال الأصلي لاحتوائه داخل `INLINE_LABEL_CAP`.

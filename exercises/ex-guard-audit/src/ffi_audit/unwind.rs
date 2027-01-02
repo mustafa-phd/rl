@@ -160,6 +160,7 @@ pub(super) fn catch_unwind_wraps_closure(
     let mut inner = unwrap_pg(arg);
     if let Expr::Call(w) = inner
         && w.args.len() == 1
+        && let Some(arg0) = w.args.first()
         && matches!(
             unwrap_pg(&w.func),
             Expr::Path(p)
@@ -172,7 +173,7 @@ pub(super) fn catch_unwind_wraps_closure(
                 )
         )
     {
-        inner = unwrap_pg(&w.args[0]);
+        inner = unwrap_pg(arg0);
     }
     matches!(inner, Expr::Closure(_))
 }
@@ -251,7 +252,10 @@ fn is_catch_unwind_result_method(
         unwrap_pg(&mc.receiver),
         Expr::Call(ec)
             if is_genuine_catch_unwind(ec, ctx, mod_path, sh)
-                && catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows)
+                && ec
+                    .args
+                    .first()
+                    .is_some_and(|a| catch_unwind_wraps_closure(a, ctx, local_shadows))
     )
 }
 
@@ -276,11 +280,9 @@ fn unwind_event_action(
                         unwrap_pg(&init.expr),
                         Expr::Call(ec)
                             if is_genuine_catch_unwind(ec, ctx, mod_path, *sh)
-                                && catch_unwind_wraps_closure(
-                                    &ec.args[0],
-                                    ctx,
-                                    local_shadows.as_slice(),
-                                )
+                                && ec.args.first().is_some_and(|a| {
+                                    catch_unwind_wraps_closure(a, ctx, local_shadows.as_slice())
+                                })
                     )
                 });
                 sh.catch_unwind |= ex_ast_core::ast::pat_binds_ident(&l.pat, "catch_unwind");
@@ -358,7 +360,9 @@ fn unwind_event_action(
                 WalkAction::Continue
             }
             Expr::Call(ec) if is_genuine_catch_unwind(ec, ctx, mod_path, *sh) => so(
-                catch_unwind_wraps_closure(&ec.args[0], ctx, local_shadows.as_slice()),
+                ec.args
+                    .first()
+                    .is_some_and(|a| catch_unwind_wraps_closure(a, ctx, local_shadows.as_slice())),
                 WalkAction::Continue,
             ),
             Expr::Call(ec) if call_is_safe_helper(ec, ctx, mod_path, local_shadows.as_slice()) => {
@@ -493,7 +497,10 @@ fn block_has_reachable_catch_unwind(
             }
             ReachableEvent::Expr(Expr::Call(ec))
                 if is_genuine_catch_unwind(ec, ctx, mod_path, sh)
-                    && catch_unwind_wraps_closure(&ec.args[0], ctx, ls.as_slice()) =>
+                    && ec
+                        .args
+                        .first()
+                        .is_some_and(|a| catch_unwind_wraps_closure(a, ctx, ls.as_slice())) =>
             {
                 WalkAction::Break
             }

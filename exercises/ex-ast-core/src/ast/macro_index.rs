@@ -217,7 +217,8 @@ impl<'ast> Visit<'ast> for MacroIndex {
     }
 }
 
-#[cfg(all(test, feature = "taint"))]
+#[cfg(test)]
+#[cfg(feature = "taint")]
 mod tests {
     use crate::ast::ParsedSource;
 

@@ -235,6 +235,10 @@ impl OpaqueHandle {
     }
 
     /// استعارة المؤشر الخام دون التخلي عن الملكية.
+    #[expect(
+        clippy::panic,
+        reason = "تمرين بداية غير محلول داخل const fn حتى يكمله المتعلّم"
+    )]
     pub const fn as_raw(&self) -> *mut OpaqueCContext {
         panic!("غير مُنفَّذ بعد")
     }

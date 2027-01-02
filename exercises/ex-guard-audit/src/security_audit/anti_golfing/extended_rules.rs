@@ -17,16 +17,9 @@ use crate::security_audit::helpers::{expr_single_ident, pat_ident_ref as single_
 const ALLOWED_SINGLE_LETTER_NAMES: &[u8] = b"ijknxyz";
 
 fn single_letter_non_allowed(ident: &syn::Ident) -> Option<u8> {
-    with_stripped_ident(ident, |s| {
-        let bytes = s.as_bytes();
-        if bytes.len() == 1
-            && bytes[0].is_ascii_lowercase()
-            && !ALLOWED_SINGLE_LETTER_NAMES.contains(&bytes[0])
-        {
-            Some(bytes[0])
-        } else {
-            None
-        }
+    with_stripped_ident(ident, |s| match s.as_bytes() {
+        &[b] if b.is_ascii_lowercase() && !ALLOWED_SINGLE_LETTER_NAMES.contains(&b) => Some(b),
+        _ => None,
     })
 }
 
@@ -38,11 +31,11 @@ struct SmallByteSet {
 
 impl SmallByteSet {
     fn insert(&mut self, b: u8) {
-        if self.buf[..self.len].contains(&b) {
+        if self.buf.get(..self.len).is_some_and(|s| s.contains(&b)) {
             return;
         }
-        if self.len < self.buf.len() {
-            self.buf[self.len] = b;
+        if let Some(slot) = self.buf.get_mut(self.len) {
+            *slot = b;
             self.len += 1;
         }
     }
@@ -53,7 +46,13 @@ impl SmallByteSet {
 
     fn format_list(&self) -> String {
         let mut out = String::with_capacity(self.len * 4);
-        for (idx, &b) in self.buf[..self.len].iter().enumerate() {
+        for (idx, &b) in self
+            .buf
+            .get(..self.len)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
             if idx > 0 {
                 out.push_str(", ");
             }
@@ -110,8 +109,7 @@ pub(super) fn check_single_letter_bindings(
     });
     let is_standard_ab_pair = params.count() == 2
         && all.count() == 2
-        && params.buf[..2].contains(&b'a')
-        && params.buf[..2].contains(&b'b');
+        && matches!([params.buf[0], params.buf[1]], [b'a', b'b'] | [b'b', b'a']);
     if (params.count() >= 2 && !is_standard_ab_pair) || all.count() >= 3 {
         let line = sig.ident.span().start().line.max(1);
         let detail = format!(
@@ -268,10 +266,12 @@ pub(super) fn find_trivial_impl_wrappers(imp: &ItemImpl) -> Vec<(usize, String, 
                 if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
                     && ep.qself.is_none()
                     && ep.path.segments.len() == 2
-                    && ident_eq_raw(&ep.path.segments[0].ident, "Self")
+                    && let (Some(seg0), Some(seg1)) =
+                        (ep.path.segments.first(), ep.path.segments.iter().nth(1))
+                    && ident_eq_raw(&seg0.ident, "Self")
                     && args_forward_params(ec.args.iter(), &param_idents)
                 {
-                    Some(&ep.path.segments[1].ident)
+                    Some(&seg1.ident)
                 } else {
                     None
                 }

@@ -442,9 +442,9 @@ impl DrillSuite {
     pub fn assert_positive_solutions(&self, files: &[(&str, &str)]) {
         let temp = TempDirGuard::new(&format!("{}_positive_selfcheck", self.crate_label));
         let drills_dir = temp.path().join("drills");
-        fs::create_dir_all(&drills_dir).expect("إنشاء مجلد مؤقت للحلول المرجعية");
+        assert!(fs::create_dir_all(&drills_dir).is_ok(), "مجلد مؤقت للحلول");
         for &(file_name, src) in files {
-            fs::write(drills_dir.join(file_name), src).expect("كتابة حل مرجعي مؤقت");
+            assert!(fs::write(drills_dir.join(file_name), src).is_ok());
         }
         let errs = self.run_specs_in_dir(&drills_dir, None);
         assert!(
@@ -465,8 +465,8 @@ impl DrillSuite {
     ) {
         let temp = TempDirGuard::new(&format!("{}_stage_selfcheck", self.crate_label));
         let drills_dir = temp.path().join("drills");
-        fs::create_dir_all(&drills_dir).expect("إنشاء مجلد مؤقت لفحص مرحلة الفشل");
-        fs::write(drills_dir.join(file_name), mutated_src).expect("كتابة نسخة تدريب محوّرة");
+        assert!(fs::create_dir_all(&drills_dir).is_ok(), "مجلد مؤقت للفشل");
+        assert!(fs::write(drills_dir.join(file_name), mutated_src).is_ok());
         let errs = self.run_specs_in_dir(&drills_dir, Some(file_name));
         assert!(
             !errs.is_empty(),

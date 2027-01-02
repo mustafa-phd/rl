@@ -59,8 +59,9 @@ pub(super) fn collect_guarded_structs_with_resolver(
             infos.push(GuardedStructInfo::default());
             infos.len() - 1
         });
-        if info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret {
-            let e = &mut infos[idx];
+        if (info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret)
+            && let Some(e) = infos.get_mut(idx)
+        {
             e.secret_kind.has_owned |= info.secret_kind.has_owned;
             e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
             e.has_unwrapped_owned_secret |= info.has_unwrapped_owned_secret;
@@ -92,14 +93,18 @@ pub(super) fn collect_guarded_structs_with_resolver(
         for (owner_idx, field_key, refs) in &mut edges {
             let mut fk = RawSecretKind::default();
             for &(target_idx, under_ref) in refs.iter() {
-                let inner = infos[target_idx].secret_kind;
-                if inner.is_guarded() || infos[target_idx].has_unwrapped_owned_secret {
+                let Some(target) = infos.get(target_idx) else {
+                    continue;
+                };
+                let inner = target.secret_kind;
+                if inner.is_guarded() || target.has_unwrapped_owned_secret {
                     fk.has_borrowed |= under_ref || inner.has_borrowed;
                     fk.has_owned |= !under_ref && inner.has_owned;
                 }
             }
-            if fk.is_guarded() {
-                let e = &mut infos[*owner_idx];
+            if fk.is_guarded()
+                && let Some(e) = infos.get_mut(*owner_idx)
+            {
                 let prev = (e.secret_kind.has_owned, e.secret_kind.has_borrowed);
                 e.secret_kind.has_owned |= fk.has_owned;
                 e.secret_kind.has_borrowed |= fk.has_borrowed;
@@ -114,7 +119,7 @@ pub(super) fn collect_guarded_structs_with_resolver(
     name_to_idx
         .into_iter()
         .filter_map(|(name, idx)| {
-            let info = std::mem::take(&mut infos[idx]);
+            let info = std::mem::take(infos.get_mut(idx)?);
             (info.secret_kind.is_guarded() || info.has_unwrapped_owned_secret)
                 .then_some((name, info))
         })

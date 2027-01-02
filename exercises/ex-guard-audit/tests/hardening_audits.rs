@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[path = "audit_guards/audit_guards_regressions.rs"]

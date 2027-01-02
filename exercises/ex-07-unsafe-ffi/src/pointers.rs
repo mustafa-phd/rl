@@ -136,6 +136,10 @@ impl<T> Eq for TaggedPtr<T> {}
 
 impl<T> TaggedPtr<T> {
     /// القناع البتّي المتاح لبتّات الوسم في البتّات الدنيا استنادًا إلى محاذاة `T`.
+    #[expect(
+        clippy::panic,
+        reason = "تمرين بداية غير محلول داخل const fn حتى يكمله المتعلّم"
+    )]
     pub const fn tag_mask() -> usize {
         panic!("غير مُنفَّذ بعد")
     }

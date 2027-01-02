@@ -82,10 +82,10 @@ pub(super) fn collect_usize_consts(
     while changed {
         changed = false;
         let mut i = 0;
-        while i < raw_consts.len() {
-            if resolved.contains_key(&raw_consts[i].0) {
+        while let Some((name, expr)) = raw_consts.get(i) {
+            if resolved.contains_key(name) {
                 raw_consts.swap_remove(i);
-            } else if let Some(v) = eval_usize_expr(raw_consts[i].1, &resolved) {
+            } else if let Some(v) = eval_usize_expr(expr, &resolved) {
                 let (name, _) = raw_consts.swap_remove(i);
                 resolved.insert(name, v);
                 changed = true;
@@ -105,7 +105,7 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
             lit: Lit::Int(li), ..
         }) => li.base10_parse::<usize>().ok(),
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            let name = ident_to_owned_stripped(&ep.path.segments[0].ident);
+            let name = ident_to_owned_stripped(&ep.path.segments.first()?.ident);
             resolved.get(&name).copied()
         }
         Expr::Unary(u) => match u.op {
@@ -254,7 +254,10 @@ pub(super) fn path_is_webauthn_creds_args(args: &PathArguments) -> bool {
             }
         })
         .collect();
-    tys.len() == 2 && tys[0] == "WebAuthnCredentialDomain" && tys[1] == "StoredPasskey"
+    matches!(
+        tys.as_slice(),
+        [a, b] if a == "WebAuthnCredentialDomain" && b == "StoredPasskey"
+    )
 }
 
 pub(super) fn is_webauthn_creds_ctor_expr(mut expr: &Expr) -> Option<(bool, (usize, usize))> {

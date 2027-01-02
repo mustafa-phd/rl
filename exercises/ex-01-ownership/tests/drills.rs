@@ -4,6 +4,7 @@
 //! [`DrillSuite::assert_contract_self_checks`] إضافةً إلى فحوص [`ex_guard_kit::ParsedSource`]
 //! لوحدات `src/`.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod drills_self_checks;

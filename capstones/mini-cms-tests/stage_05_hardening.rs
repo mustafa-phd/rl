@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 5 Hardening Tests:
 //! - Concurrent identical `Idempotency-Key` requests never duplicate writes, media files,

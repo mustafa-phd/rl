@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Allocation-budget integration tests for `mini-cms` using `rl-alloc-counter`.
 //!

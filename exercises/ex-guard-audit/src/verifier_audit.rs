@@ -274,9 +274,13 @@ fn bound_is_private_sealed(view: &FilteredAstView<'_>, bound: &syn::TypeParamBou
             tb.path.segments.last().and_then(|last| {
                 let trait_name = ident_to_owned_stripped(&last.ident);
                 is_sealed_supertrait_name(&trait_name).then(|| {
-                    let n = tb.path.segments.len();
-                    let mod_name =
-                        (n >= 2).then(|| ident_to_owned_stripped(&tb.path.segments[n - 2].ident));
+                    let mod_name = tb
+                        .path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .map(|s| ident_to_owned_stripped(&s.ident));
                     (mod_name, trait_name)
                 })
             })

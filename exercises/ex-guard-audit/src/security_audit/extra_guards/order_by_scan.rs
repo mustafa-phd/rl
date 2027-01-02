@@ -26,15 +26,18 @@ pub(super) fn skip_sql_ws_and_comments(mut s: &str) -> &str {
 pub(super) fn contains_order_by_ws(s: &str) -> bool {
     let bytes = s.as_bytes();
     for (i, _) in s.char_indices() {
-        if i + 5 > bytes.len() {
+        let Some(order_slice) = bytes.get(i..i + 5) else {
             break;
-        }
-        if bytes[i..i + 5].eq_ignore_ascii_case(b"ORDER") {
-            let rest = &s[i + 5..];
+        };
+        if order_slice.eq_ignore_ascii_case(b"ORDER")
+            && let Some(rest) = s.get(i + 5..)
+        {
             let skipped = skip_sql_ws_and_comments(rest);
             if skipped.len() < rest.len()
-                && skipped.len() >= 2
-                && skipped.as_bytes()[..2].eq_ignore_ascii_case(b"BY")
+                && skipped
+                    .as_bytes()
+                    .get(..2)
+                    .is_some_and(|b| b.eq_ignore_ascii_case(b"BY"))
             {
                 return true;
             }

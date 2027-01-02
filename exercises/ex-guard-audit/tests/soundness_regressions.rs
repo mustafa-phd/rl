@@ -1,6 +1,7 @@
 //! Adversarial regression tests covering all AST guard soundness fixes,
 //! helper unifications, and zero-clone branch isolation in `ex-guard-audit`.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_guard_audit::{

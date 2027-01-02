@@ -178,7 +178,7 @@ fn inspect_method_call(
                 sink.push("dot_cloned", line, "cloned", "forbidden cloned adapter");
             }
             "get_or_insert_with" if mc.args.len() == 1 => {
-                if let Expr::Closure(cl) = &mc.args[0]
+                if let Some(Expr::Closure(cl)) = mc.args.first()
                     && cl.inputs.is_empty()
                     && is_self_clone(&cl.body)
                 {

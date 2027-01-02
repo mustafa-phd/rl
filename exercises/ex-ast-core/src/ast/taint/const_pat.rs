@@ -73,7 +73,7 @@ pub fn expr_const_val_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Optio
             if ep.qself.is_some() || ec.args.len() != 1 {
                 return None;
             }
-            let inner = expr_const_val_in_lookup(&ec.args[0], env)?;
+            let inner = expr_const_val_in_lookup(ec.args.first()?, env)?;
             path_last_ident(&ep.path).and_then(|id| {
                 crate::shared::with_raw_ident(id, |name| match name {
                     "Some" => Some(ConstVal::Some(Box::new(inner))),
@@ -160,13 +160,14 @@ pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
             if ts.elems.len() != 1 {
                 return None;
             }
+            let elem = ts.elems.first()?;
             path_last_ident(&ts.path).and_then(|id| {
                 crate::shared::with_raw_ident(id, |name| match (name, val) {
-                    ("Some", ConstVal::Some(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Some", ConstVal::Some(inner)) => pat_matches_const_val(elem, inner),
                     ("Some", ConstVal::None) => Some(false),
-                    ("Ok", ConstVal::Ok(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Ok", ConstVal::Ok(inner)) => pat_matches_const_val(elem, inner),
                     ("Ok", ConstVal::Err(_)) => Some(false),
-                    ("Err", ConstVal::Err(inner)) => pat_matches_const_val(&ts.elems[0], inner),
+                    ("Err", ConstVal::Err(inner)) => pat_matches_const_val(elem, inner),
                     ("Err", ConstVal::Ok(_)) => Some(false),
                     _ => None,
                 })
@@ -222,12 +223,15 @@ pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &C
             }
         }
         Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
+            let Some(elem) = ts.elems.first() else {
+                return;
+            };
             let matched = path_last_ident(&ts.path).is_some_and(|id| {
                 crate::shared::with_raw_ident(id, |name| match (name, val) {
                     ("Some", ConstVal::Some(inner))
                     | ("Ok", ConstVal::Ok(inner))
                     | ("Err", ConstVal::Err(inner)) => {
-                        bind_pat_const_val_shared(env, &ts.elems[0], inner);
+                        bind_pat_const_val_shared(env, elem, inner);
                         true
                     }
                     _ => false,
@@ -235,7 +239,7 @@ pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &C
             });
             if !matched {
                 let mut names = Vec::new();
-                super::super::collect_pat_idents(&ts.elems[0], &mut names);
+                super::super::collect_pat_idents(elem, &mut names);
                 for name in names {
                     env.bind_shared(name, None);
                 }

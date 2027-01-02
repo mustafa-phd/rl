@@ -322,8 +322,12 @@ pub fn compute_educational_gateway_tag(key: &SecretBuf<32>, transcript: &[u8]) -
 
     for (idx, &byte) in transcript.iter().enumerate() {
         let lane = idx & 3;
-        state[lane] ^= u64::from(byte).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        state[(lane + 1) & 3] = state[(lane + 1) & 3].wrapping_add(idx as u64 ^ 0x55);
+        if let Some(s) = state.get_mut(lane) {
+            *s ^= u64::from(byte).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        if let Some(s) = state.get_mut((lane + 1) & 3) {
+            *s = s.wrapping_add(idx as u64 ^ 0x55);
+        }
         mix(&mut state);
     }
     state[0] ^= transcript.len() as u64;

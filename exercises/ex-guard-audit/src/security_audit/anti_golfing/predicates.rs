@@ -182,7 +182,7 @@ fn expr_bare_ident(expr: &Expr) -> Option<&syn::Ident> {
     if ep.qself.is_some() || ep.path.segments.len() != 1 {
         return None;
     }
-    Some(&ep.path.segments[0].ident)
+    ep.path.segments.first().map(|s| &s.ident)
 }
 
 fn is_pure_two_var_swap(lhs: &syn::ExprTuple, rhs: &syn::ExprTuple) -> bool {
@@ -190,10 +190,10 @@ fn is_pure_two_var_swap(lhs: &syn::ExprTuple, rhs: &syn::ExprTuple) -> bool {
         return false;
     }
     let (Some(l0), Some(l1), Some(r0), Some(r1)) = (
-        expr_bare_ident(&lhs.elems[0]),
-        expr_bare_ident(&lhs.elems[1]),
-        expr_bare_ident(&rhs.elems[0]),
-        expr_bare_ident(&rhs.elems[1]),
+        lhs.elems.first().and_then(expr_bare_ident),
+        lhs.elems.iter().nth(1).and_then(expr_bare_ident),
+        rhs.elems.first().and_then(expr_bare_ident),
+        rhs.elems.iter().nth(1).and_then(expr_bare_ident),
     ) else {
         return false;
     };
@@ -294,8 +294,9 @@ fn expr_is_single_char_str_lit(expr: &Expr) -> bool {
                     .segments
                     .last()
                     .is_some_and(|s| ident_eq_raw(&s.ident, "from"))
+                && let Some(arg0) = ec.args.first()
             {
-                return expr_is_single_char_str_lit(&ec.args[0]);
+                return expr_is_single_char_str_lit(arg0);
             }
             false
         }
@@ -312,8 +313,7 @@ fn closure_returns_single_char_str_lit(expr: &Expr) -> bool {
         return true;
     }
     if let Expr::Block(eb) = body
-        && eb.block.stmts.len() == 1
-        && let Stmt::Expr(inner, None) = &eb.block.stmts[0]
+        && let [Stmt::Expr(inner, None)] = eb.block.stmts.as_slice()
     {
         return expr_is_single_char_str_lit(inner);
     }
@@ -332,7 +332,10 @@ pub(super) fn is_single_char_err_call(call: &syn::ExprCall) -> Option<usize> {
     if !ident_eq_raw(&last.ident, "Err") {
         return None;
     }
-    expr_is_single_char_str_lit(&call.args[0]).then(|| last.ident.span().start().line)
+    call.args
+        .first()
+        .is_some_and(expr_is_single_char_str_lit)
+        .then(|| last.ident.span().start().line)
 }
 
 /// Flags `.ok_or("h")`, `.ok_or_else(|| "e")`, `.map_err(|_| "i")`.
@@ -340,10 +343,11 @@ pub(super) fn is_single_char_err_method_call(mc: &syn::ExprMethodCall) -> Option
     if mc.args.len() != 1 {
         return None;
     }
+    let arg0 = mc.args.first()?;
     let hit = if ident_eq_raw(&mc.method, "ok_or") {
-        expr_is_single_char_str_lit(&mc.args[0])
+        expr_is_single_char_str_lit(arg0)
     } else if ident_in_raw(&mc.method, &["ok_or_else", "map_err"]) {
-        closure_returns_single_char_str_lit(&mc.args[0])
+        closure_returns_single_char_str_lit(arg0)
     } else {
         false
     };

@@ -327,7 +327,10 @@ fn infer_call_type(
         "null" | "null_mut" => ProvenType::RawPtr,
         "size_of" | "align_of" => ProvenType::PrimitiveInt,
         "Some" if ec.args.len() == 1 => {
-            let inner = infer_expr_type(&ec.args[0], env, ctx, mod_path);
+            let Some(arg0) = ec.args.first() else {
+                return ProvenType::Unknown;
+            };
+            let inner = infer_expr_type(arg0, env, ctx, mod_path);
             if matches!(
                 inner,
                 ProvenType::PrimitiveInt

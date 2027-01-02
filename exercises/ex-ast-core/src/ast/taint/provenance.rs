@@ -162,18 +162,20 @@ pub(super) fn eval_strict_pointer_provenance(
         Expr::MethodCall(mc) => {
             if mc.method == "with_addr" {
                 if mc.args.len() == 1
+                    && let Some(arg0) = mc.args.first()
                     && let Some(recv_kind) =
                         eval_strict_pointer_provenance(&mc.receiver, locals, cfg)
-                    && let Some(addr_kind) =
-                        expr_is_unmodified_provenance_addr(&mc.args[0], locals, cfg)
+                    && let Some(addr_kind) = expr_is_unmodified_provenance_addr(arg0, locals, cfg)
                 {
                     return Some(combine_taint_kinds(recv_kind, addr_kind));
                 }
                 return None;
             }
             if mc.method == "map_addr" {
-                if mc.args.len() == 1 {
-                    return eval_map_addr_taint(&mc.receiver, &mc.args[0], locals, cfg);
+                if mc.args.len() == 1
+                    && let Some(arg0) = mc.args.first()
+                {
+                    return eval_map_addr_taint(&mc.receiver, arg0, locals, cfg);
                 }
                 return None;
             }
@@ -190,48 +192,63 @@ pub(super) fn eval_strict_pointer_provenance(
         Expr::Call(ec) => {
             if expr_call_last_ident_in(ec, &["with_addr"]) {
                 if ec.args.len() == 2
-                    && let Some(ptr_kind) = eval_strict_pointer_provenance(&ec.args[0], locals, cfg)
-                    && let Some(addr_kind) =
-                        expr_is_unmodified_provenance_addr(&ec.args[1], locals, cfg)
+                    && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+                    && let Some(ptr_kind) = eval_strict_pointer_provenance(arg0, locals, cfg)
+                    && let Some(addr_kind) = expr_is_unmodified_provenance_addr(arg1, locals, cfg)
                 {
                     return Some(combine_taint_kinds(ptr_kind, addr_kind));
                 }
                 return None;
             }
             if expr_call_last_ident_in(ec, &["map_addr"]) {
-                if ec.args.len() == 2 {
-                    return eval_map_addr_taint(&ec.args[0], &ec.args[1], locals, cfg);
+                if ec.args.len() == 2
+                    && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+                {
+                    return eval_map_addr_taint(arg0, arg1, locals, cfg);
                 }
                 return None;
             }
             if ec.args.len() == 1
-                && let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func)
-                && ep.qself.is_none()
-                && ep.path.segments.len() >= 2
-                && ep.path.segments[ep.path.segments.len() - 2].ident == "NonNull"
-                && ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "new_unchecked" || s.ident == "new")
+                && let Some(arg0) = ec.args.first()
+                && is_non_null_new_call(ec)
             {
-                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
+                return eval_strict_pointer_provenance(arg0, locals, cfg);
             }
             if ec.args.len() == 1
+                && let Some(arg0) = ec.args.first()
                 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_ACCESSORS)
                 && !free_accessor_is_shadowed_or_user_defined(ec, locals, cfg)
             {
-                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
+                return eval_strict_pointer_provenance(arg0, locals, cfg);
             }
             if ec.args.len() == 1
+                && let Some(arg0) = ec.args.first()
                 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_REF_CONSTRUCTORS)
                 && !free_accessor_is_shadowed_or_user_defined(ec, locals, cfg)
-                && expr_root_is_seed_ident(&ec.args[0], cfg.seed_idents)
+                && expr_root_is_seed_ident(arg0, cfg.seed_idents)
             {
-                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
+                return eval_strict_pointer_provenance(arg0, locals, cfg);
             }
             None
         }
         _ => None,
     }
+}
+
+fn is_non_null_new_call(ec: &syn::ExprCall) -> bool {
+    let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func) else {
+        return false;
+    };
+    if ep.qself.is_some() {
+        return false;
+    }
+    let mut pairs = ep.path.segments.pairs().rev();
+    let Some(last) = pairs.next() else {
+        return false;
+    };
+    let Some(prev) = pairs.next() else {
+        return false;
+    };
+    prev.value().ident == "NonNull"
+        && (last.value().ident == "new_unchecked" || last.value().ident == "new")
 }

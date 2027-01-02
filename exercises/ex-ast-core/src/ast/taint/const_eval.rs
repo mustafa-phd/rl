@@ -57,7 +57,12 @@ pub fn expr_is_statically_empty_range(expr: &Expr) -> bool {
         }
         Expr::Reference(er) => expr_is_statically_empty_range(&er.expr),
         Expr::MethodCall(mc) => {
-            (mc.method == "take" && mc.args.len() == 1 && expr_const_int(&mc.args[0]) == Some(0))
+            (mc.method == "take"
+                && mc.args.len() == 1
+                && mc
+                    .args
+                    .first()
+                    .is_some_and(|arg| expr_const_int(arg) == Some(0)))
                 || expr_is_statically_empty_range(&mc.receiver)
         }
         _ => false,

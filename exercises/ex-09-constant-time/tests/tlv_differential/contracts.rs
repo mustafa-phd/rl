@@ -1,6 +1,6 @@
 //! عقود `DrillContract` ومسابر الخصوصية الخارجية لحزمة `ex-09-constant-time`.
 
-use ex_guard_kit::DrillContract;
+use ex_guard_kit::{DrillContract, TaintedCtRuleInput};
 
 pub(super) fn lib_contract() -> DrillContract {
     DrillContract::new("src/lib.rs")
@@ -35,12 +35,15 @@ pub(super) fn tokens_contract() -> DrillContract {
         .require_pae_overflow_guard("pae_encode")
         .require_tainted_ct_fn(
             "validate_dpop_binding",
-            &[3],
-            &[],
-            &["jkt"],
-            &["ct_eq", "constant_time_eq"],
-            true,
-            false,
+            TaintedCtRuleInput {
+                secret_param_indices: &[3],
+                extra_secret_seeds: &[],
+                secret_producers: &[],
+                secret_fields: &["jkt"],
+                allowed_ct_helpers: &["ct_eq", "constant_time_eq"],
+                allow_inline_ct: true,
+                allow_unique_helper_def: false,
+            },
         )
         .panic_free_checked_module(
             &[

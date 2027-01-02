@@ -80,8 +80,8 @@ impl<'p, 'ast> ClosureFrame<'p, 'ast> {
                             CLOSURE_WRAPPER_CALLEES.iter().any(|&w| ident_eq(&seg.ident, w))
                         })
                     );
-                    if is_wrapper {
-                        expr = &ec.args[0];
+                    if is_wrapper && let Some(arg0) = ec.args.first() {
+                        expr = arg0;
                     } else {
                         return None;
                     }
@@ -160,9 +160,10 @@ impl<'p, 'ast> ClosureFrame<'p, 'ast> {
             .rev()
             .find(|(_, (name, _))| ident_eq(ident, name))
             .map(|(idx, _)| idx)
+            && let Some(slot) = self.bindings.get_mut(idx)
         {
             if idx >= self.scope_mark || bound.is_some() {
-                self.bindings[idx].1 = bound;
+                slot.1 = bound;
             } else {
                 self.bindings
                     .push((crate::shared::ident_to_owned(ident), None));

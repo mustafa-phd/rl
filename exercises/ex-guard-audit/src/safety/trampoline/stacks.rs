@@ -21,8 +21,8 @@ impl<'a> EnclosingGenerics<'a> {
     }
 
     pub(super) fn push(&mut self, g: &'a syn::Generics) {
-        if self.len < INLINE_GENERICS_CAP {
-            self.inline[self.len] = Some(g);
+        if let Some(slot) = self.inline.get_mut(self.len) {
+            *slot = Some(g);
         } else {
             self.overflow.push(g);
         }
@@ -34,16 +34,15 @@ impl<'a> EnclosingGenerics<'a> {
             return;
         }
         self.len -= 1;
-        if self.len < INLINE_GENERICS_CAP {
-            self.inline[self.len] = None;
+        if let Some(slot) = self.inline.get_mut(self.len) {
+            *slot = None;
         } else {
             self.overflow.pop();
         }
     }
 
     pub(super) fn any(&self, mut pred: impl FnMut(&syn::Generics) -> bool) -> bool {
-        let inline_len = self.len.min(INLINE_GENERICS_CAP);
-        for g in self.inline[..inline_len].iter().flatten() {
+        for g in self.inline.iter().take(self.len).flatten() {
             if pred(g) {
                 return true;
             }
@@ -53,8 +52,7 @@ impl<'a> EnclosingGenerics<'a> {
 
     pub(super) fn reborrow<'b>(&'b self) -> EnclosingGenerics<'b> {
         let mut out = EnclosingGenerics::new();
-        let inline_len = self.len.min(INLINE_GENERICS_CAP);
-        for g in self.inline[..inline_len].iter().flatten() {
+        for g in self.inline.iter().take(self.len).flatten() {
             out.push(g);
         }
         for g in &self.overflow {
@@ -82,15 +80,15 @@ impl ActiveMacroStack {
     pub(super) fn push(&mut self, ident: &syn::Ident) -> bool {
         let buf = StackIdentBuf::format_ident(ident);
         if let Some(name) = buf.as_stripped_str() {
-            for slot in &self.slots[..self.len] {
+            for slot in self.slots.iter().take(self.len) {
                 if slot.as_stripped_str() == Some(name) {
                     return false;
                 }
             }
-            if self.len >= MAX_MACRO_RECURSION_DEPTH {
+            let Some(slot) = self.slots.get_mut(self.len) else {
                 return false;
-            }
-            self.slots[self.len] = buf;
+            };
+            *slot = buf;
             self.len += 1;
             true
         } else {

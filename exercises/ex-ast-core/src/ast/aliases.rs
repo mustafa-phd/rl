@@ -310,13 +310,10 @@ pub(super) fn use_tree_imports_forbidden_file_inclusion(
                 match_name(&ident_name(&r.ident))
             }
         }
-        UseTree::Glob(_) => {
-            if prefix.len() == 1 && (prefix[0] == "core" || prefix[0] == "std") {
-                Some("include! (via glob import)")
-            } else {
-                None
-            }
-        }
+        UseTree::Glob(_) => match prefix.as_slice() {
+            [first] if first == "core" || first == "std" => Some("include! (via glob import)"),
+            _ => None,
+        },
     }
 }
 

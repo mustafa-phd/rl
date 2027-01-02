@@ -76,23 +76,29 @@ impl<'a> TaintAnalyzer<'a> {
         if is_transparent_slice_method(&mc.method) {
             return self.classify_expr(&mc.receiver, secret_locals);
         }
-        if (mc.method == "fold" || mc.method == "rfold") && mc.args.len() == 2 {
+        if (mc.method == "fold" || mc.method == "rfold")
+            && mc.args.len() == 2
+            && let (Some(arg0), Some(arg1)) = (mc.args.first(), mc.args.iter().nth(1))
+        {
             let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
-                || self.expr_references_taint(&mc.args[0], secret_locals)
-                || self.expr_references_taint(&mc.args[1], secret_locals);
+                || self.expr_references_taint(arg0, secret_locals)
+                || self.expr_references_taint(arg1, secret_locals);
             return touches_taint.then(|| {
-                if expr_contains_bitwise_accum_op(&mc.args[1]) {
+                if expr_contains_bitwise_accum_op(arg1) {
                     TaintKind::BitwiseAccumulator
                 } else {
                     TaintKind::SecretSlice
                 }
             });
         }
-        if mc.method == "reduce" && mc.args.len() == 1 {
+        if mc.method == "reduce"
+            && mc.args.len() == 1
+            && let Some(arg0) = mc.args.first()
+        {
             let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
-                || self.expr_references_taint(&mc.args[0], secret_locals);
+                || self.expr_references_taint(arg0, secret_locals);
             return touches_taint.then(|| {
-                if expr_contains_bitwise_accum_op(&mc.args[0]) {
+                if expr_contains_bitwise_accum_op(arg0) {
                     TaintKind::BitwiseAccumulator
                 } else {
                     TaintKind::SecretSlice
@@ -132,22 +138,28 @@ impl<'a> TaintAnalyzer<'a> {
         secret_locals: &TaintScope,
     ) -> Option<TaintKind> {
         if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
-            let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
-                || self.expr_references_taint(&ec.args[1], secret_locals)
-                || self.expr_references_taint(&ec.args[2], secret_locals);
-            return touches_taint.then(|| {
-                if expr_contains_bitwise_accum_op(&ec.args[2]) {
-                    TaintKind::BitwiseAccumulator
-                } else {
-                    TaintKind::SecretSlice
-                }
-            });
+            let mut args = ec.args.iter();
+            if let (Some(arg0), Some(arg1), Some(arg2)) = (args.next(), args.next(), args.next()) {
+                let touches_taint = self.expr_references_taint(arg0, secret_locals)
+                    || self.expr_references_taint(arg1, secret_locals)
+                    || self.expr_references_taint(arg2, secret_locals);
+                return touches_taint.then(|| {
+                    if expr_contains_bitwise_accum_op(arg2) {
+                        TaintKind::BitwiseAccumulator
+                    } else {
+                        TaintKind::SecretSlice
+                    }
+                });
+            }
         }
-        if expr_call_last_ident_in(ec, &["reduce"]) && ec.args.len() == 2 {
-            let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
-                || self.expr_references_taint(&ec.args[1], secret_locals);
+        if expr_call_last_ident_in(ec, &["reduce"])
+            && ec.args.len() == 2
+            && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+        {
+            let touches_taint = self.expr_references_taint(arg0, secret_locals)
+                || self.expr_references_taint(arg1, secret_locals);
             return touches_taint.then(|| {
-                if expr_contains_bitwise_accum_op(&ec.args[1]) {
+                if expr_contains_bitwise_accum_op(arg1) {
                     TaintKind::BitwiseAccumulator
                 } else {
                     TaintKind::SecretSlice

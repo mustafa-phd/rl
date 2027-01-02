@@ -173,11 +173,19 @@ impl RbacPolicy {
     /// - `Contributor`: `ReadDocument` و`CreateDocument` و`EditOwnDocument`.
     /// - `Reviewer`: `ReadDocument` و`EditAnyDocument` و`ApproveDocument`.
     /// - `Admin`: جميع القدرات.
+    #[expect(
+        clippy::panic,
+        reason = "تمرين بداية غير محلول داخل const fn حتى يكمله المتعلّم"
+    )]
     pub const fn allows(_role: PolicyRole, _capability: Capability) -> bool {
         panic!("not yet implemented: نفّذ مصفوفة قدرات RbacPolicy::allows وفق مبدأ أقل صلاحية")
     }
 
     /// يقيّم القدرة المطلوبة ويعيد شاهد [`PolicyDecision`] أو [`PolicyError::MissingCapability`].
+    #[expect(
+        clippy::panic,
+        reason = "تمرين بداية غير محلول داخل const fn حتى يكمله المتعلّم"
+    )]
     pub const fn authorize(
         _role: PolicyRole,
         _capability: Capability,

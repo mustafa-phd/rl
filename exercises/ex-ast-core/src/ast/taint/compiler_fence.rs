@@ -26,7 +26,10 @@ fn call_is_compiler_fence_seq_cst(
     if call.args.len() != 1 || !path_is_compiler_fence(ep, source, local_shadows) {
         return false;
     }
-    let Expr::Path(arg_ep) = unwrap_transparent_expr(&call.args[0]) else {
+    let Some(first_arg) = call.args.first() else {
+        return false;
+    };
+    let Expr::Path(arg_ep) = unwrap_transparent_expr(first_arg) else {
         return false;
     };
     path_is_ordering_seq_cst(arg_ep, source, local_shadows)

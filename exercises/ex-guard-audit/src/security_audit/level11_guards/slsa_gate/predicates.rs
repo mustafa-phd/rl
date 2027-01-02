@@ -160,11 +160,13 @@ pub(super) fn call_is_plain_identity_eq(ec: &syn::ExprCall) -> bool {
                 .last()
                 .is_some_and(|s| ex_ast_core::shared::ident_in_raw(&s.ident, &["eq", "ne"]))
     );
-    if !is_eq || ec.args.len() < 2 {
+    let mut args = ec.args.iter();
+    let (Some(a), Some(b)) = (args.next(), args.next()) else {
+        return false;
+    };
+    if !is_eq {
         return false;
     }
-    let a = &ec.args[0];
-    let b = &ec.args[1];
     (expr_is_slsa_identity(a) && expr_is_str_lit_or_var(b))
         || (expr_is_slsa_identity(b) && expr_is_str_lit_or_var(a))
 }

@@ -258,7 +258,7 @@ pub(crate) fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut ScopedBounde
                     Expr::Range(er) if er.end.is_some()
                 ) =>
         {
-            if let Some(id) = extract_capacity_subject_ident_ref(&mc.args[0]) {
+            if let Some(id) = mc.args.first().and_then(extract_capacity_subject_ident_ref) {
                 insert_bounded_ident(out, id);
             }
         }

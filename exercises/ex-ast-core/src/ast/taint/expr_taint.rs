@@ -55,7 +55,9 @@ pub(super) fn expr_call_is_ufcs_slice_len(ec: &ExprCall) -> bool {
     if !matches!(ty, syn::Type::Slice(_)) {
         return false;
     }
-    let seg = &ep.path.segments[0];
+    let Some(seg) = ep.path.segments.first() else {
+        return false;
+    };
     seg.ident == "len" || seg.ident == "is_empty"
 }
 
@@ -129,7 +131,9 @@ pub(super) fn expr_is_direct_len_call(
         }
         Expr::Call(ec) => {
             expr_call_is_ufcs_slice_len(ec)
-                && expr_is_direct_slice_len_receiver(&ec.args[0], direct_len_idents, source_fields)
+                && ec.args.first().is_some_and(|arg| {
+                    expr_is_direct_slice_len_receiver(arg, direct_len_idents, source_fields)
+                })
         }
         _ => false,
     }
@@ -145,11 +149,16 @@ pub(super) fn expr_is_black_box_arg(expr: &Expr) -> Option<&Expr> {
     let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
         return None;
     };
-    ep.path
+    if ep
+        .path
         .segments
         .last()
         .is_some_and(|seg| seg.ident == "black_box")
-        .then(|| &ec.args[0])
+    {
+        ec.args.first()
+    } else {
+        None
+    }
 }
 
 fn expr_is_zero_int_literal(expr: &Expr) -> bool {
@@ -252,18 +261,18 @@ pub(super) fn is_short_circuit_qualified_path_with_aliases(
     ep: &ExprPath,
     aliases: Option<&HashMap<String, Vec<String>>>,
 ) -> bool {
+    let mut pairs = ep.path.segments.pairs().rev();
+    let last_two = match (pairs.next(), pairs.next()) {
+        (Some(last), Some(prev)) => Some((prev.into_value(), last.into_value())),
+        _ => None,
+    };
     if SHORT_CIRCUIT_QUALIFIED_CALLS
         .iter()
         .any(|&(trait_name, method_name)| {
-            let two_seg_match = ep.path.segments.len() >= 2 && {
-                let len = ep.path.segments.len();
-                ident_matches_opt_aliases(&ep.path.segments[len - 2].ident, trait_name, aliases)
-                    && ident_matches_opt_aliases(
-                        &ep.path.segments[len - 1].ident,
-                        method_name,
-                        aliases,
-                    )
-            };
+            let two_seg_match = last_two.is_some_and(|(prev, last)| {
+                ident_matches_opt_aliases(&prev.ident, trait_name, aliases)
+                    && ident_matches_opt_aliases(&last.ident, method_name, aliases)
+            });
             two_seg_match
                 || path_ends_with(&ep.path, &[trait_name, method_name])
                 || (ep.qself.is_some()
@@ -275,8 +284,8 @@ pub(super) fn is_short_circuit_qualified_path_with_aliases(
                     && ep
                         .path
                         .segments
-                        .iter()
-                        .any(|s| ident_matches_opt_aliases(&s.ident, trait_name, aliases)))
+                        .pairs()
+                        .any(|s| ident_matches_opt_aliases(&s.value().ident, trait_name, aliases)))
         })
     {
         return true;

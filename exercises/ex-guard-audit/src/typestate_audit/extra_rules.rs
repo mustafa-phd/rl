@@ -96,7 +96,11 @@ fn where_bounds_type_param(generics: &syn::Generics, pname: &str) -> bool {
         };
         tp.qself.is_none()
             && tp.path.segments.len() == 1
-            && ident_eq_raw(&tp.path.segments[0].ident, pname)
+            && tp
+                .path
+                .segments
+                .first()
+                .is_some_and(|s| ident_eq_raw(&s.ident, pname))
             && !pt.bounds.is_empty()
     })
 }
@@ -119,11 +123,12 @@ fn find_private_bound_in_bounds<'a>(
 ) -> Option<String> {
     for b in bounds {
         if let TypeParamBound::Trait(tb) = b
-            && tb.path.segments.len() >= 2
+            && let (Some(seg0), Some(seg1)) =
+                (tb.path.segments.first(), tb.path.segments.iter().nth(1))
         {
-            let first = ident_to_owned_stripped(&tb.path.segments[0].ident);
+            let first = ident_to_owned_stripped(&seg0.ident);
             if matches!(first.as_str(), "sealed" | "private") {
-                let second = ident_to_owned_stripped(&tb.path.segments[1].ident);
+                let second = ident_to_owned_stripped(&seg1.ident);
                 return Some(format!("{first}::{second}"));
             }
         }
@@ -175,8 +180,9 @@ fn is_public_unit_unset(st: &ItemStruct) -> bool {
         Fields::Unnamed(uf) => {
             uf.unnamed.is_empty()
                 || (uf.unnamed.len() == 1
-                    && !matches!(uf.unnamed[0].vis, Visibility::Inherited)
-                    && is_unit_type(&uf.unnamed[0].ty))
+                    && uf.unnamed.first().is_some_and(|f| {
+                        !matches!(f.vis, Visibility::Inherited) && is_unit_type(&f.ty)
+                    }))
         }
     }
 }
@@ -378,7 +384,7 @@ fn check_attested_tuple_in_mod(m: &ItemMod, skip_cfg_test: bool, sink: &mut Find
             if !fields_have_pub(&st.fields) {
                 continue;
             }
-            if uf.unnamed.len() == 1 && is_unit_type(&uf.unnamed[0].ty) {
+            if uf.unnamed.len() == 1 && uf.unnamed.first().is_some_and(|f| is_unit_type(&f.ty)) {
                 continue;
             }
             with_stripped_ident(&st.ident, |name| {

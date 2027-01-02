@@ -65,10 +65,10 @@ fn collect_collection_aliases(
     while changed {
         changed = false;
         let mut i = 0;
-        while i < type_defs.len() {
-            if aliases.contains(&type_defs[i].0) {
+        while let Some((name, idents)) = type_defs.get(i) {
+            if aliases.contains(name) {
                 type_defs.swap_remove(i);
-            } else if type_defs[i].1.iter().any(|tok| {
+            } else if idents.iter().any(|tok| {
                 UNBOUNDED_STD_COLLECTIONS.contains(&tok.as_str()) || aliases.contains(tok)
             }) {
                 let (name, _) = type_defs.swap_remove(i);
@@ -506,8 +506,10 @@ impl<'ast> AstPassSession<'ast> for LevelHygieneSession {
             }
         }
         for (idx, loc) in std::mem::take(&mut self.keyed_ttl_finding_locs) {
-            if self.exempt_keyed_ttl_locs.contains(&loc) {
-                findings[idx].detail = "webauthn_creds_exempt".to_owned();
+            if self.exempt_keyed_ttl_locs.contains(&loc)
+                && let Some(finding) = findings.get_mut(idx)
+            {
+                finding.detail = "webauthn_creds_exempt".to_owned();
             }
         }
     }

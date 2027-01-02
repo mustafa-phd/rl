@@ -6,7 +6,8 @@ mod collect;
 mod mod_table;
 mod scope;
 mod subst;
-#[cfg(all(test, feature = "quote-display"))]
+#[cfg(test)]
+#[cfg(feature = "quote-display")]
 mod tests;
 
 use std::borrow::Cow;
@@ -196,7 +197,8 @@ impl<'a> LocalTypeResolver<'a> {
         if tp.qself.is_some() || tp.path.segments.len() != 1 {
             return None;
         }
-        let def = with_stripped_ident(&tp.path.segments[0].ident, |name| {
+        let seg = tp.path.segments.first()?;
+        let def = with_stripped_ident(&seg.ident, |name| {
             self.type_aliases.lookup_unqualified(&[], name)
         })?;
         if !visiting.insert(def.id) {

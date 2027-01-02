@@ -374,7 +374,9 @@ fn check_same_line_safety_comment(
     let mut idx = spans.partition_point(|s| s.end <= unsafe_byte);
     while idx > 0 {
         idx -= 1;
-        let span = spans[idx];
+        let Some(&span) = spans.get(idx) else {
+            break;
+        };
         if span.end <= same_line_floor || span.start < scope_min_byte {
             break;
         }
@@ -410,7 +412,7 @@ fn scan_preceding_line_for_safety(
     let mut prev_code_end: Option<usize> = None;
 
     let first = spans.partition_point(|s| s.end <= effective_start);
-    for span in &spans[first..] {
+    for span in spans.iter().skip(first) {
         if span.start >= line_end {
             break;
         }

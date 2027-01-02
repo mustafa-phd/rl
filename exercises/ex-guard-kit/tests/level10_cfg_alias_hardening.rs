@@ -1,6 +1,7 @@
 //! اختبارات انحدار شاملة لإغلاق مسارات التحايل (B1–B9) وإزالة الرفض الخاطئ (FR1–FR3)
 //! في محللات AST وتدفّق التحكم داخل `ex-guard-kit` (Rust 2024).
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[cfg(feature = "mmio-guard")]

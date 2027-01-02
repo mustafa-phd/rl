@@ -150,29 +150,36 @@ fn classify_ct_call(
 ) {
     let segs = &path.segments;
     let len = segs.len();
-    let has_non_literal_arg = call.args.len() == 1 && !expr_is_pure_literal(&call.args[0]);
+    let has_non_literal_arg =
+        call.args.len() == 1 && call.args.first().is_some_and(|a| !expr_is_pure_literal(a));
     if has_non_literal_arg {
-        if len >= 3
-            && ident_in_raw(&segs[len - 3].ident, &["std", "core"])
-            && ident_eq_raw(&segs[len - 2].ident, "hint")
-            && ident_eq_raw(&segs[len - 1].ident, "black_box")
+        let mut rev = segs.iter().rev();
+        let last = rev.next();
+        let prev = rev.next();
+        let prev2 = rev.next();
+        if let (Some(s_last), Some(s_prev), Some(s_prev2)) = (last, prev, prev2)
+            && ident_in_raw(&s_prev2.ident, &["std", "core"])
+            && ident_eq_raw(&s_prev.ident, "hint")
+            && ident_eq_raw(&s_last.ident, "black_box")
         {
             if path.leading_colon.is_some() && len == 3 {
                 sig.has_abs_std_or_core_black_box = true;
-            } else if ident_eq_raw(&segs[len - 3].ident, "std") {
+            } else if ident_eq_raw(&s_prev2.ident, "std") {
                 sig.has_std_hint_black_box = true;
             } else {
                 sig.has_core_hint_black_box = true;
             }
         } else if len == 2
-            && with_stripped_ident(&segs[0].ident, |s| {
+            && let (Some(s_last), Some(s_prev)) = (last, prev)
+            && with_stripped_ident(&s_prev.ident, |s| {
                 s == "hint" || alias_resolves_to(s, "hint", aliases)
             })
-            && ident_eq_raw(&segs[1].ident, "black_box")
+            && ident_eq_raw(&s_last.ident, "black_box")
         {
             sig.has_hint_black_box = true;
         } else if len == 1
-            && with_stripped_ident(&segs[0].ident, |s| {
+            && let Some(s_last) = last
+            && with_stripped_ident(&s_last.ident, |s| {
                 s == "black_box" || alias_resolves_to(s, "black_box", aliases)
             })
         {
@@ -191,7 +198,9 @@ fn classify_ct_call(
                     sig.has_subtle_select_path = true;
                 }
             }
-            if len == 1 || (len == 2 && ident_eq_raw(&segs[0].ident, "self")) {
+            if len == 1
+                || (len == 2 && segs.first().is_some_and(|s| ident_eq_raw(&s.ident, "self")))
+            {
                 if last_str == "ct_eq" {
                     sig.direct_ct_calls.push("ct_eq");
                 } else if last_str == "constant_time_eq" {

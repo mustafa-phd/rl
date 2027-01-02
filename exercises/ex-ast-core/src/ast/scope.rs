@@ -259,9 +259,10 @@ impl<T: Copy> LexicalScopeStack<T> {
             .rev()
             .find(|(_, entry_name)| entry_name.as_str() == clean)
             .map(|(idx, _)| idx)
+            && let Some(slot) = self.values.get_mut(idx)
         {
-            if idx >= current_cp || should_update_outer(self.values[idx], value) {
-                self.values[idx] = value;
+            if idx >= current_cp || should_update_outer(*slot, value) {
+                *slot = value;
             } else {
                 self.bind(clean.to_owned(), value);
             }

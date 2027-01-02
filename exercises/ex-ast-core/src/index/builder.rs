@@ -60,7 +60,11 @@ impl IndexBuilder<'_> {
         if trees.is_empty() {
             return parent_idx;
         }
-        if let Some(child) = self.alias_tables[parent_idx].extend_from_trees(trees) {
+        if let Some(child) = self
+            .alias_tables
+            .get(parent_idx)
+            .and_then(|table| table.extend_from_trees(trees))
+        {
             let idx = self.alias_tables.len();
             self.alias_tables.push(child);
             idx

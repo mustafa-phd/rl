@@ -172,7 +172,7 @@ pub(super) fn expr_is_tainted(expr: &Expr, scopes: &TaintScopes) -> bool {
                     .is_some_and(|e| expr_is_tainted(e, scopes))
         }
         Expr::Block(eb) if eb.block.stmts.len() == 1 => {
-            matches!(&eb.block.stmts[0], Stmt::Expr(tail, None) if expr_is_tainted(tail, scopes))
+            matches!(eb.block.stmts.first(), Some(Stmt::Expr(tail, None)) if expr_is_tainted(tail, scopes))
         }
         _ => false,
     }
@@ -235,7 +235,9 @@ pub(super) fn expr_is_statically_empty_iterable(expr: &Expr, const_bools: &Const
         Expr::MethodCall(mc) => {
             (mc.method == "take"
                 && mc.args.len() == 1
-                && expr_const_val_in(&mc.args[0], const_bools) == Some(ConstVal::Int(0)))
+                && mc.args.first().is_some_and(|arg| {
+                    expr_const_val_in(arg, const_bools) == Some(ConstVal::Int(0))
+                }))
                 || expr_is_statically_empty_iterable(&mc.receiver, const_bools)
         }
         _ => false,
@@ -262,9 +264,11 @@ pub(super) fn bind_for_loop_pat_taint(pat: &Pat, iter_expr: &Expr, scopes: &mut 
         && mc.method == "zip"
         && pt.elems.len() == 2
         && mc.args.len() == 1
+        && let (Some(p0), Some(p1), Some(arg0)) =
+            (pt.elems.first(), pt.elems.iter().nth(1), mc.args.first())
     {
-        scopes.bind_pat(&pt.elems[0], expr_is_tainted(&mc.receiver, scopes));
-        scopes.bind_pat(&pt.elems[1], expr_is_tainted(&mc.args[0], scopes));
+        scopes.bind_pat(p0, expr_is_tainted(&mc.receiver, scopes));
+        scopes.bind_pat(p1, expr_is_tainted(arg0, scopes));
         return;
     }
     scopes.bind_pat(pat, expr_is_tainted(iter_expr, scopes));

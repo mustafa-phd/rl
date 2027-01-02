@@ -313,8 +313,7 @@ fn reachable_bodies_with_scope<'a>(
     };
 
     let mut idx = 0usize;
-    while idx < state.queue.len() {
-        let cur = state.queue[idx];
+    while let Some(&cur) = state.queue.get(idx) {
         idx += 1;
         state.walk_block(cur.block(), ());
     }

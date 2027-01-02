@@ -2,6 +2,7 @@
 //!
 //! مفصول عن `src/lib.rs` مع فحوص ذاتية موحّدة عبر [`DrillSuite::assert_contract_self_checks`].
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod drill_drivers;

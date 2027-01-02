@@ -107,7 +107,9 @@ pub(super) fn check_h2_downgrade_fn(
                     }
                     if n == "split_once"
                         && mc.args.len() == 1
-                        && matches!(&mc.args[0], Expr::Lit(ExprLit { lit: Lit::Char(c), .. }) if c.value() == ':')
+                        && mc.args.first().is_some_and(|a| {
+                            matches!(a, Expr::Lit(ExprLit { lit: Lit::Char(c), .. }) if c.value() == ':')
+                        })
                     {
                         has_auth_parse = true;
                     }
@@ -175,8 +177,10 @@ pub(super) fn check_rebac_check_access(
                     {
                         if let Expr::Path(ep) = mc.receiver.as_ref()
                             && ep.path.segments.len() == 1
-                            && with_stripped_ident(&ep.path.segments[0].ident, |r| {
-                                matches!(r, "principal_depths" | "visited_objects" | "visited")
+                            && ep.path.segments.first().is_some_and(|s| {
+                                with_stripped_ident(&s.ident, |r| {
+                                    matches!(r, "principal_depths" | "visited_objects" | "visited")
+                                })
                             })
                         {
                             visited_pos.get_or_insert(seq);
@@ -184,9 +188,9 @@ pub(super) fn check_rebac_check_access(
                     }
                     AstEvent::Expr(Expr::Binary(bin)) if matches!(bin.op, BinOp::Ge(_)) => {
                         let lhs_depth = matches!(bin.left.as_ref(), Expr::Path(ep) if ep.path.segments.len() == 1
-                            && with_stripped_ident(&ep.path.segments[0].ident, |n| matches!(n, "depth" | "obj_depth")));
+                            && ep.path.segments.first().is_some_and(|s| with_stripped_ident(&s.ident, |n| matches!(n, "depth" | "obj_depth"))));
                         let rhs_max = matches!(bin.right.as_ref(), Expr::Path(ep) if ep.path.segments.len() == 1
-                            && with_stripped_ident(&ep.path.segments[0].ident, |n| matches!(n, "effective_max_depth" | "max_depth")));
+                            && ep.path.segments.first().is_some_and(|s| with_stripped_ident(&s.ident, |n| matches!(n, "effective_max_depth" | "max_depth"))));
                         if lhs_depth && rhs_max {
                             depth_pos.get_or_insert(seq);
                         }

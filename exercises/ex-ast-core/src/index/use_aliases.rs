@@ -156,8 +156,8 @@ pub struct UseAliasTable {
 
 impl UseAliasTable {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self { node: None }
     }
 
     /// يبني جدولًا جديدًا من شريحة عناصر `syn::Item` ضمن نطاق واحد.
@@ -294,11 +294,14 @@ impl UseAliasTable {
         let mut cur = self.node.as_deref();
         while let Some(node) = cur {
             if node.globs.iter().any(|g| {
-                g.len() >= suffix.len()
-                    && g[g.len() - suffix.len()..]
-                        .iter()
-                        .zip(suffix.iter())
-                        .all(|(seg, want)| seg == want)
+                g.len()
+                    .checked_sub(suffix.len())
+                    .and_then(|start| g.get(start..))
+                    .is_some_and(|tail| {
+                        tail.iter()
+                            .zip(suffix.iter())
+                            .all(|(seg, want)| seg == want)
+                    })
             }) {
                 return true;
             }
@@ -416,17 +419,17 @@ impl UseAliasTable {
     /// أو إعادة التسمية (`use parent::leaf as x`, `use parent as p; p::leaf`) أو الاستيراد الشمولي (`use parent::*;`).
     #[must_use]
     pub fn path_resolves_to(&self, path: &syn::Path, parent: &str, leaf: &str) -> bool {
-        let len = path.segments.len();
-        if len == 0 {
+        let mut rev = path.segments.iter().rev();
+        let Some(last_seg) = rev.next() else {
             return false;
-        }
-        if len >= 2 {
-            return ident_eq_raw(&path.segments[len - 1].ident, leaf)
-                && with_stripped_ident(&path.segments[len - 2].ident, |p_seg| {
+        };
+        if let Some(prev_seg) = rev.next() {
+            return ident_eq_raw(&last_seg.ident, leaf)
+                && with_stripped_ident(&prev_seg.ident, |p_seg| {
                     self.segment_resolves_to_name(p_seg, parent)
                 });
         }
-        with_stripped_ident(&path.segments[0].ident, |single| {
+        with_stripped_ident(&last_seg.ident, |single| {
             if self.any_import_for(single, |full| {
                 let mut parts = full.rsplit("::");
                 let Some(last) = parts.next() else {
@@ -447,20 +450,18 @@ impl UseAliasTable {
     /// سواء مباشرةً (`Enum::Var`) أو عبر اسم مستعار للتعداد (`Alg::Var`) أو استيراد المتغيّر أو `use Enum::*;`.
     #[must_use]
     pub fn path_resolves_enum_variant(&self, path: &syn::Path, enum_name: &str) -> Option<String> {
-        let len = path.segments.len();
-        if len == 0 {
-            return None;
-        }
-        if len >= 2 {
-            let matches_parent = with_stripped_ident(&path.segments[len - 2].ident, |p_seg| {
+        let mut rev = path.segments.iter().rev();
+        let last_seg = rev.next()?;
+        if let Some(prev_seg) = rev.next() {
+            let matches_parent = with_stripped_ident(&prev_seg.ident, |p_seg| {
                 self.segment_resolves_to_name(p_seg, enum_name)
             });
             if matches_parent {
-                return Some(ident_to_owned_stripped(&path.segments[len - 1].ident));
+                return Some(ident_to_owned_stripped(&last_seg.ident));
             }
             return None;
         }
-        with_stripped_ident(&path.segments[0].ident, |single| {
+        with_stripped_ident(&last_seg.ident, |single| {
             if let Some(found) = self.find_map_import_for(single, |full| {
                 let mut parts = full.rsplit("::");
                 let (Some(var), Some(prev)) = (parts.next(), parts.next()) else {

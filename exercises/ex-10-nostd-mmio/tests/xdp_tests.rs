@@ -1,6 +1,7 @@
 //! اختبارات التمرين 5 (درس 10.4): مرشّح حزم `XDP` بفحوصات حدود eBPF Verifier الصريحة
 //! وتتبع محدود لترويسات امتداد IPv6 بسياسة الإغلاق الآمن (`Fail-Closed`).
 
+#![cfg(test)]
 mod xdp_cases;
 
 use ex_10_nostd_mmio::{

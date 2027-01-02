@@ -128,9 +128,9 @@ enum ModPath {
 
 impl ModPath {
     fn from_slice(slice: &[usize]) -> Self {
-        if slice.len() <= 4 {
-            let mut idxs = [0usize; 4];
-            idxs[..slice.len()].copy_from_slice(slice);
+        let mut idxs = [0usize; 4];
+        if let Some(dest) = idxs.get_mut(..slice.len()) {
+            dest.copy_from_slice(slice);
             Self::Inline {
                 len: slice.len() as u8,
                 idxs,
@@ -142,7 +142,7 @@ impl ModPath {
 
     fn as_slice(&self) -> &[usize] {
         match self {
-            Self::Inline { len, idxs } => &idxs[..usize::from(*len)],
+            Self::Inline { len, idxs } => idxs.get(..usize::from(*len)).unwrap_or_default(),
             Self::Heap(b) => b.as_ref(),
         }
     }

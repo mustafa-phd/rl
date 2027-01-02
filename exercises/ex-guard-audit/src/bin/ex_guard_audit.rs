@@ -185,7 +185,14 @@ fn run_batch_slice(
     all_requests: &[JsonValue<'_>],
     indices: &[usize],
 ) -> Result<ShardRenderedOutput, String> {
-    let req_refs: Vec<&JsonValue<'_>> = indices.iter().map(|&i| &all_requests[i]).collect();
+    let req_refs: Vec<&JsonValue<'_>> = indices
+        .iter()
+        .map(|&i| {
+            all_requests
+                .get(i)
+                .ok_or_else(|| format!("internal error: shard index {i} out of bounds"))
+        })
+        .collect::<Result<_, _>>()?;
     let (crates_needing_ctx, crates_needing_typestate, crates_needing_aliases) =
         collect_crates_needing_ctx(&req_refs);
     let prepared = prepare_batch_requests(&req_refs, &crates_needing_ctx)?;

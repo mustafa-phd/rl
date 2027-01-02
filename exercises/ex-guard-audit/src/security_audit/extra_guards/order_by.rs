@@ -383,20 +383,16 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
         match expr {
             Expr::MethodCall(mc) => {
                 self.walk_expr_default(expr, ());
-                if ident_eq_raw(&mc.method, "push_str") && mc.args.len() == 1 {
-                    self.check_append(
-                        &mc.receiver,
-                        &mc.args[0],
-                        mc.method.span(),
-                        "String::push_str",
-                    );
-                } else if ident_eq_raw(&mc.method, "insert_str") && mc.args.len() == 2 {
-                    self.check_append(
-                        &mc.receiver,
-                        &mc.args[1],
-                        mc.method.span(),
-                        "String::insert_str",
-                    );
+                if ident_eq_raw(&mc.method, "push_str")
+                    && mc.args.len() == 1
+                    && let Some(arg0) = mc.args.first()
+                {
+                    self.check_append(&mc.receiver, arg0, mc.method.span(), "String::push_str");
+                } else if ident_eq_raw(&mc.method, "insert_str")
+                    && mc.args.len() == 2
+                    && let Some(arg1) = mc.args.iter().nth(1)
+                {
+                    self.check_append(&mc.receiver, arg1, mc.method.span(), "String::insert_str");
                 } else if ident_in_raw(&mc.method, &["concat", "join"]) {
                     let recv = match unwrap_expr(&mc.receiver) {
                         Expr::Reference(er) => unwrap_expr(&er.expr),
@@ -428,20 +424,16 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                 if let Expr::Path(ep) = unwrap_expr(&ec.func)
                     && let Some(last) = ep.path.segments.last()
                 {
-                    if ec.args.len() == 2 && ident_eq_raw(&last.ident, "push_str") {
-                        self.check_append(
-                            &ec.args[0],
-                            &ec.args[1],
-                            ep.path.span(),
-                            "String::push_str",
-                        );
-                    } else if ec.args.len() == 3 && ident_eq_raw(&last.ident, "insert_str") {
-                        self.check_append(
-                            &ec.args[0],
-                            &ec.args[2],
-                            ep.path.span(),
-                            "String::insert_str",
-                        );
+                    if ec.args.len() == 2
+                        && ident_eq_raw(&last.ident, "push_str")
+                        && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+                    {
+                        self.check_append(arg0, arg1, ep.path.span(), "String::push_str");
+                    } else if ec.args.len() == 3
+                        && ident_eq_raw(&last.ident, "insert_str")
+                        && let (Some(arg0), Some(arg2)) = (ec.args.first(), ec.args.iter().nth(2))
+                    {
+                        self.check_append(arg0, arg2, ep.path.span(), "String::insert_str");
                     }
                 }
             }

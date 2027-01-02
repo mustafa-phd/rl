@@ -22,8 +22,7 @@ const AUDIT: &str = "guard_hygiene_extra";
 pub(super) fn is_self_clone(expr: &Expr) -> bool {
     let inner = unwrap_expr(expr);
     if let Expr::Block(b) = inner
-        && b.block.stmts.len() == 1
-        && let Stmt::Expr(e, None) = &b.block.stmts[0]
+        && let [Stmt::Expr(e, None)] = b.block.stmts.as_slice()
     {
         return is_self_clone(e);
     }
@@ -41,17 +40,25 @@ pub(super) fn has_unquoted_json_redacted(val: &str) -> bool {
     let needle = b"[REDACTED]";
     let mut i = 0usize;
     while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle {
+        if bytes.get(i..i + needle.len()) == Some(needle.as_slice()) {
             let mut j = i;
-            while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+            while j
+                .checked_sub(1)
+                .and_then(|k| bytes.get(k))
+                .is_some_and(u8::is_ascii_whitespace)
+            {
                 j -= 1;
             }
-            if j > 0 && bytes[j - 1] == b':' {
+            if j.checked_sub(1).and_then(|k| bytes.get(k)) == Some(&b':') {
                 j -= 1;
-                while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+                while j
+                    .checked_sub(1)
+                    .and_then(|k| bytes.get(k))
+                    .is_some_and(u8::is_ascii_whitespace)
+                {
                     j -= 1;
                 }
-                if j > 0 && bytes[j - 1] == b'"' {
+                if j.checked_sub(1).and_then(|k| bytes.get(k)) == Some(&b'"') {
                     return true;
                 }
             }
@@ -216,7 +223,7 @@ fn scan_fn_specific_rules(fn_name: &str, block: &syn::Block, sink: &mut FindingS
                 if is_zeroize_fn
                     && ident_eq_raw(&mc.method, "fill")
                     && mc.args.len() == 1
-                    && is_zero_int_expr(&mc.args[0])
+                    && mc.args.first().is_some_and(is_zero_int_expr)
                 {
                     sink.push(
                         "non_volatile_zero_fill",

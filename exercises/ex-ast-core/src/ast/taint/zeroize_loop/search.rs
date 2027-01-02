@@ -78,7 +78,9 @@ pub(super) fn find_loop_in_expr(
                 && !expr_is_statically_empty_range(&mc.receiver)
                 && expr_references_buf_or_len(&mc.receiver, env.taint, env.aux) =>
         {
-            if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0]) {
+            if let Some(arg0) = mc.args.first()
+                && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg0)
+            {
                 let param_kind = expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                     .then_some(TaintKind::SecretSlice);
                 return env.with_child_scope(env.loop_depth + 1, |closure_env| {

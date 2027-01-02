@@ -33,8 +33,13 @@ pub(in crate::ast::taint) fn expr_receiver_kind(
                 if id == "None" {
                     return ReceiverKind::SafeNonPtr;
                 }
-            } else if ep.path.segments.len() >= 2
-                && ep.path.segments[ep.path.segments.len() - 2].ident == "Option"
+            } else if ep
+                .path
+                .segments
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|prev| prev.ident == "Option")
                 && ep.path.segments.last().is_some_and(|s| s.ident == "None")
             {
                 return ReceiverKind::SafeNonPtr;
@@ -67,8 +72,7 @@ pub(in crate::ast::taint) fn expr_receiver_kind(
                 if matches!(last_name, "Some" | "Ok" | "Err") {
                     return ReceiverKind::SafeNonPtr;
                 }
-                if ep.path.segments.len() >= 2 {
-                    let prev_seg = &ep.path.segments[ep.path.segments.len() - 2];
+                if let Some(prev_seg) = ep.path.segments.iter().rev().nth(1) {
                     let resolved = crate::shared::with_stripped_ident(&prev_seg.ident, |prev| {
                         if prev == "NonNull" {
                             return Some(if last_name == "new" {

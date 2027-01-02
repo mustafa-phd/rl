@@ -1,5 +1,6 @@
 //! Integration tests for consolidated security policy rules in `ex-guard-audit`.
 
+#![cfg(test)]
 use ex_guard_audit::{
     AuditContext, CfgTestPolicy, ParsedSource, audit_auth_boundary,
     audit_auth_extractor_encapsulation, audit_fn_length_budget, audit_guard_hygiene_extra,

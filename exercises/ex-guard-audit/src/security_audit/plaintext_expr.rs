@@ -68,25 +68,21 @@ fn inspect_plaintext_call(call: &syn::ExprCall, sink: &mut FindingSink<'_>, ssrf
         .iter()
         .map(|s| ident_to_owned_stripped(&s.ident))
         .collect();
-    if segs.len() >= 2 && segs[segs.len() - 2] == "AuthIssuer" && segs[segs.len() - 1] == "new" {
-        sink.push(
-            "l6_drifted_auth_issuer_new",
-            ep.path.span().start().line,
-            "AuthIssuer::new",
-            "drifted AuthIssuer::new()",
-        );
-    }
-    if segs.len() >= 2 && segs[segs.len() - 2] == "Client" && segs[segs.len() - 1] == "builder" {
-        ssrf.has_http_client_ctx = true;
-    }
-    if segs.len() >= 2
-        && matches!(
-            segs[segs.len() - 2].as_str(),
-            "IpAddr" | "Ipv4Addr" | "Ipv6Addr"
-        )
-        && segs[segs.len() - 1] == "from_str"
-    {
-        ssrf.has_numeric_ip_guard = true;
+    if let [.., prev, last] = segs.as_slice() {
+        if prev == "AuthIssuer" && last == "new" {
+            sink.push(
+                "l6_drifted_auth_issuer_new",
+                ep.path.span().start().line,
+                "AuthIssuer::new",
+                "drifted AuthIssuer::new()",
+            );
+        }
+        if prev == "Client" && last == "builder" {
+            ssrf.has_http_client_ctx = true;
+        }
+        if matches!(prev.as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr") && last == "from_str" {
+            ssrf.has_numeric_ip_guard = true;
+        }
     }
     if segs.last().is_some_and(|s| s == "reject_ip_literal") {
         ssrf.has_numeric_ip_guard = true;
@@ -113,13 +109,11 @@ fn inspect_plaintext_method_call(
             && mc.args.is_empty()
             && let Expr::Call(call) = mc.receiver.as_ref()
             && let Expr::Path(ep) = call.func.as_ref()
-            && ep.path.segments.len() >= 2
-            && ident_eq_raw(
-                &ep.path.segments[ep.path.segments.len() - 1].ident,
-                "try_new",
-            )
+            && let mut rev = ep.path.segments.iter().rev()
+            && let (Some(last), Some(prev)) = (rev.next(), rev.next())
+            && ident_eq_raw(&last.ident, "try_new")
         {
-            let ty = ident_to_owned_stripped(&ep.path.segments[ep.path.segments.len() - 2].ident);
+            let ty = ident_to_owned_stripped(&prev.ident);
             sink.push(
                 "try_new_unwrap_or_default",
                 line,
@@ -263,9 +257,9 @@ pub(super) fn inspect_plaintext_expr(
                     ssrf.has_numeric_ip_guard = true;
                 }
             }
-            if segs.len() >= 2
-                && segs[segs.len() - 2] == "Host"
-                && matches!(segs[segs.len() - 1].as_str(), "Ipv4" | "Ipv6")
+            if let [.., prev, last] = segs.as_slice()
+                && prev == "Host"
+                && matches!(last.as_str(), "Ipv4" | "Ipv6")
             {
                 ssrf.has_numeric_ip_guard = true;
             }

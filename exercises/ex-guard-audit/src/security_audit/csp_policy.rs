@@ -255,7 +255,7 @@ fn expr_str_lit_value(expr: &Expr) -> Option<String> {
         {
             expr_str_lit_value(&mc.receiver)
         }
-        Expr::Call(call) if call.args.len() == 1 => expr_str_lit_value(&call.args[0]),
+        Expr::Call(call) if call.args.len() == 1 => call.args.first().and_then(expr_str_lit_value),
         _ => None,
     }
 }

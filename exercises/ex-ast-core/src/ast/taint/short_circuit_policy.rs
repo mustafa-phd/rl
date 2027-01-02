@@ -246,41 +246,46 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
                 {
                     return true;
                 }
-            } else if (ec.args.len() >= 2
-                && Self::is_disallowed_taint(
-                    self.classify_expr(&ec.args[1], env.taint),
-                    env.loop_depth,
-                ))
-                || (matches!(
-                    unwrap_expr_and_single_tail_block(&ec.func),
-                    Expr::Path(ep) if path_targets_map_collection(ep, self.use_aliases())
-                ) && ec.args.iter().any(|arg| {
-                    Self::is_disallowed_taint(self.classify_expr(arg, env.taint), env.loop_depth)
-                }))
-            {
+            } else if (ec.args.iter().nth(1).is_some_and(|arg1| {
+                Self::is_disallowed_taint(self.classify_expr(arg1, env.taint), env.loop_depth)
+            })) || (matches!(
+                unwrap_expr_and_single_tail_block(&ec.func),
+                Expr::Path(ep) if path_targets_map_collection(ep, self.use_aliases())
+            ) && ec.args.iter().any(|arg| {
+                Self::is_disallowed_taint(self.classify_expr(arg, env.taint), env.loop_depth)
+            })) {
                 return true;
             }
         }
         if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
-            if walk_expr(self, env, &ec.args[0]) || walk_expr(self, env, &ec.args[1]) {
-                return true;
+            let mut args = ec.args.iter();
+            if let (Some(arg0), Some(arg1), Some(arg2)) = (args.next(), args.next(), args.next()) {
+                if walk_expr(self, env, arg0) || walk_expr(self, env, arg1) {
+                    return true;
+                }
+                let iter_kind = self.classify_expr(arg0, env.taint);
+                return self.check_iter_closure_body(env, arg2, iter_kind, true);
             }
-            let iter_kind = self.classify_expr(&ec.args[0], env.taint);
-            return self.check_iter_closure_body(env, &ec.args[2], iter_kind, true);
         }
-        if expr_call_last_ident_in(ec, &["reduce"]) && ec.args.len() == 2 {
-            if walk_expr(self, env, &ec.args[0]) {
+        if expr_call_last_ident_in(ec, &["reduce"])
+            && ec.args.len() == 2
+            && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+        {
+            if walk_expr(self, env, arg0) {
                 return true;
             }
-            let iter_kind = self.classify_expr(&ec.args[0], env.taint);
-            return self.check_iter_closure_body(env, &ec.args[1], iter_kind, true);
+            let iter_kind = self.classify_expr(arg0, env.taint);
+            return self.check_iter_closure_body(env, arg1, iter_kind, true);
         }
-        if expr_call_last_ident_in(ec, &["for_each"]) && ec.args.len() == 2 {
-            if walk_expr(self, env, &ec.args[0]) {
+        if expr_call_last_ident_in(ec, &["for_each"])
+            && ec.args.len() == 2
+            && let (Some(arg0), Some(arg1)) = (ec.args.first(), ec.args.iter().nth(1))
+        {
+            if walk_expr(self, env, arg0) {
                 return true;
             }
-            let iter_kind = self.classify_expr(&ec.args[0], env.taint);
-            return self.check_iter_closure_body(env, &ec.args[1], iter_kind, false);
+            let iter_kind = self.classify_expr(arg0, env.taint);
+            return self.check_iter_closure_body(env, arg1, iter_kind, false);
         }
         if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
             for arg in &ec.args {
@@ -339,13 +344,15 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
     fn on_method_call(&mut self, env: &mut WalkEnv<'_>, mc: &ExprMethodCall) -> bool {
         let is_public_str_prefix_strip = mc.method == "strip_prefix"
             && mc.args.len() == 1
-            && matches!(
-                unwrap_expr_and_single_tail_block(&mc.args[0]),
-                Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(_),
-                    ..
-                })
-            );
+            && mc.args.first().is_some_and(|arg0| {
+                matches!(
+                    unwrap_expr_and_single_tail_block(arg0),
+                    Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(_),
+                        ..
+                    })
+                )
+            });
         if is_short_circuit_method_ident(&mc.method)
             && !is_public_str_prefix_strip
             && (Self::is_disallowed_taint(
@@ -378,26 +385,35 @@ impl ScopedExprPolicy for TaintAnalyzer<'_> {
         {
             return true;
         }
-        if (mc.method == "fold" || mc.method == "rfold") && mc.args.len() == 2 {
-            if walk_expr(self, env, &mc.receiver) || walk_expr(self, env, &mc.args[0]) {
+        if (mc.method == "fold" || mc.method == "rfold")
+            && mc.args.len() == 2
+            && let (Some(arg0), Some(arg1)) = (mc.args.first(), mc.args.iter().nth(1))
+        {
+            if walk_expr(self, env, &mc.receiver) || walk_expr(self, env, arg0) {
                 return true;
             }
             let iter_kind = self.classify_expr(&mc.receiver, env.taint);
-            return self.check_iter_closure_body(env, &mc.args[1], iter_kind, true);
+            return self.check_iter_closure_body(env, arg1, iter_kind, true);
         }
-        if mc.method == "reduce" && mc.args.len() == 1 {
+        if mc.method == "reduce"
+            && mc.args.len() == 1
+            && let Some(arg0) = mc.args.first()
+        {
             if walk_expr(self, env, &mc.receiver) {
                 return true;
             }
             let iter_kind = self.classify_expr(&mc.receiver, env.taint);
-            return self.check_iter_closure_body(env, &mc.args[0], iter_kind, true);
+            return self.check_iter_closure_body(env, arg0, iter_kind, true);
         }
-        if mc.method == "for_each" && mc.args.len() == 1 {
+        if mc.method == "for_each"
+            && mc.args.len() == 1
+            && let Some(arg0) = mc.args.first()
+        {
             if walk_expr(self, env, &mc.receiver) {
                 return true;
             }
             let iter_kind = self.classify_expr(&mc.receiver, env.taint);
-            return self.check_iter_closure_body(env, &mc.args[0], iter_kind, false);
+            return self.check_iter_closure_body(env, arg0, iter_kind, false);
         }
         if walk_expr(self, env, &mc.receiver) {
             return true;
