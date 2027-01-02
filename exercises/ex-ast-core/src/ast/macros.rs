@@ -30,12 +30,10 @@ pub(super) const NON_EXECUTING_BUILTIN_MACROS: &[&str] = &[
 ];
 
 /// يعيد `true` إذا كان مسار الماكرو ينتهي بأحد الماكروات المدمجة غير المنفِّذة.
-pub(crate) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
-    path.segments.last().is_some_and(|seg| {
-        NON_EXECUTING_BUILTIN_MACROS
-            .iter()
-            .any(|&name| seg.ident == name)
-    })
+pub fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|seg| crate::shared::ident_in_raw(&seg.ident, NON_EXECUTING_BUILTIN_MACROS))
 }
 
 /// الحد الأقصى الثابت لعمق النزول العودي داخل رموز الماكرو لمنع تجاوز المكدس في الماكروات المخصّصة.
@@ -376,7 +374,7 @@ pub fn walk_token_stream_cursor<B>(
 
 fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {
     match tt {
-        TokenTree::Ident(id) => id == expected,
+        TokenTree::Ident(id) => crate::shared::ident_eq_raw(id, expected),
         TokenTree::Punct(p) => expected.len() == 1 && expected.as_bytes()[0] == p.as_char() as u8,
         TokenTree::Group(_) | TokenTree::Literal(_) => false,
     }

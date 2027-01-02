@@ -2,12 +2,15 @@
 
 use std::collections::HashSet;
 
+use ex_ast_core::ast::item_walker::normalize_method_or_ufcs_call;
+use ex_ast_core::ast::{MacroExpandConfig, MacroExpandingWalker};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_in_raw, ident_in_stripped_string_set, ident_to_owned_stripped,
-    unwrap_expr_parens_groups, with_stripped_ident,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_in_stripped_string_set,
+    ident_to_owned_stripped, item_attrs, last_type_ident, unwrap_expr_parens_groups,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
-use syn::{BinOp, Block, Expr, Stmt};
+use syn::{BinOp, Block, Expr, Item, Macro, Stmt};
 
 use super::line_of;
 use crate::security_audit::SecurityAuditFinding;
@@ -133,6 +136,7 @@ struct CtorAllocScanner<'a> {
     allow_direct_with_capacity: bool,
     params: &'a HashSet<String>,
     bounded: ScopedBoundedSet,
+    macro_depth: usize,
     findings: &'a mut Vec<SecurityAuditFinding>,
 }
 
@@ -146,68 +150,57 @@ impl CtorAllocScanner<'_> {
         );
     }
 
-    fn scan_block(&mut self, block: &Block) {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Local(local) => {
-                    if let Some(init) = &local.init {
-                        if let syn::Pat::Ident(pi) = &local.pat
-                            && expr_is_clamped(&init.expr)
-                        {
-                            self.bounded.insert_ident(&pi.ident);
-                        }
-                        self.scan_expr(&init.expr);
-                        if let Some((_, diverge)) = &init.diverge {
-                            let cp = self.bounded.checkpoint();
-                            self.scan_expr(diverge);
-                            self.bounded.restore(cp);
-                        }
-                    }
-                }
-                Stmt::Expr(expr, _) => self.scan_expr(expr),
-                Stmt::Macro(_) | Stmt::Item(_) => {}
-            }
+    fn check_with_capacity_call(&mut self, ec: &syn::ExprCall) {
+        if self.allow_direct_with_capacity {
+            return;
+        }
+        let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) else {
+            return;
+        };
+        let Some(last) = ep.path.segments.last() else {
+            return;
+        };
+        let ctor_name = with_stripped_ident(&last.ident, |name| match name {
+            "with_capacity" if ec.args.len() == 1 => Some("with_capacity"),
+            "with_capacity_and_hasher" if ec.args.len() == 2 => Some("with_capacity_and_hasher"),
+            _ => None,
+        });
+        let Some(ctor_name) = ctor_name else {
+            return;
+        };
+        let coll_ident = if ep.path.segments.len() >= 2 {
+            Some(&ep.path.segments[ep.path.segments.len() - 2].ident)
+        } else {
+            ep.qself.as_ref().and_then(|q| last_type_ident(&q.ty))
+        };
+        let Some(coll_ident) = coll_ident else {
+            return;
+        };
+        if ident_in_raw(coll_ident, ALLOC_COLLECTIONS)
+            && let Some(param) = find_unclamped_param(&ec.args[0], self.params, &self.bounded)
+        {
+            let detail = with_stripped_ident(coll_ident, |coll| {
+                with_stripped_ident(param, |param_name| {
+                    format!(
+                        "public constructor `{}` passes unclamped `{param_name}` to `{coll}::{ctor_name}`; enforce an explicit upper bound before allocating",
+                        self.item_name
+                    )
+                })
+            });
+            self.push_alloc_finding(line_of(ec.func.span()), detail);
         }
     }
 
-    fn scan_call(&mut self, ec: &syn::ExprCall) {
-        if !self.allow_direct_with_capacity
-            && ec.args.len() == 1
-            && let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func)
-            && ep.path.segments.len() >= 2
-            && ep
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| ident_eq_raw(&s.ident, "with_capacity"))
+    fn check_normalized_alloc_call(&mut self, expr: &Expr) {
+        let Some(call) = normalize_method_or_ufcs_call(expr) else {
+            return;
+        };
+        if call.arg_len() == 1
+            && call.method_in(&["reserve", "reserve_exact"])
+            && let Some(cap_arg) = call.arg(0)
+            && let Some(param) = find_unclamped_param(cap_arg, self.params, &self.bounded)
         {
-            let coll_ident = &ep.path.segments[ep.path.segments.len() - 2].ident;
-            if ident_in_raw(coll_ident, ALLOC_COLLECTIONS)
-                && let Some(param) = find_unclamped_param(&ec.args[0], self.params, &self.bounded)
-            {
-                let detail = with_stripped_ident(coll_ident, |coll| {
-                    with_stripped_ident(param, |param_name| {
-                        format!(
-                            "public constructor `{}` passes unclamped `{param_name}` to `{coll}::with_capacity`; enforce an explicit upper bound before allocating",
-                            self.item_name
-                        )
-                    })
-                });
-                self.push_alloc_finding(line_of(ec.func.span()), detail);
-            }
-        }
-        self.scan_expr(&ec.func);
-        for arg in &ec.args {
-            self.scan_expr(arg);
-        }
-    }
-
-    fn scan_method_call(&mut self, mc: &syn::ExprMethodCall) {
-        if mc.args.len() == 1
-            && ident_in_raw(&mc.method, &["reserve", "reserve_exact"])
-            && let Some(param) = find_unclamped_param(&mc.args[0], self.params, &self.bounded)
-        {
-            let detail = with_stripped_ident(&mc.method, |method| {
+            let detail = with_stripped_ident(call.method, |method| {
                 with_stripped_ident(param, |param_name| {
                     format!(
                         "public constructor `{}` passes unclamped `{param_name}` to `.{method}(...)`; enforce an explicit upper bound before allocating",
@@ -215,10 +208,10 @@ impl CtorAllocScanner<'_> {
                     )
                 })
             });
-            self.push_alloc_finding(line_of(mc.method.span()), detail);
-        } else if mc.args.is_empty()
-            && ident_eq_raw(&mc.method, "collect")
-            && let Some(param) = extract_range_end_param(&mc.receiver, self.params, &self.bounded)
+            self.push_alloc_finding(line_of(call.method.span()), detail);
+        } else if call.arg_len() == 0
+            && call.method_eq("collect")
+            && let Some(param) = extract_range_end_param(call.receiver, self.params, &self.bounded)
         {
             let detail = with_stripped_ident(param, |param_name| {
                 format!(
@@ -226,28 +219,115 @@ impl CtorAllocScanner<'_> {
                     self.item_name
                 )
             });
-            self.push_alloc_finding(line_of(mc.method.span()), detail);
-        }
-        self.scan_expr(&mc.receiver);
-        for arg in &mc.args {
-            self.scan_expr(arg);
+            self.push_alloc_finding(line_of(call.method.span()), detail);
         }
     }
 
-    fn scan_expr(&mut self, expr: &Expr) {
+    fn try_check_vec_repeat_macro(&mut self, mac: &Macro) -> bool {
+        let is_vec = mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| ident_eq_raw(&s.ident, "vec"));
+        if !is_vec {
+            return false;
+        }
+        let parsed = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+            let elem: Expr = input.parse()?;
+            let _semi: syn::Token![;] = input.parse()?;
+            let len: Expr = input.parse()?;
+            if input.is_empty() {
+                Ok((elem, len))
+            } else {
+                Err(input.error("unexpected trailing tokens in vec! repeat"))
+            }
+        });
+        let Ok((elem, len)) = parsed else {
+            return false;
+        };
+        if let Some(param) = find_unclamped_param(&len, self.params, &self.bounded) {
+            let detail = with_stripped_ident(param, |param_name| {
+                format!(
+                    "public constructor `{}` passes unclamped `{param_name}` to `vec![elem; len]`; enforce an explicit upper bound before allocating",
+                    self.item_name
+                )
+            });
+            self.push_alloc_finding(line_of(mac.path.span()), detail);
+        }
+        self.visit_expr(&elem, ());
+        self.visit_expr(&len, ());
+        true
+    }
+}
+
+impl MacroExpandingWalker<'_> for CtorAllocScanner<'_> {
+    type Ctx = ();
+
+    fn macro_expand_config(&self) -> MacroExpandConfig {
+        MacroExpandConfig::default()
+    }
+
+    fn macro_depth_mut(&mut self) -> &mut usize {
+        &mut self.macro_depth
+    }
+
+    fn with_lexical_scope(&mut self, f: impl FnOnce(&mut Self)) {
+        let cp = self.bounded.checkpoint();
+        f(self);
+        self.bounded.restore(cp);
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    if let syn::Pat::Ident(pi) = &local.pat
+                        && expr_is_clamped(&init.expr)
+                    {
+                        self.bounded.insert_ident(&pi.ident);
+                    }
+                    self.visit_expr(&init.expr, ());
+                    if let Some((_, diverge)) = &init.diverge {
+                        self.with_lexical_scope(|this| this.visit_expr(diverge, ()));
+                    }
+                }
+            }
+            _ => self.walk_stmt_default(stmt, (), is_tail),
+        }
+    }
+
+    fn visit_item(&mut self, item: &Item, (): ()) {
+        if attrs_is_skipped_in_prod(item_attrs(item)) {
+            return;
+        }
+        self.with_lexical_scope(|this| this.walk_item_default(item, ()));
+    }
+
+    fn visit_macro(&mut self, mac: &Macro, (): ()) {
+        if self.try_check_vec_repeat_macro(mac) {
+            return;
+        }
+        let _ = self.walk_macro_tokens_default(mac, ());
+    }
+
+    fn visit_expr(&mut self, expr: &Expr, (): ()) {
         match expr {
             Expr::Const(_) => {}
             Expr::If(eif) => {
-                self.scan_expr(&eif.cond);
-                let then_cp = self.bounded.checkpoint();
-                cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
-                self.scan_block(&eif.then_branch);
-                self.bounded.restore(then_cp);
+                self.visit_expr(&eif.cond, ());
+                self.with_lexical_scope(|this| {
+                    cond_is_upper_bound_acceptance(&eif.cond, &mut this.bounded);
+                    this.walk_block_default(&eif.then_branch, ());
+                });
                 if let Some((_, else_expr)) = &eif.else_branch {
-                    let else_cp = self.bounded.checkpoint();
-                    cond_is_upper_bound_rejection_with_lower_limit(&eif.cond, &mut self.bounded, 2);
-                    self.scan_expr(else_expr);
-                    self.bounded.restore(else_cp);
+                    self.with_lexical_scope(|this| {
+                        cond_is_upper_bound_rejection_with_lower_limit(
+                            &eif.cond,
+                            &mut this.bounded,
+                            2,
+                        );
+                        this.visit_expr(else_expr, ());
+                    });
                     if expr_is_exit(else_expr) {
                         cond_is_upper_bound_acceptance(&eif.cond, &mut self.bounded);
                     }
@@ -256,85 +336,37 @@ impl CtorAllocScanner<'_> {
                     cond_is_upper_bound_rejection_with_lower_limit(&eif.cond, &mut self.bounded, 2);
                 }
             }
-            Expr::Call(ec) => self.scan_call(ec),
-            Expr::MethodCall(mc) => self.scan_method_call(mc),
-            Expr::Block(eb) => {
-                let cp = self.bounded.checkpoint();
-                self.scan_block(&eb.block);
-                self.bounded.restore(cp);
-            }
-            Expr::Struct(es) => {
-                for f in &es.fields {
-                    self.scan_expr(&f.expr);
-                }
-                if let Some(rest) = &es.rest {
-                    self.scan_expr(rest);
-                }
-            }
-            Expr::Tuple(et) => et.elems.iter().for_each(|e| self.scan_expr(e)),
-            Expr::Array(ea) => ea.elems.iter().for_each(|e| self.scan_expr(e)),
-            Expr::Match(em) => {
-                self.scan_expr(&em.expr);
-                for arm in &em.arms {
-                    let cp = self.bounded.checkpoint();
-                    if let Some((_, guard)) = &arm.guard {
-                        self.scan_expr(guard);
-                    }
-                    self.scan_expr(&arm.body);
-                    self.bounded.restore(cp);
-                }
-            }
-            Expr::ForLoop(ef) => {
-                self.scan_expr(&ef.expr);
-                let cp = self.bounded.checkpoint();
-                self.scan_block(&ef.body);
-                self.bounded.restore(cp);
-            }
             Expr::While(ew) => {
-                self.scan_expr(&ew.cond);
-                let cp = self.bounded.checkpoint();
-                cond_is_upper_bound_acceptance(&ew.cond, &mut self.bounded);
-                self.scan_block(&ew.body);
-                self.bounded.restore(cp);
+                self.visit_expr(&ew.cond, ());
+                self.with_lexical_scope(|this| {
+                    cond_is_upper_bound_acceptance(&ew.cond, &mut this.bounded);
+                    this.walk_block_default(&ew.body, ());
+                });
             }
-            Expr::Loop(el) => {
-                let cp = self.bounded.checkpoint();
-                self.scan_block(&el.body);
-                self.bounded.restore(cp);
+            Expr::Match(em) => {
+                self.visit_expr(&em.expr, ());
+                for arm in &em.arms {
+                    self.with_lexical_scope(|this| {
+                        if let Some((_, guard)) = &arm.guard {
+                            this.visit_expr(guard, ());
+                        }
+                        this.visit_expr(&arm.body, ());
+                    });
+                }
             }
             Expr::Closure(ec) => {
-                let cp = self.bounded.checkpoint();
-                self.scan_expr(&ec.body);
-                self.bounded.restore(cp);
+                self.with_lexical_scope(|this| this.visit_expr(&ec.body, ()));
             }
-            Expr::Async(ea) => {
-                let cp = self.bounded.checkpoint();
-                self.scan_block(&ea.block);
-                self.bounded.restore(cp);
+            Expr::Call(ec) => {
+                self.check_with_capacity_call(ec);
+                self.check_normalized_alloc_call(expr);
+                self.walk_expr_default(expr, ());
             }
-            Expr::Paren(ep) => self.scan_expr(&ep.expr),
-            Expr::Group(eg) => self.scan_expr(&eg.expr),
-            Expr::Reference(er) => self.scan_expr(&er.expr),
-            Expr::Unary(eu) => self.scan_expr(&eu.expr),
-            Expr::Try(et) => self.scan_expr(&et.expr),
-            Expr::Await(ea) => self.scan_expr(&ea.base),
-            Expr::Cast(ec) => self.scan_expr(&ec.expr),
-            Expr::Field(ef) => self.scan_expr(&ef.base),
-            Expr::Let(el) => self.scan_expr(&el.expr),
-            Expr::Return(er) => {
-                if let Some(e) = &er.expr {
-                    self.scan_expr(e);
-                }
+            Expr::MethodCall(_) => {
+                self.check_normalized_alloc_call(expr);
+                self.walk_expr_default(expr, ());
             }
-            Expr::Assign(ea) => {
-                self.scan_expr(&ea.left);
-                self.scan_expr(&ea.right);
-            }
-            Expr::Binary(eb) => {
-                self.scan_expr(&eb.left);
-                self.scan_expr(&eb.right);
-            }
-            _ => {}
+            _ => self.walk_expr_default(expr, ()),
         }
     }
 }
@@ -355,7 +387,8 @@ pub(super) fn scan_ctor_unbounded_allocs(
         allow_direct_with_capacity: fn_name == "with_capacity",
         params: &params,
         bounded: ScopedBoundedSet::default(),
+        macro_depth: 0,
         findings,
     };
-    scanner.scan_block(block);
+    scanner.walk_block(block, ());
 }

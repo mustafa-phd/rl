@@ -363,7 +363,9 @@ pub(in crate::ast) fn has_call_in_unsafe_block_with_aliases(
             ReachableEvent::Expr(Expr::Call(ec)) if unsafe_depth > 0 => {
                 expr_call_matches_with_aliases(ec, callee, aliases)
             }
-            ReachableEvent::Expr(Expr::MethodCall(mc)) if unsafe_depth > 0 => mc.method == callee,
+            ReachableEvent::Expr(Expr::MethodCall(mc)) if unsafe_depth > 0 => {
+                crate::shared::ident_eq_raw(&mc.method, callee)
+            }
             ReachableEvent::Macro(mac) => {
                 if super::super::macros::is_non_executing_builtin_macro(&mac.path) {
                     return WalkAction::Continue;

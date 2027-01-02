@@ -84,3 +84,89 @@ pub fn walk_expanded_items<'a, F>(
         visitor,
     );
 }
+
+/// تمثيل موحّد صفري التخصيص لاستدعاء أسلوب (`recv.m(args...)`) أو استدعاء UFCS
+/// (`Type::m(recv, args...)` / `<Type as Trait>::m(recv, args...)`) مع مقارنة معرّفات خام آمنة.
+pub struct NormalizedCall<'a> {
+    /// معرّف الأسلوب أو الدالة الأخيرة في المسار.
+    pub method: &'a syn::Ident,
+    /// تعبير المستقبِل (`recv`).
+    pub receiver: &'a syn::Expr,
+    /// هل الاستدعاء بصيغة UFCS (`Expr::Call`)؟
+    pub is_ufcs: bool,
+    /// المسار الكامل في حالة UFCS (أو `None` لاستدعاء أسلوب مباشر).
+    pub path: Option<&'a syn::Path>,
+    args: &'a syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+    arg_offset: usize,
+}
+
+impl<'a> NormalizedCall<'a> {
+    /// عدد الوسائط بعد المستقبِل.
+    #[must_use]
+    #[inline]
+    pub fn arg_len(&self) -> usize {
+        self.args.len().saturating_sub(self.arg_offset)
+    }
+
+    /// يعيد الوسيط رقم `idx` بعد المستقبِل (إن وُجد).
+    #[must_use]
+    #[inline]
+    pub fn arg(&self, idx: usize) -> Option<&'a syn::Expr> {
+        self.args.get(self.arg_offset.checked_add(idx)?)
+    }
+
+    /// مكرّر فوق الوسائط بعد المستقبِل دون أي تخصيص.
+    #[inline]
+    pub fn args_iter(&self) -> impl Iterator<Item = &'a syn::Expr> + 'a {
+        self.args.iter().skip(self.arg_offset)
+    }
+
+    /// يتحقق من مطابقة اسم الأسلوب عبر [`crate::shared::ident_eq_raw`].
+    #[must_use]
+    #[inline]
+    pub fn method_eq(&self, name: &str) -> bool {
+        crate::shared::ident_eq_raw(self.method, name)
+    }
+
+    /// يتحقق من انتماء اسم الأسلوب إلى قائمة أسماء عبر [`crate::shared::ident_in_raw`].
+    #[must_use]
+    #[inline]
+    pub fn method_in(&self, names: &[&str]) -> bool {
+        crate::shared::ident_in_raw(self.method, names)
+    }
+}
+
+/// يطبّع تعبير [`syn::Expr`] إلى [`NormalizedCall`] سواء كان استدعاء أسلوب (`recv.m(args...)`)
+/// أو استدعاء UFCS (`Type::m(recv, args...)` أو `<Type as Trait>::m(recv, args...)`).
+#[must_use]
+pub fn normalize_method_or_ufcs_call(expr: &syn::Expr) -> Option<NormalizedCall<'_>> {
+    match crate::shared::unwrap_expr_parens_groups(expr) {
+        syn::Expr::MethodCall(mc) => Some(NormalizedCall {
+            method: &mc.method,
+            receiver: &mc.receiver,
+            is_ufcs: false,
+            path: None,
+            args: &mc.args,
+            arg_offset: 0,
+        }),
+        syn::Expr::Call(ec) => {
+            let syn::Expr::Path(ep) = crate::shared::unwrap_expr_parens_groups(&ec.func) else {
+                return None;
+            };
+            if ep.path.segments.len() < 2 && ep.qself.is_none() {
+                return None;
+            }
+            let receiver = ec.args.first()?;
+            let method = &ep.path.segments.last()?.ident;
+            Some(NormalizedCall {
+                method,
+                receiver,
+                is_ufcs: true,
+                path: Some(&ep.path),
+                args: &ec.args,
+                arg_offset: 1,
+            })
+        }
+        _ => None,
+    }
+}

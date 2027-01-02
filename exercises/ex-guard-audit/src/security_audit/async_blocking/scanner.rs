@@ -2,6 +2,7 @@
 
 use super::entry::{audit_items_blocking_in_async, emit_blocking_findings};
 use super::*;
+use ex_ast_core::ast::{MacroExpandConfig, MacroExpandingWalker};
 use ex_ast_core::shared::unwrap_expr_parens_groups as unwrap_transparent_arg;
 
 fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope) -> bool {
@@ -140,7 +141,7 @@ impl BlockingScanCtx<'_> {
     }
 
     fn handle_method_call(&mut self, mc: &syn::ExprMethodCall) -> WalkAction {
-        if self.in_async && mc.method == "spawn_blocking" {
+        if self.in_async && ident_eq_raw(&mc.method, "spawn_blocking") {
             scan_expr_blocking(
                 &mc.receiver,
                 self.in_async,
@@ -159,50 +160,67 @@ impl BlockingScanCtx<'_> {
     }
 
     fn scan_spawn_blocking_eager_stmts(&mut self, eager_stmts: &[Stmt]) {
-        for stmt in eager_stmts {
-            match stmt {
-                Stmt::Local(loc) => {
-                    if let Some(init) = &loc.init {
-                        scan_expr_blocking(
-                            &init.expr,
-                            self.in_async,
-                            self.fn_name,
-                            self.scope,
-                            self.skip_cfg_test,
-                            self.sig,
-                            self.findings,
-                        );
-                        if let Some((_, diverge)) = &init.diverge {
-                            scan_expr_blocking(
-                                diverge,
-                                self.in_async,
-                                self.fn_name,
-                                self.scope,
-                                self.skip_cfg_test,
-                                self.sig,
-                                self.findings,
-                            );
-                        }
-                    }
-                }
-                Stmt::Expr(e, _) => scan_expr_blocking(
-                    e,
-                    self.in_async,
-                    self.fn_name,
-                    self.scope,
-                    self.skip_cfg_test,
-                    self.sig,
-                    self.findings,
-                ),
-                Stmt::Item(it) => audit_items_blocking_in_async(
-                    std::slice::from_ref(it),
-                    self.skip_cfg_test,
-                    self.scope,
-                    true,
-                    self.findings,
-                ),
-                Stmt::Macro(_) => {}
+        struct EagerBlockingWalker<'a, 'b> {
+            ctx: &'a mut BlockingScanCtx<'b>,
+            macro_depth: usize,
+        }
+
+        impl MacroExpandingWalker<'_> for EagerBlockingWalker<'_, '_> {
+            type Ctx = ();
+
+            fn macro_expand_config(&self) -> MacroExpandConfig {
+                MacroExpandConfig::default()
             }
+
+            fn macro_depth_mut(&mut self) -> &mut usize {
+                &mut self.macro_depth
+            }
+
+            fn visit_block(&mut self, block: &Block, (): ()) {
+                scan_block_blocking(
+                    block,
+                    self.ctx.in_async,
+                    self.ctx.fn_name,
+                    self.ctx.scope,
+                    self.ctx.skip_cfg_test,
+                    self.ctx.sig,
+                    self.ctx.findings,
+                );
+            }
+
+            fn visit_expr(&mut self, expr: &Expr, (): ()) {
+                scan_expr_blocking(
+                    expr,
+                    self.ctx.in_async,
+                    self.ctx.fn_name,
+                    self.ctx.scope,
+                    self.ctx.skip_cfg_test,
+                    self.ctx.sig,
+                    self.ctx.findings,
+                );
+            }
+
+            fn visit_item(&mut self, item: &Item, (): ()) {
+                audit_items_blocking_in_async(
+                    std::slice::from_ref(item),
+                    self.ctx.skip_cfg_test,
+                    self.ctx.scope,
+                    true,
+                    self.ctx.findings,
+                );
+            }
+
+            fn visit_macro(&mut self, mac: &syn::Macro, (): ()) {
+                let _ = self.walk_macro_tokens_default(mac, ());
+            }
+        }
+
+        let mut walker = EagerBlockingWalker {
+            ctx: self,
+            macro_depth: 0,
+        };
+        for stmt in eager_stmts {
+            walker.visit_stmt(stmt, (), false);
         }
     }
 
