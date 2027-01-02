@@ -31,12 +31,15 @@ from verifier.markdown_checks import (
     dispatch_markdown_rules,
     extract_markdown_heading_slugs,
     verify_adjacent_fenced_blocks,
+    verify_arabic_heading_sequence,
     verify_consecutive_rust_block_walls,
     verify_external_snippet_hygiene,
     verify_glossary_registry_parity,
     verify_lesson_code_block_governance,
     verify_lesson_rust_line_lengths,
+    verify_main_flow_internal_crate_leak,
     verify_no_uncompiled_ignore_or_no_run_regressions,
+    verify_roadmap_symbol_sync,
     verify_rust_block_length,
 )
 from verifier.rust_audit.crate_id_for import predecode_snapshot_symbol_indexes
@@ -173,6 +176,11 @@ def _verify_single_markdown_file(
         )
         verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors, rel_posix=rel_md_posix)
     if run_standard and is_extended_teaching:
+        verify_roadmap_symbol_sync(md_file, text, repo_root, errors, rel_posix=rel_md_posix, doc=doc)
+        verify_arabic_heading_sequence(md_file, text, repo_root, errors, rel_posix=rel_md_posix, doc=doc)
+        verify_main_flow_internal_crate_leak(
+            md_file, text, repo_root, errors, rel_posix=rel_md_posix, doc=doc,
+        )
         verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors, rel_posix=rel_md_posix)
         verify_consecutive_rust_block_walls(
             md_file, text, rust_blocks, repo_root, errors,

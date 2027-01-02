@@ -317,13 +317,7 @@ pub mod sealed_verifier {
 }
 ```
 
-لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم؛ وعند تخزين الجلسات في الإنتاج تُعمّى رموزها برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) قبل الحفظ.
-
-### كيف يتوسّع الختم إلى حدّ جلسات مشترك وفصل التعمية خارج القفل (`session-primitives`)؟
-
-تخيّل خزينة مصرفية لا تسمح إلا لتعديل واحد في اللحظة: إذا أغلق موظّف الأمن الباب ثم بدأ **داخلها** بحساب التجزئة لكل بطاقة، تكدّس المراجعون؛ أمّا إذا حسب البصمة المُعمّاة **خارج** القفل ثم دخل لأقصر لحظة لإجراء بحث `O(1)` أو تبديل ذرّي `1:1`، بقي القفل شبه خالٍ من التزاحم.
-- **تعمية خارج القفل (`registry.rs`):** يفصل [`examples/session-primitives/src/registry.rs`](../examples/session-primitives/src/registry.rs) (`BlindedSessionRegistry`) الزوج `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` عبر `try_split_with_capacity` وواجهات `*_blinded`، بحيث يُحسَب `BlindedKey` قبل لمس `RwLock` وتعمل `verify_status` بتمريرة وبحث واحد و`rotate_with_ttl` بعمليتَي تعمية على الأكثر.
-- **الحدّ المختوم والتدوير بقفل واحد:** يغلق [`examples/session-primitives/src/adapter.rs`](../examples/session-primitives/src/adapter.rs) (`AuthIssuer` و`SessionVerifier` و`SessionAdapter`) السمة عبر `mod sealed`، ويطبّق [`capstones/mini-cms-reference/src/auth.rs`](../capstones/mini-cms-reference/src/auth.rs) هذا الفصل مع تدوير بقفل كتابة واحد ومقبض `Arc<SecretString>` صفري التخصيص عند التحقق.
+لأن `mod sealed` خاصة والحقل `[u8; 6]` داخل `OtpCheck` خاص أيضًا، يستحيل خارج `sealed_verifier` بناء مدقّق وهمي أو قراءة الرمز المتوقَّع المخزَّن داخل الخادم؛ وعند تخزين الجلسات في الإنتاج تُعمّى رموزها برمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) خارج القفل قبل الحفظ، وتجد تفاصيل طبقة الجلسات الموحّدة في قسم «دورة حياة الجلسة» ضمن ملحق هذا الدرس وفي [دليل التحصين المتقدّم (5.5)](../level-05-web-and-databases/advanced-hardening.md).
 
 ## 5. مثال عملي: آلة حالة `Typestate` لـ `MFA` والتدوير المزدوج للجلسة
 

@@ -398,29 +398,13 @@ assert_eq!(hw_status, PasskeyStatus::Frozen);
 
 ## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة والرتابة الزمنية
 
-يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع انحراف الساعة (`clock_skew`)؛ فبدون تتبّع آخر خطوة مقبولة (`high_water`) بسقف انحراف، يمكن إعادة استخدام الرمز نفسه أو تسميم العدّاد بخطوة مستقبلية بعيدة.
+يبقى رمز **`TOTP` (`RFC 6238`)** صالحًا 30 ثانية مع هامش انحراف ساعة (`clock_skew`)؛ فبدون تتبّع آخر خطوة زمنية مقبولة (`high_water`) وفرض سقف واضح للانحراف، يستطيع المهاجم إعادة استخدام الرمز نفسه داخل النافذة أو تسميم العدّاد بخطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية.
 
-والأخطر في الإنتاج: إذا قُلّمت سجلات منع الإعادة المنتهية ثم تراجعت ساعة النظام عبر `NTP Clock Rollback` إلى نافذة أقدم، فإن مخزن مدة البقاء (`TTL`) الخام يقبل إعادة تشغيل رمز `TOTP` قديم سبق حذفه!
+يشبه `high_water` ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق أو المساوي له (`candidate_slot <= last`)، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما.
 
-`high_water` يشبه ختم آخر صفحة استُخدمت في دفتر شيكات مرقَّم: لا تقبل شيكًا برقمه السابق، ولا تقبل شيكًا بتاريخ بعد عشر سنوات حتى لا تحرق الأرقام بينهما. وفي الإنتاج نستخدم [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) ليُقيّد نافذة الانحراف والتقليم بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`).
+وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`saturating_sub` و`saturating_add`)، غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` و`u64::MAX`. الأدق رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي فيضان عبر كامل نطاق `u64`.
 
-ولكي لا يتمكّن طلب فاشل أو مفتاح مجهول من إفساد العلامة المائية بتقديمها مبكرًا، تُجهَّز العملية عبر [`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`) على غرار حارس الساعة في [`clock.rs`](../examples/ttl-store/src/clock.rs) (`PendingWatermarkGuard`). يحسب الحارس `effective_now` ويفحص السعة والمفتاح أولًا، ولا يقدّم العلامة المائية إلا داخل دوال `commit_*` المستهلِكة، بينما يُبقيها إسقاطه عند أي خطأ دون تعديل.
-
-وبالمثل لا يجوز تمرير نافذة الانحراف كعدد `u64` خام غير مقيَّد؛ لذلك يغلّفها [`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) داخل النوع `TotpMaxSkew` ذي الحقل الخاص، حيث يفرض `TotpMaxSkew::try_new` سقف `MAX_TOTP_SKEW_STEPS` (`10` خطوات = `5` دقائق وفق `RFC 6238` §5.2) مع القيمة القياسية `TotpMaxSkew::DEFAULT` (خطوة واحدة = `±30` ثانية) ويرفض أي تجاوز مغلقًا بـ `TotpError::SkewOutOfBounds`.
-
-والأهم من ذلك في عمر السجل نفسه: عندما تقبل [`TotpReplayGuard::accept_step`](../examples/level-06-web-security/src/modern_auth/totp.rs) خطوة زمنية `time_step`، لا تحسب موعد انتهاء سجل منع الإعادة من `max_skew` الممرَّر في تلك اللحظة، بل **تربطه بسقف الانحراف الأعلى** عبر `time_step + MAX_TOTP_SKEW_STEPS + 1` (بجمعٍ مُتحقَّق يمنع الفيضان).
-
-يضمن هذا التثبيت أن توسيع `max_skew` لاحقًا — حتى السقف `MAX_TOTP_SKEW_STEPS` — لا يمكنه أبدًا إعادة فتح خطوة سبق قبولها أو السماح بإعادة تشغيلها بعد تقليم مبكر.
-
-وعند فحص نافذة الانحراف حول `now_slot`، قد يغريك استخدام الطرح والجمع المُشبَعَين (`now_slot.saturating_sub(clock_skew)` و`now_slot.saturating_add(clock_skew)`) لتفادي الفيضان؛ غير أن الإشباع يضغط حدود النافذة بصمت عند طرفَي `u64::MIN` (`0`) و`u64::MAX`، فيشوّه عرض النافذة وحدودها عند القيم الحدية.
-
-الأدق والأصفى رياضيًا قياس المسافة المطلقة غير المؤشَّرة مباشرةً عبر `candidate_slot.abs_diff(now_slot) > clock_skew` دون أي احتمال للفيضان عبر كامل نطاق `u64`، ثم اشتراط `candidate_slot > last`.
-
-وكما في `WebAuthnVerifier::try_new` و`TotpMaxSkew::try_new`، يبني [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) (وتمرينه في [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)) مخزن `MonotonicKeyedTtlStore` بمفتاح تعمية طازج من نظام التشغيل.
-
-ولأن مخازن المصادقة تشترك في ثوابت السعة والعلامة المائية، يفوّض الحارس دوال `try_with_capacity` و`watermark` و`prune_expired` و`len` و`is_empty` عبر ماكرو [`delegate_monotonic_ttl_store!`](../examples/ttl-store/src/keyed/delegate.rs) في حزمة `ttl-store` بدل نسخها يدويًا بين الملفات.
-
-ونظرًا لأن مفتاح التعمية يُسحَب من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، لا يوفّر الحارس باني `new()` يبتلع الفشل عبر `.expect(...)`، بل يفرض `try_new` و`try_with_capacity` لإرجاع `TotpError::RngUnavailable` بفشل مغلق عبر `?`:
+ولأن مخزن التعمية يسحب مفتاحه من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)، يفرض الحارس بناءً قابلًا للفشل عبر `try_new` يعيد `TotpError::RngUnavailable` بفشل مغلق بدل `.expect(...)`:
 
 ```rust
 use std::collections::HashMap;
@@ -474,7 +458,9 @@ assert_eq!(verify_totp_flow(Ok([5u8; 32])), Ok(()));
 assert_eq!(verify_totp_flow(Err(())), Err(TotpError::RngUnavailable));
 ```
 
-بدمج البناء القابل للفشل `TotpWindowGuard::try_new(...)` مع فحص المسافة بـ `abs_diff` قبل لمس `high_water` نحقّق ثلاث ضمانات معًا: إقلاعٌ بفشل مغلق (`RngUnavailable`) بلا `panic!` إذا تعذّر مولّد العشوائية في النظام، ومنعٌ للمهاجم من إرسال خطوة مستقبلية بعيدة تُجمّد المصادقة الشرعية للجهاز، وحسابٌ منتظمٌ عند حدَّي `u64::MIN` و`u64::MAX` بلا التفاف ولا تشبّع مُضلِّل.
+بدمج البناء القابل للفشل `TotpWindowGuard::try_new(...)` مع فحص المسافة بـ `abs_diff` قبل لمس `high_water` نحقّق ثلاث ضمانات معًا: إقلاعٌ بفشل مغلق (`RngUnavailable`) بلا `panic!` إذا تعذّر مولّد العشوائية، ومنعٌ لخطوة مستقبلية بعيدة تُجمّد الجهاز، وحسابٌ منتظمٌ عند حدَّي `u64::MIN` و`u64::MAX`.
+
+أما تفاصيل مقاومة تراجع ساعة النظام وتنفيذ حارس الإنتاج عبر حزمة `ttl-store` والالتزام المرحلي للعلامة المائية فتجدها في الملحق آخر الدرس.
 
 ## 6. تجزئة `Argon2id` مع `Pepper` وتنسيق سلسلة التجزئة القياسي (`PHC`)
 
@@ -724,6 +710,15 @@ pub mod counter_guard {
 - **بنية وحدات المصادقة الحديثة:** تجمع [`examples/level-06-web-security/src/modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs) (`ModernAuthError` و`current_unix_secs`) وحدات `webauthn` و[`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) (بسقف `DEFAULT_MAX_TOTP_REPLAY_ENTRIES`) و`recovery` و`remember_me` و`oauth_mixup`.
   - **أخطاء مفاتيح المرور:** تعزل [`webauthn/error.rs`](../examples/level-06-web-security/src/modern_auth/webauthn/error.rs) أخطاء التحقق في `WebAuthnError`.
 - **تصفير أسرار التحقق عند الإسقاط:** في مدقّقات كلمة المرور ورموز التحقق المؤقتة داخل [`ex-06-web-security/src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، تُخزَّن الأسرار المتوقَّعة داخل `SecretString` من [`secret-primitives`](../examples/secret-primitives/src/lib.rs) لتصفير الذاكرة تلقائيًا عند الإسقاط تحت `#![forbid(unsafe_code)]` دون كشف تصفير حيّ يكسر ثابت عدم الفراغ.
+
+### 5. تحصين حارس `TOTP` الإنتاجي عبر `ttl-store` والالتزام المرحلي
+
+إذا قُلّمت سجلات منع الإعادة المنتهية ثم تراجعت ساعة النظام عبر تراجع ساعة الشبكة (`NTP Clock Rollback`)، فإن مخزن مدة البقاء (`TTL`) الخام يعيد قبول رمز قديم؛ لذلك تفرض حزم الإنتاج أربع ضمانات إضافية:
+
+- **الرتابة الزمنية (`MonotonicKeyedTtlStore`):** يبني [`TotpReplayGuard`](../examples/level-06-web-security/src/modern_auth/totp.rs) (وتمرينه [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)) مخزن [`MonotonicKeyedTtlStore`](../examples/ttl-store/src/keyed/store.rs) (على غرار [`MonotonicReplayStore`](../examples/ttl-store/src/replay.rs)) بعلامة مائية رتيبة غير متناقصة (`MonotonicWatermark`) ومفتاح تعمية طازج عبر `try_new` و`try_with_capacity`.
+- **الالتزام المرحلي للعلامة المائية (`StagedTtlOp` و`PendingWatermarkGuard`):** لكي لا يفسد طلب فاشل أو مفتاح مجهول العلامة المائية بتقديمها مبكرًا، تُجهَّز العملية عبر [`keyed/staged.rs`](../examples/ttl-store/src/keyed/staged.rs) (`StagedTtlOp`) على غرار حارس الساعة في [`clock.rs`](../examples/ttl-store/src/clock.rs) (`PendingWatermarkGuard`)؛ فيفحص السعة والمفتاح أولًا ولا يقدّم العلامة المائية إلا داخل دوال `commit_*` المستهلِكة.
+- **سقف الانحراف وتثبيت عمر السجل (`TotpMaxSkew`):** يغلّف [`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) نافذة الانحراف داخل `TotpMaxSkew` (`TotpMaxSkew::DEFAULT` = `±30s` وسقف `MAX_TOTP_SKEW_STEPS` = `10` خطوات / `5` دقائق وفق `RFC 6238` §5.2 مع رفض التجاوز بـ `TotpError::SkewOutOfBounds`)، وتربط `TotpReplayGuard::accept_step` انتهاء السجل بسقف الانحراف الأعلى عبر `time_step + MAX_TOTP_SKEW_STEPS + 1` حتى لا يُعيد توسيع `max_skew` لاحقًا فتح خطوة مقبولة.
+- **التفويض الموحّد لدوال المخزن (`delegate_monotonic_ttl_store!`):** يفوّض الحارس دوال `try_with_capacity` و`watermark` و`prune_expired` و`len` و`is_empty` عبر ماكرو [`delegate_monotonic_ttl_store!`](../examples/ttl-store/src/keyed/delegate.rs) بدل نسخها يدويًا بين الملفات.
 
 ---
 
