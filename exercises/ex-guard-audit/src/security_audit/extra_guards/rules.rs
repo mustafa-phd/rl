@@ -334,23 +334,96 @@ fn audit_policy_or_issuer_impl(
     }
 }
 
+/// قاعدة تمرير سياقيّة موحّدة لفحص `AppState` وحقن `ORDER BY`.
+#[cfg(feature = "cli")]
+pub const APP_STATE_AND_ORDER_BY_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_app_state_and_order_by,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };
+
+/// قاعدة تمرير AST موحّدة لفحص تعدادات السياسة الأمنية المغلقة وأسرار `Issuer`.
+#[cfg(feature = "cli")]
+pub struct PrimitivePolicyEnumsRule;
+
+#[cfg(feature = "cli")]
+struct PrimitivePolicyEnumsSession;
+
+#[cfg(feature = "cli")]
+impl<'ast> crate::audit_context::AstPassSession<'ast> for PrimitivePolicyEnumsSession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        ctx: &crate::AuditContext<'ast>,
+        out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let resolver = ctx.parsed.local_type_resolver();
+        match item {
+            Item::Enum(node) => audit_policy_enum_item(node, item_ctx.aliases, out),
+            Item::Struct(node) => audit_issuer_struct_item(node, item_ctx.aliases, out),
+            Item::Impl(imp) => {
+                audit_policy_or_issuer_impl(
+                    imp,
+                    item_ctx.mod_path,
+                    resolver,
+                    item_ctx.aliases,
+                    out,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn on_finish(&mut self, ctx: &crate::AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        audit_policy_bool_and_issuer_expect(ctx.parsed, ctx.skip_cfg_test(), out);
+    }
+}
+
+#[cfg(feature = "cli")]
+impl crate::audit_context::AstPassRule for PrimitivePolicyEnumsRule {
+    fn pass_kind(&self) -> crate::audit_context::AstPassKind {
+        crate::audit_context::AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        _ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn crate::audit_context::AstPassSession<'ast> + 'ast> {
+        Box::new(PrimitivePolicyEnumsSession)
+    }
+}
+
 /// 2) فحص تعدادات السياسة الأمنية المغلقة (`#[non_exhaustive]`, `Serialize/Deserialize`) وتفادي أسرار `Issuer`.
 #[must_use]
 pub fn audit_primitive_policy_enums(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let resolver = parsed.local_type_resolver();
-    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
-        Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
-        Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),
-        Item::Impl(imp) => {
-            audit_policy_or_issuer_impl(imp, ctx.mod_path, resolver, ctx.aliases, &mut findings);
-        }
-        _ => {}
-    });
+    #[cfg(feature = "cli")]
+    {
+        crate::audit_context::run_ast_pass_rules(ctx, &[&PrimitivePolicyEnumsRule])
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        let parsed = ctx.parsed;
+        let skip_cfg_test = ctx.skip_cfg_test();
+        let mut findings = Vec::new();
+        let resolver = parsed.local_type_resolver();
+        let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+        ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| match item {
+            Item::Enum(node) => audit_policy_enum_item(node, ctx.aliases, &mut findings),
+            Item::Struct(node) => audit_issuer_struct_item(node, ctx.aliases, &mut findings),
+            Item::Impl(imp) => {
+                audit_policy_or_issuer_impl(
+                    imp,
+                    ctx.mod_path,
+                    resolver,
+                    ctx.aliases,
+                    &mut findings,
+                );
+            }
+            _ => {}
+        });
 
-    audit_policy_bool_and_issuer_expect(parsed, skip_cfg_test, &mut findings);
-    findings
+        audit_policy_bool_and_issuer_expect(parsed, skip_cfg_test, &mut findings);
+        findings
+    }
 }

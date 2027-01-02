@@ -232,16 +232,17 @@ impl CtorAllocScanner<'_> {
         if !is_vec {
             return false;
         }
-        let parsed = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-            let elem: Expr = input.parse()?;
-            let _semi: syn::Token![;] = input.parse()?;
-            let len: Expr = input.parse()?;
-            if input.is_empty() {
-                Ok((elem, len))
-            } else {
-                Err(input.error("unexpected trailing tokens in vec! repeat"))
-            }
-        });
+        let parsed =
+            ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
+                let elem: Expr = input.parse()?;
+                let _semi: syn::Token![;] = input.parse()?;
+                let len: Expr = input.parse()?;
+                if input.is_empty() {
+                    Ok((elem, len))
+                } else {
+                    Err(input.error("unexpected trailing tokens in vec! repeat"))
+                }
+            });
         let Ok((elem, len)) = parsed else {
             return false;
         };
@@ -272,9 +273,7 @@ impl MacroExpandingWalker<'_> for CtorAllocScanner<'_> {
     }
 
     fn with_lexical_scope(&mut self, f: impl FnOnce(&mut Self)) {
-        let cp = self.bounded.checkpoint();
-        f(self);
-        self.bounded.restore(cp);
+        ex_ast_core::ast::with_owner_scope(self, |s| &mut s.bounded, f);
     }
 
     fn visit_stmt(&mut self, stmt: &Stmt, (): (), is_tail: bool) {
@@ -284,7 +283,7 @@ impl MacroExpandingWalker<'_> for CtorAllocScanner<'_> {
                     if let syn::Pat::Ident(pi) = &local.pat
                         && expr_is_clamped(&init.expr)
                     {
-                        self.bounded.insert_ident(&pi.ident);
+                        self.bounded.bind_ident(&pi.ident, ());
                     }
                     self.visit_expr(&init.expr, ());
                     if let Some((_, diverge)) = &init.diverge {

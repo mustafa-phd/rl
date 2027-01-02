@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use ex_ast_core::ast::attrs::{attrs_derive_line_with_polarity, attrs_have_derive_with_polarity};
 use ex_ast_core::ast::cfg::CfgPolarity;
-use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, last_type_ident};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -174,90 +173,125 @@ fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
     finder.saw_arc_clone && !finder.saw_non_arc_clone
 }
 
+#[derive(Default)]
+struct NonCloneSecretSession {
+    info_by_type: BTreeMap<String, TypeCloneSecretInfo>,
+}
+
+impl<'ast> crate::AstPassSession<'ast> for NonCloneSecretSession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        _ctx: &crate::AuditContext<'ast>,
+        _findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        match item {
+            Item::Struct(st) => {
+                let name = ident_to_owned_stripped(&st.ident);
+                let arc_only = fields_all_arc_or_scalar(&st.fields);
+                let entry = self.info_by_type.entry(name).or_default();
+                entry.all_fields_arc_or_scalar = Some(arc_only);
+                record_type_derives(&st.attrs, entry);
+            }
+            Item::Enum(en) => {
+                let name = ident_to_owned_stripped(&en.ident);
+                let arc_only = enum_fields_all_arc_or_scalar(en);
+                let entry = self.info_by_type.entry(name).or_default();
+                entry.all_fields_arc_or_scalar = Some(arc_only);
+                record_type_derives(&en.attrs, entry);
+            }
+            Item::Impl(imp) => {
+                let Some((_, trait_path, _)) = &imp.trait_ else {
+                    return;
+                };
+                let Some(trait_seg) = trait_path.segments.last() else {
+                    return;
+                };
+                let Some(self_ident) = last_type_ident(&imp.self_ty) else {
+                    return;
+                };
+                let trait_name = ident_to_owned_stripped(&trait_seg.ident);
+                let self_name = ident_to_owned_stripped(self_ident);
+                let entry = self.info_by_type.entry(self_name).or_default();
+                if trait_name == "ZeroizeOnDrop" {
+                    entry.has_zeroize_on_drop = true;
+                } else if trait_name == "Drop" {
+                    if impl_body_calls_zeroize(imp) {
+                        entry.has_manual_drop_zeroize = true;
+                    }
+                } else if trait_name == "Clone" {
+                    let line = imp.impl_token.span().start().line.max(1);
+                    let uses_arc_clone = impl_body_calls_arc_clone(imp);
+                    entry.manual_clone_impls.push((line, uses_arc_clone));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_finish(
+        &mut self,
+        _ctx: &crate::AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        for (name, info) in std::mem::take(&mut self.info_by_type) {
+            if !(info.has_zeroize_on_drop || info.has_manual_drop_zeroize) {
+                continue;
+            }
+            let mut violating_line = info.clone_line;
+            if violating_line.is_none()
+                && !AUDITED_BLINDED_DIGEST_CLONE_TYPES.contains(&name.as_str())
+            {
+                let arc_only_fields = info.all_fields_arc_or_scalar;
+                for (line, uses_arc_clone) in &info.manual_clone_impls {
+                    let is_safe_arc_wrapper = *uses_arc_clone && arc_only_fields.unwrap_or(false);
+                    if !is_safe_arc_wrapper {
+                        violating_line = Some(*line);
+                        break;
+                    }
+                }
+            }
+            if let Some(line) = violating_line {
+                let zeroize_desc = if info.has_zeroize_on_drop {
+                    "`ZeroizeOnDrop`"
+                } else {
+                    "manual `Drop` zeroization"
+                };
+                let detail = format!(
+                    "non-clone-secret lint: `{name}` derives or implements `Clone` while implementing {zeroize_desc}; duplicating secret-bearing types leaks unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
+                );
+                findings.push(SecurityAuditFinding {
+                    audit: "non_clone_secret",
+                    kind: "non_clone_secret",
+                    line: line.max(1),
+                    item_name: name,
+                    detail,
+                });
+            }
+        }
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لمنع اشتقاق أو تطبيق `Clone` للأنواع السرية المصفَّرة عند الإسقاط.
+pub struct NonCloneSecretRule;
+
+impl crate::AstPassRule for NonCloneSecretRule {
+    fn pass_kind(&self) -> crate::AstPassKind {
+        crate::AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        _ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn crate::AstPassSession<'ast> + 'ast> {
+        Box::new(NonCloneSecretSession::default())
+    }
+}
+
 /// يدقّق البنى والتعدادات وتطبيقات السمات بحثًا عن أي نوع يطبّق `ZeroizeOnDrop` أو يصفّر
 /// حقوله يدويًا في `impl Drop` بينما يشتقّ أو يطبّق `Clone` (بما في ذلك عبر `#[cfg_attr]`).
 #[must_use]
 pub fn audit_non_clone_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
-    let mut info_by_type: BTreeMap<String, TypeCloneSecretInfo> = BTreeMap::new();
-
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
-        Item::Struct(st) => {
-            let name = ident_to_owned_stripped(&st.ident);
-            let arc_only = fields_all_arc_or_scalar(&st.fields);
-            let entry = info_by_type.entry(name).or_default();
-            entry.all_fields_arc_or_scalar = Some(arc_only);
-            record_type_derives(&st.attrs, entry);
-        }
-        Item::Enum(en) => {
-            let name = ident_to_owned_stripped(&en.ident);
-            let arc_only = enum_fields_all_arc_or_scalar(en);
-            let entry = info_by_type.entry(name).or_default();
-            entry.all_fields_arc_or_scalar = Some(arc_only);
-            record_type_derives(&en.attrs, entry);
-        }
-        Item::Impl(imp) => {
-            let Some((_, trait_path, _)) = &imp.trait_ else {
-                return;
-            };
-            let Some(trait_seg) = trait_path.segments.last() else {
-                return;
-            };
-            let Some(self_ident) = last_type_ident(&imp.self_ty) else {
-                return;
-            };
-            let trait_name = ident_to_owned_stripped(&trait_seg.ident);
-            let self_name = ident_to_owned_stripped(self_ident);
-            let entry = info_by_type.entry(self_name).or_default();
-            if trait_name == "ZeroizeOnDrop" {
-                entry.has_zeroize_on_drop = true;
-            } else if trait_name == "Drop" {
-                if impl_body_calls_zeroize(imp) {
-                    entry.has_manual_drop_zeroize = true;
-                }
-            } else if trait_name == "Clone" {
-                let line = imp.impl_token.span().start().line.max(1);
-                let uses_arc_clone = impl_body_calls_arc_clone(imp);
-                entry.manual_clone_impls.push((line, uses_arc_clone));
-            }
-        }
-        _ => {}
-    });
-
-    let mut findings = Vec::new();
-    for (name, info) in info_by_type {
-        if !(info.has_zeroize_on_drop || info.has_manual_drop_zeroize) {
-            continue;
-        }
-        let mut violating_line = info.clone_line;
-        if violating_line.is_none() && !AUDITED_BLINDED_DIGEST_CLONE_TYPES.contains(&name.as_str())
-        {
-            let arc_only_fields = info.all_fields_arc_or_scalar;
-            for (line, uses_arc_clone) in &info.manual_clone_impls {
-                let is_safe_arc_wrapper = *uses_arc_clone && arc_only_fields.unwrap_or(false);
-                if !is_safe_arc_wrapper {
-                    violating_line = Some(*line);
-                    break;
-                }
-            }
-        }
-        if let Some(line) = violating_line {
-            let zeroize_desc = if info.has_zeroize_on_drop {
-                "`ZeroizeOnDrop`"
-            } else {
-                "manual `Drop` zeroization"
-            };
-            let detail = format!(
-                "non-clone-secret lint: `{name}` derives or implements `Clone` while implementing {zeroize_desc}; duplicating secret-bearing types leaks unzeroized copies — use single ownership, borrowing, or explicit `Arc` sharing"
-            );
-            findings.push(SecurityAuditFinding {
-                audit: "non_clone_secret",
-                kind: "non_clone_secret",
-                line: line.max(1),
-                item_name: name,
-                detail,
-            });
-        }
-    }
-    findings
+    crate::run_ast_pass_rules(ctx, &[&NonCloneSecretRule])
 }

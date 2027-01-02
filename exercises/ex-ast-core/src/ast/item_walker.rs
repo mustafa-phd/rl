@@ -66,6 +66,8 @@ pub struct ItemWalkContext<'a> {
     pub current_file: Option<&'a Path>,
     /// مسار الوحدات المعجمي المتداخل الحالي (`mod a { mod b { ... } }` -> `["a", "b"]`).
     pub mod_path: &'a [String],
+    /// هل العنصر مُعلَن داخل كتلة دالة (`Stmt::Item` / `Stmt::Macro`)؟
+    pub in_fn_block: bool,
 }
 
 /// يجتاز جميع العناصر في [`ParsedSource`] عبر [`crate::index::ExpandedFileIndex`]

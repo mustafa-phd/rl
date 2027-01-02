@@ -4,11 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
 use ex_ast_core::ast::cfg::CfgPolarity;
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
-};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, line_of,
     type_has_ident_matching, with_stripped_ident,
 };
 use syn::spanned::Spanned;
@@ -21,6 +19,7 @@ use super::level_hygiene_helpers::{
     is_allow_unsafe_code_attr, is_webauthn_creds_ctor_expr, path_is_webauthn_creds_args,
 };
 use super::{FindingSink, SecurityAuditFinding};
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 
 const UNBOUNDED_STD_COLLECTIONS: &[&str] = &["HashMap", "HashSet", "BTreeMap", "BTreeSet"];
 const KEYED_TTL_CTORS: &[&str] = &["try_new", "new", "with_capacity", "default"];
@@ -43,26 +42,24 @@ fn collect_use_collection_aliases(tree: &UseTree, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_collection_aliases(file: &syn::File, skip_cfg_test: bool) -> HashSet<String> {
+fn collect_collection_aliases(
+    parsed: &ex_ast_core::ast::ParsedSource,
+    skip_cfg_test: bool,
+) -> HashSet<String> {
     let mut aliases: HashSet<String> = HashSet::new();
     let mut type_defs: Vec<(String, Vec<String>)> = Vec::new();
-    let _ = walk_file_prunable(file, false, |ev, _| {
-        match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
-            AstEvent::ItemUse(u) => collect_use_collection_aliases(&u.tree, &mut aliases),
-            AstEvent::ItemType(t) => {
-                let mut idents = Vec::new();
-                let _ = type_has_ident_matching(&t.ty, &mut |tok| {
-                    idents.push(tok.to_owned());
-                    false
-                });
-                type_defs.push((ident_to_owned_stripped(&t.ident), idents));
-            }
-            _ => {}
+    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
+    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, _| match item {
+        syn::Item::Use(u) => collect_use_collection_aliases(&u.tree, &mut aliases),
+        syn::Item::Type(t) => {
+            let mut idents = Vec::new();
+            let _ = type_has_ident_matching(&t.ty, &mut |tok| {
+                idents.push(tok.to_owned());
+                false
+            });
+            type_defs.push((ident_to_owned_stripped(&t.ident), idents));
         }
-        WalkAction::Continue
+        _ => {}
     });
     let mut changed = true;
     while changed {
@@ -387,22 +384,19 @@ fn inspect_fn_hygiene(
     }
 }
 
-/// Audits Level 6 crate hygiene, Level 11 vault handle/zeroize guards, and Level 12 backpressure guards.
-#[must_use]
-pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let file = ctx.parsed.file();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let usize_consts = collect_usize_consts(file, skip_cfg_test);
-    let col_aliases = collect_collection_aliases(file, skip_cfg_test);
-    let mut findings = Vec::new();
-    let mut exempt_keyed_ttl_locs: HashSet<(usize, usize)> = HashSet::new();
-    let mut webauthn_cred_structs: HashSet<String> = HashSet::new();
-    let mut pending_struct_exempts: Vec<(String, (usize, usize))> = Vec::new();
-    let mut keyed_ttl_finding_locs: Vec<(usize, (usize, usize))> = Vec::new();
+struct LevelHygieneSession {
+    usize_consts: HashMap<String, usize>,
+    col_aliases: HashSet<String>,
+    exempt_keyed_ttl_locs: HashSet<(usize, usize)>,
+    webauthn_cred_structs: HashSet<String>,
+    pending_struct_exempts: Vec<(String, (usize, usize))>,
+    keyed_ttl_finding_locs: Vec<(usize, (usize, usize))>,
+}
 
-    {
-        let mut sink = FindingSink::new("level_hygiene", &mut findings);
-        for attr in &file.attrs {
+impl<'ast> AstPassSession<'ast> for LevelHygieneSession {
+    fn on_start(&mut self, ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        let mut sink = FindingSink::new("level_hygiene", findings);
+        for attr in &ctx.parsed.file().attrs {
             check_doc_attr_jwt_strict(attr, &mut sink);
             if is_allow_unsafe_code_attr(attr) {
                 sink.push(
@@ -413,96 +407,138 @@ pub fn audit_level_hygiene(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFi
                 );
             }
         }
+    }
 
-        let _ = walk_file_prunable(file, false, |ev, _| {
-            match ev {
-                AstEvent::Attribute(attr) => check_doc_attr_jwt_strict(attr, &mut sink),
-                AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                    return WalkAction::SkipChildren;
-                }
-                AstEvent::ItemUse(u) => use_tree_renames_keyed_ttl(&u.tree, &mut sink),
-                AstEvent::ItemStruct(st) => inspect_struct_hygiene(
-                    st,
-                    &usize_consts,
-                    &mut exempt_keyed_ttl_locs,
-                    &mut webauthn_cred_structs,
-                    &mut sink,
-                ),
-                AstEvent::ItemImpl(imp) => inspect_impl_hygiene(
-                    imp,
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let skip_cfg_test = ctx.skip_cfg_test();
+        let mut sink = FindingSink::new("level_hygiene", findings);
+        match ev {
+            AstEvent::Attribute(attr) => check_doc_attr_jwt_strict(attr, &mut sink),
+            AstEvent::ItemUse(u) => use_tree_renames_keyed_ttl(&u.tree, &mut sink),
+            AstEvent::ItemStruct(st) => inspect_struct_hygiene(
+                st,
+                &self.usize_consts,
+                &mut self.exempt_keyed_ttl_locs,
+                &mut self.webauthn_cred_structs,
+                &mut sink,
+            ),
+            AstEvent::ItemImpl(imp) => inspect_impl_hygiene(
+                imp,
+                skip_cfg_test,
+                &mut self.exempt_keyed_ttl_locs,
+                &mut self.pending_struct_exempts,
+                &mut sink,
+            ),
+            AstEvent::ItemFn(f) => inspect_fn_hygiene(
+                &f.sig,
+                &f.block,
+                &self.usize_consts,
+                skip_cfg_test,
+                &mut sink,
+            ),
+            AstEvent::ImplItemFn(f) => {
+                inspect_fn_hygiene(
+                    &f.sig,
+                    &f.block,
+                    &self.usize_consts,
                     skip_cfg_test,
-                    &mut exempt_keyed_ttl_locs,
-                    &mut pending_struct_exempts,
                     &mut sink,
-                ),
-                AstEvent::ItemFn(f) => {
-                    inspect_fn_hygiene(&f.sig, &f.block, &usize_consts, skip_cfg_test, &mut sink)
-                }
-                AstEvent::ImplItemFn(f) => {
-                    if skip_cfg_test && attrs_is_skipped_in_prod(&f.attrs) {
-                        return WalkAction::SkipChildren;
-                    }
-                    inspect_fn_hygiene(&f.sig, &f.block, &usize_consts, skip_cfg_test, &mut sink);
-                }
-                AstEvent::ItemType(t) => check_type_u8_8(&t.ty, &usize_consts, &mut sink),
-                AstEvent::ItemConst(c) => check_type_u8_8(&c.ty, &usize_consts, &mut sink),
-                AstEvent::ItemStatic(s) => check_type_u8_8(&s.ty, &usize_consts, &mut sink),
-                AstEvent::Stmt(Stmt::Local(loc)) => {
-                    if let Pat::Type(pt) = &loc.pat {
-                        check_type_u8_8(&pt.ty, &usize_consts, &mut sink);
-                    }
-                }
-                AstEvent::Expr(Expr::Struct(es)) if !es.path.is_ident("Self") => {
-                    let target_struct = es
-                        .path
-                        .segments
-                        .last()
-                        .map(|s| ident_to_owned_stripped(&s.ident));
-                    for fv in &es.fields {
-                        if let syn::Member::Named(id) = &fv.member
-                            && ident_eq_raw(id, "credentials")
-                            && let Some((explicit, loc)) = is_webauthn_creds_ctor_expr(&fv.expr)
-                        {
-                            if explicit {
-                                exempt_keyed_ttl_locs.insert(loc);
-                            } else if let Some(ref st_name) = target_struct {
-                                pending_struct_exempts.push((st_name.to_owned(), loc));
-                            }
-                        }
-                    }
-                }
-                AstEvent::Path(p) => {
-                    check_path_hygiene(p, &col_aliases, &mut sink, &mut keyed_ttl_finding_locs)
-                }
-                AstEvent::Ident(id) => {
-                    with_stripped_ident(id, |name| {
-                        if name == "worker_scratch" || name == "copy_slot_into" {
-                            sink.push(
-                                "level12_slot_pool_regression",
-                                line_of(id.span()),
-                                name,
-                                name,
-                            );
-                        }
-                    });
-                }
-                _ => {}
+                );
             }
-            WalkAction::Continue
-        });
+            AstEvent::ItemType(t) => check_type_u8_8(&t.ty, &self.usize_consts, &mut sink),
+            AstEvent::ItemConst(c) => check_type_u8_8(&c.ty, &self.usize_consts, &mut sink),
+            AstEvent::ItemStatic(s) => check_type_u8_8(&s.ty, &self.usize_consts, &mut sink),
+            AstEvent::Stmt(Stmt::Local(loc)) => {
+                if let Pat::Type(pt) = &loc.pat {
+                    check_type_u8_8(&pt.ty, &self.usize_consts, &mut sink);
+                }
+            }
+            AstEvent::Expr(Expr::Struct(es)) if !es.path.is_ident("Self") => {
+                let target_struct = es
+                    .path
+                    .segments
+                    .last()
+                    .map(|s| ident_to_owned_stripped(&s.ident));
+                for fv in &es.fields {
+                    if let syn::Member::Named(id) = &fv.member
+                        && ident_eq_raw(id, "credentials")
+                        && let Some((explicit, loc)) = is_webauthn_creds_ctor_expr(&fv.expr)
+                    {
+                        if explicit {
+                            self.exempt_keyed_ttl_locs.insert(loc);
+                        } else if let Some(ref st_name) = target_struct {
+                            self.pending_struct_exempts.push((st_name.to_owned(), loc));
+                        }
+                    }
+                }
+            }
+            AstEvent::Path(p) => check_path_hygiene(
+                p,
+                &self.col_aliases,
+                &mut sink,
+                &mut self.keyed_ttl_finding_locs,
+            ),
+            AstEvent::Ident(id) => {
+                with_stripped_ident(id, |name| {
+                    if name == "worker_scratch" || name == "copy_slot_into" {
+                        sink.push(
+                            "level12_slot_pool_regression",
+                            line_of(id.span()),
+                            name,
+                            name,
+                        );
+                    }
+                });
+            }
+            _ => {}
+        }
     }
 
-    for (struct_name, loc) in pending_struct_exempts {
-        if webauthn_cred_structs.contains(&struct_name) {
-            exempt_keyed_ttl_locs.insert(loc);
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        for (struct_name, loc) in std::mem::take(&mut self.pending_struct_exempts) {
+            if self.webauthn_cred_structs.contains(&struct_name) {
+                self.exempt_keyed_ttl_locs.insert(loc);
+            }
+        }
+        for (idx, loc) in std::mem::take(&mut self.keyed_ttl_finding_locs) {
+            if self.exempt_keyed_ttl_locs.contains(&loc) {
+                findings[idx].detail = "webauthn_creds_exempt".to_owned();
+            }
         }
     }
-    for (idx, loc) in keyed_ttl_finding_locs {
-        if exempt_keyed_ttl_locs.contains(&loc) {
-            findings[idx].detail = "webauthn_creds_exempt".to_owned();
-        }
+}
+
+/// قاعدة [`AstPassRule`] لنظافة المستويات 6 و11 و12.
+pub struct LevelHygieneRule;
+
+impl AstPassRule for LevelHygieneRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
     }
-    findings
+
+    fn new_session<'ast>(&self, ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        let file = ctx.parsed.file();
+        let skip_cfg_test = ctx.skip_cfg_test();
+        Box::new(LevelHygieneSession {
+            usize_consts: collect_usize_consts(file, skip_cfg_test),
+            col_aliases: collect_collection_aliases(ctx.parsed, skip_cfg_test),
+            exempt_keyed_ttl_locs: HashSet::new(),
+            webauthn_cred_structs: HashSet::new(),
+            pending_struct_exempts: Vec::new(),
+            keyed_ttl_finding_locs: Vec::new(),
+        })
+    }
+}
+
+/// Audits Level 6 crate hygiene, Level 11 vault handle/zeroize guards, and Level 12 backpressure guards.
+#[must_use]
+pub fn audit_level_hygiene(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&LevelHygieneRule])
 }
 
 fn check_path_hygiene(

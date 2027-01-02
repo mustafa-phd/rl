@@ -308,16 +308,16 @@ fn check_fn_stack_buf_zeroize(
     }
 }
 
-/// 5) فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
-#[must_use]
-pub fn audit_stack_buf_zeroize(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+fn check_stack_buf_zeroize_item(
+    item: &Item,
+    _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
     let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
+    match item {
         Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
-            check_fn_stack_buf_zeroize(parsed, &func.sig, &func.block, false, None, &mut findings);
+            check_fn_stack_buf_zeroize(parsed, &func.sig, &func.block, false, None, findings);
         }
         Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
             let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
@@ -338,7 +338,7 @@ pub fn audit_stack_buf_zeroize(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                         &m.block,
                         in_drop,
                         self_ty_name.as_deref(),
-                        &mut findings,
+                        findings,
                     );
                 }
             }
@@ -349,11 +349,23 @@ pub fn audit_stack_buf_zeroize(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
                     && !is_skipped_prod_attrs(&m.attrs)
                     && let Some(block) = &m.default
                 {
-                    check_fn_stack_buf_zeroize(parsed, &m.sig, block, false, None, &mut findings);
+                    check_fn_stack_buf_zeroize(parsed, &m.sig, block, false, None, findings);
                 }
             }
         }
         _ => {}
-    });
-    findings
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لتصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`).
+pub const STACK_BUF_ZEROIZE_RULE: crate::ExpandedItemPassRule = crate::ExpandedItemPassRule {
+    on_item: check_stack_buf_zeroize_item,
+    skip_fn_blocks: false,
+    crate_context: crate::AstPassCrateContext::None,
+};
+
+/// 5) فحص تصفير المخازن المؤقتة على المكدس (`stack_buf_zeroize`) عبر محرّك التلويث غير المتطاير.
+#[must_use]
+pub fn audit_stack_buf_zeroize(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&STACK_BUF_ZEROIZE_RULE])
 }

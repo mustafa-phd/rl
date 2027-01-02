@@ -295,49 +295,13 @@ fn scan_ttl_try_new_in_expr(
                 bindings.push((ident.to_string(), src));
             }
         }
-        Expr::Paren(syn::ExprParen { expr, .. })
-        | Expr::Group(syn::ExprGroup { expr, .. })
-        | Expr::Reference(syn::ExprReference { expr, .. })
-        | Expr::Unary(syn::ExprUnary { expr, .. })
-        | Expr::Try(syn::ExprTry { expr, .. })
-        | Expr::Cast(syn::ExprCast { expr, .. })
-        | Expr::Let(syn::ExprLet { expr, .. }) => {
-            scan_ttl_try_new_in_expr(expr, bindings, findings);
-        }
-        Expr::Await(syn::ExprAwait { base, .. }) | Expr::Field(syn::ExprField { base, .. }) => {
-            scan_ttl_try_new_in_expr(base, bindings, findings);
-        }
-        Expr::Binary(syn::ExprBinary { left, right, .. }) => {
-            scan_ttl_try_new_in_expr(left, bindings, findings);
-            scan_ttl_try_new_in_expr(right, bindings, findings);
-        }
-        Expr::Index(syn::ExprIndex { expr, index, .. }) => {
-            scan_ttl_try_new_in_expr(expr, bindings, findings);
-            scan_ttl_try_new_in_expr(index, bindings, findings);
-        }
-        Expr::Tuple(syn::ExprTuple { elems, .. }) | Expr::Array(syn::ExprArray { elems, .. }) => {
-            for elem in elems {
-                scan_ttl_try_new_in_expr(elem, bindings, findings);
-            }
-        }
-        Expr::Struct(e) => {
-            for f in &e.fields {
-                scan_ttl_try_new_in_expr(&f.expr, bindings, findings);
-            }
-            if let Some(rest) = &e.rest {
-                scan_ttl_try_new_in_expr(rest, bindings, findings);
-            }
-        }
-        Expr::Return(syn::ExprReturn {
-            expr: Some(val), ..
-        })
-        | Expr::Break(syn::ExprBreak {
-            expr: Some(val), ..
-        }) => {
-            scan_ttl_try_new_in_expr(val, bindings, findings);
-        }
         Expr::Macro(em) => scan_ttl_try_new_in_macro(&em.mac, bindings, findings),
-        _ => {}
+        _ => {
+            let _ = ex_ast_core::ast::walk_expr_children(expr, &mut |child| {
+                scan_ttl_try_new_in_expr(child, bindings, findings);
+                std::ops::ControlFlow::Continue(())
+            });
+        }
     }
 }
 

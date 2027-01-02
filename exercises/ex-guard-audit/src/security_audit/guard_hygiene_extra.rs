@@ -114,7 +114,7 @@ pub(super) fn scan_macro_tokens_single_pass(
     raw_auth_header: &mut Option<(String, usize)>,
     sink: &mut FindingSink<'_>,
 ) {
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+    let _ = ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
         scan_parse_stream_single_pass(input, seen_redacted, raw_auth_header, sink)
     });
 }
@@ -182,7 +182,7 @@ fn macro_matches_next_ch_quote(mac: &syn::Macro) -> bool {
     }
     let mut seen_next_ch = false;
     let mut seen_quote = false;
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
+    let _ = ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
         while !input.is_empty() {
             let tt: TokenTree = input.parse()?;
             match tt {

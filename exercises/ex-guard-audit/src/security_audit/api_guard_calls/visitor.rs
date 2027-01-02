@@ -101,7 +101,7 @@ impl GuardCallCollector {
                     });
                     Ok((expr, pat))
                 };
-                if let Ok((expr, pat)) = mac.parse_body_with(parser) {
+                if let Ok((expr, pat)) = ex_ast_core::ast::parse_macro_body_with(mac, parser) {
                     let flip = pat_is_err_variant(&pat) || pat_is_bool_lit(&pat) == Some(false);
                     let next_ctx = VisitCtx {
                         asserted: ctx.asserted,
@@ -112,9 +112,7 @@ impl GuardCallCollector {
                 }
                 return;
             }
-            let Ok(args) = mac.parse_body_with(
-                syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-            ) else {
+            let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(mac) else {
                 return;
             };
             let is_assert = matches!(mname, "assert" | "debug_assert");

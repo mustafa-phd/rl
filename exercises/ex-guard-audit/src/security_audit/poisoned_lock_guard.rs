@@ -7,7 +7,6 @@ use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_block_prunable, walk_expr_prod_prunable,
     walk_expr_prunable,
 };
-use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped};
 use syn::spanned::Spanned;
 use syn::{
@@ -15,6 +14,8 @@ use syn::{
 };
 
 use super::SecurityAuditFinding;
+#[cfg(feature = "cli")]
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, run_ast_pass_rules};
 
 const LOCK_ACQUIRE_METHODS: &[&str] = &[
     "lock",
@@ -121,23 +122,18 @@ struct PoisonedLockCollector {
 }
 
 impl PoisonedLockCollector {
-    fn push(&mut self, line: usize, kind: &'static str, item_name: &str, detail: String) {
+    fn record(&mut self, line: usize, kind: &'static str, item_name: &str, detail: String) {
         let line = line.max(1);
         if self.seen.insert((line, kind)) {
-            self.findings.push(SecurityAuditFinding {
-                audit: "poisoned_lock_guard",
-                kind,
-                line,
-                item_name: item_name.to_owned(),
-                detail,
-            });
+            super::FindingSink::new("poisoned_lock_guard", &mut self.findings)
+                .push(kind, line, item_name, detail);
         }
     }
 
     fn check_expr_path(&mut self, node: &ExprPath) {
         if node.qself.is_none() && is_poison_error_into_inner_path(&node.path) {
             let line = node.span().start().line;
-            self.push(
+            self.record(
                 line,
                 "poison_error_into_inner",
                 "PoisonError::into_inner",
@@ -154,7 +150,7 @@ impl PoisonedLockCollector {
             && closure_calls_into_inner_on_param(first_arg)
         {
             let line = node.method.span().start().line;
-            self.push(
+            self.record(
                 line,
                 "poison_closure_into_inner",
                 &method,
@@ -172,7 +168,7 @@ impl PoisonedLockCollector {
                     && expr_calls_into_inner_on_ident(&arm.body, &binding)
                 {
                     let line = arm.pat.span().start().line;
-                    self.push(
+                    self.record(
                         line,
                         "poison_match_into_inner",
                         "match",
@@ -212,27 +208,15 @@ impl PoisonedLockCollector {
             let _ = walk_expr_prunable(expr, true, |ev, _| self.inspect_event(ev));
         }
     }
-}
-
-/// يدقّق شجرة AST لرصد استدعاءات `PoisonError::into_inner` أو ابتلاع تسمّم الأقفال عبر `.unwrap_or_else` / `match`.
-#[must_use]
-pub fn audit_poisoned_lock_guard(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let mut collector = PoisonedLockCollector {
-        findings: Vec::new(),
-        seen: BTreeSet::new(),
-    };
-    let skip_cfg_test = ctx.skip_cfg_test();
-    walk_expanded_items(
-        ctx.parsed,
-        ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
-        &mut |item, _| match item {
-            Item::Fn(func) => collector.inspect_block(&func.block, skip_cfg_test),
+    fn inspect_item(&mut self, item: &Item, skip_cfg_test: bool) {
+        match item {
+            Item::Fn(func) => self.inspect_block(&func.block, skip_cfg_test),
             Item::Impl(imp) => {
                 for impl_item in &imp.items {
                     if let ImplItem::Fn(method) = impl_item {
-                        collector.inspect_block(&method.block, skip_cfg_test);
+                        self.inspect_block(&method.block, skip_cfg_test);
                     } else if let ImplItem::Const(c) = impl_item {
-                        collector.inspect_expr(&c.expr, skip_cfg_test);
+                        self.inspect_expr(&c.expr, skip_cfg_test);
                     }
                 }
             }
@@ -241,18 +225,78 @@ pub fn audit_poisoned_lock_guard(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
                     if let TraitItem::Fn(method) = trait_item
                         && let Some(block) = &method.default
                     {
-                        collector.inspect_block(block, skip_cfg_test);
+                        self.inspect_block(block, skip_cfg_test);
                     } else if let TraitItem::Const(c) = trait_item
                         && let Some((_, expr)) = &c.default
                     {
-                        collector.inspect_expr(expr, skip_cfg_test);
+                        self.inspect_expr(expr, skip_cfg_test);
                     }
                 }
             }
-            Item::Const(c) => collector.inspect_expr(&c.expr, skip_cfg_test),
-            Item::Static(s) => collector.inspect_expr(&s.expr, skip_cfg_test),
+            Item::Const(c) => self.inspect_expr(&c.expr, skip_cfg_test),
+            Item::Static(s) => self.inspect_expr(&s.expr, skip_cfg_test),
             _ => {}
-        },
-    );
-    collector.findings
+        }
+    }
+}
+
+/// قاعدة تمرير AST موحّدة لمنع ابتلاع تسمّم الأقفال (`PoisonError::into_inner`).
+#[cfg(feature = "cli")]
+pub struct PoisonedLockGuardRule;
+
+#[cfg(feature = "cli")]
+impl<'ast> AstPassSession<'ast> for PoisonedLockCollector {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        ctx: &crate::AuditContext<'ast>,
+        _out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        self.inspect_item(item, ctx.skip_cfg_test());
+    }
+
+    fn on_finish(&mut self, _ctx: &crate::AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        out.append(&mut self.findings);
+    }
+}
+
+#[cfg(feature = "cli")]
+impl AstPassRule for PoisonedLockGuardRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        _ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(PoisonedLockCollector {
+            findings: Vec::new(),
+            seen: BTreeSet::new(),
+        })
+    }
+}
+
+/// يدقّق شجرة AST لرصد استدعاءات `PoisonError::into_inner` أو ابتلاع تسمّم الأقفال عبر `.unwrap_or_else` / `match`.
+#[must_use]
+pub fn audit_poisoned_lock_guard(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    #[cfg(feature = "cli")]
+    {
+        run_ast_pass_rules(ctx, &[&PoisonedLockGuardRule])
+    }
+    #[cfg(not(feature = "cli"))]
+    {
+        let mut collector = PoisonedLockCollector {
+            findings: Vec::new(),
+            seen: BTreeSet::new(),
+        };
+        let skip_cfg_test = ctx.skip_cfg_test();
+        ex_ast_core::ast::walk_expanded_items(
+            ctx.parsed,
+            ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test),
+            &mut |item, _| collector.inspect_item(item, skip_cfg_test),
+        );
+        collector.findings
+    }
 }

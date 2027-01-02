@@ -543,51 +543,56 @@ fn named_struct_is_exempt_from_newtype_privacy(st: &syn::ItemStruct, field: &syn
     false
 }
 
-/// يرفض البنى العامة أحادية الحقل الدلالي (Newtype — سواءً كانت صفّية أو مسمّاة أو مرفقة بحقول علامة
-/// صفرية الحجم مثل `PhantomData`) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
+fn check_newtype_privacy_item(
+    item: &Item,
+    walk_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    _ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let Item::Struct(st) = item else { return };
+    if matches!(st.vis, Visibility::Inherited) {
+        return;
+    }
+    let (is_named, kind_label, fields): (bool, &str, Vec<&syn::Field>) = match &st.fields {
+        Fields::Unnamed(unnamed) => (false, "tuple", unnamed.unnamed.iter().collect()),
+        Fields::Named(named) => (true, "named", named.named.iter().collect()),
+        Fields::Unit => return,
+    };
+    let mut non_zst = fields
+        .into_iter()
+        .filter(|f| !type_is_zst_marker(&f.ty, walk_ctx.aliases));
+    let Some(only_field) = non_zst.next() else {
+        return;
+    };
+    if non_zst.next().is_some()
+        || (is_named && named_struct_is_exempt_from_newtype_privacy(st, only_field))
+        || matches!(only_field.vis, Visibility::Inherited)
+    {
+        return;
+    }
+    let name = ident_to_owned_stripped(&st.ident);
+    let detail = format!(
+        "newtype-privacy lint: public single-field {kind_label} struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
+    );
+    findings.push(SecurityAuditFinding {
+        audit: "newtype_privacy",
+        kind: "public_newtype_field",
+        line: st.ident.span().start().line,
+        item_name: name,
+        detail,
+    });
+}
+
+/// قاعدة تمرير AST موحّدة لرفض البنى العامة أحادية الحقل التي تكشف حقلها الداخلي.
+pub const NEWTYPE_PRIVACY_RULE: crate::audit_context::ExpandedItemPassRule =
+    crate::audit_context::ExpandedItemPassRule {
+        on_item: check_newtype_privacy_item,
+        skip_fn_blocks: false,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };
+
+/// يرفض البنى العامة أحادية الحقل الدلالي التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
 #[must_use]
 pub fn audit_newtype_privacy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let opts = ex_ast_core::ast::ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    ex_ast_core::ast::walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
-        let Item::Struct(st) = item else {
-            return;
-        };
-        if matches!(st.vis, Visibility::Inherited) {
-            return;
-        }
-        let (is_named, kind_label, fields): (bool, &str, Vec<&syn::Field>) = match &st.fields {
-            Fields::Unnamed(unnamed) => (false, "tuple", unnamed.unnamed.iter().collect()),
-            Fields::Named(named) => (true, "named", named.named.iter().collect()),
-            Fields::Unit => return,
-        };
-        let mut non_zst = fields
-            .into_iter()
-            .filter(|f| !type_is_zst_marker(&f.ty, walk_ctx.aliases));
-        let Some(only_field) = non_zst.next() else {
-            return;
-        };
-        if non_zst.next().is_some() {
-            return;
-        }
-        if is_named && named_struct_is_exempt_from_newtype_privacy(st, only_field) {
-            return;
-        }
-        if !matches!(only_field.vis, Visibility::Inherited) {
-            let name = ident_to_owned_stripped(&st.ident);
-            let detail = format!(
-                "newtype-privacy lint: public single-field {kind_label} struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
-            );
-            findings.push(SecurityAuditFinding {
-                audit: "newtype_privacy",
-                kind: "public_newtype_field",
-                line: st.ident.span().start().line,
-                item_name: name,
-                detail,
-            });
-        }
-    });
-    findings
+    crate::audit_context::run_ast_pass_rules(ctx, &[&NEWTYPE_PRIVACY_RULE])
 }

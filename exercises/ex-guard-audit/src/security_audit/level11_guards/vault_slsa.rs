@@ -2,6 +2,8 @@
 
 #[path = "slsa_gate.rs"]
 mod slsa_gate;
+#[cfg(feature = "cli")]
+pub use slsa_gate::LEVEL11_SLSA_GATE_RULE;
 pub use slsa_gate::audit_level11_slsa_gate;
 
 use std::collections::HashSet;
@@ -363,3 +365,11 @@ pub fn audit_level11_vault_xor(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAud
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص تسريب مفاتيح الخزائن/HSM عبر XOR/rotate.
+#[cfg(feature = "cli")]
+pub const LEVEL11_VAULT_XOR_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_level11_vault_xor,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

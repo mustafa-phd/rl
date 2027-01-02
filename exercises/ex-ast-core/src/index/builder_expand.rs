@@ -19,7 +19,7 @@ use crate::ast::item_walker_helpers::{
 };
 use crate::ast::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroWalkOptions, is_non_executing_builtin_macro,
-    parse_macro_rules_arms_from_stream, walk_macro_tokens_from_depth, walk_macro_tokens_owned,
+    walk_macro_tokens_from_depth, walk_macro_tokens_owned,
 };
 use crate::shared::{ident_to_owned_stripped, with_stripped_ident};
 
@@ -180,7 +180,7 @@ impl IndexBuilder<'_> {
             if mac.tokens.is_empty() {
                 return;
             }
-            let Ok(arms) = mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
+            let Ok(arms) = crate::ast::macros::parse_macro_rules_arms(mac) else {
                 return;
             };
             for arm in arms {

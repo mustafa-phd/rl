@@ -324,6 +324,7 @@ impl ExpandedFileIndex {
                 sealed_mod_kind: entry.sealed_mod_kind,
                 current_file: entry.file_idx.map(|i| self.files[i].as_path()),
                 mod_path: self.mod_arena.path_of(entry.mod_id),
+                in_fn_block: entry.in_fn_block,
             };
             visitor(item, &ctx);
         }

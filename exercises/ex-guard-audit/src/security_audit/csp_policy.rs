@@ -5,14 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{ident_to_owned_stripped, unwrap_expr_parens_groups};
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     BinOp, Block, Expr, ExprBinary, ExprLit, ExprMacro, ExprMethodCall, ImplItem, Item, Lit, Local,
-    StmtMacro, Token, TraitItem,
+    StmtMacro, TraitItem,
 };
 
 use super::{FindingSink, SecurityAuditFinding, contains_ascii_case_insensitive};
@@ -194,7 +192,7 @@ impl CspBlockVisitor<'_> {
             .last()
             .map(|s| ident_to_owned_stripped(&s.ident));
         if let Some(name) = mac_name.as_deref()
-            && let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+            && let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(mac)
         {
             match name {
                 "format" => {
@@ -409,79 +407,115 @@ fn audit_csp_in_expr(item_name: &str, expr: &Expr, findings: &mut Vec<SecurityAu
     visit::visit_expr(&mut visitor, expr);
 }
 
+#[derive(Default)]
+struct CspPolicySession {
+    findings: Vec<SecurityAuditFinding>,
+}
+
+impl<'ast> crate::AstPassSession<'ast> for CspPolicySession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        ctx: &crate::AuditContext<'ast>,
+        _out: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let findings = &mut self.findings;
+        match item {
+            Item::Fn(f) => {
+                let name = ident_to_owned_stripped(&f.sig.ident);
+                audit_csp_in_block(&name, &f.sig, &f.block, findings);
+            }
+            Item::Const(c) => {
+                let name = ident_to_owned_stripped(&c.ident);
+                audit_csp_in_expr(&name, &c.expr, findings);
+            }
+            Item::Static(s) => {
+                let name = ident_to_owned_stripped(&s.ident);
+                audit_csp_in_expr(&name, &s.expr, findings);
+            }
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    match ii {
+                        ImplItem::Fn(m)
+                            if !(ctx.skip_cfg_test()
+                                && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
+                        {
+                            let name = ident_to_owned_stripped(&m.sig.ident);
+                            audit_csp_in_block(&name, &m.sig, &m.block, findings);
+                        }
+                        ImplItem::Const(c)
+                            if !(ctx.skip_cfg_test()
+                                && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
+                        {
+                            let name = ident_to_owned_stripped(&c.ident);
+                            audit_csp_in_expr(&name, &c.expr, findings);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    match ti {
+                        TraitItem::Fn(m)
+                            if !(ctx.skip_cfg_test()
+                                && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
+                        {
+                            if let Some(default_block) = &m.default {
+                                let name = ident_to_owned_stripped(&m.sig.ident);
+                                audit_csp_in_block(&name, &m.sig, default_block, findings);
+                            }
+                        }
+                        TraitItem::Const(c)
+                            if !(ctx.skip_cfg_test()
+                                && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
+                        {
+                            if let Some((_, default_expr)) = &c.default {
+                                let name = ident_to_owned_stripped(&c.ident);
+                                audit_csp_in_expr(&name, default_expr, findings);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_finish(&mut self, _ctx: &crate::AuditContext<'ast>, out: &mut Vec<SecurityAuditFinding>) {
+        self.findings.sort_by(|a, b| {
+            a.line
+                .cmp(&b.line)
+                .then_with(|| a.kind.cmp(b.kind))
+                .then_with(|| a.item_name.cmp(&b.item_name))
+        });
+        self.findings
+            .dedup_by(|a, b| a.line == b.line && a.kind == b.kind && a.item_name == b.item_name);
+        out.append(&mut self.findings);
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لسياسة أمان المحتوى (`Content-Security-Policy`).
+pub struct CspPolicyRule;
+
+impl crate::AstPassRule for CspPolicyRule {
+    fn pass_kind(&self) -> crate::AstPassKind {
+        crate::AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        _ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn crate::AstPassSession<'ast> + 'ast> {
+        Box::new(CspPolicySession::default())
+    }
+}
+
 /// يدقّق ترويسات `Content-Security-Policy` ضد حقن التوجيهات والرموز المؤقتة (`nonce`) غير
 /// المتحقّق منها أو الثابتة والتوجيهات غير الآمنة (`'unsafe-inline'` / `'unsafe-eval'`).
 #[must_use]
 pub fn audit_csp_policy(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(ctx.skip_cfg_test());
-    let mut findings = Vec::new();
-    walk_expanded_items(ctx.parsed, opts, &mut |item, _| match item {
-        Item::Fn(f) => {
-            let name = ident_to_owned_stripped(&f.sig.ident);
-            audit_csp_in_block(&name, &f.sig, &f.block, &mut findings);
-        }
-        Item::Const(c) => {
-            let name = ident_to_owned_stripped(&c.ident);
-            audit_csp_in_expr(&name, &c.expr, &mut findings);
-        }
-        Item::Static(s) => {
-            let name = ident_to_owned_stripped(&s.ident);
-            audit_csp_in_expr(&name, &s.expr, &mut findings);
-        }
-        Item::Impl(imp) => {
-            for ii in &imp.items {
-                match ii {
-                    ImplItem::Fn(m)
-                        if !(ctx.skip_cfg_test()
-                            && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
-                    {
-                        let name = ident_to_owned_stripped(&m.sig.ident);
-                        audit_csp_in_block(&name, &m.sig, &m.block, &mut findings);
-                    }
-                    ImplItem::Const(c)
-                        if !(ctx.skip_cfg_test()
-                            && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
-                    {
-                        let name = ident_to_owned_stripped(&c.ident);
-                        audit_csp_in_expr(&name, &c.expr, &mut findings);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Item::Trait(tr) => {
-            for ti in &tr.items {
-                match ti {
-                    TraitItem::Fn(m)
-                        if !(ctx.skip_cfg_test()
-                            && ex_ast_core::ast::attrs_is_test_only(&m.attrs)) =>
-                    {
-                        if let Some(default_block) = &m.default {
-                            let name = ident_to_owned_stripped(&m.sig.ident);
-                            audit_csp_in_block(&name, &m.sig, default_block, &mut findings);
-                        }
-                    }
-                    TraitItem::Const(c)
-                        if !(ctx.skip_cfg_test()
-                            && ex_ast_core::ast::attrs_is_test_only(&c.attrs)) =>
-                    {
-                        if let Some((_, default_expr)) = &c.default {
-                            let name = ident_to_owned_stripped(&c.ident);
-                            audit_csp_in_expr(&name, default_expr, &mut findings);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        _ => {}
-    });
-    findings.sort_by(|a, b| {
-        a.line
-            .cmp(&b.line)
-            .then_with(|| a.kind.cmp(b.kind))
-            .then_with(|| a.item_name.cmp(&b.item_name))
-    });
-    findings.dedup_by(|a, b| a.line == b.line && a.kind == b.kind && a.item_name == b.item_name);
-    findings
+    crate::run_ast_pass_rules(ctx, &[&CspPolicyRule])
 }

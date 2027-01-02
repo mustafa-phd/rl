@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::ident_to_owned_stripped;
-use syn::{Block, Expr, GenericArgument, ImplItem, Item, PathArguments, Stmt, Type};
+use syn::{Block, Expr, GenericArgument, ImplItem, Item, PathArguments, Type};
 
 use super::match_collection_type;
 use crate::security_audit::SecurityAuditFinding;
@@ -137,9 +137,11 @@ fn extract_self_field_root(expr: &Expr) -> Option<String> {
     }
 }
 
-fn scan_expr_vec_appends(expr: &Expr, out: &mut HashSet<String>) {
-    match expr {
-        Expr::MethodCall(mc) => {
+fn scan_block_vec_appends(block: &Block, out: &mut HashSet<String>) {
+    use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+    let _ = walk_block_prunable(block, false, |ev, _| match ev {
+        AstEvent::Item(_) => WalkAction::SkipChildren,
+        AstEvent::Expr(Expr::MethodCall(mc)) => {
             let method = ident_to_owned_stripped(&mc.method);
             if matches!(
                 method.as_str(),
@@ -148,69 +150,10 @@ fn scan_expr_vec_appends(expr: &Expr, out: &mut HashSet<String>) {
             {
                 out.insert(field_name);
             }
-            scan_expr_vec_appends(&mc.receiver, out);
-            for arg in &mc.args {
-                scan_expr_vec_appends(arg, out);
-            }
+            WalkAction::Continue
         }
-        Expr::Block(eb) => scan_block_vec_appends(&eb.block, out),
-        Expr::If(ei) => {
-            scan_expr_vec_appends(&ei.cond, out);
-            scan_block_vec_appends(&ei.then_branch, out);
-            if let Some((_, else_e)) = &ei.else_branch {
-                scan_expr_vec_appends(else_e, out);
-            }
-        }
-        Expr::Match(em) => {
-            scan_expr_vec_appends(&em.expr, out);
-            for arm in &em.arms {
-                scan_expr_vec_appends(&arm.body, out);
-            }
-        }
-        Expr::ForLoop(ef) => {
-            scan_expr_vec_appends(&ef.expr, out);
-            scan_block_vec_appends(&ef.body, out);
-        }
-        Expr::While(ew) => {
-            scan_expr_vec_appends(&ew.cond, out);
-            scan_block_vec_appends(&ew.body, out);
-        }
-        Expr::Loop(el) => scan_block_vec_appends(&el.body, out),
-        Expr::Closure(ec) => scan_expr_vec_appends(&ec.body, out),
-        Expr::Async(ea) => scan_block_vec_appends(&ea.block, out),
-        Expr::Call(ec) => {
-            scan_expr_vec_appends(&ec.func, out);
-            for arg in &ec.args {
-                scan_expr_vec_appends(arg, out);
-            }
-        }
-        Expr::Try(et) => scan_expr_vec_appends(&et.expr, out),
-        Expr::Paren(ep) => scan_expr_vec_appends(&ep.expr, out),
-        Expr::Group(eg) => scan_expr_vec_appends(&eg.expr, out),
-        Expr::Return(er) => {
-            if let Some(e) = &er.expr {
-                scan_expr_vec_appends(e, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn scan_block_vec_appends(block: &Block, out: &mut HashSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    scan_expr_vec_appends(&init.expr, out);
-                    if let Some((_, div)) = &init.diverge {
-                        scan_expr_vec_appends(div, out);
-                    }
-                }
-            }
-            Stmt::Expr(expr, _) => scan_expr_vec_appends(expr, out),
-            Stmt::Item(_) | Stmt::Macro(_) => {}
-        }
-    }
+        _ => WalkAction::Continue,
+    });
 }
 
 #[derive(Default)]

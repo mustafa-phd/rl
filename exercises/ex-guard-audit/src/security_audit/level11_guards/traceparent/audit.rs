@@ -109,3 +109,11 @@ pub fn audit_level11_traceparent(ctx: &crate::AuditContext<'_>) -> Vec<SecurityA
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص مواصفة W3C `traceparent`.
+#[cfg(feature = "cli")]
+pub const LEVEL11_TRACEPARENT_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_level11_traceparent,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

@@ -17,8 +17,7 @@ use syn::visit::{self, Visit};
 
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroRuleArm, MacroTokenItem, MacroWalkOptions,
-    is_non_executing_builtin_macro, parse_macro_rules_arms_from_stream, walk_macro_tokens,
-    walk_macro_tokens_owned,
+    is_non_executing_builtin_macro, walk_macro_tokens, walk_macro_tokens_owned,
 };
 
 struct IndexedMacroArm {
@@ -197,7 +196,7 @@ impl MacroIndex {
         let Some(ident) = &im.ident else {
             return;
         };
-        let Ok(arms) = im.mac.parse_body_with(parse_macro_rules_arms_from_stream) else {
+        let Ok(arms) = super::macros::parse_macro_rules_arms(&im.mac) else {
             return;
         };
         let indexed = arms.into_iter().map(|arm: MacroRuleArm| IndexedMacroArm {

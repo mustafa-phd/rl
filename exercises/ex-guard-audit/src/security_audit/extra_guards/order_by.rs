@@ -7,10 +7,10 @@ pub(super) use ex_ast_core::index::collect_full_path_use_aliases;
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::{ScopedAstWalker, collect_pat_idents};
+use ex_ast_core::ast::ScopedAstWalker;
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, ident_to_owned_stripped, item_attrs,
-    line_of, unwrap_expr, with_stripped_ident,
+    attrs_is_skipped_in_prod, ident_eq_raw, ident_in_raw, item_attrs, line_of, unwrap_expr,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{BinOp, Block, Expr, ImplItem, Item, Stmt, TraitItem};
@@ -45,14 +45,9 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
         }) => contains_order_by_ws(&ls.value()),
         Expr::Macro(em) if macro_is_concat(&em.mac) => {
             let mut joined = String::new();
-            let _ = em
-                .mac
-                .parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                    input.step(|cursor| {
-                        collect_concat_literals_cursor(*cursor, &mut joined);
-                        Ok(((), syn::buffer::Cursor::empty()))
-                    })
-                });
+            let _ = ex_ast_core::ast::with_macro_cursor(&em.mac, |cursor| {
+                collect_concat_literals_cursor(cursor, &mut joined);
+            });
             contains_order_by_ws(&joined)
         }
         Expr::MethodCall(mc) => {
@@ -68,38 +63,7 @@ fn expr_contains_order_by_literal(expr: &Expr) -> bool {
     }
 }
 
-#[derive(Default)]
-struct ScopedNameSet {
-    frames: Vec<HashSet<String>>,
-}
-
-impl ScopedNameSet {
-    fn enter(&mut self) {
-        self.frames.push(HashSet::new());
-    }
-
-    fn leave(&mut self) {
-        self.frames.pop();
-    }
-
-    fn insert(&mut self, name: String) {
-        if let Some(frame) = self.frames.last_mut() {
-            frame.insert(name);
-        }
-    }
-
-    fn insert_pat(&mut self, pat: &syn::Pat) {
-        let mut names = Vec::new();
-        collect_pat_idents(pat, &mut names);
-        if let Some(frame) = self.frames.last_mut() {
-            frame.extend(names);
-        }
-    }
-
-    fn contains(&self, name: &str) -> bool {
-        self.frames.iter().rev().any(|f| f.contains(name))
-    }
-}
+type ScopedNameSet = ex_ast_core::ast::LexicalScopeStack<()>;
 
 fn expr_is_order_by_source(expr: &Expr, order_by_vars: &ScopedNameSet) -> bool {
     if expr_contains_order_by_literal(expr) {
@@ -109,7 +73,7 @@ fn expr_is_order_by_source(expr: &Expr, order_by_vars: &ScopedNameSet) -> bool {
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
-            .is_some_and(|id| with_stripped_ident(id, |name| order_by_vars.contains(name))),
+            .is_some_and(|id| order_by_vars.contains_ident(id)),
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             expr_is_order_by_source(&eb.left, order_by_vars)
         }
@@ -122,7 +86,7 @@ fn expr_is_order_by_source(expr: &Expr, order_by_vars: &ScopedNameSet) -> bool {
 
 fn collect_cond_let_idents(expr: &Expr, out: &mut ScopedNameSet) {
     match unwrap_expr(expr) {
-        Expr::Let(el) => out.insert_pat(&el.pat),
+        Expr::Let(el) => out.bind_pat(&el.pat, ()),
         Expr::Binary(eb) if matches!(eb.op, BinOp::And(_)) => {
             collect_cond_let_idents(&eb.left, out);
             collect_cond_let_idents(&eb.right, out);
@@ -135,9 +99,9 @@ fn mark_var_if_ident(expr: &Expr, order_by_vars: &mut ScopedNameSet) {
     if let Expr::Path(ep) = unwrap_expr(expr)
         && ep.qself.is_none()
         && let Some(id) = ep.path.get_ident()
-        && !with_stripped_ident(id, |name| order_by_vars.contains(name))
+        && !order_by_vars.contains_ident(id)
     {
-        order_by_vars.insert(ident_to_owned_stripped(id));
+        order_by_vars.bind_ident(id, ());
     }
 }
 
@@ -174,9 +138,9 @@ impl OrderByConcatCtx<'_> {
             Expr::Path(ep) if ep.qself.is_none() => {
                 if let Some(id) = ep.path.get_ident() {
                     with_stripped_ident(id, |name| {
-                        !self.local_bindings.contains(name)
+                        !self.local_bindings.contains_str(name)
                             && (self.file_consts.contains(name)
-                                || self.local_consts.contains(name)
+                                || self.local_consts.contains_str(name)
                                 || is_screaming_const_ident(name))
                     })
                 } else {
@@ -190,19 +154,19 @@ impl OrderByConcatCtx<'_> {
                 let Some((_, else_expr)) = &ei.else_branch else {
                     return false;
                 };
-                self.local_bindings.enter();
+                self.local_bindings.push_frame();
                 collect_cond_let_idents(&ei.cond, &mut self.local_bindings);
                 let then_ok = self.block_tail_is_static(&ei.then_branch);
-                self.local_bindings.leave();
+                self.local_bindings.pop_frame();
                 then_ok && self.is_static(else_expr)
             }
             Expr::Match(em) => {
                 !em.arms.is_empty()
                     && em.arms.iter().all(|a| {
-                        self.local_bindings.enter();
-                        self.local_bindings.insert_pat(&a.pat);
+                        self.local_bindings.push_frame();
+                        self.local_bindings.bind_pat(&a.pat, ());
                         let ok = self.is_static(&a.body);
-                        self.local_bindings.leave();
+                        self.local_bindings.pop_frame();
                         ok
                     })
             }
@@ -219,14 +183,14 @@ impl OrderByConcatCtx<'_> {
     }
 
     fn block_tail_is_static(&mut self, block: &Block) -> bool {
-        self.local_bindings.enter();
+        self.local_bindings.push_frame();
         for stmt in &block.stmts {
             if let Stmt::Local(loc) = stmt {
-                self.local_bindings.insert_pat(&loc.pat);
+                self.local_bindings.bind_pat(&loc.pat, ());
             }
         }
         let ok = block_tail_expr(block).is_some_and(|e| self.is_static(e));
-        self.local_bindings.leave();
+        self.local_bindings.pop_frame();
         ok
     }
 
@@ -248,9 +212,7 @@ impl OrderByConcatCtx<'_> {
         if !is_write && !ident_in_raw(&last.ident, &["format", "format_args"]) {
             return;
         }
-        let Ok(args) = mac
-            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-        else {
+        let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(mac) else {
             return;
         };
         let mut iter = args.iter();
@@ -286,11 +248,11 @@ impl OrderByConcatCtx<'_> {
                     if !inner.is_empty()
                         && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                     {
-                        if self.order_by_vars.contains(inner) {
+                        if self.order_by_vars.contains_str(inner) {
                             has_base = true;
-                        } else if self.local_bindings.contains(inner)
+                        } else if self.local_bindings.contains_str(inner)
                             || !(self.file_consts.contains(inner)
-                                || self.local_consts.contains(inner))
+                                || self.local_consts.contains_str(inner))
                         {
                             has_dynamic = true;
                         }
@@ -320,22 +282,22 @@ impl OrderByConcatCtx<'_> {
 
     fn visit_cond_block(&mut self, cond: &Expr, body: &Block) {
         self.visit_expr(cond, ());
-        self.local_bindings.enter();
+        self.local_bindings.push_frame();
         collect_cond_let_idents(cond, &mut self.local_bindings);
         self.visit_block(body, ());
-        self.local_bindings.leave();
+        self.local_bindings.pop_frame();
     }
 
     fn scan_fn_body(&mut self, sig: &syn::Signature, block: &Block) {
-        self.local_bindings.enter();
+        self.local_bindings.push_frame();
         for arg in &sig.inputs {
             match arg {
-                syn::FnArg::Receiver(_) => self.local_bindings.insert("self".to_owned()),
-                syn::FnArg::Typed(pt) => self.local_bindings.insert_pat(&pt.pat),
+                syn::FnArg::Receiver(_) => self.local_bindings.bind("self".to_owned(), ()),
+                syn::FnArg::Typed(pt) => self.local_bindings.bind_pat(&pt.pat, ()),
             }
         }
         self.walk_block(block, ());
-        self.local_bindings.leave();
+        self.local_bindings.pop_frame();
     }
 
     fn scan_item(&mut self, item: &Item) {
@@ -382,13 +344,13 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
     type Ctx = ();
 
     fn visit_block(&mut self, block: &'ast Block, _ctx: Self::Ctx) {
-        self.local_consts.enter();
-        self.local_bindings.enter();
-        self.order_by_vars.enter();
+        self.local_consts.push_frame();
+        self.local_bindings.push_frame();
+        self.order_by_vars.push_frame();
         self.walk_block_default(block, ());
-        self.order_by_vars.leave();
-        self.local_bindings.leave();
-        self.local_consts.leave();
+        self.order_by_vars.pop_frame();
+        self.local_bindings.pop_frame();
+        self.local_consts.pop_frame();
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro, _ctx: Self::Ctx) {
@@ -399,7 +361,7 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
         match stmt {
             Stmt::Item(item) => {
                 if let Item::Const(c) = item {
-                    self.local_consts.insert(ident_to_owned_stripped(&c.ident));
+                    self.local_consts.bind_ident(&c.ident, ());
                 }
                 self.scan_item(item);
             }
@@ -408,9 +370,9 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
                 if let Some(init) = &loc.init
                     && expr_is_order_by_source(&init.expr, &self.order_by_vars)
                 {
-                    self.order_by_vars.insert_pat(&loc.pat);
+                    self.order_by_vars.bind_pat(&loc.pat, ());
                 }
-                self.local_bindings.insert_pat(&loc.pat);
+                self.local_bindings.bind_pat(&loc.pat, ());
             }
             Stmt::Expr(e, _) => self.visit_expr(e, ()),
             Stmt::Macro(sm) => self.visit_macro(&sm.mac, ()),
@@ -498,10 +460,10 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
             Expr::While(ew) => self.visit_cond_block(&ew.cond, &ew.body),
             Expr::ForLoop(ef) => {
                 self.visit_expr(&ef.expr, ());
-                self.local_bindings.enter();
-                self.local_bindings.insert_pat(&ef.pat);
+                self.local_bindings.push_frame();
+                self.local_bindings.bind_pat(&ef.pat, ());
                 self.visit_block(&ef.body, ());
-                self.local_bindings.leave();
+                self.local_bindings.pop_frame();
             }
             Expr::If(ei) => {
                 self.visit_cond_block(&ei.cond, &ei.then_branch);
@@ -512,22 +474,22 @@ impl<'ast> ScopedAstWalker<'ast> for OrderByConcatCtx<'_> {
             Expr::Match(em) => {
                 self.visit_expr(&em.expr, ());
                 for arm in &em.arms {
-                    self.local_bindings.enter();
-                    self.local_bindings.insert_pat(&arm.pat);
+                    self.local_bindings.push_frame();
+                    self.local_bindings.bind_pat(&arm.pat, ());
                     if let Some((_, g)) = &arm.guard {
                         self.visit_expr(g, ());
                     }
                     self.visit_expr(&arm.body, ());
-                    self.local_bindings.leave();
+                    self.local_bindings.pop_frame();
                 }
             }
             Expr::Closure(ec) => {
-                self.local_bindings.enter();
+                self.local_bindings.push_frame();
                 for pat in &ec.inputs {
-                    self.local_bindings.insert_pat(pat);
+                    self.local_bindings.bind_pat(pat, ());
                 }
                 self.visit_expr(&ec.body, ());
-                self.local_bindings.leave();
+                self.local_bindings.pop_frame();
             }
             Expr::Assign(ea) => {
                 self.walk_expr_default(expr, ());

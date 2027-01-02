@@ -12,9 +12,9 @@ use syn::{
 
 use super::SecurityAuditFinding;
 use super::async_blocking::attrs_have_cfg_test;
+use crate::audit_context::{AstPassCrateContext, ExpandedItemPassRule, run_ast_pass_rules};
 use ex_ast_core::ast::{
-    ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases,
-    collect_alias_candidates, walk_expanded_items,
+    ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
 use ex_ast_core::shared::{
     LocalTypeResolver, compact_type_display, ident_in_raw, ident_to_owned_stripped,
@@ -179,71 +179,70 @@ fn check_issuer_fn(
     }
 }
 
+fn check_token_issuer_secret_item(
+    item: &Item,
+    walk_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    audit_ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let skip_cfg_test = audit_ctx.skip_cfg_test();
+    let ctx = IssuerAliasCtx {
+        use_aliases: walk_ctx.aliases,
+        local_resolver: audit_ctx.parsed.local_type_resolver(),
+        mod_path: walk_ctx.mod_path,
+        crate_aliases: audit_ctx.string_aliases(),
+    };
+    match item {
+        Item::Fn(f) => {
+            check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, findings);
+        }
+        Item::Impl(imp) => {
+            let impl_ty = last_type_ident(&imp.self_ty);
+            let trait_name = imp
+                .trait_
+                .as_ref()
+                .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
+            let is_trait_impl = imp.trait_.is_some();
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii
+                    && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
+                {
+                    check_issuer_fn(
+                        &m.vis,
+                        is_trait_impl,
+                        &m.sig,
+                        impl_ty,
+                        trait_name,
+                        &ctx,
+                        findings,
+                    );
+                }
+            }
+        }
+        Item::Trait(tr) if !matches!(tr.vis, Visibility::Inherited) => {
+            for ti in &tr.items {
+                if let TraitItem::Fn(m) = ti
+                    && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
+                {
+                    check_issuer_fn(&tr.vis, true, &m.sig, None, Some(&tr.ident), &ctx, findings);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// قاعدة تمرير AST موحّدة لرصد دوال إصدار الرموز العامة التي تُرجع `String` خامًا.
+pub const TOKEN_ISSUER_SECRET_RULE: ExpandedItemPassRule = ExpandedItemPassRule {
+    on_item: check_token_issuer_secret_item,
+    skip_fn_blocks: false,
+    crate_context: AstPassCrateContext::StringAliases,
+};
+
 /// يرصد دوال إصدار الرموز وملفات الارتباط وCSRF العامة التي تُرجع `String` خامًا بدل `SecretString`.
 #[must_use]
 pub fn audit_token_issuer_secret(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let crate_aliases = ctx.string_aliases();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let local_resolver = parsed.local_type_resolver();
-
-    let mut findings = Vec::new();
-    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
-        let ctx = IssuerAliasCtx {
-            use_aliases: walk_ctx.aliases,
-            local_resolver,
-            mod_path: walk_ctx.mod_path,
-            crate_aliases,
-        };
-        match item {
-            Item::Fn(f) => {
-                check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, &mut findings);
-            }
-            Item::Impl(imp) => {
-                let impl_ty = last_type_ident(&imp.self_ty);
-                let trait_name = imp
-                    .trait_
-                    .as_ref()
-                    .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
-                let is_trait_impl = imp.trait_.is_some();
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii
-                        && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
-                    {
-                        check_issuer_fn(
-                            &m.vis,
-                            is_trait_impl,
-                            &m.sig,
-                            impl_ty,
-                            trait_name,
-                            &ctx,
-                            &mut findings,
-                        );
-                    }
-                }
-            }
-            Item::Trait(tr) if !matches!(tr.vis, Visibility::Inherited) => {
-                for ti in &tr.items {
-                    if let TraitItem::Fn(m) = ti
-                        && !(skip_cfg_test && attrs_have_cfg_test(&m.attrs))
-                    {
-                        check_issuer_fn(
-                            &tr.vis,
-                            true,
-                            &m.sig,
-                            None,
-                            Some(&tr.ident),
-                            &ctx,
-                            &mut findings,
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    });
-    findings
+    run_ast_pass_rules(ctx, &[&TOKEN_ISSUER_SECRET_RULE])
 }
 
 // ---------------------------------------------------------------------------
@@ -293,65 +292,72 @@ fn resolve_protected_secret_type(
     None
 }
 
+fn check_invariant_zeroize_guard_item(
+    item: &Item,
+    walk_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    audit_ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let aliases = walk_ctx.aliases;
+    let ctx = IssuerAliasCtx {
+        use_aliases: aliases,
+        local_resolver: audit_ctx.parsed.local_type_resolver(),
+        mod_path: walk_ctx.mod_path,
+        crate_aliases: audit_ctx.string_aliases(),
+    };
+    match item {
+        Item::Impl(imp) => {
+            if let Some((None, trait_path, _)) = &imp.trait_
+                && let Some(last) = trait_path.segments.last()
+            {
+                let is_zeroize = with_stripped_ident(&last.ident, |tr_name| {
+                    tr_name == "Zeroize"
+                        || (trait_path.segments.len() == 1
+                            && alias_resolves_to(tr_name, "Zeroize", aliases))
+                });
+                let mut visiting = HashSet::new();
+                if is_zeroize
+                    && let Some(protected_name) =
+                        resolve_protected_secret_type(&imp.self_ty, &ctx, &mut visiting)
+                {
+                    let type_name = protected_name.to_owned();
+                    findings.push(SecurityAuditFinding {
+                        audit: "invariant_zeroize_guard",
+                        kind: "invariant_zeroize_impl",
+                        line: imp.impl_token.span.start().line,
+                        detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
+                        item_name: type_name,
+                    });
+                }
+            }
+        }
+        Item::Struct(ItemStruct { attrs, ident, .. })
+        | Item::Enum(syn::ItemEnum { attrs, ident, .. })
+            if ident_in_raw(ident, PROTECTED_INVARIANT_SECRET_TYPES)
+                && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases) =>
+        {
+            let type_name = ident_to_owned_stripped(ident);
+            findings.push(SecurityAuditFinding {
+                audit: "invariant_zeroize_guard",
+                kind: "invariant_zeroize_derive",
+                line: ident.span().start().line,
+                detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
+                item_name: type_name,
+            });
+        }
+        _ => {}
+    }
+}
+
+/// قاعدة تمرير AST موحّدة لرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء.
+pub const INVARIANT_ZEROIZE_GUARD_RULE: ExpandedItemPassRule = ExpandedItemPassRule {
+    on_item: check_invariant_zeroize_guard_item,
+    skip_fn_blocks: false,
+    crate_context: AstPassCrateContext::StringAliases,
+};
+
 /// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
 #[must_use]
 pub fn audit_invariant_zeroize_guard(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let crate_aliases = ctx.string_aliases();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    let local_resolver = parsed.local_type_resolver();
-    walk_expanded_items(parsed, opts, &mut |item, walk_ctx| {
-        let aliases = walk_ctx.aliases;
-        let ctx = IssuerAliasCtx {
-            use_aliases: aliases,
-            local_resolver,
-            mod_path: walk_ctx.mod_path,
-            crate_aliases,
-        };
-        match item {
-            Item::Impl(imp) => {
-                if let Some((None, trait_path, _)) = &imp.trait_
-                    && let Some(last) = trait_path.segments.last()
-                {
-                    let is_zeroize = with_stripped_ident(&last.ident, |tr_name| {
-                        tr_name == "Zeroize"
-                            || (trait_path.segments.len() == 1
-                                && alias_resolves_to(tr_name, "Zeroize", aliases))
-                    });
-                    let mut visiting = HashSet::new();
-                    if is_zeroize
-                        && let Some(protected_name) =
-                            resolve_protected_secret_type(&imp.self_ty, &ctx, &mut visiting)
-                    {
-                        let type_name = protected_name.to_owned();
-                        findings.push(SecurityAuditFinding {
-                            audit: "invariant_zeroize_guard",
-                            kind: "invariant_zeroize_impl",
-                            line: imp.impl_token.span.start().line,
-                            detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
-                            item_name: type_name,
-                        });
-                    }
-                }
-            }
-            Item::Struct(ItemStruct { attrs, ident, .. })
-            | Item::Enum(syn::ItemEnum { attrs, ident, .. })
-                if ident_in_raw(ident, PROTECTED_INVARIANT_SECRET_TYPES)
-                    && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases) =>
-            {
-                let type_name = ident_to_owned_stripped(ident);
-                findings.push(SecurityAuditFinding {
-                    audit: "invariant_zeroize_guard",
-                    kind: "invariant_zeroize_derive",
-                    line: ident.span().start().line,
-                    detail: format!("invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"),
-                    item_name: type_name,
-                });
-            }
-            _ => {}
-        }
-    });
-    findings
+    run_ast_pass_rules(ctx, &[&INVARIANT_ZEROIZE_GUARD_RULE])
 }

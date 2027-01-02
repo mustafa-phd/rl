@@ -189,32 +189,11 @@ fn expr_looks_like_lower_bound(expr: &Expr, max_small_int: usize) -> bool {
     )
 }
 
-#[derive(Default)]
-pub(crate) struct ScopedBoundedSet {
-    names: Vec<String>,
-}
+pub(crate) type ScopedBoundedSet = ex_ast_core::ast::LexicalScopeStack<()>;
 
-impl ScopedBoundedSet {
-    pub(crate) fn insert_ident(&mut self, ident: &syn::Ident) {
-        if !self.contains_ident(ident) {
-            self.names.push(ident_to_owned_stripped(ident));
-        }
-    }
-
-    pub(crate) fn contains(&self, name: &str) -> bool {
-        self.names.iter().any(|existing| existing == name)
-    }
-
-    pub(crate) fn contains_ident(&self, ident: &syn::Ident) -> bool {
-        with_stripped_ident(ident, |name| self.contains(name))
-    }
-
-    pub(crate) fn checkpoint(&self) -> usize {
-        self.names.len()
-    }
-
-    pub(crate) fn restore(&mut self, checkpoint: usize) {
-        self.names.truncate(checkpoint);
+fn insert_bounded_ident(out: &mut ScopedBoundedSet, ident: &syn::Ident) {
+    if !out.contains_ident(ident) {
+        out.bind_ident(ident, ());
     }
 }
 
@@ -234,13 +213,13 @@ pub(crate) fn cond_is_upper_bound_rejection_with_lower_limit(
                     || (matches!(eb.op, BinOp::Ge(_))
                         && !expr_looks_like_lower_bound(&eb.right, max_small_int)))
             {
-                out.insert_ident(id);
+                insert_bounded_ident(out, id);
             } else if let Some(id) = extract_capacity_subject_ident_ref(&eb.right)
                 && (matches!(eb.op, BinOp::Lt(_))
                     || (matches!(eb.op, BinOp::Le(_))
                         && !expr_looks_like_lower_bound(&eb.left, max_small_int)))
             {
-                out.insert_ident(id);
+                insert_bounded_ident(out, id);
             }
         }
         Expr::Unary(eu) if matches!(eu.op, UnOp::Not(_)) => {
@@ -264,11 +243,11 @@ pub(crate) fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut ScopedBounde
             if let Some(id) = extract_capacity_subject_ident_ref(&eb.left)
                 && matches!(eb.op, BinOp::Le(_) | BinOp::Lt(_))
             {
-                out.insert_ident(id);
+                insert_bounded_ident(out, id);
             } else if let Some(id) = extract_capacity_subject_ident_ref(&eb.right)
                 && matches!(eb.op, BinOp::Ge(_) | BinOp::Gt(_))
             {
-                out.insert_ident(id);
+                insert_bounded_ident(out, id);
             }
         }
         Expr::MethodCall(mc)
@@ -280,7 +259,7 @@ pub(crate) fn cond_is_upper_bound_acceptance(cond: &Expr, out: &mut ScopedBounde
                 ) =>
         {
             if let Some(id) = extract_capacity_subject_ident_ref(&mc.args[0]) {
-                out.insert_ident(id);
+                insert_bounded_ident(out, id);
             }
         }
         _ => {}
@@ -393,7 +372,7 @@ pub(super) fn record_try_validated_len_args(expr: &Expr, bounded: &mut ScopedBou
                 .enumerate()
                 .any(|(j, other)| j != idx && expr_looks_like_upper_bound_arg(other));
             if callee_is_bound || has_bound_sibling {
-                bounded.insert_ident(id);
+                insert_bounded_ident(bounded, id);
             }
         }
     }

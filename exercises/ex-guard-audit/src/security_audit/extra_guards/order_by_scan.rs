@@ -90,11 +90,8 @@ pub(super) fn format_macro_has_order_by_interpolation(mac: &syn::Macro) -> bool 
         }
     }
     let (mut has_order_by, mut has_brace) = (false, false);
-    let _ = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        input.step(|cursor| {
-            scan_cursor(*cursor, &mut has_order_by, &mut has_brace);
-            Ok(((), syn::buffer::Cursor::empty()))
-        })
+    let _ = ex_ast_core::ast::with_macro_cursor(mac, |cursor| {
+        scan_cursor(cursor, &mut has_order_by, &mut has_brace);
     });
     has_order_by && has_brace
 }

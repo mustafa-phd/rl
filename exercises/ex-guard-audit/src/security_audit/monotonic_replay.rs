@@ -2,14 +2,15 @@
 
 use std::collections::HashSet;
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_file_prunable};
+use ex_ast_core::ast::walker::AstEvent;
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_to_owned_stripped, item_attrs, line_of, with_stripped_ident,
 };
 use syn::{Expr, FnArg, GenericArgument, Item, PathArguments, Type};
 
 use super::monotonic_body::inspect_monotonic_body;
-use super::monotonic_l5::audit_monotonic_l5_invariants;
+use super::monotonic_l5::MonotonicL5State;
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 use crate::security_audit::{FindingSink, SecurityAuditFinding};
 
 const MONOTONIC_TYPES: &[&str] = &[
@@ -175,134 +176,159 @@ fn inspect_fn_item(
     });
 }
 
-/// Audits monotonic watermark usage, self-verification guards, saturating deadlines,
-/// horizon pruning, MQTT ACK ordering, and Level 5 revocation/session/cookie invariants.
-#[must_use]
-pub fn audit_monotonic_replay(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let file = ctx.parsed.file();
-    let skip_cfg_test = ctx.skip_cfg_test();
+struct MonotonicReplaySession {
+    wm_fields: HashSet<String>,
+    has_non_atomic_wm: bool,
+    used_types: HashSet<&'static str>,
+    struct_embeds: Vec<String>,
+    reported_non_atomic: bool,
+    l5: MonotonicL5State,
+}
 
-    let mut wm_fields = HashSet::new();
-    let mut has_non_atomic_wm = false;
-    let mut used_types: HashSet<&'static str> = HashSet::new();
-    let mut struct_embeds: Vec<String> = Vec::new();
-    let mut findings = Vec::new();
-    let mut reported_non_atomic = false;
-
-    for item in &file.items {
-        if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
-            continue;
-        }
-        if let Item::Struct(st) = item {
-            for f in &st.fields {
-                let mut ftypes = HashSet::new();
-                collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
-                if ftypes.contains("MonotonicWatermark") {
-                    has_non_atomic_wm = true;
-                }
-                if (ftypes.contains("MonotonicWatermark")
-                    || ftypes.contains("AtomicMonotonicWatermark"))
-                    && let Some(fid) = &f.ident
-                {
-                    wm_fields.insert(ident_to_owned_stripped(fid));
-                }
-            }
-        }
-    }
-
-    {
-        let mut sink = FindingSink::new("monotonic_replay", &mut findings);
-        let _ = walk_file_prunable(file, false, |ev, _| {
+impl<'ast> AstPassSession<'ast> for MonotonicReplaySession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let skip_cfg_test = ctx.skip_cfg_test();
+        {
+            let mut sink = FindingSink::new("monotonic_replay", findings);
             match ev {
-                AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                    return WalkAction::SkipChildren;
-                }
-                AstEvent::Item(Item::Use(_)) => return WalkAction::SkipChildren,
                 AstEvent::ItemStruct(node) => {
                     with_stripped_ident(&node.ident, |sname| {
                         for f in &node.fields {
                             let mut ftypes = HashSet::new();
                             collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
                             for mt in ftypes {
-                                used_types.insert(mt);
-                                struct_embeds.push(format!("{sname}::{mt}"));
+                                self.used_types.insert(mt);
+                                self.struct_embeds.push(format!("{sname}::{mt}"));
                                 if mt == "MonotonicWatermark" {
-                                    has_non_atomic_wm = true;
+                                    self.has_non_atomic_wm = true;
                                 }
                                 if (mt == "MonotonicWatermark" || mt == "AtomicMonotonicWatermark")
                                     && let Some(fid) = &f.ident
                                 {
-                                    wm_fields.insert(ident_to_owned_stripped(fid));
+                                    self.wm_fields.insert(ident_to_owned_stripped(fid));
                                 }
                             }
                         }
                     });
-                    return WalkAction::SkipChildren;
                 }
                 AstEvent::ItemImpl(node) => {
-                    collect_monotonic_types_in_ty(&node.self_ty, &mut used_types);
+                    collect_monotonic_types_in_ty(&node.self_ty, &mut self.used_types);
                     if let Some((_, tr, _)) = &node.trait_ {
                         for seg in &tr.segments {
                             let s = ident_to_owned_stripped(&seg.ident);
                             if let Some(&mt) = MONOTONIC_TYPES.iter().find(|&&m| m == s) {
-                                used_types.insert(mt);
+                                self.used_types.insert(mt);
                             }
                         }
                     }
                 }
                 AstEvent::ItemConst(node) => {
-                    collect_monotonic_types_in_ty(&node.ty, &mut used_types);
+                    collect_monotonic_types_in_ty(&node.ty, &mut self.used_types);
                 }
                 AstEvent::Expr(Expr::Path(node)) => {
                     for seg in &node.path.segments {
                         let s = ident_to_owned_stripped(&seg.ident);
                         if let Some(&mt) = MONOTONIC_TYPES.iter().find(|&&m| m == s) {
-                            used_types.insert(mt);
+                            self.used_types.insert(mt);
                         }
                     }
                 }
                 AstEvent::ItemFn(node) => {
-                    if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
-                        return WalkAction::SkipChildren;
-                    }
                     inspect_fn_item(
                         &node.sig,
                         &node.block,
                         skip_cfg_test,
-                        has_non_atomic_wm,
-                        &wm_fields,
-                        &mut used_types,
-                        &mut reported_non_atomic,
+                        self.has_non_atomic_wm,
+                        &self.wm_fields,
+                        &mut self.used_types,
+                        &mut self.reported_non_atomic,
                         &mut sink,
                     );
                 }
                 AstEvent::ImplItemFn(node) => {
-                    if skip_cfg_test && attrs_is_skipped_in_prod(&node.attrs) {
-                        return WalkAction::SkipChildren;
-                    }
                     inspect_fn_item(
                         &node.sig,
                         &node.block,
                         skip_cfg_test,
-                        has_non_atomic_wm,
-                        &wm_fields,
-                        &mut used_types,
-                        &mut reported_non_atomic,
+                        self.has_non_atomic_wm,
+                        &self.wm_fields,
+                        &mut self.used_types,
+                        &mut self.reported_non_atomic,
                         &mut sink,
                     );
                 }
                 _ => {}
             }
-            WalkAction::Continue
-        });
-
-        for mt in used_types {
-            sink.push("uses_monotonic_type", 1, mt, "");
         }
-        for embed in struct_embeds {
-            sink.push("struct_embeds_monotonic", 1, embed, "");
-        }
+        self.l5.on_event(ev, skip_cfg_test, findings);
     }
-    audit_monotonic_l5_invariants(file, skip_cfg_test, &mut findings);
-    findings
+
+    fn on_finish(&mut self, _ctx: &AuditContext<'ast>, findings: &mut Vec<SecurityAuditFinding>) {
+        {
+            let mut sink = FindingSink::new("monotonic_replay", findings);
+            for mt in self.used_types.drain() {
+                sink.push("uses_monotonic_type", 1, mt, "");
+            }
+            for embed in self.struct_embeds.drain(..) {
+                sink.push("struct_embeds_monotonic", 1, embed, "");
+            }
+        }
+        self.l5.finish(findings);
+    }
+}
+
+/// قاعدة [`AstPassRule`] لتتبع العلامات المائية الرتيبة وثوابت المستوى 5.
+pub struct MonotonicReplayRule;
+
+impl AstPassRule for MonotonicReplayRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        let file = ctx.parsed.file();
+        let skip_cfg_test = ctx.skip_cfg_test();
+        let mut wm_fields = HashSet::new();
+        let mut has_non_atomic_wm = false;
+        for item in &file.items {
+            if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(item)) {
+                continue;
+            }
+            if let Item::Struct(st) = item {
+                for f in &st.fields {
+                    let mut ftypes = HashSet::new();
+                    collect_monotonic_types_in_ty(&f.ty, &mut ftypes);
+                    if ftypes.contains("MonotonicWatermark") {
+                        has_non_atomic_wm = true;
+                    }
+                    if (ftypes.contains("MonotonicWatermark")
+                        || ftypes.contains("AtomicMonotonicWatermark"))
+                        && let Some(fid) = &f.ident
+                    {
+                        wm_fields.insert(ident_to_owned_stripped(fid));
+                    }
+                }
+            }
+        }
+        Box::new(MonotonicReplaySession {
+            wm_fields,
+            has_non_atomic_wm,
+            used_types: HashSet::new(),
+            struct_embeds: Vec::new(),
+            reported_non_atomic: false,
+            l5: MonotonicL5State::default(),
+        })
+    }
+}
+
+/// Audits monotonic watermark usage, self-verification guards, saturating deadlines,
+/// horizon pruning, MQTT ACK ordering, and Level 5 revocation/session/cookie invariants.
+#[must_use]
+pub fn audit_monotonic_replay(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&MonotonicReplayRule])
 }

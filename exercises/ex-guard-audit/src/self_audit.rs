@@ -7,6 +7,9 @@
 //! 3. إعادة إدخال أكثر من موزّع `walk_expr_default` واحد لـ `syn::Expr` داخل `ex-ast-core`.
 //! 4. إعادة إدخال مقيّمات تظليل `#[cfg]` متوازية عبر أكثر من وحدة داخل `ex-ast-core`.
 
+mod anti_regression;
+pub use anti_regression::audit_no_legacy_rule_or_raw_parse_body;
+
 use std::collections::HashSet;
 
 use syn::{Block, Expr, ImplItem, Item, Pat, TraitItem, Visibility};
@@ -266,16 +269,8 @@ pub const LEGACY_DUPLICATE_AST_HELPER_ALIASES: &[&str] = &[
     "strip_parens",
 ];
 
-/// قائمة الوحدات غير المهاجَرة بعد في `security_audit/` المسموح لها بنداء `walk_file*` مؤقتًا.
-pub const ALLOWED_SECURITY_AUDIT_FILE_WALKS: &[&str] = &[
-    "security_audit/clock_guards.rs",
-    "security_audit/level_hygiene.rs",
-    "security_audit/monotonic_l5.rs",
-    "security_audit/monotonic_replay.rs",
-    "security_audit/past_and_hygiene.rs",
-    "security_audit/primitive_facade.rs",
-    "security_audit/security_drift_global.rs",
-];
+/// قائمة الوحدات المسموح لها بنداء `walk_file*` مؤقتًا في `security_audit/` (فارغة بعد ترحيل جميع القواعد إلى `AstPassRule`).
+pub const ALLOWED_SECURITY_AUDIT_FILE_WALKS: &[&str] = &[];
 
 /// يجمع أسماء جميع دوال `pub fn` المصدَّرة من `ex_ast_core::shared` ديناميكيًا.
 #[must_use]

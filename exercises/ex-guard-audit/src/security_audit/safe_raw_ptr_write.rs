@@ -401,25 +401,6 @@ fn expr_uses_tainted_in_unsafe(
         Expr::Macro(em) => {
             macro_uses_tainted_in_unsafe(&em.mac, in_unsafe, scope, type_ctx, parsed, resolver)
         }
-        Expr::Paren(syn::ExprParen { expr, .. })
-        | Expr::Group(syn::ExprGroup { expr, .. })
-        | Expr::Unary(syn::ExprUnary { expr, .. })
-        | Expr::Reference(syn::ExprReference { expr, .. })
-        | Expr::RawAddr(syn::ExprRawAddr { expr, .. })
-        | Expr::Cast(syn::ExprCast { expr, .. })
-        | Expr::Try(syn::ExprTry { expr, .. })
-        | Expr::Let(syn::ExprLet { expr, .. }) => {
-            expr_uses_tainted_in_unsafe(expr, in_unsafe, scope, type_ctx, parsed, resolver)
-        }
-        Expr::Field(ef) => {
-            expr_uses_tainted_in_unsafe(&ef.base, in_unsafe, scope, type_ctx, parsed, resolver)
-        }
-        Expr::Binary(eb) => {
-            expr_uses_tainted_in_unsafe(&eb.left, in_unsafe, scope, type_ctx, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(
-                    &eb.right, in_unsafe, scope, type_ctx, parsed, resolver,
-                )
-        }
         Expr::Assign(ea) => {
             let hit =
                 expr_uses_tainted_in_unsafe(&ea.left, in_unsafe, scope, type_ctx, parsed, resolver)
@@ -430,12 +411,6 @@ fn expr_uses_tainted_in_unsafe(
                 scope.mark_assign_lhs_tainted(&ea.left);
             }
             hit
-        }
-        Expr::Index(ei) => {
-            expr_uses_tainted_in_unsafe(&ei.expr, in_unsafe, scope, type_ctx, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(
-                    &ei.index, in_unsafe, scope, type_ctx, parsed, resolver,
-                )
         }
         Expr::Call(ec) => {
             let hit =
@@ -465,41 +440,14 @@ fn expr_uses_tainted_in_unsafe(
         Expr::Async(ea) => {
             block_uses_tainted_in_unsafe(&ea.block, in_unsafe, scope, type_ctx, parsed, resolver)
         }
-        Expr::Await(ea) => {
-            expr_uses_tainted_in_unsafe(&ea.base, in_unsafe, scope, type_ctx, parsed, resolver)
-        }
         Expr::Loop(el) => {
             block_uses_tainted_in_unsafe(&el.body, in_unsafe, scope, type_ctx, parsed, resolver)
         }
-        Expr::Closure(ec) => {
-            expr_uses_tainted_in_unsafe(&ec.body, in_unsafe, scope, type_ctx, parsed, resolver)
-        }
-        Expr::Tuple(syn::ExprTuple { elems, .. }) | Expr::Array(syn::ExprArray { elems, .. }) => {
-            elems.iter().any(|e| {
-                expr_uses_tainted_in_unsafe(e, in_unsafe, scope, type_ctx, parsed, resolver)
-            })
-        }
-        Expr::Repeat(er) => {
-            expr_uses_tainted_in_unsafe(&er.expr, in_unsafe, scope, type_ctx, parsed, resolver)
-                || expr_uses_tainted_in_unsafe(
-                    &er.len, in_unsafe, scope, type_ctx, parsed, resolver,
-                )
-        }
-        Expr::Struct(es) => {
-            es.fields.iter().any(|f| {
-                expr_uses_tainted_in_unsafe(&f.expr, in_unsafe, scope, type_ctx, parsed, resolver)
-            }) || es.rest.as_deref().is_some_and(|r| {
-                expr_uses_tainted_in_unsafe(r, in_unsafe, scope, type_ctx, parsed, resolver)
-            })
-        }
-        Expr::Return(syn::ExprReturn { expr, .. }) | Expr::Break(syn::ExprBreak { expr, .. }) => {
-            expr.as_deref().is_some_and(|e| {
-                expr_uses_tainted_in_unsafe(e, in_unsafe, scope, type_ctx, parsed, resolver)
-            })
-        }
-        _ => false,
+        _ => ex_ast_core::ast::any_expr_child(expr, |child| {
+            expr_uses_tainted_in_unsafe(child, in_unsafe, scope, type_ctx, parsed, resolver)
+        }),
     }
 }
 
 mod entry;
-pub use entry::audit_safe_raw_ptr_write;
+pub use entry::{SAFE_RAW_PTR_WRITE_RULE, audit_safe_raw_ptr_write};

@@ -2,9 +2,8 @@
 
 use ex_ast_core::ast::symbol_resolver::parsed_shadows_value_or_type;
 use ex_ast_core::ast::{
-    ItemWalkOptions, LexicalScopeStack, ParsedSource, collect_pat_idents,
-    has_reachable_short_circuit_on_tainted_bindings_with_source, walk_expanded_items,
-    with_owner_scope,
+    LexicalScopeStack, ParsedSource, collect_pat_idents,
+    has_reachable_short_circuit_on_tainted_bindings_with_source, with_owner_scope,
 };
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, attrs_is_skipped_in_prod, ident_in_raw, ident_to_owned_stripped,
@@ -16,22 +15,10 @@ use syn::{Attribute, BinOp, Block, Expr, FnArg, ImplItem, Item, Signature, Stmt,
 use super::scan_helpers::{block_has_early_exit, block_is_pure_stub, expr_has_early_exit};
 use crate::security_audit::SecurityAuditFinding;
 
-const MAC_VERIFIER_PREFIXES: &[&str] = &[
-    "verify_hmac",
-    "verify_signature",
-    "verify_mac",
-    "verify_tag",
-];
-
-const SAFE_CT_CALLS: &[&str] = &[
-    "ct_eq",
-    "constant_time_eq",
-    "constant_time_eq_choice",
-    "verify_slice",
-    "verify_mac",
-    "verify_bytes",
-    "verify_tag",
-];
+#[rustfmt::skip]
+const MAC_VERIFIER_PREFIXES: &[&str] = &["verify_hmac", "verify_signature", "verify_mac", "verify_tag"];
+#[rustfmt::skip]
+const SAFE_CT_CALLS: &[&str] = &["ct_eq", "constant_time_eq", "constant_time_eq_choice", "verify_slice", "verify_mac", "verify_bytes", "verify_tag"];
 
 const BENIGN_CT_ADAPTERS: &[&str] = &[
     "into",
@@ -282,16 +269,14 @@ impl<'ast> Visit<'ast> for CtShortCircuitVisitor<'_> {
         }
         if let Ok(expr) = mac.parse_body::<Expr>() {
             self.visit_expr(&expr);
-        } else if let Ok(exprs) = mac
-            .parse_body_with(syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated)
-        {
+        } else if let Ok(exprs) = ex_ast_core::ast::parse_macro_expr_args(mac) {
             for expr in &exprs {
                 if self.found {
                     break;
                 }
                 self.visit_expr(expr);
             }
-        } else if let Ok(stmts) = mac.parse_body_with(Block::parse_within) {
+        } else if let Ok(stmts) = ex_ast_core::ast::parse_macro_stmts(mac) {
             self.visit_block(&Block {
                 brace_token: syn::token::Brace::default(),
                 stmts,
@@ -562,22 +547,21 @@ fn check_mac_verifier_fn(
     }
 }
 
-/// يدقّق دوال التحقق من MAC/HMAC/التوقيع (`verify_hmac*`, `verify_signature*`, `verify_mac*`, `verify_tag*`)
-/// لضمان عدم استخدام مقارنات قصيرة الدائرة على المعاملات دون تفويض إلى مقارنة بالزمن الثابت.
-#[must_use]
-pub fn audit_mac_verifier_ct(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let opts = ItemWalkOptions::default().with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, _ctx| match item {
-        Item::Fn(f) => check_mac_verifier_fn(&f.sig, &f.attrs, &f.block, parsed, &mut findings),
+fn check_mac_verifier_item(
+    item: &Item,
+    _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+    ctx: &crate::AuditContext<'_>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let (parsed, skip) = (ctx.parsed, ctx.skip_cfg_test());
+    match item {
+        Item::Fn(f) => check_mac_verifier_fn(&f.sig, &f.attrs, &f.block, parsed, findings),
         Item::Impl(imp) => {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
-                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                    && !(skip && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    check_mac_verifier_fn(&m.sig, &m.attrs, &m.block, parsed, &mut findings);
+                    check_mac_verifier_fn(&m.sig, &m.attrs, &m.block, parsed, findings);
                 }
             }
         }
@@ -585,13 +569,23 @@ pub fn audit_mac_verifier_ct(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudit
             for ti in &tr.items {
                 if let TraitItem::Fn(m) = ti
                     && let Some(blk) = &m.default
-                    && !(skip_cfg_test && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
+                    && !(skip && ex_ast_core::ast::attrs_is_test_only(&m.attrs))
                 {
-                    check_mac_verifier_fn(&m.sig, &m.attrs, blk, parsed, &mut findings);
+                    check_mac_verifier_fn(&m.sig, &m.attrs, blk, parsed, findings);
                 }
             }
         }
         _ => {}
-    });
-    findings
+    }
+}
+
+pub const MAC_VERIFIER_CT_RULE: crate::ExpandedItemPassRule = crate::ExpandedItemPassRule {
+    on_item: check_mac_verifier_item,
+    skip_fn_blocks: false,
+    crate_context: crate::AstPassCrateContext::None,
+};
+
+#[must_use]
+pub fn audit_mac_verifier_ct(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&MAC_VERIFIER_CT_RULE])
 }

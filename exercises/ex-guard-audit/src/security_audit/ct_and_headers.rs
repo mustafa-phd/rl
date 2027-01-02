@@ -4,7 +4,11 @@ mod closure_ct;
 mod mac_verifier;
 mod raw_headers;
 mod scan_helpers;
+#[cfg(feature = "cli")]
+pub use mac_verifier::MAC_VERIFIER_CT_RULE;
 pub use mac_verifier::audit_mac_verifier_ct;
+#[cfg(feature = "cli")]
+pub use raw_headers::FROM_REQUEST_PARTS_RAW_HEADERS_RULE;
 pub use raw_headers::audit_from_request_parts_raw_headers;
 use scan_helpers::{
     CtImports, ShadowFlags, block_is_pure_stub, call_is_black_box_path, expr_is_pure_literal,
@@ -427,3 +431,11 @@ pub fn audit_constant_time_helpers(ctx: &crate::AuditContext<'_>) -> Vec<Securit
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص دوال الزمن الثابت (`ct_eq*`, `ct_select*`, `ct_swap*`).
+#[cfg(feature = "cli")]
+pub const CONSTANT_TIME_HELPERS_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_constant_time_helpers,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

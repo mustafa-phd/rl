@@ -55,55 +55,72 @@ mod security_drift_global;
 mod session_and_provenance;
 mod unbounded_capacity;
 
-pub use anti_golfing::audit_anti_golfing;
-pub use api_guard_calls::audit_api_guard_calls;
-pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
+pub use anti_golfing::{AntiGolfingRule, audit_anti_golfing};
+pub use api_guard_calls::{API_GUARD_CALLS_RULE, audit_api_guard_calls};
+pub use async_blocking::{
+    BLOCKING_IN_ASYNC_RULE, TypestateBuilderOptionRule, audit_blocking_in_async,
+    audit_typestate_builder_option,
+};
 pub use auth_boundary::{AuthBoundaryRule, audit_auth_boundary};
-pub use canonical_ed25519::audit_canonical_ed25519_key;
-pub use clock_guards::audit_fail_closed_clock;
+pub use canonical_ed25519::{CANONICAL_ED25519_KEY_RULE, audit_canonical_ed25519_key};
+pub use clock_guards::{FailClosedClockRule, audit_fail_closed_clock};
 pub use counter_guards::{MonotonicCounterRule, audit_monotonic_counter_arithmetic};
-pub use csp_policy::audit_csp_policy;
+pub use csp_policy::{CspPolicyRule, audit_csp_policy};
 pub use ct_and_headers::{
+    CONSTANT_TIME_HELPERS_RULE, FROM_REQUEST_PARTS_RAW_HEADERS_RULE, MAC_VERIFIER_CT_RULE,
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
     is_ct_equality_helper_name, is_ct_select_swap_helper_name,
 };
 pub use ebpf_and_ffi_guards::{
-    audit_ebpf_unchecked_data_add, audit_extern_c_requires_catch_unwind,
+    EbpfUncheckedDataAddRule, ExternCCatchUnwindRule, audit_ebpf_unchecked_data_add,
+    audit_extern_c_requires_catch_unwind,
 };
 use ex_ast_core::ast::{ParsedSource, collect_alias_candidates};
 use ex_ast_core::shared::{ident_to_owned_stripped, last_type_ident, with_stripped_ident};
 pub use extra_guards::{
+    APP_STATE_AND_ORDER_BY_RULE, CTOR_SAFETY_RULE, DISCARDED_AUDIT_LOG_RULE, PROD_PANICS_RULE,
+    PrimitivePolicyEnumsRule, STACK_BUF_ZEROIZE_RULE, TTL_STORE_HYGIENE_RULE,
     audit_app_state_and_order_by, audit_ctor_safety, audit_discarded_audit_log,
     audit_primitive_policy_enums, audit_prod_panics, audit_stack_buf_zeroize,
     audit_ttl_store_hygiene,
 };
 pub use fn_length_budget::{FnLengthBudgetRule, audit_fn_length_budget};
 pub use guard_hygiene_extra::{GuardHygieneExtraRule, audit_guard_hygiene_extra};
-pub use hygiene_and_primitives::{audit_generic_zeroize_on_drop, audit_primitives_boilerplate};
-pub use level_hygiene::audit_level_hygiene;
-pub use level11_guards::{
-    audit_level11_empty_signer, audit_level11_slsa_gate, audit_level11_traceparent,
-    audit_level11_vault_xor,
+pub use hygiene_and_primitives::{
+    GENERIC_ZEROIZE_ON_DROP_RULE, PRIMITIVES_BOILERPLATE_RULE, audit_generic_zeroize_on_drop,
+    audit_primitives_boilerplate,
 };
-pub use map_entry_lookup::audit_contains_key_before_insert;
-pub use monotonic_replay::audit_monotonic_replay;
-pub use non_clone_secret::audit_non_clone_secret;
+pub use level_hygiene::{LevelHygieneRule, audit_level_hygiene};
+pub use level11_guards::{
+    LEVEL11_EMPTY_SIGNER_RULE, LEVEL11_SLSA_GATE_RULE, LEVEL11_TRACEPARENT_RULE,
+    LEVEL11_VAULT_XOR_RULE, audit_level11_empty_signer, audit_level11_slsa_gate,
+    audit_level11_traceparent, audit_level11_vault_xor,
+};
+pub use map_entry_lookup::{CONTAINS_KEY_BEFORE_INSERT_RULE, audit_contains_key_before_insert};
+pub use monotonic_replay::{MonotonicReplayRule, audit_monotonic_replay};
+pub use non_clone_secret::{NonCloneSecretRule, audit_non_clone_secret};
 pub use parity_and_bounds::{ParityAndBoundsRule, audit_parity_and_bounds};
-pub use past_and_hygiene::{audit_hardcoded_past_and_router, audit_ttl_and_cookie_extra};
+pub use past_and_hygiene::{
+    HardcodedPastAndRouterRule, TtlAndCookieExtraRule, audit_hardcoded_past_and_router,
+    audit_ttl_and_cookie_extra,
+};
 pub use plaintext_and_ssrf::{PlaintextAndSsrfRule, audit_plaintext_and_ssrf};
-pub use poisoned_lock_guard::audit_poisoned_lock_guard;
-pub use primitive_facade::audit_primitive_facade;
+pub use poisoned_lock_guard::{PoisonedLockGuardRule, audit_poisoned_lock_guard};
+pub use primitive_facade::{PrimitiveFacadeRule, audit_primitive_facade};
 pub use provenance_hygiene::audit_provenance_hygiene;
-pub use safe_raw_ptr_write::audit_safe_raw_ptr_write;
+pub use safe_raw_ptr_write::{SAFE_RAW_PTR_WRITE_RULE, audit_safe_raw_ptr_write};
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{
-    CrateStringAliasContext, audit_invariant_zeroize_guard, audit_token_issuer_secret,
+    CrateStringAliasContext, INVARIANT_ZEROIZE_GUARD_RULE, TOKEN_ISSUER_SECRET_RULE,
+    audit_invariant_zeroize_guard, audit_token_issuer_secret,
 };
-pub use security_drift::audit_security_drift;
+pub use security_drift::{SecurityDriftRule, audit_security_drift};
 use session_and_provenance::{
     ACTOR_PRIVILEGED_CTORS, CALLER_EXPECTED_SECRET_SUFFIXES, VERIFIER_PARAM_TYPES,
 };
-pub use session_and_provenance::{audit_newtype_privacy, audit_session_auth_drift};
+pub use session_and_provenance::{
+    NEWTYPE_PRIVACY_RULE, audit_newtype_privacy, audit_session_auth_drift,
+};
 
 /// يدقّق بنى إثبات المصدر ضد التصديق الذاتي واشتقاقات الأسرار المسربة ومفاتيح `HMAC` المسمّاة خطأً `VerifyingKey`.
 #[must_use]

@@ -166,3 +166,11 @@ pub fn audit_safe_raw_ptr_write(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
     });
     findings
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لرصد الدوال الآمنة التي تقبل مؤشرًا خامًا وتفكّ إشارته داخل `unsafe`.
+#[cfg(feature = "cli")]
+pub const SAFE_RAW_PTR_WRITE_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_safe_raw_ptr_write,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

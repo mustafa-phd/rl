@@ -1,16 +1,15 @@
 //! AST-backed primitive facade, CMS error erasure, EdDSA order, and sealed-trait audit (`primitive_facade`).
 
-use ex_ast_core::ast::walker::{
-    AstEvent, WalkAction, walk_block_prod_prunable, walk_file_prunable,
-};
+use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
-    attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
-    type_has_ident_matching, type_mentions_ident, with_stripped_ident,
+    ident_eq_raw, ident_to_owned_stripped, line_of, type_has_ident_matching, type_mentions_ident,
+    with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Expr, Type, TypeParamBound, UseTree, Visibility, WherePredicate};
 
 use super::{FindingSink, SecurityAuditFinding};
+use crate::audit_context::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 
 const AUDIT: &str = "primitive_facade";
 
@@ -228,19 +227,17 @@ fn audit_enum_primitive_facade(en: &syn::ItemEnum, sink: &mut FindingSink<'_>) {
     });
 }
 
-/// Audits primitive facades, `CmsError` typed `#[from]` variants/erasure, EdDSA verify ordering, and sealed traits.
-#[must_use]
-pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let file = ctx.parsed.file();
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let mut sink = FindingSink::new(AUDIT, &mut findings);
+struct PrimitiveFacadeSession;
 
-    let _ = walk_file_prunable(file, false, |ev, _| {
+impl<'ast> AstPassSession<'ast> for PrimitiveFacadeSession {
+    fn on_event(
+        &mut self,
+        ev: &AstEvent<'_>,
+        ctx: &AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let mut sink = FindingSink::new(AUDIT, findings);
         match ev {
-            AstEvent::Item(it) if skip_cfg_test && attrs_is_skipped_in_prod(item_attrs(it)) => {
-                return WalkAction::SkipChildren;
-            }
             AstEvent::ItemEnum(en) => audit_enum_primitive_facade(en, &mut sink),
             AstEvent::ItemStruct(st) => {
                 for f in &st.fields {
@@ -289,6 +286,7 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
                 }
             }
             AstEvent::ItemFn(f) if matches!(f.vis, Visibility::Public(_)) => {
+                let skip_cfg_test = ctx.skip_cfg_test();
                 with_stripped_ident(&f.sig.ident, |name| {
                     if FORBIDDEN_TOKEN_FACADE_FNS.contains(&name) {
                         sink.push(
@@ -321,8 +319,24 @@ pub fn audit_primitive_facade(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAudi
             AstEvent::Expr(Expr::Call(c)) => check_cms_error_erasure(c, &mut sink),
             _ => {}
         }
-        WalkAction::Continue
-    });
+    }
+}
 
-    findings
+/// قاعدة [`AstPassRule`] لواجهات البدائيات وأخطاء `CmsError` وترتيب EdDSA والسمات المختومة.
+pub struct PrimitiveFacadeRule;
+
+impl AstPassRule for PrimitiveFacadeRule {
+    fn pass_kind(&self) -> AstPassKind {
+        AstPassKind::FileEvents
+    }
+
+    fn new_session<'ast>(&self, _ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
+        Box::new(PrimitiveFacadeSession)
+    }
+}
+
+/// Audits primitive facades, `CmsError` typed `#[from]` variants/erasure, EdDSA verify ordering, and sealed traits.
+#[must_use]
+pub fn audit_primitive_facade(ctx: &AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&PrimitiveFacadeRule])
 }

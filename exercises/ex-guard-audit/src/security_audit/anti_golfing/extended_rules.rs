@@ -159,13 +159,15 @@ pub(super) fn is_packed_tuple_assert(mac: &syn::Macro) -> bool {
     ) {
         return false;
     }
-    let Ok((lhs, rhs)) = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        let lhs: Expr = input.parse()?;
-        let _comma: syn::Token![,] = input.parse()?;
-        let rhs: Expr = input.parse()?;
-        let _ = input.parse::<proc_macro2::TokenStream>();
-        Ok((lhs, rhs))
-    }) else {
+    let Ok((lhs, rhs)) =
+        ex_ast_core::ast::parse_macro_body_with(mac, |input: syn::parse::ParseStream<'_>| {
+            let lhs: Expr = input.parse()?;
+            let _comma: syn::Token![,] = input.parse()?;
+            let rhs: Expr = input.parse()?;
+            let _ = input.parse::<proc_macro2::TokenStream>();
+            Ok((lhs, rhs))
+        })
+    else {
         return false;
     };
     matches!(

@@ -51,11 +51,8 @@ fn collect_headers_in_macro(m: &syn::Macro, skip_stringify: bool, out: &mut Hash
         .is_some_and(|seg| seg.ident == "concat")
     {
         let mut joined = String::new();
-        let _ = m.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-            input.step(|cursor| {
-                collect_concat_literals_cursor(*cursor, &mut joined);
-                Ok(((), syn::buffer::Cursor::empty()))
-            })
+        let _ = ex_ast_core::ast::with_macro_cursor(m, |cursor| {
+            collect_concat_literals_cursor(cursor, &mut joined);
         });
         match_raw_headers_in_str(&joined, out);
         return;
@@ -547,3 +544,11 @@ fn scan_from_request_parts_block(
         _ => WalkAction::Continue,
     });
 }
+
+/// قاعدة تمرير سياقيّة موحّدة لفحص ترويسات الهوية الخام في `FromRequestParts`.
+#[cfg(feature = "cli")]
+pub const FROM_REQUEST_PARTS_RAW_HEADERS_RULE: crate::audit_context::ContextPassRule =
+    crate::audit_context::ContextPassRule {
+        run_fn: audit_from_request_parts_raw_headers,
+        crate_context: crate::audit_context::AstPassCrateContext::None,
+    };

@@ -5,14 +5,14 @@
 mod ffi_unwind;
 mod taint;
 
-pub use ffi_unwind::audit_extern_c_requires_catch_unwind;
+pub use ffi_unwind::{ExternCCatchUnwindRule, audit_extern_c_requires_catch_unwind};
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use ex_ast_core::ast::{
-    ItemWalkOptions, LexicalScopeStack, MacroExpandConfig, MacroExpandingWalker, MacroIndex,
-    attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items, with_owner_scope,
+    LexicalScopeStack, MacroExpandConfig, MacroExpandingWalker, MacroIndex, attrs_is_false_in_prod,
+    attrs_is_test_only, with_owner_scope,
 };
 use ex_ast_core::shared::{
     attrs_have_test_fn_attr, ident_eq_raw, unwrap_expr_parens_groups, with_stripped_ident,
@@ -382,22 +382,25 @@ impl<'idx> MacroExpandingWalker<'idx> for EbpfItemWalker<'idx, '_> {
     }
 }
 
-/// يرصد الجمع غير المفحوص (`+` أو `+=`) على `ctx.data()` في شيفرة eBPF.
-#[must_use]
-pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
-    let parsed = ctx.parsed;
-    let skip_cfg_test = ctx.skip_cfg_test();
-    let mut findings = Vec::new();
-    let mut seen_lines = HashSet::new();
-    let mut scan = EbpfScanCtx {
-        macro_index: parsed.macro_index(),
-        seen_lines: &mut seen_lines,
-        findings: &mut findings,
-    };
-    let opts = ItemWalkOptions::default()
-        .with_fn_blocks(true)
-        .with_skip_cfg_test(skip_cfg_test);
-    walk_expanded_items(parsed, opts, &mut |item, _| {
+#[derive(Default)]
+struct EbpfUncheckedDataAddSession {
+    seen_lines: HashSet<usize>,
+}
+
+impl<'ast> crate::AstPassSession<'ast> for EbpfUncheckedDataAddSession {
+    fn on_expanded_item(
+        &mut self,
+        item: &Item,
+        _item_ctx: &ex_ast_core::ast::ItemWalkContext<'_>,
+        ctx: &crate::AuditContext<'ast>,
+        findings: &mut Vec<SecurityAuditFinding>,
+    ) {
+        let skip_cfg_test = ctx.skip_cfg_test();
+        let mut scan = EbpfScanCtx {
+            macro_index: ctx.parsed.macro_index(),
+            seen_lines: &mut self.seen_lines,
+            findings,
+        };
         let is_skipped = |attrs: &[syn::Attribute]| {
             attrs_is_false_in_prod(attrs)
                 || (skip_cfg_test && (attrs_is_test_only(attrs) || attrs_have_test_fn_attr(attrs)))
@@ -441,6 +444,27 @@ pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<Secur
             }
             _ => {}
         }
-    });
-    findings
+    }
+}
+
+/// قاعدة [`crate::AstPassRule`] لرصد الجمع غير المفحوص على `ctx.data()` في شيفرة eBPF.
+pub struct EbpfUncheckedDataAddRule;
+
+impl crate::AstPassRule for EbpfUncheckedDataAddRule {
+    fn pass_kind(&self) -> crate::AstPassKind {
+        crate::AstPassKind::ExpandedItems
+    }
+
+    fn new_session<'ast>(
+        &self,
+        _ctx: &crate::AuditContext<'ast>,
+    ) -> Box<dyn crate::AstPassSession<'ast> + 'ast> {
+        Box::new(EbpfUncheckedDataAddSession::default())
+    }
+}
+
+/// يرصد الجمع غير المفحوص (`+` أو `+=`) على `ctx.data()` في شيفرة eBPF.
+#[must_use]
+pub fn audit_ebpf_unchecked_data_add(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAuditFinding> {
+    crate::run_ast_pass_rules(ctx, &[&EbpfUncheckedDataAddRule])
 }

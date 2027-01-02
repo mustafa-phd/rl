@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 mod hygiene_support;
 
 use ex_guard_audit::self_audit::{
-    audit_guard_audit_dedup, audit_no_duplicate_ast_walkers,
-    audit_no_parallel_cfg_shadowing_evaluators, audit_no_raw_ident_attr_bypasses,
-    collect_shared_pub_fns,
+    ALLOWED_SECURITY_AUDIT_FILE_WALKS, audit_guard_audit_dedup, audit_no_duplicate_ast_walkers,
+    audit_no_legacy_rule_or_raw_parse_body, audit_no_parallel_cfg_shadowing_evaluators,
+    audit_no_raw_ident_attr_bypasses, collect_shared_pub_fns,
 };
 use ex_guard_audit::{
     AuditContext, AuditRule, FnAuditRule, ParsedSource, audit_ast_core_pure_kernel,
@@ -322,6 +322,190 @@ fn assert_guard_audit_dedup_gates(src_dir: &Path, owned_parsed: &[(String, Parse
             .iter()
             .all(|f| f.kind == "raw_ident_attr_bypass")
     );
+    assert_no_legacy_rule_or_raw_parse_body_gates(&guard_refs, &ast_core_refs);
+}
+
+fn assert_no_legacy_rule_or_raw_parse_body_gates(
+    guard_refs: &[(&str, &ParsedSource)],
+    ast_core_refs: &[(&str, &ParsedSource)],
+) {
+    // Live scan: ALLOWED_SECURITY_AUDIT_FILE_WALKS must remain empty and zero legacy AuditKind::Rule /
+    // rule_audit*! macros / raw .parse_body_with( calls may exist outside ast/macros.rs.
+    assert!(
+        ALLOWED_SECURITY_AUDIT_FILE_WALKS.is_empty(),
+        "ALLOWED_SECURITY_AUDIT_FILE_WALKS must stay empty after AstPassRule migration: {ALLOWED_SECURITY_AUDIT_FILE_WALKS:?}"
+    );
+    let legacy_findings = audit_no_legacy_rule_or_raw_parse_body(guard_refs, ast_core_refs);
+    assert!(
+        legacy_findings.is_empty(),
+        "ex-guard-audit/src and ex-ast-core/src must have zero AuditKind::Rule, rule_audit*!, or raw .parse_body_with( calls: {legacy_findings:?}"
+    );
+
+    // Negative synthetic test: reintroduced AuditKind::Rule, rule_audit!, and raw .parse_body_with( must fail.
+    let bad_legacy_guard = ParsedSource::parse_preserving_tests(
+        r#"
+        enum AuditKind { Rule(fn(&str)) }
+        macro_rules! rule_audit { () => {} }
+        fn bad(mac: &syn::Macro) {
+            let _ = AuditKind::Rule;
+            rule_audit!();
+            let _ = mac.parse_body_with(syn::parse::Parser::parse2);
+        }
+        "#,
+    )
+    .expect("parse synthetic legacy guard");
+    let bad_raw_parse_core = ParsedSource::parse_preserving_tests(
+        r#"
+        fn bad_core(mac: &syn::Macro) {
+            let _ = mac.parse_body_with(syn::parse::Parser::parse2);
+        }
+        "#,
+    )
+    .expect("parse synthetic core parse_body_with");
+    let synth_legacy = audit_no_legacy_rule_or_raw_parse_body(
+        &[("bin/ex_guard_audit/registry.rs", &bad_legacy_guard)],
+        &[("ast/other.rs", &bad_raw_parse_core)],
+    );
+    let legacy_kinds: Vec<&str> = synth_legacy.iter().map(|f| f.kind).collect();
+    assert!(
+        legacy_kinds.contains(&"forbidden_legacy_audit_kind_rule"),
+        "expected forbidden_legacy_audit_kind_rule: {synth_legacy:?}"
+    );
+    assert!(
+        legacy_kinds.contains(&"forbidden_legacy_rule_audit_macro"),
+        "expected forbidden_legacy_rule_audit_macro: {synth_legacy:?}"
+    );
+    assert_eq!(
+        legacy_kinds
+            .iter()
+            .filter(|&&k| k == "forbidden_raw_parse_body_with")
+            .count(),
+        2,
+        "expected forbidden_raw_parse_body_with from both ex-guard-audit and ex-ast-core: {synth_legacy:?}"
+    );
+}
+
+fn assert_ast_pass_rule_parity() {
+    use ex_guard_audit::{
+        APP_STATE_AND_ORDER_BY_RULE, AstPassRule, BLOCKING_IN_ASYNC_RULE,
+        CONTAINS_KEY_BEFORE_INSERT_RULE, CfgTestPolicy, DISCARDED_AUDIT_LOG_RULE,
+        ExternCCatchUnwindRule, FailClosedClockRule, LevelHygieneRule, MAC_VERIFIER_CT_RULE,
+        MonotonicCounterRule, PROD_PANICS_RULE, PoisonedLockGuardRule, SecurityAuditFinding,
+        TYPESTATE_RULE, audit_app_state_and_order_by, audit_blocking_in_async,
+        audit_contains_key_before_insert, audit_discarded_audit_log,
+        audit_extern_c_requires_catch_unwind, audit_fail_closed_clock, audit_level_hygiene,
+        audit_mac_verifier_ct, audit_monotonic_counter_arithmetic, audit_poisoned_lock_guard,
+        audit_prod_panics, audit_typestate_rule, run_ast_pass_rules,
+    };
+
+    let sample_src = r#"
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        pub fn prod_violations(m: &mut HashMap<u32, u32>, lock: &Mutex<u32>, seq: u64, col: &str) -> String {
+            let _ = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            if m.contains_key(&1) { m.insert(1, 2); }
+            let _ = lock.lock().unwrap();
+            let _ = seq.wrapping_add(1);
+            append_audit_log("evt").unwrap_or_default();
+            let mut sql = String::from("SELECT * FROM items ORDER BY ");
+            sql.push_str(col);
+            sql
+        }
+
+        pub unsafe extern "C" fn raw_ffi() {
+            panic!("boom");
+        }
+
+        pub async fn async_block() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+
+        pub fn verify_mac(a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> bool {
+            ct_eq(a, b).then(|| ct_eq(c, d)).unwrap_or(false)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            #[test]
+            fn test_only_panics_and_clock() {
+                let _ = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+                let mut m = HashMap::new();
+                if m.contains_key(&1) { m.insert(1, 2); }
+                panic!("test-only");
+            }
+        }
+    "#;
+    let parsed = ParsedSource::parse_preserving_tests(sample_src).expect("parse parity sample");
+
+    let normalize = |mut list: Vec<SecurityAuditFinding>| {
+        list.sort_by(|a, b| {
+            (a.audit, a.kind, a.line, &a.item_name, &a.detail).cmp(&(
+                b.audit,
+                b.kind,
+                b.line,
+                &b.item_name,
+                &b.detail,
+            ))
+        });
+        list
+    };
+
+    const PARITY_RULES: &[&dyn AstPassRule] = &[
+        &FailClosedClockRule,
+        &LevelHygieneRule,
+        &MonotonicCounterRule,
+        &PoisonedLockGuardRule,
+        &ExternCCatchUnwindRule,
+        &CONTAINS_KEY_BEFORE_INSERT_RULE,
+        &DISCARDED_AUDIT_LOG_RULE,
+        &PROD_PANICS_RULE,
+        &BLOCKING_IN_ASYNC_RULE,
+        &APP_STATE_AND_ORDER_BY_RULE,
+        &MAC_VERIFIER_CT_RULE,
+        &TYPESTATE_RULE,
+    ];
+
+    let mut include_total = 0usize;
+    let mut skip_total = 0usize;
+    for policy in [CfgTestPolicy::IncludeTests, CfgTestPolicy::SkipTests] {
+        let ctx = AuditContext::with_cfg(&parsed, policy);
+        let batched = normalize(run_ast_pass_rules(&ctx, PARITY_RULES));
+
+        let mut standalone = Vec::new();
+        standalone.extend(audit_fail_closed_clock(&ctx));
+        standalone.extend(audit_level_hygiene(&ctx));
+        standalone.extend(audit_monotonic_counter_arithmetic(&ctx));
+        standalone.extend(audit_poisoned_lock_guard(&ctx));
+        standalone.extend(audit_extern_c_requires_catch_unwind(&ctx));
+        standalone.extend(audit_contains_key_before_insert(&ctx));
+        standalone.extend(audit_discarded_audit_log(&ctx));
+        standalone.extend(audit_prod_panics(&ctx));
+        standalone.extend(audit_blocking_in_async(&ctx));
+        standalone.extend(audit_app_state_and_order_by(&ctx));
+        standalone.extend(audit_mac_verifier_ct(&ctx));
+        standalone.extend(audit_typestate_rule(&ctx));
+        let standalone = normalize(standalone);
+
+        assert_eq!(
+            batched, standalone,
+            "batched AstPassRule output must match standalone audit_* output for {policy:?}"
+        );
+        assert!(
+            !batched.is_empty(),
+            "parity sample must trigger findings under {policy:?}"
+        );
+        match policy {
+            CfgTestPolicy::IncludeTests => include_total = batched.len(),
+            CfgTestPolicy::SkipTests => skip_total = batched.len(),
+        }
+    }
+    assert!(
+        include_total > skip_total,
+        "IncludeTests ({include_total}) must report strictly more findings than SkipTests ({skip_total}) due to #[cfg(test)] block"
+    );
 }
 
 pub fn run() {
@@ -399,4 +583,5 @@ pub fn run() {
         src_dir.join("bin/ex_guard_audit.rs"),
     ]);
     assert_self_audit_anti_regression(&src_dir, &ast_core_dir);
+    assert_ast_pass_rule_parity();
 }

@@ -49,20 +49,17 @@ fn is_item_free_std_macro(mac: &syn::Macro) -> bool {
     if !is_std_val {
         return false;
     }
-    mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-        let mut has_brace = false;
-        while !input.is_empty() {
-            let tt: proc_macro2::TokenTree = input.parse()?;
-            if let proc_macro2::TokenTree::Group(g) = tt
-                && (g.delimiter() == proc_macro2::Delimiter::Brace
-                    || tokens_contain_brace(g.stream()))
-            {
-                has_brace = true;
-            }
+    let mut has_brace = false;
+    let _ = crate::ast::macros::walk_macro_token_trees(mac, |tt| {
+        if let proc_macro2::TokenTree::Group(g) = tt
+            && (g.delimiter() == proc_macro2::Delimiter::Brace || tokens_contain_brace(g.stream()))
+        {
+            has_brace = true;
+            return std::ops::ControlFlow::Break(());
         }
-        Ok(!has_brace)
-    })
-    .unwrap_or(false)
+        std::ops::ControlFlow::Continue(())
+    });
+    !has_brace
 }
 
 struct ExprHasItemsOrMacros {

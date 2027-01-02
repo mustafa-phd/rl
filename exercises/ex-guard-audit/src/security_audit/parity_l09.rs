@@ -12,10 +12,9 @@ use ex_ast_core::shared::{
     last_type_ident, path_last_ident, type_mentions_ident, unwrap_closure_expr,
     unwrap_expr_ref_paren, with_stripped_ident,
 };
-use syn::punctuated::Punctuated;
 use syn::{
-    BinOp, Expr, FnArg, GenericArgument, Item, Pat, Path, PathArguments, ReturnType, Stmt, Token,
-    Type, UnOp, Visibility,
+    BinOp, Expr, FnArg, GenericArgument, Item, Pat, Path, PathArguments, ReturnType, Stmt, Type,
+    UnOp, Visibility,
 };
 
 use super::FindingSink;
@@ -447,8 +446,7 @@ fn collect_taint(block: &syn::Block) -> (HelperMap, Vec<TaintEdge>, Vec<AssertSi
                     _ => 0,
                 });
                 if n > 0
-                    && let Ok(args) =
-                        mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
+                    && let Ok(args) = ex_ast_core::ast::parse_macro_expr_args(mac)
                 {
                     let (mut ext, mut ids) = (false, BTreeSet::new());
                     for a in args.iter().take(n) {

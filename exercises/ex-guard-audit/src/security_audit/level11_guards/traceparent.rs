@@ -379,4 +379,6 @@ fn closure_body_checks_part_zero(body: &Expr, param: &str) -> bool {
 }
 
 mod audit;
+#[cfg(feature = "cli")]
+pub use audit::LEVEL11_TRACEPARENT_RULE;
 pub use audit::audit_level11_traceparent;
