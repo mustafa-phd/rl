@@ -4,23 +4,58 @@
 
 **خريطة الدرس:** تتبّع الجلسات والرفض الافتراضي في الجدار الناري ← الجدار الناري عديم الحالة مقابل ذي الحالة (`Conntrack`) ← جدار تطبيقات الويب (`WAF`) والتطبيع ← الثقة الصفرية (`Zero-Trust`) والوصول المعتمد على الهوية (`Access`) ← بوابة الخروج الآمنة (`Gateway`) والمطابقة صفرية التخصيص ← مقارنة طبقات الحماية ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي.
 
-## البوابة الأولى: تتبّع الجلسات (`Conntrack`) والرفض الافتراضي
+## البوابة الأولى: تتبّع الجلسات (`Conntrack`) والرفض الافتراضي عبر بوابة محلية
 
 عندما تصل حزمة واردة من الإنترنت إلى خادمك، كيف يميّز الجدار الناري بين حزمة ردّ مشروعة عائدة إلى اتصال فتحته خوادمك، وحزمة عشوائية يحاول بها مهاجم التسلّل؟
 
 يعمل الجدار الناري كحارس بوابة يحمل دفتر زوّار: لا يسمح لأحد بالعودة إلى المبنى إلا إذا كان خروجه مسجّلًا بالفعل في الدفتر، أما أي زائر غير مسجّل فيُرفض افتراضيًا (**الرفض الافتراضي — `Default-Deny`**).
 
-وعلى مستوى الشبكة، يخزّن **الجدار الناري ذو الحالة (`Stateful Firewall`)** كل اتصال مسموح في **جدول تتبّع الاتصالات (`Conntrack`)** بخماسية العناوين والمنافذ والبروتوكول مع آلة حالة لمصافحة **بروتوكول التحكم في النقل (`TCP`)** الثلاثية (`SynSent` ← `SynReceived` ← `Established`) ومهلة خمول؛ وعند وصول حزمة ردّ واردة تُعكس ثنائية المصدر والوجهة (`(reply_dst, reply_src)`) للتحقق من مطابقتها للجلسة الصادرة القائمة:
+وعلى مستوى الشبكة، يخزّن **الجدار الناري ذو الحالة (`Stateful Firewall`)** كل اتصال مسموح في **جدول تتبّع الاتصالات (`Conntrack`)** بخماسية العناوين والمنافذ والبروتوكول مع آلة حالة لمصافحة **بروتوكول التحكم في النقل (`TCP`)** الثلاثية (`SynSent` ← `SynReceived` ← `Established`) ومهلة خمول؛ وعند وصول حزمة ردّ واردة تُعكس ثنائية المصدر والوجهة (`(reply_dst, reply_src)`) للتحقق من مطابقتها للجلسة الصادرة القائمة.
+
+في البرنامج التالي نشغّل بوابة فحص حالة محلية فوق `UdpSocket` على `127.0.0.1:0`: يرسل العميل ترويسة حزمة ردّ مكوّنة من 4 بايتات (`reply_src_port = 443`, `reply_dst_port = 50_100`)، فتفكّ البوابة المنفذين وتعكس الثنائية لمطابقتها في جدول الجلسات الصادرة وتعيد القرار عبر الشبكة:
 
 ```rust
-fn main() {
-    let outbound_flows = [(50_100u16, 443u16), (50_200, 53)];
-    let reply_src_port = 443u16;
-    let reply_dst_port = 50_100u16;
-    let reversed_tuple = (reply_dst_port, reply_src_port);
-    let matched = outbound_flows.contains(&reversed_tuple);
-    println!("conntrack_reply_match={matched}");
+use std::io;
+use std::net::UdpSocket;
+use std::thread;
+
+fn matches_outbound_flow(outbound_flows: &[(u16, u16)], reply_src: u16, reply_dst: u16) -> bool {
+    let reversed_tuple = (reply_dst, reply_src);
+    outbound_flows.contains(&reversed_tuple)
+}
+
+fn main() -> io::Result<()> {
+    let firewall_socket = UdpSocket::bind("127.0.0.1:0")?;
+    let firewall_addr = firewall_socket.local_addr()?;
+
+    let firewall_handle = thread::spawn(move || -> io::Result<()> {
+        let outbound_flows = [(50_100u16, 443u16), (50_200, 53)];
+        let mut packet_hdr = [0u8; 4];
+        let (_, peer_addr) = firewall_socket.recv_from(&mut packet_hdr)?;
+        let reply_src_port = u16::from_be_bytes([packet_hdr[0], packet_hdr[1]]);
+        let reply_dst_port = u16::from_be_bytes([packet_hdr[2], packet_hdr[3]]);
+        let matched = matches_outbound_flow(&outbound_flows, reply_src_port, reply_dst_port);
+        let verdict = format!("conntrack_reply_match={matched}");
+        firewall_socket.send_to(verdict.as_bytes(), peer_addr)?;
+        Ok(())
+    });
+
+    let probe_socket = UdpSocket::bind("127.0.0.1:0")?;
+    let mut wire_hdr = [0u8; 4];
+    wire_hdr[0..2].copy_from_slice(&443u16.to_be_bytes());
+    wire_hdr[2..4].copy_from_slice(&50_100u16.to_be_bytes());
+    probe_socket.send_to(&wire_hdr, firewall_addr)?;
+
+    let mut reply_buf = [0u8; 64];
+    let (reply_len, _) = probe_socket.recv_from(&mut reply_buf)?;
+    let reply_text = std::str::from_utf8(&reply_buf[..reply_len]).unwrap_or("");
+    println!("{reply_text}");
     // conntrack_reply_match=true
+
+    firewall_handle
+        .join()
+        .map_err(|_| io::Error::other("firewall thread panicked"))??;
+    Ok(())
 }
 ```
 

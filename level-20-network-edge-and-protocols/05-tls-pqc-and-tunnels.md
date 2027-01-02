@@ -2,31 +2,67 @@
 
 حماية البيانات أثناء العبور لا تتوقف عند تشفير جلسة الويب عبر **أمان طبقة النقل (`TLS 1.3`)**؛ بل تمتد اليوم إلى التحصين ضد الحواسيب الكمّية المستقبلية عبر **التشفير الهجين ما بعد الكمّي (`Hybrid PQC`)**، وإلى تغليف حركة الشبكة بأكملها داخل أنفاق مشفّرة حديثة مثل `WireGuard` و`OpenVPN` و`IPsec` ومعمارية حافة `Cloudflare WARP`.
 
-**خريطة الدرس:** كشف خفض إصدار `TLS 1.3` في 10 أسطر ← مصافحة الجولة الواحدة (`1-RTT`) وقيم منع تحجّر البروتوكول (`GREASE`) ← إشارة اسم الخادم (`SNI`) والاسم البديل (`SAN`) وتفاوض بروتوكول طبقة التطبيق (`ALPN`) ← التشفير الهجين `X25519MLKEM768` ← أنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← توقّع النتيجة وتحدي وملحق التحصين (وشاهد المصافحة المختوم).
+**خريطة الدرس:** كشف خفض إصدار `TLS 1.3` عبر تبادل `ServerHello` محلي ← مصافحة الجولة الواحدة (`1-RTT`) وقيم منع تحجّر البروتوكول (`GREASE`) ← إشارة اسم الخادم (`SNI`) والاسم البديل (`SAN`) وتفاوض بروتوكول طبقة التطبيق (`ALPN`) ← التشفير الهجين `X25519MLKEM768` ← أنفاق `WireGuard` و`OpenVPN` و`IPsec` و`WARP` ← مقارنة الأنفاق ← مثال عملي وخطأ قريب ← توقّع النتيجة وتحدي وملحق التحصين (وشاهد المصافحة المختوم).
 
-## البوابة الأولى: كشف خفض إصدار `TLS 1.3` (`RFC 8446`)
+## البوابة الأولى: كشف خفض إصدار `TLS 1.3` (`RFC 8446`) عبر تبادل محلي
 
 أثناء التفاوض الأولي للاتصال المشفّر، يبرز تهديد خفي: ماذا لو حاول مهاجم وسط المصافحة خداع عميل وخادم يدعمان `TLS 1.3` (`0x0304`) للهبوط إلى إصدار أقدم مثل `TLS 1.2` (`0x0303`) أو `TLS 1.1` (`0x0301`)؟
 
 تعمل آلية الحماية كعلامة مائية سرّية يطبعها البنك على أي شيك يُصدر بصيغة قديمة: إذا رأى العميل العلامة المائية عرف فورًا أن شخصًا ما خدعه لقبول الصيغة القديمة ورفض المعاملة.
 
-وعلى مستوى البروتوكول يأمر معيار `RFC 8446` §4.1.3 الخادم الداعم لـ `TLS 1.3` بكتابة حارس خفض إصدار ثابت (`DOWNGRD\x01` لـ `TLS 1.2` أو `DOWNGRD\x00` لـ `TLS 1.1` فأقدم) في آخر 8 بايتات من `ServerHello.random` كلما تفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيعجز الوسيط عن مسح الحارس دون كسر التوقيع:
+وعلى مستوى البروتوكول يأمر معيار `RFC 8446` §4.1.3 الخادم الداعم لـ `TLS 1.3` بكتابة حارس خفض إصدار ثابت (`DOWNGRD\x01` لـ `TLS 1.2` أو `DOWNGRD\x00` لـ `TLS 1.1` فأقدم) في آخر 8 بايتات من `ServerHello.random` كلما تفاوض على إصدار أقدم؛ ومع تبادل المفاتيح المؤقت **`ECDHE`** يوقّع الخادم على `ServerHello.random` داخل `ServerKeyExchange` فيعجز الوسيط عن مسح الحارس دون كسر التوقيع.
+
+في البرنامج التالي نحاكي تبادل `ClientHello` و`ServerHello.random` عبر `TcpListener` على `127.0.0.1:0`: يطلب العميل سجلّين من الخادم (أحدهما مخفوض الإصدار يحمل الحارس `DOWNGRD\x01` والآخر نظيف)، ويفحص آخر 8 بايتات عبر الشبكة فور وصولها:
 
 ```rust
-fn main() {
-    const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
-    let mut downgraded_random = [0x42u8; 32];
-    downgraded_random[24..32].copy_from_slice(&TLS12_SENTINEL);
-    let clean_random = [0x11u8; 32];
-    let forged_blocked = downgraded_random[24..32] == TLS12_SENTINEL;
-    let clean_blocked = clean_random[24..32] == TLS12_SENTINEL;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+
+const TLS12_SENTINEL: [u8; 8] = *b"DOWNGRD\x01";
+
+fn is_downgrade_detected(server_random: &[u8; 32]) -> bool {
+    server_random[24..32] == TLS12_SENTINEL
+}
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let server_addr = listener.local_addr()?;
+
+    let server_handle = thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut client_hello = [0u8; 4];
+        stream.read_exact(&mut client_hello)?;
+
+        let mut downgraded_random = [0x42u8; 32];
+        downgraded_random[24..32].copy_from_slice(&TLS12_SENTINEL);
+        let clean_random = [0x11u8; 32];
+        stream.write_all(&downgraded_random)?;
+        stream.write_all(&clean_random)?;
+        Ok(())
+    });
+
+    let mut client = TcpStream::connect(server_addr)?;
+    client.write_all(b"CHLO")?;
+    let mut first_random = [0u8; 32];
+    let mut second_random = [0u8; 32];
+    client.read_exact(&mut first_random)?;
+    client.read_exact(&mut second_random)?;
+
+    let forged_blocked = is_downgrade_detected(&first_random);
+    let clean_blocked = is_downgrade_detected(&second_random);
     println!("forged_blocked={forged_blocked} clean_blocked={clean_blocked}");
     // forged_blocked=true clean_blocked=false
+
+    server_handle
+        .join()
+        .map_err(|_| io::Error::other("tls server thread panicked"))??;
+    Ok(())
 }
 ```
 
 **لماذا يكشف فحص ذيل `ServerHello.random` هجوم خفض الإصدار؟**
-لأن عميلًا يدعم `TLS 1.3` لن يرى الحارس `DOWNGRD\x01` في مصافحة `TLS 1.2` سليمة أمام خادم لا يدعم `TLS 1.3`؛ فظهور الحارس في البايتات `[24..32]` يثبت أن الخادم يدعم `TLS 1.3` وأن وسيطًا حذفها من التفاوض، فيُسقط العميل الاتصال فورًا (`forged_blocked=true`).
+لأن عميلًا يدعم `TLS 1.3` لن يرى الحارس `DOWNGRD\x01` في مصافحة `TLS 1.2` سليمة أمام خادم لا يدعم `TLS 1.3`؛ فظهور الحارس في البايتات `[24..32]` الواردة عبر الشبكة يثبت أن الخادم يدعم `TLS 1.3` وأن وسيطًا حذفها من التفاوض، فيُسقط العميل الاتصال فورًا (`forged_blocked=true`).
 
 في القسم التالي نرى كيف يختار الخادم الإصدار بقائمة سماح تتجاهل قيم الحشو `GREASE`، ثم نستعرض في **ملحق التحصين الإنتاجي** آخر الدرس كيفية ترقية هذا الفحص إلى مقارنة ثابتة الزمن وشاهد مصافحة مختوم (`VerifiedHandshake`) يمنع تجاوز الفحص وقت الترجمة.
 

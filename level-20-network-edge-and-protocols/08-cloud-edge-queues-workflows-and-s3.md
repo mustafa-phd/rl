@@ -2,26 +2,62 @@
 
 لا تكتمل هندسة الحافة والخدمات الموزّعة بالشبكة وحدها؛ إذ تحتاج الأنظمة الحديثة إلى ثلاث بدائيات سحابية أساسية لفصل الأحمال وضمان المتانة: **الطوابير غير المتزامنة (`Queues`)** مع **طابور الرسائل الميتة (`DLQ`)**، و**محرّكات سير العمل الدائم (`Durable Workflows`)**، و**تخزين الكائنات (`S3` — خدمة التخزين البسيط)** مع **الروابط مسبقة التوقيع (`SigV4 Presigned URLs`)**.
 
-**خريطة الدرس:** منع تكرار الرسائل في المستهلك في 7 أسطر ← الطوابير والضغط العكسي ومهلة الظهور ← سير العمل الدائم وإعادة التشغيل الحتمية ← نمط `Saga` والتعويض العكسي ← التراجع الأسيّ مع التشويش ← تخزين الكائنات `S3` وبصمة (`SHA-256`) ← توقيع `AWS SigV4` وحظر الوصول العام ← مقارنة البدائيات السحابية ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي (وحارس الرفع متعدد الأجزاء).
+**خريطة الدرس:** مستهلك غير مكرّر الأثر عبر تبادل طابور محلي ← الطوابير والضغط العكسي ومهلة الظهور ← سير العمل الدائم وإعادة التشغيل الحتمية ← نمط `Saga` والتعويض العكسي ← التراجع الأسيّ مع التشويش ← تخزين الكائنات `S3` وبصمة (`SHA-256`) ← توقيع `AWS SigV4` وحظر الوصول العام ← مقارنة البدائيات السحابية ← مثال عملي وخطأ قريب ← لماذا يعمل هكذا ومتى يتوقف؟ ← خطأ شائع ← توقّع النتيجة ← تحدي ← ملحق التحصين الإنتاجي (وحارس الرفع متعدد الأجزاء).
 
-## البوابة الأولى: المستهلك غير المكرّر الأثر (`Idempotent Consumer`)
+## البوابة الأولى: المستهلك غير المكرّر الأثر (`Idempotent Consumer`) عبر تبادل محلي
 
 عندما تسلّم الطوابير الموزّعة (**التسليم مرة واحدة على الأقل — `At-Least-Once`**) الرسالة نفسها لعامل آخر بعد انتهاء **مهلة الظهور (`Visibility Timeout`)**، كيف تمنع تنفيذ الخصم المالي مرتين؟
 
-فكّر في دفتر أرقام الفواتير المدفوعة لدى المحاسب: قبل صرف أي شيك يراجع رقم الفاتورة في الدفتر، فإن كانت مدفوعة من قبل طوى الطلب دون إعادة الصرف. وفي الأنظمة الموزّعة يجب حفظ معرّفات الرسائل المعالَجة داخل مخزن دائم أو محدود السعة مع مدة بقاء (`TTL`) ذريًا ضمن المعاملة نفسها، مع عزل الرسائل التالفة (**الرسائل السامة — `Poison Pills`**) في **طابور الرسائل الميتة (`DLQ`)** بعد استنفاد عدد المحاولات المسموح:
+فكّر في دفتر أرقام الفواتير المدفوعة لدى المحاسب: قبل صرف أي شيك يراجع رقم الفاتورة في الدفتر، فإن كانت مدفوعة من قبل طوى الطلب دون إعادة الصرف. وفي الأنظمة الموزّعة يجب حفظ معرّفات الرسائل المعالَجة داخل مخزن دائم أو محدود السعة مع مدة بقاء (`TTL`) ذريًا ضمن المعاملة نفسها، مع عزل الرسائل التالفة (**الرسائل السامة — `Poison Pills`**) في **طابور الرسائل الميتة (`DLQ`)** بعد استنفاد عدد المحاولات المسموح.
+
+في البرنامج التالي نحاكي وسيط طابور يسلّم الرسالة `"msg-101"` مرتين عبر `TcpStream` إلى مستهلك محلي على `127.0.0.1:0`؛ يسجّل المستهلك المعرّف في التسليم الأول ويتجاهل الإعادة بأمان في التسليم الثاني مع إعادة إقرار واضح عبر الشبكة:
 
 ```rust
-fn main() {
-    let processed_ids = ["msg-101", "msg-102"];
-    let incoming_id = "msg-101";
-    let duplicate = processed_ids.contains(&incoming_id);
-    println!("id={incoming_id} skip_duplicate={duplicate}");
+use std::collections::HashSet;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let worker_addr = listener.local_addr()?;
+
+    let worker_handle = thread::spawn(move || -> io::Result<()> {
+        let mut processed_ids = HashSet::from([String::from("msg-102")]);
+        let (mut stream, _) = listener.accept()?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        for _ in 0..2 {
+            let mut incoming_id = String::new();
+            reader.read_line(&mut incoming_id)?;
+            let trimmed_id = incoming_id.trim();
+            let duplicate = !processed_ids.insert(trimmed_id.to_string());
+            writeln!(stream, "id={trimmed_id} skip_duplicate={duplicate}")?;
+        }
+        Ok(())
+    });
+
+    let mut producer = TcpStream::connect(worker_addr)?;
+    let mut ack_reader = BufReader::new(producer.try_clone()?);
+    let mut first_ack = String::new();
+    let mut redelivery_ack = String::new();
+
+    writeln!(producer, "msg-101")?;
+    ack_reader.read_line(&mut first_ack)?;
+    writeln!(producer, "msg-101")?;
+    ack_reader.read_line(&mut redelivery_ack)?;
+    assert_eq!(first_ack.trim(), "id=msg-101 skip_duplicate=false");
+    println!("{}", redelivery_ack.trim());
     // id=msg-101 skip_duplicate=true
+
+    worker_handle
+        .join()
+        .map_err(|_| io::Error::other("queue worker thread panicked"))??;
+    Ok(())
 }
 ```
 
-**لماذا يُفحص معرّف الرسالة قبل أي أثر جانبي؟**
-التحقق من وجود `incoming_id` داخل `processed_ids` أولًا يحوّل التسليم المكرّر (`At-Least-Once`) إلى أثر منفّذ مرة واحدة فقط؛ فيقرّ المستهلك الرسالة المكرّرة ويتجاهلها بأمان عند انقطاع الشبكة أو انتهاء مهلة الظهور مبكرًا.
+**لماذا يُفحص معرّف الرسالة عبر `HashSet::insert` قبل أي أثر جانبي؟**
+تعيد `processed_ids.insert(...)` القيمة `true` عند أول تسليم لـ `"msg-101"` وتعيد `false` عند إعادة التسليم؛ وبذلك يتحوّل التسليم المكرّر (`At-Least-Once`) على الشبكة إلى أثر منفّذ مرة واحدة فقط مع إقرار صريح يمنع إعادة المحاولة اللانهائية.
 
 ---
 

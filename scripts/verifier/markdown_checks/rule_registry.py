@@ -27,6 +27,7 @@ from .adjacent_fenced_blocks import (
     verify_lesson_backtick_token_density, verify_lesson_bullet_length, verify_lesson_prose_length,
     verify_lesson_table_row_length, verify_list_block_limits, verify_readme_table_row_length,
 )
+from .applied_opening_gate import verify_applied_opening_gate
 from .arabic_glossary_registry import verify_glossary_acronym_completeness
 from .arabic_prose_coverage import verify_prose_acronym_coverage
 from .arabic_term_glossing import verify_first_use_term_glossing
@@ -383,6 +384,7 @@ MARKDOWN_RULE_REGISTRY: Tuple[MarkdownRule, ...] = (
         ),
     ),
     MarkdownRule("opening_fn_main_guard", "lesson", _std(verify_opening_fn_main_guard)),
+    MarkdownRule("applied_opening_gate", "lesson", _std_doc(verify_applied_opening_gate)),
     MarkdownRule("opening_concept_ordering_guard", "lesson", _std_doc(verify_opening_concept_ordering_guard)),
     MarkdownRule("structural_multi_responsibility", "lesson", _std_doc(verify_structural_multi_responsibility_guard)),
     MarkdownRule("h2_multi_concept_density", "lesson", _std_doc(verify_h2_multi_concept_density_guard)),

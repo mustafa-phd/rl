@@ -2,27 +2,72 @@
 
 فوق طبقة النقل تعيش طبقة التطبيق التي يتعامل معها المستخدم يوميًا: تطوّر **بروتوكول نقل النص الفائق (`HTTP`)** من تأطير نصي بسيط (`HTTP/1.1`) إلى إطارات ثنائية متعددة التدفقات (`HTTP/2`) ثم فوق بروتوكول النقل السريع المشفّر (`QUIC` / `HTTP/3`)، وأمام خوادمك يقف **الوسيط العكسي (`Reverse Proxy`)** و**موازن الأحمال (`Load Balancer`)** لتطهير الترويسات وتوزيع الحمل وعزل العقد المتعثرة.
 
-**خريطة الدرس:** فحص `Content-Length` وفق RFC 9110 في 8 أسطر ← بروتوكول `HTTP/1.1` وتهريب `CL.TE / TE.CL` ← `HTTP/2` (`HPACK` وصدّ Rapid Reset) و`HTTP/3` فوق `QUIC` (`QPACK`) ← الوسيط العكسي وتحصين ترويسات القفزة الواحدة (Hop-by-Hop) وحدود `Forwarded` ← موازنة الطبقة الرابعة (`L4/DSR`) مقابل الطبقة السابعة وخوارزمية `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← ملحق التحصين الإنتاجي (وحارس `Rapid Reset`).
+**خريطة الدرس:** خادم HTTP/1.1 محلي يرفض `Content-Length` المشوّه وفق RFC 9110 ← بروتوكول `HTTP/1.1` وتهريب `CL.TE / TE.CL` ← `HTTP/2` (`HPACK` وصدّ Rapid Reset) و`HTTP/3` فوق `QUIC` (`QPACK`) ← الوسيط العكسي وتحصين ترويسات القفزة الواحدة (Hop-by-Hop) وحدود `Forwarded` ← موازنة الطبقة الرابعة (`L4/DSR`) مقابل الطبقة السابعة وخوارزمية `P2C` والتجزئة المتسقة ← الفحوص الصحية والتصريف الهادئ ← ملحق التحصين الإنتاجي (وحارس `Rapid Reset`).
 
-## البوابة الأولى: فرض قاعدة `1*DIGIT` على `Content-Length` (`RFC 9110`)
+## البوابة الأولى: خادم `HTTP/1.1` يفرض قاعدة `1*DIGIT` على `Content-Length` (`RFC 9110`)
 
 تبدأ ثغرات **تهريب الطلبات (`HTTP Request Smuggling`)** أحيانًا من تفصيل صغير في تحليل الأرقام: تقبل دالة `str::parse::<u64>()` إشارة الجمع `+` مثل `"+42"` رغم أن معيار `RFC 9110` §8.6 يحصر `Content-Length` في أرقام **ترميز المحارف الأساسي (`ASCII`)** العشرية فقط (`1*DIGIT`).
 
-تخيّل آلة فرز طرود تقرأ الوزن المطبوع على الملصق: إذا كتب أحدهم `"+42"` فقد تفهمه البوابة الأولى كـ `42` بينما تتجاهله البوابة الثانية فتختلط حدود الطرود. لذلك لا نكتفي في `HTTP/1.1` بنجاح التحويل العددي، بل نتحقق أولًا من أن النص غير فارغ وأن كل بايت فيه رقم عشري صرف (`0..=9`) قبل استدعاء `parse::<u64>()`:
+تخيّل آلة فرز طرود تقرأ الوزن المطبوع على الملصق: إذا كتب أحدهم `"+42"` فقد تفهمه البوابة الأولى كـ `42` بينما تتجاهله البوابة الثانية فتختلط حدود الطرود. لذلك يرفض خادم `HTTP/1.1` الصارم الطلب فورًا برمز `400 Bad Request` عندما يحتوي `Content-Length` على أي محرف غير الأرقام العشرية (`0..=9`).
+
+في البرنامج التالي نشغّل خادم `HTTP/1.1` محليًا فوق `TcpListener` على `127.0.0.1:0`: يرسل العميل طلب `POST` خامًا يحمل الترويسة `Content-Length: +42`، فيفحص الخادم القيمة وفق قاعدة `1*DIGIT` ويعيد استجابة `HTTP/1.1 400 Bad Request` مع جسم يوضّح نتيجة التحليل:
 
 ```rust
-fn main() {
-    let raw_length = "+42";
-    let valid_digits = !raw_length.is_empty()
-        && raw_length.bytes().all(|byte| byte.is_ascii_digit());
-    let parsed_length = valid_digits.then(|| raw_length.parse::<u64>().ok()).flatten();
-    println!("raw={raw_length:?} parsed={parsed_length:?}");
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+
+fn parse_strict_content_length(raw_length: &str) -> Option<u64> {
+    let valid_digits =
+        !raw_length.is_empty() && raw_length.bytes().all(|byte| byte.is_ascii_digit());
+    valid_digits.then(|| raw_length.parse::<u64>().ok()).flatten()
+}
+
+fn main() -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let proxy_addr = listener.local_addr()?;
+
+    let proxy_handle = thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut raw_length = String::new();
+        loop {
+            let mut header_line = String::new();
+            if reader.read_line(&mut header_line)? == 0 || header_line == "\r\n" {
+                break;
+            }
+            if let Some(value) = header_line.strip_prefix("Content-Length:") {
+                raw_length = value.trim().to_string();
+            }
+        }
+        let parsed_length = parse_strict_content_length(&raw_length);
+        let status = if parsed_length.is_some() { "200 OK" } else { "400 Bad Request" };
+        let body = format!("raw={raw_length:?} parsed={parsed_length:?}");
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        Ok(())
+    });
+
+    let mut client = TcpStream::connect(proxy_addr)?;
+    client.write_all(b"POST /ingest HTTP/1.1\r\nHost: edge.local\r\nContent-Length: +42\r\n\r\n")?;
+    let mut raw_response = String::new();
+    client.read_to_string(&mut raw_response)?;
+    let (_, response_body) = raw_response.split_once("\r\n\r\n").unwrap_or(("", ""));
+    println!("{response_body}");
     // raw="+42" parsed=None
+
+    proxy_handle
+        .join()
+        .map_err(|_| io::Error::other("http proxy thread panicked"))??;
+    Ok(())
 }
 ```
 
-**لماذا لا يكفي `parse::<u64>()` وحده في محلّلات `HTTP`؟**
-تقبل دالة `str::parse::<u64>()` إشارة الجمع المسبقة (`"+42"`)، بينما يشترط `RFC 9110` §8.6 أرقام `ASCII` عشرية صرفة (`1*DIGIT`). فحص `!raw_length.is_empty()` مع `byte.is_ascii_digit()` يرفض الإشارات والمسافات بزمن خطي وصفر تخصيص ويغلق تباين المحلّلات بين الوسيط والخلفية.
+**لماذا نغلق تباين المحلّلات عند أول طبقة استقبال؟**
+يقرأ الخادم ترويسات `HTTP/1.1` مباشرةً من السلك ويطبّق `is_ascii_digit()` قبل استدعاء `parse::<u64>()`; فيرفض `"+42"` برمز `400 Bad Request` ويمنع تمرير ترويسة ملتبسة إلى الخادم الخلفي قد تفتح باب تهريب الطلبات.
 
 ---
 

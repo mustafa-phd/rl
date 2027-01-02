@@ -11,6 +11,20 @@
 لذلك يعمل نقل ملكية `Vec<u8>` إلى عملية الإدخال/الإخراج مثل **تسليم صندوق شحن فارغ لشركة التوصيل حتى تملأه وتعيده إليك مختومًا** بدل تركه على طاولتك حيث قد تزيله قبل انتهاء العامل؛ وبخلاف الصندوق المادي، ينقل `Vec<u8>` في Rust الرأس الصغير فقط (`24` بايت) دون نسخ المخزن نفسه على الكومة:
 
 ```rust
+use std::sync::mpsc;
+use std::thread;
+
+struct SubmissionEntry {
+    request_id: u64,
+    owned_buf: Vec<u8>,
+}
+
+struct CompletionEntry {
+    request_id: u64,
+    bytes_read: usize,
+    owned_buf: Vec<u8>,
+}
+
 fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8]) -> (usize, Vec<u8>) {
     let count = payload.len().min(buf.len());
     buf[..count].copy_from_slice(&payload[..count]);
@@ -18,14 +32,34 @@ fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8]) -> (usize, Vec<u8>) {
 }
 
 fn main() {
-    let buf = vec![0u8; 8];
-    let (count, buf) = simulate_read_at(buf, b"uring");
-    println!("read={count} bytes | data={:?}", std::str::from_utf8(&buf[..count]).unwrap());
-    // read=5 bytes | data="uring"
+    let (sq_tx, sq_rx) = mpsc::channel::<SubmissionEntry>();
+    let (cq_tx, cq_rx) = mpsc::channel::<CompletionEntry>();
+
+    let kernel_worker = thread::spawn(move || {
+        if let Ok(entry) = sq_rx.recv() {
+            let (bytes_read, owned_buf) = simulate_read_at(entry.owned_buf, b"uring");
+            let _ = cq_tx.send(CompletionEntry {
+                request_id: entry.request_id,
+                bytes_read,
+                owned_buf,
+            });
+        }
+    });
+
+    let owned_buf = vec![0u8; 8];
+    let _ = sq_tx.send(SubmissionEntry { request_id: 7, owned_buf });
+    if let Ok(completion) = cq_rx.recv() {
+        assert_eq!(completion.request_id, 7);
+        let slice = &completion.owned_buf[..completion.bytes_read];
+        let text = std::str::from_utf8(slice).unwrap_or("");
+        println!("read={} bytes | data={text:?}", completion.bytes_read);
+        // read=5 bytes | data="uring"
+    }
+    let _ = kernel_worker.join();
 }
 ```
 
-**لماذا نمرّر ملكية `buf` كاملةً ثم نستعيدها؟** تسليم `buf` بالقيمة إلى `simulate_read_at` يمنع أي شيفرة أخرى من لمسه أثناء كتابة النواة، ثم يعيد الزوج `(count, buf)` الملكية لإعادة استخدام المخزن نفسه بلا نسخ إضافي.
+**لماذا نمرّر ملكية `owned_buf` عبر قناة الإرسال (`SQ`) ثم نستعيدها من الإتمام (`CQ`)؟** نقل `Vec<u8>` بالقيمة داخل `SubmissionEntry` يمنع أي شيفرة أخرى من لمسه أثناء كتابة الخيط العامل (محاكاة النواة)، ثم يعيد `CompletionEntry` الملكية الكاملة للمخزن نفسه بلا نسخ إضافي وبلا خطر `Use-After-Free`.
 
 **حدود الملكية والترابط المنهجي:**
 

@@ -15,20 +15,39 @@
 يعمل قناع الفهرس الخالي من `if` هنا مثل **حاجزٍ ميكانيكي يوجّه أي تذكرة برقم خارج السعة فورًا إلى المقعد `0` دون انتظار حارس يسأل «هل الرقم صالح؟»**؛ مع ضرورة الانتباه في التنفيذ الإنتاجي إلى أن المترجم قد يختزل القناع ما لم تُقترن القراءة بـ `black_box` أو حاجز عتادي:
 
 ```rust
+use std::hint::black_box;
+
 fn index_mask(idx: usize, len: usize) -> usize {
     let diff = len.wrapping_sub(1).wrapping_sub(idx);
     !((idx | diff) as isize >> (usize::BITS - 1)) as usize
 }
 
+fn guarded_table_read(table: &[u8], untrusted_idx: usize) -> Option<u8> {
+    if table.is_empty() {
+        return None;
+    }
+    let mask = black_box(index_mask(untrusted_idx, table.len()));
+    let safe_idx = untrusted_idx & mask;
+    let clamped_byte = table[safe_idx];
+    (mask != 0).then_some(clamped_byte)
+}
+
 fn main() {
-    let ok_mask = index_mask(2, 5);
-    let bad_mask = index_mask(5, 5);
-    println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}", 5 & bad_mask);
+    let lookup_table = [0x10u8, 0x20, 0x30, 0x40, 0x50];
+    let ok_mask = index_mask(2, lookup_table.len());
+    let bad_mask = index_mask(5, lookup_table.len());
+    let safe_idx = 5 & bad_mask;
+
+    assert_eq!(guarded_table_read(&lookup_table, 2), Some(0x30));
+    assert_eq!(guarded_table_read(&lookup_table, 5), None);
+    println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={safe_idx}");
     // ok_mask=0xffffffffffffffff | bad_mask=0x0 | safe_idx=0
 }
 ```
 
-**كيف يمنع `index_mask` التنبّؤ التخميني الخاطئ؟** يعيد `index_mask(2, 5)` القناع الكامل (`0xffffffffffffffff`) ضمن الحدود و`0x0` عند التجاوز (`idx = 5`)، فيقيّد `idx & mask` الفهرس إلى `0` بلا أي تفرّع شرطي. يبني هذا الدرس فوق بدائيات `subtle` و`zeroize` في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+**كيف يمنع `guarded_table_read` التنبّؤ التخميني الخاطئ؟** يعيد `index_mask` القناع الكامل عند سلامة الفهرس وصفرًا عند التجاوز، فيقيّد `untrusted_idx & mask` الوصول إلى المقعد الأول ثم يعيد `None` (مع تذكّر أن `black_box` تلميح للمترجم وليس ضمانًا لزمن ثابت تشفيريًا، وللمقارنات السرّية نستخدم `subtle::ConstantTimeEq`).
+
+يبني هذا الدرس فوق بدائيات `subtle` و`zeroize` في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ---
 
