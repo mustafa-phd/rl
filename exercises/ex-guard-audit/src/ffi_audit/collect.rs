@@ -7,7 +7,7 @@ use ex_ast_core::ast::symbol_resolver::LexicalShadowScope;
 use ex_ast_core::ast::{
     ItemWalkOptions, ParsedSource, attrs_is_false_in_prod, attrs_is_test_only, walk_expanded_items,
 };
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped};
+use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, path_last_ident_eq};
 use syn::Item;
 use syn::spanned::Spanned;
 
@@ -99,11 +99,7 @@ impl<'a> FileFfiContext<'a> {
 
     fn collect_non_type_item(&mut self, item: &Item, current_mod: ModId) {
         match item {
-            Item::Fn(f)
-                if f.attrs
-                    .iter()
-                    .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test")) =>
-            {
+            Item::Fn(f) if f.attrs.iter().any(|a| path_last_ident_eq(a.path(), "test")) => {
                 self.test_fn_lines
                     .push((f.span().start().line, f.span().end().line));
             }

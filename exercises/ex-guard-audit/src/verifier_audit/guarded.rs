@@ -12,6 +12,7 @@ use super::{
 use ex_ast_core::ast::{
     FilteredAstView, attrs_may_have_derive_with_aliases, ident_matches_with_aliases,
 };
+use ex_ast_core::shared::path_is_ident_raw;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RawSecretKind {
@@ -151,7 +152,7 @@ fn attrs_have_prod_derive(
 ) -> bool {
     attrs.iter().any(|attr| {
         let mut hit = false;
-        if attr.path().is_ident("derive") {
+        if path_is_ident_raw(attr.path(), "derive") {
             let _ = attr.parse_nested_meta(|n| {
                 hit |= n
                     .path

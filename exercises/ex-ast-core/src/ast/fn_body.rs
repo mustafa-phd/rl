@@ -48,6 +48,7 @@ use super::walker::{
     WalkAction, expr_contains_ident, has_call_in_unsafe_block,
     has_call_in_unsafe_block_with_aliases, has_loop_early_exit_in_block,
 };
+use crate::shared::{ident_eq_raw, path_is_ident_raw, path_last_ident_eq};
 
 /// تمثيل مستعار خالٍ من النسخ لجسم دالة أو أسلوب داخل شجرة الـ AST.
 #[derive(Clone, Copy)]
@@ -187,13 +188,13 @@ impl<'a> FnBody<'a> {
             if !inner
                 .lifetime
                 .as_ref()
-                .is_some_and(|lt| lt.ident != "static")
+                .is_some_and(|lt| !ident_eq_raw(&lt.ident, "static"))
             {
                 return false;
             }
             matches!(
                 unwrap_transparent_type(&inner.elem),
-                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == target_type)
+                Type::Path(tp) if path_last_ident_eq(&tp.path, target_type)
             )
         })
     }
@@ -220,7 +221,7 @@ impl<'a> FnBody<'a> {
     pub fn has_attr_path(&self, attr_name: &str) -> bool {
         self.attrs
             .iter()
-            .any(|attr| attr.path().is_ident(attr_name))
+            .any(|attr| path_is_ident_raw(attr.path(), attr_name))
     }
 
     /// مرادف توافقي لـ [`Self::has_attr_path`].
@@ -241,7 +242,10 @@ impl<'a> FnBody<'a> {
         let Some(sig) = self.sig else {
             return false;
         };
-        any_in_signature(sig, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
+        any_in_signature(
+            sig,
+            |ev| matches!(ev, AstEvent::Ident(id) if ident_eq_raw(id, ident)),
+        )
     }
 
     /// يتحقق من وجود قيد `where Self: Sized` (أو `core::marker::Sized` أو `std::marker::Sized`)
@@ -259,7 +263,7 @@ impl<'a> FnBody<'a> {
             };
             let is_self = matches!(
                 unwrap_transparent_type(&pt.bounded_ty),
-                Type::Path(tp) if tp.path.is_ident("Self")
+                Type::Path(tp) if path_is_ident_raw(&tp.path, "Self")
             );
             if !is_self {
                 return false;
@@ -272,11 +276,12 @@ impl<'a> FnBody<'a> {
                     return false;
                 }
                 let segs = &tb.path.segments;
-                (segs.len() == 1 && segs[0].ident == "Sized")
+                (segs.len() == 1 && ident_eq_raw(&segs[0].ident, "Sized"))
                     || (segs.len() == 3
-                        && (segs[0].ident == "core" || segs[0].ident == "std")
-                        && segs[1].ident == "marker"
-                        && segs[2].ident == "Sized")
+                        && (ident_eq_raw(&segs[0].ident, "core")
+                            || ident_eq_raw(&segs[0].ident, "std"))
+                        && ident_eq_raw(&segs[1].ident, "marker")
+                        && ident_eq_raw(&segs[2].ident, "Sized"))
             })
         })
     }
@@ -330,7 +335,7 @@ impl<'a> FnBody<'a> {
     pub fn contains_ident(&self, ident: &str) -> bool {
         any_in_block(
             self.block,
-            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+            |ev| matches!(ev, AstEvent::Ident(id) if ident_eq_raw(id, ident)),
         )
     }
 
@@ -354,11 +359,7 @@ impl<'a> FnBody<'a> {
             };
             if let Some(qself) = &ep.qself {
                 type_root_ident(&qself.ty).is_some_and(|id| ident_eq(id, type_name))
-                    && ep
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|seg| seg.ident == method_name)
+                    && path_last_ident_eq(&ep.path, method_name)
             } else {
                 path_ends_with(&ep.path, &[type_name, method_name])
             }
@@ -377,11 +378,7 @@ impl<'a> FnBody<'a> {
             };
             let matched = if let Some(qself) = &ep.qself {
                 type_root_ident(&qself.ty).is_some_and(|id| ident_eq(id, type_name))
-                    && ep
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|seg| seg.ident == method_name)
+                    && path_last_ident_eq(&ep.path, method_name)
             } else {
                 path_ends_with(&ep.path, &[type_name, method_name])
             };

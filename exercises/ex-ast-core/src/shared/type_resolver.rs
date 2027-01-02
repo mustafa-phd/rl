@@ -17,7 +17,10 @@ use syn::Type;
 pub use self::mod_table::ModTable;
 use self::scope::{AliasScope, ExpandCtx, LocalItemEntry, own_local_items};
 pub use self::scope::{ModArena, ModId};
-use super::{ident_eq_raw, strip_raw_ident_str, unwrap_type_parens_groups, with_stripped_ident};
+use super::{
+    ident_eq_raw, path_is_ident_raw, strip_raw_ident_str, unwrap_type_parens_groups,
+    with_stripped_ident,
+};
 
 /// معرّف العنصر المحلي ومسار وحدته وشريحة أنواع حقوله.
 pub type LocalItemFields<'s, 'a> = (usize, &'s [String], &'s [Cow<'a, Type>]);
@@ -108,13 +111,14 @@ pub fn attrs_have_derive_zeroize_on_drop(
     use_table: &crate::index::UseAliasTable,
 ) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("derive") {
+        if !path_is_ident_raw(attr.path(), "derive") {
             return false;
         }
         let mut found = false;
         let _ = attr.parse_nested_meta(|meta| {
             if meta.path.segments.last().is_some_and(|s| {
-                s.ident == "ZeroizeOnDrop" || use_table.ident_matches(&s.ident, "ZeroizeOnDrop")
+                ident_eq_raw(&s.ident, "ZeroizeOnDrop")
+                    || use_table.ident_matches(&s.ident, "ZeroizeOnDrop")
             }) {
                 found = true;
             }
