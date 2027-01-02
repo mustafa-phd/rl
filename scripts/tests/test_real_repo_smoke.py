@@ -35,6 +35,7 @@ from verifier.markdown_checks import (  # noqa: E402
     verify_shared_primitive_crates_parity,
 )
 from verifier.meta_lint import verify_verifier_meta_lint  # noqa: E402
+from verifier.rust_audit import lex_rust2024_via_audit  # noqa: E402
 from verifier.security_checks.preauth_error_zero import (  # noqa: E402
     verify_rust_file_security_drift_guardrails,
 )
@@ -193,7 +194,9 @@ class TestRealRepoSmoke(unittest.TestCase):
             if "/target/" in f"/{rel_posix}/":
                 continue
             raw = rs_file.read_text(encoding="utf-8")
-            verify_shared_primitive_deduplication(raw, raw, rel_posix, budget_errors)
+            verify_shared_primitive_deduplication(
+                raw, lex_rust2024_via_audit(raw).masked_code, rel_posix, budget_errors
+            )
         self.assertEqual(budget_errors, [], f"Guard fn budget errors: {budget_errors}")
 
         for rel in (

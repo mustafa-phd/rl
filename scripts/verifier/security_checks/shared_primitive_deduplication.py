@@ -7,10 +7,7 @@ import pathlib
 from typing import Dict, List, Optional
 from verifier.core import CodeBlock
 from verifier.core.path_helpers import is_test_only_rs_path
-from verifier.rust_audit import (
-    audit_ast_checks_via_audit,
-    symbol_index_via_audit,
-)
+from verifier.rust_audit import audit_ast_checks_via_audit, lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import (
     RUST_WORKSPACE_ROOTS, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries,
     snapshot_iter_rs_files, snapshot_read_text, snapshot_rel_posix,
@@ -70,6 +67,17 @@ def _ex_ast_core_shared_pub_fns() -> frozenset[str]:
     return frozenset(names)
 
 
+def _constructs_security_audit_finding(body: str) -> bool:
+    """Return True iff `body` contains a `SecurityAuditFinding {` struct literal."""
+    tok, pos = "SecurityAuditFinding", 0
+    while (pos := body.find(tok, pos)) != -1:
+        end = pos + len(tok)
+        if (pos == 0 or not (body[pos - 1].isalnum() or body[pos - 1] == "_")) and body[end:].lstrip().startswith("{"):
+            return True
+        pos = end
+    return False
+
+
 def _check_ex_guard_audit_dedup(
     masked_code: str, rel_posix: str, sym_idx: object, errors: List[str],
 ) -> None:
@@ -89,7 +97,7 @@ def _check_ex_guard_audit_dedup(
             )
         elif fn.name in ("push", "record") or fn.name.startswith(("push_", "record_")):
             body_slice = "\n".join(masked_lines[max(0, fn.start_line - 1) : fn.end_line])
-            if "SecurityAuditFinding" in body_slice and "{" in body_slice.split("SecurityAuditFinding", 1)[1]:
+            if _constructs_security_audit_finding(body_slice):
                 errors.append(
                     f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
                     f"local finding-builder `fn {fn.name}` constructs `SecurityAuditFinding`; "
@@ -179,7 +187,8 @@ def _check_rust_fn_length_budget(
                 )
     if rel_posix.startswith("exercises/ex-guard-audit/src/"):
         idx = sym_idx if sym_idx is not None else symbol_index_via_audit(raw)
-        _check_ex_guard_audit_dedup(masked_code if masked_code is not None else raw, rel_posix, idx, errors)
+        effective_masked = masked_code if masked_code is not None else lex_rust2024_via_audit(raw).masked_code
+        _check_ex_guard_audit_dedup(effective_masked, rel_posix, idx, errors)
 
 
 def verify_shared_primitive_deduplication(

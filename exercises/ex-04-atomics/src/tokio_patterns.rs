@@ -103,19 +103,8 @@ impl BoundedBlockingExecutor {
     /// يفشل هذا المنشئ مغلقًا دون ذعر: يعيد [`ExecutorConfigError::ZeroConcurrency`] إذا كانت
     /// القيمة صفرًا، ويعيد [`ExecutorConfigError::ConcurrencyTooLarge`] إذا تجاوزت السقف
     /// [`MAX_CONCURRENT_TASKS`].
-    pub fn try_new(max_concurrent: usize) -> Result<Self, ExecutorConfigError> {
-        if max_concurrent == 0 {
-            return Err(ExecutorConfigError::ZeroConcurrency);
-        }
-        if max_concurrent > MAX_CONCURRENT_TASKS {
-            return Err(ExecutorConfigError::ConcurrencyTooLarge {
-                requested: max_concurrent,
-                max: MAX_CONCURRENT_TASKS,
-            });
-        }
-        Ok(Self {
-            semaphore: Arc::new(Semaphore::new(max_concurrent)),
-        })
+    pub fn try_new(_max_concurrent: usize) -> Result<Self, ExecutorConfigError> {
+        todo!("تحقّق من أن _max_concurrent ضمن 1..=MAX_CONCURRENT_TASKS قبل إنشاء Semaphore")
     }
 
     /// عدد التصاريح المتاحة حاليًا.

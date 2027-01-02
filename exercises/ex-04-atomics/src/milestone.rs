@@ -243,33 +243,10 @@ impl FencedTaskCoordinator {
     ///
     /// ويعيد خطأً مكتوبًا من [`CoordinatorError`] دون أي ذعر في وقت التشغيل.
     pub fn try_with_capacity(
-        cluster_nodes: usize,
-        max_committed: usize,
+        _cluster_nodes: usize,
+        _max_committed: usize,
     ) -> Result<Self, CoordinatorError> {
-        if cluster_nodes == 0 {
-            return Err(CoordinatorError::ZeroClusterNodes);
-        }
-        if cluster_nodes > MAX_CLUSTER_NODES {
-            return Err(CoordinatorError::ClusterNodesTooLarge {
-                requested: cluster_nodes,
-                max: MAX_CLUSTER_NODES,
-            });
-        }
-        if max_committed == 0 {
-            return Err(CoordinatorError::ZeroMaxCommitted);
-        }
-        if max_committed > MAX_COMMITTED_TASKS {
-            return Err(CoordinatorError::MaxCommittedTooLarge {
-                requested: max_committed,
-                max: MAX_COMMITTED_TASKS,
-            });
-        }
-        Ok(Self {
-            cluster_nodes,
-            current_term: 0,
-            committed: BTreeMap::new(),
-            max_committed,
-        })
+        todo!("تحقّق من حدود _cluster_nodes و _max_committed ثم أنشئ المنسّق بأسلوب الفشل المغلق")
     }
 
     /// السقف الأقصى لعدد المفاتيح المُلتزَم بها في المنسّق.
