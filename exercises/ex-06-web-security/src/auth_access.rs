@@ -70,8 +70,6 @@ pub enum SessionError {
     InvalidCredentials,
     /// رمز التحقق متعدد العوامل (`MFA`) غير صحيح.
     InvalidMfaCode,
-    /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند تدوير معرّف الجلسة.
-    RngFailed,
 }
 
 impl fmt::Display for SessionError {
@@ -83,9 +81,6 @@ impl fmt::Display for SessionError {
             }
             Self::InvalidCredentials => f.write_str("invalid credentials"),
             Self::InvalidMfaCode => f.write_str("invalid MFA code"),
-            Self::RngFailed => {
-                f.write_str("OS CSPRNG unavailable while rotating session identifier")
-            }
         }
     }
 }

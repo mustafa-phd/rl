@@ -148,6 +148,8 @@ pub enum RecoveryError {
     InvalidTtl,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل عند التهيئة.
     RngUnavailable,
+    /// بلغ إصدار الجلسة `u64::MAX` ولا يمكن رفعه لإبطال الجلسات السابقة (فشل مغلق).
+    SessionVersionExhausted,
 }
 
 impl fmt::Display for RecoveryError {
@@ -162,6 +164,9 @@ impl fmt::Display for RecoveryError {
             Self::CapacityExceeded => f.write_str("recovery store capacity exceeded"),
             Self::InvalidTtl => f.write_str("TTL must be greater than zero"),
             Self::RngUnavailable => f.write_str("OS CSPRNG unavailable while initializing store"),
+            Self::SessionVersionExhausted => {
+                f.write_str("session version counter reached u64::MAX and cannot be incremented")
+            }
         }
     }
 }

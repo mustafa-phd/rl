@@ -15,39 +15,17 @@ use std::path::{Path, PathBuf};
 // التمرين 1 (درس 6.3): سياسة Fetch Metadata لمقاومة CSRF
 // ============================================================================
 
-/// أخطاء الحماية من `CSRF` وترويسات `Fetch Metadata` و`CORS`.
+/// أخطاء الحماية من `CSRF` وترويسات `Fetch Metadata`.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CsrfError {
-    WeakSecret,
-    RngFailed,
-    TokenMismatch,
-    MalformedToken,
-    InvalidSignature,
     FetchMetadataBlocked,
-    UntrustedOrigin,
-    InsecureCorsWildcardWithCredentials,
-    InvalidContentType,
-    InvalidSessionId,
 }
 
 impl fmt::Display for CsrfError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WeakSecret => f.write_str("CSRF HMAC secret must be at least 32 bytes"),
-            Self::RngFailed => f.write_str("random nonce generation failed"),
-            Self::TokenMismatch => f.write_str("CSRF token mismatch between cookie and header"),
-            Self::MalformedToken => f.write_str("malformed CSRF token"),
-            Self::InvalidSignature => f.write_str("CSRF HMAC verification failed"),
             Self::FetchMetadataBlocked => f.write_str("request blocked by Fetch Metadata policy"),
-            Self::UntrustedOrigin => f.write_str("missing or untrusted Origin/Referer header"),
-            Self::InsecureCorsWildcardWithCredentials => {
-                f.write_str("CORS wildcard '*' cannot be combined with allow_credentials=true")
-            }
-            Self::InvalidContentType => f.write_str("Content-Type must be application/json"),
-            Self::InvalidSessionId => {
-                f.write_str("CSRF session_id must be non-empty and contain no control characters")
-            }
         }
     }
 }
