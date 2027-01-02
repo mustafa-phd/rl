@@ -424,3 +424,11 @@ lesson = "06-distributed-consensus-and-dst.md"
 needles = ["pub enum Role {", "pub fn on_append_req("]
 wrapper = "module"
 
+[[snippet]]
+module = "l43_vyukov_slot_transition"
+lesson = "03-lock-free-patterns.md"
+needles = ["struct Slot {", "slot.sequence.store(pos + capacity, Ordering::Release);"]
+wrapper = "run_fn_return"
+return_expr = "(item, slot.sequence.load(Ordering::Relaxed))"
+return_ty = "(usize, usize)"
+

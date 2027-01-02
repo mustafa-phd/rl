@@ -2,7 +2,7 @@
 
 **إذا توقّف خيط واحد وهو ممسك بقفل `Mutex`، يتجمد كل خيط ينتظره.** تستبدل البرمجة الخالية من الأقفال (`Lock-Free`) القفل الشامل بعملية **المقارنة والاستبدال الذرّية (`CAS`)**: تقرأ القيمة، تحسب الجديدة، وتثبّتها فقط إن لم يغيّرها أحد في الأثناء.
 
-**خريطة الدرس:** نبدأ بعملية `CAS` وحلقة `atomic_max` لفهم التحديث التفاؤلي بلا أقفال، ثم نرتّب ضمانات التقدّم الأربع بدقة، ثم نعالج مشكلة تغيّر القيمة وعودتها (**`ABA`**) بحل عملي يعتمد على عدّاد إصدار، ونختم بقسم متقدم اختياري للقفل الدوراني `SpinLock` ونمط `Seqlock` وقيود العتاد.
+**خريطة الدرس:** نبدأ بعملية `CAS` وحلقة `atomic_max` لفهم التحديث التفاؤلي بلا أقفال، ثم نرتّب ضمانات التقدّم الأربع بدقة، ثم نعالج مشكلة تغيّر القيمة وعودتها (**`ABA`**) بحل عملي يعتمد على عدّاد إصدار، ثم نبني النموذج الذهني للطابور الحلقي المحدود متعدد المنتجين والمستهلكين (**Vyukov Bounded MPMC**)، ونختم بقسم متقدم اختياري للقفل الدوراني `SpinLock` ونمط `Seqlock` وقيود العتاد.
 
 ---
 
@@ -98,6 +98,55 @@ require_sync(&shared);
 ```
 
 لإصلاح هذا الخطأ (`E0277`)، استبدل `Cell<u64>` بـ `AtomicU64` (المحقّق لـ `Sync`) أو غلّف القيمة داخل `Mutex<u64>`.
+
+---
+
+## 3. الطابور الحلقي المحدود الخالي من الأقفال (Vyukov Bounded MPMC)
+
+كيف يتبادل عدة منتجين وعدة مستهلكين البيانات عبر مصفوفة حلقية ثابتة السعة دون قفل؟ المشكلة أن مشاركة مؤشرَي الإدراج والسحب وحدهما لا تكفي: قد يحجز منتج موضعًا ثم يتوقف قبل كتابة القيمة، فيقرأ مستهلك الخانة نفسها قبل اكتمال الكتابة!
+
+لحل هذا، تخيّل حزامًا دائريًا يحمل `capacity` صينيةً مرقّمة (`0..capacity`)، وعلى كل صينية **بطاقة دور ذرّية** (`sequence: AtomicUsize`) تبدأ برقم فهرس الصينية `i`. عند كل موضع منطقي متزايد `pos`، تمرّ الصينية بآلة حالات من ثلاث خطوات واضحة:
+
+- **جاهزة للكتابة (`sequence == pos`):** الصينية فارغة وينتظر دورها المنتج الذي يحجز الموضع `pos` ليكتب فيها `value`.
+- **جاهزة للقراءة (`sequence == pos + 1`):** أتمّ المنتج كتابة `value` وأعلن أن الصينية جاهزة للمستهلك عند الموضع `pos`.
+- **مُعاد تدويرها (`sequence == pos + capacity`):** أتمّ المستهلك قراءة `value` وأعاد الصينية صالحةً للدورة التالية على الموضع `pos + capacity`.
+
+لماذا يضمن ترتيب `Acquire` و`Release` على `sequence` وحده سلامة قراءة `value`؟ لأن `sequence` يعمل بوابة تزامن بين المنتج والمستهلك: يكتب المنتج `value` أولًا ثم ينشر الجاهزية بـ `sequence.store(pos + 1, Ordering::Release)`، فيقرأ المستهلك `sequence.load(Ordering::Acquire)` ليرى `pos + 1` فتنشأ علاقة `Happens-Before` تجعل القيمة مرئيةً بالكامل.
+
+وبالمثل، بعد انتهاء القراءة يرفع المستهلك `sequence` إلى `pos + capacity` بترتيب `Release`؛ وعندما يقرأ المنتج التالي هذا الرقم بترتيب `Acquire` يضمن أن القراءة السابقة اكتملت تمامًا قبل الكتابة الجديدة في الخانة نفسها.
+
+ولماذا يُشترط أن تكون السعة `capacity >= 2`؟ لأن حالة الجاهزية للقراءة هي `pos + 1` وحالة إعادة التدوير هي `pos + capacity`. لو كانت `capacity == 1` لتساوى الرقمان (`pos + 1 == pos + 1`) وتصادمت الحالتان، فلم يعد ممكنًا التمييز بين خانة ممتلئة تنتظر القراءة وخانة أُعيد تدويرها للكتابة! أما مع `capacity >= 2` فتظل الحالات الثلاث منفصلةً تمامًا في كل دورة.
+
+إليك انتقالًا واحدًا كاملًا لخانة مفردة عند الموضع `pos = 0` في طابور سعته `capacity = 2` (من الكتابة إلى القراءة ثم إعادة التدوير):
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Slot {
+    sequence: AtomicUsize,
+    value: AtomicUsize,
+}
+
+let capacity = 2usize;
+let pos = 0usize;
+let slot = Slot { sequence: AtomicUsize::new(pos), value: AtomicUsize::new(0) };
+
+// 1) المنتج يرى sequence == pos فيكتب القيمة ثم يعلن الجاهزية بـ Release
+assert_eq!(slot.sequence.load(Ordering::Acquire), pos);
+slot.value.store(42, Ordering::Relaxed);
+slot.sequence.store(pos + 1, Ordering::Release);
+
+// 2) المستهلك يرى sequence == pos + 1 بـ Acquire فيقرأ القيمة ويعيد تدوير الخانة
+assert_eq!(slot.sequence.load(Ordering::Acquire), pos + 1);
+let item = slot.value.load(Ordering::Relaxed);
+slot.sequence.store(pos + capacity, Ordering::Release);
+
+assert_eq!(item, 42);
+assert_eq!(slot.sequence.load(Ordering::Relaxed), pos + capacity);
+assert_ne!(pos + 1, pos + capacity);
+```
+
+في الطابور الكامل متعدد المنتجين والمستهلكين، يتنافس المنتجون على حجز الموضع `pos` عبر `compare_exchange_weak` على عدّاد الإدراج، ويتنافس المستهلكون بالمثل على عدّاد السحب، بينما تحمي بطاقة `sequence` لكل خانة نقل البيانات دون أي قفل. يمكنك الآن تطبيق هذا النموذج بنفسك في مختبر البداية `ex-04-atomics/src/lock_free.rs` أدناه وفحص تداخلاته عبر `loom`.
 
 ---
 
@@ -301,12 +350,13 @@ println!("ok={successes}, rem={}", balance.load(Ordering::Relaxed)); // ok=3, re
 </details>
 
 - **حزمة عملية (`loom`):** جرّب `BoundedCounter` و `oneshot` (`Sender`) مع فحص التداخلات المحدودة في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom` (مع تذكّر أن `loom` يفحص `Acquire`/`Release` بدقة لكنه ينمذج `SeqCst` أضعف من مواصفة C++20/Rust).
-- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+- **مختبر بداية عملي (Starter Lab):** طبّق `BoundedCounter::try_increment` في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs)، ثم ابنِ الطابور الحلقي `LockFreeRingQueue` في [`ex-04-atomics/src/lock_free.rs`](../exercises/ex-04-atomics/src/lock_free.rs) وتحقق منه عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 
 - ميّز بين **Wait-Free** و **Lock-Free** و **Obstruction-Free** و **Blocking**: حلقات `compare_exchange_weak` و `try_update` خالية من الأقفال، بينما `SpinLock` و `Seqlock` حاجزان.
 - امنع مشكلة **ABA** بإرفاق عدّاد إصدار مع القيمة (أو باستخدام `cmpxchg16b` / `crossbeam-epoch` / `Hazard Pointers` مع المؤشرات).
+- في الطابور الحلقي المحدود (**Vyukov MPMC**)، ينسّق رقم تسلسل كل خانة (`pos -> pos + 1 -> pos + capacity`) عبر `Acquire`/`Release` نقل القيمة بأمان، ويمنع شرط `capacity >= 2` تصادم حالتي القراءة وإعادة التدوير.
 - لا تستبدل `Mutex` بـ `SpinLock` في مساحة المستخدم إلا بعد قياس حقيقي، وتذكّر أن `loom` يختبر تداخلات محدودة وينمذج `SeqCst` أضعف من المواصفة القياسية.
 
 **المصادر:** [Rust Atomics and Locks (Ch. 4، Ch. 6–7)](https://mara.nl/atomics/foreword.html)، [Rust for Rustaceans](https://rust-for-rustaceans.com/) | **السابق:** [4.2 الذرّيات وترتيب الذاكرة](02-atomics-and-memory-ordering.md) | **التالي:** [4.4 داخليات Future/Pin والمنفّذات](04-async-internals-pin-and-executors.md) | **الدليل:** [دليل المستوى](./README.md)

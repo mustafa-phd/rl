@@ -91,13 +91,9 @@ impl LockFreeRingQueue {
         self.capacity
     }
 
-    /// حاول إدراج `value` في الطابور دون أقفال:
+    /// يحاول إدراج `value` في الطابور دون أقفال.
     ///
-    /// - احجز موضع كتابة `pos` عبر `compare_exchange_weak` على `self.enqueue_pos` عندما يكون
-    ///   `slot.sequence.load(Ordering::Acquire) == pos`.
-    /// - إذا كان `seq < pos` (أي `diff < 0` بتعبير الأعداد الموقّعة) فالقناة ممتلئة: أعد `Err(value)`.
-    /// - بعد حجز الموضع: اكتب `value` في `slot.value` ثم أعلن الجاهزية عبر
-    ///   `slot.sequence.store(pos + 1, Ordering::Release)` وأعد `Ok(())`.
+    /// يعيد `Ok(())` عند نجاح الإدراج، أو `Err(value)` إذا كان الطابور ممتلئًا.
     pub fn try_push(&self, _value: usize) -> Result<(), usize> {
         let _ = (
             &self.slots,
@@ -108,13 +104,9 @@ impl LockFreeRingQueue {
         todo!("نفّذ الإدراج الخالي من الأقفال عبر compare_exchange_weak وترتيب Acquire/Release")
     }
 
-    /// حاول سحب العنصر الأقدم من الطابور دون أقفال:
+    /// يحاول سحب العنصر الأقدم من الطابور دون أقفال بترتيب `FIFO`.
     ///
-    /// - احجز موضع قراءة `pos` عبر `compare_exchange_weak` على `self.dequeue_pos` عندما يكون
-    ///   `slot.sequence.load(Ordering::Acquire) == pos + 1`.
-    /// - إذا كان `seq < pos + 1` فالقناة فارغة: أعد `None`.
-    /// - بعد حجز الموضع: اقرأ `value` من `slot.value` ثم أعد تدوير الخانة عبر
-    ///   `slot.sequence.store(pos + self.capacity, Ordering::Release)` وأعد `Some(value)`.
+    /// يعيد `Some(value)` عند توفر عنصر جاهز، أو `None` إذا كان الطابور فارغًا.
     pub fn try_pop(&self) -> Option<usize> {
         let _ = &self.dequeue_pos;
         todo!("نفّذ السحب الخالي من الأقفال عبر compare_exchange_weak وإعادة تدوير الخانة")
