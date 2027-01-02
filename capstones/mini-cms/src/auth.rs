@@ -1,7 +1,6 @@
 //! المصادقة والتفويض (`RBAC`/`ABAC`)، وتجزئة كلمات المرور عبر `Argon2id`، وإدارة الجلسات
 //! الموقَّعة على الخادم — قوالب البدء للمرحلة 2.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,10 +8,10 @@ use axum::extract::{FromRef, FromRequestParts};
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use secret_primitives::SecretString;
-use serde::Serialize;
 
 use crate::db::CmsStore;
 use crate::error::CmsError;
+pub use mini_cms_core::dto::{Action, Role, SessionRecord};
 
 /// اسم ملف تعريف الارتباط المحصَّن الافتراضي للجلسة (بادئة `__Host-` تفرض `Secure` و`Path=/`).
 pub const SESSION_COOKIE_NAME: &str = "__Host-session";
@@ -22,53 +21,6 @@ pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
 
 /// الحد الأدنى لطول كلمة المرور المفروض عند تسجيل المستخدم.
 pub const MIN_PASSWORD_LEN: usize = 10;
-
-/// أدوار المستخدمين بترتيب تصاعدي للصلاحيات.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Viewer,
-    Author,
-    Editor,
-    Admin,
-}
-
-impl Role {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Viewer => "viewer",
-            Self::Author => "author",
-            Self::Editor => "editor",
-            Self::Admin => "admin",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, CmsError> {
-        match raw {
-            "viewer" => Ok(Self::Viewer),
-            "author" => Ok(Self::Author),
-            "editor" => Ok(Self::Editor),
-            "admin" => Ok(Self::Admin),
-            _ => Err(CmsError::Internal(Cow::Owned(format!(
-                "unknown role: {raw}"
-            )))),
-        }
-    }
-}
-
-/// الصلاحيات والإجراءات المرتبطة بالموارد التي تفحصها [`can_perform`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action<'a> {
-    ReadPublished,
-    CreatePost,
-    EditPost { author_id: &'a str },
-    DeletePost { author_id: &'a str },
-    PublishPost,
-    UploadMedia,
-    ManageTaxonomy,
-    ManageUsers,
-    ReadAuditLogs,
-}
 
 /// دالة سياسة `RBAC` + `ABAC` نقية تُقيَّم قبل الوصول إلى أي مورد محمي.
 pub fn can_perform(actor_id: &str, role: Role, action: Action<'_>) -> bool {
@@ -88,39 +40,6 @@ pub fn hash_password(password: &str) -> Result<String, CmsError> {
 pub fn verify_password(password: &str, stored_phc_hash: &str) -> Result<bool, CmsError> {
     let _ = (password, stored_phc_hash);
     todo!("المرحلة 2: حلّل تجزئة `Argon2id PHC` وتحقّق من مطابقة كلمة المرور")
-}
-
-/// سجل جلسة خادم موثَّق تعيده [`SessionManager::verify_session_cookie`].
-///
-/// يحجب `session_id` في مخرجات `Debug` ويغلّفه داخل [`SecretString`].
-pub struct SessionRecord {
-    session_id: SecretString,
-    user_id: Arc<str>,
-    expires_at: i64,
-}
-
-impl SessionRecord {
-    pub fn session_id(&self) -> &str {
-        self.session_id.as_str()
-    }
-
-    pub fn user_id(&self) -> &str {
-        &self.user_id
-    }
-
-    pub const fn expires_at(&self) -> i64 {
-        self.expires_at
-    }
-}
-
-impl fmt::Debug for SessionRecord {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionRecord")
-            .field("session_id", &"[REDACTED]")
-            .field("user_id", &self.user_id)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
 }
 
 /// مدير الجلسات الموقَّعة على الخادم (المرحلة 2).

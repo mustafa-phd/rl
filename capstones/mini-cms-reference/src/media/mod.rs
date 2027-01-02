@@ -13,40 +13,7 @@ pub use media_primitives::{
 
 use crate::error::CmsError;
 use crate::util::{FileCleanupGuard, sha256_hex};
-
-/// Validated, metadata-stripped media payload ready to persist under a random storage key.
-///
-/// All fields are private so callers cannot forge an unvalidated `PreparedMedia`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparedMedia {
-    original_filename: String,
-    storage_key: String,
-    mime: MediaFormat,
-    cleaned_bytes: Vec<u8>,
-    sha256_hex: String,
-}
-
-impl PreparedMedia {
-    pub fn original_filename(&self) -> &str {
-        &self.original_filename
-    }
-
-    pub fn storage_key(&self) -> &str {
-        &self.storage_key
-    }
-
-    pub const fn mime(&self) -> MediaFormat {
-        self.mime
-    }
-
-    pub fn cleaned_bytes(&self) -> &[u8] {
-        &self.cleaned_bytes
-    }
-
-    pub fn sha256_hex(&self) -> &str {
-        &self.sha256_hex
-    }
-}
+pub use mini_cms_core::dto::PreparedMedia;
 
 /// Validates an original filename against Path Traversal, hidden dotfiles, and control characters
 /// via [`SafeFilename::parse`].
@@ -76,13 +43,13 @@ pub fn validate_and_prepare_media(
     let storage_key = generate_storage_key(detected)?;
     let sha256_hex = sha256_hex(&cleaned_bytes);
 
-    Ok(PreparedMedia {
-        original_filename: validated.filename().as_str().to_string(),
+    Ok(PreparedMedia::new(
+        validated.filename().as_str().to_string(),
         storage_key,
-        mime: detected,
+        detected,
         cleaned_bytes,
         sha256_hex,
-    })
+    ))
 }
 
 fn generate_storage_key(format: MediaFormat) -> Result<String, CmsError> {

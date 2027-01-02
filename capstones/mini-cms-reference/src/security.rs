@@ -4,11 +4,10 @@
 
 use std::borrow::Cow;
 
-use axum::body::Bytes;
-use axum::http::HeaderValue;
 pub use idempotency_primitives::{
     IdempotencyConfig, IdempotencyDecision, IdempotencyError, IdempotencyLease, IdempotencyStore,
 };
+pub use mini_cms_core::dto::CachedIdempotentResponse;
 use secret_primitives::hmac_framing::DomainHmacVerifier;
 use secret_primitives::{CtDigest32, SecretString};
 use token_primitives::{base64url_decode_fixed, base64url_encode};
@@ -148,15 +147,6 @@ impl mini_cms_core::extractors::RateLimitSink for RateLimiter {
     fn check_parts(&self, parts: &[&[u8]]) -> Result<(), CmsError> {
         RateLimiter::check_parts(self, parts)
     }
-}
-
-/// Cached JSON response stored for an `Idempotency-Key` with zero-copy `Bytes` payload
-/// and optional pre-validated `HeaderValue` `ETag` preserved on replay with zero heap allocations.
-#[derive(Debug, Clone)]
-pub struct CachedIdempotentResponse {
-    pub status_code: u16,
-    pub body_json: Bytes,
-    pub etag: Option<HeaderValue>,
 }
 
 /// Direct type alias for the Mini-CMS route-scoped idempotency store over
