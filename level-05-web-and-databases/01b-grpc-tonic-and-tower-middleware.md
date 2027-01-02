@@ -410,7 +410,7 @@ where
 }
 ```
 
-يرى `TraceLayer` كل طلب حتى المنتهية مهلتها، وتفصل `BufferLayer::new(128)` بين `TimeoutLayer` و`ConcurrencyLimitLayer(64)` فيُحتسب زمن الصف ضمن مهلة `3` ثوانٍ؛ وللإسقاط الفوري بلا صف استبدلها بـ `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`.
+يرى `TraceLayer` كل طلب حتى المنتهية مهلتها، وتفصل `BufferLayer::new(128)` بين `TimeoutLayer` و`ConcurrencyLimitLayer(64)` فيُحتسب زمن الصف ضمن مهلة `3` ثوانٍ؛ وللإسقاط الفوري بلا صف استبدلها بـ `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer`. ولتجنّب التغليف المزدوج (`Double-Boxing`) عند كتابة طبقات `tower::Service` مخصّصة، راجع [دليل التحصين المتقدّم (5.5)](advanced-hardening.md).
 
 الآن وقد فهمنا كيف تلفّ الطبقاتُ الخدماتِ، هناك فخّ معماري شهير في `Axum` يقع فيه حتى المبرمجون ذوو الخبرة عند استخدام `ConcurrencyLimitLayer` — ولن تنساه أبدًا بمجرد أن ترى الرسمة التالية.
 

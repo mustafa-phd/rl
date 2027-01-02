@@ -160,6 +160,7 @@ use std::collections::HashMap;
 enum CookieError {
     EmptyValue,
     InvalidOctet,
+    RngUnavailable,
 }
 
 fn is_rfc6265_cookie_octet(byte: u8) -> bool {
@@ -191,47 +192,31 @@ fn rotate_on_login(
 fn try_new_session_store(
     os_csprng: Result<[u8; 32], ()>,
 ) -> Result<([u8; 32], HashMap<String, String>), CookieError> {
-    let blinding_key = os_csprng.map_err(|()| CookieError::EmptyValue)?;
+    let blinding_key = os_csprng.map_err(|()| CookieError::RngUnavailable)?;
     Ok((blinding_key, HashMap::from([("pre_a1".into(), "guest".into())])))
 }
 
-let (_key, mut sessions) = try_new_session_store(Ok([9u8; 32])).unwrap();
+let (blinding_key, mut sessions) = try_new_session_store(Ok([9u8; 32])).unwrap();
+assert_eq!(try_new_session_store(Err(())), Err(CookieError::RngUnavailable));
 rotate_on_login(&mut sessions, "pre_a1", "post_b9", "sara");
 let valid_header = build_set_cookie("post_b9").unwrap();
 let split_attempt = build_set_cookie("post_b9\r\nSet-Cookie: admin=1");
 let attr_attempt = build_set_cookie("post_b9; Domain=evil.example");
 println!(
-    "old={:?} new={:?} | split={split_attempt:?} attr={attr_attempt:?}",
+    "key_len={} old={:?} new={:?} | split={split_attempt:?} attr={attr_attempt:?}",
+    blinding_key.len(),
     sessions.get("pre_a1"),
     sessions.get("post_b9"),
 );
-// old=None new=Some("sara") | split=Err(InvalidOctet) attr=Err(InvalidOctet)
+// key_len=32 old=None new=Some("sara") | split=Err(InvalidOctet) attr=Err(InvalidOctet)
 assert!(valid_header.starts_with("__Host-session=post_b9; Path=/; HttpOnly; Secure;"));
 ```
 
-حذف `old_session_id` قبل إدراج `new_session_id` داخل `rotate_on_login` يقتل أي معرّف زرعه مهاجم قبل الدخول (`old=None`)، بينما تقطع `build_set_cookie` الطريق أمام تقسيم استجابة `HTTP` (`\r\n`) وتزوير السمات (`;`) قبل أن تُبنى الترويسة أصلًا.
+حذف `old_session_id` قبل إدراج `new_session_id` داخل `rotate_on_login` يقتل أي معرّف زرعه مهاجم قبل الدخول (`old=None`)، بينما تقطع `build_set_cookie` الطريق أمام تقسيم استجابة `HTTP` (`\r\n`) وتزوير السمات (`;`) قبل بناء الترويسة أصلًا. وعند فشل مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) تُعيد `try_new_session_store` خطأً مخصّصًا (`CookieError::RngUnavailable`) ليقف الإقلاع بفشل مغلق.
 
-وفي الإنتاج نُغلّف ترويسة الإصدار داخل `SecretString` عبر `session_primitives::format_set_cookie_header` حتى لا تبقى في الذاكرة بعد الإسقاط، ونمسح ملف تعريف الارتباط عند تسجيل الخروج عبر `session_primitives::format_clear_cookie_header` بدل تنسيق `Max-Age=0` يدويًا، فتُطبَّق قواعد بادئتَي `__Host-` و`__Secure-` نفسها في المسارَين.
+في الإنتاج نُغلّف ترويسة الإصدار داخل `SecretString` عبر `session_primitives::format_set_cookie_header` ونمسح ملف تعريف الارتباط عند الخروج عبر `session_primitives::format_clear_cookie_header`؛ راجع [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) و[`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) و[`ServerSessionStore::try_new`](../exercises/ex-05-web-db/src/web_forms.rs).
 
-### من `HashMap` التعليمي إلى حدّ الجلسات المختوم وفصل التعمية خارج القفل (`session-primitives`)
-
-يوضّح `HashMap<String, String>` فكرة التدوير بوضوح، لكنه يترك فجوات حرجة في الإنتاج: تخزين رموز الجلسة الخام في الذاكرة يفضحها عند تفريغ الذاكرة، وغياب سقف السعة ومدة الصلاحية (`TTL`) يفتح باب استنزاف الذاكرة، وتراجع ساعة النظام (`NTP`) قد يُحيي جلسة منتهية.
-
-الأخطر تحت الضغط المتزامن هو **تزاحم الأقفال (`Lock Contention`)**: تخيّل موظف خزينة يغلق الباب على الجميع ثم يبدأ داخلها بحساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) لكل زائر، حتى مع البطاقات المزوّرة! حين يعمل `HMAC-SHA256` **داخل** `RwLock<BlindedSessionRegistry>`، يتعطّل القارئون والكاتبون بانتظار عمل تشفيري لا يحتاج القفل.
-
-وزد على ذلك أن تكرار البحث (`get_live` ثم `get`) أو أخذ قفلَي كتابة منفصلَين عند التدوير وتخصيص `SecretString` جديد في كل طلب يضاعف كلفة المعالج والذاكرة في المسار الساخن.
-
-الحل المعماري النظيف هو **فصل معمّي المفاتيح غير القابل للتعديل (`KeyBlinder`) خارج القفل**: تحسب كل مهمة خيطية البصمة المُعمّاة `BlindedKey` على المكدس **قبل** لمس `RwLock` (بصفر تخصيصات كومة وبالتوازي الكامل بين كل الأنوية)، ثم تدخل القفل لأقصر زمن ممكن لإجراء بحث واحد `O(1)` أو تدوير ذرّي داخل قفل كتابة واحد، بينما تتشارك الاستجابات معرّف الجلسة عبر `Arc<SecretString>` مُخصَّص مرة واحدة عند إنشاء الجلسة.
-
-لهذا السبب توحّد مساحة العمل طبقة الجلسات في [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) تحت `#![forbid(unsafe_code)]` لتشترك فيها `level-05-web-db` و`level-06-web-security` و`graphql-guard-primitives` ومشروع `mini-cms` عبر حدّ أمني واحد مختوم:
-- **التحقّق القياسي من `Set-Cookie` ([`cookie.rs`](../examples/session-primitives/src/cookie.rs)):** تفحص `CookieValue` و`format_set_cookie_header` و`format_clear_cookie_header` قواعد `RFC 6265` وبادئتَي `__Host-` و`__Secure-` للإصدار والمسح (`Max-Age=0`)؛ وتفوّض إليها [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) و[`capstones/mini-cms-reference/src/auth.rs`](../capstones/mini-cms-reference/src/auth.rs).
-- **فصل `KeyBlinder` خارج القفل ([`registry.rs`](../examples/session-primitives/src/registry.rs) — `BlindedSessionRegistry`):** يوفّر `try_split_with_capacity` لفصل `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` مع واجهات `*_blinded` (`register_blinded` و`rotate_blinded` و`verify_blinded` و`verify_status_blinded` و`revoke_blinded`) دون تشغيل التشفير داخل القفل.
-- **التمريرة الأحادية والذاكرة الآمنة ([`registry.rs`](../examples/session-primitives/src/registry.rs)):** ينفّذ `verify_status` تعمية واحدة وبحثًا واحدًا، وتنفّذ `rotate_with_ttl` عمليتَي تعمية على الأكثر، مع علامة مائية زمنية رتيبة وحجب `Debug` وتصفير عند الإسقاط (`ZeroizeOnDrop`).
-- **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `SessionAuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة دون تكرار التغليف عبر الحزم.
-
-لأن `KeyBlinder` و`MonotonicKeyedTtlStore` يسحبان مفتاح تعمية عشوائيًا بـ `256-bit` من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في نظام التشغيل عند البناء، يجب أن تبقى تهيئة مخزن الجلسات قابلة للفشل حصريًا عبر `try_new` و`try_with_capacity` بلا باني `new()` مسبِّب للذعر.
-
-فكّر في الأمر كإقلاع خزينة بنكية تحتاج مفتاحًا عشوائيًا طازجًا من مصدر إنتروبيا النظام: إذا تعذّر التوليد لا نختار مفتاحًا ثابتًا (فشل مفتوح) ولا نفجّر الخادم بـ `.expect(...)`، بل نعيد `Err(RngUnavailable)` عبر `?` ليقف الإقلاع بفشل مغلق كما في [`ServerSessionStore::try_new`](../exercises/ex-05-web-db/src/web_forms.rs) و`BlindedSessionRegistry::try_split_with_capacity`.
+أما تفاصيل التعمية خارج القفل، والحدّ الأمني المختوم، وتصفير الذاكرة عند الإسقاط في مساحة العمل فستجدها مفصّلة في [دليل التحصين المتقدّم للإنتاج (5.5)](advanced-hardening.md).
 
 ---
 

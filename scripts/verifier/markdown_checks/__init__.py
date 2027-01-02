@@ -322,6 +322,11 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'dispatch_markdown_rules',
         'dispatch_repo_markdown_rules',
     ),
+    '.helpers.upper_level_drift_guards': (
+        'verify_arabic_heading_sequence',
+        'verify_main_flow_internal_crate_leak',
+        'verify_roadmap_symbol_sync',
+    ),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
 _SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(

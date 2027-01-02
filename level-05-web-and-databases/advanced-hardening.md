@@ -2,7 +2,7 @@
 
 يجمع هذا الدليل تفاصيل التحصين الإنتاجي التي استُخلصت من دروس المستوى 5 (`5.1` حتى `5.4`) لتبقى الدروس الأساسية صافية وسريعة القراءة، بينما تجد هنا المعايير العميقة للتشغيل الحقيقي: تجنّب **التغليف المزدوج (`Double-Boxing`)**، وضبط طبقات **`tower`**، وتأطير **`gRPC-Web`**، وحراس واجهات الاستعلام (**`GraphQL`**)، وعقود **`redb`/`sqlx`**، وترميز ما قبل المصادقة (**`PAE`**) ومخازن **`KeyedTtlStore`** وتحصين الجلسات والملفات.
 
-**خريطة الدرس:** خطأ رفض على المكدس (`StackLabel`) ← التغليف المزدوج (`Double-Boxing`) وترتيب طبقات `tower` ← تحصين `gRPC-Web` و`GraphQL` ← عقود `redb` وقيود السمات العليا لمدد الصلاحية (`HRTB`) وترحيلات `Expand-and-Contract` ← تأطير `PAE` والمقارنة ثابتة الزمن ← مثال عملي على التقليم المحدود (`prune_expired`) ← ملحق خريطة المراجع.
+**خريطة الدرس:** خطأ رفض على المكدس (`StackLabel`) ← التغليف المزدوج وربط طبقات `tower` ← تحصين gRPC-Web وGraphQL ← عقود `redb` وترحيلات التوسيع والتقليص ← ترميز ما قبل المصادقة وتحصين الجلسات (`session-primitives`) ← مثال اللقطة المحدودة (`build_bounded_snapshot`) ونافذة التدوير (`can_admit` و`in_rotation_window`) ← ملحق المراجع.
 
 ## بوابة البدء: خطأ رفض مضمَّن على المكدس بصفر تخصيص (`StackLabel`)
 
@@ -41,9 +41,9 @@ fn main() {
 
 ---
 
-## 1. التغليف المزدوج (`Double-Boxing`) وترتيب طبقات `tower` (`5.1` و`5.1ب`)
+## 1. التغليف المزدوج (`Double-Boxing`) وربط طبقات `tower` (`5.1` و`5.1ب`)
 
-تغليف خدمة أو مستقبل غير متزامن داخل `Box<dyn ...>` أكثر من مرة يضاعف التخصيصات على الكومة في كل طلب، كما أن وضع `TimeoutLayer` مباشرةً خارج `ConcurrencyLimitLayer` بلا مخزن صف يترك انتظار التصريح بلا مهلة لأن `Timeout::poll_ready` لا يشغّل أي مؤقّت!
+تغليف خدمة أو مستقبل غير متزامن داخل `Box<dyn ...>` أكثر من مرة يضاعف التخصيصات على الكومة في كل طلب، كما أن إهمال ترتيب طبقات المهلة والتزامن في `tower` يترك الطلبات معلّقة في طابور بلا مهلة.
 
 يشبه **التغليف المزدوج (`Double-Boxing`)** وضع طرد صغير داخل صندوق كرتوني ثم وضع ذلك الصندوق داخل صندوق ثانٍ قبل شحنه، فتدفع كلفة تغليفين ومؤشّرين غير مباشرين لكل طلب بلا داعٍ. وعند حدود المسارات الديناميكية الضرورية يكفي صندوق واحد (`BoxCloneService` أو `Pin<Box<dyn Future>>`) لمرة واحدة فقط.
 
@@ -51,11 +51,9 @@ fn main() {
 
 لتجنّب ذلك في المسارات الساخنة، عرّف نوع `Future` مخصّصًا (`struct` يحقق `Future`) أو استعمل طبقات `tower`/`tower-http` المبنية مسبقًا بلا تغليف زائد.
 
-**لماذا لا يكفي `TimeoutLayer -> ConcurrencyLimitLayer` وحده؟** تفوّض `Timeout::poll_ready` مباشرةً إلى الخدمة الداخلية بلا مؤقّت، ولا يبدأ `tokio::time::sleep` إلا داخل `Timeout::call` بعد نجاح `poll_ready`. وبما أن `ConcurrencyLimitLayer` تنتظر تصريح `Semaphore` داخل `poll_ready`، يبقى الطلب منتظرًا بلا مهلة ما لم تفصل بينهما **`BufferLayer`** (صفّ محدود مع مهمة خلفية يعيد `poll_ready` فور توفّر خانة وينقل انتظار التصريح إلى `call`).
+أما شرح آلية `Timeout::poll_ready` ودور `BufferLayer` من المبادئ الأولى فيمتلكه [الدرس 5.1ب](01b-grpc-tonic-and-tower-middleware.md).
 
-**النمطان الإنتاجيان المعتمدان لترتيب طبقات `tower` (من الخارج إلى الداخل، وفق [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)):**
-1. **نمط الصف المحدود بمهلة (`with_bounded_queue_middleware`):** `TraceLayer` ← `TimeoutLayer` ← `BufferLayer` ← `ConcurrencyLimitLayer` على `ServiceBuilder::new()...service(router)` بحيث يشمل المؤقّت زمن الصف وزمن التنفيذ معًا.
-2. **نمط الإسقاط الفوري للحمل (`wrap_server_wide_load_shed`):** `TraceLayer` ← `LoadShedLayer` ← `ConcurrencyLimitLayer` ← `TimeoutLayer`؛ تسقط `LoadShedLayer` الفائض فورًا برمز `503 Service Unavailable` عند امتلاء التصاريح، بينما تضبط `TimeoutLayer` الداخلية مهلة تنفيذ الطلبات المقبولة فقط.
+وفي التنفيذ المرجعي [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) يُطبَّق الترتيب المعتمد عبر `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer` للانتظار المحدود بمهلة، أو `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`.
 
 ---
 
@@ -73,7 +71,7 @@ fn main() {
 
 ---
 
-## 3. تحصين قواعد البيانات: `redb` و`HRTB` في `sqlx` وترحيلات `Expand-and-Contract` (`5.2`)
+## 3. تحصين قواعد البيانات: `redb` وقيود السمات العليا لمدد الصلاحية (`HRTB`) في `sqlx` وترحيلات `Expand-and-Contract` (`5.2`)
 
 خلط جداول `redb` بين أنواع غير متوافقة، أو كسر استعارة الصفوف في `sqlx` (`E0597`)، أو تشغيل ترحيل يحذف عمودًا ما تزال النسخة القديمة من التطبيق تقرؤه يُسقط الإنتاج فورًا.
 
@@ -107,6 +105,24 @@ println!("distinct={} left={left} right={right}", left != right);
 
 - **تدوير المفاتيح المقيّد بالسعة وإلغاء `jti` (`5.3`):** عند تحديث مجموعة مفاتيح الويب العامة بصيغة JSON (`JWKS`)، افحص `entries.len() > max_keys` قبل `HashMap::with_capacity` لمنع نفاد الذاكرة (OOM)، وارفض التضخم بـ `JwksError::TooManyKeys` دون مسح اللقطة السابقة في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) و[`auth_tokens_jwks.rs`](../exercises/ex-05-web-db/src/auth_tokens_jwks.rs)، مع `ValidatedJwtHeader` وإلغاء `jti` حتى `exp + leeway` (`leeway <= 30s`).
 - **تحصين القوالب والملفات والجلسات (`5.4`):** أضف ترويسات `Content-Security-Policy` و`X-Content-Type-Options: nosniff`، واضبط `DefaultBodyLimit` في `Axum` مع مهلتَين لكل جلسة (خمول ومطلقة).
+
+---
+
+## 5. تحصين الجلسات وفصل التعمية خارج القفل (`session-primitives`) (`5.4`)
+
+يوضّح `HashMap<String, String>` في [الدرس 5.4](04-templates-uploads-and-sessions.md) فكرة تدوير الجلسة بوضوح، لكنه يترك فجوات حرجة في الإنتاج: تخزين رموز الجلسة الخام في الذاكرة يفضحها عند تفريغ الذاكرة، وغياب سقف السعة ومدة الصلاحية (`TTL`) يفتح باب استنزاف الذاكرة، وتراجع ساعة النظام (`NTP`) قد يُحيي جلسة منتهية.
+
+الأخطر تحت الضغط المتزامن هو **تزاحم الأقفال (`Lock Contention`)**: تخيّل موظف خزينة يغلق الباب على الجميع ثم يبدأ داخلها بحساب رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`) لكل زائر، حتى مع البطاقات المزوّرة! حين يعمل `HMAC-SHA256` **داخل** `RwLock<BlindedSessionRegistry>`، يتعطّل القارئون والكاتبون بانتظار عمل تشفيري لا يحتاج القفل.
+
+الحل المعماري النظيف هو **فصل معمّي المفاتيح غير القابل للتعديل (`KeyBlinder`) خارج القفل**: تحسب كل مهمة خيطية البصمة المُعمّاة `BlindedKey` على المكدس **قبل** لمس `RwLock` (بصفر تخصيصات كومة وبالتوازي الكامل بين كل الأنوية)، ثم تدخل القفل لأقصر زمن ممكن لإجراء بحث واحد `O(1)` أو تدوير ذرّي داخل قفل كتابة واحد، بينما تتشارك الاستجابات معرّف الجلسة عبر `Arc<SecretString>` مُخصَّص مرة واحدة عند إنشاء الجلسة.
+
+توحّد مساحة العمل هذه الطبقة في [`examples/session-primitives/src/lib.rs`](../examples/session-primitives/src/lib.rs) تحت `#![forbid(unsafe_code)]` لتشترك فيها `level-05-web-db` و`level-06-web-security` و`graphql-guard-primitives` ومشروع `mini-cms` عبر حدّ أمني واحد مختوم:
+- **التحقّق القياسي من `Set-Cookie` ([`cookie.rs`](../examples/session-primitives/src/cookie.rs)):** تفحص `CookieValue` و`format_set_cookie_header` و`format_clear_cookie_header` قواعد `RFC 6265` وبادئتَي `__Host-` و`__Secure-` للإصدار والمسح (`Max-Age=0`)؛ وتفوّض إليها [`sessions.rs`](../examples/level-05-web-db/src/sessions.rs) و[`capstones/mini-cms-reference/src/auth.rs`](../capstones/mini-cms-reference/src/auth.rs).
+- **فصل `KeyBlinder` خارج القفل ([`registry.rs`](../examples/session-primitives/src/registry.rs) — `BlindedSessionRegistry`):** يوفّر `try_split_with_capacity` لفصل `(KeyBlinder<D>, BlindedSessionRegistry<D, C>)` مع واجهات `*_blinded` (`register_blinded` و`rotate_blinded` و`verify_blinded` و`verify_status_blinded` و`revoke_blinded`) دون تشغيل التشفير داخل القفل.
+- **التمريرة الأحادية والذاكرة الآمنة ([`registry.rs`](../examples/session-primitives/src/registry.rs)):** ينفّذ `verify_status` تعمية واحدة وبحثًا واحدًا، وتنفّذ `rotate_with_ttl` عمليتَي تعمية على الأكثر، مع علامة مائية زمنية رتيبة وحجب `Debug` وتصفير عند الإسقاط (`ZeroizeOnDrop`).
+- **المُصدِر والمدقّق ومحوّل الجلسات المختوم ([`adapter.rs`](../examples/session-primitives/src/adapter.rs) — `SessionAuthIssuer` و`SessionVerifier` و`SessionAdapter`):** يغلق نمط السمة المختومة (`mod sealed`) باب تزوير مدقّق جلسات خارجي وقت الترجمة دون تكرار التغليف عبر الحزم.
+
+ولأن `KeyBlinder` و`MonotonicKeyedTtlStore` يسحبان مفتاح تعمية عشوائيًا بـ `256-bit` من مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`) في نظام التشغيل عند البناء، تبقى تهيئة مخزن الجلسات قابلة للفشل حصريًا عبر `try_new` و`try_with_capacity` لإرجاع `Err(RngUnavailable)` بفشل مغلق كما في [`ServerSessionStore::try_new`](../exercises/ex-05-web-db/src/web_forms.rs) و`BlindedSessionRegistry::try_split_with_capacity`.
 
 ---
 
@@ -272,6 +288,6 @@ println!("bounded ok");
 
 - تجنّب `Double-Boxing` في المسارات الساخنة، وطبّق على مستوى الخادم كله إما `TimeoutLayer -> BufferLayer -> ConcurrencyLimitLayer` لصفّ محدود بمهلة أو `LoadShedLayer -> ConcurrencyLimitLayer -> TimeoutLayer` للإسقاط الفوري برمز `503`.
 - افحص الحدود قبل التخصيص أو التنفيذ: `tchar`/`CORS` في `gRPC-Web`، وسقوف العمق/التعقيد و`DataLoader::with_cache` في `GraphQL`، وتأطير `PAE` و`subtle::ConstantTimeEq` في المصادقة ومفاتيح API.
-- قيّد كل مخزن ذاكرة بسقف صريح (`KeyedTtlStore`) وتقليم دوري (`prune_expired`) وتصفير حتمي للأسرار (`ZeroizeOnDrop`).
+- قيّد كل مخزن ذاكرة بسقف صريح (`KeyedTtlStore`) وفحص السقف قبل التخصيص (`build_bounded_snapshot`) وبوابات نافذة التدوير (`can_admit` و`in_rotation_window`) وتصفير حتمي للأسرار (`ZeroizeOnDrop`).
 
 **المصادر:** [`docs.rs/tower`](https://docs.rs/tower/)، [`docs.rs/axum`](https://docs.rs/axum/)، [`docs.rs/subtle`](https://docs.rs/subtle/)، [`docs.rs/zeroize`](https://docs.rs/zeroize/)، [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)، [PASETO Specification](https://paseto.io/) | **السابق:** [5.4 القوالب ورفع الملفات والجلسات في الويب](04-templates-uploads-and-sessions.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) | **الدليل:** [دليل المستوى](./README.md)
