@@ -261,6 +261,114 @@ class TestLevel20VerifierSupport(unittest.TestCase):
             self.assertEqual(par_errors, seq_errors)
             self.assertEqual(len(par_errors), 3)
 
+    def test_drill_stub_rejection_under_active_snapshot_runs_self_checks_and_stubs(self) -> None:
+        from verifier.exercise_checks.cross_level_drill import (
+            verify_drill_stub_rejection_for_crates,
+        )
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            ex_dir = root / "exercises"
+            crate = ex_dir / "ex-20-network-edge"
+            (crate / "drills").mkdir(parents=True)
+            (crate / "tests").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-20-network-edge"]\n', encoding="utf-8"
+            )
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "ex-20-network-edge"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate / "tests" / "drills.rs").write_text(
+                "#[test] fn drills_compile_and_pass() {}\n"
+                "#[test] fn drill_harness_self_checks() {}\n",
+                encoding="utf-8",
+            )
+            (crate / "drills" / "01_cgnat.rs").write_text("pub fn a() -> u32 { 1 }\n", encoding="utf-8")
+            (crate / "drills" / "02_bgp.rs").write_text("pub fn b() -> u32 { 2 }\n", encoding="utf-8")
+
+            snap = RepoSnapshot.build(root)
+            captured_cmds: list[list[str]] = []
+
+            def fake_run_ok(cmd, **kwargs):
+                captured_cmds.append(list(cmd))
+                if "--no-run" in cmd or "drill_harness_self_checks" in cmd:
+                    return mock.Mock(returncode=0, stdout="ok\n", stderr="")
+                drill_name = kwargs["env"]["EX_GUARD_DRILL_FILTER"]
+                return mock.Mock(returncode=101, stdout=f"FAIL [{drill_name}]: stub rejected\n", stderr="")
+
+            errors: list[str] = []
+            with use_snapshot(snap), mock.patch("subprocess.run", side_effect=fake_run_ok):
+                verify_drill_stub_rejection_for_crates(
+                    root, errors, selected_crate_names={"ex-20-network-edge"}
+                )
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(captured_cmds), 4)
+            self.assertIn("--no-run", captured_cmds[0])
+            self.assertIn("drill_harness_self_checks", captured_cmds[1])
+            self.assertEqual(captured_cmds[1][captured_cmds[1].index("--test") + 1], "drills")
+            self.assertIn("drills_compile_and_pass", captured_cmds[2])
+            self.assertIn("drills_compile_and_pass", captured_cmds[3])
+
+            def fake_run_self_check_fail(cmd, **kwargs):
+                if "--no-run" in cmd:
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                if "drill_harness_self_checks" in cmd:
+                    return mock.Mock(returncode=101, stdout="self-check failed\n", stderr="")
+                drill_name = kwargs["env"]["EX_GUARD_DRILL_FILTER"]
+                return mock.Mock(returncode=101, stdout=f"FAIL [{drill_name}]\n", stderr="")
+
+            fail_errors: list[str] = []
+            with use_snapshot(snap), mock.patch("subprocess.run", side_effect=fake_run_self_check_fail):
+                verify_drill_stub_rejection_for_crates(
+                    root, fail_errors, selected_crate_names={"ex-20-network-edge"}
+                )
+            self.assertTrue(
+                any("drill-harness-self-checks lint" in e for e in fail_errors), fail_errors
+            )
+
+    def test_drill_stub_rejection_fails_closed_on_empty_or_missed_discovery(self) -> None:
+        from verifier.exercise_checks import cross_level_drill
+        from verifier.snapshot import RepoSnapshot, use_snapshot
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            ex_dir = root / "exercises"
+            crate = ex_dir / "ex-20-network-edge"
+            (crate / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-20-network-edge"]\n', encoding="utf-8"
+            )
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "ex-20-network-edge"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+
+            errors_empty: list[str] = []
+            with use_snapshot(RepoSnapshot.build(root)):
+                cross_level_drill.verify_drill_stub_rejection_for_crates(
+                    root, errors_empty, selected_crate_names={"ex-20-network-edge"}
+                )
+            self.assertTrue(
+                any("zero discovered drills" in e for e in errors_empty), errors_empty
+            )
+
+            (crate / "drills").mkdir(parents=True)
+            (crate / "drills" / "01_demo.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            errors_missed: list[str] = []
+            with (
+                use_snapshot(RepoSnapshot.build(root)),
+                mock.patch.object(cross_level_drill, "snapshot_glob_files", return_value=[]),
+            ):
+                cross_level_drill.verify_drill_stub_rejection_for_crates(
+                    root, errors_missed, selected_crate_names=None
+                )
+            self.assertTrue(
+                any("discovery missed" in e for e in errors_missed), errors_missed
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

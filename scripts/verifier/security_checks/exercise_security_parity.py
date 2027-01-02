@@ -477,11 +477,11 @@ def _offset_defined_at_line(detail: str, line_offset: int) -> str:
     return f"{detail[:start]}{shifted}{detail[end:]}"
 
 
-def _typestate_allow_directives(code: str) -> tuple[List[int], bool]:
+def _typestate_allow_directives(code: str) -> tuple[List[int], Set[int]]:
     allow_file_lines: List[int] = []
-    has_allow = False
+    allow_lines: Set[int] = set()
     if "typestate-lint" not in code:
-        return allow_file_lines, has_allow
+        return allow_file_lines, allow_lines
     for idx, raw_line in enumerate(code.splitlines(), start=1):
         c_pos = raw_line.find("//")
         if c_pos == -1:
@@ -490,8 +490,8 @@ def _typestate_allow_directives(code: str) -> tuple[List[int], bool]:
         if "typestate-lint: allow-file" in comment or "typestate-lint:allow-file" in comment:
             allow_file_lines.append(idx)
         elif "typestate-lint: allow" in comment or "typestate-lint:allow" in comment:
-            has_allow = True
-    return allow_file_lines, has_allow
+            allow_lines.add(idx)
+    return allow_file_lines, allow_lines
 
 
 def _check_typestate_builder_option_antipattern(
@@ -506,13 +506,13 @@ def _check_typestate_builder_option_antipattern(
     crate_id: str | None = None,
 ) -> None:
     """Detect generic `*Builder<...>` structs using `Option<...>` + `fn build` `.unwrap_or_default()`."""
-    allow_file_lines, has_allow = _typestate_allow_directives(code)
+    allow_file_lines, allow_lines = _typestate_allow_directives(code)
     for ln in allow_file_lines:
         errors.append(
             f"{loc_path}:{line_offset + ln}: typestate lint: blanket `// typestate-lint: allow-file` "
             "directive is forbidden; use a narrow line-scoped `// typestate-lint: allow`"
         )
-    if has_allow or "Builder" not in code or "unwrap_or_default" not in code:
+    if "Builder" not in code or "unwrap_or_default" not in code:
         return
     for finding in audit_ast_checks_via_audit(
         code, ["typestate_builder_option"],
@@ -522,7 +522,10 @@ def _check_typestate_builder_option_antipattern(
         detail = str(finding.get("detail", ""))
         if not detail:
             continue
-        uod_line = line_offset + int(finding.get("line", 1))
+        finding_line = int(finding.get("line", 1))
+        if finding_line in allow_lines or (finding_line - 1) in allow_lines:
+            continue
+        uod_line = line_offset + finding_line
         if line_offset > 0:
             detail = _offset_defined_at_line(detail, line_offset)
         errors.append(f"{loc_path}:{uod_line}: {detail}")

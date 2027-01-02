@@ -13,17 +13,9 @@ from verifier.cargo_checks import (
     NON_CRATE_RUST_SYMBOLS, STARTER_LAB_MARKER_RE, extract_linked_exercise_crates,
 )
 from verifier.core import (
-    ACTIVE_NO_STD_RE,
-    BLOCKQUOTE_PREFIX_RE,
-    BRACKETED_RS_FILE_RE,
-    CARGO_TOML_PACKAGE_NAME_RE,
-    DETAILS_OPEN_TAG_RE,
-    HTML_DETAILS_SUMMARY_RE,
-    MARKDOWN_HEADING_RE,
-    MARKDOWN_HR_RE,
-    MARKDOWN_LIST_ITEM_RE,
-    extract_fenced_blocks,
-    RUST_IDENT_WORD_RE,
+    ACTIVE_NO_STD_RE, BLOCKQUOTE_PREFIX_RE, BRACKETED_RS_FILE_RE, CARGO_TOML_PACKAGE_NAME_RE,
+    DETAILS_OPEN_TAG_RE, HTML_DETAILS_SUMMARY_RE, MARKDOWN_HEADING_RE, MARKDOWN_HR_RE,
+    MARKDOWN_LIST_ITEM_RE, RUST_IDENT_WORD_RE, extract_fenced_blocks,
 )
 from verifier.core.shared_patterns import NONEMPTY_BACKTICK_SPAN_RE
 from verifier.rust_audit import classify_block, lex_rust2024_via_audit
@@ -40,10 +32,7 @@ _L1_DRILL_FORBIDDEN_L2_SYNTAX_RE = re.compile(
 )
 
 
-def verify_level01_drill_pure_syntax(
-    repo_root: pathlib.Path,
-    errors: List[str],
-) -> None:
+def verify_level01_drill_pure_syntax(repo_root: pathlib.Path, errors: List[str]) -> None:
     """Forbid Level 2+ syntax (`Option`, `Some`, `None`, `Result`, `if let`) in
     `exercises/ex-01-ownership/drills/*.rs`."""
     drills_dir = repo_root / "exercises" / "ex-01-ownership" / "drills"
@@ -64,9 +53,7 @@ def verify_level01_drill_pure_syntax(
 
 
 def verify_cross_level_drill_anti_spoilers(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
+    repo_root: pathlib.Path, errors: List[str], level_mappings: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> None:
     """Unified 12-level drill anti-spoiler gate.
 
@@ -134,10 +121,7 @@ _DRILL_LEGACY_BINARY_RE = re.compile(
 
 
 def verify_drill_harness_guard_coverage(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    scoped_crates: Optional[Set[str]] = None,
+    repo_root: pathlib.Path, errors: List[str], *, scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Verify every `exercises/ex-*` crate with `drills/*.rs` isolates behavioral assertions
     in an immutable crate-owned driver (`add_lib_with_driver(...)`,
@@ -200,10 +184,7 @@ _EXERCISE_TEST_FALLBACK_RE = re.compile(
 
 
 def verify_no_exercise_test_fallback_engines(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    scoped_crates: Optional[Set[str]] = None,
+    repo_root: pathlib.Path, errors: List[str], *, scoped_crates: Optional[Set[str]] = None,
 ) -> None:
     """Ban `standalone_fallback` modules and `#[cfg(not(test))]` engine branches in `exercises/ex-*/tests/`."""
     exercises_dir = repo_root / "exercises"
@@ -231,9 +212,6 @@ def verify_no_exercise_test_fallback_engines(
                     "`ex_guard_kit::ParsedSource` verifier unconditionally"
                 )
 
-
-
-
 def _copy_if_changed(src: str, dst: str) -> str:
     """Copy `src` to `dst` preserving metadata only when size or mtime changed."""
     src_st = os.stat(src)
@@ -256,11 +234,8 @@ def _drill_test_target_name(crate_dir: pathlib.Path) -> Optional[str]:
 
 
 def verify_drill_stub_rejection_for_crates(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    *,
-    selected_crate_names: Optional[Set[str]] = None,
-    verbose: bool = False,
+    repo_root: pathlib.Path, errors: List[str], *,
+    selected_crate_names: Optional[Set[str]] = None, verbose: bool = False,
 ) -> None:
     """Sync `exercises/` into a deterministic staging cache, pre-build `--test drills`
     binaries once into a shared `--target-dir`, then stub ONE `drills/*.rs` file at a time
@@ -273,20 +248,15 @@ def verify_drill_stub_rejection_for_crates(
     staging_root = repo_root / "exercises" / "target" / "drill-stub-staging"
     staging_exercises = staging_root / "exercises"
     shutil.copytree(
-        exercises_dir,
-        staging_exercises,
-        ignore=shutil.ignore_patterns("target"),
-        copy_function=_copy_if_changed,
-        dirs_exist_ok=True,
+        exercises_dir, staging_exercises,
+        ignore=shutil.ignore_patterns("target"), copy_function=_copy_if_changed, dirs_exist_ok=True,
     )
 
     examples_dir = repo_root / "examples"
     if snapshot_is_dir(examples_dir):
         staging_examples = staging_root / "examples"
         resolved_examples = snapshot_resolve(examples_dir)
-        needs_link = not (
-            staging_examples.is_symlink() and os.readlink(staging_examples) == str(resolved_examples)
-        )
+        needs_link = not (staging_examples.is_symlink() and os.readlink(staging_examples) == str(resolved_examples))
         if needs_link:
             if staging_examples.is_symlink():
                 staging_examples.unlink(missing_ok=True)
@@ -296,11 +266,8 @@ def verify_drill_stub_rejection_for_crates(
                 staging_examples.symlink_to(resolved_examples, target_is_directory=True)
             except OSError:
                 shutil.copytree(
-                    examples_dir,
-                    staging_examples,
-                    ignore=shutil.ignore_patterns("target"),
-                    copy_function=_copy_if_changed,
-                    dirs_exist_ok=True,
+                    examples_dir, staging_examples,
+                    ignore=shutil.ignore_patterns("target"), copy_function=_copy_if_changed, dirs_exist_ok=True,
                 )
 
     shared_target_dir = repo_root / "exercises" / "target" / "drill-stub-cache"
@@ -308,13 +275,12 @@ def verify_drill_stub_rejection_for_crates(
     staging_manifest = staging_exercises / "Cargo.toml"
     has_lockfile = snapshot_is_file(staging_exercises / "Cargo.lock")
 
-    crates_with_drills: List[Tuple[str, str, List[pathlib.Path], Optional[str]]] = []
+    crates_with_drills: List[Tuple[str, str, List[pathlib.Path], Optional[str], bool]] = []
     if selected_crate_names is not None:
         candidate_dirs = [staging_exercises / name for name in sorted(selected_crate_names)]
     else:
         candidate_dirs = [
-            d
-            for d in sorted(snapshot_iterdir(staging_exercises))
+            d for d in sorted(snapshot_iterdir(staging_exercises))
             if snapshot_is_dir(d) and d.name.startswith("ex-")
         ]
 
@@ -335,15 +301,34 @@ def verify_drill_stub_rejection_for_crates(
             if m:
                 pkg_name = m.group(1)
 
-        crates_with_drills.append(
-            (crate_dir.name, pkg_name, drill_files, _drill_test_target_name(crate_dir))
+        test_target = _drill_test_target_name(crate_dir)
+        drills_test_rs = crate_dir / "tests" / "drills.rs"
+        has_self_checks = (
+            test_target == "drills"
+            and snapshot_is_file(drills_test_rs)
+            and "fn drill_harness_self_checks(" in snapshot_read_text(drills_test_rs)
         )
+        crates_with_drills.append((crate_dir.name, pkg_name, drill_files, test_target, has_self_checks))
 
     if not crates_with_drills:
+        if selected_crate_names:
+            errors.append(
+                f"exercises: drill-stub-rejection lint: selected crate(s) {sorted(selected_crate_names)} "
+                "yielded zero discovered drills under staging (fail-closed)"
+            )
+        elif any(
+            snapshot_is_file(f) and f.suffix == ".rs"
+            for d in candidate_dirs if snapshot_is_dir(d / "drills")
+            for f in snapshot_iterdir(d / "drills")
+        ):
+            errors.append(
+                "exercises: drill-stub-rejection lint: staging contains drills/*.rs "
+                "files that discovery missed (fail-closed)"
+            )
         return
 
     prebuild_groups: Dict[Optional[str], List[str]] = {}
-    for _, pkg_name, _, test_target in crates_with_drills:
+    for _, pkg_name, _, test_target, _ in crates_with_drills:
         prebuild_groups.setdefault(test_target, []).append(pkg_name)
 
     for test_target, pkg_names in prebuild_groups.items():
@@ -360,9 +345,7 @@ def verify_drill_stub_rejection_for_crates(
             prebuild_proc = subprocess.run(prebuild_cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             scope_desc = "scoped `cargo test --no-run`" if selected_crate_names is not None else "workspace `cargo test --no-run`"
-            errors.append(
-                f"exercises: drill-stub-rejection lint: pre-building {scope_desc} timed out after 600s"
-            )
+            errors.append(f"exercises: drill-stub-rejection lint: pre-building {scope_desc} timed out after 600s")
             return
 
         if prebuild_proc.returncode != 0:
@@ -370,12 +353,16 @@ def verify_drill_stub_rejection_for_crates(
             detail_snippet = detail_raw[:400] if detail_raw else f"exit code {prebuild_proc.returncode}"
             errors.append(
                 "exercises: drill-stub-rejection lint: pre-building test binaries "
-                f"with `{' '.join(prebuild_cmd[:2])} ... --no-run` failed "
-                f"(rc={prebuild_proc.returncode}): {detail_snippet}"
+                f"with `{' '.join(prebuild_cmd[:2])} ... --no-run` failed (rc={prebuild_proc.returncode}): {detail_snippet}"
             )
             return
 
-    for crate_dir_name, pkg_name, drill_files, test_target in crates_with_drills:
+    for crate_dir_name, pkg_name, drill_files, test_target, has_self_checks in crates_with_drills:
+        if has_self_checks and test_target is not None:
+            _run_crate_drill_self_checks(
+                staging_manifest, shared_target_dir, has_lockfile,
+                crate_dir_name, pkg_name, test_target, errors, verbose=verbose,
+            )
         _run_crate_drill_stub_rejection(
             staging_manifest, shared_target_dir, has_lockfile,
             crate_dir_name, pkg_name, drill_files, errors,
@@ -383,26 +370,44 @@ def verify_drill_stub_rejection_for_crates(
         )
 
 
-def _run_crate_drill_stub_rejection(
-    tmp_manifest: pathlib.Path,
-    shared_target_dir: pathlib.Path,
-    has_lockfile: bool,
-    crate_dir_name: str,
-    pkg_name: str,
-    drill_files: List[pathlib.Path],
-    errors: List[str],
-    *,
-    test_target: Optional[str] = None,
-    verbose: bool = False,
+def _run_crate_drill_self_checks(
+    tmp_manifest: pathlib.Path, shared_target_dir: pathlib.Path, has_lockfile: bool,
+    crate_dir_name: str, pkg_name: str, test_target: str, errors: List[str], *, verbose: bool = False,
 ) -> None:
     cmd = ["cargo", "test"]
     if has_lockfile:
         cmd.append("--locked")
     cmd.extend([
-        "--manifest-path", str(tmp_manifest),
-        "--target-dir", str(shared_target_dir),
-        "-p", pkg_name,
+        "--manifest-path", str(tmp_manifest), "--target-dir", str(shared_target_dir),
+        "-p", pkg_name, "--test", test_target, "drill_harness_self_checks",
     ])
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        errors.append(
+            f"exercises/{crate_dir_name}/tests/drills.rs: drill-harness-self-checks lint: "
+            "`cargo test drill_harness_self_checks` timed out after 300s"
+        )
+        return
+    if comp.returncode != 0:
+        detail = ((comp.stderr or "") + "\n" + (comp.stdout or "")).strip()[:400] or f"exit code {comp.returncode}"
+        errors.append(
+            f"exercises/{crate_dir_name}/tests/drills.rs: drill-harness-self-checks lint: "
+            f"`cargo test drill_harness_self_checks` failed (rc={comp.returncode}): {detail}"
+        )
+    elif verbose:
+        print(f"  [OK drill-harness-self-checks] exercises/{crate_dir_name}/tests/drills.rs ({pkg_name}): passed")
+
+
+def _run_crate_drill_stub_rejection(
+    tmp_manifest: pathlib.Path, shared_target_dir: pathlib.Path, has_lockfile: bool,
+    crate_dir_name: str, pkg_name: str, drill_files: List[pathlib.Path], errors: List[str],
+    *, test_target: Optional[str] = None, verbose: bool = False,
+) -> None:
+    cmd = ["cargo", "test"]
+    if has_lockfile:
+        cmd.append("--locked")
+    cmd.extend(["--manifest-path", str(tmp_manifest), "--target-dir", str(shared_target_dir), "-p", pkg_name])
     if test_target is not None:
         cmd.extend(["--test", test_target])
     cmd.append("drills_compile_and_pass")
@@ -457,62 +462,27 @@ def _run_crate_drill_stub_rejection(
             os.utime(df, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
 
 
-def verify_drill_stub_rejection(
-    repo_root: pathlib.Path,
-    errors: List[str],
-    verbose: bool = False,
-) -> None:
+def verify_drill_stub_rejection(repo_root: pathlib.Path, errors: List[str], verbose: bool = False) -> None:
     """Verify drill stub rejection across all `exercises/ex-*` crates."""
-    verify_drill_stub_rejection_for_crates(
-        repo_root, errors, selected_crate_names=None, verbose=verbose
-    )
+    verify_drill_stub_rejection_for_crates(repo_root, errors, selected_crate_names=None, verbose=verbose)
 
-
-_PROSE_DRIFT_PUB_TYPE_RE = re.compile(
-    r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b",
-    re.MULTILINE,
-)
-
-
+_PROSE_DRIFT_PUB_TYPE_RE = re.compile(r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b", re.MULTILINE)
 _PROSE_DRIFT_BACKTICK_SPAN_RE = NONEMPTY_BACKTICK_SPAN_RE
-
-
-
-
 _PROSE_DRIFT_LAB_MENTION_RE = re.compile(
-    r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)",
-    re.IGNORECASE,
+    r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)", re.IGNORECASE
 )
-
-
 _PROSE_DRIFT_NAV_LINE_RE = re.compile(r"^\*\*المصادر:\*\*")
-
-
 _PROSE_DRIFT_CHALLENGE_HEADING_RE = re.compile(r"^##\s+تحد[يٍ]")
-
-
 _PROSE_DRIFT_DETAILS_OPEN_RE = DETAILS_OPEN_TAG_RE
-
-
 _PROSE_DRIFT_DETAILS_CLOSE_RE = re.compile(r"</details>", re.IGNORECASE)
 
 
 # Generic stdlib, trait, or common English/domain names that should never be
 # flagged as crate-specific starter-lab symbols in lesson prose or diagrams.
-PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset(
-    {
-        "OutputPin",
-        "SpiDevice",
-        "Write",
-        "Error",
-        "Pool",
-        "Secret",
-        "Token",
-        "Unauthenticated",
-        "Committed",
-        "Endianness",
-    }
-)
+PROSE_SYMBOL_DRIFT_GENERIC_EXEMPTIONS: frozenset[str] = frozenset({
+    "OutputPin", "SpiDevice", "Write", "Error", "Pool",
+    "Secret", "Token", "Unauthenticated", "Committed", "Endianness",
+})
 
 
 def _collect_exercise_public_types(

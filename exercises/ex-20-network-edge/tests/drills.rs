@@ -164,6 +164,4 @@ fn drill_harness_self_checks() {
     suite.assert_contract_self_checks(&case_refs);
     suite.assert_contract_bypasses(&drills_self_checks::mutator_bypass_cases());
     drills_self_checks::assert_extra_self_checks();
-    // Verify the learner's drills after self-checks so unsolved starters still fail-closed (0 passed).
-    suite.run();
 }

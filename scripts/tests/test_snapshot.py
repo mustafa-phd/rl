@@ -18,6 +18,9 @@ if str(SCRIPTS_DIR) not in sys.path:
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
     get_active_snapshot,
+    snapshot_glob_dirs,
+    snapshot_glob_files,
+    snapshot_iter_files,
     snapshot_iter_manifests,
     snapshot_iter_rs_files,
     snapshot_read_text,
@@ -276,6 +279,51 @@ class TestRepoSnapshot(unittest.TestCase):
         self.assertEqual(doc.fenced_line_numbers, frozenset({6, 11}))
         with self.assertRaises(AttributeError):
             doc.text = "mutated"  # type: ignore[misc]
+
+    def test_skip_dir_names_paths_fall_back_to_disk_under_active_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            staging = root / "exercises" / "target" / "drill-stub-staging" / "exercises" / "ex-20"
+            drills_dir = staging / "drills"
+            sub_dir = drills_dir / "nested"
+            sub_dir.mkdir(parents=True)
+            f1 = drills_dir / "01_demo.rs"
+            f1.write_text("pub fn a() {}\n", encoding="utf-8")
+            note = drills_dir / "notes.txt"
+            note.write_text("info\n", encoding="utf-8")
+            nested_rs = sub_dir / "extra.rs"
+            nested_rs.write_text("pub fn b() {}\n", encoding="utf-8")
+
+            snap = RepoSnapshot.build(root)
+            f2 = drills_dir / "02_after_snapshot.rs"
+            f2.write_text("pub fn c() {}\n", encoding="utf-8")
+
+            with use_snapshot(snap):
+                self.assertEqual(snapshot_glob_files(drills_dir, "*.rs"), [f1, f2])
+                self.assertEqual(snapshot_glob_dirs(staging, "*"), [drills_dir])
+                self.assertEqual(snapshot_iter_files(drills_dir), [f1, f2, nested_rs, note])
+                self.assertEqual(snapshot_iter_rs_files(drills_dir), [f1, f2, nested_rs])
+
+                with mock.patch("verifier.snapshot_helpers.os.walk", side_effect=AssertionError("disk walk")):
+                    self.assertEqual(
+                        snapshot_glob_files(root / "examples", "**/*.rs"),
+                        [root / "examples" / "demo" / "src" / "lib.rs"],
+                    )
+                    self.assertEqual(
+                        snapshot_glob_dirs(root / "examples", "*"),
+                        [root / "examples" / "demo"],
+                    )
+                    self.assertEqual(
+                        snapshot_iter_files(root / "examples", suffix=".rs"),
+                        [root / "examples" / "demo" / "src" / "lib.rs"],
+                    )
+                    self.assertEqual(
+                        snapshot_iter_rs_files(root / "examples"),
+                        [root / "examples" / "demo" / "src" / "lib.rs"],
+                    )
 
 
 if __name__ == "__main__":
