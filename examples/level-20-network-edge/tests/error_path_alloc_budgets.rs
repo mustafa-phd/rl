@@ -67,6 +67,19 @@ fn assert_cloud_primitive_capacity_and_metadata_error_paths_are_zero_alloc() {
         })
     );
 
+    let mut step_capped_wf = WorkflowEngine::with_limits(WorkflowLimits::new(1, 4, 64));
+    step_capped_wf
+        .run_step("step-1", "undo-1", || Ok("ok".to_string()))
+        .unwrap();
+    let step_limit_err = ALLOC
+        .assert_zero_allocs("WorkflowEngine::run_step(step_limit_exceeded)", || {
+            step_capped_wf.run_step("step-2", "undo-2", || Ok(String::new()))
+        });
+    assert_eq!(
+        step_limit_err,
+        Err(CloudPrimitivesError::WorkflowStepLimitExceeded { max_steps: 1 })
+    );
+
     let mut digest_s3 = S3BucketStore::with_limits("digest-bucket", true, 4, 2, 1, 8);
     let payload = b"edge-object-payload".to_vec();
     let wrong_digest = "0".repeat(64);
