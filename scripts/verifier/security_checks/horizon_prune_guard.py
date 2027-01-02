@@ -8,6 +8,8 @@ from typing import Iterable, List, Tuple
 from verifier.rust_audit import audit_ast_checks_via_audit
 from verifier.snapshot import snapshot_is_file, snapshot_read_text
 
+from .policy_runner import append_rust_parse_errors
+
 _TTL_STORE_REPLAY_REL = "examples/ttl-store/src/replay.rs"
 _LEVEL20_RPC_MQTT_REL = "examples/level-20-network-edge/src/rpc_mqtt.rs"
 _MQTT_ACK_HANDLERS: Tuple[str, ...] = ("on_puback", "on_pubrec", "on_pubcomp")
@@ -19,6 +21,10 @@ def _check_replay_store_horizon_pruning(repo_root: pathlib.Path, errors: List[st
         return
     raw = snapshot_read_text(replay_path)
     findings = audit_ast_checks_via_audit(raw, ["monotonic_replay"], skip_cfg_test=True)
+    if append_rust_parse_errors(
+        findings, _TTL_STORE_REPLAY_REL, errors, prefix="horizon-prune-guard lint (parse_error): "
+    ):
+        return
 
     has_horizon_ok = any(f.get("kind") == "prune_expired_with_horizon_ok" for f in findings)
     if not has_horizon_ok:
@@ -52,6 +58,10 @@ def _check_monotonic_consumer_prune_methods(
             continue
         raw = snapshot_read_text(target)
         findings = audit_ast_checks_via_audit(raw, ["monotonic_replay"], skip_cfg_test=True)
+        if append_rust_parse_errors(
+            findings, rel_path, errors, prefix="horizon-prune-guard lint (parse_error): "
+        ):
+            continue
         for f in findings:
             if f.get("kind") == "prune_expired_direct_observe":
                 fn_name = str(f.get("item_name", "prune_expired"))
@@ -68,6 +78,10 @@ def _check_mqtt_qos_tracker_horizon_and_acks(repo_root: pathlib.Path, errors: Li
         return
     raw = snapshot_read_text(mqtt_path)
     findings = audit_ast_checks_via_audit(raw, ["monotonic_replay"], skip_cfg_test=True)
+    if append_rust_parse_errors(
+        findings, _LEVEL20_RPC_MQTT_REL, errors, prefix="horizon-prune-guard lint (parse_error): "
+    ):
+        return
 
     prune_ok = [
         f for f in findings if f.get("kind") == "prune_expired_ok" and f.get("item_name") == "try_observe"

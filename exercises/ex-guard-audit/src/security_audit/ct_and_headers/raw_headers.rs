@@ -444,7 +444,7 @@ fn scan_from_request_parts_block(
     // 1) مسح محافظ لاكتشاف أي قراءة محتملة لترويسات الهوية الخام.
     let _ = walk_block_prunable(block, false, |ev, _| match ev {
         AstEvent::Stmt(Stmt::Item(item)) => {
-            if matches!(item, Item::Const(_) | Item::Static(_)) {
+            if matches!(item, Item::Const(_) | Item::Static(_) | Item::Fn(_)) {
                 WalkAction::Continue
             } else {
                 WalkAction::SkipChildren
@@ -504,19 +504,20 @@ fn scan_from_request_parts_block(
             if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) {
                 let len = ep.path.segments.len();
                 if len >= 2 {
+                    let last_ident = &ep.path.segments[len - 1].ident;
                     let is_actor = with_stripped_ident(&ep.path.segments[len - 2].ident, |prev| {
                         prev == "Actor" || alias_resolves_to(prev, "Actor", aliases)
                     });
-                    let is_auth_fn = ident_in_raw(
-                        &ep.path.segments[len - 1].ident,
-                        &["authenticate", "authenticate_at"],
-                    );
-                    let is_issuer = ep.path.segments.iter().any(|s| {
-                        with_stripped_ident(&s.ident, |name| {
-                            name == "AuthIssuer" || alias_resolves_to(name, "AuthIssuer", aliases)
-                        })
+                    let is_auth_fn = ident_in_raw(last_ident, &["authenticate", "authenticate_at"]);
+                    let is_issuer_ty =
+                        with_stripped_ident(&ep.path.segments[len - 2].ident, |prev| {
+                            prev == "AuthIssuer" || alias_resolves_to(prev, "AuthIssuer", aliases)
+                        });
+                    let is_issuer_verify = with_stripped_ident(last_ident, |m| {
+                        matches!(m, "authenticate" | "authenticate_at" | "verify")
+                            || m.starts_with("verify_")
                     });
-                    if (is_actor && is_auth_fn) || is_issuer {
+                    if (is_actor && is_auth_fn) || (is_issuer_ty && is_issuer_verify) {
                         *has_auth_call = true;
                         return WalkAction::Break;
                     }
@@ -525,7 +526,11 @@ fn scan_from_request_parts_block(
             WalkAction::Continue
         }
         ReachableEvent::Expr(Expr::MethodCall(mc)) => {
-            if ident_in_raw(&mc.method, &["authenticate", "authenticate_at"])
+            let is_verify_method = with_stripped_ident(&mc.method, |m| {
+                matches!(m, "authenticate" | "authenticate_at" | "verify")
+                    || m.starts_with("verify_")
+            });
+            if is_verify_method
                 && expr_resolves_to_verified_auth(
                     &mc.receiver,
                     &verified_locals,

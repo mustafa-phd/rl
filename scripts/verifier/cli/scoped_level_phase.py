@@ -310,8 +310,11 @@ def _error_matches_scope(
             "exercises/ex-guard-audit/",
             "exercises/ex-guard-kit/",
             "exercises/ex-ast-core/",
+            ".github/workflows/",
         )
     ):
+        return True
+    if "level-06" in norm_levels and prefix.startswith("capstones/"):
         return True
     if any(crate in prefix for crate in scoped_crates):
         return True
