@@ -393,7 +393,7 @@ fn l66_streaming_inflation_guard_invariants() {
 
 #[test]
 fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
-    use l66_classify_route::{RouteClass, classify_route};
+    use l66_classify_route::{RouteClass, RouteError, classify_route};
     use l66_parse_tlv::{TlvRecord, parse_tlv};
 
     l66_classify_route::run();
@@ -403,23 +403,39 @@ fn l66_and_l67_route_dos_caa_supply_chain_and_mcp_registry_invariants() {
         "/%6detrics",
         "/%4detrics",
         "/%6detrics/prometheus",
-        "/ｍｅｔｒｉｃｓ",
     ] {
-        assert_eq!(classify_route(internal), Ok(RouteClass::Internal));
+        assert_eq!(classify_route(internal), Ok(RouteClass::InternalOnly));
+    }
+    for traversal in [
+        "/health/%2e%2e/metrics",
+        "/health/.%2e/metrics",
+        "/health/../metrics",
+    ] {
+        assert_eq!(classify_route(traversal), Err(RouteError::TraversalSegment));
     }
     for rejected in [
         "/metrics%20",
         "/metrics ",
         "/metrics%3Ffoo=1",
-        "/health/%2e%2e/metrics",
-        "/health/.%2e/metrics",
         "/metrics%2fsecret",
         "/metrics%3braw=1",
+        "/%256detrics",
+        "/ｍｅｔｒｉｃｓ",
+        "/%ef%bd%8detrics",
     ] {
-        assert!(classify_route(rejected).is_err());
+        assert_eq!(
+            classify_route(rejected),
+            Err(RouteError::EncodedDelimiterOrControl)
+        );
     }
-    assert_eq!(classify_route("/public/ok?a=1"), Ok(RouteClass::Public));
-    assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
+    for public in [
+        "/public?next=%2fhome",
+        "/search?q=a%20b",
+        "/public/ok?a=1#top",
+        "/health",
+    ] {
+        assert_eq!(classify_route(public), Ok(RouteClass::Public));
+    }
 
     l66_parse_tlv::run();
     assert!(parse_tlv(&[0x01, 0x00, 0x00], 16).is_err());
@@ -530,4 +546,46 @@ fn wave47_split_concept_blocks_run() {
         l61c_build_recovery_url::build_recovery_url("../evil"),
         Err(l61c_build_recovery_url::RecoveryUrlError::InvalidSelector)
     );
+}
+
+#[test]
+fn l66_classify_route_matches_production_route_rs() {
+    use l66_classify_route::{RouteClass as LClass, RouteError as LErr};
+    use level_06_web_security::protocol::route::{
+        RouteClass as PClass, RouteError as PErr, classify_route as prod_classify,
+    };
+
+    let norm_lesson = |res: Result<LClass, LErr>| match res {
+        Ok(LClass::InternalOnly) => "InternalOnly",
+        Ok(LClass::Public) => "Public",
+        Err(LErr::InvalidPath) => "InvalidPath",
+        Err(LErr::EncodedDelimiterOrControl) => "EncodedDelimiterOrControl",
+        Err(LErr::TraversalSegment) => "TraversalSegment",
+    };
+    let norm_prod = |res: Result<PClass, PErr>| match res {
+        Ok(PClass::InternalOnly) => "InternalOnly",
+        Ok(PClass::Public) => "Public",
+        Err(PErr::InvalidPath) => "InvalidPath",
+        Err(PErr::EncodedDelimiterOrControl) => "EncodedDelimiterOrControl",
+        Err(PErr::TraversalSegment) => "TraversalSegment",
+        Err(other) => panic!("unexpected RouteError variant: {other:?}"),
+    };
+
+    #[rustfmt::skip]
+    let vectors = [
+        "/public?next=%2fhome", "/search?q=a%20b", "/public/ok?a=1#top", "/health", "/",
+        "/metrics", "/metrics?a=1", "/metrics#frag", "/%6detrics", "/%4detrics",
+        "/%6detrics/prometheus?format=text", "/%64ebug/pprof", "/debug;v=1",
+        "/health/%2e%2e/metrics", "/health/.%2e/metrics", "/health/../metrics",
+        "/health/..;a=1/metrics", "/metrics%20", "/metrics ", "/metrics%3Ffoo=1",
+        "/metrics%23frag", "/metrics%2fsecret", "/metrics%5csecret", "/metrics\\secret",
+        "/metrics%3braw=1", "/%256detrics", "/metrics%00", "/metrics%2", "/metrics%zz",
+        "/ｍｅｔｒｉｃｓ", "/%ef%bd%8detrics", "/metrics\u{00a0}", "/metrics%c2%a0",
+        "", "metrics", "?a=1", "#top",
+    ];
+    for input in vectors {
+        let lesson = norm_lesson(l66_classify_route::classify_route(input));
+        let prod = norm_prod(prod_classify(input));
+        assert_eq!(lesson, prod, "parity mismatch for input {input:?}");
+    }
 }
