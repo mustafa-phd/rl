@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 from verifier.core import find_matching_paren_end
 from verifier.rust_audit import (
     extract_fn_body_spans,
+    get_cfg_test_spans_via_audit,
     get_rust_symbol_index,
     lex_rust2024_via_audit,
     strip_line_comments,
@@ -23,6 +25,120 @@ from .exercise_zero_dependency import (
 )
 
 
+_CHILD_MOD_DECL_RE = re.compile(
+    r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
+)
+
+# Pre-existing split submodules outside Wave 69 Seat 423 scope; new split submodules
+# under any AST-guarded parent module must be covered by ParsedSource/DrillContract tests.
+_SPLIT_SUBMODULE_AST_ALLOWLIST: FrozenSet[str] = frozenset(
+    {
+        "exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs",
+        "exercises/ex-05-web-db/src/rest_patterns/idempotency.rs",
+        "exercises/ex-06-web-security/src/modern_auth/scoped_token.rs",
+        "exercises/ex-06-web-security/src/policy/rebac.rs",
+    }
+)
+
+
+def _resolve_include_str_rel(
+    rs_path: pathlib.Path,
+    target: str,
+    repo_root: pathlib.Path,
+) -> Optional[str]:
+    resolved = pathlib.Path(os.path.normpath(rs_path.parent / target))
+    rel = snapshot_rel_posix(resolved, repo_root)
+    if rel.startswith("/") or rel.startswith("../"):
+        return None
+    return rel
+
+
+def _check_split_submodule_ast_coverage(
+    exercises_dir: pathlib.Path,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Require every AST-guarded `exercises/ex-*/src/<mod>.rs` parent to cover its child `.rs` submodules."""
+    if not snapshot_is_dir(exercises_dir):
+        return
+
+    for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
+        if (
+            not snapshot_is_dir(crate_dir)
+            or not crate_dir.name.startswith("ex-")
+            or crate_dir.name in ("ex-ast-core", "ex-guard-kit", "ex-guard-audit")
+        ):
+            continue
+
+        ast_covered_files: Set[str] = set()
+        src_entries_by_rel: Dict[str, Tuple[pathlib.Path, str, str]] = {}
+
+        for subdir_name in ("src", "tests"):
+            subdir = crate_dir / subdir_name
+            if not snapshot_is_dir(subdir):
+                continue
+            for rel, rs_path in snapshot_iter_rs_entries(subdir, repo_root):
+                rel_parts = pathlib.PurePosixPath(rel).parts
+                if "target" in rel_parts or ".git" in rel_parts:
+                    continue
+                try:
+                    raw_text = snapshot_read_text(rs_path)
+                except OSError as exc:
+                    errors.append(
+                        f"{rel}: unable to read Rust file for split-submodule AST coverage check: {exc}"
+                    )
+                    continue
+
+                masked = lex_rust2024_via_audit(raw_text).masked_code
+                if subdir_name == "src" and rs_path.parent == subdir:
+                    src_entries_by_rel[rel] = (rs_path, raw_text, masked)
+
+                if ("ParsedSource" in masked or "DrillContract" in masked) and "include_str!" in masked:
+                    for inc_m in _INCLUDE_STR_CALL_RE.finditer(masked):
+                        target = _extract_include_str_target_at(raw_text, masked, inc_m.end() - 1)
+                        if target is None:
+                            continue
+                        resolved_rel = _resolve_include_str_rel(rs_path, target, repo_root)
+                        if resolved_rel is not None:
+                            ast_covered_files.add(resolved_rel)
+
+        src_dir = crate_dir / "src"
+        for parent_rel, (parent_path, parent_raw, parent_masked) in sorted(src_entries_by_rel.items()):
+            if parent_rel not in ast_covered_files:
+                continue
+            if parent_path.name == "lib.rs" or parent_path.name.endswith("_tests.rs"):
+                continue
+
+            child_dir = src_dir / parent_path.stem
+            if not snapshot_is_dir(child_dir):
+                continue
+
+            cfg_test_spans = get_cfg_test_spans_via_audit(parent_raw)
+            for mod_m in _CHILD_MOD_DECL_RE.finditer(parent_masked):
+                if any(start <= mod_m.start() < end for start, end in cfg_test_spans):
+                    continue
+                submod = mod_m.group(1)
+                candidate_rs = child_dir / f"{submod}.rs"
+                candidate_mod = child_dir / submod / "mod.rs"
+                child_path: Optional[pathlib.Path] = None
+                if snapshot_is_file(candidate_rs):
+                    child_path = candidate_rs
+                elif snapshot_is_file(candidate_mod):
+                    child_path = candidate_mod
+                if child_path is None:
+                    continue
+
+                child_rel = snapshot_rel_posix(child_path, repo_root)
+                if child_rel in ast_covered_files or child_rel in _SPLIT_SUBMODULE_AST_ALLOWLIST:
+                    continue
+                errors.append(
+                    f"{parent_rel}: split-submodule-ast-coverage lint: AST-guarded module "
+                    f"declares child submodule `{child_rel}` which is not covered by any "
+                    "`ParsedSource`/`DrillContract` `include_str!` AST test; parse the child "
+                    "submodule in AST tests or allowlist explicitly"
+                )
+
+
 def _check_repeated_uncached_include_str_parses(
     exercises_dir: pathlib.Path,
     repo_root: pathlib.Path,
@@ -33,6 +149,7 @@ def _check_repeated_uncached_include_str_parses(
     Scans `exercises/ex-*/src/**` and `exercises/ex-*/tests/**` (excluding `ex-guard-kit`),
     allowing `ParsedSource::parse_cached*` and inline synthetic fixture parses.
     """
+    _check_split_submodule_ast_coverage(exercises_dir, repo_root, errors)
     for crate_dir in sorted(snapshot_iterdir(exercises_dir)):
         if (
             not snapshot_is_dir(crate_dir)

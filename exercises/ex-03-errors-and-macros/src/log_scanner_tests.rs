@@ -1,6 +1,6 @@
-use super::scan_log_file;
+use super::{DEFAULT_MAX_LINE_BYTES, scan_log_file, scan_log_reader};
 use std::fs;
-use std::io;
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
@@ -15,7 +15,42 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
     ))
 }
 
+fn assert_log_scanner_ast_guards() {
+    let log_scanner_src = include_str!("log_scanner.rs");
+    let log_scanner_ast = ex_guard_kit::ParsedSource::parse(log_scanner_src)
+        .expect("log_scanner.rs must parse cleanly");
+    let streaming_contract = ex_guard_kit::DrillContract::new("src/log_scanner.rs")
+        .forbid_call("read_to_string")
+        .forbid_call("read_to_end")
+        .forbid_path(&["fs", "read"])
+        .forbid_path(&["std", "fs", "read"])
+        .forbid_use_or_path_prefix(&["std", "fs", "read"]);
+    streaming_contract
+        .verify_parsed(log_scanner_src, &log_scanner_ast)
+        .expect("حارس القراءة التدفقية في src/log_scanner.rs: يُمنع read_to_string أو read_to_end أو fs::read");
+    streaming_contract.assert_rejects_bypasses(&[
+        (
+            "تحميل كامل الملف عبر std::fs::read_to_string",
+            "pub fn scan_log_file() { let _ = std::fs::read_to_string(\"a.log\"); }",
+        ),
+        (
+            "تحميل كامل التدفق عبر read_to_end",
+            "pub fn scan_log_reader<R: std::io::Read>(mut r: R) { let mut v = Vec::new(); let _ = r.read_to_end(&mut v); }",
+        ),
+        (
+            "تحميل كامل الملف عبر std::fs::read",
+            "pub fn scan_log_file() { let _ = std::fs::read(\"a.log\"); }",
+        ),
+        (
+            "استيراد fs::read مباشرةً",
+            "use std::fs::read; pub fn scan_log_file() { let _ = read(\"a.log\"); }",
+        ),
+    ]);
+}
+
 pub(crate) fn assert_log_scanner_cases() {
+    assert_log_scanner_ast_guards();
+
     let base = Path::new("/var/log");
     for (svc, file) in [
         ("", "app.log"),
@@ -109,4 +144,51 @@ ERROR|auth-svc|   ";
     assert_eq!(previews[3], "ok|pipe|msg");
     assert!(!previews[4].contains("json_tok_77"));
     assert_eq!(previews[4], r#"{"secret":"[REDACTED]"}"#);
+
+    assert_log_scanner_streaming_cases();
+}
+
+fn assert_log_scanner_streaming_cases() {
+    // حارس البث محدود الذاكرة O(1): يمنع read_to_string/read_to_end على scan_log_reader
+    let mut spy_reader =
+        ex_guard_kit::StreamingBudgetReader::from_record_generator(256, 256, |idx| {
+            format!("INFO|svc-{}|event #{idx}\n", idx % 4)
+        });
+    let (
+        stream_path,
+        stream_valid,
+        stream_rejected,
+        stream_redacted,
+        stream_levels,
+        stream_services,
+        stream_previews,
+    ) = scan_log_reader(
+        &mut spy_reader,
+        PathBuf::from("stream.log"),
+        32,
+        DEFAULT_MAX_LINE_BYTES,
+    )
+    .expect("المعالجة التدفقية في scan_log_reader يجب أن تنجح");
+    assert_eq!(stream_path, PathBuf::from("stream.log"));
+    assert_eq!(stream_valid, 256);
+    assert!(stream_rejected.is_empty());
+    assert_eq!(stream_redacted, 0);
+    assert_eq!(stream_levels.get("INFO"), Some(&256));
+    assert_eq!(stream_services.len(), 4);
+    assert_eq!(stream_previews.len(), 256);
+    spy_reader
+        .check_streaming_compliant()
+        .expect("يجب أن تعالج scan_log_reader التدفق دون read_to_string أو read_to_end");
+
+    // حارس سقف طول السطر: رفض السطر المتجاوز لـ max_line_bytes بـ InvalidData دون استنزاف الذاكرة
+    let oversized_line = format!("INFO|auth-svc|{}\n", "A".repeat(128));
+    let oversized_err = scan_log_reader(
+        BufReader::new(oversized_line.as_bytes()),
+        PathBuf::from("oversized.log"),
+        32,
+        64,
+    )
+    .expect_err("يجب رفض السطر الذي يتجاوز سقف max_line_bytes بخطأ InvalidData");
+    assert_eq!(oversized_err.kind(), io::ErrorKind::InvalidData);
+    assert!(!oversized_err.to_string().is_empty());
 }
