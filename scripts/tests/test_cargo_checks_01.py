@@ -164,7 +164,18 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'unsafe_op_in_unsafe_fn = "deny"\n\n'
             '[workspace.lints.clippy]\n'
             'undocumented_unsafe_blocks = "deny"\n'
-            'missing_safety_doc = "deny"\n',
+            'missing_safety_doc = "deny"\n'
+            'unwrap_used = "deny"\n'
+            'expect_used = "deny"\n'
+            'panic = "deny"\n'
+            'indexing_slicing = "deny"\n',
+            encoding="utf-8",
+        )
+        (root / "examples" / "clippy.toml").write_text(
+            "allow-unwrap-in-tests = true\n"
+            "allow-expect-in-tests = true\n"
+            "allow-panic-in-tests = true\n"
+            "allow-indexing-slicing-in-tests = true\n",
             encoding="utf-8",
         )
         (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
@@ -193,7 +204,18 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             'unsafe_op_in_unsafe_fn = "deny"\n\n'
             '[workspace.lints.clippy]\n'
             'undocumented_unsafe_blocks = "deny"\n'
-            'missing_safety_doc = "deny"\n',
+            'missing_safety_doc = "deny"\n'
+            'unwrap_used = "deny"\n'
+            'expect_used = "deny"\n'
+            'panic = "deny"\n'
+            'indexing_slicing = "deny"\n',
+            encoding="utf-8",
+        )
+        (root / "exercises" / "clippy.toml").write_text(
+            "allow-unwrap-in-tests = true\n"
+            "allow-expect-in-tests = true\n"
+            "allow-panic-in-tests = true\n"
+            "allow-indexing-slicing-in-tests = true\n",
             encoding="utf-8",
         )
         (root / "exercises" / "ex-01" / "Cargo.toml").write_text(
@@ -422,7 +444,11 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 'unsafe_op_in_unsafe_fn = "deny"\n\n'
                 '[workspace.lints.clippy]\n'
                 'undocumented_unsafe_blocks = "deny"\n'
-                'missing_safety_doc = "deny"\n',
+                'missing_safety_doc = "deny"\n'
+                'unwrap_used = "deny"\n'
+                'expect_used = "deny"\n'
+                'panic = "deny"\n'
+                'indexing_slicing = "deny"\n',
                 encoding="utf-8",
             )
             (root / "exercises" / "ex-02").mkdir(parents=True)
@@ -439,7 +465,11 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
                 'unsafe_op_in_unsafe_fn = "deny"\n\n'
                 '[workspace.lints.clippy]\n'
                 'undocumented_unsafe_blocks = "deny"\n'
-                'missing_safety_doc = "deny"\n',
+                'missing_safety_doc = "deny"\n'
+                'unwrap_used = "deny"\n'
+                'expect_used = "deny"\n'
+                'panic = "deny"\n'
+                'indexing_slicing = "deny"\n',
                 encoding="utf-8",
             )
             self._write_duplicate_workspace_dep_fixtures(root, centralized=False)

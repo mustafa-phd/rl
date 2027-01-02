@@ -25,22 +25,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     rt.block_on(async {
         let (mut client, mut server) = tokio::io::duplex(64);
         let writer = tokio::spawn(async move {
-            client.write_all(b"RU").await.unwrap();
+            client.write_all(b"RU").await?;
             tokio::time::sleep(Duration::from_millis(10)).await;
-            client.write_all(b"ST").await.unwrap();
+            client.write_all(b"ST").await?;
+            Ok::<(), std::io::Error>(())
         });
 
         let mut buf = BytesMut::with_capacity(16);
         let frame = read_frame_cancel_safe(&mut server, &mut buf, 4, Duration::from_secs(1))
-            .await
-            .unwrap()
-            .expect("expected 4-byte frame");
-        writer.await.unwrap();
+            .await?
+            .ok_or("expected 4-byte frame")?;
+        writer.await??;
         println!(
             "Cancel-Safe Frame via read_buf + BytesMut => {:?}",
             String::from_utf8_lossy(&frame)
         );
-    });
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
 
     Ok(())
 }

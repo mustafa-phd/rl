@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         aead::derive_directional_channels(responder_key, aead::PeerRole::Responder)?;
     let expected_seq = init_sealer
         .next_seq()
-        .expect("fresh sealer starts at seq 0");
+        .ok_or("fresh sealer starts at seq 0")?;
     let aad = format!("v1|flags=0x01|seq={expected_seq}");
     let (ciphertext, seq, _step) = init_sealer.seal(aad.as_bytes(), b"quantum-safe payload")?;
     assert_eq!(seq, expected_seq);

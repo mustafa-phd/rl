@@ -16,14 +16,15 @@ use ex_guard_audit::{
     HardcodedPastAndRouterRule, INVARIANT_ZEROIZE_GUARD_RULE, LEVEL11_EMPTY_SIGNER_RULE,
     LEVEL11_SLSA_GATE_RULE, LEVEL11_TRACEPARENT_RULE, LEVEL11_VAULT_XOR_RULE, LevelHygieneRule,
     MAC_VERIFIER_CT_RULE, MonotonicReplayRule, NEWTYPE_PRIVACY_RULE, NonCloneSecretRule,
-    PRIMITIVES_BOILERPLATE_RULE, PROD_PANICS_RULE, ParityAndBoundsRule, ParsedSource,
-    PlaintextAndSsrfRule, PoisonedLockGuardRule, PrimitiveFacadeRule, PrimitivePolicyEnumsRule,
-    SAFE_RAW_PTR_WRITE_RULE, STACK_BUF_ZEROIZE_RULE, SecurityAuditFinding, SecurityDriftRule,
-    TOKEN_ISSUER_SECRET_RULE, TTL_STORE_HYGIENE_RULE, TYPESTATE_RULE, TtlAndCookieExtraRule,
-    TypestateBuilderOptionRule, VerifierAuditKind, audit_auth_extractor_encapsulation,
-    audit_filtered_verifiers, audit_foreign_mod_ffi, audit_jwt_claims, audit_provenance_structs,
-    audit_safe_unsafe_fn_trampoline, audit_safety_rule, audit_session_auth_drift,
-    audit_transport_typestate, audit_typestate_extra, audit_unbounded_capacity,
+    PRIMITIVES_BOILERPLATE_RULE, PROD_PANICS_RULE, PanicLintSuppressionRule, ParityAndBoundsRule,
+    ParsedSource, PlaintextAndSsrfRule, PoisonedLockGuardRule, PrimitiveFacadeRule,
+    PrimitivePolicyEnumsRule, SAFE_RAW_PTR_WRITE_RULE, STACK_BUF_ZEROIZE_RULE,
+    SecurityAuditFinding, SecurityDriftRule, TOKEN_ISSUER_SECRET_RULE, TTL_STORE_HYGIENE_RULE,
+    TYPESTATE_RULE, TtlAndCookieExtraRule, TypestateBuilderOptionRule, VerifierAuditKind,
+    audit_auth_extractor_encapsulation, audit_filtered_verifiers, audit_foreign_mod_ffi,
+    audit_jwt_claims, audit_provenance_structs, audit_safe_unsafe_fn_trampoline, audit_safety_rule,
+    audit_session_auth_drift, audit_transport_typestate, audit_typestate_extra,
+    audit_unbounded_capacity,
 };
 
 use super::registry_policy::{
@@ -384,6 +385,15 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     ast_pass_audit!("monotonic_replay", MonotonicReplayRule),
     ast_pass_audit!("newtype_privacy", NEWTYPE_PRIVACY_RULE),
     ast_pass_audit!("non_clone_secret", NonCloneSecretRule).with_profiles(true, false, true),
+    ast_pass_audit!("panic_lint_suppression", PanicLintSuppressionRule)
+        .with_default_skip_cfg_test(true)
+        .with_profiles(false, false, true)
+        .with_repo_guard("verify_panic_lint_suppression")
+        .with_path_prefixes(&["examples/", "exercises/", "capstones/"])
+        .with_exclude_path_parts(&["tests", "unit_tests", "benches", "drills", "ui", "target"])
+        .with_exclude_test_filenames(true)
+        .with_require_src_segment(true)
+        .with_source_any(&["unwrap_used", "expect_used", "clippy::panic", "indexing_slicing"]),
     ast_pass_audit!("parity_and_bounds", ParityAndBoundsRule),
     ast_pass_audit!("plaintext_and_ssrf", PlaintextAndSsrfRule),
     ast_pass_audit!("poisoned_lock_guard", PoisonedLockGuardRule)

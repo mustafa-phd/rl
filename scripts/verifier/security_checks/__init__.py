@@ -140,6 +140,7 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.fail_closed_clock_guard': ('verify_fail_closed_clock_and_instant_guard',),
     '.bounded_security_maps': ('verify_bounded_security_maps_guard',),
     '.csp_policy_guard': ('verify_csp_policy_guard',),
+    '.panic_lint_suppression_guard': ('verify_panic_lint_suppression',),
     '.encapsulation_and_ctor_guard': ('verify_encapsulation_and_ctor_guard',),
     '.ast_policy_dispatcher': (
         'format_audit_finding',

@@ -132,4 +132,22 @@ fn l63_to_l67_newly_wired_snippets_enforce_web_ssrf_and_dos_defenses() {
         )),
         l67_check_policy_fail_closed::AuthDecision::Deny
     );
+
+    l67_parse_signed_frame::run();
+    assert_eq!(
+        l67_parse_signed_frame::parse_signed_frame(&[1u8, 4, b'a', b'u', b't', b'h']),
+        Ok((1, &b"auth"[..]))
+    );
+    assert_eq!(
+        l67_parse_signed_frame::parse_signed_frame(&[1u8, 99, b'x']),
+        Err(l67_parse_signed_frame::PacketError::TruncatedPayload)
+    );
+    assert_eq!(
+        l67_parse_signed_frame::parse_signed_frame(&[2u8, 0]),
+        Err(l67_parse_signed_frame::PacketError::UnsupportedVersion)
+    );
+    assert_eq!(
+        l67_parse_signed_frame::parse_signed_frame(&[]),
+        Err(l67_parse_signed_frame::PacketError::TruncatedHeader)
+    );
 }

@@ -3,6 +3,24 @@ use clap::Parser;
 use super::*;
 
 #[test]
+fn l31_extracted_parse_service_record_handles_bounds_and_invalid_ports_without_panic() {
+    use l31_parse_service_record::{RecordError, parse_service_record};
+
+    l31_parse_service_record::run();
+    let record = ["billing-api", "prod", "8443"];
+    assert_eq!(parse_service_record(&record, 1), Ok(("billing-api", 8443)));
+    assert_eq!(
+        parse_service_record(&record, 5),
+        Err(RecordError::MissingField)
+    );
+    assert_eq!(parse_service_record(&[], 0), Err(RecordError::EmptyInput));
+    assert_eq!(
+        parse_service_record(&["billing-api", "not-a-port"], 0),
+        Err(RecordError::InvalidPort)
+    );
+}
+
+#[test]
 fn l3_and_pj_external_and_extra_snippets_behavior() {
     assert_eq!(l31_parent_child_super::run(), 7);
     assert_eq!(l31_storage_codec_super::run(), "ID-9");

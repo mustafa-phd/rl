@@ -1091,3 +1091,11 @@ needles = ["enum PolicyDbError", "fn check_policy("]
 auto_pub_crate = true
 wrapper = "module_and_run_from"
 run_from = "let results = ("
+
+[[snippet]]
+module = "l67_parse_signed_frame"
+lesson = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
+needles = ["enum PacketError", "fn parse_signed_frame("]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let valid_frame ="

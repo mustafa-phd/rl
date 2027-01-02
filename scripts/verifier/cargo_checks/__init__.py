@@ -80,6 +80,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         '_verify_level12_docker_pin_hygiene', '_verify_workspace_member_manifest_hygiene',
         'verify_workspace_cargo_commands', 'verify_workspace_manifest_hygiene',
     ),
+    '.workspace_lint_hygiene': (
+        'REQUIRED_CLIPPY_TOML_TEST_EXEMPTIONS', 'REQUIRED_WORKSPACE_PANIC_CLIPPY_LINTS',
+        'verify_workspace_clippy', 'verify_workspace_panic_clippy_lints',
+    ),
     '.ci_example_parity': (
         '_crate_has_cfg_loom_dev_deps', '_extract_workflow_step_runs', '_parse_yaml_env_block',
         '_parse_yaml_env_value', '_parse_yaml_run_scalar', 'verify_ci_capstone_parity',

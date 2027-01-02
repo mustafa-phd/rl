@@ -39,6 +39,7 @@ mod monotonic_body;
 mod monotonic_l5;
 mod monotonic_replay;
 mod non_clone_secret;
+mod panic_lint_suppression;
 mod parity_and_bounds;
 mod parity_l09;
 mod past_and_hygiene;
@@ -99,6 +100,7 @@ pub use level11_guards::{
 pub use map_entry_lookup::{CONTAINS_KEY_BEFORE_INSERT_RULE, audit_contains_key_before_insert};
 pub use monotonic_replay::{MonotonicReplayRule, audit_monotonic_replay};
 pub use non_clone_secret::{NonCloneSecretRule, audit_non_clone_secret};
+pub use panic_lint_suppression::{PanicLintSuppressionRule, audit_panic_lint_suppression};
 pub use parity_and_bounds::{ParityAndBoundsRule, audit_parity_and_bounds};
 pub use past_and_hygiene::{
     HardcodedPastAndRouterRule, TtlAndCookieExtraRule, audit_hardcoded_past_and_router,

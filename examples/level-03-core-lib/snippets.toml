@@ -10,6 +10,14 @@ wrapper = "module_and_run_from"
 run_from = "let tag ="
 
 [[snippet]]
+module = "l31_parse_service_record"
+lesson = "level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md"
+needles = ["fn parse_service_record<"]
+auto_pub_crate = true
+wrapper = "module_and_run_from"
+run_from = "let record ="
+
+[[snippet]]
 module = "l32_auth_error_validate"
 lesson = "level-03-tooling-errors-testing-macros/02-error-engineering.md"
 needles = ["pub enum AuthError", "pub fn validate_token("]
