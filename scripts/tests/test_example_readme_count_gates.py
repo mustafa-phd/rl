@@ -123,7 +123,7 @@ class ExampleReadmeCountGatesTests(unittest.TestCase):
             lvl_dir.mkdir()
             # Add a snippet test pulled via snippets.toml -> total tests becomes 4 + 1 = 5.
             (lvl_dir / "01-lesson.md").write_text(
-                "# Lesson\n\n```rust\n#[test]\nfn snippet_test() {}\n```\n",
+                "# Lesson\n\n```rust\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn snippet_test() {}\n}\n```\n",
                 encoding="utf-8",
             )
             (crate_dir / "snippets.toml").write_text(

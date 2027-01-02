@@ -178,11 +178,7 @@ def verify_workspace_primitive_coverage(
 
 
 _AUTHORITY_RAW_ORIGIN_FIELD_RE = re.compile(r"\bexpected_origin\s*:\s*String\b")
-
-
 _AUTHORITY_RAW_ISSUER_FIELD_RE = re.compile(r"\bexpected_issuer\s*:\s*String\b")
-
-
 _AUTHORITY_HANDROLLED_DNS_RE = re.compile(r"\bdomain\.split\s*\(([^)]*)\)\s*\.all\s*\(")
 
 
@@ -214,14 +210,7 @@ def verify_authority_primitives_boundaries(
                 "must validate gRPC-Web CORS origins via `authority_primitives::CorsAllowOrigin`"
             )
 
-    l6_webauthn = (
-        repo_root
-        / "examples"
-        / "level-06-web-security"
-        / "src"
-        / "modern_auth"
-        / "webauthn.rs"
-    )
+    l6_webauthn = repo_root / "examples" / "level-06-web-security" / "src" / "modern_auth" / "webauthn.rs"
     if snapshot_is_file(l6_webauthn):
         masked = lex_rust2024_via_audit(snapshot_read_text(l6_webauthn)).masked_code
         if "authority_primitives" not in masked or "OwnedAuthority" not in masked:
@@ -237,14 +226,7 @@ def verify_authority_primitives_boundaries(
                 "detected; store `OwnedAuthority<HttpOrigin>` instead"
             )
 
-    l6_oauth = (
-        repo_root
-        / "examples"
-        / "level-06-web-security"
-        / "src"
-        / "modern_auth"
-        / "oauth_mixup.rs"
-    )
+    l6_oauth = repo_root / "examples" / "level-06-web-security" / "src" / "modern_auth" / "oauth_mixup.rs"
     if snapshot_is_file(l6_oauth):
         masked = lex_rust2024_via_audit(snapshot_read_text(l6_oauth)).masked_code
         if "authority_primitives" not in masked or "HttpsIssuer" not in masked:
@@ -260,9 +242,7 @@ def verify_authority_primitives_boundaries(
                 "detected; store `HttpsIssuer` instead"
             )
 
-    l6_email = (
-        repo_root / "examples" / "level-06-web-security" / "src" / "auth" / "email.rs"
-    )
+    l6_email = repo_root / "examples" / "level-06-web-security" / "src" / "auth" / "email.rs"
     if snapshot_is_file(l6_email):
         lex = lex_rust2024_via_audit(snapshot_read_text(l6_email))
         has_handrolled_dns = any(
@@ -296,13 +276,9 @@ def verify_authority_primitives_boundaries(
 
 
 _PAE_DEF_IN_RUST_RE = re.compile(r"\bfn\s+(?:pae|encode_pae|encode_kv_transcript)\s*\(")
-
-
 _TOKEN_PRIM_CONST_RE = re.compile(
     r"\bpub\s+const\s+(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*:\s*u64\s*=\s*([0-9_]+)\s*;"
 )
-
-
 _LESSON_CONST_VAL_RE = re.compile(
     r"\b(DEFAULT_JWT_MAX_LEEWAY_SECS|DEFAULT_JWT_MAX_TOKEN_AGE_SECS)\s*=\s*([0-9_]+)\b"
 )
@@ -318,58 +294,23 @@ def _extract_rust_block_bodies_with_lines(text: str) -> List[Tuple[int, str]]:
 
 
 _JWT_ATTACK_ALG_NONE_RE = re.compile(r"\balg\s*:\s*none\b", re.IGNORECASE)
-
-
 _JWT_ATTACK_KID_RE = re.compile(r"\bkid\b", re.IGNORECASE)
-
-
 _JWT_ATTACK_JKU_X5U_RE = re.compile(r"\b(?:jku|x5u)\b", re.IGNORECASE)
-
-
 _JWKS_ROTATION_STAGE_RES = (
     re.compile(r"\bPublish\b"),
     re.compile(r"\bWait(?:\s+Cache)?\s+TTL\b"),
     re.compile(r"\bSwitch(?:\s+Signing)?\b"),
     re.compile(r"\bRetire\b"),
 )
-
-
 _OAUTH_STATE_RE = re.compile(r"\bstate\b")
-
-
 _OAUTH_NONCE_RE = NONCE_WORD_RE
-
-
 _OAUTH_STATE_NONCE_WALKTHROUGH_MARKERS = ("CSRF", "Login Mixing", "Replay", "مقابل", "vs")
-
-
-_TRANSPORT_DEEP_DIVE_MARKERS = (
-    "CertificateVerify",
-    "Strike Registers",
-    "KCI Resistance",
-    "X25519MLKEM768",
-    "OCSP Stapling",
-)
-
-
+_TRANSPORT_DEEP_DIVE_MARKERS = ("CertificateVerify", "Strike Registers", "KCI Resistance", "X25519MLKEM768", "OCSP Stapling")
 _HSM_INTERNALS_MARKERS = (
-    "CKA_EXTRACTABLE",
-    "CKA_SENSITIVE",
-    "PCR Sealing",
-    "TPM2_Quote",
-    "Signing Oracle",
-    "C_GetAttributeValue",
-    "C_Initialize",
+    "CKA_EXTRACTABLE", "CKA_SENSITIVE", "PCR Sealing", "TPM2_Quote",
+    "Signing Oracle", "C_GetAttributeValue", "C_Initialize",
 )
-
-
-_HSM_CANONICAL_REQUIRED_MARKERS = (
-    "CKA_EXTRACTABLE",
-    "CKA_SENSITIVE",
-    "PCR Sealing",
-    "TPM2_Quote",
-    "Signing Oracle",
-)
+_HSM_CANONICAL_REQUIRED_MARKERS = ("CKA_EXTRACTABLE", "CKA_SENSITIVE", "PCR Sealing", "TPM2_Quote", "Signing Oracle")
 
 
 def _iter_markdown_tables(text: str) -> List[List[List[str]]]:
@@ -414,6 +355,10 @@ _BUILD_RS_SNIPPET_SPEC_RE = re.compile(
     r'SnippetSpec::new\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*&\[([^\]]*)\]\s*,?\s*\)([^;]*?)(?=\n\s*SnippetSpec::new|\n\s*\])',
     re.S,
 )
+_BUILD_RS_STANDALONE_RE = re.compile(r"\.with_standalone\(\s*(true|false)\s*\)")
+_BARE_TEST_ATTR_LINE_RE = re.compile(r"^\s*#\[\s*test\s*\]")
+_NO_STD_INNER_ATTR_RE = re.compile(r"#!\[\s*(?:no_std|cfg_attr\s*\([^]]*\bno_std\b[^]]*\))\s*\]")
+_NO_MANGLE_ATTR_RE = re.compile(r"#\[\s*(?:unsafe\s*\(\s*no_mangle\s*\)|no_mangle)\s*\]")
 _EXAMPLE_PATH_REF_RE = re.compile(r"examples/([A-Za-z0-9_-]+)(?:/|`|\)|\]|\s|$)")
 _EXAMPLE_UNIT_DOCTEST_RE = re.compile(r"(?:\*\*)?(\d+)\s+(?:اختبارًا|اختبارات|اختبار)\s+و\s*(\d+)\s+(?:اختبار(?:ات|ًا)?\s+توثيق)")
 _EXAMPLE_COMBINED_TOTAL_RE = re.compile(r"(?:بإجمالي|الإجمالي)\s+(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار)")
@@ -448,19 +393,46 @@ def count_crate_doctests(crate_dir: pathlib.Path) -> int:
     return total
 
 
+def _is_external_crate_snippet(raw_body: str) -> bool:
+    """Mirror `rl_snippet_harness::attributes::is_external_crate_snippet`."""
+    for line in raw_body.splitlines():
+        trimmed = line.strip()
+        if not trimmed or (trimmed.startswith("#![") and trimmed.endswith("]")):
+            continue
+        return trimmed.startswith("// [خارجي:")
+    return False
+
+
+def _count_emitted_snippet_tests(raw_body: str, standalone: Optional[bool]) -> int:
+    """Count tests emitted by `rl-snippet-harness` for a non-`RawOnly` snippet."""
+    masked = lex_rust2024_via_audit(raw_body).masked_code
+    brace_depth = 0
+    count = 0
+    for line in masked.splitlines():
+        if TEST_ATTR_LINE_RE.match(line) and not (brace_depth == 0 and _BARE_TEST_ATTR_LINE_RE.match(line)):
+            count += 1
+        brace_depth = max(0, brace_depth + line.count("{") - line.count("}"))
+    if standalone is None:
+        run_standalone = bool(_NO_STD_INNER_ATTR_RE.search(masked) or _NO_MANGLE_ATTR_RE.search(masked)) and not _is_external_crate_snippet(raw_body)
+    else:
+        run_standalone = standalone
+    return count + (1 if run_standalone else 0)
+
+
 def _count_build_rs_snippet_tests(crate_dir: pathlib.Path) -> int:
-    """Count `#[test]` functions pulled into an example crate via `snippets.toml` or `build.rs`."""
+    """Count tests emitted into an example crate via `snippets.toml` or `build.rs`."""
     manifest_path = crate_dir / "snippets.toml"
+    specs_items: List[Tuple[str, Tuple[str, ...], bool, Optional[bool]]] = []
     if snapshot_is_file(manifest_path):
         from verifier.snapshot import load_toml_text
         data = load_toml_text(snapshot_read_text(manifest_path))
         rel_dir = str(data.get("lessons_dir", ""))
         lessons_dir = snapshot_resolve(crate_dir / rel_dir) if rel_dir else crate_dir
-        specs_pairs = [
-            (str(e.get("lesson", "")), tuple(str(n) for n in e.get("needles", [])))
-            for e in data.get("snippet", [])
-            if isinstance(e, dict) and str(e.get("wrapper", "module")) != "raw_only" and e.get("needles")
-        ]
+        for e in data.get("snippet", []):
+            if not isinstance(e, dict) or str(e.get("wrapper", "module")) == "raw_only" or not e.get("needles"):
+                continue
+            sa = e.get("standalone")
+            specs_items.append((str(e.get("lesson", "")), tuple(str(n) for n in e.get("needles", [])), bool(e.get("first_match", False)), sa if isinstance(sa, bool) else None))
     else:
         build_rs = crate_dir / "build.rs"
         if not snapshot_is_file(build_rs):
@@ -471,20 +443,27 @@ def _count_build_rs_snippet_tests(crate_dir: pathlib.Path) -> int:
             return 0
         lessons_dir = snapshot_resolve(crate_dir / dir_m.group(1))
         sources = [build_text] + [snapshot_read_text(crate_dir / pm.group(1)) for pm in _BUILD_RS_PATH_MOD_RE.finditer(build_text) if snapshot_is_file(crate_dir / pm.group(1))]
-        specs_pairs = [(m.group(2), tuple(re.findall(r'"([^"]+)"', m.group(3)))) for m in _BUILD_RS_SNIPPET_SPEC_RE.finditer("\n".join(sources)) if ".with_raw_only(" not in m.group(4)]
-        specs_pairs = [(md, nds) for md, nds in specs_pairs if nds]
+        for m in _BUILD_RS_SNIPPET_SPEC_RE.finditer("\n".join(sources)):
+            chain = m.group(4)
+            if ".with_raw_only(" in chain or "SnippetWrapper::RawOnly" in chain:
+                continue
+            nds = tuple(re.findall(r'"([^"]+)"', m.group(3)))
+            if not nds:
+                continue
+            sa_m = _BUILD_RS_STANDALONE_RE.search(chain)
+            specs_items.append((m.group(2), nds, ".with_first_match(" in chain, (sa_m.group(1) == "true") if sa_m else None))
     if not snapshot_is_dir(lessons_dir):
         return 0
     md_blocks: Dict[str, List[str]] = {}
     extra = 0
-    for md_name, needles in specs_pairs:
+    for md_name, needles, first_match, standalone in specs_items:
         if md_name not in md_blocks:
             md_path = lessons_dir / md_name
             md_blocks[md_name] = [b for _, _, info, b, _ in get_parsed_markdown_view_for_text(snapshot_read_text(md_path)).raw_fenced_blocks if is_rust_fence_info(info)] if snapshot_is_file(md_path) else []
-        for body in md_blocks[md_name]:
-            if all(n in body for n in needles):
-                extra += len(TEST_ATTR_LINE_RE.findall(body))
-                break
+        matched = [b for b in md_blocks[md_name] if all(n in b for n in needles)]
+        if not matched or (not first_match and len(matched) != 1):
+            continue
+        extra += _count_emitted_snippet_tests(matched[0], standalone)
     return extra
 
 

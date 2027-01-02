@@ -155,7 +155,7 @@ class SplitTestCountsSyncGateTests(unittest.TestCase):
             )
             _write(
                 root / "level-04-concurrency-and-tokio" / "01-demo.md",
-                "```rust\n#[test]\nfn demo_test() {}\n```\n",
+                "```rust\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn demo_test() {}\n}\n```\n",
             )
             # Actual: 2 src #[test] + 1 build.rs snippet #[test] = 3 tests, 2 doctests, 5 total.
             self.assertEqual(
