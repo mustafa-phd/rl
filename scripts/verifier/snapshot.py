@@ -502,20 +502,22 @@ def snapshot_resolve(path: pathlib.Path) -> pathlib.Path:
     snap = _ACTIVE_SNAPSHOT.get()
     return snap.resolve(path) if snap is not None else path.resolve()
 
+def _has_skipped_dir(rel: str) -> bool:
+    return any(p in SKIP_DIR_NAMES for p in rel.split("/"))
+
 def snapshot_glob_files(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
     """Return sorted files under `dir_path` matching `pattern`, using the active snapshot when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
+    if snap is not None and (rel := snap._rel_posix(dir_path)) is not None and not _has_skipped_dir(rel):
         return snap.glob_files(dir_path, pattern)
     return [p for p in _walk_dir_filtered(dir_path) if match_glob_rel(p.relative_to(dir_path).as_posix(), pattern)]
 
 def snapshot_glob_dirs(dir_path: pathlib.Path, pattern: str) -> List[pathlib.Path]:
     """Return sorted subdirectories under `dir_path` matching `pattern`, using the active snapshot when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
+    if snap is not None and (rel := snap._rel_posix(dir_path)) is not None and not _has_skipped_dir(rel):
         return snap.glob_dirs(dir_path, pattern)
     return [p for rel, p in _walk_dirs_filtered(dir_path) if match_glob_rel(rel, pattern)]
-
 
 def snapshot_iter_files(
     dir_path: pathlib.Path, *, suffix: Optional[str] = None,
@@ -523,18 +525,15 @@ def snapshot_iter_files(
 ) -> List[pathlib.Path]:
     """Return sorted files under `dir_path` using the active snapshot when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None and snap._rel_posix(dir_path) is not None:
+    if snap is not None and (rel := snap._rel_posix(dir_path)) is not None and not _has_skipped_dir(rel):
         return snap.iter_files(dir_path, suffix=suffix, exclude_dirs=exclude_dirs, skip_hidden_dirs=skip_hidden_dirs)
     return _walk_dir_filtered(dir_path, suffix=suffix, exclude_dirs=exclude_dirs, skip_hidden_dirs=skip_hidden_dirs)
-
 
 def snapshot_iter_rs_files(dir_path: pathlib.Path) -> List[pathlib.Path]:
     """Return sorted `.rs` files under `dir_path` using the active `RepoSnapshot` when available."""
     snap = _ACTIVE_SNAPSHOT.get()
-    if snap is not None:
-        rel = snap._rel_posix(dir_path)
-        if rel is not None:
-            return list(snap._rs_files_under_rel(rel))
+    if snap is not None and (rel := snap._rel_posix(dir_path)) is not None and not _has_skipped_dir(rel):
+        return list(snap._rs_files_under_rel(rel))
     return _walk_dir_filtered(dir_path, suffix=".rs")
 
 

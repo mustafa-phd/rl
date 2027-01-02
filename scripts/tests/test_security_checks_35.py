@@ -489,6 +489,39 @@ class TestTypestateAllowFileBanAndEx20Preauth(unittest.TestCase):
             )
             self.assertTrue(any("typestate-lint: allow-file" in e and "forbidden" in e for e in ex_errs), ex_errs)
 
+    def test_typestate_builder_option_allow_is_line_scoped(self) -> None:
+        code = (
+            "pub struct AllowedInlineBuilder<S> { host: Option<String>, _s: core::marker::PhantomData<S> }\n"
+            "impl<S> AllowedInlineBuilder<S> {\n"
+            "    pub fn build(self) -> String {\n"
+            "        self.host.unwrap_or_default() // typestate-lint: allow\n"
+            "    }\n"
+            "}\n"
+            "pub struct AllowedPrevBuilder<S> { host: Option<String>, _s: core::marker::PhantomData<S> }\n"
+            "impl<S> AllowedPrevBuilder<S> {\n"
+            "    pub fn build(self) -> String {\n"
+            "        // typestate-lint: allow\n"
+            "        self.host.unwrap_or_default()\n"
+            "    }\n"
+            "}\n"
+            "pub struct UnannotatedBuilder<S> { host: Option<String>, _s: core::marker::PhantomData<S> }\n"
+            "impl<S> UnannotatedBuilder<S> {\n"
+            "    pub fn build(self) -> String {\n"
+            "        self.host.unwrap_or_default()\n"
+            "    }\n"
+            "}\n"
+        )
+        errs: list[str] = []
+        _check_typestate_builder_option_antipattern(
+            code,
+            "exercises/ex-02-typestate/src/lib.rs",
+            errs,
+            require_inline_mod=False,
+        )
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("UnannotatedBuilder", errs[0])
+        self.assertIn(":17:", errs[0])
+
     def test_ex20_network_edge_registered_in_preauth_zero_alloc_guard(self) -> None:
         self.assertIn("exercises/ex-20-network-edge/src/", _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES)
         bad = "pub enum EdgeProtocolError { BadInput(String) }\n"
