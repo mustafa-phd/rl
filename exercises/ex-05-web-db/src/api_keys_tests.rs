@@ -207,6 +207,62 @@ fn pae_digest_binds_env_prefix_and_prevents_concatenation_ambiguity() {
     );
 }
 
+fn assert_ct_digest_eq_ast_guard() {
+    let crypto_src = include_str!("api_keys/crypto.rs");
+    let crypto_ast = ex_guard_kit::ParsedSource::parse(crypto_src)
+        .expect("api_keys/crypto.rs must parse cleanly");
+    let ct_contract = ex_guard_kit::DrillContract::new("src/api_keys/crypto.rs")
+        .require_ct_eq_fn("ct_digest_eq")
+        .forbid_call_in_fn("ct_digest_eq", "ct_digest_eq");
+    assert!(
+        ct_contract
+            .verify(
+                "pub fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { \
+                 let mut diff = 0u8; \
+                 for (&x, &y) in a.iter().zip(b.iter()) { diff |= x ^ y; } \
+                 std::hint::black_box(diff) == 0 }"
+            )
+            .is_ok(),
+        "يجب أن يقبل حارس الثبات الزمني تنفيذًا بتّيًا سليمًا بـ `^` و`|` و`black_box`"
+    );
+    ct_contract.assert_rejects_bypasses(&[
+        (
+            "مقارنة قصيرة الدائرة بـ ==",
+            "pub fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { a == b }",
+        ),
+        (
+            "مقارنة قصيرة الدائرة عبر .eq()",
+            "pub fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { a.eq(b) }",
+        ),
+        (
+            "خروج مبكر بـ return داخل حلقة المقارنة",
+            "pub fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { \
+             let mut diff = 0u8; \
+             for (&x, &y) in a.iter().zip(b.iter()) { \
+                 if x != y { return false; } \
+                 diff |= x ^ y; \
+             } \
+             std::hint::black_box(diff) == 0 }",
+        ),
+        (
+            "خروج مبكر بـ break داخل حلقة المقارنة",
+            "pub fn ct_digest_eq(a: &[u8; 32], b: &[u8; 32]) -> bool { \
+             let mut diff = 0u8; \
+             for (&x, &y) in a.iter().zip(b.iter()) { \
+                 diff |= x ^ y; \
+                 if diff != 0 { break; } \
+             } \
+             std::hint::black_box(diff) == 0 }",
+        ),
+    ]);
+
+    assert!(ct_digest_eq(&[0x11; 32], &[0x11; 32]));
+    assert!(!ct_digest_eq(&[0x11; 32], &[0x12; 32]));
+    ct_contract
+        .verify_parsed(crypto_src, &crypto_ast)
+        .expect("حارس الثبات الزمني على ct_digest_eq في src/api_keys/crypto.rs");
+}
+
 #[test]
 fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     rl_test_utils::assert_zeroize_on_drop::<ApiKeyRecord>();
@@ -239,8 +295,7 @@ fn verify_checks_mac_first_in_constant_time_and_hides_state_oracles() {
     assert!(!store_dbg.contains("k-01"));
     assert!(!store_dbg.contains(SECRET_V1));
 
-    assert!(ct_digest_eq(&[0x11; 32], &[0x11; 32]));
-    assert!(!ct_digest_eq(&[0x11; 32], &[0x12; 32]));
+    assert_ct_digest_eq_ast_guard();
 
     // 1) نجاح بنطاق مسموح مع استعارة صفرية النسخ VerifiedApiKey<'_>
     let verified: VerifiedApiKey<'_> = store

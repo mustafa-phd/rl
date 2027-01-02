@@ -109,6 +109,33 @@ pub enum PoolError {
 
 /// حارس اتصال `RAII` أحادي الملكية (`!Copy` و`!Clone`) يعيد الفتحة تلقائيًا إلى [`Pool`]
 /// عند الإسقاط (`Drop`)، سواء انتهى الاستعلام بنجاح أو خرج مبكرًا بـ `?` أو حدث ذعر (`panic`).
+///
+/// ```compile_fail,E0382
+/// use ex_05_web_db::sql_pool::Pool;
+///
+/// let pool = Pool::new(1);
+/// let guard = pool.acquire().unwrap();
+/// drop(guard);
+/// // ❌ خطأ ترجمة E0382: حارس الاتصال أحادي الملكية (`!Copy`/`!Clone`) ولا يجوز إعادة استخدامه بعد النقل/الإسقاط
+/// let _reused = guard;
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ex_05_web_db::sql_pool::Pool;
+///
+/// let pool = Pool::new(1);
+/// let guard = pool.acquire().unwrap();
+/// // ❌ خطأ ترجمة E0599: `PoolGuard` لا يطبّق `Clone` لمنع تحرير الفتحة نفسها مرتين
+/// let _dup = guard.clone();
+/// ```
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::sql_pool::{Pool, PoolGuard};
+///
+/// let pool = Pool::new(1);
+/// // ❌ خطأ ترجمة E0451: حقل `pool` خاص ولا يمكن تزوير `PoolGuard` مباشرة
+/// let _forged = PoolGuard { pool: &pool };
+/// ```
 #[derive(Debug)]
 pub struct PoolGuard<'a> {
     pool: &'a Pool,
@@ -124,6 +151,19 @@ impl Drop for PoolGuard<'_> {
 
 /// مجمّع اتصالات محدود السعة يحمي قاعدة البيانات من الإغراق تحت الضغط العالي
 /// ويعتمد على حارس `RAII` ([`PoolGuard`]) لضمان تحرير الفتحات تلقائيًا عند الإسقاط.
+///
+/// الحقول خاصة لمنع التلاعب بعدّاد الاتصالات النشطة أو السقف الأقصى مباشرة:
+///
+/// ```compile_fail,E0451
+/// use std::cell::Cell;
+/// use ex_05_web_db::sql_pool::Pool;
+///
+/// // ❌ خطأ ترجمة E0451: حقول `Pool` خاصة ولا يمكن بناؤها مباشرة من خارج الوحدة
+/// let _forged = Pool {
+///     active: Cell::new(0),
+///     max_connections: 10,
+/// };
+/// ```
 #[derive(Debug)]
 pub struct Pool {
     active: std::cell::Cell<usize>,

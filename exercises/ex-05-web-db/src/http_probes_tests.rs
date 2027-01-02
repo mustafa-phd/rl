@@ -10,10 +10,59 @@ fn parse_user_id_extracts_valid_u64_and_distinguishes_400_vs_404() {
         .expect("retry.rs must parse cleanly")
         .assert_non_exhaustive("src/retry.rs", &["RpcError"])
         .expect("حارس #[non_exhaustive] على RpcError");
-    ex_guard_kit::ParsedSource::parse(include_str!("sql_pool.rs"))
-        .expect("sql_pool.rs must parse cleanly")
+    let sql_pool_src = include_str!("sql_pool.rs");
+    let sql_pool_ast =
+        ex_guard_kit::ParsedSource::parse(sql_pool_src).expect("sql_pool.rs must parse cleanly");
+    sql_pool_ast
         .assert_non_exhaustive("src/sql_pool.rs", &["PoolError"])
         .expect("حارس #[non_exhaustive] على PoolError");
+    let pool_contract = ex_guard_kit::DrillContract::new("src/sql_pool.rs")
+        .require_all_fields_private("PoolGuard", &["pool"])
+        .require_all_fields_private("Pool", &["active", "max_connections"])
+        .forbid_trait_on_type("PoolGuard", "Clone")
+        .forbid_trait_on_type("PoolGuard", "Copy");
+    pool_contract
+        .verify_parsed(sql_pool_src, &sql_pool_ast)
+        .expect("حارس خصوصية حقول Pool/PoolGuard ومنع Clone/Copy على PoolGuard");
+    pool_contract.assert_rejects_bypasses(&[
+        (
+            "حقل pool عام في PoolGuard",
+            "pub struct PoolGuard<'a> { pub pool: &'a Pool } \
+             pub struct Pool { active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+        (
+            "حقل active عام في Pool",
+            "pub struct PoolGuard<'a> { pool: &'a Pool } \
+             pub struct Pool { pub active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+        (
+            "حقل max_connections عام في Pool",
+            "pub struct PoolGuard<'a> { pool: &'a Pool } \
+             pub struct Pool { active: std::cell::Cell<usize>, pub max_connections: usize }",
+        ),
+        (
+            "اشتقاق Clone على PoolGuard",
+            "#[derive(Debug, Clone)] pub struct PoolGuard<'a> { pool: &'a Pool } \
+             pub struct Pool { active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+        (
+            "اشتقاق Copy وClone على PoolGuard",
+            "#[derive(Debug, Copy, Clone)] pub struct PoolGuard<'a> { pool: &'a Pool } \
+             pub struct Pool { active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+        (
+            "تطبيق يدوي لـ Clone على PoolGuard",
+            "pub struct PoolGuard<'a> { pool: &'a Pool } \
+             impl Clone for PoolGuard<'_> { fn clone(&self) -> Self { Self { pool: self.pool } } } \
+             pub struct Pool { active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+        (
+            "تطبيق يدوي لـ Copy على PoolGuard",
+            "pub struct PoolGuard<'a> { pool: &'a Pool } \
+             impl Copy for PoolGuard<'_> {} \
+             pub struct Pool { active: std::cell::Cell<usize>, max_connections: usize }",
+        ),
+    ]);
     ex_guard_kit::ParsedSource::parse(include_str!("pkce_oidc.rs"))
         .expect("pkce_oidc.rs must parse cleanly")
         .assert_non_exhaustive("src/pkce_oidc.rs", &["PkceError", "OidcError"])
