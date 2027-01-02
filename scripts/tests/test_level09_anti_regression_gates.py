@@ -351,6 +351,138 @@ class TestLevel09AntiRegressionGates(unittest.TestCase):
             [],
         )
 
+    def test_rejects_generic_noop_verify_and_trait_impl_bypasses(self) -> None:
+        noop_generic_md = (
+            "# Lesson 9.5\n\n"
+            "```rust,lib\n"
+            "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+            "impl<'a> VerifiedProgram<'a> {\n"
+            "    pub fn verify<'b>(code: &'a [u8], _tag: &'b str) -> Result<Self, ()> {\n"
+            "        Ok(Self(code))\n"
+            "    }\n"
+            "}\n"
+            "```\n"
+        )
+        anti_errs = self._run_l09_anti_spoiler(
+            "05-hardened-binary-parsers-and-bytecode-vms.md", noop_generic_md
+        )
+        self.assertTrue(any("typestate-bypass lint" in e for e in anti_errs), anti_errs)
+        guard_errs = self._run_l09_guard(
+            "05-hardened-binary-parsers-and-bytecode-vms.md", noop_generic_md
+        )
+        self.assertTrue(any("level09-vm-typestate lint" in e for e in guard_errs), guard_errs)
+
+        for trait_impl in (
+            "impl<'a> From<&'a [u8]> for VerifiedProgram<'a> {\n"
+            "    fn from(code: &'a [u8]) -> Self { Self(code) }\n"
+            "}",
+            "impl<'a> core::convert::TryFrom<&'a [u8]> for VerifiedProgram<'a> {\n"
+            "    type Error = ();\n"
+            "    fn try_from(code: &'a [u8]) -> Result<Self, ()> { Ok(Self(code)) }\n"
+            "}",
+            "impl<'a> VerifiedProgram<'a> {\n"
+            "    pub fn make(code: &'a [u8]) -> Self { Self { 0: code } }\n"
+            "}",
+        ):
+            bad_md = (
+                "# Lesson 9.5\n\n"
+                "```rust,lib\n"
+                "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+                f"{trait_impl}\n"
+                "```\n"
+            )
+            e_anti = self._run_l09_anti_spoiler(
+                "05-hardened-binary-parsers-and-bytecode-vms.md", bad_md
+            )
+            self.assertTrue(any("typestate-bypass lint" in e for e in e_anti), (trait_impl, e_anti))
+            e_guard = self._run_l09_guard(
+                "05-hardened-binary-parsers-and-bytecode-vms.md", bad_md
+            )
+            self.assertTrue(any("level09-vm-typestate lint" in e for e in e_guard), (trait_impl, e_guard))
+
+    def test_snippet_gate_rejects_indirect_let_chains_and_nested_fn_helpers(self) -> None:
+        cases = (
+            (
+                "indirect closure let",
+                "#[test]\nfn t() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let kid_valid = |k: &str| !k.contains(\"..\");\n"
+                "    let ok = kid_valid(\"../etc/passwd\");\n"
+                "    assert!(!ok);\n}\n",
+                "test-local closure `kid_valid`",
+            ),
+            (
+                "multi-hop let chain",
+                "#[test]\nfn t() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let kid_valid = |k: &str| !k.contains(\"..\");\n"
+                "    let step1 = kid_valid(\"../etc/passwd\");\n"
+                "    let step2 = !step1;\n"
+                "    let step3 = step2;\n"
+                "    assert!(step3);\n}\n",
+                "test-local closure `kid_valid`",
+            ),
+            (
+                "nested fn direct without pipe",
+                "#[test]\nfn t() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    fn kid_ok(k: &str) -> bool { !k.contains(\"..\") }\n"
+                "    assert!(!kid_ok(\"../etc/passwd\"));\n}\n",
+                "test-local helper `kid_ok`",
+            ),
+            (
+                "nested fn indirect multi-hop",
+                "#[test]\nfn t() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    fn is_safe<T: AsRef<str>>(k: T) -> bool { !k.as_ref().contains(\"..\") }\n"
+                "    let raw_ok = is_safe::<&str>(\"../etc/passwd\");\n"
+                "    let final_flag = !raw_ok;\n"
+                "    assert!(final_flag);\n}\n",
+                "test-local helper `is_safe`",
+            ),
+        )
+        for label, src, expected in cases:
+            errors: list[str] = []
+            verify_snippet_assertions(
+                "examples/level-09-crypto-pqc",
+                "examples/level-09-crypto-pqc/tests/lesson_snippets.rs",
+                [src],
+                ["l91_demo"],
+                [],
+                errors,
+            )
+            self.assertTrue(
+                any(expected in e for e in errors),
+                f"{label}: expected `{expected}`, got: {errors}",
+            )
+
+    def test_snippet_gate_allows_indirect_oracle_and_nested_fn_calling_real_code(self) -> None:
+        good_test = (
+            "#[test]\n"
+            "fn checks_indirect_real_code_wrappers() {\n"
+            "    fn wrap_kid(k: &str) -> bool { token_primitives::validate_safe_kid(k).is_ok() }\n"
+            "    let bad_ok = wrap_kid(\"../etc/passwd\");\n"
+            "    assert!(!bad_ok);\n"
+            "    fn check_pos(v: Option<u8>) -> bool { matches!(v, Some(x) if x > 0) }\n"
+            "    let out = l91_demo::parse(&[1, 2]);\n"
+            "    let ok = check_pos(out);\n"
+            "    assert!(ok);\n"
+            "    let oracle = |x: u8| Some(x + 1);\n"
+            "    let expected = oracle(4);\n"
+            "    assert_eq!(l91_demo::inc(4), expected);\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_snippet_assertions(
+            "examples/level-09-crypto-pqc",
+            "examples/level-09-crypto-pqc/tests/lesson_snippets.rs",
+            [good_test],
+            ["l91_demo"],
+            [],
+            errors,
+        )
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

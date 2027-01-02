@@ -497,6 +497,102 @@ class TestLevel09AndToolchainGuards(unittest.TestCase):
         )
         self.assertEqual(errs, [])
 
+    def test_generic_decode_quic_varint_and_run_sandbox_bypasses(self) -> None:
+        bad_varint = (
+            "القيمة `0x4025`.\n"
+            "```rust\n"
+            "fn decode_quic_varint<'a, T: Copy>(input: &'a [u8], _t: T) -> Option<(u64, &'a [u8])>\n"
+            "where T: PartialEq {\n"
+            "    let val = 0u64;\n"
+            "    let min_val = 0x40u64;\n"
+            "    if val < min_val { return None; }\n"
+            "    Some((val, input))\n"
+            "}\n"
+            "```\n"
+        )
+        errs_v = self._run_check(
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            bad_varint,
+            verify_level09_quic_varint_and_vm_guards,
+        )
+        self.assertEqual(len(errs_v), 1, errs_v)
+        self.assertIn("level09-quic-varint lint", errs_v[0])
+
+        bad_sandbox = (
+            "```rust\n"
+            "fn run_sandbox<'a, T>(code: &'a [u8], _ctx: T) -> Result<i64, ()> where T: Copy { Ok(0) }\n"
+            "```\n"
+        )
+        errs_s = self._run_check(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            bad_sandbox,
+            verify_level09_quic_varint_and_vm_guards,
+        )
+        self.assertEqual(len(errs_s), 1, errs_s)
+        self.assertIn("level09-vm-typestate lint", errs_s[0])
+
+        # Partial fragment fallback (invalid full Rust file -> parse_ok=False)
+        bad_fragment = (
+            "```rust\n"
+            "fn run_sandbox<'a, T: AsRef<[u8]>>(code: &'a [u8], _x: T) -> Result<i64, ()> { Ok(0) }\n"
+            "let _ = ...;\n"
+            "```\n"
+        )
+        errs_frag = self._run_check(
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            bad_fragment,
+            verify_level09_quic_varint_and_vm_guards,
+        )
+        self.assertEqual(len(errs_frag), 1, errs_frag)
+
+        good_sandbox = (
+            "```rust\n"
+            "fn run_sandbox<'a, T: Copy>(prog: &VerifiedProgram<'a>, _ctx: T) -> Result<i64, ()> { Ok(0) }\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run_check(
+                "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+                good_sandbox,
+                verify_level09_quic_varint_and_vm_guards,
+            ),
+            [],
+        )
+
+    def test_generic_security_helpers_enforced(self) -> None:
+        bad_eddsa = (
+            "```rust\n"
+            "fn validate_eddsa_header<'a>(hdr: &'a Header) -> Result<(), Error> { Ok(()) }\n"
+            "fn verify_eddsa_jwt<'a, T>(tok: &'a str, _k: T) -> Result<Claims, Error> where T: Copy {\n"
+            "    let data = decode::<Claims>(tok)?;\n"
+            "    Ok(data.claims)\n"
+            "}\n"
+            "```\n"
+        )
+        errs_e = self._run_check(
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            bad_eddsa,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertTrue(any("validate_eddsa_header" in e for e in errs_e), errs_e)
+
+        bad_kms = (
+            "```rust\n"
+            "pub fn validate_envelope_pre_kms<'a>(_e: &'a [u8]) -> Result<(), E> { Ok(()) }\n"
+            "pub fn open_record<'a, K>(kms: &'a K) -> Result<(), E> where K: Unwrap {\n"
+            "    let _dek = kms.unwrap_dek()?;\n"
+            "    validate_envelope_pre_kms(&[])?;\n"
+            "    Ok(())\n"
+            "}\n"
+            "```\n"
+        )
+        errs_k = self._run_check(
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+            bad_kms,
+            verify_level09_security_helper_and_vm_invariants,
+        )
+        self.assertTrue(any("before `unwrap_dek`" in e for e in errs_k), errs_k)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,9 @@ from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, collect_all_declared_dep_extra_features,
     expand_feature_activations, get_shared_workspace_resolver,
 )
-from verifier.rust_audit import classify_block, lex_rust2024_via_audit
+from verifier.rust_audit import (
+    classify_block, extract_fn_decl_and_body_spans, lex_rust2024_via_audit, symbol_index_via_audit,
+)
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .embedded_drill_solutions import (
@@ -63,97 +65,109 @@ _L09_NONCE_TUPLE_12_RE = re.compile(
     r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*12\s*\]\s*\)"
 )
 _L09_VP_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bVerifiedProgram\b[^{]*\{")
-_L09_VP_PUB_FN_RE = re.compile(
-    r"\bpub(?:\s*\([^)]*\))?\s+(?:(?:const|async|unsafe)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
-)
 _L09_VP_RESULT_RET_RE = re.compile(r"^(?:(?:core|std)\s*::\s*result\s*::\s*)?Result\s*<")
+_L09_VP_CTOR_EXPR_RE = re.compile(r"\b(?:Self|VerifiedProgram)\s*[({]")
+_L09_VP_CHECK_RE = re.compile(
+    r"(?:\.len\s*\(\s*\)\s*(?:<=?|>=?)|(?:<=?|>=?)\s*[A-Za-z_]\w*\.len\s*\(\s*\)"
+    r"|\b(?:decode(?:_\w+)?|match|while|for)\b)"
+)
+_L09_VP_FALLIBLE_EXIT_RE = re.compile(r"(?:\bErr\s*\(|\?)")
+
+
+def _is_noop_vp_verify_body(fn_body: str) -> bool:
+    """Return True when a `verify` body constructs `VerifiedProgram`/`Self` without real checks."""
+    return bool(_L09_VP_CTOR_EXPR_RE.search(fn_body)) and not (
+        _L09_VP_CHECK_RE.search(fn_body) and _L09_VP_FALLIBLE_EXIT_RE.search(fn_body)
+    )
 
 
 def _check_verified_program_constructors(
-    rel_md: str, line_no: int, masked_body: str, errors: List[str]
+    rel_md: str, line_no: int, masked_body: str, errors: List[str], raw_body: Optional[str] = None,
 ) -> None:
-    """Reject any public `impl VerifiedProgram` constructor other than `verify(...) -> Result<...>`."""
+    """Reject bypass constructors, trait-impl ctors, and no-op `verify` stubs on `VerifiedProgram`."""
     if "VerifiedProgram" not in masked_body:
+        return
+    def _record_bypass(fn_name: str) -> None:
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram::{fn_name}` "
+            "must not bypass checked construction; expose only `pub fn verify(...) -> Result<Self, _>`"
+        )
+    def _record_noop() -> None:
+        errors.append(
+            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: no-op `VerifiedProgram::verify` "
+            "stub constructs `VerifiedProgram` without checked validation"
+        )
+    fn_spans = extract_fn_decl_and_body_spans(masked_body, already_masked=True)
+    sym_idx = symbol_index_via_audit(raw_body if raw_body is not None else masked_body)
+    if sym_idx.parse_ok:
+        for fn in sym_idx.functions:
+            if fn.kind != "impl" or fn.owner != "VerifiedProgram" or fn.has_self_receiver:
+                continue
+            if not fn.in_trait_impl and not fn.visibility.startswith("pub"):
+                continue
+            ret_type = (fn.return_type or "").strip()
+            if not re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type):
+                continue
+            if fn.in_trait_impl or fn.name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type):
+                _record_bypass(fn.name)
+                continue
+            for span_name, ds, bs, be in fn_spans:
+                if span_name == fn.name and fn.start_line <= (masked_body.count("\n", 0, ds) + 1) <= fn.end_line:
+                    if _is_noop_vp_verify_body(masked_body[bs:be]):
+                        _record_noop()
+                    break
         return
     for impl_m in _L09_VP_IMPL_RE.finditer(masked_body):
         impl_end = skip_balanced_delims(masked_body, impl_m.end() - 1, "{", "}")
         if impl_end is None:
             continue
-        impl_body, pos = masked_body[impl_m.end() : impl_end - 1], 0
-        while (fn_m := _L09_VP_PUB_FN_RE.search(impl_body, pos)) is not None:
-            fn_name, close_paren = fn_m.group(1), find_matching_paren_end(impl_body, fn_m.end() - 1)
-            if close_paren is None:
-                break
-            params = [p.strip() for p in split_top_level_commas(impl_body[fn_m.end() : close_paren - 1]) if p.strip()]
-            brace_idx = impl_body.find("{", close_paren)
-            pos = (skip_balanced_delims(impl_body, brace_idx, "{", "}") or close_paren) if brace_idx != -1 else close_paren
+        is_trait = bool(re.search(r"\bfor\b", masked_body[impl_m.start() : impl_m.end()]))
+        impl_body = masked_body[impl_m.end() : impl_end - 1]
+        for fn_name, ds, bs, be in extract_fn_decl_and_body_spans(impl_body, already_masked=True):
+            if not is_trait and not re.search(r"\bpub(?:\s*\([^)]*\))?\b", impl_body[max(0, ds - 24) : ds]):
+                continue
+            open_p = impl_body.find("(", ds)
+            close_p = find_matching_paren_end(impl_body, open_p) if open_p != -1 and open_p < bs else None
+            if close_p is None:
+                continue
+            params = [p.strip() for p in split_top_level_commas(impl_body[open_p + 1 : close_p - 1]) if p.strip()]
             if params and params[0].split(":", 1)[0].replace("&", "").replace("mut", "").strip() == "self":
                 continue
-            sig_tail = impl_body[close_paren : brace_idx if brace_idx != -1 else len(impl_body)]
+            sig_tail = impl_body[close_p:bs]
             if (arrow_idx := sig_tail.find("->")) == -1:
                 continue
             ret_type = re.split(r"\bwhere\b", sig_tail[arrow_idx + 2 :], maxsplit=1)[0].strip()
-            if re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type) and (
-                fn_name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type)
-            ):
-                errors.append(
-                    f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram::{fn_name}` "
-                    "must not bypass checked construction; expose only `pub fn verify(...) -> Result<Self, _>`"
-                )
+            if not re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type):
+                continue
+            if is_trait or fn_name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type):
+                _record_bypass(fn_name)
+            elif _is_noop_vp_verify_body(impl_body[bs:be]):
+                _record_noop()
 
 
 def _check_level09_drill_structural_mirrors(
     rel_md: str, line_no: int, raw_body: str, masked_body: str, expectation: str, errors: List[str],
 ) -> None:
     """Check one fenced Rust block for renamed structural mirrors of Level 9 drills."""
-    # Structural mirror of drills/01_oneshot_nonce_move.rs (tuple `[u8; 12]` nonce +
-    # `static_iv`/`next_seq`/`next_nonce` counter).
-    if _L09_NONCE_TUPLE_12_RE.search(masked_body) and all(
-        re.search(rf"\b{sym}\b", masked_body)
-        for sym in ("static_iv", "next_seq", "next_nonce")
-    ):
+    if _L09_NONCE_TUPLE_12_RE.search(masked_body) and all(re.search(rf"\b{sym}\b", masked_body) for sym in ("static_iv", "next_seq", "next_nonce")):
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
-            "mirrors exercises/ex-09-constant-time/drills/01_oneshot_nonce_move.rs "
-            "(tuple struct `[u8; 12]` with `static_iv`/`next_seq`/`next_nonce`); "
-            "keep lesson examples in an orthogonal domain"
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block mirrors exercises/ex-09-constant-time/drills/01_oneshot_nonce_move.rs "
+            "(tuple struct `[u8; 12]` with `static_iv`/`next_seq`/`next_nonce`); keep lesson examples in an orthogonal domain"
         )
-
-    # Structural mirror of drills/02_sealed_key_typestate.rs (`verify_binding` +
-    # `binding_tag` transitioning `Unverified` -> `Verified`).
-    if all(
-        re.search(rf"\b{sym}\b", masked_body)
-        for sym in ("verify_binding", "binding_tag", "Unverified", "Verified")
-    ):
+    if all(re.search(rf"\b{sym}\b", masked_body) for sym in ("verify_binding", "binding_tag", "Unverified", "Verified")):
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
-            "mirrors exercises/ex-09-constant-time/drills/02_sealed_key_typestate.rs "
-            "(`Unverified` -> `Verified` typestate with `verify_binding`/`binding_tag`); "
-            "keep lesson examples in an orthogonal domain"
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block mirrors exercises/ex-09-constant-time/drills/02_sealed_key_typestate.rs "
+            "(`Unverified` -> `Verified` typestate with `verify_binding`/`binding_tag`); keep lesson examples in an orthogonal domain"
         )
-
-    # Structural mirror of drills/03_zero_copy_tlv_lifetime.rs (compile_fail returning
-    # borrowed slice from a local `.to_vec()` buffer).
     if expectation == "compile_fail" and re.search(r"\.to_vec\s*\(\s*\)", masked_body):
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: compile_fail Rust block "
-            "mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
-            "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array "
-            "example instead"
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: compile_fail Rust block mirrors exercises/ex-09-constant-time/drills/03_zero_copy_tlv_lifetime.rs "
+            "(returning a slice from a local `.to_vec()`); use an orthogonal stack-array example instead"
         )
-
-    # Structural mirror of drills/04_secret_redaction_no_clone.rs (tuple struct wrapping
-    # `[u8; 32]` with manual `fmt::Debug` redacting `[REDACTED]`).
-    if (
-        _L09_SECRET_TUPLE_32_RE.search(masked_body)
-        and _L09_DEBUG_IMPL_RE.search(masked_body)
-        and "[REDACTED]" in raw_body
-    ):
+    if _L09_SECRET_TUPLE_32_RE.search(masked_body) and _L09_DEBUG_IMPL_RE.search(masked_body) and "[REDACTED]" in raw_body:
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
-            "mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
-            "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); "
-            "use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block mirrors exercises/ex-09-constant-time/drills/04_secret_redaction_no_clone.rs "
+            "(tuple struct `[u8; 32]` with manual `Debug` printing `[REDACTED]`); use an orthogonal multi-field struct with `finish_non_exhaustive` instead"
         )
 
 
@@ -161,43 +175,23 @@ def _check_level09_block_structural_mirrors(
     rel_md: str, line_no: int, raw_body: str, masked_body: str, expectation: str, errors: List[str],
 ) -> None:
     """Check one fenced Rust block for renamed structural mirrors of Level 9 exercises."""
-    # Structural fingerprint for renamed framing.rs bounded frame parser:
-    # mirrors FrameError variants (Truncated, UnsupportedVersion, PayloadTooLarge).
-    if all(
-        re.search(rf"\b{variant}\b", masked_body)
-        for variant in ("Truncated", "UnsupportedVersion", "PayloadTooLarge")
-    ):
+    if all(re.search(rf"\b{v}\b", masked_body) for v in ("Truncated", "UnsupportedVersion", "PayloadTooLarge")):
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
-            "structurally mirrors exercises/ex-09-constant-time/src/framing.rs "
-            "(error variants `Truncated`/`UnsupportedVersion`/`PayloadTooLarge`); "
-            "keep lesson examples in an orthogonal domain"
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block structurally mirrors exercises/ex-09-constant-time/src/framing.rs "
+            "(error variants `Truncated`/`UnsupportedVersion`/`PayloadTooLarge`); keep lesson examples in an orthogonal domain"
         )
-
-    # Structural fingerprint for renamed pqc.rs hybrid combiner or HybridPolicy:
-    # mirrors HybridCombinerError/combiner fields or HybridPolicy field quartet regardless of method name.
     if (
-        re.search(r"\bEmptySuiteLabel\b", masked_body)
-        and re.search(r"\bLabelTooLong\b", masked_body)
-        and any(
-            re.search(rf"\b{v}\b", masked_body)
-            for v in ("EmptyCiphertext", "CiphertextTooLarge", "ZeroSharedSecret")
-        )
-    ) or all(
-        re.search(rf"\b{field}\b", masked_body)
-        for field in ("suite_label", "classical_ss", "pqc_ss", "pqc_ciphertext")
-    ) or all(
-        re.search(rf"\b{field}\b", masked_body)
-        for field in ("suite_id", "x25519_ok", "mlkem_ok", "require_pqc")
-    ):
+        re.search(r"\bEmptySuiteLabel\b", masked_body) and re.search(r"\bLabelTooLong\b", masked_body)
+        and any(re.search(rf"\b{v}\b", masked_body) for v in ("EmptyCiphertext", "CiphertextTooLarge", "ZeroSharedSecret"))
+    ) or all(re.search(rf"\b{f}\b", masked_body) for f in ("suite_label", "classical_ss", "pqc_ss", "pqc_ciphertext")
+    ) or all(re.search(rf"\b{f}\b", masked_body) for f in ("suite_id", "x25519_ok", "mlkem_ok", "require_pqc")):
         errors.append(
-            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block "
-            "structurally mirrors exercises/ex-09-constant-time/src/pqc.rs "
+            f"{rel_md}:{line_no}: level-09 anti-spoiler lint: Rust block structurally mirrors exercises/ex-09-constant-time/src/pqc.rs "
             "(hybrid combiner or HybridPolicy fields/errors); keep lesson examples in an orthogonal domain"
         )
 
     # Typestate bypass guard: require checked `Result`-returning `verify` constructor on VerifiedProgram.
-    _check_verified_program_constructors(rel_md, line_no, masked_body, errors)
+    _check_verified_program_constructors(rel_md, line_no, masked_body, errors, raw_body=raw_body)
 
     # Structural fingerprint for renamed fuzzing.rs TLV parser:
     # mirrors TlvError variants (Truncated, TooManyRecords) with big-endian u16 length decoding.
@@ -586,10 +580,6 @@ def _classify_exercise_external_deps(
             crates_with_direct_deps.update((member, pkg_name))
 
     return (
-        workspace_pkgs,
-        crates_with_any_deps,
-        crates_with_unconditional_deps,
-        crates_with_runtime_deps,
-        exercise_crates_with_runtime_deps,
-        crates_with_direct_deps,
+        workspace_pkgs, crates_with_any_deps, crates_with_unconditional_deps,
+        crates_with_runtime_deps, exercise_crates_with_runtime_deps, crates_with_direct_deps,
     )

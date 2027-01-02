@@ -4,23 +4,18 @@ from __future__ import annotations
 
 import pathlib
 from verifier.snapshot import (
-    ParsedMarkdownDoc,
-    get_parsed_markdown_doc,
-    TOMLDecodeError,
-    load_toml_text,
-    snapshot_rel_posix,
+    ParsedMarkdownDoc, TOMLDecodeError, get_parsed_markdown_doc, load_toml_text, snapshot_rel_posix,
 )
 import re
 from typing import Dict, List, Sequence, Set, Tuple, Optional
 
 from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.core import (
-    CodeBlock,
-    UNWRAP_DEK_CALL_RE,
-    find_matching_paren_end,
-    split_top_level_commas,
+    CodeBlock, UNWRAP_DEK_CALL_RE, find_matching_paren_end, skip_balanced_delims, split_top_level_commas,
 )
-from verifier.rust_audit import extract_fn_body, lex_rust2024_via_audit
+from verifier.rust_audit import (
+    extract_fn_body, extract_fn_decl_and_body_spans, lex_rust2024_via_audit, symbol_index_via_audit,
+)
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
 _UBSAN_MENTION_RE = re.compile(r"\b(?:UBSan|UndefinedBehaviorSanitizer)\b")
@@ -34,20 +29,15 @@ _DENY_TOML_HINT_RE = re.compile(r"\bdeny\.toml\b", re.IGNORECASE)
 _L09_01_REL = "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md"
 _L09_05_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
 _L09_DIR_PREFIX = "level-09-networking-crypto-and-pqc/"
-_DECODE_QUIC_VARINT_FN_RE = re.compile(r"\bfn\s+decode_quic_varint\s*\(")
 _NON_MINIMAL_REJECT_RE = re.compile(
     r"(?:\b(?:val|value)\s*<\s*min|\bNonCanonical\b|رفض\s+الترميز\s+غير\s+الأدنى)"
 )
-_RUN_SANDBOX_SIG_RE = re.compile(r"\bfn\s+run_sandbox\s*\(([^)]*)\)")
-_FN_VALIDATE_EDDSA_HDR_RE = re.compile(r"\bfn\s+validate_eddsa_header\s*\(")
-_CALL_VALIDATE_EDDSA_HDR_RE = re.compile(r"(?<!fn\s)\bvalidate_eddsa_header\s*\(")
-_FN_VERIFY_EDDSA_JWT_RE = re.compile(r"\bfn\s+verify_eddsa_jwt\s*\(")
-_FN_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"\bfn\s+validate_envelope_pre_kms\s*\(")
-_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"(?<!fn\s)\bvalidate_envelope_pre_kms\s*\(")
-_FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\s*\(")
+_FN_RUN_SANDBOX_NAME_RE = re.compile(r"\bfn\s+run_sandbox\b")
+_CALL_VALIDATE_EDDSA_HDR_RE = re.compile(r"(?<!fn\s)\bvalidate_eddsa_header\s*(?:::<[^>]*>)?\s*\(")
+_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"(?<!fn\s)\bvalidate_envelope_pre_kms\s*(?:::<[^>]*>)?\s*\(")
 _UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&\s*ip\s*<\s*\d+\b")
 _EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
-_FN_VERIFY_PRODUCER_RE = re.compile(r"\bfn\s+(verify_program|verify)\s*\(")
+_VP_IMPL_FALLBACK_RE = re.compile(r"\bimpl\b[^{;]*\bVerifiedProgram\b[^{;]*\{")
 _VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
 _VERIFY_LEN_CHECK_RE = re.compile(
     r"(?:\.len\s*\(\s*\)\s*(?:<=?|>=?)|(?:<=?|>=?)\s*[A-Za-z_][A-Za-z0-9_]*\.len\s*\(\s*\))"
@@ -177,6 +167,20 @@ def verify_deny_toml_blocks(
             )
 
 
+def _run_sandbox_param_groups(raw_body: str, masked: str) -> List[Tuple[str, ...]]:
+    """Return parameter-type tuples for each `run_sandbox` fn via AST symbols or balanced fallback."""
+    sym_idx = symbol_index_via_audit(raw_body)
+    if sym_idx.parse_ok:
+        return [fn.param_types for fn in sym_idx.functions if fn.name == "run_sandbox"]
+    groups: List[Tuple[str, ...]] = []
+    for match in _FN_RUN_SANDBOX_NAME_RE.finditer(masked):
+        pos = _skip_optional_generics(masked, match.end())
+        close_idx = find_matching_paren_end(masked, pos) if pos < len(masked) and masked[pos] == "(" else None
+        if close_idx is not None:
+            groups.append((masked[pos + 1 : close_idx - 1],))
+    return groups
+
+
 def verify_level09_quic_varint_and_vm_guards(
     md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
     *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
@@ -192,36 +196,50 @@ def verify_level09_quic_varint_and_vm_guards(
         parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
         for block in parsed.rust_blocks:
             masked = lex_rust2024_via_audit(block.body).masked_code
-            for match in _DECODE_QUIC_VARINT_FN_RE.finditer(masked):
-                body = extract_fn_body(masked, match.end(), already_masked=True)
-                if _NON_MINIMAL_REJECT_RE.search(body):
+            for fn_name, _ds, bs, be in extract_fn_decl_and_body_spans(masked, already_masked=True):
+                if fn_name == "decode_quic_varint" and _NON_MINIMAL_REJECT_RE.search(masked[bs:be]):
                     errors.append(
-                        f"{rel}:{block.line_no}: level09-quic-varint lint: `decode_quic_varint` "
-                        "must accept non-minimal RFC 9000 §16 encodings (enforce minimal encoding "
-                        "in `decode_quic_frame_type` instead)"
+                        f"{rel}:{block.line_no}: level09-quic-varint lint: `decode_quic_varint` must accept "
+                        "non-minimal RFC 9000 §16 encodings (enforce minimal encoding in `decode_quic_frame_type` instead)"
                     )
     elif rel == _L09_05_REL:
         parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
         for block in parsed.rust_blocks:
             masked = lex_rust2024_via_audit(block.body).masked_code
-            for match in _RUN_SANDBOX_SIG_RE.finditer(masked):
-                params = match.group(1)
-                if "VerifiedProgram" not in params:
+            for param_types in _run_sandbox_param_groups(block.body, masked):
+                if not any("VerifiedProgram" in pt for pt in param_types):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-vm-typestate lint: `run_sandbox` must "
                         "accept `&VerifiedProgram` rather than raw unverified `&[u8]` bytecode"
                     )
 
 
-def _strip_verify_producer_bodies(code: str) -> str:
-    """Mask bodies of `fn verify_program`/`fn verify` so legitimate VerifiedProgram ctors are exempt."""
+def _strip_verify_producer_bodies(code: str, spans: Sequence[Tuple[str, int, int, int]]) -> str:
+    """Mask bodies of `fn verify_program`/`fn verify` (preserving newlines) so valid ctors are exempt."""
     out = code
-    for match in reversed(list(_FN_VERIFY_PRODUCER_RE.finditer(code))):
-        body = extract_fn_body(code, match.end(), already_masked=True)
-        if body:
-            brace_pos = code.find("{", match.end())
-            out = out[:brace_pos] + " " * len(body) + out[brace_pos + len(body) :]
+    for fn_name, _ds, bs, be in reversed(spans):
+        if fn_name in ("verify_program", "verify"):
+            out = out[:bs] + re.sub(r"[^\n]", " ", out[bs:be]) + out[be:]
     return out
+
+
+def _has_self_ctor_in_vp_impl(outside_producers: str, raw_body: str) -> bool:
+    """Return True if `Self(...)`/`Self { ... }` appears inside any `impl VerifiedProgram` block."""
+    if "VerifiedProgram" not in outside_producers or not _VERIFY_SELF_CTOR_RE.search(outside_producers):
+        return False
+    sym_idx = symbol_index_via_audit(raw_body)
+    if sym_idx.parse_ok:
+        lines = outside_producers.splitlines()
+        return any(
+            im.self_ty == "VerifiedProgram"
+            and _VERIFY_SELF_CTOR_RE.search("\n".join(lines[max(0, im.start_line - 1) : im.end_line]))
+            for im in sym_idx.impls
+        )
+    for m in _VP_IMPL_FALLBACK_RE.finditer(outside_producers):
+        end_after = skip_balanced_delims(outside_producers, m.end() - 1, "{", "}")
+        if end_after is not None and _VERIFY_SELF_CTOR_RE.search(outside_producers[m.end() : end_after - 1]):
+            return True
+    return False
 
 
 def _is_exempt_negative_block(block: CodeBlock) -> bool:
@@ -361,45 +379,45 @@ def verify_level09_security_helper_and_vm_invariants(
     _check_hkdf_zeroize_claims(rel, parsed.lines, errors)
     _check_zeroize_on_drop_prose(rel, parsed, errors)
     lexed_blocks = [
-        (block, lex.masked_code, lex.comment_spans)
+        (block, lex.masked_code, lex.comment_spans, extract_fn_decl_and_body_spans(lex.masked_code, already_masked=True))
         for block in parsed.rust_blocks
         if not _is_exempt_negative_block(block)
         for lex in (lex_rust2024_via_audit(block.body),)
     ]
-    rust_blocks = [(b, masked) for b, masked, _ in lexed_blocks]
-    if not rust_blocks:
+    if not lexed_blocks:
         return
 
     eddsa_def_block = next(
-        (b for b, masked in rust_blocks if _FN_VALIDATE_EDDSA_HDR_RE.search(masked)), None
+        (b for b, _, _, spans in lexed_blocks if any(n == "validate_eddsa_header" for n, *_ in spans)), None
     )
     if eddsa_def_block is not None:
-        if not any(_CALL_VALIDATE_EDDSA_HDR_RE.search(masked) for _, masked in rust_blocks):
+        if not any(_CALL_VALIDATE_EDDSA_HDR_RE.search(masked) for _, masked, _, _ in lexed_blocks):
             errors.append(
                 f"{rel}:{eddsa_def_block.line_no}: level09-security-helper lint: "
                 "`validate_eddsa_header` is defined but never called in any Rust snippet"
             )
-        for block, masked in rust_blocks:
-            for match in _FN_VERIFY_EDDSA_JWT_RE.finditer(masked):
-                body = extract_fn_body(masked, match.end(), already_masked=True)
-                if not _CALL_VALIDATE_EDDSA_HDR_RE.search(body):
+        for block, masked, _, spans in lexed_blocks:
+            for fn_name, _ds, bs, be in spans:
+                if fn_name == "verify_eddsa_jwt" and not _CALL_VALIDATE_EDDSA_HDR_RE.search(masked[bs:be]):
                     errors.append(
                         f"{rel}:{block.line_no}: level09-security-helper lint: "
                         "`verify_eddsa_jwt` must call `validate_eddsa_header(&data.header)?`"
                     )
 
     pre_kms_def_block = next(
-        (b for b, masked in rust_blocks if _FN_VALIDATE_ENVELOPE_PRE_KMS_RE.search(masked)), None
+        (b for b, _, _, spans in lexed_blocks if any(n == "validate_envelope_pre_kms" for n, *_ in spans)), None
     )
     if pre_kms_def_block is not None:
-        if not any(_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(masked) for _, masked in rust_blocks):
+        if not any(_CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(masked) for _, masked, _, _ in lexed_blocks):
             errors.append(
                 f"{rel}:{pre_kms_def_block.line_no}: level09-security-helper lint: "
                 "`validate_envelope_pre_kms` is defined but never called in any Rust snippet"
             )
-        for block, masked in rust_blocks:
-            for match in _FN_OPEN_RECORD_RE.finditer(masked):
-                body = extract_fn_body(masked, match.end(), already_masked=True)
+        for block, masked, _, spans in lexed_blocks:
+            for fn_name, _ds, bs, be in spans:
+                if fn_name != "open_record":
+                    continue
+                body = masked[bs:be]
                 call_m = _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE.search(body)
                 unwrap_m = UNWRAP_DEK_CALL_RE.search(body)
                 if call_m is None or (unwrap_m is not None and call_m.start() > unwrap_m.start()):
@@ -409,33 +427,27 @@ def verify_level09_security_helper_and_vm_invariants(
                     )
 
     is_level09 = rel.startswith(_L09_DIR_PREFIX)
-    for block, code_only, comment_spans in lexed_blocks:
-        if _UNGUARDED_BYTECODE_LOOP_RE.search(code_only) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(
-            code_only
-        ):
+    for block, code_only, comment_spans, spans in lexed_blocks:
+        if _UNGUARDED_BYTECODE_LOOP_RE.search(code_only) and not _EXPLICIT_CODE_LEN_REJECT_RE.search(code_only):
             errors.append(
-                f"{rel}:{block.line_no}: level09-vm-length-guard lint: "
-                "`while ip < code.len() && ip < N` silently skips trailing bytecode without "
-                "explicitly rejecting `code.len() > N`"
+                f"{rel}:{block.line_no}: level09-vm-length-guard lint: `while ip < code.len() && ip < N` "
+                "silently skips trailing bytecode without explicitly rejecting `code.len() > N`"
             )
         has_verified_prog = "VerifiedProgram" in code_only
-        for match in _FN_VERIFY_PRODUCER_RE.finditer(code_only):
-            fn_name = match.group(1)
-            fn_body = extract_fn_body(code_only, match.end(), already_masked=True)
+        for fn_name, _ds, bs, be in spans:
+            if fn_name not in ("verify_program", "verify"):
+                continue
+            fn_body = code_only[bs:be]
             constructs_vp = bool(_VERIFIED_PROGRAM_CTOR_RE.search(fn_body)) or (
                 has_verified_prog and bool(_VERIFY_SELF_CTOR_RE.search(fn_body))
             )
-            if constructs_vp:
-                if not (
-                    _VERIFY_LEN_CHECK_RE.search(fn_body)
-                    and _VERIFY_OPCODE_CHECK_RE.search(fn_body)
-                ):
-                    errors.append(
-                        f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{fn_name}` "
-                        "stub constructs `VerifiedProgram` without opcode and length verification"
-                    )
-        outside_producers = _strip_verify_producer_bodies(code_only)
-        if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers):
+            if constructs_vp and not (_VERIFY_LEN_CHECK_RE.search(fn_body) and _VERIFY_OPCODE_CHECK_RE.search(fn_body)):
+                errors.append(
+                    f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{fn_name}` "
+                    "stub constructs `VerifiedProgram` without opcode and length verification"
+                )
+        outside_producers = _strip_verify_producer_bodies(code_only, spans)
+        if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers) or _has_self_ctor_in_vp_impl(outside_producers, block.body):
             errors.append(
                 f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
                 "construction bypasses static verification; obtain it from `verify_program`/`verify`"
