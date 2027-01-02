@@ -17,7 +17,8 @@
 > **حدود الملكية والترابط المنهجي:** يمتلك هذا الدرس (**5.1ج**) **معمارية خادم `GraphQL` في Rust (`async-graphql`)، تصميم المخطط والأنواع، وحل `N+1` عبر `DataLoader`**، ويكمّل [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
 
 - **التشريح الهجومي لـ `GraphQL` (`Fragment Bombs`، إساءة العمق والتعقيد والأسماء المستعارة، وتفويض الحقول المغلق):** يمتلكه [6.5ج هجمات التوجيه وإشعارات الويب وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
-- **الحزمة العملية المرافقة:** راجع [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) (`DataLoaderCache` و`NoCache` و`RequestBatchLoader` وسقف `DEFAULT_MAX_CACHE_ENTRIES`) وحزمة [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/).
+- **الحزمة العملية المرافقة:** راجع [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) (`DataLoaderCache` و`NoCache` وسقف `DEFAULT_MAX_CACHE_ENTRIES`) وحزمة [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/).
+- **محمّل الدفعات المجمَّع:** راجع [`examples/level-05-web-db/src/graphql_guard/batch_loader.rs`](../examples/level-05-web-db/src/graphql_guard/batch_loader.rs) (`RequestBatchLoader`).
 
 ## أول خادم `GraphQL` يعمل فعليًا بـ `async-graphql` و `Axum`
 
