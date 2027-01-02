@@ -2,7 +2,7 @@
 //!
 //! تتضمن:
 //! - آلة حالة مصافحة `TCP` الثلاثية (`Listen` -> `SynReceived` -> `Established` -> `TimeWait`)
-//!   مع نافذة منزلقة وتحكم ازدحام (`AIMD`)، وتوليد/تحقق ملفات `SYN Cookie` بلا حالة عبر `HMAC-SHA256`.
+//!   مع نافذة منزلقة وتحكم ازدحام (`AIMD`)، وتوليد/تحقق رموز `SYN Cookie` بلا حالة عبر `HMAC-SHA256`.
 //! - حارس تضخيم `UDP` وحدود `MTU` لمنع التجزئة والانتحال.
 //! - ترميز وفك `QUIC VarInt` (`RFC 9000` §16) صفري التخصيص، وتعدد تدفقات مستقل بلا حجب رأس الطابور،
 //!   وهجرة معرّف الاتصال (`Connection ID`)، ورمز `Retry` المصادَق، وحراسة إعادة تشغيل `0-RTT`.
@@ -108,7 +108,7 @@ impl CongestionController {
     }
 }
 
-/// مولّد ومدقّق ملفات `SYN Cookie` بلا حالة عبر `secret_primitives::DomainHmacVerifier`.
+/// مولّد ومدقّق رموز `SYN Cookie` بلا حالة عبر `secret_primitives::DomainHmacVerifier`.
 #[derive(Debug)]
 pub struct SynCookieEngine {
     verifier: DomainHmacVerifier,
@@ -149,7 +149,7 @@ impl SynCookieEngine {
         [bytes[0], bytes[1], bytes[2], bytes[3]]
     }
 
-    /// يُصدر رقم تتابع ابتدائي مشفَّر كملف `SYN Cookie` دون تخصيص جدول حالة قبل إتمام المصافحة.
+    /// يُصدر رقم تتابع ابتدائي مشفَّر كرمز `SYN Cookie` دون تخصيص جدول حالة قبل إتمام المصافحة.
     pub fn issue(
         &self,
         client_addr: SocketAddr,

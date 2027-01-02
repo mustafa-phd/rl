@@ -250,7 +250,7 @@ fn assert_stateful_table_and_sigv4_reject_paths_are_zero_alloc() {
         Err(RpcMqttError::InvalidQosTransition { packet_id: 1 })
     );
 
-    // 4) >16-header canonicalize_signed_headers reject path (zero heap allocation before Vec)
+    // 4) >16-header canonicalize_signed_headers reject path (zero heap allocation before String)
     let signer = SigV4Signer::from_secret_bytes(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY");
     let bad_headers = [
         "h01",

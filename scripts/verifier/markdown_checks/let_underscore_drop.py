@@ -142,6 +142,7 @@ _CONTEXT_CALQUE_RULE_STEMS: dict[str, tuple[str, ...]] = {
     "shell-calque": ("صدفة", "قشرة"),
     "poisoned-adj-calque": ("مسمم",),
     "cookie-calque": ("كعك",),
+    "syn-cookie-file-calque": ("ملف",),
     "poisoning-calque": ("تسميم",),
     "thread-wire-calque": ("سلك", "أسلاك", "اسلاك"),
     "wrapper-calque": ("غلاف", "مغلف"),

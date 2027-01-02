@@ -190,6 +190,14 @@ CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
         scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
     ),
     ContextAwareCalqueRule(
+        name="syn-cookie-file-calque",
+        pattern=re.compile(r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?ملف(?:ات)?\s*(?:\*{1,2})?`?\s*SYN[\s-]+Cookies?`?", re.IGNORECASE),
+        guidance="misleading HTTP-cookie file calque `ملف`/`ملفات` before `SYN Cookie(s)`; use stateless token wording `رمز` / `رموز` (`SYN Cookies`)",
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+        scope=SCOPE_MARKDOWN_AND_FENCED_BLOCKS,
+        match_raw_inline_code=True,
+    ),
+    ContextAwareCalqueRule(
         name="poisoning-calque",
         pattern=re.compile(r"تسميم"),
         guidance=(
@@ -479,42 +487,19 @@ PROSE_SINGLE_WORD_EXEMPTIONS: frozenset[str] = frozenset(
 )
 
 
-def load_glossary_manifest(
-    manifest_path: pathlib.Path | None = None,
-) -> Dict[str, Any]:
+def load_glossary_manifest(manifest_path: pathlib.Path | None = None) -> Dict[str, Any]:
     """Load the single-source `glossary.json` manifest."""
-    path = manifest_path or _DEFAULT_GLOSSARY_MANIFEST_PATH
-    return json.loads(snapshot_read_text(path))
+    return json.loads(snapshot_read_text(manifest_path or _DEFAULT_GLOSSARY_MANIFEST_PATH))
 
 
 def render_glossary_markdown(manifest: Mapping[str, Any]) -> str:
     """Deterministically render `GLOSSARY.md` from a parsed `glossary.json` manifest."""
-    out: list[str] = [
-        manifest["title"],
-        "",
-        manifest["subtitle"],
-        "",
-        manifest["usage_note"],
-        "",
-        "---",
-        "",
-    ]
+    out: list[str] = [manifest["title"], "", manifest["subtitle"], "", manifest["usage_note"], "", "---", ""]
     for section in manifest["sections"]:
-        out.append(section["heading"])
-        out.append("")
-        out.append("| المصطلح الإنجليزي | المعنى العملي بالعربية | المستوى |")
-        out.append("| --- | --- | --- |")
-        for row in section["rows"]:
-            out.append(
-                f"| {row['display']} | {row['definition_ar']} | {row['level_link']} |"
-            )
-        out.append("")
-        out.append("---")
-        out.append("")
-    out.append("## التنقّل")
-    out.append("")
-    for link in manifest["footer_links"]:
-        out.append(link)
+        out.extend((section["heading"], "", "| المصطلح الإنجليزي | المعنى العملي بالعربية | المستوى |", "| --- | --- | --- |"))
+        out.extend(f"| {row['display']} | {row['definition_ar']} | {row['level_link']} |" for row in section["rows"])
+        out.extend(("", "---", ""))
+    out.extend(("## التنقّل", "", *manifest["footer_links"]))
     return "\n".join(out) + "\n"
 
 
