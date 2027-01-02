@@ -132,7 +132,9 @@ fn l53_extracted_ct_match_verifies_equal_and_rejects_mismatched_lengths() {
 
 #[test]
 fn l53_ext_token_primitives_claims_signs_and_rejects_expired() {
-    l53_ext_token_primitives_claims::demo();
+    let ((), demo_lines) =
+        rl_snippet_harness::capture_stdout(l53_ext_token_primitives_claims::demo);
+    assert_eq!(demo_lines, vec!["true | false"]);
     let key = Hs256Key::new(*b"0123456789abcdef0123456789abcdef");
     let sig = l53_ext_token_primitives_claims::sign_claims(&key, "sara@example.com", 2_000);
     assert!(l53_ext_token_primitives_claims::verify_claims(

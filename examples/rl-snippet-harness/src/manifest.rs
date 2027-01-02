@@ -30,6 +30,8 @@ pub struct ManifestSnippetSpec {
     first_match: bool,
     entrypoint: Option<String>,
     capture_stdout: bool,
+    skip_stdout_check: bool,
+    skip_stdout_reason: Option<String>,
     standalone: Option<bool>,
 }
 
@@ -72,6 +74,14 @@ impl ManifestSnippetSpec {
 
     pub fn capture_stdout(&self) -> bool {
         self.capture_stdout
+    }
+
+    pub fn skip_stdout_check(&self) -> bool {
+        self.skip_stdout_check
+    }
+
+    pub fn skip_stdout_reason(&self) -> Option<&str> {
+        self.skip_stdout_reason.as_deref()
     }
 
     pub fn standalone(&self) -> Option<bool> {
@@ -320,6 +330,8 @@ struct RawSnippet {
     replacements: Vec<(String, String)>,
     entrypoint: Option<String>,
     capture_stdout: bool,
+    skip_stdout_check: bool,
+    skip_stdout_reason: Option<String>,
     standalone: Option<bool>,
 }
 
@@ -383,6 +395,21 @@ impl RawSnippet {
                 ));
             }
         }
+        if self.skip_stdout_check {
+            let valid_reason = self
+                .skip_stdout_reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty());
+            if !valid_reason {
+                return Err(format!(
+                    "snippet `{module_name}` with `skip_stdout_check = true` requires a non-empty `skip_stdout_reason`"
+                ));
+            }
+        } else if self.skip_stdout_reason.is_some() {
+            return Err(format!(
+                "snippet `{module_name}` sets `skip_stdout_reason` without `skip_stdout_check = true`"
+            ));
+        }
         Ok(ManifestSnippetSpec {
             module_name,
             lesson_file,
@@ -394,6 +421,8 @@ impl RawSnippet {
             first_match: self.first_match,
             entrypoint: self.entrypoint,
             capture_stdout: self.capture_stdout,
+            skip_stdout_check: self.skip_stdout_check,
+            skip_stdout_reason: self.skip_stdout_reason,
             standalone: self.standalone,
         })
     }
@@ -415,6 +444,8 @@ fn apply_snippet_field(raw: &mut RawSnippet, key: &str, val: TomlValue) -> Resul
         ("replacements", TomlValue::StrList(v)) if v.is_empty() => raw.replacements = Vec::new(),
         ("entrypoint", TomlValue::Str(s)) => raw.entrypoint = Some(s),
         ("capture_stdout", TomlValue::Bool(b)) => raw.capture_stdout = b,
+        ("skip_stdout_check", TomlValue::Bool(b)) => raw.skip_stdout_check = b,
+        ("skip_stdout_reason", TomlValue::Str(s)) => raw.skip_stdout_reason = Some(s),
         ("standalone", TomlValue::Bool(b)) => raw.standalone = Some(b),
         (k, _) => {
             return Err(format!(

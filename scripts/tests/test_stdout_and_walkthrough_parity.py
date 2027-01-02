@@ -139,6 +139,138 @@ class ExternalCrateStdoutVerificationTests(unittest.TestCase):
         self.assertEqual(ok_count, 1)
         self.assertIsNone(err)
 
+    def test_one_char_typo_fails_external_bin_stdout(self) -> None:
+        body = (
+            "// [خارجي: يتطلب token-primitives]\n"
+            "use token_primitives as tp;\n"
+            "fn main() {\n"
+            '    println!("id=1, name=Sara");\n'
+            "    // id=1, name=Saro\n"
+            "}\n"
+        )
+        ok_count, err = self._run_external_block(body, "id=1, name=Sara\n")
+        self.assertEqual(ok_count, 0)
+        self.assertIsNotNone(err)
+        self.assertIn("stdout mismatch", err or "")
+
+    def _run_external_lib_block(
+        self,
+        body: str,
+        *,
+        manifest_toml: str | None = None,
+        test_rs: str | None = None,
+    ) -> tuple[int, str | None]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_path = root / "level-05-web-and-databases" / "99-demo.md"
+            md_path.parent.mkdir(parents=True)
+            md_path.write_text(f"```rust\n{body}```\n", encoding="utf-8")
+            if manifest_toml is not None:
+                crate_dir = root / "examples" / "level-05-web-db"
+                crate_dir.mkdir(parents=True)
+                (crate_dir / "snippets.toml").write_text(manifest_toml, encoding="utf-8")
+                if test_rs is not None:
+                    (crate_dir / "tests").mkdir(parents=True)
+                    (crate_dir / "tests" / "lesson_snippets.rs").write_text(
+                        test_rs, encoding="utf-8"
+                    )
+            block = CodeBlock(
+                file_path=md_path,
+                line_no=1,
+                end_line=len(body.splitlines()) + 2,
+                info="rust",
+                body=body,
+                fence_len=3,
+            )
+            fake_comp = subprocess.CompletedProcess(
+                args=["rustc"], returncode=0, stdout="", stderr=""
+            )
+            real_run = subprocess.run
+
+            def _fake_subprocess_run(
+                cmd: list[str], *args: object, **kwargs: object
+            ) -> subprocess.CompletedProcess[str]:
+                if cmd and str(cmd[0]) == "rustc":
+                    return fake_comp
+                return real_run(cmd, *args, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=_fake_subprocess_run):
+                ok_count, err, _note = classify_external_rust._compile_one_external_block(
+                    idx=0,
+                    block=block,
+                    crate_type="lib",
+                    repo_root=root,
+                    tmp_dir=root / "tmp",
+                    dep_flags=[],
+                    extern_map={"token_primitives": "/tmp/libtoken_primitives.rlib"},
+                    base_env={},
+                    verbose=False,
+                    harness_ctx=None,
+                )
+            return ok_count, err
+
+    def test_external_lib_block_with_expected_stdout_flags_uncovered(self) -> None:
+        body = (
+            "// [خارجي: يتطلب token-primitives]\n"
+            "use token_primitives as tp;\n"
+            "pub fn demo() {\n"
+            '    println!("true | false");\n'
+            "    // true | false\n"
+            "}\n"
+        )
+        ok_count, err = self._run_external_lib_block(body)
+        self.assertEqual(ok_count, 0)
+        self.assertIn("not covered by any examples/*/snippets.toml", err or "")
+
+        manifest = (
+            'lessons_dir = "../../level-05-web-and-databases"\n'
+            "[[snippet]]\n"
+            'module = "l53_demo"\n'
+            'lesson = "99-demo.md"\n'
+            'needles = ["pub fn demo()"]\n'
+        )
+        ok_no_cap, err_no_cap = self._run_external_lib_block(
+            body,
+            manifest_toml=manifest,
+            test_rs="fn t() { l53_demo::demo(); }\n",
+        )
+        self.assertEqual(ok_no_cap, 0)
+        self.assertIn("without captured-stdout assertion", err_no_cap or "")
+
+    def test_external_lib_block_passes_when_harness_captures_or_explicitly_skips(self) -> None:
+        body = (
+            "// [خارجي: يتطلب token-primitives]\n"
+            "use token_primitives as tp;\n"
+            "pub fn demo() {\n"
+            '    println!("true | false");\n'
+            "    // true | false\n"
+            "}\n"
+        )
+        manifest = (
+            'lessons_dir = "../../level-05-web-and-databases"\n'
+            "[[snippet]]\n"
+            'module = "l53_demo"\n'
+            'lesson = "99-demo.md"\n'
+            'needles = ["pub fn demo()"]\n'
+        )
+        ok_cap, err_cap = self._run_external_lib_block(
+            body,
+            manifest_toml=manifest,
+            test_rs="fn t() { let (_, lines) = capture_stdout(l53_demo::demo); }\n",
+        )
+        self.assertEqual(ok_cap, 1)
+        self.assertIsNone(err_cap)
+
+        bad_skip = manifest + "skip_stdout_check = true\n"
+        ok_bad, err_bad = self._run_external_lib_block(body, manifest_toml=bad_skip)
+        self.assertEqual(ok_bad, 0)
+        self.assertIn("skip_stdout_reason", err_bad or "")
+
+        good_skip = bad_skip + 'skip_stdout_reason = "ephemeral port"\n'
+        ok_good, err_good = self._run_external_lib_block(body, manifest_toml=good_skip)
+        self.assertEqual(ok_good, 1)
+        self.assertIsNone(err_good)
+
 
 class PerPrintlnCommentCoverageTests(unittest.TestCase):
     def test_rejects_missing_comment_on_first_of_two_printlns(self) -> None:
