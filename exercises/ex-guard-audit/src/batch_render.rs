@@ -283,18 +283,21 @@ pub fn render_batch_json_raw_items(
 
 fn collect_ident_tokens(masked: &str) -> Vec<&str> {
     let bytes = masked.as_bytes();
-    let n = bytes.len();
     let mut set: BTreeSet<&str> = BTreeSet::new();
     let mut i = 0;
-    while i < n {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             i += 1;
-            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while bytes
+                .get(i)
+                .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+            {
                 i += 1;
             }
-            set.insert(&masked[start..i]);
+            if let Some(tok) = masked.get(start..i) {
+                set.insert(tok);
+            }
         } else {
             i += 1;
         }

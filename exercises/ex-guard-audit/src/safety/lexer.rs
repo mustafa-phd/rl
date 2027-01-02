@@ -12,14 +12,14 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
     let mut i = 0;
     let mut out = Vec::new();
 
-    while i < len {
+    while let Some(&byte) = b.get(i) {
         // تخطّي المسافات البيضاء
-        if b[i].is_ascii_whitespace() {
+        if byte.is_ascii_whitespace() {
             i += 1;
             continue;
         }
-        if !b[i].is_ascii() {
-            let ch = src[i..].chars().next().unwrap_or(' ');
+        if !byte.is_ascii() {
+            let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
             if ch.is_whitespace() {
                 i += ch.len_utf8();
                 continue;
@@ -27,10 +27,10 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
         }
 
         // تعليق سطري `// ...`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
+        if b.get(i..i + 2) == Some(b"//") {
             let start = i;
             i += 2;
-            while i < len && b[i] != b'\n' {
+            while b.get(i).is_some_and(|&c| c != b'\n') {
                 i += 1;
             }
             out.push(LexSpan {
@@ -42,7 +42,7 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
         }
 
         // تعليق كتلي متداخل `/* ... */`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+        if b.get(i..i + 2) == Some(b"/*") {
             let start = i;
             i = scan_block_comment(b, i);
             out.push(LexSpan {
@@ -54,7 +54,7 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
         }
 
         // سمة خارجية `#[...]`
-        if i + 1 < len && b[i] == b'#' && b[i + 1] == b'[' {
+        if b.get(i..i + 2) == Some(b"#[") {
             let start = i;
             i = scan_outer_attr(src, i);
             out.push(LexSpan {
@@ -80,7 +80,7 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
         if is_ident_start(src, i) {
             let start = i;
             while i < len && is_ident_continue(src, i) {
-                let ch = src[i..].chars().next().unwrap_or(' ');
+                let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
                 i += ch.len_utf8();
             }
             out.push(LexSpan {
@@ -93,7 +93,7 @@ pub(super) fn lex_rust2024(src: &str) -> Vec<LexSpan> {
 
         // أي رمز شيفرة آخر
         let start = i;
-        let ch = src[i..].chars().next().unwrap_or(' ');
+        let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
         i += ch.len_utf8();
         out.push(LexSpan {
             start,
@@ -110,10 +110,10 @@ pub fn scan_block_comment(b: &[u8], mut i: usize) -> usize {
     let mut depth = 1usize;
     i += 2;
     while i < len && depth > 0 {
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+        if b.get(i..i + 2) == Some(b"/*") {
             depth += 1;
             i += 2;
-        } else if i + 1 < len && b[i] == b'*' && b[i + 1] == b'/' {
+        } else if b.get(i..i + 2) == Some(b"*/") {
             depth -= 1;
             i += 2;
         } else {
@@ -125,27 +125,28 @@ pub fn scan_block_comment(b: &[u8], mut i: usize) -> usize {
 
 pub(super) fn scan_outer_attr(src: &str, mut i: usize) -> usize {
     let b = src.as_bytes();
-    let len = b.len();
     // تخطّي `#[`
     i += 2;
     let mut bracket_depth = 1usize;
-    while i < len && bracket_depth > 0 {
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
-            while i < len && b[i] != b'\n' {
+    while bracket_depth > 0
+        && let Some(&byte) = b.get(i)
+    {
+        if b.get(i..i + 2) == Some(b"//") {
+            while b.get(i).is_some_and(|&c| c != b'\n') {
                 i += 1;
             }
-        } else if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
+        } else if b.get(i..i + 2) == Some(b"/*") {
             i = scan_block_comment(b, i);
         } else if let Some(end) = try_scan_string_or_char_literal(src, i) {
             i = end;
-        } else if b[i] == b'[' {
+        } else if byte == b'[' {
             bracket_depth += 1;
             i += 1;
-        } else if b[i] == b']' {
+        } else if byte == b']' {
             bracket_depth -= 1;
             i += 1;
         } else {
-            let ch = src[i..].chars().next().unwrap_or(' ');
+            let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
             i += ch.len_utf8();
         }
     }
@@ -154,23 +155,23 @@ pub(super) fn scan_outer_attr(src: &str, mut i: usize) -> usize {
 
 pub fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
     let b = src.as_bytes();
-    let len = b.len();
+    let &byte = b.get(i)?;
 
     // سلسلة عادية `"..."`
-    if b[i] == b'"' {
+    if byte == b'"' {
         return Some(scan_quoted(b, i + 1, b'"'));
     }
 
     // سلسلة بايتية `b"..."` أو محرف بايتي `b'...'` أو خام `br#"..."#`
-    if b[i] == b'b' {
-        if i + 1 < len && b[i + 1] == b'"' {
+    if byte == b'b' {
+        let next = b.get(i + 1).copied();
+        if next == Some(b'"') {
             return Some(scan_quoted(b, i + 2, b'"'));
         }
-        if i + 1 < len && b[i + 1] == b'\'' {
+        if next == Some(b'\'') {
             return Some(scan_quoted(b, i + 2, b'\''));
         }
-        if i + 1 < len
-            && b[i + 1] == b'r'
+        if next == Some(b'r')
             && let Some(end) = try_scan_raw_string(b, i + 2)
         {
             return Some(end);
@@ -178,12 +179,12 @@ pub fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
     }
 
     // سلسلة C `c"..."` أو خام `cr#"..."#` (Rust 2024)
-    if b[i] == b'c' {
-        if i + 1 < len && b[i + 1] == b'"' {
+    if byte == b'c' {
+        let next = b.get(i + 1).copied();
+        if next == Some(b'"') {
             return Some(scan_quoted(b, i + 2, b'"'));
         }
-        if i + 1 < len
-            && b[i + 1] == b'r'
+        if next == Some(b'r')
             && let Some(end) = try_scan_raw_string(b, i + 2)
         {
             return Some(end);
@@ -191,14 +192,14 @@ pub fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
     }
 
     // سلسلة خام `r"..."` أو `r#"..."#`
-    if b[i] == b'r'
+    if byte == b'r'
         && let Some(end) = try_scan_raw_string(b, i + 1)
     {
         return Some(end);
     }
 
     // محرف حرفي `'x'`, `'\n'`, `'\u{22}'`, `'🦀'` (مع التمييز عن مدة الصلاحية `'a`, `'static`)
-    if b[i] == b'\'' {
+    if byte == b'\'' {
         return try_scan_char_literal(src, i);
     }
 
@@ -207,10 +208,10 @@ pub fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
 
 pub(super) fn scan_quoted(b: &[u8], mut i: usize, quote: u8) -> usize {
     let len = b.len();
-    while i < len {
-        if b[i] == b'\\' {
+    while let Some(&byte) = b.get(i) {
+        if byte == b'\\' {
             i = (i + 2).min(len);
-        } else if b[i] == quote {
+        } else if byte == quote {
             return i + 1;
         } else {
             i += 1;
@@ -222,18 +223,18 @@ pub(super) fn scan_quoted(b: &[u8], mut i: usize, quote: u8) -> usize {
 pub(super) fn try_scan_raw_string(b: &[u8], mut i: usize) -> Option<usize> {
     let len = b.len();
     let mut hashes = 0usize;
-    while i < len && b[i] == b'#' {
+    while b.get(i) == Some(&b'#') {
         hashes += 1;
         i += 1;
     }
-    if i >= len || b[i] != b'"' {
+    if b.get(i) != Some(&b'"') {
         return None;
     }
     i += 1;
-    while i < len {
-        if b[i] == b'"' {
+    while let Some(&byte) = b.get(i) {
+        if byte == b'"' {
             let mut matched = 0usize;
-            while matched < hashes && i + 1 + matched < len && b[i + 1 + matched] == b'#' {
+            while matched < hashes && b.get(i + 1 + matched) == Some(&b'#') {
                 matched += 1;
             }
             if matched == hashes {
@@ -246,7 +247,7 @@ pub(super) fn try_scan_raw_string(b: &[u8], mut i: usize) -> Option<usize> {
 }
 
 pub(super) fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
-    let rest = &src[i + 1..];
+    let rest = src.get(i + 1..)?;
     let mut chars = rest.char_indices();
     let (_, first) = chars.next()?;
     if first == '\\' {
@@ -256,10 +257,10 @@ pub(super) fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
         if j < b.len() {
             j += 1;
         }
-        while j < b.len() && b[j] != b'\'' && b[j] != b'\n' {
+        while b.get(j).is_some_and(|&c| c != b'\'' && c != b'\n') {
             j += 1;
         }
-        if j < b.len() && b[j] == b'\'' {
+        if b.get(j) == Some(&b'\'') {
             return Some(j + 1);
         }
         return None;
@@ -275,11 +276,11 @@ pub(super) fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
 }
 
 pub fn is_ident_start(src: &str, i: usize) -> bool {
-    let ch = src[i..].chars().next().unwrap_or(' ');
+    let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
     ch == '_' || ch.is_alphabetic()
 }
 
 pub fn is_ident_continue(src: &str, i: usize) -> bool {
-    let ch = src[i..].chars().next().unwrap_or(' ');
+    let ch = src.get(i..).and_then(|s| s.chars().next()).unwrap_or(' ');
     ch == '_' || ch.is_alphanumeric()
 }

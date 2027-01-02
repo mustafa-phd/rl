@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_04_atomics::{BoundedCounter, DropBarrier, OnceSignal};

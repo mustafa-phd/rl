@@ -55,27 +55,24 @@ fn shard_indices_by_crate(requests: &[JsonValue<'_>], workers: usize) -> Vec<Vec
     groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     loose.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-    let mut shards: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
-    let mut loads = vec![0usize; workers];
+    let mut shards: Vec<(usize, Vec<usize>)> = (0..workers).map(|_| (0usize, Vec::new())).collect();
     for (w, _, idxs) in groups {
-        let target = loads
-            .iter()
-            .enumerate()
-            .min_by_key(|&(_, load)| *load)
-            .map_or(0, |(i, _)| i);
-        shards[target].extend(idxs);
-        loads[target] = loads[target].saturating_add(w);
+        if let Some((load, shard)) = shards.iter_mut().min_by_key(|(load, _)| *load) {
+            shard.extend(idxs);
+            *load = load.saturating_add(w);
+        }
     }
     for (w, idx) in loose {
-        let target = loads
-            .iter()
-            .enumerate()
-            .min_by_key(|&(_, load)| *load)
-            .map_or(0, |(i, _)| i);
-        shards[target].push(idx);
-        loads[target] = loads[target].saturating_add(w);
+        if let Some((load, shard)) = shards.iter_mut().min_by_key(|(load, _)| *load) {
+            shard.push(idx);
+            *load = load.saturating_add(w);
+        }
     }
-    shards.into_iter().filter(|s| !s.is_empty()).collect()
+    shards
+        .into_iter()
+        .map(|(_, s)| s)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 pub(super) fn should_run_parallel(request_count: usize) -> usize {

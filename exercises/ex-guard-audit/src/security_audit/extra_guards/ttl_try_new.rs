@@ -25,19 +25,13 @@ fn expr_is_ttl_try_new_call(expr: &Expr) -> Option<String> {
                 let Expr::Path(ep) = ec.func.as_ref() else {
                     return None;
                 };
-                let n = ep.path.segments.len();
-                if n == 0 {
-                    return None;
-                }
-                let fn_name =
-                    ex_ast_core::shared::with_raw_ident(&ep.path.segments[n - 1].ident, |name| {
-                        is_fallible_ctor_name(name).then(|| name.to_string())
-                    })?;
-                if n >= 2 {
-                    let ty_name = ex_ast_core::shared::with_raw_ident(
-                        &ep.path.segments[n - 2].ident,
-                        str::to_string,
-                    );
+                let mut rev = ep.path.segments.iter().rev();
+                let last = rev.next()?;
+                let fn_name = ex_ast_core::shared::with_raw_ident(&last.ident, |name| {
+                    is_fallible_ctor_name(name).then(|| name.to_string())
+                })?;
+                if let Some(prev) = rev.next() {
+                    let ty_name = ex_ast_core::shared::with_raw_ident(&prev.ident, str::to_string);
                     return Some(format!("{ty_name}::{fn_name}"));
                 }
                 if ep.qself.is_some() {

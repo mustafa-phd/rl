@@ -51,8 +51,10 @@ fn is_builtin_macro_path(
         if name == target {
             return path.segments.len() == 1
                 || (path.segments.len() == 2
-                    && crate::shared::with_raw_ident(&path.segments[0].ident, |first| {
-                        matches!(first, "core" | "std")
+                    && path.segments.first().is_some_and(|seg| {
+                        crate::shared::with_raw_ident(&seg.ident, |first| {
+                            matches!(first, "core" | "std")
+                        })
                     }));
         }
         path.segments.len() == 1 && alias_resolves_to(name, target, aliases)

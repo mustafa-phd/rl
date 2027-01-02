@@ -3,6 +3,7 @@
 //! مفصول عن `src/lib.rs` مع عقود `DrillContract` وفحوص ذاتية سلبية عبر
 //! [`DrillSuite::assert_contract_self_checks`].
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod drills_self_checks;

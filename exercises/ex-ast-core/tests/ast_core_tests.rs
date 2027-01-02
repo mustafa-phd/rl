@@ -1,5 +1,6 @@
 //! الاختبارات الذاتية الأساسية والنظافة البنيوية لحزمة `ex-ast-core` (`harness = false`).
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[path = "common/hygiene_support.rs"]

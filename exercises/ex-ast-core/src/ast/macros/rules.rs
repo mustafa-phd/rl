@@ -25,15 +25,19 @@ pub(super) fn token_trees_contain_sequence(trees: &[TokenTree], expected: &[&str
     }
     for (idx, tt) in trees.iter().enumerate() {
         if let TokenTree::Group(group) = tt {
-            let is_non_exec_macro_arg = idx >= 2
-                && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == '!')
-                && matches!(
-                    &trees[idx - 2],
-                    TokenTree::Ident(id)
-                        if NON_EXECUTING_BUILTIN_MACROS
-                            .iter()
-                            .any(|&name| id == name)
-                );
+            let is_non_exec_macro_arg = idx
+                .checked_sub(2)
+                .and_then(|start| trees.get(start..idx))
+                .is_some_and(|pair| {
+                    matches!(
+                        pair,
+                        [TokenTree::Ident(id), TokenTree::Punct(p)]
+                            if p.as_char() == '!'
+                                && NON_EXECUTING_BUILTIN_MACROS
+                                    .iter()
+                                    .any(|&name| id == name)
+                    )
+                });
             if is_non_exec_macro_arg {
                 continue;
             }

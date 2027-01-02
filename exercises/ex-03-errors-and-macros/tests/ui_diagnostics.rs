@@ -1,6 +1,7 @@
 //! اختبارات واجهة المترجم (`trybuild`) للتحقق من نجاح الماكروز الإجرائية على المدخلات الصالحة
 //! ورسائل `compile_error!` على المدخلات غير المدعومة (`enum`, `union`, tuple/unit struct, empty tag, non-function).
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_03_errors_and_macros::{AuditFields, trace_tag};

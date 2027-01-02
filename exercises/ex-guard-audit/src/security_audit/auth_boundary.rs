@@ -1,8 +1,9 @@
 //! AST rules for projection/slug DTO boundaries, `PolicyAuthority` capabilities,
 //! extra raw-bool auth transitions, and primitive policy enum/issuer guardrails.
 
-use std::collections::HashSet;
-
+use crate::security_audit::level_hygiene_helpers::eval_const_bool;
+use crate::security_audit::{FindingSink, SecurityAuditFinding};
+use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
 use ex_ast_core::ast::attrs::attrs_have_derive_with_polarity;
 use ex_ast_core::ast::cfg::CfgPolarity;
 use ex_ast_core::ast::walker::{
@@ -13,14 +14,9 @@ use ex_ast_core::shared::{
     ident_eq_raw, ident_to_owned_stripped, last_type_ident, line_of, type_mentions_ident,
     with_stripped_ident,
 };
+use std::collections::HashSet;
 use syn::{Expr, Fields, FnArg, ImplItem, Item, Pat, Stmt, Type, Visibility};
-
-use crate::security_audit::level_hygiene_helpers::eval_const_bool;
-use crate::security_audit::{FindingSink, SecurityAuditFinding};
-use crate::{AstPassKind, AstPassRule, AstPassSession, AuditContext};
-
 const AUDIT: &str = "auth_boundary";
-
 fn is_raw_bool_type(ty: &Type, bool_aliases: Option<&HashSet<String>>) -> bool {
     match ty {
         Type::Group(g) => is_raw_bool_type(&g.elem, bool_aliases),
@@ -31,12 +27,18 @@ fn is_raw_bool_type(ty: &Type, bool_aliases: Option<&HashSet<String>>) -> bool {
                 return false;
             };
             let segs = &tp.path.segments;
-            let is_core_or_std =
-                ident_eq_raw(&segs[0].ident, "core") || ident_eq_raw(&segs[0].ident, "std");
+            let is_core_or_std = segs
+                .first()
+                .is_some_and(|s| ident_eq_raw(&s.ident, "core") || ident_eq_raw(&s.ident, "std"));
+            let seg1_is = |name| {
+                segs.iter()
+                    .nth(1)
+                    .is_some_and(|s| ident_eq_raw(&s.ident, name))
+            };
             if (segs.len() == 1 && ident_eq_raw(&last.ident, "bool"))
                 || (segs.len() == 3
                     && is_core_or_std
-                    && ident_eq_raw(&segs[1].ident, "primitive")
+                    && seg1_is("primitive")
                     && ident_eq_raw(&last.ident, "bool"))
                 || (segs.len() == 1
                     && bool_aliases
@@ -45,10 +47,7 @@ fn is_raw_bool_type(ty: &Type, bool_aliases: Option<&HashSet<String>>) -> bool {
                 return true;
             }
             let is_option = ident_eq_raw(&last.ident, "Option")
-                && (segs.len() == 1
-                    || (segs.len() == 3
-                        && is_core_or_std
-                        && ident_eq_raw(&segs[1].ident, "option")));
+                && (segs.len() == 1 || (segs.len() == 3 && is_core_or_std && seg1_is("option")));
             is_option
                 && matches!(&last.arguments, syn::PathArguments::AngleBracketed(ab) if ab.args.iter().any(|arg| {
                     matches!(arg, syn::GenericArgument::Type(inner) if is_raw_bool_type(inner, bool_aliases))
@@ -57,7 +56,6 @@ fn is_raw_bool_type(ty: &Type, bool_aliases: Option<&HashSet<String>>) -> bool {
         _ => false,
     }
 }
-
 fn collect_bool_type_aliases(file: &syn::File) -> HashSet<String> {
     fn walk<'a>(items: &'a [Item], out: &mut Vec<(String, &'a Type)>) {
         for item in items {
@@ -88,7 +86,6 @@ fn collect_bool_type_aliases(file: &syn::File) -> HashSet<String> {
     }
     resolved
 }
-
 fn is_raw_string_type(ty: &Type) -> bool {
     match ty {
         Type::Group(g) => is_raw_string_type(&g.elem),
@@ -100,22 +97,24 @@ fn is_raw_string_type(ty: &Type) -> bool {
             if !ident_eq_raw(&last.ident, "String") {
                 return false;
             }
-            let seg0 = &tp.path.segments[0].ident;
+            let mut segs = tp.path.segments.iter();
             tp.path.segments.len() == 1
                 || (tp.path.segments.len() == 3
-                    && (ident_eq_raw(seg0, "std") || ident_eq_raw(seg0, "alloc"))
-                    && ident_eq_raw(&tp.path.segments[1].ident, "string"))
+                    && segs.next().is_some_and(|s| {
+                        ident_eq_raw(&s.ident, "std") || ident_eq_raw(&s.ident, "alloc")
+                    })
+                    && segs
+                        .next()
+                        .is_some_and(|s| ident_eq_raw(&s.ident, "string")))
         }
         _ => false,
     }
 }
-
 fn sig_has_raw_bool_param_with(sig: &syn::Signature, aliases: Option<&HashSet<String>>) -> bool {
     sig.inputs
         .iter()
         .any(|arg| matches!(arg, FnArg::Typed(pt) if is_raw_bool_type(&pt.ty, aliases)))
 }
-
 pub(super) fn sig_has_raw_bool_param(sig: &syn::Signature) -> bool {
     sig_has_raw_bool_param_with(sig, None)
 }
@@ -129,7 +128,10 @@ fn block_mentions_role_viewer(block: &syn::Block) -> bool {
                 .iter()
                 .map(|s| ident_to_owned_stripped(&s.ident))
                 .collect();
-            if segs.windows(2).any(|w| w[0] == "Role" && w[1] == "Viewer") {
+            if segs
+                .windows(2)
+                .any(|w| matches!(w, [a, b] if a == "Role" && b == "Viewer"))
+            {
                 found = true;
                 return WalkAction::Break;
             }
@@ -168,8 +170,9 @@ fn collect_called_idents(block: &syn::Block) -> HashSet<String> {
             && let Expr::Path(ep) = node.func.as_ref()
             && ep.qself.is_none()
             && ep.path.segments.len() == 1
+            && let Some(first) = ep.path.segments.first()
         {
-            out.insert(ident_to_owned_stripped(&ep.path.segments[0].ident));
+            out.insert(ident_to_owned_stripped(&first.ident));
         }
         WalkAction::Continue
     });
@@ -270,11 +273,11 @@ fn handle_abac_event(
                         out.has_ct_eq = true;
                     }
                     if name == "evaluate_abac" {
-                        let is_recursive = ep.path.segments.len() >= 2
-                            && with_stripped_ident(
-                                &ep.path.segments[ep.path.segments.len() - 2].ident,
-                                |prev| prev == "Self" || owner.is_some_and(|o| o == prev),
-                            );
+                        let is_recursive = ep.path.segments.iter().rev().nth(1).is_some_and(|s| {
+                            with_stripped_ident(&s.ident, |prev| {
+                                prev == "Self" || owner.is_some_and(|o| o == prev)
+                            })
+                        });
                         if !is_recursive {
                             out.has_non_recursive_delegation = true;
                         }
@@ -581,7 +584,6 @@ impl AstPassRule for AuthBoundaryRule {
     fn pass_kind(&self) -> AstPassKind {
         AstPassKind::ExpandedItems
     }
-
     fn new_session<'ast>(&self, ctx: &AuditContext<'ast>) -> Box<dyn AstPassSession<'ast> + 'ast> {
         Box::new(AuthBoundarySession {
             seen_pa_impls: HashSet::new(),

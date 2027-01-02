@@ -43,14 +43,16 @@ pub struct CspNonce(FixedAscii<CSP_NONCE_LEN>);
 impl CspNonce {
     /// Validates and constructs a [`CspNonce`] from a fixed 22-byte Base64url array.
     pub const fn from_array(bytes: [u8; CSP_NONCE_LEN]) -> Result<Self, CspNonceError> {
+        let mut remaining: &[u8] = &bytes;
         let mut byte_idx = 0;
-        while byte_idx < CSP_NONCE_LEN {
-            if !is_base64url_byte(bytes[byte_idx]) {
+        while let [byte, rest @ ..] = remaining {
+            if !is_base64url_byte(*byte) {
                 return Err(CspNonceError::InvalidByte {
                     index: byte_idx,
-                    byte: bytes[byte_idx],
+                    byte: *byte,
                 });
             }
+            remaining = rest;
             byte_idx += 1;
         }
         match FixedAscii::from_array(bytes) {

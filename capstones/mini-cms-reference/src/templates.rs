@@ -201,14 +201,15 @@ impl SanitizedHtmlCacheInner {
     }
 
     fn alloc_slot(&mut self, node: CacheNode) -> usize {
-        if let Some(idx) = self.free.pop() {
-            self.nodes[idx] = Some(node);
-            idx
-        } else {
-            let idx = self.nodes.len();
-            self.nodes.push(Some(node));
-            idx
+        if let Some(idx) = self.free.pop()
+            && let Some(slot) = self.nodes.get_mut(idx)
+        {
+            *slot = Some(node);
+            return idx;
         }
+        let idx = self.nodes.len();
+        self.nodes.push(Some(node));
+        idx
     }
 }
 

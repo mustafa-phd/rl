@@ -179,7 +179,8 @@ fn check_unsafe_fn_sig(
     let start_len = findings.len();
 
     for lt in ret_lifetimes {
-        if !bound_lifetimes.contains(&lt) && !findings[start_len..].iter().any(|f| f.lifetime == lt)
+        if !bound_lifetimes.contains(&lt)
+            && !findings.iter().skip(start_len).any(|f| f.lifetime == lt)
         {
             let detail = format!(
                 "انتهاك سلامة مدد الصلاحية (السطر {line}): الدالة العامة `pub unsafe fn {item_name}` تُرجع مدة صلاحية غير مقيدة `{lt}` غير مرتبطة بأي مرجع مُدخل؛ استخدم إغلاقًا مقيّد النطاق `for<'a> FnOnce(&'a ...) -> R` أو اربط العمر بمرجع مُدخل."

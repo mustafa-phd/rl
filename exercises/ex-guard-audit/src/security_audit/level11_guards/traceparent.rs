@@ -180,7 +180,12 @@ fn expr_is_all_zero_method_on(expr: &Expr, target: Option<&str>) -> bool {
     let Expr::MethodCall(mc) = unwrap_expr(expr) else {
         return false;
     };
-    if mc.method != "all" || mc.args.len() != 1 || !closure_checks_char_eq_zero(&mc.args[0], false)
+    if mc.method != "all"
+        || mc.args.len() != 1
+        || !mc
+            .args
+            .first()
+            .is_some_and(|a| closure_checks_char_eq_zero(a, false))
     {
         return false;
     }
@@ -200,7 +205,13 @@ fn expr_is_any_nonzero_method_on(expr: &Expr, target: Option<&str>) -> bool {
     let Expr::MethodCall(mc) = unwrap_expr(expr) else {
         return false;
     };
-    if mc.method != "any" || mc.args.len() != 1 || !closure_checks_char_eq_zero(&mc.args[0], true) {
+    if mc.method != "any"
+        || mc.args.len() != 1
+        || !mc
+            .args
+            .first()
+            .is_some_and(|a| closure_checks_char_eq_zero(a, true))
+    {
         return false;
     }
     let Expr::MethodCall(inner) = unwrap_expr(&mc.receiver) else {
@@ -264,7 +275,11 @@ fn cond_rejects_zero_field(expr: &Expr) -> bool {
                     fname.as_str(),
                     "is_non_zero" | "is_non_zero_hex" | "non_zero"
                 )
-                && expr_last_ident(&call.args[0]).is_some_and(|id| is_version_or_flags_ident(&id))
+                && call
+                    .args
+                    .first()
+                    .and_then(expr_last_ident)
+                    .is_some_and(|id| is_version_or_flags_ident(&id))
             {
                 return true;
             }
@@ -273,7 +288,11 @@ fn cond_rejects_zero_field(expr: &Expr) -> bool {
         Expr::Call(call) if call.args.len() == 1 => {
             expr_last_ident(&call.func)
                 .is_some_and(|f| matches!(f.as_str(), "is_all_zero" | "all_zero" | "is_zero"))
-                && expr_last_ident(&call.args[0]).is_some_and(|id| is_version_or_flags_ident(&id))
+                && call
+                    .args
+                    .first()
+                    .and_then(expr_last_ident)
+                    .is_some_and(|id| is_version_or_flags_ident(&id))
         }
         Expr::MethodCall(_) => expr_is_all_zero_method_on(expr, None),
         Expr::Macro(em) => macro_matches_zero_field(&em.mac),
@@ -339,14 +358,14 @@ fn closure_body_checks_part_nonzero(body: &Expr, param: &str) -> bool {
         Expr::Call(c) if c.args.len() == 1 => {
             expr_last_ident(&c.func).is_some_and(|f| {
                 matches!(f.as_str(), "is_non_zero" | "is_non_zero_hex" | "non_zero")
-            }) && expr_simple_ident(&c.args[0]).as_deref() == Some(param)
+            }) && c.args.first().and_then(expr_simple_ident).as_deref() == Some(param)
         }
         Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => {
             let inner = unwrap_expr(&u.expr);
             expr_is_all_zero_method_on(inner, Some(param))
                 || matches!(inner, Expr::Call(c) if c.args.len() == 1
                     && expr_last_ident(&c.func).is_some_and(|f| matches!(f.as_str(), "is_all_zero" | "all_zero" | "is_zero"))
-                    && expr_simple_ident(&c.args[0]).as_deref() == Some(param))
+                    && c.args.first().and_then(expr_simple_ident).as_deref() == Some(param))
         }
         Expr::MethodCall(_) => expr_is_any_nonzero_method_on(body, Some(param)),
         Expr::Binary(b) if matches!(b.op, BinOp::Ne(_)) => {
@@ -363,7 +382,7 @@ fn closure_body_checks_part_zero(body: &Expr, param: &str) -> bool {
         Expr::Call(c) if c.args.len() == 1 => {
             expr_last_ident(&c.func)
                 .is_some_and(|f| matches!(f.as_str(), "is_all_zero" | "all_zero" | "is_zero"))
-                && expr_simple_ident(&c.args[0]).as_deref() == Some(param)
+                && c.args.first().and_then(expr_simple_ident).as_deref() == Some(param)
         }
         Expr::Unary(u) if matches!(u.op, UnOp::Not(_)) => {
             expr_is_any_nonzero_method_on(&u.expr, Some(param))

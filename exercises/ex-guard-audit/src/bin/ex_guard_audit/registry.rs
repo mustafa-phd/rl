@@ -570,7 +570,7 @@ pub(super) fn find_audit(name: &str) -> Option<&'static AuditDescriptor> {
     AUDIT_REGISTRY
         .binary_search_by_key(&name, |d| d.name)
         .ok()
-        .map(|idx| &AUDIT_REGISTRY[idx])
+        .and_then(|idx| AUDIT_REGISTRY.get(idx))
 }
 
 pub(super) fn is_ast_check(name: &str) -> bool {

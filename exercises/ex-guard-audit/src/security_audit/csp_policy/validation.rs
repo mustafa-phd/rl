@@ -122,7 +122,11 @@ pub(super) fn expr_is_validated(expr: &Expr, validated_vars: &HashSet<String>) -
             {
                 return true;
             }
-            ec.args.len() == 1 && expr_is_validated(&ec.args[0], validated_vars)
+            ec.args.len() == 1
+                && ec
+                    .args
+                    .first()
+                    .is_some_and(|arg0| expr_is_validated(arg0, validated_vars))
         }
         _ => false,
     }
@@ -202,9 +206,9 @@ pub(super) fn collect_validated_vars(sig: &syn::Signature, block: &Block) -> Has
 pub(super) fn has_any_format_placeholder(fmt: &str) -> bool {
     let bytes = fmt.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'{' {
+            if bytes.get(i + 1) == Some(&b'{') {
                 i += 2;
                 continue;
             }
@@ -219,19 +223,18 @@ pub(super) fn extract_named_format_placeholders(fmt: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = fmt.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'{' {
+            if bytes.get(i + 1) == Some(&b'{') {
                 i += 2;
                 continue;
             }
             let start = i + 1;
             let mut end = start;
-            while end < bytes.len() && bytes[end] != b'}' {
+            while bytes.get(end).is_some_and(|&c| c != b'}') {
                 end += 1;
             }
-            if end < bytes.len() {
-                let inner = &fmt[start..end];
+            if let Some(inner) = fmt.get(start..end).filter(|_| end < bytes.len()) {
                 let ident_part = inner.split(':').next().unwrap_or("").trim();
                 if !ident_part.is_empty()
                     && ident_part

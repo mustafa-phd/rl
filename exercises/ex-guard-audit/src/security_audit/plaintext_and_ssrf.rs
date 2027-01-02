@@ -30,8 +30,8 @@ pub(super) fn is_plaintext_len_prefixed_key(s: &str) -> bool {
     let mut w = [""; 6];
     let mut filled = 0usize;
     for part in s.split(':') {
-        if filled < 6 {
-            w[filled] = part;
+        if let Some(slot) = w.get_mut(filled) {
+            *slot = part;
             filled += 1;
             if filled < 6 {
                 continue;
@@ -89,7 +89,10 @@ fn has_6_colon_placeholders(val: &str) -> bool {
     let mut rest = val;
     while let Some(idx) = rest.find("{}") {
         count += 1;
-        rest = &rest[idx + 2..];
+        let Some(after_ph) = rest.get(idx + 2..) else {
+            break;
+        };
+        rest = after_ph;
         let trimmed = rest.trim_start();
         if count == 6 {
             return true;
@@ -157,17 +160,19 @@ pub(super) fn check_format_macro(mac: &syn::Macro, sink: &mut FindingSink<'_>) {
 
 pub(super) fn expr_is_secret_var(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1
-        && with_stripped_ident(&ep.path.segments[0].ident, |n| matches!(n, "secret" | "raw_secret")))
+        && ep.path.segments.first().is_some_and(|s| with_stripped_ident(&s.ident, |n| matches!(n, "secret" | "raw_secret"))))
 }
 
 pub(super) fn expr_is_digest_field_or_var(expr: &Expr) -> bool {
     match expr {
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            with_stripped_ident(&ep.path.segments[0].ident, |n| {
-                matches!(
-                    n,
-                    "digest" | "stored_digest" | "fingerprint" | "mac_digest" | "secret_hash"
-                )
+            ep.path.segments.first().is_some_and(|s| {
+                with_stripped_ident(&s.ident, |n| {
+                    matches!(
+                        n,
+                        "digest" | "stored_digest" | "fingerprint" | "mac_digest" | "secret_hash"
+                    )
+                })
             })
         }
         Expr::Field(ef) => matches!(
@@ -198,9 +203,9 @@ fn expr_is_secret_len_to_bytes(expr: &Expr) -> bool {
     matches!(
         inner.receiver.as_ref(),
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1
-            && with_stripped_ident(&ep.path.segments[0].ident, |n| {
+            && ep.path.segments.first().is_some_and(|s| with_stripped_ident(&s.ident, |n| {
                 matches!(n, "key" | "secret" | "token" | "raw" | "api_key")
-            })
+            }))
     )
 }
 
@@ -218,10 +223,7 @@ fn check_forgeable_one_liner_fn(
     ) {
         return;
     }
-    if block.stmts.len() != 1 {
-        return;
-    }
-    let Stmt::Expr(expr, None) = &block.stmts[0] else {
+    let [Stmt::Expr(expr, None)] = block.stmts.as_slice() else {
         return;
     };
     let is_fmt_len = matches!(
@@ -282,7 +284,9 @@ fn is_ex05_verify_return_type(ty: &Type) -> bool {
     if tp.qself.is_some() || tp.path.segments.len() != 1 {
         return false;
     }
-    let res_seg = &tp.path.segments[0];
+    let Some(res_seg) = tp.path.segments.first() else {
+        return false;
+    };
     if !ident_eq_raw(&res_seg.ident, "Result") {
         return false;
     }
@@ -292,19 +296,22 @@ fn is_ex05_verify_return_type(ty: &Type) -> bool {
     if ab.args.len() != 2 {
         return false;
     }
-    let GenericArgument::Type(Type::Path(ok_tp)) = &ab.args[0] else {
+    let Some(GenericArgument::Type(Type::Path(ok_tp))) = ab.args.first() else {
         return false;
     };
-    let GenericArgument::Type(Type::Path(err_tp)) = &ab.args[1] else {
+    let Some(GenericArgument::Type(Type::Path(err_tp))) = ab.args.iter().nth(1) else {
+        return false;
+    };
+    let Some(ok_seg) = ok_tp.path.segments.first() else {
         return false;
     };
     if ok_tp.qself.is_some()
         || ok_tp.path.segments.len() != 1
-        || !ident_eq_raw(&ok_tp.path.segments[0].ident, "VerifiedApiKey")
+        || !ident_eq_raw(&ok_seg.ident, "VerifiedApiKey")
     {
         return false;
     }
-    let PathArguments::AngleBracketed(ok_ab) = &ok_tp.path.segments[0].arguments else {
+    let PathArguments::AngleBracketed(ok_ab) = &ok_seg.arguments else {
         return false;
     };
     if !matches!(ok_ab.args.first(), Some(GenericArgument::Lifetime(_))) {
@@ -312,8 +319,11 @@ fn is_ex05_verify_return_type(ty: &Type) -> bool {
     }
     err_tp.qself.is_none()
         && err_tp.path.segments.len() == 1
-        && ident_eq_raw(&err_tp.path.segments[0].ident, "ApiKeyError")
-        && err_tp.path.segments[0].arguments.is_empty()
+        && err_tp
+            .path
+            .segments
+            .first()
+            .is_some_and(|s| ident_eq_raw(&s.ident, "ApiKeyError") && s.arguments.is_empty())
 }
 
 fn check_ex05_verify_sig(sig: &syn::Signature, is_pub: bool, sink: &mut FindingSink<'_>) {

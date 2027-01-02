@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 2 Tests: Argon2id password hashing, signed server-side sessions,
 //! session rotation/revocation, RBAC + ABAC policy matrix, IDOR/BOLA defense,

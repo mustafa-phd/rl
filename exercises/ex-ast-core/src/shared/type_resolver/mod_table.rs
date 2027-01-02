@@ -76,11 +76,19 @@ impl<T> ModTable<T> {
 
     /// يعيد مرجعًا لبيانات الوحدة الجذرية [`ModId::ROOT`].
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ModTable invariant guarantees ModId::ROOT (index 0) is always allocated"
+    )]
     pub fn root(&self) -> &T {
         &self.entries[ModId::ROOT.index()]
     }
 
     /// يعيد مرجعًا قابلًا للتعديل لبيانات الوحدة الجذرية [`ModId::ROOT`].
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ModTable invariant guarantees ModId::ROOT (index 0) is always allocated"
+    )]
     pub fn root_mut(&mut self) -> &mut T {
         &mut self.entries[ModId::ROOT.index()]
     }
@@ -113,12 +121,20 @@ impl<T> ModTable<T> {
 impl<T> std::ops::Index<ModId> for ModTable<T> {
     type Output = T;
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "std::ops::Index contract delegates to dense ModId slot table"
+    )]
     fn index(&self, id: ModId) -> &Self::Output {
         &self.entries[id.index()]
     }
 }
 
 impl<T> std::ops::IndexMut<ModId> for ModTable<T> {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "std::ops::IndexMut contract delegates to dense ModId slot table"
+    )]
     fn index_mut(&mut self, id: ModId) -> &mut Self::Output {
         &mut self.entries[id.index()]
     }

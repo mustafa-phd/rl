@@ -134,9 +134,10 @@ impl GuardCallCollector {
             }
             let is_eq = matches!(mname, "assert_eq" | "debug_assert_eq");
             let is_ne = matches!(mname, "assert_ne" | "debug_assert_ne");
-            if (is_eq || is_ne) && args.len() >= 2 {
-                let a0 = &args[0];
-                let a1 = &args[1];
+            let mut iter = args.iter();
+            if (is_eq || is_ne)
+                && let (Some(a0), Some(a1)) = (iter.next(), iter.next())
+            {
                 let b0 = expr_bool_lit(a0);
                 let b1 = expr_bool_lit(a1);
                 let has_bool_lit = b0.is_some() || b1.is_some();
@@ -149,7 +150,7 @@ impl GuardCallCollector {
                 };
                 self.visit_expr(a0, next_ctx);
                 self.visit_expr(a1, next_ctx);
-                for extra in args.iter().skip(2) {
+                for extra in iter {
                     self.visit_expr(extra, VisitCtx::PLAIN);
                 }
                 return;
@@ -179,8 +180,9 @@ impl GuardCallCollector {
                             .iter()
                             .rposition(|(k, _)| k.as_ref() == name)
                     })
+                    && let Some((_, guards)) = self.pending_bools.get(idx)
                 {
-                    for g in &self.pending_bools[idx].1 {
+                    for g in guards {
                         if !(ctx.negated ^ g.inverted) {
                             for target in g.names.iter() {
                                 record_finding_str(&mut self.findings, g.kind, target, g.line);
@@ -267,25 +269,32 @@ impl GuardCallCollector {
                 && !self.expr_is_shadow_receiver(&mc.receiver)
             {
                 let line = mc.method.span().start().line.max(1);
-                if mname == "assert_non_exhaustive" && mc.args.len() >= 2 && !ctx.discarded {
-                    for name in self.extract_str_list(&mc.args[1]) {
+                if mname == "assert_non_exhaustive"
+                    && let Some(arg1) = mc.args.iter().nth(1)
+                    && !ctx.discarded
+                {
+                    for name in self.extract_str_list(arg1) {
                         self.record("non_exhaustive", name, line);
                     }
-                } else if mname == "type_has_non_exhaustive" && !mc.args.is_empty() && ctx.asserted
+                } else if mname == "type_has_non_exhaustive"
+                    && let Some(arg0) = mc.args.first()
+                    && ctx.asserted
                 {
-                    for name in self.extract_str_list(&mc.args[0]) {
+                    for name in self.extract_str_list(arg0) {
                         self.record("non_exhaustive", name, line);
                     }
-                } else if mname == "assert_newtype_private" && mc.args.len() >= 2 && !ctx.discarded
+                } else if mname == "assert_newtype_private"
+                    && let Some(arg1) = mc.args.iter().nth(1)
+                    && !ctx.discarded
                 {
-                    for name in self.extract_str_list(&mc.args[1]) {
+                    for name in self.extract_str_list(arg1) {
                         self.record("newtype_private", name, line);
                     }
                 } else if mname == "struct_all_fields_private"
-                    && !mc.args.is_empty()
+                    && let Some(arg0) = mc.args.first()
                     && ctx.asserted
                 {
-                    for name in self.extract_str_list(&mc.args[0]) {
+                    for name in self.extract_str_list(arg0) {
                         self.record("newtype_private", name, line);
                     }
                 }

@@ -141,6 +141,10 @@ impl ParsedSource {
     }
 
     /// يحلّل شيفرة Rust 2024 عبر الذاكرة المخبّأة للخيط أو يذعر برسالة واضحة عند فشل التحليل.
+    #[expect(
+        clippy::panic,
+        reason = "explicit parse_cached_or_panic API for test harnesses and drill assertions"
+    )]
     pub fn parse_cached_or_panic(raw_src: &str) -> Self {
         Self::parse_cached(raw_src).unwrap_or_else(|err| panic!("{err}"))
     }
@@ -249,6 +253,10 @@ impl ParsedSource {
     }
 
     /// يحلّل شيفرة Rust 2024 أو يذعر برسالة واضحة عند فشل التحليل.
+    #[expect(
+        clippy::panic,
+        reason = "explicit parse_or_panic API for test harnesses and drill assertions"
+    )]
     pub fn parse_or_panic(raw_src: &str) -> Self {
         Self::parse(raw_src).unwrap_or_else(|err| panic!("{err}"))
     }

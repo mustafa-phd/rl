@@ -153,8 +153,10 @@ impl GuardCallCollector {
                     return Vec::new();
                 }
                 let line = mc.method.span().start().line.max(1);
-                if mname == "type_has_non_exhaustive" && !mc.args.is_empty() {
-                    let names = self.extract_str_list(&mc.args[0]);
+                if mname == "type_has_non_exhaustive"
+                    && let Some(arg0) = mc.args.first()
+                {
+                    let names = self.extract_str_list(arg0);
                     if !names.is_empty() {
                         return vec![PendingBoolGuard {
                             kind: "non_exhaustive",
@@ -163,8 +165,10 @@ impl GuardCallCollector {
                             inverted,
                         }];
                     }
-                } else if mname == "struct_all_fields_private" && !mc.args.is_empty() {
-                    let names = self.extract_str_list(&mc.args[0]);
+                } else if mname == "struct_all_fields_private"
+                    && let Some(arg0) = mc.args.first()
+                {
+                    let names = self.extract_str_list(arg0);
                     if !names.is_empty() {
                         return vec![PendingBoolGuard {
                             kind: "newtype_private",

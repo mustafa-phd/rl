@@ -57,7 +57,9 @@ fn expr_is_ok_unit(expr: &Expr) -> bool {
             if ep.path.segments.last().is_none_or(|s| s.ident != "Ok") || call.args.len() != 1 {
                 return false;
             }
-            let mut arg = &call.args[0];
+            let Some(mut arg) = call.args.first() else {
+                return false;
+            };
             loop {
                 match arg {
                     Expr::Paren(p) => arg = &p.expr,

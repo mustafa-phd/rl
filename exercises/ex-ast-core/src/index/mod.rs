@@ -281,8 +281,13 @@ impl ExpandedFileIndex {
 
     /// يعيد جدول الأسماء المستعارة على مستوى جذر الملف.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "ExpandedItemIndex always initializes alias_tables with root entry at index 0"
+    )]
     pub fn root_aliases(&self) -> &UseAliasTable {
-        &self.alias_tables[self.entries.first().map_or(0, |e| e.alias_table_idx)]
+        let idx = self.entries.first().map_or(0, |e| e.alias_table_idx);
+        self.alias_tables.get(idx).unwrap_or(&self.alias_tables[0])
     }
 
     /// يعيد محلّل الأنواع المحلية المخبّأ في `parsed`.
@@ -314,15 +319,21 @@ impl ExpandedFileIndex {
             else {
                 continue;
             };
+            let Some(use_table) = self.alias_tables.get(entry.alias_table_idx) else {
+                continue;
+            };
             let ctx = ItemWalkContext {
-                aliases: self.alias_tables[entry.alias_table_idx].renames(),
-                use_table: &self.alias_tables[entry.alias_table_idx],
+                aliases: use_table.renames(),
+                use_table,
                 scope_id: entry.scope_id,
                 parent_scope_id: entry.parent_scope_id,
                 in_non_sealed_mod: entry.in_non_sealed_mod,
                 in_sealed_mod: entry.in_sealed_mod,
                 sealed_mod_kind: entry.sealed_mod_kind,
-                current_file: entry.file_idx.map(|i| self.files[i].as_path()),
+                current_file: entry
+                    .file_idx
+                    .and_then(|i| self.files.get(i))
+                    .map(PathBuf::as_path),
                 mod_path: self.mod_arena.path_of(entry.mod_id),
                 in_fn_block: entry.in_fn_block,
             };

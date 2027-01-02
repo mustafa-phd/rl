@@ -94,11 +94,11 @@ pub(super) fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Ct
 }
 
 fn is_std_or_core_hint(prefix: &[String]) -> bool {
-    prefix.len() == 2 && matches!(prefix[0].as_str(), "std" | "core") && prefix[1] == "hint"
+    matches!(prefix, [a, b] if matches!(a.as_str(), "std" | "core") && b == "hint")
 }
 
 fn classify_ct_import(prefix: &[String], leaf: &str, alias: &str, out: &mut CtImports) {
-    if prefix.len() == 1 && matches!(prefix[0].as_str(), "std" | "core") && leaf == "hint" {
+    if matches!(prefix, [a] if matches!(a.as_str(), "std" | "core")) && leaf == "hint" {
         out.hint_mod = true;
     } else if is_std_or_core_hint(prefix) {
         if leaf == "self" {

@@ -108,13 +108,15 @@ impl<'a> FileFfiContext<'a> {
     ) {
         let id = self.next_type_id;
         self.next_type_id = self.next_type_id.wrapping_add(1);
-        self.mods[current_mod].local_types.insert(
-            name,
-            LocalTypeInfo {
-                id,
-                repr_ok,
-                fields,
-            },
-        );
+        if let Some(node) = self.mods.get_mut(current_mod) {
+            node.local_types.insert(
+                name,
+                LocalTypeInfo {
+                    id,
+                    repr_ok,
+                    fields,
+                },
+            );
+        }
     }
 }

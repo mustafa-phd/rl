@@ -113,9 +113,10 @@ impl<'a> ScopedAstWalker<'a> for BodyAnalyzer<'a> {
                 if let Expr::Path(ep) = unwrap_expr_parens_groups(&ea.left)
                     && ep.qself.is_none()
                     && ep.path.segments.len() == 1
+                    && let Some(first) = ep.path.segments.first()
                 {
                     let kind = expr_alias_kind(&ea.right, &self.aliases);
-                    with_stripped_ident(&ep.path.segments[0].ident, |name| {
+                    with_stripped_ident(&first.ident, |name| {
                         self.aliases
                             .assign_with(name, kind, |_, new_k| new_k != QuicAliasKind::Other);
                     });
@@ -278,8 +279,11 @@ fn expr_alias_kind(expr: &Expr, aliases: &LexicalScopeStack<QuicAliasKind>) -> Q
         return QuicAliasKind::PeerAddr;
     }
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => aliases
-            .lookup(&ep.path.segments[0].ident)
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => ep
+            .path
+            .segments
+            .first()
+            .and_then(|s| aliases.lookup(&s.ident))
             .unwrap_or(QuicAliasKind::Other),
         Expr::Cast(ec) => expr_alias_kind(&ec.expr, aliases),
         Expr::RawAddr(er) => expr_alias_kind(&er.expr, aliases),
@@ -289,9 +293,11 @@ fn expr_alias_kind(expr: &Expr, aliases: &LexicalScopeStack<QuicAliasKind>) -> Q
 
 fn is_conn_receiver(expr: &Expr, aliases: &LexicalScopeStack<QuicAliasKind>) -> bool {
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            aliases.lookup(&ep.path.segments[0].ident) == Some(QuicAliasKind::Conn)
-        }
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => ep
+            .path
+            .segments
+            .first()
+            .is_some_and(|s| aliases.lookup(&s.ident) == Some(QuicAliasKind::Conn)),
         _ => false,
     }
 }
@@ -315,7 +321,7 @@ fn is_peer_addr_target(expr: &Expr, aliases: &LexicalScopeStack<QuicAliasKind>) 
         Expr::Path(ep)
             if ep.qself.is_none()
                 && ep.path.segments.len() == 1
-                && aliases.lookup(&ep.path.segments[0].ident) == Some(QuicAliasKind::PeerAddr)
+                && ep.path.segments.first().is_some_and(|s| aliases.lookup(&s.ident) == Some(QuicAliasKind::PeerAddr))
     )
 }
 
@@ -323,13 +329,15 @@ fn quic_associated_callee(func: &Expr) -> Option<&syn::Ident> {
     let Expr::Path(ep) = unwrap_expr_parens_groups(func) else {
         return None;
     };
-    if ep.qself.is_some() || ep.path.segments.len() < 2 {
+    if ep.qself.is_some() {
         return None;
     }
-    let len = ep.path.segments.len();
-    let owner = &ep.path.segments[len - 2].ident;
-    if owner == "Self" || owner == "QuicConnection" {
-        Some(&ep.path.segments[len - 1].ident)
+    let mut rev = ep.path.segments.iter().rev();
+    let (Some(last), Some(owner)) = (rev.next(), rev.next()) else {
+        return None;
+    };
+    if owner.ident == "Self" || owner.ident == "QuicConnection" {
+        Some(&last.ident)
     } else {
         None
     }

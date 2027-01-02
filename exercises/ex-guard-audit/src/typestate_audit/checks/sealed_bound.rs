@@ -79,9 +79,9 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
     }
 
     let bound_is_direct_sealed = |path: &Path| -> bool {
-        let len = path.segments.len();
-        if len >= 2 {
-            let mod_ident = &path.segments[len - 2].ident;
+        let mut rev = path.segments.iter().rev();
+        if let (Some(last_seg), Some(prev_seg)) = (rev.next(), rev.next()) {
+            let mod_ident = &prev_seg.ident;
             let mod_key = if mod_ident == "sealed" {
                 "sealed"
             } else if mod_ident == "private" {
@@ -89,7 +89,7 @@ pub(in crate::typestate_audit) fn has_sealed_trait_bound(
             } else {
                 return false;
             };
-            return ex_ast_core::shared::with_raw_ident(&path.segments[len - 1].ident, |tr_seg| {
+            return ex_ast_core::shared::with_raw_ident(&last_seg.ident, |tr_seg| {
                 is_direct_sealed(mod_key, tr_seg)
             });
         }

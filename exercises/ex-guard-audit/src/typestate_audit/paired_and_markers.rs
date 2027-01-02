@@ -316,12 +316,12 @@ pub(super) fn check_sealed_markers(
                         && local_sealed_traits
                             .iter()
                             .any(|st| alias_resolves_to(tname, st, ctx.aliases)));
-                let is_qualified_sealed = seg_len >= 2
-                    && ex_ast_core::shared::with_raw_ident(
-                        &trait_path.segments[seg_len - 2].ident,
-                        |prev| matches!(prev, "sealed" | "private" | "super"),
-                    )
-                    && known_sealed;
+                let is_qualified_sealed =
+                    trait_path.segments.iter().rev().nth(1).is_some_and(|s| {
+                        ex_ast_core::shared::with_raw_ident(&s.ident, |prev| {
+                            matches!(prev, "sealed" | "private" | "super")
+                        })
+                    }) && known_sealed;
                 let is_unqualified_in_sealed = ctx.in_sealed_mod && known_sealed;
                 is_qualified_sealed || is_unqualified_in_sealed
             });
@@ -353,8 +353,9 @@ pub(super) fn check_sealed_markers(
                     });
             if !is_marker
                 || ex_ast_core::shared::with_raw_ident(&st.ident, |name| {
-                    findings[findings_start..]
+                    findings
                         .iter()
+                        .skip(findings_start)
                         .any(|f| f.item_name == name)
                 })
             {
@@ -367,8 +368,10 @@ pub(super) fn check_sealed_markers(
                 Fields::Unnamed(u) => {
                     u.unnamed.is_empty()
                         || (u.unnamed.len() == 1
-                            && matches!(&u.unnamed[0].ty, Type::Tuple(t) if t.elems.is_empty())
-                            && !matches!(u.unnamed[0].vis, Visibility::Inherited))
+                            && u.unnamed.first().is_some_and(|f| {
+                                matches!(&f.ty, Type::Tuple(t) if t.elems.is_empty())
+                                    && !matches!(f.vis, Visibility::Inherited)
+                            }))
                 }
             };
             if publicly_constructible {

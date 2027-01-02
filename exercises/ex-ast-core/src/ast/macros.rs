@@ -383,7 +383,7 @@ pub(super) fn try_parse_fallback_as_cast(
     if as_ident != "as" {
         return None;
     }
-    let rest = &trees[as_idx + 1..];
+    let rest = trees.get(as_idx + 1..)?;
     if rest.is_empty() {
         return None;
     }
@@ -393,12 +393,15 @@ pub(super) fn try_parse_fallback_as_cast(
         .unwrap_or(rest.len());
     let max_len = end.min(8);
     for len in (1..=max_len).rev() {
+        let Some(prefix) = rest.get(..len) else {
+            continue;
+        };
         let mut ts = TokenStream::new();
         ts.extend([
             TokenTree::Ident(proc_macro2::Ident::new("_", as_ident.span())),
             TokenTree::Ident(proc_macro2::Ident::new("as", as_ident.span())),
         ]);
-        ts.extend(rest[..len].iter().cloned());
+        ts.extend(prefix.iter().cloned());
         if let Ok(cast) = syn::parse2::<syn::ExprCast>(ts) {
             return Some(cast);
         }
@@ -457,7 +460,7 @@ pub fn walk_token_stream_cursor<B>(
 fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {
     match tt {
         TokenTree::Ident(id) => crate::shared::ident_eq_raw(id, expected),
-        TokenTree::Punct(p) => expected.len() == 1 && expected.as_bytes()[0] == p.as_char() as u8,
+        TokenTree::Punct(p) => matches!(expected.as_bytes(), [b] if *b == p.as_char() as u8),
         TokenTree::Group(_) | TokenTree::Literal(_) => false,
     }
 }

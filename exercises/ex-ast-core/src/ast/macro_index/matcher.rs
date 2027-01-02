@@ -85,8 +85,8 @@ fn match_arm_tokens<'a, 'b>(
     let mut pat_idx = 0usize;
     let mut call_idx = 0usize;
 
-    while pat_idx < elems.len() {
-        match &elems[pat_idx] {
+    while let Some(elem) = elems.get(pat_idx) {
+        match elem {
             MatcherElem::Literal(lit) => {
                 let ct = call_tokens.get(call_idx)?;
                 if !token_trees_equal(lit, ct) {
@@ -147,8 +147,10 @@ fn match_arm_tokens<'a, 'b>(
                             }
                             let mut pos = call_idx + 1;
                             let mut found = None;
-                            while pos + lits.len() <= call_tokens.len() {
-                                if slice_starts_with_literals(&call_tokens[pos..], &lits) {
+                            while let Some(tail) = call_tokens.get(pos..)
+                                && tail.len() >= lits.len()
+                            {
+                                if slice_starts_with_literals(tail, &lits) {
                                     found = Some(pos);
                                     break;
                                 }
@@ -162,9 +164,14 @@ fn match_arm_tokens<'a, 'b>(
                         }
                     },
                 };
+                let slice = call_tokens.get(start..end)?;
                 match bindings.binary_search_by_key(&name.as_str(), |(k, _)| *k) {
-                    Ok(idx) => bindings[idx].1 = &call_tokens[start..end],
-                    Err(idx) => bindings.insert(idx, (name.as_str(), &call_tokens[start..end])),
+                    Ok(idx) => {
+                        if let Some(entry) = bindings.get_mut(idx) {
+                            entry.1 = slice;
+                        }
+                    }
+                    Err(idx) => bindings.insert(idx, (name.as_str(), slice)),
                 }
                 call_idx = end;
                 pat_idx += 1;
@@ -205,12 +212,14 @@ fn lookup_binding<'a>(
     if let Some(raw) = buf.as_raw_str() {
         map.binary_search_by_key(&raw, |(k, _)| *k)
             .ok()
-            .map(|idx| map[idx].1)
+            .and_then(|idx| map.get(idx))
+            .map(|entry| entry.1)
     } else {
         let owned = id.to_string();
         map.binary_search_by_key(&owned.as_str(), |(k, _)| *k)
             .ok()
-            .map(|idx| map[idx].1)
+            .and_then(|idx| map.get(idx))
+            .map(|entry| entry.1)
     }
 }
 
@@ -220,8 +229,8 @@ fn replace_metavars_from_slice(
 ) -> Vec<TokenTree> {
     let mut out: Vec<TokenTree> = Vec::with_capacity(trees.len());
     let mut idx = 0;
-    while idx < trees.len() {
-        match &trees[idx] {
+    while let Some(tt) = trees.get(idx) {
+        match tt {
             TokenTree::Punct(p) if p.as_char() == '$' => {
                 if let Some(TokenTree::Ident(id)) = trees.get(idx + 1)
                     && let Some(replacement) = lookup_binding(map, id)
@@ -230,7 +239,7 @@ fn replace_metavars_from_slice(
                     idx += 2;
                     continue;
                 }
-                out.push(trees[idx].clone());
+                out.push(tt.clone());
             }
             TokenTree::Group(g) => {
                 let inner: TokenStream = replace_metavars_to_trees(g.stream(), map)
@@ -282,8 +291,8 @@ pub(super) fn collect_nested_macro_calls_from_trees(
 ) -> Vec<(String, TokenStream)> {
     let mut out = Vec::new();
     let mut idx = 0;
-    while idx < trees.len() {
-        match &trees[idx] {
+    while let Some(tt) = trees.get(idx) {
+        match tt {
             TokenTree::Ident(id) => {
                 if let Some(TokenTree::Punct(p)) = trees.get(idx + 1)
                     && p.as_char() == '!'

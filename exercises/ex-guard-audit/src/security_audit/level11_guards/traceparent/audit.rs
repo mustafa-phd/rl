@@ -36,7 +36,7 @@ fn expr_requires_all_parts_nonzero(expr: &Expr) -> bool {
     {
         return false;
     }
-    let Expr::Closure(cl) = unwrap_expr(&mc.args[0]) else {
+    let Some(Expr::Closure(cl)) = mc.args.first().map(unwrap_expr) else {
         return false;
     };
     let Some(param) = cl.inputs.first().and_then(pat_ident) else {

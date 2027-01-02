@@ -76,9 +76,9 @@ fn scan_jwt_scope(block: &syn::Block) -> JwtScopeScan {
                         .iter()
                         .map(|s| ident_to_owned_stripped(&s.ident))
                         .collect();
-                    if segs.len() >= 2
-                        && segs[segs.len() - 2] == "Validation"
-                        && segs[segs.len() - 1] == "new"
+                    if let [.., prev, last] = segs.as_slice()
+                        && prev == "Validation"
+                        && last == "new"
                     {
                         if !scan.has_validation_new {
                             scan.validation_line = node.span().start().line.max(1);
@@ -273,7 +273,7 @@ pub(super) fn expr_is_at_jwt_lit(expr: &Expr) -> bool {
         Expr::Call(ec) => {
             matches!(ec.func.as_ref(), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| ident_eq_raw(&s.ident, "Some")))
                 && ec.args.len() == 1
-                && expr_is_at_jwt_lit(&ec.args[0])
+                && ec.args.first().is_some_and(expr_is_at_jwt_lit)
         }
         Expr::MethodCall(mc) => expr_is_at_jwt_lit(&mc.receiver),
         Expr::Reference(r) => expr_is_at_jwt_lit(&r.expr),
@@ -419,11 +419,13 @@ fn check_verify_webhook_fn(
                 break;
             }
         }
-    } else if !update_calls.is_empty() && !update_calls.iter().any(|(h, _)| *h) {
+    } else if let Some(&(_, first_line)) = update_calls.first()
+        && !update_calls.iter().any(|(h, _)| *h)
+    {
         findings.push(SecurityAuditFinding {
             audit: "security_drift",
             kind: "webhook_update_omits_nonce",
-            line: update_calls[0].1,
+            line: first_line,
             item_name: "verify_webhook".to_owned(),
             detail: "security-drift lint: `verify_webhook` accepts `nonce` but its MAC `.update(...)` calls omit `nonce`; bind length-prefixed `nonce` into the authenticated MAC input".to_owned(),
         });

@@ -260,8 +260,10 @@ fn count_token_tree_calls_with_aliases(
         let matched = crate::ast::ident_eq(ident, callee)
             || aliases.is_some_and(|map| ident_matches_with_aliases(ident, callee, map));
         if matched {
-            let preceded_by_fn =
-                idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+            let preceded_by_fn = idx
+                .checked_sub(1)
+                .and_then(|prev| trees.get(prev))
+                .is_some_and(|tt| matches!(tt, TokenTree::Ident(prev) if prev == "fn"));
             let followed_by_parens = matches!(
                 trees.get(idx + 1),
                 Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis

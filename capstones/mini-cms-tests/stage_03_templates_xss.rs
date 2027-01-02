@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 3 Tests: Askama auto-escaping templates, `Markdown -> ammonia` XSS sanitization,
 //! and strict per-request `CSP` nonce headers.

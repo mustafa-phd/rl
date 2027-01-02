@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[path = "moved_ast_audit/ast_core_regressions.rs"]

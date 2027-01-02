@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[path = "audit_guards/json_ndjson_alloc_budgets.rs"]

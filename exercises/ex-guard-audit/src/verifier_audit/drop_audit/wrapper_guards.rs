@@ -127,7 +127,7 @@ impl<'a> DropEnv<'a> {
         if !self.is_canonical_zeroizing_wrapper_ctor(ep) {
             return None;
         }
-        let Expr::Call(take_call) = unwrap_expr(&ec.args[0]) else {
+        let Expr::Call(take_call) = unwrap_expr(ec.args.first()?) else {
             return None;
         };
         if take_call.args.len() != 1 {
@@ -139,7 +139,7 @@ impl<'a> DropEnv<'a> {
         if !self.path_matches_canonical(take_path, MEM_PREFIXES, "take") {
             return None;
         }
-        let field = self.expr_secret_field(&take_call.args[0])?;
+        let field = self.expr_secret_field(take_call.args.first()?)?;
         self.field_is_move_only_heap(field).then_some(field)
     }
 

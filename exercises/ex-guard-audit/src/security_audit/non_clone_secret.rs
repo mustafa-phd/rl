@@ -154,7 +154,7 @@ fn impl_body_calls_arc_clone(imp: &ItemImpl) -> bool {
                     .map(|s| ident_to_owned_stripped(&s.ident))
                     .collect();
                 if segs.last().map(String::as_str) == Some("clone") {
-                    if segs.len() >= 2 && segs[segs.len() - 2] == "Arc" {
+                    if matches!(segs.as_slice(), [.., prev, _] if prev == "Arc") {
                         self.saw_arc_clone = true;
                     } else {
                         self.saw_non_arc_clone = true;

@@ -1,5 +1,6 @@
 //! اختبارات أمن الرموز للمستوى 9: تحقق `JWT` الصارم، ترميز `PAE`، ومقارنة `PKCE S256` بزمن ثابت.
 
+#![cfg(test)]
 mod tokens_cases;
 
 use ex_09_constant_time::{

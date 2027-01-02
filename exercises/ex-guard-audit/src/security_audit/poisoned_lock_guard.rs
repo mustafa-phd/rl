@@ -32,13 +32,12 @@ const LOCK_ACQUIRE_METHODS: &[&str] = &[
 ];
 
 fn is_poison_error_into_inner_path(path: &syn::Path) -> bool {
-    let segs: Vec<_> = path.segments.iter().collect();
-    if segs.len() < 2 {
-        return false;
-    }
-    let last = &segs[segs.len() - 1].ident;
-    let prev = &segs[segs.len() - 2].ident;
-    ident_eq_raw(prev, "PoisonError") && ident_eq_raw(last, "into_inner")
+    let mut rev = path.segments.iter().rev();
+    matches!(
+        (rev.next(), rev.next()),
+        (Some(last), Some(prev))
+            if ident_eq_raw(&prev.ident, "PoisonError") && ident_eq_raw(&last.ident, "into_inner")
+    )
 }
 
 fn unwrap_paren_and_group(mut expr: &Expr) -> &Expr {

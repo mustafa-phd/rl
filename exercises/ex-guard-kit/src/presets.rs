@@ -391,9 +391,14 @@ impl DrillSuite {
     ) {
         let temp = TempDirGuard::new(label);
         let drills_dir = temp.path().join("drills");
-        std::fs::create_dir_all(&drills_dir).expect("إنشاء مجلد مؤقت لفحص رفض التطبيق المزيف");
-        std::fs::write(drills_dir.join(spec.file_name), stub_src)
-            .expect("كتابة ملف التدريب المزيف");
+        assert!(
+            std::fs::create_dir_all(&drills_dir).is_ok(),
+            "إنشاء مجلد مؤقت لفحص رفض التطبيق المزيف"
+        );
+        assert!(
+            std::fs::write(drills_dir.join(spec.file_name), stub_src).is_ok(),
+            "كتابة ملف التدريب المزيف"
+        );
         let errs = Self::new(label, temp.path())
             .add_lib_with_driver_contract(
                 contract,

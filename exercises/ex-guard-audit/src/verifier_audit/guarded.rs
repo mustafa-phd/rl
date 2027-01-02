@@ -71,10 +71,18 @@ pub(super) fn with_variant_field_key<R>(variant: &str, bare: &str, f: impl FnOnc
         let mut buf = [0u8; VARIANT_FIELD_STACK_CAP];
         let v_len = variant.len();
         let sep_end = v_len + 2;
-        buf[..v_len].copy_from_slice(variant.as_bytes());
-        buf[v_len..sep_end].copy_from_slice(b"::");
-        buf[sep_end..total].copy_from_slice(bare.as_bytes());
-        if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+        if let Some(dst) = buf.get_mut(..v_len) {
+            dst.copy_from_slice(variant.as_bytes());
+        }
+        if let Some(dst) = buf.get_mut(v_len..sep_end) {
+            dst.copy_from_slice(b"::");
+        }
+        if let Some(dst) = buf.get_mut(sep_end..total) {
+            dst.copy_from_slice(bare.as_bytes());
+        }
+        if let Some(slice) = buf.get(..total)
+            && let Ok(key) = std::str::from_utf8(slice)
+        {
             return f(key);
         }
     }
@@ -92,11 +100,18 @@ pub(super) fn with_tuple_index_key<R>(index: usize, f: impl FnOnce(&str) -> R) -
     let mut pos = buf.len();
     let mut rem = index;
     while rem > 0 {
-        pos -= 1;
-        buf[pos] = b'0' + (rem % 10) as u8;
+        let Some(next_pos) = pos.checked_sub(1) else {
+            break;
+        };
+        pos = next_pos;
+        if let Some(slot) = buf.get_mut(pos) {
+            *slot = b'0' + (rem % 10) as u8;
+        }
         rem /= 10;
     }
-    if let Ok(key) = std::str::from_utf8(&buf[pos..]) {
+    if let Some(slice) = buf.get(pos..)
+        && let Ok(key) = std::str::from_utf8(slice)
+    {
         return f(key);
     }
     let owned = index.to_string();

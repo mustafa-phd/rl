@@ -82,11 +82,15 @@ pub(super) fn tokens_fallback_has_non_volatile_write(tokens: TokenStream, zero_o
                 }
             }
             TokenTree::Punct(p) if p.as_char() == '=' => {
-                let prev_is_punct = idx > 0
-                    && matches!(
-                        &trees[idx - 1],
-                        TokenTree::Punct(prev) if matches!(prev.as_char(), '=' | '!' | '<' | '>')
-                    );
+                let prev_is_punct = idx
+                    .checked_sub(1)
+                    .and_then(|prev| trees.get(prev))
+                    .is_some_and(|tt| {
+                        matches!(
+                            tt,
+                            TokenTree::Punct(prev) if matches!(prev.as_char(), '=' | '!' | '<' | '>')
+                        )
+                    });
                 let next_is_eq_or_gt = matches!(
                     trees.get(idx + 1),
                     Some(TokenTree::Punct(next)) if matches!(next.as_char(), '=' | '>')

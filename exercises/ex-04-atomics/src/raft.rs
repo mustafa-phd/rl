@@ -448,7 +448,8 @@ impl<S: RaftStorage> RaftNode<S> {
     }
 }
 
-#[cfg(all(test, not(loom)))]
+#[cfg(test)]
+#[cfg(not(loom))]
 #[path = "raft_tests.rs"]
 mod tests;
 

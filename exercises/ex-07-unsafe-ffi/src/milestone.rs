@@ -88,6 +88,10 @@ impl ChannelHandle {
     }
 
     /// استعارة المؤشر الخام دون التخلي عن الملكية.
+    #[expect(
+        clippy::panic,
+        reason = "تمرين بداية غير محلول داخل const fn حتى يكمله المتعلّم"
+    )]
     pub const fn as_raw(&self) -> *mut RawChannel {
         panic!("غير مُنفَّذ بعد")
     }

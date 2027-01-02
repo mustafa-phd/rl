@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 #[path = "taint_and_typestate/ct_and_receiver_hardening.rs"]

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_guard_kit::{DrillContract, ParsedSource, contract_backed_source_guard};

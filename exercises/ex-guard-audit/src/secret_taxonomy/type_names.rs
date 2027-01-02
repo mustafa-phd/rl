@@ -26,12 +26,11 @@ impl<'a> Iterator for IdentWords<'a> {
         }
         let bytes = self.rest.as_bytes();
         let mut end = 1;
-        while end < bytes.len() {
-            let cur = bytes[end];
+        while let Some(&cur) = bytes.get(end) {
             if cur == b'_' {
                 break;
             }
-            let prev = bytes[end - 1];
+            let prev = bytes.get(end - 1).copied().unwrap_or(b'_');
             let next_is_lower = bytes.get(end + 1).is_some_and(u8::is_ascii_lowercase);
             if cur.is_ascii_uppercase()
                 && (prev.is_ascii_lowercase()

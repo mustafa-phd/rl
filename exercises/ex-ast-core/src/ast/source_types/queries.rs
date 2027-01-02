@@ -153,7 +153,9 @@ impl ParsedSource {
         };
         let has_in_scope_import = expected_segs.len() >= 2
             && (self.has_use_path(&expected_segs)
-                || self.has_use_path(&expected_segs[..expected_segs.len() - 1]));
+                || expected_segs
+                    .get(..expected_segs.len() - 1)
+                    .is_some_and(|parent| self.has_use_path(parent)));
 
         let mut found_any = false;
         let failed = any_in_file(self.file(), |ev| {

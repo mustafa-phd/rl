@@ -1,5 +1,6 @@
 //! اختبارات تراجع تغطّي ثغرات المعرّفات الخام (`r#...`) وتعريفات الأنواع داخل `macro_rules!`.
 
+#![cfg(test)]
 use ex_ast_core::ParsedSource;
 
 #[test]

@@ -102,7 +102,7 @@ fn classify_capacity_call(
             };
             resolve_collection_ident(&tp.path.segments.last()?.ident, aliases)
         })?;
-    let cap_arg = extract_unclamped_capacity_arg(&ec.args[arg_idx])?;
+    let cap_arg = extract_unclamped_capacity_arg(ec.args.iter().nth(arg_idx)?)?;
     let line = ec.func.span().start().line.max(1);
     Some((coll_ty, method, cap_arg, is_reserve, line))
 }
@@ -374,7 +374,7 @@ impl<'ast> Visit<'ast> for UnboundedCapacityVisitor<'_> {
                 "reserve_exact" => Some("reserve_exact"),
                 _ => None,
             })
-            && let Some(cap_arg) = extract_unclamped_capacity_arg(&mc.args[0])
+            && let Some(cap_arg) = mc.args.first().and_then(extract_unclamped_capacity_arg)
             && !receiver_is_non_collection_param(
                 self.sctx.sig,
                 &mc.receiver,

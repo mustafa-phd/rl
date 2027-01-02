@@ -2,6 +2,7 @@
 //! - التحقق من أن `#[non_exhaustive]` على `HealthProbe` يُلزم بذراع `_ => ...` خارج الحزمة المُعرِّفة.
 //! - التحقق من سلوك `probe_severity` و `ReleaseVer::evaluate_upgrade` عبر الواجهة العامة.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_03_errors_and_macros::{HealthProbe, ReleaseVer, UpgradeImpact, probe_severity};

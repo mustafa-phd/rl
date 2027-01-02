@@ -23,8 +23,9 @@ pub fn path_last_ident(path: &Path) -> Option<&syn::Ident> {
 pub fn path_is_ident_raw(path: &Path, target: &str) -> bool {
     path.leading_colon.is_none()
         && path.segments.len() == 1
-        && matches!(path.segments[0].arguments, PathArguments::None)
-        && ident_eq_raw(&path.segments[0].ident, target)
+        && path.segments.first().is_some_and(|seg| {
+            matches!(seg.arguments, PathArguments::None) && ident_eq_raw(&seg.ident, target)
+        })
 }
 
 /// يتحقق مما إذا كان آخر معرّف في مسار `syn::Path` يطابق `target` (مع تجريد `r#`).
@@ -41,7 +42,11 @@ pub fn is_single_ident_expr(expr: &Expr, target: &str) -> bool {
         Expr::Path(ep)
             if ep.qself.is_none()
                 && ep.path.segments.len() == 1
-                && ident_eq_raw(&ep.path.segments[0].ident, target)
+                && ep
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|seg| ident_eq_raw(&seg.ident, target))
     )
 }
 

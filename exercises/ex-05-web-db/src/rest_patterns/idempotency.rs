@@ -66,12 +66,12 @@ impl IdempotencyStore {
 
     /// عدد السجلات المخزّنة حاليًا (الجارية + المكتملة).
     pub fn len(&self) -> usize {
-        self.inner.len()
+        self.inner.len().unwrap_or(0)
     }
 
     /// يعيد `true` إذا كان المخزن فارغًا.
     pub fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+        self.inner.is_empty().unwrap_or(true)
     }
 
     /// يعيد السقف الأقصى لعدد السجلات المسموح بتخزينها في جدول الطلبات الجارية.
@@ -81,7 +81,7 @@ impl IdempotencyStore {
 
     /// يعيد آخر علامة مائية رتيبة مرصودة، أو `None` إذا لم يُرصد أي طابع زمني بعد.
     pub fn watermark(&self) -> Option<u64> {
-        self.inner.watermark()
+        self.inner.watermark().ok().flatten()
     }
 
     /// يحسب بصمة طلب متدفقة ثابتة الطول داخل [`CtDigest32`] عبر `HMAC-SHA256` مسبوق بالطول

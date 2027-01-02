@@ -230,7 +230,10 @@ pub(super) const PREWARM_CONTRACTS: &[PrewarmContractSpec] = &[
         &["guard_hygiene_extra"],
         false,
     )
-    .with_path_prefixes(&["exercises/ex-ast-core/src/", "exercises/ex-guard-audit/src/"])
+    .with_path_prefixes(&[
+        "exercises/ex-ast-core/src/",
+        "exercises/ex-guard-audit/src/",
+    ])
     .with_source_all(&["ident", "to_string"]),
     PrewarmContractSpec::new(
         "guard_hygiene_extra:alloc_budgets",

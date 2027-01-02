@@ -11,30 +11,35 @@ fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope) -> boo
             if ep.qself.is_some() {
                 return false;
             }
-            match ep.path.segments.len() {
-                3 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |root| {
-                    ex_ast_core::shared::ident_eq_raw(&ep.path.segments[1].ident, "task")
-                        && ex_ast_core::shared::ident_eq_raw(
-                            &ep.path.segments[2].ident,
-                            "spawn_blocking",
-                        )
-                        && ((root == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
-                            || scope.lookup_tokio_root(root) == Some(true))
-                }),
-                2 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |first| {
-                    ex_ast_core::shared::ident_eq_raw(&ep.path.segments[1].ident, "spawn_blocking")
-                        && (scope.lookup_tokio_task(first) == Some(true)
-                            || (first == "tokio"
+            let mut segs = ep.path.segments.iter();
+            match (segs.next(), segs.next(), segs.next(), segs.next()) {
+                (Some(s0), Some(s1), Some(s2), None) => {
+                    ex_ast_core::shared::with_raw_ident(&s0.ident, |root| {
+                        ex_ast_core::shared::ident_eq_raw(&s1.ident, "task")
+                            && ex_ast_core::shared::ident_eq_raw(&s2.ident, "spawn_blocking")
+                            && ((root == "tokio"
                                 && scope.lookup_tokio_root("tokio") != Some(false))
-                            || scope.lookup_tokio_root(first) == Some(true))
-                }),
-                1 => ex_ast_core::shared::with_raw_ident(&ep.path.segments[0].ident, |leaf| {
-                    match scope.lookup_spawn_blocking(leaf) {
-                        Some(true) => true,
-                        Some(false) => false,
-                        None => leaf == "spawn_blocking" && scope.has_glob(GLOB_TOKIO_TASK),
-                    }
-                }),
+                                || scope.lookup_tokio_root(root) == Some(true))
+                    })
+                }
+                (Some(s0), Some(s1), None, None) => {
+                    ex_ast_core::shared::with_raw_ident(&s0.ident, |first| {
+                        ex_ast_core::shared::ident_eq_raw(&s1.ident, "spawn_blocking")
+                            && (scope.lookup_tokio_task(first) == Some(true)
+                                || (first == "tokio"
+                                    && scope.lookup_tokio_root("tokio") != Some(false))
+                                || scope.lookup_tokio_root(first) == Some(true))
+                    })
+                }
+                (Some(s0), None, None, None) => {
+                    ex_ast_core::shared::with_raw_ident(&s0.ident, |leaf| {
+                        match scope.lookup_spawn_blocking(leaf) {
+                            Some(true) => true,
+                            Some(false) => false,
+                            None => leaf == "spawn_blocking" && scope.has_glob(GLOB_TOKIO_TASK),
+                        }
+                    })
+                }
                 _ => false,
             }
         }
@@ -230,7 +235,7 @@ impl BlockingScanCtx<'_> {
             Expr::Block(eb) => {
                 let mut run_block = |active: &mut AsyncBlockingScope| {
                     let stmts = &eb.block.stmts;
-                    if let Some(Stmt::Expr(tail, None)) = stmts.last()
+                    if let Some((Stmt::Expr(tail, None), init_stmts)) = stmts.split_last()
                         && matches!(unwrap_transparent_arg(tail), Expr::Closure(_))
                     {
                         let mut nested = BlockingScanCtx {
@@ -241,7 +246,7 @@ impl BlockingScanCtx<'_> {
                             sig: self.sig,
                             findings: self.findings,
                         };
-                        nested.scan_spawn_blocking_eager_stmts(&stmts[..stmts.len() - 1]);
+                        nested.scan_spawn_blocking_eager_stmts(init_stmts);
                     } else {
                         scan_block_stmts_blocking(
                             &eb.block,

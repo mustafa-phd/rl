@@ -265,23 +265,25 @@ impl<'idx> MacroExpandingWalker<'idx> for EbpfItemWalker<'idx, '_> {
                 self.walk_expr_default(expr, ());
             }
             Expr::Call(ec) => {
-                if call_is_add_trait_method(&ec.func)
-                    && ec.args.len() == 2
-                    && (expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
-                        || expr_is_data_tainted(&ec.args[1], &mut self.tainted, self.macro_index))
+                let mut args = ec.args.iter();
+                if ec.args.len() == 2
+                    && let (Some(arg0), Some(arg1)) = (args.next(), args.next())
                 {
-                    self.record(ec.func.span().start().line.max(1), "Add::add");
-                } else if let Some(op_name) = call_is_unchecked_add_op(&ec.func)
-                    && ec.args.len() == 2
-                    && (expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
-                        || expr_is_data_tainted(&ec.args[1], &mut self.tainted, self.macro_index))
-                {
-                    self.record(ec.func.span().start().line.max(1), op_name);
-                } else if call_is_add_assign_trait_method(&ec.func)
-                    && ec.args.len() == 2
-                    && expr_is_data_tainted(&ec.args[0], &mut self.tainted, self.macro_index)
-                {
-                    self.record(ec.func.span().start().line.max(1), "AddAssign::add_assign");
+                    if call_is_add_trait_method(&ec.func)
+                        && (expr_is_data_tainted(arg0, &mut self.tainted, self.macro_index)
+                            || expr_is_data_tainted(arg1, &mut self.tainted, self.macro_index))
+                    {
+                        self.record(ec.func.span().start().line.max(1), "Add::add");
+                    } else if let Some(op_name) = call_is_unchecked_add_op(&ec.func)
+                        && (expr_is_data_tainted(arg0, &mut self.tainted, self.macro_index)
+                            || expr_is_data_tainted(arg1, &mut self.tainted, self.macro_index))
+                    {
+                        self.record(ec.func.span().start().line.max(1), op_name);
+                    } else if call_is_add_assign_trait_method(&ec.func)
+                        && expr_is_data_tainted(arg0, &mut self.tainted, self.macro_index)
+                    {
+                        self.record(ec.func.span().start().line.max(1), "AddAssign::add_assign");
+                    }
                 }
                 self.walk_expr_default(expr, ());
             }
@@ -296,9 +298,10 @@ impl<'idx> MacroExpandingWalker<'idx> for EbpfItemWalker<'idx, '_> {
                     None
                 };
                 if mc.args.len() == 1
+                    && let Some(arg0) = mc.args.first()
                     && let Some(op_name) = unchecked_method
                     && (expr_is_data_tainted(&mc.receiver, &mut self.tainted, self.macro_index)
-                        || expr_is_data_tainted(&mc.args[0], &mut self.tainted, self.macro_index))
+                        || expr_is_data_tainted(arg0, &mut self.tainted, self.macro_index))
                 {
                     self.record(mc.method.span().start().line.max(1), op_name);
                 } else if mc.args.len() == 1

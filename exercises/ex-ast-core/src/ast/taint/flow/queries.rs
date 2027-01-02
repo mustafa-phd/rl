@@ -73,10 +73,10 @@ fn has_distinct_slot_assignment(
     group_idx: usize,
     used_slots: &mut Vec<usize>,
 ) -> bool {
-    if group_idx == group_slots.len() {
+    let Some(slots) = group_slots.get(group_idx) else {
         return true;
-    }
-    for &slot in &group_slots[group_idx] {
+    };
+    for &slot in slots {
         if !used_slots.contains(&slot) {
             used_slots.push(slot);
             if has_distinct_slot_assignment(group_slots, group_idx + 1, used_slots) {

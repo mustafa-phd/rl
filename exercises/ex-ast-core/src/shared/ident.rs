@@ -49,7 +49,7 @@ impl StackIdentBuf {
         if self.overflow {
             return None;
         }
-        std::str::from_utf8(&self.buf[..self.len]).ok()
+        std::str::from_utf8(self.buf.get(..self.len)?).ok()
     }
 
     /// يعيد النص المنسَّق بعد تجريد بادئة `r#` إن لم يتجاوز السعة (128 بايت).
@@ -69,11 +69,11 @@ impl fmt::Write for StackIdentBuf {
             self.overflow = true;
             return Ok(());
         };
-        if end > STACK_IDENT_CAP {
+        let Some(dest) = self.buf.get_mut(self.len..end) else {
             self.overflow = true;
             return Ok(());
-        }
-        self.buf[self.len..end].copy_from_slice(bytes);
+        };
+        dest.copy_from_slice(bytes);
         self.len = end;
         Ok(())
     }

@@ -20,7 +20,12 @@ pub(super) fn has_preceding_safety_comment(
     };
 
     let scope_min_byte = innermost_scope_min_byte(scopes, unsafe_byte);
-    let (cur_line_start, _) = line_ranges[unsafe_line_1based - 1];
+    let Some(&(cur_line_start, _)) = unsafe_line_1based
+        .checked_sub(1)
+        .and_then(|i| line_ranges.get(i))
+    else {
+        return false;
+    };
     let same_line_floor = cur_line_start.max(scope_min_byte);
 
     match check_same_line_safety_comment(
@@ -42,7 +47,9 @@ pub(super) fn has_preceding_safety_comment(
     let mut idx = unsafe_line_1based - 1;
     while idx > 0 {
         idx -= 1;
-        let (line_start, line_end) = line_ranges[idx];
+        let Some(&(line_start, line_end)) = line_ranges.get(idx) else {
+            return false;
+        };
         if line_end <= scope_min_byte || line_start == line_end {
             return false;
         }
@@ -84,7 +91,7 @@ pub(super) fn same_line_prefix_is_clean_opening(
     let mut prev_code_end: Option<usize> = None;
     let mut saw_literal = false;
     let first = spans.partition_point(|s| s.end <= line_start);
-    for span in &spans[first..] {
+    for span in spans.iter().skip(first) {
         if span.start >= prefix_end {
             break;
         }

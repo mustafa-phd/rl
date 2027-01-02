@@ -81,17 +81,12 @@ fn check_jwks_build_bounds(block: &syn::Block) -> bool {
             }
             AstEvent::Expr(Expr::Call(call)) => {
                 if let Expr::Path(ep) = call.func.as_ref()
-                    && ep.path.segments.len() >= 2
-                    && ident_eq_raw(
-                        &ep.path.segments[ep.path.segments.len() - 1].ident,
-                        "with_capacity",
-                    )
-                    && ident_eq_raw(
-                        &ep.path.segments[ep.path.segments.len() - 2].ident,
-                        "HashMap",
-                    )
+                    && let mut rev = ep.path.segments.iter().rev()
+                    && let (Some(last), Some(prev)) = (rev.next(), rev.next())
+                    && ident_eq_raw(&last.ident, "with_capacity")
+                    && ident_eq_raw(&prev.ident, "HashMap")
                     && call.args.len() == 1
-                    && matches!(&call.args[0], Expr::MethodCall(mc) if ident_eq_raw(&mc.method, "len"))
+                    && matches!(call.args.first(), Some(Expr::MethodCall(mc)) if ident_eq_raw(&mc.method, "len"))
                 {
                     cap_pos.get_or_insert(seq);
                 }
@@ -124,12 +119,10 @@ fn check_try_from_cidrs_bounds(block: &syn::Block) -> bool {
             }
             AstEvent::Expr(Expr::Call(call)) if call.args.is_empty() => {
                 if let Expr::Path(ep) = call.func.as_ref()
-                    && ep.path.segments.len() >= 2
-                    && ident_eq_raw(&ep.path.segments[ep.path.segments.len() - 1].ident, "new")
-                    && ident_eq_raw(
-                        &ep.path.segments[ep.path.segments.len() - 2].ident,
-                        "HashSet",
-                    )
+                    && let mut rev = ep.path.segments.iter().rev()
+                    && let (Some(last), Some(prev)) = (rev.next(), rev.next())
+                    && ident_eq_raw(&last.ident, "new")
+                    && ident_eq_raw(&prev.ident, "HashSet")
                 {
                     alloc_pos.get_or_insert(seq);
                 }
@@ -215,15 +208,10 @@ fn check_bounded_fn_body(
             let mut has_max_nodes = false;
             walk_block_prod_prunable(block, false, |ev, _| {
                 if let AstEvent::Expr(Expr::Path(ep)) = ev
-                    && ep.path.segments.len() >= 2
-                    && ident_eq_raw(
-                        &ep.path.segments[ep.path.segments.len() - 1].ident,
-                        "MAX_NODES",
-                    )
-                    && ident_eq_raw(
-                        &ep.path.segments[ep.path.segments.len() - 2].ident,
-                        "SignerSet",
-                    )
+                    && let mut rev = ep.path.segments.iter().rev()
+                    && let (Some(last), Some(prev)) = (rev.next(), rev.next())
+                    && ident_eq_raw(&last.ident, "MAX_NODES")
+                    && ident_eq_raw(&prev.ident, "SignerSet")
                 {
                     has_max_nodes = true;
                 }
@@ -298,11 +286,9 @@ fn inspect_parity_call_or_method(
                     }
                     if cname == "channel"
                         && call.args.is_empty()
-                        && ep.path.segments.len() >= 2
-                        && with_stripped_ident(
-                            &ep.path.segments[ep.path.segments.len() - 2].ident,
-                            |m| matches!(m, "mpsc" | "std_mpsc"),
-                        )
+                        && ep.path.segments.iter().rev().nth(1).is_some_and(|seg| {
+                            with_stripped_ident(&seg.ident, |m| matches!(m, "mpsc" | "std_mpsc"))
+                        })
                     {
                         sink.push(
                             "unbounded_mpsc_channel",
@@ -325,7 +311,10 @@ fn inspect_parity_call_or_method(
                 if mname == "saturating_add"
                     && is_single_ident_expr(&mc.receiver, "now_unix")
                     && mc.args.len() == 1
-                    && is_single_ident_expr(&mc.args[0], "ttl_secs")
+                    && mc
+                        .args
+                        .first()
+                        .is_some_and(|a| is_single_ident_expr(a, "ttl_secs"))
                 {
                     sink.push(
                         "saturating_add_ttl_secs",

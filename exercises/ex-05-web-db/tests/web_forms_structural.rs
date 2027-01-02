@@ -6,6 +6,7 @@
 //! 3. إلزام `ServerSessionStore::rotate_session` و`ServerSessionStore::revoke_session` بحذف
 //!    المعرّف القديم عبر `remove` (وإدراج الجديد عبر `insert` في التدوير) بلا تظليل محلي.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use std::fs;

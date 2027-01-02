@@ -83,7 +83,9 @@ pub(in crate::ast::taint) fn expr_is_unmodified_provenance_addr(
             find_expr_referenced_taint_in(&mc.receiver, locals, cfg)
         }
         Expr::Call(ec) if ec.args.len() == 1 && expr_call_last_ident_in(ec, IDENTITY_ADDR_OPS) => {
-            find_expr_referenced_taint_in(&ec.args[0], locals, cfg)
+            ec.args
+                .first()
+                .and_then(|arg0| find_expr_referenced_taint_in(arg0, locals, cfg))
         }
         Expr::Block(eb) => {
             let mut local_scope: TaintScope = ScopeStack::new();

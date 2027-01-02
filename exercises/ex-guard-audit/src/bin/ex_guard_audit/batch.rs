@@ -26,32 +26,31 @@ pub(super) struct DrillPrewarmItem {
 
 fn has_drill_rust_hint(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let n = bytes.len();
     let mut i = 0;
-    while i < n {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if b == b'#'
-            && ((i + 1 < n && bytes[i + 1] == b'[')
-                || (i + 2 < n && bytes[i + 1] == b'!' && bytes[i + 2] == b'['))
+            && (bytes.get(i + 1) == Some(&b'[')
+                || (bytes.get(i + 1) == Some(&b'!') && bytes.get(i + 2) == Some(&b'[')))
         {
             return true;
         }
         if b.is_ascii_alphabetic() || b == b'_' {
             let start = i;
             i += 1;
-            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            while bytes
+                .get(i)
+                .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+            {
                 i += 1;
             }
-            let word = &s[start..i];
+            let word = s.get(start..i).unwrap_or("");
             if matches!(word, "fn" | "struct" | "enum" | "trait" | "impl" | "mod") {
                 return true;
             }
             if let Some(rest) = word.strip_prefix("drill_")
                 && !rest.is_empty()
                 && rest.bytes().all(|c| c.is_ascii_digit())
-                && i + 1 < n
-                && bytes[i] == b':'
-                && bytes[i + 1] == b':'
+                && bytes.get(i..i + 2) == Some(b"::")
             {
                 return true;
             }

@@ -55,8 +55,10 @@ fn token_trees_match_callable_ref(
         if !direct && !aliased {
             continue;
         }
-        let preceded_by_fn =
-            idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+        let preceded_by_fn = idx
+            .checked_sub(1)
+            .and_then(|prev| trees.get(prev))
+            .is_some_and(|tt| matches!(tt, TokenTree::Ident(prev) if prev == "fn"));
         if preceded_by_fn {
             continue;
         }
@@ -64,9 +66,16 @@ fn token_trees_match_callable_ref(
             trees.get(idx + 1),
             Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
         );
-        let preceded_by_path_sep = idx >= 2
-            && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == ':')
-            && matches!(&trees[idx - 2], TokenTree::Punct(p) if p.as_char() == ':');
+        let preceded_by_path_sep = idx
+            .checked_sub(2)
+            .and_then(|start| trees.get(start..idx))
+            .is_some_and(|pair| {
+                matches!(
+                    pair,
+                    [TokenTree::Punct(p1), TokenTree::Punct(p2)]
+                        if p1.as_char() == ':' && p2.as_char() == ':'
+                )
+            });
         if followed_by_parens || preceded_by_path_sep || aliased {
             return true;
         }

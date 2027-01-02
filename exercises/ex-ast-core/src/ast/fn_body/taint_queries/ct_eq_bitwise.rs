@@ -102,10 +102,10 @@ impl CtEqBitwiseFlags {
 }
 
 pub(super) fn block_has_tainted_ct_cmp_bitwise_ops(block: &Block, params: &[&str]) -> bool {
-    if params.len() < 2 {
+    let [first, second, ..] = params else {
         return false;
-    }
-    let mut scopes = DualTaintScopes::new(params[0], params[1]);
+    };
+    let mut scopes = DualTaintScopes::new(first, second);
     let mut const_bools = ConstBoolScope::for_block(block);
     let mut flags = CtEqBitwiseFlags::default();
     scopes.in_scope(|scopes| {

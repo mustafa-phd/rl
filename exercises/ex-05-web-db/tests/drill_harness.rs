@@ -4,6 +4,7 @@
 //! يُترجَم كل تدريب كمكتبة معزولة (`add_lib_drills_with_contracts`, `forbid_unsafe = true`)
 //! ثم يرتبط بسائق خارجي غير قابل للتلاعب يتحقق من السلوك الفعلي وقت التشغيل إلى جانب الثوابت البنيوية.
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod drill_drivers;

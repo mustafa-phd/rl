@@ -119,7 +119,10 @@ pub(super) fn block_is_unsolved_stub(block: &Block, raw_src: &str, line_starts: 
     // Also check raw source span of the block for broken-stub comment markers.
     let start = line_col_to_byte(raw_src, line_starts, block.brace_token.span.open().start());
     let end = line_col_to_byte(raw_src, line_starts, block.brace_token.span.close().end());
-    start < end && end <= raw_src.len() && slice_has_broken_stub_comment(&raw_src[start..end])
+    start < end
+        && raw_src
+            .get(start..end)
+            .is_some_and(slice_has_broken_stub_comment)
 }
 
 struct StubMacroFinder {
@@ -236,31 +239,37 @@ pub(super) fn slice_has_broken_stub_comment(slice: &str) -> bool {
     let len = bytes.len();
     let mut i = 0;
     while i + 1 < len {
-        if bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        if bytes.get(i..i + 2) == Some(b"//") {
             let start = i;
             i += 2;
-            while i < len && bytes[i] != b'\n' {
+            while bytes.get(i).is_some_and(|&c| c != b'\n') {
                 i += 1;
             }
-            if comment_has_broken_stub_phrase(&slice[start..i]) {
+            if slice
+                .get(start..i)
+                .is_some_and(comment_has_broken_stub_phrase)
+            {
                 return true;
             }
-        } else if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
             let start = i;
             i += 2;
             let mut depth = 1usize;
             while i + 1 < len && depth > 0 {
-                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                if bytes.get(i..i + 2) == Some(b"/*") {
                     depth += 1;
                     i += 2;
-                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                } else if bytes.get(i..i + 2) == Some(b"*/") {
                     depth -= 1;
                     i += 2;
                 } else {
                     i += 1;
                 }
             }
-            if comment_has_broken_stub_phrase(&slice[start..i.min(len)]) {
+            if slice
+                .get(start..i.min(len))
+                .is_some_and(comment_has_broken_stub_phrase)
+            {
                 return true;
             }
         } else {
@@ -281,18 +290,18 @@ pub(super) fn comment_has_broken_stub_phrase(comment: &str) -> bool {
 
 pub(super) fn contains_word(haystack: &str, word: &str) -> bool {
     let mut start = 0;
-    while let Some(pos) = haystack[start..].find(word) {
+    while let Some(pos) = haystack.get(start..).and_then(|s| s.find(word)) {
         let abs = start + pos;
         let before_ok = abs == 0
-            || !haystack[..abs]
-                .chars()
-                .next_back()
+            || !haystack
+                .get(..abs)
+                .and_then(|s| s.chars().next_back())
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
         let after = abs + word.len();
         let after_ok = after == haystack.len()
-            || !haystack[after..]
-                .chars()
-                .next()
+            || !haystack
+                .get(after..)
+                .and_then(|s| s.chars().next())
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
         if before_ok && after_ok {
             return true;

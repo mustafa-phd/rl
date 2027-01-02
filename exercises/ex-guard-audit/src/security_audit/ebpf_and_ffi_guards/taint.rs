@@ -21,7 +21,7 @@ fn root_base_ident(mut expr: &Expr) -> Option<&syn::Ident> {
             Expr::Field(ef) => expr = &ef.base,
             Expr::Index(ei) => expr = &ei.expr,
             Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-                return Some(&ep.path.segments[0].ident);
+                return ep.path.segments.first().map(|s| &s.ident);
             }
             _ => return None,
         }
@@ -71,7 +71,7 @@ fn collect_tuple_field_chain(mut expr: &Expr) -> Option<(&syn::Ident, Vec<usize>
                     return None;
                 }
                 indices.reverse();
-                return Some((&ep.path.segments[0].ident, indices));
+                return ep.path.segments.first().map(|s| (&s.ident, indices));
             }
             _ => return None,
         }
@@ -104,7 +104,9 @@ fn assign_tuple_slot(slot: &mut EbpfTaint, path: &[usize], rhs: EbpfTaint, monot
             }
             elems.resize(idx + 1, EbpfTaint::Clean);
         }
-        assign_tuple_slot(&mut elems[idx], rest, rhs, monotonic);
+        if let Some(elem) = elems.get_mut(idx) {
+            assign_tuple_slot(elem, rest, rhs, monotonic);
+        }
     }
 }
 
@@ -116,17 +118,19 @@ fn apply_ebpf_assign_value(
 ) {
     match unwrap_expr_parens_groups(lhs) {
         Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            with_stripped_ident(&ep.path.segments[0].ident, |name| {
-                if monotonic {
-                    if let Some(slot) = tainted.lookup_str_mut(name) {
-                        slot.merge_in_place(rhs_taint);
-                    } else if !rhs_taint.is_clean() {
-                        tainted.bind(name.to_owned(), rhs_taint);
+            if let Some(first) = ep.path.segments.first() {
+                with_stripped_ident(&first.ident, |name| {
+                    if monotonic {
+                        if let Some(slot) = tainted.lookup_str_mut(name) {
+                            slot.merge_in_place(rhs_taint);
+                        } else if !rhs_taint.is_clean() {
+                            tainted.bind(name.to_owned(), rhs_taint);
+                        }
+                    } else {
+                        tainted.update_existing_or_bind(name, rhs_taint);
                     }
-                } else {
-                    tainted.update_existing_or_bind(name, rhs_taint);
-                }
-            });
+                });
+            }
         }
         Expr::Field(_) | Expr::Index(_) => {
             if let Some((root_ident, indices)) = collect_tuple_field_chain(lhs) {
@@ -213,7 +217,10 @@ fn method_call_taint(
     let is_tainted_add = mc.args.len() == 1
         && is_add_like
         && (expr_is_data_tainted_opt(&mc.receiver, tainted, macro_index, monotonic)
-            || expr_is_data_tainted_opt(&mc.args[0], tainted, macro_index, monotonic));
+            || mc
+                .args
+                .first()
+                .is_some_and(|a| expr_is_data_tainted_opt(a, tainted, macro_index, monotonic)));
     if is_data || is_tainted_add {
         EbpfTaint::Tainted
     } else {
@@ -231,8 +238,15 @@ fn call_taint(
     let is_tainted_add = (call_is_add_trait_method(&ec.func)
         || call_is_unchecked_add_op(&ec.func).is_some())
         && ec.args.len() == 2
-        && (expr_is_data_tainted_opt(&ec.args[0], tainted, macro_index, monotonic)
-            || expr_is_data_tainted_opt(&ec.args[1], tainted, macro_index, monotonic));
+        && (ec
+            .args
+            .first()
+            .is_some_and(|a| expr_is_data_tainted_opt(a, tainted, macro_index, monotonic))
+            || ec
+                .args
+                .iter()
+                .nth(1)
+                .is_some_and(|a| expr_is_data_tainted_opt(a, tainted, macro_index, monotonic)));
     if is_ufcs_data || is_tainted_add {
         EbpfTaint::Tainted
     } else {
@@ -280,8 +294,11 @@ fn expr_taint_opt(
         Expr::MethodCall(mc) => method_call_taint(mc, tainted, macro_index, monotonic),
         Expr::Call(ec) => call_taint(ec, tainted, macro_index, monotonic),
         Expr::Cast(ec) => expr_taint_opt(&ec.expr, tainted, macro_index, monotonic),
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => tainted
-            .lookup_ref(&ep.path.segments[0].ident)
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => ep
+            .path
+            .segments
+            .first()
+            .and_then(|s| tainted.lookup_ref(&s.ident))
             .map_or(EbpfTaint::Clean, EbpfTaint::share),
         Expr::Binary(eb) if matches!(eb.op, BinOp::Add(_)) => {
             if expr_is_data_tainted_opt(&eb.left, tainted, macro_index, monotonic)

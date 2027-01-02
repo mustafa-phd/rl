@@ -143,13 +143,13 @@ impl IndexBuilder<'_> {
         macro_depth: usize,
         file_depth: usize,
     ) {
-        if is_include_macro_path(&mac.path, self.alias_tables[alias_idx].renames()) {
+        if let Some(alias_table) = self.alias_tables.get(alias_idx)
+            && is_include_macro_path(&mac.path, alias_table.renames())
+        {
             let line = crate::shared::line_of(mac.path.span());
-            if let Some(rel_path) = eval_const_include_path(
-                mac,
-                self.alias_tables[alias_idx].renames(),
-                self.crate_root.as_deref(),
-            ) {
+            if let Some(rel_path) =
+                eval_const_include_path(mac, alias_table.renames(), self.crate_root.as_deref())
+            {
                 let expanded = self.expand_external_file(
                     &rel_path,
                     false,
@@ -281,10 +281,13 @@ impl IndexBuilder<'_> {
         let (Some(cf_idx), Some(crate_root)) = (cur_file_idx, self.crate_root.as_deref()) else {
             return false;
         };
+        let Some(current_file) = self.files.get(cf_idx) else {
+            return false;
+        };
         let Some(canonical_target) = resolve_contained_external_file(
             rel_path,
             is_path_mod,
-            &self.files[cf_idx],
+            current_file,
             crate_root,
             &self.mod_dir_stack,
         ) else {

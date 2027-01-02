@@ -226,7 +226,7 @@ fn expr_is_unit_increment_of(expr: &Expr, idx_name: &str) -> bool {
             Expr::MethodCall(mc)
                 if mc.args.len() == 1
                     && expr_is_ident(&mc.receiver, idx_name)
-                    && expr_is_int_one(&mc.args[0]) =>
+                    && mc.args.first().is_some_and(expr_is_int_one) =>
             {
                 ex_ast_core::shared::ident_in_raw(&mc.method, &["wrapping_add", "saturating_add"])
             }

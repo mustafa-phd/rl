@@ -205,6 +205,10 @@ impl<const N: usize> FixedStr<N> {
     }
 
     /// يعيد المحتوى كـ `&str` مضمون الصلاحية دون إمكانية الفشل (لأن جميع الكتابات UTF-8 صالحة).
+    #[expect(
+        clippy::expect_used,
+        reason = "FixedStr invariant guarantees valid UTF-8 under #[forbid(unsafe_code)]"
+    )]
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(self.buf.as_bytes())
             .expect("ثابت FixedStr: المخزن يحوي UTF-8 صالحًا دائمًا")

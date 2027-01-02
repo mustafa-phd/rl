@@ -499,17 +499,16 @@ fn scan_from_request_parts_block(
         }
         ReachableEvent::Expr(Expr::Call(ec)) => {
             if let Expr::Path(ep) = unwrap_expr_parens_groups(&ec.func) {
-                let len = ep.path.segments.len();
-                if len >= 2 {
-                    let last_ident = &ep.path.segments[len - 1].ident;
-                    let is_actor = with_stripped_ident(&ep.path.segments[len - 2].ident, |prev| {
+                let mut rev = ep.path.segments.iter().rev();
+                if let (Some(last_seg), Some(prev_seg)) = (rev.next(), rev.next()) {
+                    let last_ident = &last_seg.ident;
+                    let is_actor = with_stripped_ident(&prev_seg.ident, |prev| {
                         prev == "Actor" || alias_resolves_to(prev, "Actor", aliases)
                     });
                     let is_auth_fn = ident_in_raw(last_ident, &["authenticate", "authenticate_at"]);
-                    let is_issuer_ty =
-                        with_stripped_ident(&ep.path.segments[len - 2].ident, |prev| {
-                            prev == "AuthIssuer" || alias_resolves_to(prev, "AuthIssuer", aliases)
-                        });
+                    let is_issuer_ty = with_stripped_ident(&prev_seg.ident, |prev| {
+                        prev == "AuthIssuer" || alias_resolves_to(prev, "AuthIssuer", aliases)
+                    });
                     let is_issuer_verify = with_stripped_ident(last_ident, |m| {
                         matches!(m, "authenticate" | "authenticate_at" | "verify")
                             || m.starts_with("verify_")

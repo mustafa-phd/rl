@@ -330,7 +330,9 @@ pub(super) fn find_expr_referenced_taint_in(
                 if !cfg.preserve_len_taint
                     && expr_call_is_ufcs_slice_len(node)
                     && cfg.direct_len_idents.is_none_or(|ids| {
-                        expr_is_direct_slice_len_receiver(&node.args[0], ids, cfg.source_fields)
+                        node.args.first().is_some_and(|arg0| {
+                            expr_is_direct_slice_len_receiver(arg0, ids, cfg.source_fields)
+                        })
                     })
                 {
                     return WalkAction::SkipChildren;

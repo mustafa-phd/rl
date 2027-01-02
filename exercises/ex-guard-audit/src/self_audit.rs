@@ -186,11 +186,11 @@ pub fn audit_no_duplicate_ast_walkers(
         return Vec::new();
     }
 
-    let (canonical_path, canonical_line) = dispatchers[0];
-    dispatchers
-        .into_iter()
-        .skip(1)
-        .map(|(path, line)| SecurityAuditFinding {
+    let mut iter = dispatchers.into_iter();
+    let Some((canonical_path, canonical_line)) = iter.next() else {
+        return Vec::new();
+    };
+    iter.map(|(path, line)| SecurityAuditFinding {
             audit: "self_audit",
             kind: "duplicate_walk_expr_default",
             line,
@@ -241,11 +241,11 @@ pub fn audit_no_parallel_cfg_shadowing_evaluators(
         return Vec::new();
     }
 
-    let (canonical_path, canonical_line, _) = evaluators[0];
-    evaluators
-        .into_iter()
-        .skip(1)
-        .map(|(path, line, callee)| SecurityAuditFinding {
+    let mut iter = evaluators.into_iter();
+    let Some((canonical_path, canonical_line, _)) = iter.next() else {
+        return Vec::new();
+    };
+    iter.map(|(path, line, callee)| SecurityAuditFinding {
             audit: "self_audit",
             kind: "parallel_cfg_shadowing_evaluator",
             line,
@@ -512,8 +512,8 @@ fn expr_is_bool_false(expr: &Expr) -> bool {
             lit: syn::Lit::Bool(b),
             ..
         }) => !b.value,
-        Expr::Block(eb) if eb.block.stmts.len() == 1 => {
-            matches!(&eb.block.stmts[0], syn::Stmt::Expr(e, None) if expr_is_bool_false(e))
+        Expr::Block(eb) => {
+            matches!(eb.block.stmts.as_slice(), [syn::Stmt::Expr(e, None)] if expr_is_bool_false(e))
         }
         _ => false,
     }
@@ -532,9 +532,10 @@ pub fn audit_no_raw_ident_attr_bypasses(
         let _ = walk_file_prunable(parsed.file(), true, |ev, _| {
             match ev {
                 AstEvent::Expr(Expr::MethodCall(mc))
-                    if ident_eq_raw(&mc.method, "is_ident") && mc.args.len() == 1 =>
+                    if ident_eq_raw(&mc.method, "is_ident")
+                        && mc.args.len() == 1
+                        && let Some(arg) = mc.args.first() =>
                 {
-                    let arg = &mc.args[0];
                     let flagged = expr_str_lit_value(arg).map_or_else(
                         || expr_is_attr_or_meta_path(&mc.receiver) && matches!(arg, Expr::Path(_)),
                         |lit| is_flagged_raw_ident(rel_path, &lit),

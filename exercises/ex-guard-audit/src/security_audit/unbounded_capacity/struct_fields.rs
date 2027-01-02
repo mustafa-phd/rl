@@ -349,7 +349,9 @@ pub(super) fn audit_unbounded_struct_fields(
         .collect();
     drop(cell_bounded);
     for (idx, detail) in flagged {
-        let (name, info) = &mut entries[idx];
+        let Some((name, info)) = entries.get_mut(idx) else {
+            continue;
+        };
         findings.push(SecurityAuditFinding {
             audit: "unbounded_capacity",
             kind: "unbounded_struct_collection",

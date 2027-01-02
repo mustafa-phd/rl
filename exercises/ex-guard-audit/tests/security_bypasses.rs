@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod ast_bypass_regressions {
@@ -14,9 +15,6 @@ mod ast_bypass_regressions {
     pub mod unified_ast_and_clock_guards;
 }
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-
 use ex_guard_audit::{
     AuditContext, CfgTestPolicy, CrateTypestateContext, ParsedSource, audit_anti_golfing,
     audit_app_state_and_order_by, audit_blocking_in_async, audit_ctor_safety,
@@ -24,6 +22,8 @@ use ex_guard_audit::{
     audit_fail_closed_clock, audit_monotonic_counter_arithmetic, audit_safe_raw_ptr_write,
     audit_safe_unsafe_fn_trampoline, audit_token_issuer_secret, audit_typestate,
 };
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 fn run_batch_stdin(request_json: &str) -> String {
     let bin = env!("CARGO_BIN_EXE_ex-guard-audit");

@@ -4,6 +4,7 @@
 //! 2. عقود `DrillContract` تصريحية لمكافحة الاختصارات غير الآمنة في `src/lib.rs` و`src/tokens.rs`
 //!    و`src/milestone.rs` (الثبات الزمني، التصفير المتطاير، حماية فيضان `PAE`، وتدفق الأسرار).
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_09_constant_time::{MAX_TLV_RECORDS, TlvError, fuzz_parse_tlv};

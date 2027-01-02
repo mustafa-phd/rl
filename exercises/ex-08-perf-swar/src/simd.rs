@@ -80,7 +80,9 @@ fn max_slices_i32_neon(a: &[i32], b: &[i32], out: &mut [i32]) {
 /// - على بقية المعماريات: يستخدم المسار القياسي الآمن [`max_slices_i32_scalar`].
 pub fn max_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
-    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
+    let (Some(a), Some(b), Some(out)) = (a.get(..n), b.get(..n), out.get_mut(..n)) else {
+        return;
+    };
 
     #[cfg(target_arch = "x86_64")]
     {

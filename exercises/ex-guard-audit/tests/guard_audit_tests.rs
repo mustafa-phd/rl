@@ -1,5 +1,5 @@
 //! الاختبارات الذاتية الشاملة لحزمة `ex-guard-audit` (`harness = false`).
-
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 use ex_ast_core::ParsedSource;

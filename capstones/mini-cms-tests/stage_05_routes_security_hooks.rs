@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 5 Tests: End-to-end HTTP router tests covering public vs admin separation,
 //! Argon2id login + timing-oracle guard, typestate CSRF/RBAC extractors, IDOR,

@@ -358,7 +358,8 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
             && (self.expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                 || (self.require_buf_bound_loop
                     && expr_references_buf_or_len(&mc.receiver, env.taint, env.aux)))
-            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+            && let Some(arg0) = mc.args.first()
+            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg0)
         {
             if walk_expr(self, env, &mc.receiver) {
                 return true;
@@ -376,12 +377,13 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
         if mc.method == "try_fold"
             && mc.args.len() == 2
             && !expr_is_statically_empty_range(&mc.receiver)
-            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[1])
+            && let (Some(init_arg), Some(closure_arg)) = (mc.args.first(), mc.args.iter().nth(1))
+            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(closure_arg)
         {
-            if walk_expr(self, env, &mc.receiver) || walk_expr(self, env, &mc.args[0]) {
+            if walk_expr(self, env, &mc.receiver) || walk_expr(self, env, init_arg) {
                 return true;
             }
-            let init_taint = self.classify_taint_in(&mc.args[0], env.taint, env.const_bools);
+            let init_taint = self.classify_taint_in(init_arg, env.taint, env.const_bools);
             let item_taint = self.classify_taint_in(&mc.receiver, env.taint, env.const_bools);
             return env.with_child_scope(env.loop_depth + 1, |closure_env| {
                 for (pat, taint) in closure.inputs.iter().zip([init_taint, item_taint]) {
@@ -400,7 +402,8 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 &mc.method.to_string(),
                 0,
             )
-            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+            && let Some(arg0) = mc.args.first()
+            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg0)
         {
             if walk_expr(self, env, &mc.receiver) {
                 return true;

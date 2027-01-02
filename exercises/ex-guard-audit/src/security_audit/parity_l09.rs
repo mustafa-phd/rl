@@ -1,7 +1,6 @@
 //! Level 9 VM, AEAD, hybrid KEM, VerifiedProgram, and snippet-taint AST passes.
 
-use std::collections::{BTreeSet, HashMap};
-
+use super::FindingSink;
 use ex_ast_core::ast::walker::WalkAction;
 use ex_ast_core::ast::{
     ReachableEvent, collect_pat_idents, expr_is_statically_empty_range, walk_reachable_block,
@@ -12,24 +11,23 @@ use ex_ast_core::shared::{
     last_type_ident, path_last_ident, type_mentions_ident, unwrap_closure_expr,
     unwrap_expr_ref_paren, with_stripped_ident,
 };
+use std::collections::{BTreeSet, HashMap};
 use syn::{
     BinOp, Expr, FnArg, GenericArgument, Item, Pat, Path, PathArguments, ReturnType, Stmt, Type,
     UnOp, Visibility,
 };
-
-use super::FindingSink;
-
 const STD_PFX: &str = "std core alloc Self self super crate Option Result Vec String Box Arc Rc \
     Cell RefCell Duration Instant ErrorKind Ordering IpAddr Ipv4Addr Ipv6Addr SocketAddr \
     TcpListener TcpStream UdpSocket Path PathBuf HashMap HashSet BTreeMap BTreeSet VecDeque Cow \
     Pin PhantomData u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char str";
-
 fn path_eq(p: &Path, t: &str) -> bool {
     path_last_ident(p).is_some_and(|id| ident_eq_raw(id, t))
 }
 
 fn single_id(ep: &syn::ExprPath) -> Option<&syn::Ident> {
-    (ep.qself.is_none() && ep.path.segments.len() == 1).then(|| &ep.path.segments[0].ident)
+    (ep.qself.is_none() && ep.path.segments.len() == 1)
+        .then(|| ep.path.segments.first().map(|s| &s.ident))
+        .flatten()
 }
 
 fn any_expr(expr: &Expr, mut pred: impl FnMut(&Expr) -> bool) -> bool {
@@ -368,8 +366,8 @@ fn collect_refs(expr: &Expr, refs: &mut BTreeSet<String>) -> bool {
     let mut ext = false;
     walk_reachable_expr(expr, 0, |ev, _| {
         if let ReachableEvent::Expr(Expr::Path(ep)) = ev {
-            let s0 = &ep.path.segments[0];
             if ep.path.segments.len() >= 2
+                && let Some(s0) = ep.path.segments.first()
                 && ep.qself.is_none()
                 && matches!(s0.arguments, PathArguments::None)
                 && with_stripped_ident(&s0.ident, |p| !STD_PFX.split(' ').any(|s| s == p))
@@ -546,10 +544,10 @@ fn check_snippet_local_taint(item_fn: &syn::ItemFn, sink: &mut FindingSink<'_>) 
         if ext || all.iter().any(|i| real.contains(*i)) {
             continue;
         }
-        let Some(hn) = all.iter().copied().find(|i| hs.contains_key(*i)) else {
+        let Some((hn, (kind, _, hr))) = all.iter().copied().find_map(|i| hs.get(i).map(|v| (i, v)))
+        else {
             continue;
         };
-        let (kind, _, hr) = &hs[hn];
         all.extend(hr.iter().map(String::as_str));
         let toks = all.into_iter().collect::<Vec<_>>().join(",");
         sink.push(k, ln, fn_name.as_str(), format!("{kind}:{hn}|{toks}"));
@@ -576,15 +574,15 @@ pub(super) fn check_token_primitives_passthrough(
         sink.push("l09_vp_direct_ctor", line, fn_name.as_str(), "direct");
     }
     check_snippet_local_taint(item_fn, sink);
-
     let [Stmt::Expr(Expr::Call(call), None)] = item_fn.block.stmts.as_slice() else {
         return;
     };
     let Expr::Path(ep) = &*call.func else { return };
-    if ep.path.segments.len() != 2
-        || !ident_eq_raw(&ep.path.segments[0].ident, "token_primitives")
-        || item_fn.sig.inputs.len() != call.args.len()
-    {
+    let mut segs = ep.path.segments.iter();
+    let (Some(s0), Some(s1), None) = (segs.next(), segs.next(), segs.next()) else {
+        return;
+    };
+    if !ident_eq_raw(&s0.ident, "token_primitives") || item_fn.sig.inputs.len() != call.args.len() {
         return;
     }
     let same = item_fn.sig.inputs.iter().zip(&call.args).all(|(a, b)| {
@@ -592,7 +590,11 @@ pub(super) fn check_token_primitives_passthrough(
         matches!(&*pt.pat, Pat::Ident(pi) if single_id(p).is_some_and(|i| with_stripped_ident(&pi.ident, |x| ident_eq_raw(i, x))))
     });
     if same {
-        let t = ident_to_owned_stripped(&ep.path.segments[1].ident);
-        sink.push("token_primitives_passthrough", line, fn_name, t);
+        sink.push(
+            "token_primitives_passthrough",
+            line,
+            fn_name,
+            ident_to_owned_stripped(&s1.ident),
+        );
     }
 }

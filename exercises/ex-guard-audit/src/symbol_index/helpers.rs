@@ -37,14 +37,12 @@ pub(super) fn format_visibility(vis: &Visibility) -> String {
 pub(super) fn normalize_tokens(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let chars: Vec<char> = raw.chars().collect();
-    let n = chars.len();
     let mut i = 0;
-    while i < n {
-        let ch = chars[i];
+    while let Some(&ch) = chars.get(i) {
         if ch.is_whitespace() {
             let prev = out.chars().next_back();
             let mut j = i;
-            while j < n && chars[j].is_whitespace() {
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                 j += 1;
             }
             let next = chars.get(j).copied();

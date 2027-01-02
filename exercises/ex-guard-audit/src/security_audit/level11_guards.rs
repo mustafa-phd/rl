@@ -32,9 +32,11 @@ pub(super) use ex_ast_core::shared::{line_of, unwrap_expr};
 
 pub(super) fn expr_simple_ident(expr: &Expr) -> Option<String> {
     match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => {
-            Some(ident_to_owned_stripped(&ep.path.segments[0].ident))
-        }
+        Expr::Path(ep) if ep.qself.is_none() && ep.path.segments.len() == 1 => ep
+            .path
+            .segments
+            .first()
+            .map(|s| ident_to_owned_stripped(&s.ident)),
         _ => None,
     }
 }
@@ -241,12 +243,12 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
             let Expr::Path(ep) = unwrap_expr(&call.func) else {
                 return false;
             };
-            let n = ep.path.segments.len();
-            if n < 2 {
+            let mut rev = ep.path.segments.iter().rev();
+            let (Some(m_seg), Some(ty_seg)) = (rev.next(), rev.next()) else {
                 return false;
-            }
-            let ty = &ep.path.segments[n - 2].ident;
-            let m = &ep.path.segments[n - 1].ident;
+            };
+            let ty = &ty_seg.ident;
+            let m = &m_seg.ident;
             if ((ident_eq_raw(ty, "Vec") && ident_in_raw(m, &["new", "default"]))
                 || (ident_eq_raw(ty, "Default") && ident_eq_raw(m, "default")))
                 && call.args.is_empty()
@@ -255,11 +257,16 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
             } else if ident_eq_raw(ty, "Vec")
                 && ident_eq_raw(m, "with_capacity")
                 && call.args.len() == 1
+                && let Some(arg0) = call.args.first()
             {
-                matches!(unwrap_expr(&call.args[0]), Expr::Lit(el)
+                matches!(unwrap_expr(arg0), Expr::Lit(el)
                     if matches!(&el.lit, Lit::Int(li) if li.base10_parse::<u128>().ok() == Some(0)))
-            } else if ident_eq_raw(ty, "Vec") && ident_eq_raw(m, "from") && call.args.len() == 1 {
-                is_empty_slice_lit(&call.args[0])
+            } else if ident_eq_raw(ty, "Vec")
+                && ident_eq_raw(m, "from")
+                && call.args.len() == 1
+                && let Some(arg0) = call.args.first()
+            {
+                is_empty_slice_lit(arg0)
             } else {
                 false
             }
@@ -268,8 +275,7 @@ fn is_empty_buf_expr(expr: &Expr, empty_locals: &HashSet<String>) -> bool {
             is_empty_slice_lit(&mc.receiver)
         }
         Expr::Block(eb) => {
-            eb.block.stmts.len() == 1
-                && matches!(&eb.block.stmts[0], Stmt::Expr(e, None) if is_empty_buf_expr(e, empty_locals))
+            matches!(eb.block.stmts.as_slice(), [Stmt::Expr(e, None)] if is_empty_buf_expr(e, empty_locals))
         }
         _ => false,
     }
@@ -334,7 +340,10 @@ fn expr_contains_empty_ok(expr: &Expr, empty_locals: &HashSet<String>) -> Option
             AstEvent::Expr(Expr::Call(call)) => {
                 if call.args.len() == 1
                     && expr_last_ident(&call.func).as_deref() == Some("Ok")
-                    && is_empty_buf_expr(&call.args[0], empty_locals)
+                    && call
+                        .args
+                        .first()
+                        .is_some_and(|a| is_empty_buf_expr(a, empty_locals))
                 {
                     hit = Some(line_of(call.span()));
                 }

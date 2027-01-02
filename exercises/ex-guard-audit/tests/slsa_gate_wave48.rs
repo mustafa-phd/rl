@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 //! Integration tests for Wave 48 generalized AST anti-regression guards in `audit_level11_slsa_gate`:

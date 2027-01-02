@@ -112,9 +112,12 @@ fn classify_type_inner(
                 let Some(seg) = tp.path.segments.last() else {
                     return ReceiverKind::Unknown;
                 };
-                let is_explicit_std = tp.qself.is_none()
-                    && tp.path.segments.len() >= 2
-                    && ident_in_raw(&tp.path.segments[0].ident, &["core", "std", "alloc"]);
+                let is_explicit_std =
+                    tp.qself.is_none()
+                        && tp.path.segments.len() >= 2
+                        && tp.path.segments.first().is_some_and(|first| {
+                            ident_in_raw(&first.ident, &["core", "std", "alloc"])
+                        });
                 return with_stripped_ident(&seg.ident, |name| {
                     if !is_explicit_std && tp.qself.is_none() {
                         if tp.path.segments.len() == 1

@@ -39,9 +39,8 @@ pub(super) fn collect_zst_structs(parsed: &ParsedSource) -> HashSet<String> {
                 Fields::Unnamed(u) => {
                     u.unnamed.is_empty()
                         || (u.unnamed.len() == 1
-                            && matches!(
-                                &u.unnamed[0].ty,
-                                Type::Tuple(t) if t.elems.is_empty()
+                            && u.unnamed.first().is_some_and(
+                                |f| matches!(&f.ty, Type::Tuple(t) if t.elems.is_empty()),
                             ))
                 }
             };
@@ -215,19 +214,15 @@ pub(super) fn extract_trait_bound_summaries(
         if let TypeParamBound::Trait(tb) = b
             && let Some(last) = tb.path.segments.last()
         {
-            let len = tb.path.segments.len();
-            let direct_mod = if len >= 2 {
-                let mod_ident = &tb.path.segments[len - 2].ident;
-                if mod_ident == "sealed" {
+            let direct_mod = tb.path.segments.iter().rev().nth(1).and_then(|s| {
+                if s.ident == "sealed" {
                     Some("sealed")
-                } else if mod_ident == "private" {
+                } else if s.ident == "private" {
                     Some("private")
                 } else {
                     None
                 }
-            } else {
-                None
-            };
+            });
             let last_ident = ex_ast_core::shared::ident_to_owned(&last.ident);
             let alias_targets = if aliases.contains_key(&last_ident) {
                 ex_ast_core::ast::collect_alias_candidates(&last_ident, aliases)

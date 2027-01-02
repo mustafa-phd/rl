@@ -231,11 +231,13 @@ fn build_etag_header(content_id: &str, version: i64) -> Result<HeaderValue, CmsE
 
 fn build_location_header(prefix: &str, slug: &str) -> Result<HeaderValue, CmsError> {
     let total_len = prefix.len().saturating_add(slug.len());
-    let header = if total_len <= LOCATION_STACK_CAPACITY {
-        let mut buf = [0u8; LOCATION_STACK_CAPACITY];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        buf[prefix.len()..total_len].copy_from_slice(slug.as_bytes());
-        HeaderValue::from_bytes(&buf[..total_len])
+    let mut buf = [0u8; LOCATION_STACK_CAPACITY];
+    let header = if let Some(target) = buf.get_mut(..total_len)
+        && let Some((prefix_buf, slug_buf)) = target.split_at_mut_checked(prefix.len())
+    {
+        prefix_buf.copy_from_slice(prefix.as_bytes());
+        slug_buf.copy_from_slice(slug.as_bytes());
+        HeaderValue::from_bytes(target)
     } else {
         let mut owned = String::with_capacity(total_len);
         owned.push_str(prefix);

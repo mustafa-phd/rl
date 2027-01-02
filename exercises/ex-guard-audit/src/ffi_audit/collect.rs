@@ -91,9 +91,10 @@ impl<'a> FileFfiContext<'a> {
 
     fn record_mod_shadow(&mut self, current_mod: ModId, ident: &syn::Ident) -> String {
         let mn = ident_to_owned_stripped(ident);
-        let node = &mut self.mods[current_mod];
-        node.shadowed_panic |= mn == "panic";
-        node.shadowed_std |= mn == "std";
+        if let Some(node) = self.mods.get_mut(current_mod) {
+            node.shadowed_panic |= mn == "panic";
+            node.shadowed_std |= mn == "std";
+        }
         mn
     }
 
@@ -105,7 +106,9 @@ impl<'a> FileFfiContext<'a> {
             }
             Item::Fn(f) => {
                 if ident_eq_raw(&f.sig.ident, "catch_unwind") {
-                    self.mods[current_mod].shadowed_catch_unwind = true;
+                    if let Some(node) = self.mods.get_mut(current_mod) {
+                        node.shadowed_catch_unwind = true;
+                    }
                 } else {
                     let mut ls = LexicalShadowScope::new();
                     ls.push_sig_params(&f.sig);
@@ -123,22 +126,27 @@ impl<'a> FileFfiContext<'a> {
                         shadow,
                         &mut ls,
                         &mut type_env,
-                    ) {
-                        self.mods[current_mod]
-                            .local_infallible_fns
+                    ) && let Some(node) = self.mods.get_mut(current_mod)
+                    {
+                        node.local_infallible_fns
                             .insert(ident_to_owned_stripped(&f.sig.ident));
                     }
                 }
             }
             Item::Const(c) if ident_eq_raw(&c.ident, "catch_unwind") => {
-                self.mods[current_mod].shadowed_catch_unwind = true;
+                if let Some(node) = self.mods.get_mut(current_mod) {
+                    node.shadowed_catch_unwind = true;
+                }
             }
             Item::Static(s) if ident_eq_raw(&s.ident, "catch_unwind") => {
-                self.mods[current_mod].shadowed_catch_unwind = true;
+                if let Some(node) = self.mods.get_mut(current_mod) {
+                    node.shadowed_catch_unwind = true;
+                }
             }
             Item::ExternCrate(ec) => {
-                if let Some((_, alias)) = &ec.rename {
-                    let node = &mut self.mods[current_mod];
+                if let Some((_, alias)) = &ec.rename
+                    && let Some(node) = self.mods.get_mut(current_mod)
+                {
                     node.shadowed_panic |= ident_eq_raw(alias, "panic");
                     if ident_eq_raw(alias, "std") {
                         node.shadowed_std = true;
@@ -147,10 +155,11 @@ impl<'a> FileFfiContext<'a> {
                 }
             }
             Item::Use(u) => {
-                let node = &mut self.mods[current_mod];
-                node.shadowed_catch_unwind |= use_tree_shadows_catch_unwind(&u.tree);
-                node.shadowed_panic |= use_tree_shadows_panic(&u.tree);
-                node.shadowed_std |= use_tree_shadows_std(&u.tree);
+                if let Some(node) = self.mods.get_mut(current_mod) {
+                    node.shadowed_catch_unwind |= use_tree_shadows_catch_unwind(&u.tree);
+                    node.shadowed_panic |= use_tree_shadows_panic(&u.tree);
+                    node.shadowed_std |= use_tree_shadows_std(&u.tree);
+                }
             }
             _ => {}
         }

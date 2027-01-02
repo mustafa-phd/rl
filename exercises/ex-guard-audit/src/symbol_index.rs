@@ -28,8 +28,7 @@ pub fn extract_symbol_index(parsed: &ParsedSource, line_offset: usize) -> Symbol
     };
 
     if line_offset > 0
-        && file.items.len() == 1
-        && let Item::Fn(wrapper) = &file.items[0]
+        && let [Item::Fn(wrapper)] = file.items.as_slice()
         && wrapper.sig.ident == "__ex_guard_audit_snippet"
     {
         for stmt in &wrapper.block.stmts {

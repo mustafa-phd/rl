@@ -110,13 +110,11 @@ fn numeric_lit_le(min: NumericLit, max: NumericLit) -> bool {
 }
 
 fn clamp_call_is_infallible(mc: &syn::ExprMethodCall) -> bool {
-    if mc.args.len() != 2 {
+    let mut args = mc.args.iter();
+    let (Some(a0), Some(a1), None) = (args.next(), args.next(), args.next()) else {
         return false;
-    }
-    let (Some(min), Some(max)) = (
-        parse_numeric_lit(&mc.args[0]),
-        parse_numeric_lit(&mc.args[1]),
-    ) else {
+    };
+    let (Some(min), Some(max)) = (parse_numeric_lit(a0), parse_numeric_lit(a1)) else {
         return false;
     };
     numeric_lit_le(min, max)

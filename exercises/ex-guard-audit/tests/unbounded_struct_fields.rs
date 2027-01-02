@@ -1,3 +1,4 @@
+#![cfg(test)]
 use ex_guard_audit::{AuditContext, ParsedSource, audit_unbounded_capacity};
 
 #[test]

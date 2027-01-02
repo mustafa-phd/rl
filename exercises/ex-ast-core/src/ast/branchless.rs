@@ -342,12 +342,20 @@ fn is_branchless_select_call(call: &syn::ExprCall, source: Option<&ParsedSource>
             seg_refs.len() == 1
         } else {
             qself.position == seg_refs.len() - 1
-                && is_allowed_bitwise_trait_path(&seg_refs[..qself.position], source)
+                && seg_refs
+                    .get(..qself.position)
+                    .is_some_and(|prefix| is_allowed_bitwise_trait_path(prefix, source))
         }
-    } else if seg_refs.len() == 2 && PRIMITIVE_INT_IDENTS.contains(&seg_refs[0]) {
+    } else if seg_refs.len() == 2
+        && seg_refs
+            .first()
+            .is_some_and(|first| PRIMITIVE_INT_IDENTS.contains(first))
+    {
         true
     } else if seg_refs.len() >= 2 {
-        is_allowed_bitwise_trait_path(&seg_refs[..seg_refs.len() - 1], source)
+        seg_refs
+            .get(..seg_refs.len() - 1)
+            .is_some_and(|prefix| is_allowed_bitwise_trait_path(prefix, source))
     } else {
         false
     };

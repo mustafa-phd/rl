@@ -91,8 +91,12 @@ fn collect_mutated_event(ev: AstEvent<'_>, out: &mut HashSet<String>) -> WalkAct
                 let proc_macro2::TokenTree::Ident(id) = tt else {
                     continue;
                 };
-                let preceded_by_mut = idx > 0
-                    && matches!(&trees[idx - 1], proc_macro2::TokenTree::Ident(prev) if prev == "mut");
+                let preceded_by_mut = idx
+                    .checked_sub(1)
+                    .and_then(|prev| trees.get(prev))
+                    .is_some_and(
+                        |tt| matches!(tt, proc_macro2::TokenTree::Ident(prev) if prev == "mut"),
+                    );
                 let followed_by_single_eq = matches!(
                     trees.get(idx + 1),
                     Some(proc_macro2::TokenTree::Punct(p))

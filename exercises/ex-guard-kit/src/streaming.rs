@@ -294,7 +294,9 @@ impl StreamingBudgetReader {
             StreamSource::Slice { data, pos } => {
                 if *pos < data.len() {
                     let end = (*pos + self.chunk_limit).min(data.len());
-                    self.buf.extend_from_slice(&data[*pos..end]);
+                    if let Some(chunk) = data.get(*pos..end) {
+                        self.buf.extend_from_slice(chunk);
+                    }
                     *pos = end;
                 }
             }
@@ -329,12 +331,14 @@ impl Read for StreamingBudgetReader {
             return Ok(0);
         }
         self.refill_internal()?;
-        let available = &self.buf[self.buf_pos..];
+        let available = self.buf.get(self.buf_pos..).unwrap_or(&[]);
         if available.is_empty() {
             return Ok(0);
         }
         let n = available.len().min(out.len()).min(self.chunk_limit);
-        out[..n].copy_from_slice(&available[..n]);
+        if let (Some(dst), Some(src)) = (out.get_mut(..n), available.get(..n)) {
+            dst.copy_from_slice(src);
+        }
         self.buf_pos += n;
         self.record_bytes_consumed(n)?;
         Ok(n)
@@ -369,9 +373,9 @@ impl BufRead for StreamingBudgetReader {
             )));
         }
         self.refill_internal()?;
-        let remaining = &self.buf[self.buf_pos..];
+        let remaining = self.buf.get(self.buf_pos..).unwrap_or(&[]);
         let cap = remaining.len().min(self.chunk_limit);
-        Ok(&remaining[..cap])
+        Ok(remaining.get(..cap).unwrap_or(remaining))
     }
 
     fn consume(&mut self, amt: usize) {

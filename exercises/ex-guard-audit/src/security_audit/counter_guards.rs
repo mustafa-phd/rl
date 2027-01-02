@@ -69,7 +69,9 @@ fn is_wrapping_ctor_call(ec: &syn::ExprCall) -> Option<&Expr> {
         return None;
     };
     let last = ep.path.segments.last()?;
-    ident_eq_raw(&last.ident, "Wrapping").then(|| &ec.args[0])
+    ident_eq_raw(&last.ident, "Wrapping")
+        .then(|| ec.args.first())
+        .flatten()
 }
 
 impl CounterGuardWalker<'_, '_> {

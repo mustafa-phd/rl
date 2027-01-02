@@ -95,12 +95,13 @@ impl LockFreeRingQueue {
     ///
     /// يعيد `Ok(())` عند نجاح الإدراج، أو `Err(value)` إذا كان الطابور ممتلئًا.
     pub fn try_push(&self, _value: usize) -> Result<(), usize> {
-        let _ = (
-            &self.slots,
-            &self.enqueue_pos,
-            self.slots[0].sequence.load(Ordering::Relaxed),
-            self.slots[0].value.load(Ordering::Relaxed),
-        );
+        if let Some(first) = self.slots.first() {
+            let _ = (
+                first.sequence.load(Ordering::Relaxed),
+                first.value.load(Ordering::Relaxed),
+            );
+        }
+        let _ = &self.enqueue_pos;
         todo!("نفّذ الإدراج الخالي من الأقفال عبر compare_exchange_weak وترتيب Acquire/Release")
     }
 

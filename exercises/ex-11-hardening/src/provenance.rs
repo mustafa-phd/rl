@@ -31,9 +31,11 @@ impl DecimalStackBuf {
     fn from_usize(mut remaining: usize) -> Self {
         let mut digits = [0u8; 20];
         let mut cursor = digits.len();
-        loop {
-            cursor -= 1;
-            digits[cursor] = b'0' + (remaining % 10) as u8;
+        while let Some(next_cursor) = cursor.checked_sub(1) {
+            cursor = next_cursor;
+            if let Some(slot) = digits.get_mut(cursor) {
+                *slot = b'0' + (remaining % 10) as u8;
+            }
             remaining /= 10;
             if remaining == 0 {
                 break;
@@ -46,7 +48,7 @@ impl DecimalStackBuf {
     }
 
     fn as_bytes(&self) -> &[u8] {
-        &self.digits[self.offset..]
+        self.digits.get(self.offset..).unwrap_or_default()
     }
 }
 

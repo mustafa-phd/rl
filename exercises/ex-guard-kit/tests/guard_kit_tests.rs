@@ -8,6 +8,7 @@
 //! - `contracts_and_drills`: `DrillSuite` و`DrillContract` وتدقيق الإغلاق وواجهة `ex-guard-audit`
 //! - `hygiene`: قيود النظافة البنيوية (حد الأسطر، عدد `Visit`، منع الاستنساخات الساخنة)
 
+#![cfg(test)]
 #![forbid(unsafe_code)]
 
 mod guard_kit;

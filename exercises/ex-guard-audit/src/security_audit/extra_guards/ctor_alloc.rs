@@ -106,9 +106,12 @@ fn extract_range_end_param<'a>(
             .as_deref()
             .and_then(|end| find_unclamped_param(end, params, bounded)),
         Expr::MethodCall(mc) => {
-            if ident_eq_raw(&mc.method, "take") && mc.args.len() == 1 {
-                return (!expr_is_clamped(&mc.args[0]))
-                    .then(|| find_unclamped_param(&mc.args[0], params, bounded))
+            if ident_eq_raw(&mc.method, "take")
+                && mc.args.len() == 1
+                && let Some(arg0) = mc.args.first()
+            {
+                return (!expr_is_clamped(arg0))
+                    .then(|| find_unclamped_param(arg0, params, bounded))
                     .flatten();
             }
             if ident_in_raw(
@@ -168,16 +171,20 @@ impl CtorAllocScanner<'_> {
         let Some(ctor_name) = ctor_name else {
             return;
         };
-        let coll_ident = if ep.path.segments.len() >= 2 {
-            Some(&ep.path.segments[ep.path.segments.len() - 2].ident)
-        } else {
-            ep.qself.as_ref().and_then(|q| last_type_ident(&q.ty))
-        };
+        let coll_ident = ep
+            .path
+            .segments
+            .iter()
+            .rev()
+            .nth(1)
+            .map(|s| &s.ident)
+            .or_else(|| ep.qself.as_ref().and_then(|q| last_type_ident(&q.ty)));
         let Some(coll_ident) = coll_ident else {
             return;
         };
         if ident_in_raw(coll_ident, ALLOC_COLLECTIONS)
-            && let Some(param) = find_unclamped_param(&ec.args[0], self.params, &self.bounded)
+            && let Some(arg0) = ec.args.first()
+            && let Some(param) = find_unclamped_param(arg0, self.params, &self.bounded)
         {
             let detail = with_stripped_ident(coll_ident, |coll| {
                 with_stripped_ident(param, |param_name| {

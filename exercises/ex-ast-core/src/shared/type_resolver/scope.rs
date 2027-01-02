@@ -87,7 +87,10 @@ impl ModArena {
     /// يسجّل وحدة فرعية تحت `parent` ويعيد معرّفها (مع إزالة بادئة `r#`).
     pub fn intern_child(&mut self, parent: ModId, name: String) -> ModId {
         let clean = strip_raw_ident_str(&name);
-        if let Some(&existing) = self.nodes[parent.0 as usize].children.get(clean) {
+        let Some(parent_node) = self.nodes.get(parent.0 as usize) else {
+            return ModId::ROOT;
+        };
+        if let Some(&existing) = parent_node.children.get(clean) {
             return existing;
         }
         let owned_name = if clean.len() == name.len() {
@@ -95,7 +98,7 @@ impl ModArena {
         } else {
             clean.to_owned()
         };
-        let parent_path = &self.nodes[parent.0 as usize].path;
+        let parent_path = &parent_node.path;
         let mut child_path = Vec::with_capacity(parent_path.len() + 1);
         for seg in parent_path {
             child_path.push(seg.to_owned());
@@ -107,9 +110,9 @@ impl ModArena {
             path: child_path,
             children: HashMap::new(),
         });
-        self.nodes[parent.0 as usize]
-            .children
-            .insert(owned_name, child_id);
+        if let Some(parent_mut) = self.nodes.get_mut(parent.0 as usize) {
+            parent_mut.children.insert(owned_name, child_id);
+        }
         child_id
     }
 
@@ -147,7 +150,11 @@ impl ModArena {
             return None;
         }
         let prefix_len = path.segments.len() - 1;
-        let starts_at_crate = prefix_len > 0 && path.segments[0].ident == "crate";
+        let starts_at_crate = prefix_len > 0
+            && path
+                .segments
+                .first()
+                .is_some_and(|seg| seg.ident == "crate");
         let mut cur = ModId::ROOT;
         let mut extra_depth = 0usize;
         if !starts_at_crate {
@@ -360,13 +367,19 @@ impl<'a> AliasScope<'a> {
         if seg_count == 0 {
             return None;
         }
-        with_stripped_ident(&tp.path.segments[seg_count - 1].ident, |last| {
+        let last_seg = tp.path.segments.last()?;
+        with_stripped_ident(&last_seg.ident, |last| {
             if seg_count == 1 {
                 return self.lookup_unqualified(mod_path, last);
             }
 
             let prefix_len = seg_count - 1;
-            let mut resolved: Vec<Cow<'_, str>> = if tp.path.segments[0].ident == "crate" {
+            let mut resolved: Vec<Cow<'_, str>> = if tp
+                .path
+                .segments
+                .first()
+                .is_some_and(|seg| seg.ident == "crate")
+            {
                 Vec::with_capacity(prefix_len)
             } else {
                 mod_path

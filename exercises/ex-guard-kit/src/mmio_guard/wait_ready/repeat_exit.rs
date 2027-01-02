@@ -52,7 +52,7 @@ pub(super) fn repeat_with_consuming_exit_kind(
         IterExitKind::Bool(b) => {
             if let Some(cl) = iter_cl
                 && cl.inputs.len() == 1
-                && let syn::Pat::Ident(pi) = &cl.inputs[0]
+                && let Some(syn::Pat::Ident(pi)) = cl.inputs.first()
             {
                 let param = ident_name(&pi.ident);
                 if expr_is_ident_path(&cl.body, &param) {
@@ -77,7 +77,7 @@ pub(super) fn repeat_with_consuming_exit_kind(
         IterExitKind::TryBreak => {
             if let Some(cl) = iter_cl
                 && cl.inputs.len() == 1
-                && let syn::Pat::Ident(pi) = &cl.inputs[0]
+                && let Some(syn::Pat::Ident(pi)) = cl.inputs.first()
                 && expr_is_ident_path(&cl.body, &ident_name(&pi.ident))
             {
                 return IterExitKind::TryBreak;

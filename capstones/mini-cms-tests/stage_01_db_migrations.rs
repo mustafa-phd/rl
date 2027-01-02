@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg(test)]
 
 //! Stage 1 Tests: `libsql` async store, idempotent SQL migrations, WAL reader pool,
 //! append-only revisions, optimistic locking (`version` / `ETag`), `slug_redirects`,

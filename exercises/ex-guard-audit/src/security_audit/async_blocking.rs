@@ -160,13 +160,10 @@ const STD_FS_GLOB_SYMBOLS: &[&str] = &[
 ];
 
 fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut AsyncBlockingScope) {
-    let is_tokio_root = full_path.len() == 1 && full_path[0] == "tokio";
-    let is_tokio_task = full_path.len() == 2 && full_path[0] == "tokio" && full_path[1] == "task";
-    let is_tokio_spawn_blocking = (full_path.len() == 3
-        && full_path[0] == "tokio"
-        && full_path[1] == "task"
-        && full_path[2] == "spawn_blocking")
-        || (full_path.len() == 2 && full_path[0] == "tokio" && full_path[1] == "spawn_blocking");
+    let is_tokio_root = matches!(full_path, [a] if a == "tokio");
+    let is_tokio_task = matches!(full_path, [a, b] if a == "tokio" && b == "task");
+    let is_tokio_spawn_blocking = matches!(full_path, [a, b, c] if a == "tokio" && b == "task" && c == "spawn_blocking")
+        || matches!(full_path, [a, b] if a == "tokio" && b == "spawn_blocking");
 
     let mut flags = out.bindings.lookup_str(alias).unwrap_or_default();
     let mut changed = false;
@@ -192,45 +189,43 @@ fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut Async
         changed = true;
     }
 
-    if full_path.len() == 2 {
-        if full_path[0] == "std" {
-            match full_path[1].as_str() {
-                "fs" => {
-                    flags.mod_target = Some(BlockingModTarget::StdFs);
-                    changed = true;
-                }
-                "thread" => {
-                    flags.mod_target = Some(BlockingModTarget::StdThread);
-                    changed = true;
-                }
-                "net" => {
-                    flags.mod_target = Some(BlockingModTarget::StdNet);
-                    changed = true;
-                }
-                _ => {}
+    match full_path {
+        [p0, p1] if p0 == "std" => match p1.as_str() {
+            "fs" => {
+                flags.mod_target = Some(BlockingModTarget::StdFs);
+                changed = true;
             }
-        } else if full_path[0] == "tokio"
-            && matches!(full_path[1].as_str(), "fs" | "net" | "time" | "task")
-        {
+            "thread" => {
+                flags.mod_target = Some(BlockingModTarget::StdThread);
+                changed = true;
+            }
+            "net" => {
+                flags.mod_target = Some(BlockingModTarget::StdNet);
+                changed = true;
+            }
+            _ => {}
+        },
+        [p0, p1] if p0 == "tokio" && matches!(p1.as_str(), "fs" | "net" | "time" | "task") => {
             flags.mod_target = Some(BlockingModTarget::NonBlocking);
             changed = true;
         }
-    } else if full_path.len() == 3 {
-        if full_path[0] == "std" {
-            if full_path[1] == "fs" {
+        [p0, p1, p2] if p0 == "std" => {
+            if p1 == "fs" {
                 flags.leaf_target = Some(BlockingLeafTarget::StdFs);
                 changed = true;
-            } else if full_path[1] == "thread" && full_path[2] == "sleep" {
+            } else if p1 == "thread" && p2 == "sleep" {
                 flags.leaf_target = Some(BlockingLeafTarget::StdThreadSleep);
                 changed = true;
-            } else if full_path[1] == "net" && full_path[2].starts_with("Tcp") {
+            } else if p1 == "net" && p2.starts_with("Tcp") {
                 flags.leaf_target = Some(BlockingLeafTarget::StdNetTcp);
                 changed = true;
             }
-        } else if full_path[0] == "tokio" {
+        }
+        [p0, _, _] if p0 == "tokio" => {
             flags.leaf_target = Some(BlockingLeafTarget::NonBlocking);
             changed = true;
         }
+        _ => {}
     }
     if changed {
         out.bindings.bind(alias.to_owned(), flags);
@@ -278,18 +273,18 @@ fn walk_async_blocking_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut A
                 prefix.pop();
             }
         }
-        UseTree::Glob(_) => {
-            if prefix.len() == 2 && prefix[0] == "std" {
-                match prefix[1].as_str() {
-                    "fs" => out.glob_flags |= GLOB_STD_FS,
-                    "thread" => out.glob_flags |= GLOB_STD_THREAD,
-                    "net" => out.glob_flags |= GLOB_STD_NET,
-                    _ => {}
-                }
-            } else if prefix.len() == 2 && prefix[0] == "tokio" && prefix[1] == "task" {
+        UseTree::Glob(_) => match prefix.as_slice() {
+            [p0, p1] if p0 == "std" => match p1.as_str() {
+                "fs" => out.glob_flags |= GLOB_STD_FS,
+                "thread" => out.glob_flags |= GLOB_STD_THREAD,
+                "net" => out.glob_flags |= GLOB_STD_NET,
+                _ => {}
+            },
+            [p0, p1] if p0 == "tokio" && p1 == "task" => {
                 out.glob_flags |= GLOB_TOKIO_TASK;
             }
-        }
+            _ => {}
+        },
     }
 }
 
@@ -348,40 +343,42 @@ fn check_blocking_path(
         .iter()
         .map(|s| ident_to_owned(&s.ident))
         .collect();
-    if segs.is_empty() {
+    let Some(first) = segs.first() else {
         return;
-    }
-    if segs.len() >= 3 && segs[0] == "std" {
-        if segs[1] == "fs" {
+    };
+    if let [s0, s1, s2, ..] = segs.as_slice()
+        && s0 == "std"
+    {
+        if s1 == "fs" {
             sig.std_fs = true;
             return;
         }
-        if segs[1] == "thread" && segs[2] == "sleep" {
+        if s1 == "thread" && s2 == "sleep" {
             sig.std_thread_sleep = true;
             return;
         }
-        if segs[1] == "net" && segs[2].starts_with("Tcp") {
+        if s1 == "net" && s2.starts_with("Tcp") {
             sig.std_net_tcp = true;
             return;
         }
     }
 
-    if segs.len() >= 2
-        && let Some(mod_target) = scope.lookup_mod(&segs[0])
+    if let [s0, s1, rest @ ..] = segs.as_slice()
+        && let Some(mod_target) = scope.lookup_mod(s0)
     {
         match mod_target {
             BlockingModTarget::StdFs => {
-                if is_call_callee || segs.len() >= 3 || segs[1] == "OpenOptions" {
+                if is_call_callee || !rest.is_empty() || s1 == "OpenOptions" {
                     sig.std_fs = true;
                 }
             }
             BlockingModTarget::StdThread => {
-                if segs[1] == "sleep" {
+                if s1 == "sleep" {
                     sig.std_thread_sleep = true;
                 }
             }
             BlockingModTarget::StdNet => {
-                if segs[1].starts_with("Tcp") {
+                if s1.starts_with("Tcp") {
                     sig.std_net_tcp = true;
                 }
             }
@@ -390,7 +387,7 @@ fn check_blocking_path(
         return;
     }
 
-    if let Some(leaf_target) = scope.lookup_leaf(&segs[0]) {
+    if let Some(leaf_target) = scope.lookup_leaf(first) {
         match leaf_target {
             BlockingLeafTarget::StdFs => {
                 if is_call_callee || segs.len() >= 2 {
@@ -412,16 +409,16 @@ fn check_blocking_path(
         return;
     }
 
-    if scope.has_glob(GLOB_STD_THREAD) && is_call_callee && segs.len() == 1 && segs[0] == "sleep" {
+    if scope.has_glob(GLOB_STD_THREAD) && is_call_callee && segs.len() == 1 && first == "sleep" {
         sig.std_thread_sleep = true;
     } else if scope.has_glob(GLOB_STD_NET)
         && (is_call_callee || segs.len() >= 2)
-        && segs[0].starts_with("Tcp")
+        && first.starts_with("Tcp")
     {
         sig.std_net_tcp = true;
     } else if scope.has_glob(GLOB_STD_FS)
         && (is_call_callee || segs.len() >= 2)
-        && STD_FS_GLOB_SYMBOLS.contains(&segs[0].as_str())
+        && STD_FS_GLOB_SYMBOLS.contains(&first.as_str())
     {
         sig.std_fs = true;
     }
