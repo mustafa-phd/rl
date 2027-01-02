@@ -112,6 +112,17 @@ fn load_or_init_checkpoint(
     }
 }
 
+fn has_trailing_bytes<R: Read>(reader: &mut R, wal_path: &Path) -> Result<bool, StoreError> {
+    let mut probe = [0u8; 1];
+    let read = read_exact_or_eof(reader, &mut probe).map_err(|err| {
+        persistence_err(format!(
+            "failed probing trailing WAL bytes in {}: {err}",
+            wal_path.display()
+        ))
+    })?;
+    Ok(read > 0)
+}
+
 fn read_wal_frame<R: Read>(
     reader: &mut R,
     wal_path: &Path,
@@ -146,7 +157,16 @@ fn read_wal_frame<R: Read>(
     }
 
     let frame_len = u32::from_le_bytes(len_bytes) as usize;
-    if frame_len == 0 || frame_len > MAX_WAL_FRAME_LEN {
+    if frame_len == 0 {
+        if has_trailing_bytes(reader, wal_path)? {
+            return Err(persistence_err(format!(
+                "corrupt zero-length WAL frame at offset {offset} in {} (trailing bytes follow)",
+                wal_path.display()
+            )));
+        }
+        return Ok(WalFrameStep::Truncated);
+    }
+    if frame_len > MAX_WAL_FRAME_LEN {
         return Ok(WalFrameStep::Truncated);
     }
     let Some(rest_expected) = frame_len.checked_add(WAL_FRAME_CRC_BYTES) else {
@@ -194,6 +214,12 @@ fn read_wal_frame<R: Read>(
     let stored_crc = u32::from_le_bytes(crc_bytes);
     let computed_crc = crc32_ieee(&frame_buf[..body_end]);
     if stored_crc != computed_crc {
+        if has_trailing_bytes(reader, wal_path)? {
+            return Err(persistence_err(format!(
+                "mid-WAL CRC mismatch at offset {offset} in {} (trailing bytes follow corrupted frame)",
+                wal_path.display()
+            )));
+        }
         return Ok(WalFrameStep::Truncated);
     }
 

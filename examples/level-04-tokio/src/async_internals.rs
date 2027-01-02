@@ -130,13 +130,17 @@ impl TimerFuture {
             let _exit_notifier = ExitNotifier(exit_tx);
 
             let (lock, cvar) = &*reactor_shared;
-            let deadline = Instant::now() + delay;
+            let deadline = Instant::now().checked_add(delay);
             let waker = {
                 let mut st = lock.lock().unwrap_or_else(PoisonError::into_inner);
                 loop {
                     if st.cancelled {
                         return;
                     }
+                    let Some(deadline) = deadline else {
+                        st = cvar.wait(st).unwrap_or_else(PoisonError::into_inner);
+                        continue;
+                    };
                     let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                         st.completed = true;
                         break st.waker.take();

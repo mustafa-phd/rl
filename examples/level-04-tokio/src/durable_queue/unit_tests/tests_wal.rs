@@ -1,5 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
+use crate::durable_queue::wal::WAL_MAGIC;
 
 #[tokio::test]
 async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
@@ -141,6 +142,7 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
 
     assert_try_now_epoch_ms_fails_closed_before_unix_epoch();
     assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps().await;
+    assert_mid_wal_corruption_fails_closed_and_eof_torn_tail_recovers().await;
 }
 
 #[cfg(unix)]
@@ -184,47 +186,30 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
     dir.set_readonly(true).await;
 
     let tok = leased_ack.lease_token();
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store.enqueue("rb:new", "p6", ATTEMPTS_2, t0).await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+    macro_rules! check_err {
+        ($res:expr) => {
+            assert_persistence_err_unchanged(&store, &durable_before, $res)
+        };
+    }
+    check_err!(store.enqueue("rb:new", "p6", ATTEMPTS_2, t0).await);
+    check_err!(
         store
             .claim_next("worker-2", lease_dur, t0 + Duration::from_secs(10))
-            .await,
+            .await
     );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+    check_err!(
         store
             .renew_lease(&leased_ack, lease_dur, t0 + Duration::from_secs(2))
-            .await,
+            .await
     );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store.ack_completed(leased_ack).await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+    check_err!(store.ack_completed(leased_ack).await);
+    check_err!(
         store
             .fail_or_dlq(leased_fail, "err", Duration::from_secs(1), t0)
-            .await,
+            .await
     );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store.dead_letter(leased_dlq, "permanent").await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store.release_lease(leased_rel, t0).await,
-    );
+    check_err!(store.dead_letter(leased_dlq, "permanent").await);
+    check_err!(store.release_lease(leased_rel, t0).await);
 
     dir.set_readonly(false).await;
     let reopened = DurableJobStore::open(&db_path).await.unwrap();
@@ -240,67 +225,53 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
 
 #[test]
 fn encode_wal_frames_single_buffer_wire_format_and_roundtrip() {
-    let entries = vec![
-        SequencedWalEntry {
-            wal_seq: 1,
-            entry: WalEntry::Enqueue {
-                id: jid(1),
-                idempotency_key: Arc::from("k:1"),
-                payload: Arc::from("p:1"),
-                max_attempts: ATTEMPTS_3,
-                run_at_ms: 1_700_000_000_000,
-            },
+    let entries: Vec<SequencedWalEntry> = [
+        WalEntry::Enqueue {
+            id: jid(1),
+            idempotency_key: Arc::from("k:1"),
+            payload: Arc::from("p:1"),
+            max_attempts: ATTEMPTS_3,
+            run_at_ms: 1_700_000_000_000,
         },
-        SequencedWalEntry {
-            wal_seq: 2,
-            entry: WalEntry::Claim {
-                id: jid(1),
-                owner: Arc::from("w-1"),
-                lease_token: ltok(1),
-                locked_until_ms: 1_700_000_030_000,
-                attempts: 1,
-            },
+        WalEntry::Claim {
+            id: jid(1),
+            owner: Arc::from("w-1"),
+            lease_token: ltok(1),
+            locked_until_ms: 1_700_000_030_000,
+            attempts: 1,
         },
-        SequencedWalEntry {
-            wal_seq: 3,
-            entry: WalEntry::RenewLease {
-                id: jid(1),
-                lease_token: ltok(1),
-                locked_until_ms: 1_700_000_060_000,
-            },
+        WalEntry::RenewLease {
+            id: jid(1),
+            lease_token: ltok(1),
+            locked_until_ms: 1_700_000_060_000,
         },
-        SequencedWalEntry {
-            wal_seq: 4,
-            entry: WalEntry::AckCompleted {
-                id: jid(1),
-                lease_token: ltok(1),
-            },
+        WalEntry::AckCompleted {
+            id: jid(1),
+            lease_token: ltok(1),
         },
-        SequencedWalEntry {
-            wal_seq: 5,
-            entry: WalEntry::Requeue {
-                id: jid(2),
-                lease_token: ltok(2),
-                run_at_ms: 1_700_000_090_000,
-            },
+        WalEntry::Requeue {
+            id: jid(2),
+            lease_token: ltok(2),
+            run_at_ms: 1_700_000_090_000,
         },
-        SequencedWalEntry {
-            wal_seq: 6,
-            entry: WalEntry::DeadLetter {
-                id: jid(2),
-                lease_token: Some(ltok(2)),
-                last_error: Arc::from("poison"),
-            },
+        WalEntry::DeadLetter {
+            id: jid(2),
+            lease_token: Some(ltok(2)),
+            last_error: Arc::from("poison"),
         },
-        SequencedWalEntry {
-            wal_seq: 7,
-            entry: WalEntry::ReleaseLease {
-                id: jid(3),
-                lease_token: ltok(3),
-                run_at_ms: 1_700_000_100_000,
-            },
+        WalEntry::ReleaseLease {
+            id: jid(3),
+            lease_token: ltok(3),
+            run_at_ms: 1_700_000_100_000,
         },
-    ];
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(idx, entry)| SequencedWalEntry {
+        wal_seq: (idx + 1) as u64,
+        entry,
+    })
+    .collect();
 
     let encoded = encode_wal_frames(entries.iter()).expect("encode all WAL variants");
     let mut offset = 0usize;
@@ -457,6 +428,19 @@ fn assert_try_now_epoch_ms_fails_closed_before_unix_epoch() {
     );
 }
 
+fn enqueue_wal_entry(wal_seq: u64, id: u64, key: &str, run_at_ms: u64) -> SequencedWalEntry {
+    SequencedWalEntry {
+        wal_seq,
+        entry: WalEntry::Enqueue {
+            id: jid(id),
+            idempotency_key: Arc::from(key),
+            payload: Arc::from("payload"),
+            max_attempts: ATTEMPTS_2,
+            run_at_ms,
+        },
+    }
+}
+
 async fn assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps() {
     let now = Instant::now();
     let now_ms = try_now_epoch_ms().unwrap();
@@ -477,42 +461,10 @@ async fn assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps
         now + Duration::from_millis(250)
     );
 
-    // 3) إعادة تشغيل WAL يحوي Enqueue بطابع run_at_ms = u64::MAX يفشل مغلقًا عبر open_with_policy
+    // 3) إعادة تشغيل WAL بطوابع تالفة (u64::MAX) يفشل مغلقًا عبر open_with_policy
     let dir = TempDirGuard::new("corrupt_wal_ts");
-    let enqueue_db = dir.join("bad_enqueue.snapshot");
-    let enqueue_wal = wal_path_for(&enqueue_db);
-    let bad_enqueue = SequencedWalEntry {
-        wal_seq: 1,
-        entry: WalEntry::Enqueue {
-            id: jid(1),
-            idempotency_key: Arc::from("wal:corrupt-run-at"),
-            payload: Arc::from("payload"),
-            max_attempts: ATTEMPTS_2,
-            run_at_ms: u64::MAX,
-        },
-    };
-    let frames = encode_wal_frames([&bad_enqueue]).unwrap();
-    append_wal_bytes_blocking(&enqueue_wal, &frames).unwrap();
-    let open_enqueue_err =
-        DurableJobStore::open_with_policy(&enqueue_db, CompactionPolicy::default())
-            .await
-            .err()
-            .expect("WAL replay with u64::MAX run_at_ms must return StoreError::Persistence");
-    assert!(matches!(open_enqueue_err, StoreError::Persistence(_)));
-
-    // 4) إعادة تشغيل WAL يحوي Claim بطابع locked_until_ms = u64::MAX يفشل مغلقًا عبر open_with_policy
-    let claim_db = dir.join("bad_claim.snapshot");
-    let claim_wal = wal_path_for(&claim_db);
-    let good_enqueue = SequencedWalEntry {
-        wal_seq: 1,
-        entry: WalEntry::Enqueue {
-            id: jid(1),
-            idempotency_key: Arc::from("wal:corrupt-claim"),
-            payload: Arc::from("payload"),
-            max_attempts: ATTEMPTS_2,
-            run_at_ms: now_ms,
-        },
-    };
+    let bad_enqueue = enqueue_wal_entry(1, 1, "wal:corrupt-run-at", u64::MAX);
+    let good_enqueue = enqueue_wal_entry(1, 1, "wal:corrupt-claim", now_ms);
     let bad_claim = SequencedWalEntry {
         wal_seq: 2,
         entry: WalEntry::Claim {
@@ -523,13 +475,81 @@ async fn assert_try_epoch_ms_to_instant_and_wal_replay_reject_u64_max_timestamps
             attempts: 1,
         },
     };
-    let claim_frames = encode_wal_frames([&good_enqueue, &bad_claim]).unwrap();
-    append_wal_bytes_blocking(&claim_wal, &claim_frames).unwrap();
-    let open_claim_err = DurableJobStore::open_with_policy(&claim_db, CompactionPolicy::default())
+    for (name, frames) in [
+        (
+            "bad_enqueue.snapshot",
+            encode_wal_frames([&bad_enqueue]).unwrap(),
+        ),
+        (
+            "bad_claim.snapshot",
+            encode_wal_frames([&good_enqueue, &bad_claim]).unwrap(),
+        ),
+    ] {
+        let db = dir.join(name);
+        append_wal_bytes_blocking(&wal_path_for(&db), &frames).unwrap();
+        let err = DurableJobStore::open_with_policy(&db, CompactionPolicy::default())
+            .await
+            .err()
+            .expect("WAL replay with u64::MAX timestamp must return StoreError::Persistence");
+        assert!(matches!(err, StoreError::Persistence(_)));
+    }
+}
+
+async fn write_wal_raw(dir: &TempDirGuard, name: &str, parts: &[&[u8]]) -> (PathBuf, PathBuf, u64) {
+    let db = dir.join(name);
+    let wal = wal_path_for(&db);
+    let mut raw = WAL_MAGIC.to_vec();
+    for part in parts {
+        raw.extend_from_slice(part);
+    }
+    let len = raw.len() as u64;
+    let wal_clone = wal.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(&wal_clone, &raw).unwrap())
         .await
-        .err()
-        .expect("WAL replay with u64::MAX locked_until_ms must return StoreError::Persistence");
-    assert!(matches!(open_claim_err, StoreError::Persistence(_)));
+        .unwrap();
+    (db, wal, len)
+}
+
+async fn wal_file_len(wal: &Path) -> u64 {
+    let p = wal.to_path_buf();
+    tokio::task::spawn_blocking(move || std::fs::metadata(&p).unwrap().len())
+        .await
+        .unwrap()
+}
+
+async fn assert_mid_wal_corruption_fails_closed_and_eof_torn_tail_recovers() {
+    let now_ms = try_now_epoch_ms().unwrap();
+    let dir = TempDirGuard::new("wal_eof_corruption");
+    let e1 = enqueue_wal_entry(1, 1, "wal:frame-1", now_ms);
+    let e2 = enqueue_wal_entry(2, 2, "wal:frame-2", now_ms);
+    let f1 = encode_wal_frames([&e1]).unwrap();
+    let f2 = encode_wal_frames([&e2]).unwrap();
+
+    // 1) تلف بايت في الإطار الأول أو طول باطل (0) وسط سجل WAL يفشل مغلقًا دون بتر الملف
+    let mut corrupt_f1 = f1.clone();
+    corrupt_f1[WAL_FRAME_LEN_BYTES + 2] ^= 0xFF;
+    for (name, parts) in [
+        ("mid_crc.snapshot", [&corrupt_f1[..], &f2[..]]),
+        ("mid_len.snapshot", [&0u32.to_le_bytes()[..], &f2[..]]),
+    ] {
+        let (db, wal, expected_len) = write_wal_raw(&dir, name, &parts).await;
+        assert!(matches!(
+            DurableJobStore::open(&db).await,
+            Err(StoreError::Persistence(_))
+        ));
+        assert_eq!(wal_file_len(&wal).await, expected_len);
+    }
+
+    // 2) ذيل ممزّق حقيقي عند نهاية الملف (EOF) يبتر الذيل فقط ويستعيد الإطار الأول الصالح
+    let (torn_db, torn_wal, _) =
+        write_wal_raw(&dir, "eof_torn.snapshot", &[&f1, &f2[..f2.len() / 2]]).await;
+    let recovered = DurableJobStore::open(&torn_db).await.unwrap();
+    assert_eq!(recovered.get_job(jid(1)).unwrap().status, JobStatus::Queued);
+    assert!(recovered.get_job(jid(2)).is_none());
+    assert_eq!(
+        wal_file_len(&torn_wal).await,
+        (WAL_MAGIC.len() + f1.len()) as u64
+    );
 }
 
 #[tokio::test]
@@ -564,22 +584,14 @@ async fn wal_seq_exhaustion_fails_closed_at_u64_max_without_writing_unreplayable
         .expect("second enqueue");
     let leased = claim_some(&store, "worker-1", Duration::from_secs(5), t0).await;
     assert_eq!(leased.id(), job_id);
-    let wal_len = || {
-        let p = wal.to_path_buf();
-        async move {
-            tokio::task::spawn_blocking(move || std::fs::metadata(&p).unwrap().len())
-                .await
-                .unwrap()
-        }
-    };
-    let len_at_max = wal_len().await;
+    let len_at_max = wal_file_len(&wal).await;
     let enq = store.enqueue("wal-max-ovf", "bad", ATTEMPTS_2, t0).await;
     assert_eq!(enq, Err(StoreError::WalSequenceExhausted));
     let clm = store.claim_next("w1", Duration::from_secs(5), t0).await;
     assert_eq!(clm, Err(StoreError::WalSequenceExhausted));
     let ack = store.ack_completed(leased).await;
     assert_eq!(ack, Err(StoreError::WalSequenceExhausted));
-    assert_eq!(wal_len().await, len_at_max);
+    assert_eq!(wal_file_len(&wal).await, len_at_max);
     let reopened = DurableJobStore::open_with_policy(&db, CompactionPolicy::default())
         .await
         .expect("reopen at u64::MAX");
