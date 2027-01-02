@@ -1,5 +1,10 @@
 //! أنواع المجال والأخطاء وإعدادات مجمّع العمّال وتقارير التشغيل للطابور الدائم.
 
+use super::checkpoint::{
+    MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_JOBS, MAX_WAL_BYTES, SNAPSHOT_HEADER_OVERHEAD_BYTES,
+    SNAPSHOT_JOB_FIXED_OVERHEAD_BYTES,
+};
+use super::wal::{MAX_WAL_FRAME_LEN, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES};
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -16,40 +21,26 @@ macro_rules! define_non_zero_u64_id {
         impl $name {
             /// بناء قيمة غير صفرية من رقم خام، أو إرجاع `None` عند `0`.
             pub const fn new(raw: u64) -> Option<Self> {
-                match NonZeroU64::new(raw) {
-                    Some(nz) => Some(Self(nz)),
-                    None => None,
-                }
+                match NonZeroU64::new(raw) { Some(nz) => Some(Self(nz)), None => None }
             }
-
             /// بناء القيمة مباشرةً من [`NonZeroU64`].
-            pub const fn from_non_zero(raw: NonZeroU64) -> Self {
-                Self(raw)
-            }
-
+            pub const fn from_non_zero(raw: NonZeroU64) -> Self { Self(raw) }
             /// استخراج القيمة الرقمية الخام.
-            pub const fn get(self) -> u64 {
-                self.0.get()
-            }
+            pub const fn get(self) -> u64 { self.0.get() }
         }
-
         impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}", self.0)
-            }
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
         }
     };
 }
 
 define_non_zero_u64_id!(
-    /// معرّف مهمّة فريد وغير صفري ومكتوب النوع يمنع الخلط الصامت مع [`LeaseToken`] عند وقت الترجمة
-    /// ويفعّل تحسين الفجوة (`Niche Optimization`) ليبقى `Option<JobId>` بحجم `u64` واحد (8 بايت).
+    /// معرّف مهمّة فريد وغير صفري يمنع الخلط مع [`LeaseToken`] (`Option<JobId>` بحجم 8 بايت).
     JobId
 );
 
 define_non_zero_u64_id!(
-    /// رمز تسييج (`Fencing Token`) غير صفري لعقد إيجار مهمّة يمنع الخلط الصامت مع [`JobId`]
-    /// عند وقت الترجمة ويفعّل تحسين الفجوة (`Option<LeaseToken>` بحجم 8 بايت).
+    /// رمز تسييج (`Fencing Token`) غير صفري لعقد إيجار مهمّة (`Option<LeaseToken>` بحجم 8 بايت).
     LeaseToken
 );
 
@@ -74,7 +65,7 @@ const _: () = {
 pub struct NonZeroDuration(Duration);
 
 impl NonZeroDuration {
-    /// بناء مدة غير صفرية من [`Duration`]، أو إرجاع `None` عند [`Duration::ZERO`].
+    /// بناء مدة غير صفرية من [`Duration`]، أو `None` عند [`Duration::ZERO`].
     pub const fn new(duration: Duration) -> Option<Self> {
         if duration.is_zero() {
             None
@@ -82,30 +73,23 @@ impl NonZeroDuration {
             Some(Self(duration))
         }
     }
-
-    /// بناء مدة غير صفرية من عدد الملي-ثواني، أو إرجاع `None` عند `0`.
+    /// بناء مدة غير صفرية من عدد الملي-ثواني، أو `None` عند `0`.
     pub const fn from_millis(millis: u64) -> Option<Self> {
         Self::new(Duration::from_millis(millis))
     }
-
-    /// بناء مدة غير صفرية من عدد الثواني، أو إرجاع `None` عند `0`.
+    /// بناء مدة غير صفرية من عدد الثواني، أو `None` عند `0`.
     pub const fn from_secs(secs: u64) -> Option<Self> {
         Self::new(Duration::from_secs(secs))
     }
-
-    /// استخراج القيمة الداخلية [`Duration`] المضمونة أنها أكبر من الصفر.
+    /// استخراج القيمة الداخلية [`Duration`].
     pub const fn get(self) -> Duration {
         self.0
     }
 }
 
-/// السقف الأعلى المسموح به لعدد سجلات WAL قبل الضغط التلقائي.
+/// السقف الأعلى لعدد سجلات WAL، حجم WAL (128 MiB)، وعدد السجلات النهائية المحتفظ بها بعد الضغط.
 pub const MAX_COMPACTION_WAL_ENTRIES: usize = 1_000_000;
-
-/// السقف الأعلى المسموح به لحجم ملف WAL بالبايت قبل الضغط التلقائي (128 ميجابايت).
 pub const MAX_COMPACTION_WAL_BYTES: u64 = 128 * 1024 * 1024;
-
-/// السقف الأعلى المسموح به لعدد السجلات النهائية المحتفظ بها بعد الضغط.
 pub const MAX_RETAINED_TERMINAL_JOBS_LIMIT: usize = 1_000_000;
 
 /// أخطاء التحقق عند بناء [`CompactionPolicy`].
@@ -141,67 +125,54 @@ pub enum CompactionPolicyError {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompactionPolicy {
-    /// عدد سجلات WAL قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
     max_wal_entries: usize,
-    /// حجم ملف WAL بالبايت قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
     max_wal_bytes: u64,
-    /// الحد الأقصى لعدد السجلات النهائية (`Completed` و `DeadLetter`) المحتفظ بها بعد الضغط.
     max_retained_terminal_jobs: usize,
 }
 
+macro_rules! impl_getters {
+    ($($vis:vis const fn $name:ident -> $ty:ty;)*) => {
+        $($vis const fn $name(&self) -> $ty { self.$name })*
+    };
+}
+
 impl CompactionPolicy {
-    /// ينشئ سياسة ضغط نقاط تحقّق صالحة مع التحقق من عدم كون عتبات WAL صفرية
-    /// وعدم تجاوز السقوف العليا ([`MAX_COMPACTION_WAL_ENTRIES`]، [`MAX_COMPACTION_WAL_BYTES`]،
-    /// [`MAX_RETAINED_TERMINAL_JOBS_LIMIT`]).
+    /// ينشئ سياسة ضغط نقاط تحقّق صالحة ضمن السقوف العليا المقرّرة.
     pub const fn new(
         max_wal_entries: usize,
         max_wal_bytes: u64,
         max_retained_terminal_jobs: usize,
     ) -> Result<Self, CompactionPolicyError> {
-        if max_wal_entries == 0 {
-            return Err(CompactionPolicyError::ZeroMaxWalEntries);
-        }
-        if max_wal_entries > MAX_COMPACTION_WAL_ENTRIES {
-            return Err(CompactionPolicyError::MaxWalEntriesTooLarge {
-                value: max_wal_entries,
+        use CompactionPolicyError as E;
+        let (e, b, t) = (max_wal_entries, max_wal_bytes, max_retained_terminal_jobs);
+        match (e, b, t) {
+            (0, _, _) => Err(E::ZeroMaxWalEntries),
+            (v, _, _) if v > MAX_COMPACTION_WAL_ENTRIES => Err(E::MaxWalEntriesTooLarge {
+                value: v,
                 max: MAX_COMPACTION_WAL_ENTRIES,
-            });
-        }
-        if max_wal_bytes == 0 {
-            return Err(CompactionPolicyError::ZeroMaxWalBytes);
-        }
-        if max_wal_bytes > MAX_COMPACTION_WAL_BYTES {
-            return Err(CompactionPolicyError::MaxWalBytesTooLarge {
-                value: max_wal_bytes,
+            }),
+            (_, 0, _) => Err(E::ZeroMaxWalBytes),
+            (_, v, _) if v > MAX_COMPACTION_WAL_BYTES => Err(E::MaxWalBytesTooLarge {
+                value: v,
                 max: MAX_COMPACTION_WAL_BYTES,
-            });
+            }),
+            (_, _, v) if v > MAX_RETAINED_TERMINAL_JOBS_LIMIT => {
+                Err(E::MaxRetainedTerminalJobsTooLarge {
+                    value: v,
+                    max: MAX_RETAINED_TERMINAL_JOBS_LIMIT,
+                })
+            }
+            _ => Ok(Self {
+                max_wal_entries: e,
+                max_wal_bytes: b,
+                max_retained_terminal_jobs: t,
+            }),
         }
-        if max_retained_terminal_jobs > MAX_RETAINED_TERMINAL_JOBS_LIMIT {
-            return Err(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge {
-                value: max_retained_terminal_jobs,
-                max: MAX_RETAINED_TERMINAL_JOBS_LIMIT,
-            });
-        }
-        Ok(Self {
-            max_wal_entries,
-            max_wal_bytes,
-            max_retained_terminal_jobs,
-        })
     }
-
-    /// يعيد عدد سجلات WAL قبل تشغيل الضغط التلقائي.
-    pub const fn max_wal_entries(&self) -> usize {
-        self.max_wal_entries
-    }
-
-    /// يعيد حجم ملف WAL بالبايت قبل تشغيل الضغط التلقائي.
-    pub const fn max_wal_bytes(&self) -> u64 {
-        self.max_wal_bytes
-    }
-
-    /// يعيد الحد الأقصى لعدد السجلات النهائية المحتفظ بها بعد الضغط.
-    pub const fn max_retained_terminal_jobs(&self) -> usize {
-        self.max_retained_terminal_jobs
+    impl_getters! {
+        pub const fn max_wal_entries -> usize;
+        pub const fn max_wal_bytes -> u64;
+        pub const fn max_retained_terminal_jobs -> usize;
     }
 }
 
@@ -215,21 +186,131 @@ impl Default for CompactionPolicy {
     }
 }
 
+/// أخطاء التحقق عند بناء [`AdmissionLimits`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AdmissionLimitsError {
+    #[error("max_active_jobs must be greater than zero")]
+    ZeroMaxActiveJobs,
+    #[error("max_key_bytes must be greater than zero")]
+    ZeroMaxKeyBytes,
+    #[error("max_payload_bytes must be greater than zero")]
+    ZeroMaxPayloadBytes,
+    #[error("max_total_live_bytes must be greater than zero")]
+    ZeroMaxTotalLiveBytes,
+    #[error("max_active_jobs ({value}) must be < MAX_SNAPSHOT_JOBS ({max})")]
+    ExceedsMaxSnapshotJobs { value: usize, max: usize },
+    #[error("worst-case snapshot ({bytes} B) must be < MAX_SNAPSHOT_BYTES ({max})")]
+    ExceedsMaxSnapshotBytes { bytes: usize, max: usize },
+    #[error("single WAL enqueue frame ({bytes} B) exceeds recovery ceiling ({max})")]
+    ExceedsMaxWalFrame { bytes: usize, max: usize },
+}
+
+pub(super) const WAL_ENQUEUE_BODY_FIXED_BYTES: usize = 46;
+
+/// حدود القبول الموحّدة على `enqueue` والمشتقّة أدنى من سقوف الاسترداد (`MAX_SNAPSHOT_*` و`MAX_WAL_BYTES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdmissionLimits {
+    max_active_jobs: usize,
+    max_key_bytes: usize,
+    max_payload_bytes: usize,
+    max_total_live_bytes: usize,
+}
+
+const DEFAULT_ADMISSION_LIMITS: AdmissionLimits =
+    match AdmissionLimits::new(100_000, 1_024, 1024 * 1024, 32 * 1024 * 1024) {
+        Ok(limits) => limits,
+        Err(_) => panic!("default AdmissionLimits must satisfy recovery bounds"),
+    };
+
+impl AdmissionLimits {
+    /// بناء حدود قبول محقَّقة تضمن بقاء كل حالة مقبولة أدنى من سقوف نقطة التحقّق وسجل `WAL`.
+    pub const fn new(
+        max_active_jobs: usize,
+        max_key_bytes: usize,
+        max_payload_bytes: usize,
+        max_total_live_bytes: usize,
+    ) -> Result<Self, AdmissionLimitsError> {
+        use AdmissionLimitsError as E;
+        let worst_snap = SNAPSHOT_HEADER_OVERHEAD_BYTES.saturating_add(max_total_live_bytes);
+        let wal_body = WAL_ENQUEUE_BODY_FIXED_BYTES
+            .saturating_add(max_key_bytes)
+            .saturating_add(max_payload_bytes);
+        let wal_frame = wal_body
+            .saturating_add(WAL_FRAME_LEN_BYTES)
+            .saturating_add(WAL_FRAME_CRC_BYTES);
+        match (
+            max_active_jobs,
+            max_key_bytes,
+            max_payload_bytes,
+            max_total_live_bytes,
+        ) {
+            (0, _, _, _) => Err(E::ZeroMaxActiveJobs),
+            (_, 0, _, _) => Err(E::ZeroMaxKeyBytes),
+            (_, _, 0, _) => Err(E::ZeroMaxPayloadBytes),
+            (_, _, _, 0) => Err(E::ZeroMaxTotalLiveBytes),
+            (value, _, _, _) if value >= MAX_SNAPSHOT_JOBS => Err(E::ExceedsMaxSnapshotJobs {
+                value,
+                max: MAX_SNAPSHOT_JOBS,
+            }),
+            _ if worst_snap >= MAX_SNAPSHOT_BYTES => Err(E::ExceedsMaxSnapshotBytes {
+                bytes: worst_snap,
+                max: MAX_SNAPSHOT_BYTES,
+            }),
+            _ if wal_body > MAX_WAL_FRAME_LEN || (wal_frame as u64) >= MAX_WAL_BYTES => {
+                Err(E::ExceedsMaxWalFrame {
+                    bytes: wal_body,
+                    max: MAX_WAL_FRAME_LEN,
+                })
+            }
+            _ => Ok(Self {
+                max_active_jobs,
+                max_key_bytes,
+                max_payload_bytes,
+                max_total_live_bytes,
+            }),
+        }
+    }
+
+    impl_getters! {
+        pub const fn max_active_jobs -> usize;
+        pub const fn max_key_bytes -> usize;
+        pub const fn max_payload_bytes -> usize;
+        pub const fn max_total_live_bytes -> usize;
+    }
+
+    pub const fn serialized_enqueue_bytes(key_len: usize, payload_len: usize) -> usize {
+        SNAPSHOT_JOB_FIXED_OVERHEAD_BYTES
+            .saturating_add(key_len)
+            .saturating_add(payload_len)
+    }
+
+    pub const fn wal_enqueue_frame_bytes(key_len: usize, payload_len: usize) -> u64 {
+        (WAL_FRAME_LEN_BYTES + WAL_ENQUEUE_BODY_FIXED_BYTES + WAL_FRAME_CRC_BYTES)
+            .saturating_add(key_len)
+            .saturating_add(payload_len) as u64
+    }
+}
+
+impl Default for AdmissionLimits {
+    fn default() -> Self {
+        DEFAULT_ADMISSION_LIMITS
+    }
+}
+
 /// حالة المهمة داخل المخزن الدائم.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStatus {
-    /// جاهزة للسحب عند حلول `run_at`.
     Queued,
-    /// محجوزة مؤقتًا لعامل محدد حتى `locked_until` مع رمز تسييج `lease_token`.
     Leased {
         owner: Arc<str>,
         lease_token: LeaseToken,
         locked_until: Instant,
     },
-    /// اكتمل تنفيذها وتأكيدها بنجاح.
     Completed,
-    /// نُقلت إلى طابور الرسائل الميتة (DLQ) بعد استنفاد المحاولات أو خطأ دائم.
-    DeadLetter { last_error: Arc<str> },
+    DeadLetter {
+        last_error: Arc<str>,
+    },
 }
 
 /// سجل مهمة واحدة في المخزن الدائم.
@@ -245,10 +326,6 @@ pub struct JobRecord {
 }
 
 /// عقد إيجار مهمة أفيني غير قابل للاستنساخ مُسلَّم لعامل واحد.
-///
-/// يفرض نظام الأنواع استهلاك هذا المقبض بالقيمة في انتقال نهائي واحد فقط
-/// (`ack_completed` أو `fail_or_dlq` أو `dead_letter` أو `release_lease`)،
-/// بينما يقتصر التمديد الدوري (`renew_lease`) على الاستعارة المشتركة `&LeasedJob`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LeasedJob {
     id: JobId,
@@ -277,39 +354,19 @@ impl LeasedJob {
             max_attempts,
         }
     }
-
-    /// يعيد معرّف المهمة المستأجَرة.
-    pub const fn id(&self) -> JobId {
-        self.id
+    impl_getters! {
+        pub const fn id -> JobId;
+        pub const fn attempt -> u32;
+        pub const fn max_attempts -> NonZeroU32;
+        pub(crate) const fn lease_token -> LeaseToken;
     }
-
-    /// يستعير مفتاح عدم التكرار للمهمة.
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
     }
-
-    /// يستعير حمولة المهمة.
     pub fn payload(&self) -> &str {
         &self.payload
     }
-
-    /// يعيد رقم المحاولة الحالية (يبدأ من `1`).
-    pub const fn attempt(&self) -> u32 {
-        self.attempt
-    }
-
-    /// يعيد الحد الأقصى لعدد المحاولات المسموح بها.
-    pub const fn max_attempts(&self) -> NonZeroU32 {
-        self.max_attempts
-    }
-
-    /// يعيد رمز التسييج الداخلي داخل الحزمة فقط لمنع التزوير أو الانتقالات المزدوجة خارج المخزن.
-    pub(crate) const fn lease_token(&self) -> LeaseToken {
-        self.lease_token
-    }
-
-    /// ينشئ عرضًا للقراءة فقط خاليًا من `lease_token` لتمرير بيانات المهمة إلى معالج العامل
-    /// مع بقاء ملكية [`LeasedJob`] الحصرية لدى حلقة العامل للتمديد والإنهاء.
+    /// ينشئ عرضًا للقراءة فقط خاليًا من `lease_token` لتمريره إلى معالج العامل.
     pub fn delivery(&self) -> JobDelivery {
         JobDelivery {
             id: self.id,
@@ -354,64 +411,63 @@ pub enum DeadLetterOutcome {
     StaleLeaseIgnored,
 }
 
-/// خطأ تنفيذ مهمة مُصنّف دلاليًا يحدّد مسار المعالجة في مجمّع العمّال دون عقود نصية سحرية.
+/// خطأ تنفيذ مهمة مُصنّف دلاليًا يحدّد مسار المعالجة في مجمّع العمّال.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum JobError {
-    /// خطأ مؤقت قابل لإعادة المحاولة مع تراجع أُسّي (`Exponential Backoff`).
     #[error("transient job error: {0}")]
     Transient(String),
-    /// خطأ دائم غير قابل للتعافي ينقل المهمة مباشرةً إلى طابور الرسائل الميتة (`DLQ`).
     #[error("permanent job error: {0}")]
     Permanent(String),
-    /// إلغاء تعاوني استجابةً لإيقاف المجمّع الآمن (`Graceful Shutdown`) لتحرير عقد الإيجار مبكرًا.
     #[error("job cancelled for graceful shutdown")]
     CancelledForShutdown,
 }
 
-/// أخطاء البنية التحتية لمخزن الطابور الدائم (معزولة صراحةً عن أخطاء منطق المعالج [`JobError`]).
+/// أخطاء البنية التحتية لمخزن الطابور الدائم (معزولة صراحةً عن [`JobError`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum StoreError {
-    /// استنفاد حيّز معرّفات المهام (`JobId` بلغ `u64::MAX`).
     #[error("job id space exhausted (u64::MAX)")]
     JobIdExhausted,
-    /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
     #[error("lease token space exhausted (u64::MAX)")]
     LeaseTokenExhausted,
-    /// استنفاد حيّز أرقام تسلسل سجل الكتابة المسبقة (`wal_seq` بلغ `u64::MAX`).
     #[error("WAL sequence space exhausted (u64::MAX)")]
     WalSequenceExhausted,
-    /// تعذّر قراءة ساعة النظام الجدارية بأمان (مثل تراجعها إلى ما قبل حقبة Unix أو تجاوز نطاق `u64` بالملي-ثانية).
     #[error("system wall clock unavailable or out of representable epoch range")]
     ClockUnavailable,
-    /// فشل في الحفظ الدائم على القرص (WAL أو نقطة التحقّق قبل `rename`) أو التحقق من سلامة البيانات المستردّة.
     #[error("durable store persistence error: {0}")]
     Persistence(String),
-    /// نجح استبدال ملف نقطة التحقّق ذرّيًا (`rename`) وتطابقت الذاكرة معه، لكن فشل `dir.sync_all()`.
     #[error("checkpoint renamed and committed in memory, but parent directory sync failed: {0}")]
     PostRenameDirSync(String),
+    #[error("active job queue is full ({active_jobs}/{max_active_jobs})")]
+    QueueFull {
+        active_jobs: usize,
+        max_active_jobs: usize,
+    },
+    #[error("idempotency key length ({len} bytes) exceeds max_key_bytes ({max})")]
+    KeyTooLarge { len: usize, max: usize },
+    #[error("payload length ({len} bytes) exceeds max_payload_bytes ({max})")]
+    PayloadTooLarge { len: usize, max: usize },
+    #[error(
+        "live bytes ({current_bytes} + {entry_bytes}) exceed max_total_live_bytes ({max_bytes})"
+    )]
+    LiveByteBudgetExceeded {
+        current_bytes: usize,
+        entry_bytes: usize,
+        max_bytes: usize,
+    },
 }
 
 /// حالة صحة ضغط نقاط التحقّق (`Checkpoint Compaction`) للمخزن الدائم.
-///
-/// تُسجَّل أخطاء الضغط التلقائي اللاحق لتثبيت `WAL` هنا دون إسقاط نتيجة المعاملة الملتزَم بها،
-/// مع عتبات تهدئة (`Retry Cooldown`) تمنع تكرار ترميز اللقطة عند كل كتابة لاحقة أثناء العطل،
-/// وتُمسح تلقائيًا فور نجاح ضغط لاحق أو استدعاء [`super::DurableJobStore::sync_to_disk`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CompactionHealth {
-    /// آخر خطأ وقع أثناء ضغط نقطة التحقّق، أو `None` إذا كان آخر ضغط سليمًا.
     pub last_error: Option<StoreError>,
-    /// عدد حالات فشل الضغط المتتالية منذ آخر ضغط ناجح.
     pub consecutive_failures: usize,
-    /// عتبة عدد سجلات `WAL` المطلوبة قبل إعادة محاولة الضغط التلقائي بعد فشل سابق (`0` عند السلامة).
     pub next_retry_wal_entries: usize,
-    /// عتبة حجم ملف `WAL` بالبايت المطلوبة قبل إعادة محاولة الضغط التلقائي بعد فشل سابق (`0` عند السلامة).
     pub next_retry_wal_bytes: u64,
 }
 
 impl CompactionHealth {
-    /// يعيد `true` عندما لا يوجد خطأ ضغط معلّق ولم تُسجَّل إخفاقات متتالية.
     pub const fn is_healthy(&self) -> bool {
         self.last_error.is_none() && self.consecutive_failures == 0
     }
@@ -426,7 +482,7 @@ pub enum WorkerPoolConfigError {
     #[error("heartbeat_interval must be greater than zero")]
     ZeroHeartbeatInterval,
     #[error(
-        "heartbeat_interval ({heartbeat_interval:?}) must be strictly less than lease_duration ({lease_duration:?})"
+        "heartbeat_interval ({heartbeat_interval:?}) must be < lease_duration ({lease_duration:?})"
     )]
     HeartbeatNotShorterThanLease {
         heartbeat_interval: Duration,
@@ -452,10 +508,7 @@ pub struct WorkerPoolConfig {
 }
 
 impl WorkerPoolConfig {
-    /// بناء إعدادات صالحة لمجمّع العمّال مع فرض:
-    /// - `lease_duration > 0` و`heartbeat_interval > 0`،
-    /// - `heartbeat_interval < lease_duration` لمنع انتهاء الإيجار قبل أول نبضة قلب،
-    /// - `base_backoff <= max_backoff`.
+    /// بناء إعدادات صالحة لمجمّع العمّال مع فرض `0 < heartbeat_interval < lease_duration` و`base_backoff <= max_backoff`.
     pub fn try_new(
         worker_id: impl Into<Arc<str>>,
         max_concurrency: NonZeroUsize,
@@ -465,18 +518,18 @@ impl WorkerPoolConfig {
         max_backoff: Duration,
         shutdown_grace: Duration,
     ) -> Result<Self, WorkerPoolConfigError> {
-        let lease_duration =
-            NonZeroDuration::new(lease_duration).ok_or(WorkerPoolConfigError::ZeroLeaseDuration)?;
-        let heartbeat_interval = NonZeroDuration::new(heartbeat_interval)
-            .ok_or(WorkerPoolConfigError::ZeroHeartbeatInterval)?;
+        use WorkerPoolConfigError as E;
+        let lease_duration = NonZeroDuration::new(lease_duration).ok_or(E::ZeroLeaseDuration)?;
+        let heartbeat_interval =
+            NonZeroDuration::new(heartbeat_interval).ok_or(E::ZeroHeartbeatInterval)?;
         if heartbeat_interval >= lease_duration {
-            return Err(WorkerPoolConfigError::HeartbeatNotShorterThanLease {
+            return Err(E::HeartbeatNotShorterThanLease {
                 heartbeat_interval: heartbeat_interval.get(),
                 lease_duration: lease_duration.get(),
             });
         }
         if base_backoff > max_backoff {
-            return Err(WorkerPoolConfigError::BaseBackoffExceedsMax {
+            return Err(E::BaseBackoffExceedsMax {
                 base_backoff,
                 max_backoff,
             });
@@ -491,43 +544,24 @@ impl WorkerPoolConfig {
             shutdown_grace,
         })
     }
-
     pub fn worker_id(&self) -> &Arc<str> {
         &self.worker_id
     }
-
-    pub fn max_concurrency(&self) -> NonZeroUsize {
-        self.max_concurrency
-    }
-
-    pub fn lease_duration(&self) -> NonZeroDuration {
-        self.lease_duration
-    }
-
-    pub fn heartbeat_interval(&self) -> NonZeroDuration {
-        self.heartbeat_interval
-    }
-
-    pub fn base_backoff(&self) -> Duration {
-        self.base_backoff
-    }
-
-    pub fn max_backoff(&self) -> Duration {
-        self.max_backoff
-    }
-
-    pub fn shutdown_grace(&self) -> Duration {
-        self.shutdown_grace
+    impl_getters! {
+        pub const fn max_concurrency -> NonZeroUsize;
+        pub const fn lease_duration -> NonZeroDuration;
+        pub const fn heartbeat_interval -> NonZeroDuration;
+        pub const fn base_backoff -> Duration;
+        pub const fn max_backoff -> Duration;
+        pub const fn shutdown_grace -> Duration;
     }
 }
 
 /// سبب إنهاء حلقة السحب في [`super::run_bounded_worker_pool`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PoolTermination {
-    /// إيقاف آمن استجابةً لإلغاء `CancellationToken` أو إغلاق `Semaphore`.
     #[default]
     GracefulShutdown,
-    /// توقّف سحب المهام الجديدة بسبب خطأ في المخزن الدائم أثناء `claim_next`.
     StoreError(StoreError),
 }
 
@@ -543,13 +577,11 @@ pub struct WorkerRunReport {
     pub panicked: usize,
     pub aborted: usize,
     pub termination: PoolTermination,
-    /// آخر خطأ مخزن وقع داخل مهمة عاملة منفصلة (دون نسخ خطأ `termination` عند تعثر `claim_next`).
     pub last_task_store_error: Option<StoreError>,
 }
 
 impl WorkerRunReport {
-    /// استعارة آخر [`StoreError`] مُسجَّل سواء وقع في مهمة عاملة أو أوقف حلقة السحب في `termination`
-    /// دون أي نسخ (`clone`) مكرر لخطأ المخزن.
+    /// استعارة آخر [`StoreError`] مُسجَّل دون نسخ (`clone`).
     pub fn last_store_error(&self) -> Option<&StoreError> {
         self.last_task_store_error
             .as_ref()

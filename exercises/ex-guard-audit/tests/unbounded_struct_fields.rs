@@ -256,3 +256,55 @@ fn flags_stateful_append_only_vec_and_refcell_vec_but_skips_immutable_snapshots(
         "findings: {findings:?}"
     );
 }
+
+#[test]
+fn flags_unguarded_durable_job_store_enqueue_and_accepts_guarded_and_real_store() {
+    let unguarded = r#"
+        pub struct DurableJobStore;
+        impl DurableJobStore {
+            pub async fn enqueue(&self, key: &str, payload: &str) -> Result<u64, ()> {
+                let _ = (key, payload);
+                Ok(1)
+            }
+        }
+    "#;
+    let parsed_bad = ParsedSource::parse(unguarded).expect("valid rust");
+    let bad_findings = audit_unbounded_capacity(&AuditContext::new(&parsed_bad));
+    assert!(
+        bad_findings.iter().any(|f| {
+            f.kind == "unbounded_struct_collection" && f.item_name == "DurableJobStore::enqueue"
+        }),
+        "expected DurableJobStore::enqueue finding, got: {bad_findings:?}"
+    );
+
+    let guarded = r#"
+        pub struct DurableJobStore {
+            admission_limits: usize,
+        }
+        impl DurableJobStore {
+            fn check_admission_limits(&self, _k: &str, _p: &str) -> Result<usize, ()> {
+                Ok(self.admission_limits)
+            }
+            pub async fn enqueue(&self, key: &str, payload: &str) -> Result<u64, ()> {
+                let _ = self.check_admission_limits(key, payload)?;
+                Ok(1)
+            }
+        }
+    "#;
+    let parsed_ok = ParsedSource::parse(guarded).expect("valid rust");
+    let ok_findings = audit_unbounded_capacity(&AuditContext::new(&parsed_ok));
+    assert!(
+        ok_findings.is_empty(),
+        "expected no findings for guarded DurableJobStore::enqueue, got: {ok_findings:?}"
+    );
+
+    let real_store_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/level-04-tokio/src/durable_queue/store.rs");
+    let real_src = std::fs::read_to_string(&real_store_path).expect("read durable_queue/store.rs");
+    let parsed_real = ParsedSource::parse(&real_src).expect("valid store.rs");
+    let real_findings = audit_unbounded_capacity(&AuditContext::new(&parsed_real));
+    assert!(
+        real_findings.is_empty(),
+        "real durable_queue/store.rs must pass unbounded_capacity audit, got: {real_findings:?}"
+    );
+}

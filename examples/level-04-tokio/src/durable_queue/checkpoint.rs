@@ -18,6 +18,10 @@ use tokio::time::Instant;
 
 pub(super) const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0003";
 pub(super) const SNAPSHOT_CHECKSUM_LEN: usize = 4;
+/// الترويسة الثابتة + ذيل `CRC32` في ملف نقطة التحقّق (44 بايت).
+pub(super) const SNAPSHOT_HEADER_OVERHEAD_BYTES: usize = 44;
+/// البايتات الثابتة لكل سجل مهمة في نقطة التحقّق قبل المفتاح والحمولة (41 بايت).
+pub(super) const SNAPSHOT_JOB_FIXED_OVERHEAD_BYTES: usize = 41;
 /// الحد الأقصى لحجم ملف نقطة التحقّق عند الاسترداد (64 MiB).
 pub(super) const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 /// الحد الأقصى لعدد المهام داخل نقطة تحقّق واحدة.
@@ -539,6 +543,14 @@ pub(super) fn compact_checkpoint_blocking(
         )
     };
     encode_checkpoint_data_into(header, &mut commit_state.scratch, Instant::now(), now_ms);
+    if commit_state.scratch.jobs.len() > MAX_SNAPSHOT_JOBS
+        || commit_state.scratch.encoded.len() > MAX_SNAPSHOT_BYTES
+    {
+        commit_state.scratch.finish_compaction();
+        return Err(persistence_err(
+            "checkpoint exceeds hard recovery limits (MAX_SNAPSHOT_JOBS / MAX_SNAPSHOT_BYTES)",
+        ));
+    }
 
     let result = match persist_checkpoint_atomic(
         checkpoint_path,
@@ -580,4 +592,5 @@ pub(super) struct RecoveredStore {
     pub(super) inner: StoreInner,
     pub(super) wal_entries: usize,
     pub(super) wal_bytes: u64,
+    pub(super) active_live_bytes: usize,
 }
