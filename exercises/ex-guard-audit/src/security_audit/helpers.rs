@@ -282,6 +282,23 @@ pub(crate) fn pat_is_ok_or_some(pat: &Pat) -> bool {
     }
 }
 
+pub(crate) fn pat_is_bool_lit(mut pat: &Pat) -> Option<bool> {
+    loop {
+        match pat {
+            Pat::Type(pt) => pat = &pt.pat,
+            Pat::Paren(pp) => pat = &pp.pat,
+            Pat::Reference(pr) => pat = &pr.pat,
+            Pat::Lit(pl) => {
+                return match &pl.lit {
+                    syn::Lit::Bool(lb) => Some(lb.value),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
 pub(crate) fn expr_single_ident(expr: &syn::Expr) -> Option<&syn::Ident> {
     let syn::Expr::Path(ep) = ex_ast_core::shared::unwrap_expr_parens_groups(expr) else {
         return None;

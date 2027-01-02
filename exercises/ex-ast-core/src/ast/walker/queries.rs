@@ -223,7 +223,7 @@ where
     walker.matched
 }
 
-pub(in crate::ast) fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
+pub fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
     any_in_expr(
         expr,
         |ev| matches!(ev, AstEvent::Ident(id) if crate::ast::ident_eq(id, ident)),

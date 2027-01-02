@@ -4,7 +4,7 @@
 
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::ast::{ItemWalkContext, attrs_is_test_only};
-use ex_ast_core::shared::{ident_eq_raw, ident_to_owned_stripped, line_of};
+use ex_ast_core::shared::{ident_eq_raw, ident_in_raw, line_of, with_stripped_ident};
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, Fields, FnArg, ImplItem, Item, Lit, Member, Pat, TraitItem};
 
@@ -70,27 +70,22 @@ fn scan_jwt_scope(block: &syn::Block) -> JwtScopeScan {
             AstEvent::ItemFn(_) => return WalkAction::SkipChildren,
             AstEvent::Expr(Expr::Call(node)) => {
                 if let Expr::Path(ep) = node.func.as_ref() {
-                    let segs: Vec<String> = ep
-                        .path
-                        .segments
-                        .iter()
-                        .map(|s| ident_to_owned_stripped(&s.ident))
-                        .collect();
-                    if let [.., prev, last] = segs.as_slice()
-                        && prev == "Validation"
-                        && last == "new"
-                    {
-                        if !scan.has_validation_new {
-                            scan.validation_line = node.span().start().line.max(1);
+                    let mut rev = ep.path.segments.iter().rev();
+                    if let Some(last) = rev.next() {
+                        if ident_eq_raw(&last.ident, "new")
+                            && rev
+                                .next()
+                                .is_some_and(|prev| ident_eq_raw(&prev.ident, "Validation"))
+                        {
+                            if !scan.has_validation_new {
+                                scan.validation_line = node.span().start().line.max(1);
+                            }
+                            scan.has_validation_new = true;
                         }
-                        scan.has_validation_new = true;
-                    }
-                    if segs
-                        .last()
-                        .is_some_and(|s| s == "validate_jwt_temporal_claims")
-                    {
-                        scan.has_nbf_exp_guard = true;
-                        scan.has_lifetime_bound = true;
+                        if ident_eq_raw(&last.ident, "validate_jwt_temporal_claims") {
+                            scan.has_nbf_exp_guard = true;
+                            scan.has_lifetime_bound = true;
+                        }
                     }
                 }
             }
@@ -294,17 +289,12 @@ pub(super) fn expr_is_header_typ(expr: &Expr) -> bool {
 }
 
 pub(super) fn is_checked_arith_expr(expr: &Expr) -> bool {
+    const CHECKED_ARITH: &[&str] = &["checked_mul", "checked_add", "checked_sub"];
     match expr {
-        Expr::MethodCall(mc) => matches!(
-            ident_to_owned_stripped(&mc.method).as_str(),
-            "checked_mul" | "checked_add" | "checked_sub"
-        ),
+        Expr::MethodCall(mc) => ident_in_raw(&mc.method, CHECKED_ARITH),
         Expr::Call(ec) => matches!(
             ec.func.as_ref(),
-            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| matches!(
-                ident_to_owned_stripped(&s.ident).as_str(),
-                "checked_mul" | "checked_add" | "checked_sub"
-            ))
+            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| ident_in_raw(&s.ident, CHECKED_ARITH))
         ),
         Expr::Paren(p) => is_checked_arith_expr(&p.expr),
         _ => false,
@@ -388,11 +378,16 @@ fn check_verify_webhook_fn(
                 if let Expr::Path(ep) = node.func.as_ref()
                     && let Some(last) = ep.path.segments.last()
                 {
-                    let name = ident_to_owned_stripped(&last.ident);
-                    if is_webhook_mac_fn_name(&name) {
-                        let has_nonce = node.args.iter().any(expr_mentions_nonce);
-                        mac_calls.push((name, has_nonce, node.span().start().line.max(1)));
-                    }
+                    with_stripped_ident(&last.ident, |name| {
+                        if is_webhook_mac_fn_name(name) {
+                            let has_nonce = node.args.iter().any(expr_mentions_nonce);
+                            mac_calls.push((
+                                name.to_owned(),
+                                has_nonce,
+                                node.span().start().line.max(1),
+                            ));
+                        }
+                    });
                 }
             }
             AstEvent::Expr(Expr::MethodCall(node)) if ident_eq_raw(&node.method, "update") => {
@@ -461,13 +456,12 @@ impl<'ast> AstPassSession<'ast> for SecurityDriftSession {
                     return;
                 }
                 let scope = scan_jwt_scope(&func.block);
-                let fname = ident_to_owned_stripped(&func.sig.ident);
-                let display_name = if fname == "__ex_guard_audit_snippet" {
-                    None
-                } else {
-                    Some(fname.as_str())
-                };
-                emit_jwt_scope_findings(&scope, display_name, findings);
+                if scope.has_validation_new {
+                    with_stripped_ident(&func.sig.ident, |fname| {
+                        let display_name = (fname != "__ex_guard_audit_snippet").then_some(fname);
+                        emit_jwt_scope_findings(&scope, display_name, findings);
+                    });
+                }
                 check_verify_webhook_fn(&func.sig, &func.block, findings);
             }
             Item::Impl(imp) => {
@@ -479,8 +473,11 @@ impl<'ast> AstPassSession<'ast> for SecurityDriftSession {
                         && !(skip_cfg_test && attrs_is_test_only(&m.attrs))
                     {
                         let scope = scan_jwt_scope(&m.block);
-                        let mname = ident_to_owned_stripped(&m.sig.ident);
-                        emit_jwt_scope_findings(&scope, Some(mname.as_str()), findings);
+                        if scope.has_validation_new {
+                            with_stripped_ident(&m.sig.ident, |mname| {
+                                emit_jwt_scope_findings(&scope, Some(mname), findings);
+                            });
+                        }
                         check_verify_webhook_fn(&m.sig, &m.block, findings);
                     }
                 }

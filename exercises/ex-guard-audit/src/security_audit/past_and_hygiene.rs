@@ -2,7 +2,7 @@
 //! BFT hardcoded `safety_preserved: true`, hand-formatted `Max-Age=0` cookies, and
 //! hand-rolled `BinaryHeap` expiry queues.
 
-use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_expr_prod_prunable};
+use ex_ast_core::ast::walker::{AstEvent, expr_contains_ident};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, item_attrs, line_of,
     path_last_ident_eq, with_stripped_ident,
@@ -29,20 +29,6 @@ const PAGINATION_IDENTS: &[&str] = &[
 
 fn is_hardcoded_2023_digits(digits: &str) -> bool {
     (digits.len() == 7 || digits.len() == 10) && digits.starts_with("1700000")
-}
-
-fn expr_contains_ident(expr: &Expr, target: &str) -> bool {
-    let mut found = false;
-    let _ = walk_expr_prod_prunable(expr, false, |ev, _| {
-        if let AstEvent::Ident(id) = ev
-            && ident_eq_raw(id, target)
-        {
-            found = true;
-            return WalkAction::Break;
-        }
-        WalkAction::Continue
-    });
-    found
 }
 
 fn is_router_new(expr: &Expr) -> bool {

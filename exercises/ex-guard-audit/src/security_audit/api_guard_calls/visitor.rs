@@ -11,9 +11,10 @@ use syn::{BinOp, Block, Expr, Item, Pat, Stmt};
 
 use super::helpers::{
     block_is_fail_closed_abort, collect_direct_callees_in_expr, else_branch_aborts, expr_bool_lit,
-    match_expects_err, pat_is_bool_lit, pat_is_err_variant, unwrap_pat_transparent,
+    match_expects_err, pat_is_err_variant, unwrap_pat_transparent,
 };
 use super::{GuardCallCollector, VisitCtx, record_finding_str};
+use crate::security_audit::helpers::pat_is_bool_lit;
 
 impl GuardCallCollector {
     pub(super) fn visit_block(&mut self, block: &Block) {

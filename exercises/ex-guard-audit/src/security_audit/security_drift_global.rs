@@ -1,9 +1,7 @@
 //! Global expression/item drift scanner for `security_drift`.
 
 use ex_ast_core::ast::walker::AstEvent;
-use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, line_of, use_tree_mentions_ident,
-};
+use ex_ast_core::shared::{ident_eq_raw, line_of, use_tree_mentions_ident};
 use syn::spanned::Spanned;
 use syn::{BinOp, Expr, Lit, Type, UseTree};
 
@@ -97,14 +95,15 @@ impl GlobalDriftSummary {
                 }
             }
             AstEvent::Path(path) => {
-                let segs: Vec<String> = path
-                    .segments
-                    .iter()
-                    .map(|s| ident_to_owned_stripped(&s.ident))
-                    .collect();
-                if segs.first().is_some_and(|s| s == "pasetors")
-                    && segs.iter().any(|s| s == "ImplicitAssertion")
-                    && self.pasetors_implicit_line.is_none()
+                if self.pasetors_implicit_line.is_none()
+                    && path
+                        .segments
+                        .first()
+                        .is_some_and(|s| ident_eq_raw(&s.ident, "pasetors"))
+                    && path
+                        .segments
+                        .iter()
+                        .any(|s| ident_eq_raw(&s.ident, "ImplicitAssertion"))
                 {
                     self.pasetors_implicit_line = Some(path.span().start().line.max(1));
                 }

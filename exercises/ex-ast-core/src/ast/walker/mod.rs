@@ -38,7 +38,7 @@ pub(super) use super::walker_queries::{
 };
 pub(in crate::ast) use queries::{
     any_in_block, any_in_file_ctx, any_in_impl, any_in_signature, any_in_type, count_calls_in_file,
-    expr_contains_ident, has_call_in_impl,
+    has_call_in_impl,
 };
 #[cfg(feature = "taint")]
 pub(in crate::ast) use queries::{
@@ -46,9 +46,9 @@ pub(in crate::ast) use queries::{
     has_loop_early_exit_in_block,
 };
 pub use queries::{
-    any_in_file, count_calls_in_block, walk_block_prod_prunable, walk_block_prunable,
-    walk_block_prunable_with_ctx, walk_expr_children_prunable, walk_expr_prod_prunable,
-    walk_expr_prunable, walk_file_prunable,
+    any_in_file, count_calls_in_block, expr_contains_ident, walk_block_prod_prunable,
+    walk_block_prunable, walk_block_prunable_with_ctx, walk_expr_children_prunable,
+    walk_expr_prod_prunable, walk_expr_prunable, walk_file_prunable,
 };
 
 // ============================================================================

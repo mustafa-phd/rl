@@ -8,8 +8,8 @@ use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{
     FilteredAstView, ParsedSource, audit_contains_key_before_insert, audit_csp_policy,
     audit_ctor_safety, audit_fail_closed_clock, audit_filtered_verifiers, audit_level_hygiene,
-    audit_non_clone_secret, audit_plaintext_and_ssrf, audit_ttl_store_hygiene,
-    audit_unbounded_capacity,
+    audit_non_clone_secret, audit_plaintext_and_ssrf, audit_security_drift,
+    audit_ttl_store_hygiene, audit_unbounded_capacity,
 };
 use rl_alloc_counter::AllocDelta;
 
@@ -72,6 +72,40 @@ pub(super) fn check_zero_alloc_hot_paths() {
         || audit_contains_key_before_insert(&audit_ctx(&ufcs)),
     );
     assert!(ufcs_findings.is_empty());
+    check_security_drift_alloc_budget();
+}
+
+fn check_security_drift_alloc_budget() {
+    let clean_drift = ParsedSource::parse(concat!(
+        "pub fn clean_multi_call(a: u64, b: u64) -> Option<u64> {",
+        " let x = alpha::beta::gamma(a, b); let y = delta::epsilon::zeta(x);",
+        " let z = foo::bar(y); let w = baz::qux::quux(z);",
+        " let sum = a.checked_add(b)?; let prod = u64::checked_mul(sum, w)?;",
+        " let _ = other::pkg::finalize(prod); Some(prod) }",
+    ))
+    .expect("parse clean security_drift sample");
+    let _ = audit_security_drift(&audit_ctx(&clean_drift));
+    let clean_findings = ALLOC.assert_max_allocs(
+        "audit_security_drift_clean_multi_call_warm",
+        AllocDelta::new(48, 0),
+        || audit_security_drift(&audit_ctx(&clean_drift)),
+    );
+    assert!(clean_findings.is_empty(), "got: {clean_findings:?}");
+
+    let bad_drift = ParsedSource::parse(concat!(
+        "pub fn bad_jwt() { let _v = jsonwebtoken::Validation::new(Algorithm::HS256); }",
+        " pub fn verify_webhook(body: &[u8], nonce: &[u8]) -> bool {",
+        " let _ = nonce; let _tag = compute_webhook_mac(body); true }",
+    ))
+    .expect("parse bad security_drift sample");
+    let bad_findings = audit_security_drift(&audit_ctx(&bad_drift));
+    assert!(
+        bad_findings.iter().any(|f| f.kind == "jwt_missing_leeway")
+            && bad_findings
+                .iter()
+                .any(|f| f.kind == "webhook_mac_omits_nonce"),
+        "expected jwt_missing_leeway and webhook_mac_omits_nonce, got: {bad_findings:?}"
+    );
 }
 
 fn assert_all_json_strings_borrowed(val: &JsonValue<'_>) {

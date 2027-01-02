@@ -4,7 +4,7 @@
 //! contracts via `--dump-registry` so Python verifier layers require zero manual
 //! mirroring.
 
-use ex_guard_audit::json_mini::push_json_str;
+use ex_guard_audit::json_mini::{push_json_str, push_opt_str, push_str_array};
 
 #[derive(Clone, Copy)]
 pub(super) struct AuditPolicyMeta {
@@ -274,26 +274,8 @@ pub(super) const PREWARM_CONTRACTS: &[PrewarmContractSpec] = &[
     .with_source_any(&["JwtValidationPolicy::strict"]),
 ];
 
-fn push_str_array(out: &mut String, items: &[&str]) {
-    out.push('[');
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        push_json_str(out, item);
-    }
-    out.push(']');
-}
-
 fn push_bool(out: &mut String, v: bool) {
     out.push_str(if v { "true" } else { "false" });
-}
-
-fn push_opt_str(out: &mut String, v: Option<&str>) {
-    match v {
-        Some(s) => push_json_str(out, s),
-        None => out.push_str("null"),
-    }
 }
 
 pub(super) fn push_policy_json_fields(out: &mut String, policy: &AuditPolicyMeta) {

@@ -3,9 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::SymbolIndex;
-use crate::json_mini::push_json_str;
-
-use super::push_str_array;
+use crate::json_mini::{push_json_str, push_opt_str, push_str_array};
 
 fn push_line_range(out: &mut String, start_line: usize, end_line: usize) {
     let _ = write!(out, ",\"start_line\":{start_line},\"end_line\":{end_line}");
@@ -59,13 +57,6 @@ fn push_str_field_default(
     out.push_str(key);
     out.push_str("\":");
     push_json_str(out, val);
-}
-
-fn push_opt_str(out: &mut String, val: Option<&str>) {
-    match val {
-        Some(s) => push_json_str(out, s),
-        None => out.push_str("null"),
-    }
 }
 
 pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex, compact: bool) {
