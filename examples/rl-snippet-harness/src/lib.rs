@@ -20,6 +20,8 @@ mod lexer;
 mod manifest;
 mod split;
 mod standalone;
+mod stdout_capture;
+mod stdout_extract;
 mod visibility;
 
 pub use attributes::{
@@ -37,9 +39,11 @@ pub use manifest::{
     parse_snippet_manifest,
 };
 pub use standalone::{
-    assert_std_snippet_compile_fails, capture_stdout, record_stdout_line, verify_standalone_crate,
-    verify_standalone_crate_result,
+    assert_std_snippet_compile_fails, capture_stdout, capture_stdout_async,
+    capture_stdout_spawned_async, record_stdout_line, verify_standalone_crate,
+    verify_standalone_crate_result, verify_stdout_async, verify_stdout_sync,
 };
+pub use stdout_extract::{extract_expected_stdout_lines, has_nondeterministic_stdout_marker};
 pub use visibility::{hoist_macro_exports_for_include, promote_pub_crate};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -198,6 +202,8 @@ pub struct SnippetSpec<'a> {
     pub first_match: bool,
     pub entrypoint: Option<&'a str>,
     pub capture_stdout: bool,
+    pub skip_stdout_check: bool,
+    pub skip_stdout_reason: Option<&'a str>,
     pub standalone: Option<bool>,
 }
 
@@ -219,6 +225,8 @@ impl<'a> SnippetSpec<'a> {
             first_match: false,
             entrypoint: None,
             capture_stdout: false,
+            skip_stdout_check: false,
+            skip_stdout_reason: None,
             standalone: None,
         }
     }
@@ -298,6 +306,13 @@ impl<'a> SnippetSpec<'a> {
         self
     }
 
+    /// يستثني المقتطف صراحةً من التحقق التلقائي لمخرجات `println!` مع سبب إلزامي غير فارغ.
+    pub const fn with_skip_stdout_check(mut self, reason: &'a str) -> Self {
+        self.skip_stdout_check = true;
+        self.skip_stdout_reason = Some(reason);
+        self
+    }
+
     /// يحدّد صراحةً ما إذا كان المقتطف سيُتحقّق منه كحزمة Rust 2024 مستقلة عبر `rustc`.
     pub const fn with_standalone(mut self, enabled: bool) -> Self {
         self.standalone = Some(enabled);
@@ -316,6 +331,59 @@ pub fn write_module(out_dir: &Path, file_name: &str, content: &str) {
     });
 }
 
+fn prepare_snippet_source(
+    md: &str,
+    raw: &str,
+    transformed: String,
+    in_proc_no_mangle: &str,
+    spec: SnippetSpec<'_>,
+) -> (String, Vec<String>) {
+    if spec.wrapper == SnippetWrapper::RawOnly {
+        return (transformed, Vec::new());
+    }
+    let expected_stdout = stdout_extract::extract_expected_stdout_lines(raw);
+    let nondeterministic =
+        spec.skip_stdout_check || stdout_extract::has_nondeterministic_stdout_marker(md, raw);
+    let verify_stdout = !expected_stdout.is_empty() && !nondeterministic;
+    let should_capture = spec.capture_stdout || !expected_stdout.is_empty();
+    let has_impl_drop = raw.contains("impl Drop for");
+    let stripped_entry = strip_entry_attributes(in_proc_no_mangle, true, true);
+    let (after_entry, has_main, main_is_async) =
+        rewrite_main_entrypoint(&stripped_entry, spec.entrypoint, should_capture);
+    let wrapped = apply_wrapper_with_promotion(
+        after_entry,
+        spec.wrapper,
+        spec.auto_pub_crate,
+        spec.module_name,
+    );
+    let (hoisted_src, macros) = if matches!(
+        spec.wrapper,
+        SnippetWrapper::Module
+            | SnippetWrapper::ModuleAndRunFrom(_)
+            | SnippetWrapper::AutoModuleAndRun
+    ) {
+        hoist_macro_exports_for_include(&wrapped)
+    } else {
+        (wrapped, Vec::new())
+    };
+    let captured_src = if should_capture {
+        standalone::inject_stdout_capture(
+            &hoisted_src,
+            spec.module_name,
+            spec.wrapper,
+            spec.entrypoint,
+            has_main,
+            main_is_async,
+            &expected_stdout,
+            verify_stdout,
+            has_impl_drop,
+        )
+    } else {
+        hoisted_src
+    };
+    (captured_src, macros)
+}
+
 fn emit_single_snippet(
     lessons_dir: &Path,
     out_dir: &Path,
@@ -332,6 +400,16 @@ fn emit_single_snippet(
                 spec.module_name
             );
         }
+    }
+    if spec.skip_stdout_check
+        && !spec
+            .skip_stdout_reason
+            .is_some_and(|r| !r.trim().is_empty())
+    {
+        panic!(
+            "rl-snippet-harness: `{}` sets `skip_stdout_check = true` without a non-empty `skip_stdout_reason`",
+            spec.module_name
+        );
     }
     let md = lesson_cache
         .entry(spec.lesson_file.to_owned())
@@ -362,41 +440,8 @@ fn emit_single_snippet(
         write_module(out_dir, &standalone_file, &standalone_src);
     }
 
-    let (final_source, hoisted_macros) = if spec.wrapper == SnippetWrapper::RawOnly {
-        (transformed, Vec::new())
-    } else {
-        let stripped_entry = strip_entry_attributes(&in_proc_no_mangle, true, true);
-        let (after_entry, has_main, main_is_async) =
-            rewrite_main_entrypoint(&stripped_entry, spec.entrypoint, spec.capture_stdout);
-        let wrapped = apply_wrapper_with_promotion(
-            after_entry,
-            spec.wrapper,
-            spec.auto_pub_crate,
-            spec.module_name,
-        );
-        let (hoisted_src, macros) = if matches!(
-            spec.wrapper,
-            SnippetWrapper::Module
-                | SnippetWrapper::ModuleAndRunFrom(_)
-                | SnippetWrapper::AutoModuleAndRun
-        ) {
-            hoist_macro_exports_for_include(&wrapped)
-        } else {
-            (wrapped, Vec::new())
-        };
-        let captured_src = if spec.capture_stdout {
-            standalone::inject_stdout_capture(
-                &hoisted_src,
-                spec.wrapper,
-                spec.entrypoint,
-                has_main,
-                main_is_async,
-            )
-        } else {
-            hoisted_src
-        };
-        (captured_src, macros)
-    };
+    let (final_source, hoisted_macros) =
+        prepare_snippet_source(md, raw, transformed, &in_proc_no_mangle, spec);
     let file_name = format!("{}.rs", spec.module_name);
     write_module(out_dir, &file_name, &final_source);
 
@@ -519,6 +564,8 @@ pub(crate) fn emit_manifest_specs(
             first_match: spec.first_match(),
             entrypoint: spec.entrypoint(),
             capture_stdout: spec.capture_stdout(),
+            skip_stdout_check: spec.skip_stdout_check(),
+            skip_stdout_reason: spec.skip_stdout_reason(),
             standalone: spec.standalone(),
         };
         emit_single_snippet(

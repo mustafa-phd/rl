@@ -311,7 +311,13 @@ fn l92b_and_l93_ext_snippets_and_differential_parity_against_companion_crate() {
     );
 
     // 2) PASETO v4.local external demo
-    assert!(l92b_ext_paseto_v4_local_demo::run().is_ok());
+    let (paseto_res, paseto_lines) =
+        rl_snippet_harness::capture_stdout(l92b_ext_paseto_v4_local_demo::run);
+    assert!(paseto_res.is_ok());
+    assert_eq!(
+        paseto_lines,
+        vec!["sub=user-42 kid=k1", "wrong_context_rejected=true"]
+    );
     let local_key = tokens::PasetoLocalKey::new([0x42u8; 32]);
     let outbound_nonce =
         tokens::PasetoLocalOutboundNonce::generate().expect("generate PASETO v4.local nonce");

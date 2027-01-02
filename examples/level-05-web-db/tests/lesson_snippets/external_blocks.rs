@@ -137,7 +137,10 @@ async fn l51b_external_grpc_prost_and_tower_blocks_work_in_process() {
         l51b_ext_greeter_server::SAY_HELLO_PATH,
         "/greeter.Greeter/SayHello"
     );
-    assert!(l51b_ext_greeter_server::run_demo().await.is_ok());
+    let (demo_res, demo_lines) =
+        rl_snippet_harness::capture_stdout_async(l51b_ext_greeter_server::run_demo()).await;
+    assert!(demo_res.is_ok());
+    assert_eq!(demo_lines, vec!["reply=Hello, Nadia!"]);
 
     // Block 10: tonic + tower + tower-http build_grpc_stack middleware stack
     let stacked = l51b_ext_serve_grpc::build_grpc_stack(l51b_ext_greeter_server::GreeterServer);
@@ -247,7 +250,10 @@ async fn l51c_external_async_graphql_and_axum_handlers_work_offline() {
 
 #[tokio::test]
 async fn l52_l53_l54_external_db_auth_and_ammonia_blocks_work_offline() {
-    assert!(l52_ext_libsql_in_memory::run_in_memory().await.is_ok());
+    let (db_res, db_lines) =
+        rl_snippet_harness::capture_stdout_async(l52_ext_libsql_in_memory::run_in_memory()).await;
+    assert!(db_res.is_ok());
+    assert_eq!(db_lines, vec!["id=1, name=Sara, role=member"]);
 
     let now = l53_ext_axum_me_handler::now_unix().expect("unix clock");
     let mut auth_hdrs = HeaderMap::new();

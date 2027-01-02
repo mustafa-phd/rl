@@ -342,6 +342,8 @@ module = "l51_ext_fetch_item_reqwest"
 lesson = "01-web-apis-axum-hyper-reqwest.md"
 needles = ["async fn fetch_item(client: &reqwest::Client)"]
 auto_pub_crate = true
+skip_stdout_check = true
+skip_stdout_reason = "hardcoded http://127.0.0.1:3000 endpoint is not bound in offline unit tests"
 
 [[snippet]]
 module = "l51b_ext_grpc_say_hello"

@@ -1,72 +1,15 @@
 //! التحقق من ترجمة المقتطفات كحزم Rust 2024 مستقلة (`rustc --edition=2024`)
-//! والتقاط مخرجات `println!` داخل العملية بأمان خيطي (`thread_local!`).
+//! وحقن التقاط/تحقق مخرجات `println!` في الوحدات المولّدة.
 
-use std::cell::RefCell;
 use std::fs;
 use std::process::Command;
 
 use crate::unique_temp_dir;
 
-thread_local! {
-    static CAPTURED_STDOUT: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
-}
-
-struct CaptureGuard {
-    previous: Option<Vec<String>>,
-}
-
-impl Drop for CaptureGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        CAPTURED_STDOUT.with(|slot| {
-            *slot.borrow_mut() = previous;
-        });
-    }
-}
-
-/// يسجّل سطرًا واحدًا صادرًا عن `println!` داخل وحدة مفعّل فيها `capture_stdout`.
-///
-/// إذا لم يكن هناك التقاط نشط على الخيط الحالي، يطبع السطر إلى المخرج القياسي كالمعتاد.
-pub fn record_stdout_line(line: String) {
-    let fallback = CAPTURED_STDOUT.with(|slot| {
-        let mut guard = slot.borrow_mut();
-        if let Some(buf) = guard.as_mut() {
-            buf.push(line);
-            None
-        } else {
-            Some(line)
-        }
-    });
-    if let Some(line) = fallback {
-        println!("{line}");
-    }
-}
-
-/// ينفّذ الدالة `f` مع التقاط جميع استدعاءات `println!` في الوحدات المولّدة بـ `capture_stdout = true`
-/// على الخيط الحالي، ويعيد `(قيمة_الإرجاع, الأسطر_الملتقطة)`.
-pub fn capture_stdout<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
-    let previous = CAPTURED_STDOUT.with(|slot| slot.borrow_mut().replace(Vec::new()));
-    let mut guard = CaptureGuard { previous };
-    let result = f();
-    let lines = CAPTURED_STDOUT.with(|slot| {
-        let prev = guard.previous.take();
-        slot.borrow_mut().replace_or_take(prev)
-    });
-    std::mem::forget(guard);
-    (result, lines)
-}
-
-trait OptionReplaceExt {
-    fn replace_or_take(&mut self, previous: Option<Vec<String>>) -> Vec<String>;
-}
-
-impl OptionReplaceExt for Option<Vec<String>> {
-    fn replace_or_take(&mut self, previous: Option<Vec<String>>) -> Vec<String> {
-        let captured = self.take().unwrap_or_default();
-        *self = previous;
-        captured
-    }
-}
+pub use crate::stdout_capture::{
+    capture_stdout, capture_stdout_async, capture_stdout_spawned_async, record_stdout_line,
+    verify_stdout_async, verify_stdout_sync,
+};
 
 /// يترجم مقتطفًا كحزمة Rust 2024 مستقلة (`--crate-type=lib --emit=metadata`) دون تخفيف
 /// سمات الأمان (`#![forbid(unsafe_code)]`) أو `#![no_std]` أو `#[unsafe(no_mangle)]`.
@@ -160,44 +103,87 @@ pub(crate) fn build_standalone_source(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn inject_stdout_capture(
     source: &str,
+    module_name: &str,
     wrapper: crate::SnippetWrapper<'_>,
     entrypoint: Option<&str>,
     has_main: bool,
     main_is_async: bool,
+    expected_stdout: &[String],
+    verify_stdout: bool,
+    has_impl_drop: bool,
 ) -> String {
     const PRINTLN_SHADOW: &str = "\
 #[allow(unused_macros)]
 macro_rules! println {
-    () => {
+    () => {{
         ::rl_snippet_harness::record_stdout_line(::std::string::String::new());
-    };
-    ($($arg:tt)*) => {
+    }};
+    ($($arg:tt)*) => {{
         ::rl_snippet_harness::record_stdout_line(::std::format!($($arg)*));
-    };
+    }};
 }
 ";
-    let mut out = String::with_capacity(source.len() + PRINTLN_SHADOW.len() + 192);
+    let verify_target: Option<(&str, bool)> = match wrapper {
+        crate::SnippetWrapper::RunFn
+        | crate::SnippetWrapper::ModuleAndRunFrom(_)
+        | crate::SnippetWrapper::AutoModuleAndRun
+        | crate::SnippetWrapper::RunFnReturn { .. } => Some(("run", false)),
+        crate::SnippetWrapper::Module if has_main => {
+            Some((entrypoint.unwrap_or("main"), main_is_async))
+        }
+        _ => None,
+    };
+    let rewritten_body = if verify_stdout && !expected_stdout.is_empty() {
+        if let Some((target_fn, target_is_async)) = verify_target {
+            crate::stdout_capture::wrap_fn_body_with_stdout_verify(
+                source,
+                target_fn,
+                target_is_async,
+                module_name,
+                expected_stdout,
+                has_impl_drop,
+            )
+        } else {
+            source.to_owned()
+        }
+    } else {
+        source.to_owned()
+    };
+
+    let mut out = String::with_capacity(rewritten_body.len() + PRINTLN_SHADOW.len() + 256);
     out.push_str(PRINTLN_SHADOW);
-    out.push_str(source);
+    out.push_str(&rewritten_body);
     if !out.ends_with('\n') {
         out.push('\n');
     }
     let call_target = match wrapper {
         crate::SnippetWrapper::RunFn
         | crate::SnippetWrapper::ModuleAndRunFrom(_)
-        | crate::SnippetWrapper::AutoModuleAndRun => Some("run"),
-        crate::SnippetWrapper::Module if has_main && !main_is_async => {
-            Some(entrypoint.unwrap_or("main"))
+        | crate::SnippetWrapper::AutoModuleAndRun => Some(("run", false)),
+        crate::SnippetWrapper::Module if has_main => {
+            Some((entrypoint.unwrap_or("main"), main_is_async))
         }
         _ => None,
     };
-    if let Some(target) = call_target {
-        out.push_str("pub(crate) fn run_captured() -> ::std::vec::Vec<::std::string::String> {\n");
-        out.push_str("    ::rl_snippet_harness::capture_stdout(|| { let _ = ");
-        out.push_str(target);
-        out.push_str("(); }).1\n}\n");
+    if let Some((target, is_async)) = call_target {
+        if is_async {
+            out.push_str(
+                "pub(crate) async fn run_captured_async() -> ::std::vec::Vec<::std::string::String> {\n",
+            );
+            out.push_str("    ::rl_snippet_harness::capture_stdout_async(async { let _ = ");
+            out.push_str(target);
+            out.push_str("().await; }).await.1\n}\n");
+        } else {
+            out.push_str(
+                "pub(crate) fn run_captured() -> ::std::vec::Vec<::std::string::String> {\n",
+            );
+            out.push_str("    ::rl_snippet_harness::capture_stdout(|| { let _ = ");
+            out.push_str(target);
+            out.push_str("(); }).1\n}\n");
+        }
     }
     out
 }

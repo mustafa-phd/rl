@@ -34,8 +34,9 @@ from .rust_block import (
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
     _EXT_NIGHTLY_FEATURE_RE, _EXT_PKG_VER_RE, _EXT_PROC_MACRO_RE, _EXT_TOP_LEVEL_ITEM_RE,
     _extract_crate_root_refs, _has_unavailable_external_crate, _snippet_sha256_prefix,
-    verify_captured_stdout,
+    extract_expected_stdout_lines, has_nondeterministic_stdout_marker, verify_captured_stdout,
 )
+from .snippet_runner import verify_lib_block_stdout_coverage
 
 
 _BUILD_RS_TOOL_TAG_RE = re.compile(
@@ -579,6 +580,12 @@ def _compile_one_external_block(
                 stdout_err = verify_captured_stdout(block, run_res.stdout, loc)
                 if stdout_err is not None:
                     return 0, stdout_err, None
+        elif crate_type == "lib" and not has_nondeterministic_stdout_marker(block):
+            expected_out = extract_expected_stdout_lines(block.body)
+            if expected_out:
+                cov_err = verify_lib_block_stdout_coverage(block, repo_root, loc, expected_out)
+                if cov_err is not None:
+                    return 0, cov_err, None
         note = f"  [OK external:{crate_type}] {loc}" if verbose else None
         return 1, None, note
 

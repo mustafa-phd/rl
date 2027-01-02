@@ -66,7 +66,10 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_all_features_flag_usage', 'verify_external_rust_blocks',
         'verify_root_manifest_paths',
     ),
-    '.snippet_runner': ('run_snippet_subprocess', 'validate_snippet_block_editions'),
+    '.snippet_runner': (
+        'run_snippet_subprocess', 'validate_snippet_block_editions',
+        'verify_lib_block_stdout_coverage',
+    ),
     '.cargo_command_validation': (
         '_extract_cargo_tokens', '_is_placeholder_arg', '_normalize_manifest_path',
         '_parse_cargo_segment_flags', '_split_shell_commands', '_strip_shell_comment',

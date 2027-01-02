@@ -24,7 +24,10 @@ fn l3_and_pj_external_and_extra_snippets_behavior() {
     );
 
     // anyhow Context
-    assert!(l32_ext_anyhow_context::run_app("8080").is_ok());
+    let (anyhow_ok, anyhow_lines) =
+        rl_snippet_harness::capture_stdout(|| l32_ext_anyhow_context::run_app("8080"));
+    assert!(anyhow_ok.is_ok());
+    assert_eq!(anyhow_lines, vec!["تشغيل الخادم على 8080"]);
     let anyhow_err = l32_ext_anyhow_context::run_app("bad").unwrap_err();
     assert!(format!("{anyhow_err:#}").contains("bad"));
 

@@ -19,7 +19,9 @@ from verifier.rust_audit import (
 )
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_is_file, snapshot_read_text, snapshot_resolve
 
-from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
+from .snippet_runner import (
+    run_snippet_subprocess, validate_snippet_block_editions, verify_lib_block_stdout_coverage,
+)
 
 
 _SCRIPTS_DIR = snapshot_resolve(pathlib.Path(__file__)).parents[2]
@@ -321,6 +323,13 @@ def verify_rust_block(
         return
 
     if expectation == "positive_norun":
+        if compile_mode == "lib" and not has_nondeterministic_stdout_marker(block):
+            expected_out = extract_expected_stdout_lines(block.body)
+            if expected_out:
+                cov_err = verify_lib_block_stdout_coverage(block, repo_root, loc, expected_out)
+                if cov_err is not None:
+                    errors.append(cov_err)
+                    return
         if compile_mode == "nostd_lib":
             stats.nostd_lib_ok += 1
         else:

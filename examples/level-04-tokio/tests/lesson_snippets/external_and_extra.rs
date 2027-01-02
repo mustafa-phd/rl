@@ -93,6 +93,34 @@ async fn l4_external_tokio_and_backoff_future_snippets_work_in_process() {
         pool_sem.available_permits()
     };
     assert_eq!(pool_permits, 2);
+
+    let dispatch_sem = Arc::new(Semaphore::new(1));
+    let (dispatch_res, dispatch_lines) = rl_snippet_harness::capture_stdout_spawned_async(async {
+        let out = l45_ext_dispatch_bounded::dispatch_bounded(Arc::clone(&dispatch_sem), 42).await;
+        let _done = dispatch_sem
+            .acquire()
+            .await
+            .expect("spawned task releases permit");
+        out
+    })
+    .await;
+    assert!(dispatch_res.is_ok());
+    assert_eq!(dispatch_lines, vec!["processing request 42"]);
+
+    let (task_a, task_b) = tokio::join!(
+        tokio::spawn(rl_snippet_harness::capture_stdout_async(async {
+            rl_snippet_harness::record_stdout_line("tokio-a-1".to_owned());
+            tokio::task::yield_now().await;
+            rl_snippet_harness::record_stdout_line("tokio-a-2".to_owned());
+        })),
+        tokio::spawn(rl_snippet_harness::capture_stdout_async(async {
+            rl_snippet_harness::record_stdout_line("tokio-b-1".to_owned());
+            tokio::task::yield_now().await;
+            rl_snippet_harness::record_stdout_line("tokio-b-2".to_owned());
+        })),
+    );
+    assert_eq!(task_a.unwrap().1, vec!["tokio-a-1", "tokio-a-2"]);
+    assert_eq!(task_b.unwrap().1, vec!["tokio-b-1", "tokio-b-2"]);
 }
 
 #[test]

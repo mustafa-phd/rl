@@ -85,13 +85,6 @@ async fn l45_ext_read_frame_and_dispatch_bounded_work_in_process() {
         .expect("read frame succeeds");
     assert_eq!(frame.as_deref(), Some(&b"hello"[..]));
 
-    let sem = Arc::new(Semaphore::new(1));
-    assert!(
-        l45_ext_dispatch_bounded::dispatch_bounded(Arc::clone(&sem), 42)
-            .await
-            .is_ok()
-    );
-
     assert_eq!(l41_logs_len::run(), 6);
     assert_eq!(l41_logs_split_at::run(), 3);
     assert_eq!(l41_arc_mutex_counter::run(), 4);
