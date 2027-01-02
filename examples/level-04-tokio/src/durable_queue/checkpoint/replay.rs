@@ -1,7 +1,7 @@
 //! استرداد نقطة التحقّق وإعادة تشغيل سجل الكتابة المسبقة (`WAL`) مع بتر الذيل الممزّق (`Torn Tail`).
 
 use super::super::state::StoreInner;
-use super::super::types::StoreError;
+use super::super::types::{AdmissionLimits, JobStatus, StoreError};
 use super::super::wal::{
     MAX_WAL_FRAME_LEN, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WAL_MAGIC, crc32_ieee,
     decode_wal_body, persistence_err, truncate_wal_file, wal_path_for,
@@ -342,9 +342,21 @@ pub(in super::super) fn open_store_blocking_with_limits(
     let (wal_entries, wal_bytes) =
         replay_wal_file(&wal_path, &mut inner, now_instant, now_ms, max_wal_bytes)?;
 
+    let active_live_bytes = inner
+        .jobs
+        .values()
+        .filter(|rec| matches!(rec.status, JobStatus::Queued | JobStatus::Leased { .. }))
+        .fold(0usize, |acc, rec| {
+            acc.saturating_add(AdmissionLimits::serialized_enqueue_bytes(
+                rec.idempotency_key.len(),
+                rec.payload.len(),
+            ))
+        });
+
     Ok(RecoveredStore {
         inner,
         wal_entries,
         wal_bytes,
+        active_live_bytes,
     })
 }

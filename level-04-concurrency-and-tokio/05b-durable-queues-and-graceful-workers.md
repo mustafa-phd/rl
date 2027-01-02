@@ -217,9 +217,85 @@ async fn worker_pool(sem: std::sync::Arc<tokio::sync::Semaphore>,
 
 ---
 
-## 3. سجلّ الكتابة المسبقة (`WAL`) والاسترداد التدفّقي المقيَّد
+## 3. التحكم في القبول (`Admission Control`)، سجلّ الكتابة المسبقة (`WAL`)، والاسترداد المقيَّد
 
-إعادة كتابة ملف الطابور بالكامل عند كل مهمة بطيئة، وانقطاع التيار يترك ذيلًا ممزّقًا، وتحميل ملفات الاسترداد كاملةً في الذاكرة بلا سقف (`std::fs::read`) يعرّض الخادم لنفاد الذاكرة (`OOM`) أمام ملفات تالفة أو ضخمة.
+لماذا لا تكفي سقوف الاسترداد وحدها لحماية طابور دائم؟ تخيّل مخزنًا يقبل عددًا غير محدود من المهام أثناء التشغيل، ثم يفرض عند إعادة الإقلاع سقفًا صارمًا لحجم اللقطة (`64 MiB`) وعدد المهام (`1,000,000`) وحجم سجلّ `WAL` (`128 MiB`). النتيجة فخّ إنتاجي خطير: يقبل الخادم الكتابة ويعيد `200 OK`، ثم **يتعطّل نهائيًا عند أول إعادة تشغيل** لأن الحالة التي كتبها تتجاوز السقف الذي يرفض قراءته!
+
+الحل الهندسي الصحيح يبدأ من **بوابة القبول عند الكتابة (`enqueue`)** و**تغليف السياسات بالبناء المحقَّق**: كل قيد يقبله `AdmissionLimits` يجب أن يبقى رياضيًا أدنى من سقوف اللقطة وسجلّ `WAL`، مع ضبط عتبات الضغط في `CompactionPolicy` بحدود موجبة ومقيَّدة.
+
+يشبه ذلك **بوابة صعود الطائرة** مع **صمام أمان مختوم في المصنع** يتحقّق من المقاعد ووزن الحقائب قبل الإقلاع بدل اكتشاف الحمولة الزائدة عند الهبوط؛ ويتوقّف التشبيه عند الإدراجات المكرّرة (`idempotency_key` موجود مسبقًا)، لأن البوابة تُرجع المعرّف القائم أولًا بصفر تخصيص كومة حتى لو كان الطابور ممتلئًا.
+
+إليك برنامجًا مصغّرًا يعمل مباشرةً ويجمع `AdmissionLimits` و`CompactionPolicy` داخل وحدة مغلّفة:
+
+```rust
+mod policy {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CompactionPolicyError {
+        ZeroMaxWalEntries,
+        MaxWalEntriesTooLarge,
+        ZeroMaxWalBytes,
+        MaxWalBytesTooLarge,
+        MaxRetainedTerminalJobsTooLarge,
+    }
+    pub struct CompactionPolicy {
+        entries: usize,
+        bytes: u64,
+        retained: usize,
+    }
+    impl CompactionPolicy {
+        pub const fn new(
+            entries: usize, bytes: u64, retained: usize,
+        ) -> Result<Self, CompactionPolicyError> {
+            use CompactionPolicyError::*;
+            match (entries, bytes, retained) {
+                (0, _, _) => Err(ZeroMaxWalEntries),
+                (n, _, _) if n > 1_000_000 => Err(MaxWalEntriesTooLarge),
+                (_, 0, _) => Err(ZeroMaxWalBytes),
+                (_, n, _) if n > (128 << 20) => Err(MaxWalBytesTooLarge),
+                (_, _, n) if n > 1_000_000 => Err(MaxRetainedTerminalJobsTooLarge),
+                _ => Ok(Self { entries, bytes, retained }),
+            }
+        }
+        pub const fn limits(&self) -> (usize, u64, usize) {
+            (self.entries, self.bytes, self.retained)
+        }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum AdmissionLimitsError {
+        ZeroLimit,
+        ExceedsSnapshotCap,
+    }
+    pub struct AdmissionLimits {
+        bounds: (usize, usize, usize, usize),
+    }
+    impl AdmissionLimits {
+        pub const fn new(
+            jobs: usize, key: usize, payload: usize, live: usize,
+        ) -> Result<Self, AdmissionLimitsError> {
+            use AdmissionLimitsError::*;
+            match (jobs, key, payload, live) {
+                (0, _, _, _) | (_, 0, _, _) | (_, _, 0, _) | (_, _, _, 0) => Err(ZeroLimit),
+                (_, _, _, cap) if 44usize.saturating_add(cap) >= 65_536 => Err(ExceedsSnapshotCap),
+                _ => Ok(Self { bounds: (jobs, key, payload, live) }),
+            }
+        }
+        pub const fn bounds(&self) -> (usize, usize, usize, usize) {
+            self.bounds
+        }
+    }
+}
+assert_eq!(policy::CompactionPolicy::new(10, 1024, 500).unwrap().limits(), (10, 1024, 500));
+assert_eq!(policy::AdmissionLimits::new(2, 16, 64, 512).unwrap().bounds(), (2, 16, 64, 512));
+assert!(policy::AdmissionLimits::new(2, 16, 64, 65_536).is_err());
+```
+
+إبقاء الحقول خاصّة داخل `mod policy` يمنع بناء حدود قبول تتجاوز سقف الاسترداد أو عتبات ضغط صفرية وقت الترجمة. في التنفيذ الإنتاجي داخل [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs)، يتحقّق `AdmissionLimits::new` من أسوأ حالة للقطة وسجلّ `WAL` عبر خطأ مهيكل `AdmissionLimitsError`، بينما تتحرّر ميزانية البايتات الحية (`live_bytes`) فور انتقال المهمة إلى `Completed` أو `DeadLetter`.
+
+### سجلّ الكتابة المسبقة (`WAL`) والاسترداد التدفّقي المقيَّد
+
+بعد ضبط بوابة القبول، ننتقل إلى تحصين التخزين والاسترداد: إعادة كتابة ملف الطابور بالكامل عند كل مهمة بطيئة، وانقطاع التيار يترك ذيلًا ممزّقًا، وتحميل ملفات الاسترداد كاملةً في الذاكرة بلا سقف (`std::fs::read`) يعرّض الخادم لنفاد الذاكرة (`OOM`).
+
+عندما يوشك سجلّ `WAL` على بلوغ سقف الاسترداد (`128 MiB`) يشغّل المخزن ضغطًا ذرّيًا لنقطة التحقّق قبل الإلحاق، أو يرفض الكتابة بفشل مغلق إذا تعذّر تفريغ المساحة.
 
 تخيّل دفتر يومية يُكتب في آخره فقط ويُختم كل سطر بطوله ورمز فحص التكرار الدوري (`CRC32`). عند الاسترداد لا يفرغ الموظف الأرشيف كله فوق مكتبه دفعةً واحدة؛ بل يقرأ سطرًا فسطرًا ضمن سقف حجم صارم، ويتوقف فور مصادفة سطر ناقص ليقصّه (`truncate`) ويكمل بأمان. هكذا ننفّذ الاسترداد التدفّقي المقيَّد لإطارات `WAL` مع كشف الذيل الممزّق:
 
@@ -247,68 +323,6 @@ pub fn replay_stream<R: std::io::Read>(
 ```
 
 القراءة التدفّقية بإطار ثابت (`12` بايتًا) مع شرط السقف `offset + 12 <= max_bytes` تمنع استنزاف الذاكرة أمام ملفات تالفة أو ضخمة، وتضمن التوقف فور مصادفة ذيل ناقص أو طول غير صالح (`!= 8`). وبإرجاع `(replayed, offset)` يحصل المستردّ على السجلات الأحدث من `checkpoint_seq` فقط وعلى آخر إزاحة سليمة `offset` صالحة لبتر الملف عندها بأمان (مع إضافة فحص `CRC32` في الإنتاج).
-
-### تغليف سياسة الضغط (`CompactionPolicy`) بالبناء المحقَّق
-
-ترك حقول `CompactionPolicy` عامة (`pub`)، أو ضبط عتبتي `WAL` فقط دون سقف لعدد السجلات النهائية المحتفَظ بها (`max_retained_terminal_jobs`)، يسمح للمستدعي بتمرير عتبات صفرية أو `usize::MAX` فيتعطّل الضغط أو تتضخّم السجلات المنتهية (`Completed`/`DeadLetter`) حتى تستنزف الذاكرة والقرص.
-
-يشبه تغليف السياسة **صمام أمان مختومًا في المصنع** يضبط ثلاثة عدّادات معًا — عدد القيود، وحجم السجل، وحجم الأرشيف النهائي — ويرفض أي قراءة خارج النطاق الآمن؛ ويتوقف التشبيه عند وقت التشغيل لأن الباني يضبط السقوف عند التركيب فقط، بينما يراقب المخزن الاستهلاك الفعلي عند كل كتابة.
-
-```rust
-mod policy {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum CompactionPolicyError {
-        ZeroMaxWalEntries,
-        MaxWalEntriesTooLarge,
-        ZeroMaxWalBytes,
-        MaxWalBytesTooLarge,
-        MaxRetainedTerminalJobsTooLarge,
-    }
-
-    pub struct CompactionPolicy {
-        max_wal_entries: usize,
-        max_wal_bytes: u64,
-        max_retained_terminal_jobs: usize,
-    }
-
-    impl CompactionPolicy {
-        pub const fn new(
-            max_wal_entries: usize,
-            max_wal_bytes: u64,
-            max_retained_terminal_jobs: usize,
-        ) -> Result<Self, CompactionPolicyError> {
-            if max_wal_entries == 0 {
-                return Err(CompactionPolicyError::ZeroMaxWalEntries);
-            }
-            if max_wal_entries > 1_000_000 {
-                return Err(CompactionPolicyError::MaxWalEntriesTooLarge);
-            }
-            if max_wal_bytes == 0 {
-                return Err(CompactionPolicyError::ZeroMaxWalBytes);
-            }
-            if max_wal_bytes > (128 << 20) {
-                return Err(CompactionPolicyError::MaxWalBytesTooLarge);
-            }
-            if max_retained_terminal_jobs > 1_000_000 {
-                return Err(CompactionPolicyError::MaxRetainedTerminalJobsTooLarge);
-            }
-            Ok(Self { max_wal_entries, max_wal_bytes, max_retained_terminal_jobs })
-        }
-
-        pub const fn limits(&self) -> (usize, u64, usize) {
-            (self.max_wal_entries, self.max_wal_bytes, self.max_retained_terminal_jobs)
-        }
-    }
-}
-
-assert_eq!(policy::CompactionPolicy::new(10, 1024, 500).unwrap().limits(), (10, 1024, 500));
-assert_eq!(
-    policy::CompactionPolicy::new(0, 1024, 500).err(),
-    Some(policy::CompactionPolicyError::ZeroMaxWalEntries),
-);
-```
-
-إبقاء الحقول الثلاثة خاصّة داخل وحدة `mod policy` يجعل البناء المباشر مستحيلًا وقت الترجمة (خطأ حقل خاص)، ويفرض `CompactionPolicy::new` عتبات `WAL` وسقف الاحتفاظ بالسجلات النهائية معًا عبر خطأ مهيكل `CompactionPolicyError` يميّز كل خرق بوضوح بدل سلسلة `&'static str` مبهمة؛ راجع التنفيذ الإنتاجي الكامل في [`examples/level-04-tokio/src/durable_queue/types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs).
 
 ### قراءة الساعة الجدارية بالفشل المغلق واسترداد المواعيد بحساب مُحقَّق
 
@@ -394,9 +408,15 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 ### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore` (`examples/level-04-tokio/src/durable_queue/store.rs`)
 
+#### عقود التسليم وبوابة القبول عند الكتابة
+
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
-- **الاسترداد المقيَّد وسقوف الموارد (سياسة الفشل المغلق `Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader`.
-- **سقوف اللقطة وسجل `WAL`:** تفرض البوابة حدودًا صريحة لحجم اللقطة (64 MiB) وعدد المهام (1,000,000) وحجم `WAL` (128 MiB) وحجم الإطار (16 MiB)، مع حساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
+- **التحكم الموحّد في القبول عند الكتابة (`enqueue`):** يتحقّق المخزن أولًا من `idempotency_key` لإرجاع المكرّر بصفر تخصيص، ثم يفرض حدود `AdmissionLimits` الأربع مُرجعًا `StoreError::QueueFull` أو `KeyTooLarge` أو `PayloadTooLarge` أو `LiveByteBudgetExceeded` دون تعديل الذاكرة أو `WAL`.
+- **حماية سقف `WAL` والضغط الاستباقي:** قبل إلحاق إطار جديد إلى القرص، يتحقّق `enqueue` من ألا يتجاوز حجم `WAL` سقف الاسترداد (`128 MiB`)، فيشغّل `sync_to_disk` تلقائيًا لضغط اللقطة أو يفشل مغلقًا قبل كتابة سجل يتعذّر استرداده.
+
+#### الاسترداد المقيَّد، الساعة، وصحة نقاط التحقّق
+
+- **الاسترداد المقيَّد وسقوف الموارد (سياسة الفشل المغلق `Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` ضمن السقوف نفسها (`64 MiB` للقطة، `1,000,000` مهمة، `128 MiB` لسجل `WAL`، و`16 MiB` للإطار).
 - **ساعة فشل مغلق وحساب استرداد مُحقَّق:** تفشل قراءات الساعة الجدارية مغلقًا بـ `StoreError::ClockUnavailable` عند تراجع الساعة قبل `UNIX_EPOCH` بدل كتابة `0`، وتُستردّ الطوابع الزمنية عبر `Instant::checked_add` مع سقف أفق استرداد في [`examples/level-04-tokio/src/durable_queue/wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs) لمنع `panic!` أمام القيم التالفة مثل `u64::MAX`.
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
 - **صحة ضغط نقاط التحقّق والتهدئة بعد الإخفاق (`CompactionHealth`):** عند تعثّر الضغط التلقائي بعد تثبيت سجل `WAL`، لا تُسقَط المعاملة الملتزَم بها، بل يسجّل المخزن العطل في `CompactionHealth` (`last_error` و`consecutive_failures` و`is_healthy()`) مع عتبات تهدئة متصاعدة (`next_retry_wal_entries` و`next_retry_wal_bytes`) تمنع إعادة ترميز اللقطة عند كل كتابة لاحقة حتى ينجح ضغط تالٍ أو يُستدعى `sync_to_disk`.
@@ -405,8 +425,8 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 ### ج) خريطة وحدات `durable_queue` وميزانية التخصيص
 
 - **بوابة الحزمة والحالة وسجل `WAL`:** تجمع [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs) (`JobRequest` و`BoundedRunStats` و`BroadcastReport`) وحدات المستوى 4، وتفصل [`durable_queue/mod.rs`](../examples/level-04-tokio/src/durable_queue/mod.rs) آلة الحالة في [`state.rs`](../examples/level-04-tokio/src/durable_queue/state.rs) عن سجل الإلحاق في [`wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs).
-- **أنواع المجال (`types.rs`):** يعرّف [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) هياكل `JobRecord` و`EnqueueOutcome` و`FailOutcome` و`DeadLetterOutcome` و`NonZeroDuration` و`CompactionHealth` و`WorkerPoolConfig` و`WorkerRunReport` و`PoolTermination`.
-- **سقوف الضغط والاستبقاء:** يثبّت [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) ثوابت `MAX_COMPACTION_WAL_BYTES` و`MAX_COMPACTION_WAL_ENTRIES` و`MAX_RETAINED_TERMINAL_JOBS_LIMIT`.
+- **أنواع القبول والمجال (`types.rs`):** يعرّف [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) هياكل `AdmissionLimits` و`AdmissionLimitsError` و`JobRecord` و`EnqueueOutcome` و`FailOutcome` و`DeadLetterOutcome` و`NonZeroDuration` و`CompactionHealth`.
+- **إعدادات العمّال وسقوف الضغط:** يضبط [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) هياكل `WorkerPoolConfig` و`WorkerRunReport` و`PoolTermination` مع ثوابت `MAX_COMPACTION_WAL_BYTES` و`MAX_COMPACTION_WAL_ENTRIES` و`MAX_RETAINED_TERMINAL_JOBS_LIMIT`.
 - **نقاط التحقّق والاسترداد:** ينفّذ [`checkpoint.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint.rs) الضغط الذرّي، بينما يعيد [`checkpoint/replay.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint/replay.rs) تشغيل `WAL` مع بتر الذيل الممزّق.
 - **الواجهة ومسارات القرص:** توفّر [`store.rs`](../examples/level-04-tokio/src/durable_queue/store.rs) واجهة `DurableJobStore`، وتدير [`store/persistence.rs`](../examples/level-04-tokio/src/durable_queue/store/persistence.rs) عمليات الحفظ والضغط على القرص.
 - **العمّال والاختبارات وميزانية الكومة:** يدير [`worker.rs`](../examples/level-04-tokio/src/durable_queue/worker.rs) `run_bounded_worker_pool` و`full_jitter_backoff`، مع [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs) ومخصّص `CountingAllocator` في [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs).

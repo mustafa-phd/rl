@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, unwrap_expr_parens_groups, unwrap_type_parens_groups,
-    with_stripped_ident,
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, unwrap_expr_parens_groups,
+    unwrap_type_parens_groups, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -497,6 +497,52 @@ fn audit_fn_block(
     visitor.visit_block(block);
 }
 
+fn audit_durable_queue_enqueue_admission(
+    imp: &syn::ItemImpl,
+    m: &syn::ImplItemFn,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let Type::Path(tp) = unwrap_type_parens_groups(&imp.self_ty) else {
+        return;
+    };
+    let Some(last) = tp.path.segments.last() else {
+        return;
+    };
+    if imp.trait_.is_some()
+        || !ident_eq_raw(&m.sig.ident, "enqueue")
+        || !ident_in_raw(&last.ident, &["DurableJobStore", "DurableQueueStore"])
+    {
+        return;
+    }
+    const GUARDS: &[&str] = &[
+        "check_admission_limits",
+        "check_admission",
+        "admission_limits",
+        "AdmissionLimits",
+        "max_active_jobs",
+        "max_total_live_bytes",
+        "QueueFull",
+    ];
+    struct GuardFinder(bool);
+    impl<'ast> Visit<'ast> for GuardFinder {
+        fn visit_ident(&mut self, id: &'ast syn::Ident) {
+            self.0 |= ident_in_raw(id, GUARDS);
+        }
+    }
+    let mut finder = GuardFinder(false);
+    finder.visit_block(&m.block);
+    if !finder.0 {
+        let ty = ident_to_owned_stripped(&last.ident);
+        findings.push(SecurityAuditFinding {
+            audit: "unbounded_capacity",
+            kind: "unbounded_struct_collection",
+            line: m.sig.ident.span().start().line.max(1),
+            item_name: format!("{ty}::enqueue"),
+            detail: format!("{ty}::enqueue must enforce write-time admission limits"),
+        });
+    }
+}
+
 /// يدقّق الدوال والهياكل الإنتاجية بحثًا عن `with_capacity(<ident>.len())` غير المقيّد
 /// وعن الهياكل ذات الحالة التي تحتوي على خرائط أو طوابير بلا سقف سعة.
 #[must_use]
@@ -531,6 +577,7 @@ pub fn audit_unbounded_capacity(ctx: &crate::AuditContext<'_>) -> Vec<SecurityAu
                         matches!(m.vis, syn::Visibility::Restricted(_)),
                         &mut findings,
                     );
+                    audit_durable_queue_enqueue_admission(imp, m, &mut findings);
                 }
             }
         }
