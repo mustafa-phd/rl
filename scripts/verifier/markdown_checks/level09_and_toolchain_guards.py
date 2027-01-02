@@ -11,10 +11,11 @@ from typing import Dict, List, Sequence, Set, Tuple, Optional
 
 from verifier.core.shared_patterns import FN_LOWER_NAME_RE
 from verifier.core import (
-    CodeBlock, UNWRAP_DEK_CALL_RE, find_matching_paren_end, skip_balanced_delims, split_top_level_commas,
+    CodeBlock, UNWRAP_DEK_CALL_RE, find_matching_paren_end, split_top_level_commas,
 )
 from verifier.rust_audit import (
-    extract_fn_body, extract_fn_decl_and_body_spans, lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit, extract_fn_body, extract_fn_decl_and_body_spans, lex_rust2024_via_audit,
+    symbol_index_via_audit,
 )
 
 _Z_SANITIZER_UNDEFINED_RE = re.compile(r"-Z\s*sanitizer\s*=\s*undefined\b", re.IGNORECASE)
@@ -32,19 +33,10 @@ _L09_DIR_PREFIX = "level-09-networking-crypto-and-pqc/"
 _NON_MINIMAL_REJECT_RE = re.compile(
     r"(?:\b(?:val|value)\s*<\s*min|\bNonCanonical\b|رفض\s+الترميز\s+غير\s+الأدنى)"
 )
-_FN_RUN_SANDBOX_NAME_RE = re.compile(r"\bfn\s+run_sandbox\b")
 _CALL_VALIDATE_EDDSA_HDR_RE = re.compile(r"(?<!fn\s)\bvalidate_eddsa_header\s*(?:::<[^>]*>)?\s*\(")
 _CALL_VALIDATE_ENVELOPE_PRE_KMS_RE = re.compile(r"(?<!fn\s)\bvalidate_envelope_pre_kms\s*(?:::<[^>]*>)?\s*\(")
 _UNGUARDED_BYTECODE_LOOP_RE = re.compile(r"\bwhile\s+ip\s*<\s*code\.len\(\)\s*&&\s*ip\s*<\s*\d+\b")
 _EXPLICIT_CODE_LEN_REJECT_RE = re.compile(r"\bcode\.len\(\)\s*(?:>|<=)\s*\d+\b")
-_VP_IMPL_FALLBACK_RE = re.compile(r"\bimpl\b[^{;]*\bVerifiedProgram\b[^{;]*\{")
-_VERIFIED_PROGRAM_CTOR_RE = re.compile(r"\bVerifiedProgram\s*[({]")
-_VERIFY_LEN_CHECK_RE = re.compile(
-    r"(?:\.len\s*\(\s*\)\s*(?:<=?|>=?)|(?:<=?|>=?)\s*[A-Za-z_][A-Za-z0-9_]*\.len\s*\(\s*\))"
-)
-_VERIFY_OPCODE_CHECK_RE = re.compile(r"\b(?:decode(?:_[A-Za-z0-9_]+)?|match|while|for)\b")
-_VERIFY_SELF_CTOR_RE = re.compile(r"\bSelf\s*[({]")
-_UNWRAP_OR_EXPECT_CALL_RE = re.compile(r"\.\s*(?:unwrap\s*\(\s*\)|expect\s*\()")
 _JWT_SATURATING_SUB_RE = re.compile(
     r"\b(?:[a-z_][a-z0-9_]*\.)?exp\s*\.\s*saturating_sub\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?iat\s*\)"
 )
@@ -66,10 +58,6 @@ _EXEMPT_NEGATIVE_INFO_TOKENS = frozenset({"compile_fail", "runtime_fail", "ignor
 _FN_VALIDATE_LEASE_RE = re.compile(r"\bfn\s+validate_lease\b")
 _CALL_CHECK_BOUNDS_RE = re.compile(r"(?<!fn\s)\bcheck_bounds\s*\(")
 _LEASE_FIVE_GATES = ("Inverted", "Future", "Expired", "Inactive", "TtlCap")
-_STRUCT_KEK_HANDLE_RE = re.compile(r"\bstruct\s+KekHandle\b")
-_PUB_KEK_HANDLE_FIELD_RE = re.compile(
-    r"\bpub(?:\s*\([^)]*\))?\s+(?:slot_id|key_version)\s*:(?!:)"
-)
 _CASE_SENSITIVE_APP_PREFIX_RE = re.compile(
     r'\.\s*strip_prefix\s*\(\s*"application/"\s*,?\s*\)', re.DOTALL
 )
@@ -167,20 +155,6 @@ def verify_deny_toml_blocks(
             )
 
 
-def _run_sandbox_param_groups(raw_body: str, masked: str) -> List[Tuple[str, ...]]:
-    """Return parameter-type tuples for each `run_sandbox` fn via AST symbols or balanced fallback."""
-    sym_idx = symbol_index_via_audit(raw_body)
-    if sym_idx.parse_ok:
-        return [fn.param_types for fn in sym_idx.functions if fn.name == "run_sandbox"]
-    groups: List[Tuple[str, ...]] = []
-    for match in _FN_RUN_SANDBOX_NAME_RE.finditer(masked):
-        pos = _skip_optional_generics(masked, match.end())
-        close_idx = find_matching_paren_end(masked, pos) if pos < len(masked) and masked[pos] == "(" else None
-        if close_idx is not None:
-            groups.append((masked[pos + 1 : close_idx - 1],))
-    return groups
-
-
 def verify_level09_quic_varint_and_vm_guards(
     md_file: pathlib.Path, text: str, repo_root: pathlib.Path, errors: List[str],
     *, rel_posix: Optional[str] = None, doc: Optional[ParsedMarkdownDoc] = None,
@@ -205,41 +179,25 @@ def verify_level09_quic_varint_and_vm_guards(
     elif rel == _L09_05_REL:
         parsed = doc if doc is not None else get_parsed_markdown_doc(md_file, text)
         for block in parsed.rust_blocks:
-            masked = lex_rust2024_via_audit(block.body).masked_code
-            for param_types in _run_sandbox_param_groups(block.body, masked):
-                if not any("VerifiedProgram" in pt for pt in param_types):
-                    errors.append(
-                        f"{rel}:{block.line_no}: level09-vm-typestate lint: `run_sandbox` must "
-                        "accept `&VerifiedProgram` rather than raw unverified `&[u8]` bytecode"
-                    )
-
-
-def _strip_verify_producer_bodies(code: str, spans: Sequence[Tuple[str, int, int, int]]) -> str:
-    """Mask bodies of `fn verify_program`/`fn verify` (preserving newlines) so valid ctors are exempt."""
-    out = code
-    for fn_name, _ds, bs, be in reversed(spans):
-        if fn_name in ("verify_program", "verify"):
-            out = out[:bs] + re.sub(r"[^\n]", " ", out[bs:be]) + out[be:]
-    return out
-
-
-def _has_self_ctor_in_vp_impl(outside_producers: str, raw_body: str) -> bool:
-    """Return True if `Self(...)`/`Self { ... }` appears inside any `impl VerifiedProgram` block."""
-    if "VerifiedProgram" not in outside_producers or not _VERIFY_SELF_CTOR_RE.search(outside_producers):
-        return False
-    sym_idx = symbol_index_via_audit(raw_body)
-    if sym_idx.parse_ok:
-        lines = outside_producers.splitlines()
-        return any(
-            im.self_ty == "VerifiedProgram"
-            and _VERIFY_SELF_CTOR_RE.search("\n".join(lines[max(0, im.start_line - 1) : im.end_line]))
-            for im in sym_idx.impls
-        )
-    for m in _VP_IMPL_FALLBACK_RE.finditer(outside_producers):
-        end_after = skip_balanced_delims(outside_producers, m.end() - 1, "{", "}")
-        if end_after is not None and _VERIFY_SELF_CTOR_RE.search(outside_producers[m.end() : end_after - 1]):
-            return True
-    return False
+            if "run_sandbox" not in block.body:
+                continue
+            findings = audit_ast_checks_via_audit(block.body, ("parity_and_bounds",), skip_cfg_test=False)
+            bad_sandbox = any(f.get("kind") == "l09_run_sandbox_bad_param" for f in findings)
+            if not bad_sandbox and not symbol_index_via_audit(block.body).parse_ok:
+                masked = lex_rust2024_via_audit(block.body).masked_code
+                for fn_name, ds, _bs, be in extract_fn_decl_and_body_spans(masked, already_masked=True):
+                    if fn_name == "run_sandbox":
+                        sub_findings = audit_ast_checks_via_audit(
+                            block.body[ds:be], ("parity_and_bounds",), skip_cfg_test=False
+                        )
+                        if any(f.get("kind") == "l09_run_sandbox_bad_param" for f in sub_findings):
+                            bad_sandbox = True
+                            break
+            if bad_sandbox:
+                errors.append(
+                    f"{rel}:{block.line_no}: level09-vm-typestate lint: `run_sandbox` must "
+                    "accept `&VerifiedProgram` rather than raw unverified `&[u8]` bytecode"
+                )
 
 
 def _is_exempt_negative_block(block: CodeBlock) -> bool:
@@ -331,10 +289,12 @@ def _check_lease_five_gates(
 def _check_kek_handle_privacy(
     rel: str, block: CodeBlock, code_only: str, errors: List[str],
 ) -> None:
-    """Ensure `KekHandle` keeps `slot_id` and `key_version` private in Level 9 snippets."""
-    for match in _STRUCT_KEK_HANDLE_RE.finditer(code_only):
-        body = extract_fn_body(code_only, match.end(), already_masked=True)
-        if _PUB_KEK_HANDLE_FIELD_RE.search(body):
+    """Ensure `KekHandle` keeps all named and tuple fields private in Level 9 snippets."""
+    if "KekHandle" not in code_only:
+        return
+    sym_idx = symbol_index_via_audit(block.body)
+    for st in sym_idx.structs:
+        if st.name == "KekHandle" and any(f.visibility.startswith("pub") for f in st.fields):
             errors.append(
                 f"{rel}:{block.line_no}: level09-kek-handle-privacy lint: `KekHandle` fields "
                 "`slot_id` and `key_version` must remain private (construct via `KekHandle::new`)"
@@ -433,26 +393,37 @@ def verify_level09_security_helper_and_vm_invariants(
                 f"{rel}:{block.line_no}: level09-vm-length-guard lint: `while ip < code.len() && ip < N` "
                 "silently skips trailing bytecode without explicitly rejecting `code.len() > N`"
             )
-        has_verified_prog = "VerifiedProgram" in code_only
-        for fn_name, _ds, bs, be in spans:
-            if fn_name not in ("verify_program", "verify"):
-                continue
-            fn_body = code_only[bs:be]
-            constructs_vp = bool(_VERIFIED_PROGRAM_CTOR_RE.search(fn_body)) or (
-                has_verified_prog and bool(_VERIFY_SELF_CTOR_RE.search(fn_body))
-            )
-            if constructs_vp and not (_VERIFY_LEN_CHECK_RE.search(fn_body) and _VERIFY_OPCODE_CHECK_RE.search(fn_body)):
+        checks: List[str] = []
+        if "VerifiedProgram" in code_only:
+            checks.append("parity_and_bounds")
+        if is_level09:
+            checks.append("prod_panics")
+        ast_findings = (
+            audit_ast_checks_via_audit(block.body, tuple(checks), skip_cfg_test=False)
+            if checks
+            else ()
+        )
+        for f in ast_findings:
+            if f.get("kind") == "l09_vp_noop_verify":
                 errors.append(
-                    f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{fn_name}` "
+                    f"{rel}:{block.line_no}: level09-vm-typestate lint: no-op `{f.get('item_name', 'verify')}` "
                     "stub constructs `VerifiedProgram` without opcode and length verification"
                 )
-        outside_producers = _strip_verify_producer_bodies(code_only, spans)
-        if _VERIFIED_PROGRAM_CTOR_RE.search(outside_producers) or _has_self_ctor_in_vp_impl(outside_producers, block.body):
+        if any(f.get("kind") in ("l09_vp_bypass_ctor", "l09_vp_direct_ctor") for f in ast_findings):
             errors.append(
                 f"{rel}:{block.line_no}: level09-vm-typestate lint: direct `VerifiedProgram` "
                 "construction bypasses static verification; obtain it from `verify_program`/`verify`"
             )
-        if is_level09 and _UNWRAP_OR_EXPECT_CALL_RE.search(code_only):
+        assert_eq_lines = {
+            f.get("line")
+            for f in ast_findings
+            if f.get("kind") == "prod_panic_macro" and f.get("item_name") == "assert_eq!"
+        }
+        if is_level09 and any(
+            f.get("kind") in ("prod_unwrap", "prod_expect")
+            and not (f.get("item_name") == "unwrap_err" and f.get("line") in assert_eq_lines)
+            for f in ast_findings
+        ):
             errors.append(
                 f"{rel}:{block.line_no}: level09-no-unwrap lint: `.unwrap()` / `.expect(...)` is "
                 "disallowed in compiled Level 9 Rust blocks; propagate errors or use `let ... else`"

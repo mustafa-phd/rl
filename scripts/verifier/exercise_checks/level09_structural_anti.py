@@ -6,15 +6,15 @@ import pathlib
 import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
-    ALL_MILESTONE_COVERAGE_RE, EX_CRATE_LEVEL_RE, crate_package_name, find_matching_paren_end,
-    parse_workspace_members, extract_fenced_blocks, skip_balanced_delims, split_top_level_commas,
+    ALL_MILESTONE_COVERAGE_RE, EX_CRATE_LEVEL_RE, crate_package_name,
+    parse_workspace_members, extract_fenced_blocks,
 )
 from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, collect_all_declared_dep_extra_features,
     expand_feature_activations, get_shared_workspace_resolver,
 )
 from verifier.rust_audit import (
-    classify_block, extract_fn_decl_and_body_spans, lex_rust2024_via_audit, symbol_index_via_audit,
+    audit_ast_checks_via_audit, classify_block, lex_rust2024_via_audit,
 )
 from verifier.snapshot import TOMLDecodeError, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
@@ -64,85 +64,26 @@ _L09_EXTRA_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 _L09_NONCE_TUPLE_12_RE = re.compile(
     r"\bstruct\s+[A-Z][A-Za-z0-9_]*\s*\(\s*(?:pub(?:\([^)]*\))?\s+)?\[\s*u8\s*;\s*12\s*\]\s*\)"
 )
-_L09_VP_IMPL_RE = re.compile(r"\bimpl\b[^{]*\bVerifiedProgram\b[^{]*\{")
-_L09_VP_RESULT_RET_RE = re.compile(r"^(?:(?:core|std)\s*::\s*result\s*::\s*)?Result\s*<")
-_L09_VP_CTOR_EXPR_RE = re.compile(r"\b(?:Self|VerifiedProgram)\s*[({]")
-_L09_VP_CHECK_RE = re.compile(
-    r"(?:\.len\s*\(\s*\)\s*(?:<=?|>=?)|(?:<=?|>=?)\s*[A-Za-z_]\w*\.len\s*\(\s*\)"
-    r"|\b(?:decode(?:_\w+)?|match|while|for)\b)"
-)
-_L09_VP_FALLIBLE_EXIT_RE = re.compile(r"(?:\bErr\s*\(|\?)")
-
-
-def _is_noop_vp_verify_body(fn_body: str) -> bool:
-    """Return True when a `verify` body constructs `VerifiedProgram`/`Self` without real checks."""
-    return bool(_L09_VP_CTOR_EXPR_RE.search(fn_body)) and not (
-        _L09_VP_CHECK_RE.search(fn_body) and _L09_VP_FALLIBLE_EXIT_RE.search(fn_body)
-    )
 
 
 def _check_verified_program_constructors(
     rel_md: str, line_no: int, masked_body: str, errors: List[str], raw_body: Optional[str] = None,
 ) -> None:
-    """Reject bypass constructors, trait-impl ctors, and no-op `verify` stubs on `VerifiedProgram`."""
+    """Reject bypass constructors, free-fn ctors, trait-impl ctors, and no-op `verify` stubs on `VerifiedProgram`."""
     if "VerifiedProgram" not in masked_body:
         return
-    def _record_bypass(fn_name: str) -> None:
-        errors.append(
-            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram::{fn_name}` "
-            "must not bypass checked construction; expose only `pub fn verify(...) -> Result<Self, _>`"
-        )
-    def _record_noop() -> None:
-        errors.append(
-            f"{rel_md}:{line_no}: level-09 typestate-bypass lint: no-op `VerifiedProgram::verify` "
-            "stub constructs `VerifiedProgram` without checked validation"
-        )
-    fn_spans = extract_fn_decl_and_body_spans(masked_body, already_masked=True)
-    sym_idx = symbol_index_via_audit(raw_body if raw_body is not None else masked_body)
-    if sym_idx.parse_ok:
-        for fn in sym_idx.functions:
-            if fn.kind != "impl" or fn.owner != "VerifiedProgram" or fn.has_self_receiver:
-                continue
-            if not fn.in_trait_impl and not fn.visibility.startswith("pub"):
-                continue
-            ret_type = (fn.return_type or "").strip()
-            if not re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type):
-                continue
-            if fn.in_trait_impl or fn.name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type):
-                _record_bypass(fn.name)
-                continue
-            for span_name, ds, bs, be in fn_spans:
-                if span_name == fn.name and fn.start_line <= (masked_body.count("\n", 0, ds) + 1) <= fn.end_line:
-                    if _is_noop_vp_verify_body(masked_body[bs:be]):
-                        _record_noop()
-                    break
-        return
-    for impl_m in _L09_VP_IMPL_RE.finditer(masked_body):
-        impl_end = skip_balanced_delims(masked_body, impl_m.end() - 1, "{", "}")
-        if impl_end is None:
-            continue
-        is_trait = bool(re.search(r"\bfor\b", masked_body[impl_m.start() : impl_m.end()]))
-        impl_body = masked_body[impl_m.end() : impl_end - 1]
-        for fn_name, ds, bs, be in extract_fn_decl_and_body_spans(impl_body, already_masked=True):
-            if not is_trait and not re.search(r"\bpub(?:\s*\([^)]*\))?\b", impl_body[max(0, ds - 24) : ds]):
-                continue
-            open_p = impl_body.find("(", ds)
-            close_p = find_matching_paren_end(impl_body, open_p) if open_p != -1 and open_p < bs else None
-            if close_p is None:
-                continue
-            params = [p.strip() for p in split_top_level_commas(impl_body[open_p + 1 : close_p - 1]) if p.strip()]
-            if params and params[0].split(":", 1)[0].replace("&", "").replace("mut", "").strip() == "self":
-                continue
-            sig_tail = impl_body[close_p:bs]
-            if (arrow_idx := sig_tail.find("->")) == -1:
-                continue
-            ret_type = re.split(r"\bwhere\b", sig_tail[arrow_idx + 2 :], maxsplit=1)[0].strip()
-            if not re.search(r"\b(?:Self|VerifiedProgram)\b", ret_type):
-                continue
-            if is_trait or fn_name != "verify" or not _L09_VP_RESULT_RET_RE.match(ret_type):
-                _record_bypass(fn_name)
-            elif _is_noop_vp_verify_body(impl_body[bs:be]):
-                _record_noop()
+    src = raw_body if raw_body is not None else masked_body
+    for f in audit_ast_checks_via_audit(src, ("parity_and_bounds",), skip_cfg_test=False):
+        if f.get("kind") == "l09_vp_bypass_ctor":
+            errors.append(
+                f"{rel_md}:{line_no}: level-09 typestate-bypass lint: `VerifiedProgram::{f.get('item_name', 'new')}` "
+                "must not bypass checked construction; expose only `pub fn verify(...) -> Result<Self, _>`"
+            )
+        elif f.get("kind") == "l09_vp_noop_verify":
+            errors.append(
+                f"{rel_md}:{line_no}: level-09 typestate-bypass lint: no-op `VerifiedProgram::verify` "
+                "stub constructs `VerifiedProgram` without checked validation"
+            )
 
 
 def _check_level09_drill_structural_mirrors(

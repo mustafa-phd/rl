@@ -35,7 +35,14 @@ from verifier.exercise_checks.level09_structural_anti import (  # noqa: E402
     verify_level09_structural_anti_spoilers,
 )
 from verifier.markdown_checks.level09_and_toolchain_guards import (  # noqa: E402
+    verify_level09_quic_varint_and_vm_guards,
     verify_level09_security_helper_and_vm_invariants,
+)
+from verifier.markdown_checks.snippet_assertion_gate import (  # noqa: E402
+    verify_snippet_assertions,
+)
+from verifier.markdown_checks.web_and_level09_guards import (  # noqa: E402
+    verify_level09_pedagogy_and_parity_guards,
 )
 from verifier.security_checks.exercise_security_parity import (  # noqa: E402
     verify_exercise_security_parity,
@@ -537,6 +544,175 @@ class TestLevel09SplitSnippetAndSecurityRegressions(unittest.TestCase):
         )
         errs_backdoor = self._run_l9_guard(rel, self_outside)
         self.assertTrue(any("level09-vm-typestate lint" in e for e in errs_backdoor), errs_backdoor)
+
+
+class TestLevel09AstConsolidationBypasses(unittest.TestCase):
+    """Negative regression tests for the 10 Level 9 verifier bypasses closed via AST passes."""
+
+    def _run_md_guard(self, rel_path: str, md_content: str, guard_fn) -> list[str]:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            md_path = root / rel_path
+            _write(md_path, md_content)
+            errors: list[str] = []
+            guard_fn(md_path, md_content, root, errors)
+            return errors
+
+    def test_bypass_1_to_3_snippet_gate_externs_spoof_mut_assign_and_mut_method(self) -> None:
+        cases = (
+            (
+                "rl-snippet-externs comment spoof",
+                "#[test]\nfn spoofed_externs() {\n"
+                "    // rl-snippet-externs\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let f = |x: u32| x + 1;\n"
+                "    assert_eq!(f(41), 42);\n}\n",
+            ),
+            (
+                "mutable reassignment",
+                "#[test]\nfn mut_assign_taint() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let f = |x: u32| x + 1;\n"
+                "    let mut y = 0;\n"
+                "    y = f(41);\n"
+                "    assert_eq!(y, 42);\n}\n",
+            ),
+            (
+                "compound assignment",
+                "#[test]\nfn compound_assign_taint() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let f = |x: u32| x + 1;\n"
+                "    let mut y = 0;\n"
+                "    y += f(41);\n"
+                "    assert_eq!(y, 42);\n}\n",
+            ),
+            (
+                "mutating method call",
+                "#[test]\nfn mut_method_taint() {\n"
+                "    assert_eq!(l91_demo::parse(&[1]), Some(1));\n"
+                "    let f = |x: u32| x + 1;\n"
+                "    let mut out = Vec::new();\n"
+                "    out.push(f(41));\n"
+                "    assert_eq!(out[0], 42);\n}\n",
+            ),
+        )
+        for label, src in cases:
+            errors: list[str] = []
+            verify_snippet_assertions(
+                "examples/level-09-crypto-pqc",
+                "examples/level-09-crypto-pqc/tests/lesson_snippets.rs",
+                [src], ["l91_demo"], [], errors,
+            )
+            self.assertTrue(
+                any("test-local closure `f`" in e for e in errors),
+                f"{label}: expected local closure rejection, got: {errors}",
+            )
+
+    def test_bypass_4_hybrid_ikm_comment_spoof_and_separate_if(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md"
+        for label, body in (
+            (
+                "comment spoof",
+                "fn assemble_hybrid_ikm(a: &[u8], b: &[u8]) -> Option<()> {\n"
+                "    // is_all_zero(a) | is_all_zero(b)\n"
+                "    if bool::from(is_all_zero(a)) || bool::from(is_all_zero(b)) { return None; }\n"
+                "    Some(())\n}\n",
+            ),
+            (
+                "separate if",
+                "fn assemble_hybrid_ikm(a: &[u8], b: &[u8]) -> Option<()> {\n"
+                "    if bool::from(is_all_zero(a)) { return None; }\n"
+                "    if bool::from(is_all_zero(b)) { return None; }\n"
+                "    Some(())\n}\n",
+            ),
+        ):
+            errs = self._run_md_guard(rel, f"# 9.3\n\n```rust\n{body}```\n", verify_level09_pedagogy_and_parity_guards)
+            self.assertTrue(any("assemble_hybrid_ikm" in e for e in errs), f"{label}: {errs}")
+
+        good = (
+            "# 9.3\n\n```rust\n"
+            "fn assemble_hybrid_ikm(a: &[u8], b: &[u8]) -> Option<()> {\n"
+            "    if bool::from(is_all_zero(a) | is_all_zero(b)) { return None; }\n"
+            "    Some(())\n}\n```\n"
+        )
+        errs_ok = self._run_md_guard(rel, good, verify_level09_pedagogy_and_parity_guards)
+        self.assertFalse(any("assemble_hybrid_ikm" in e for e in errs_ok), errs_ok)
+
+    def test_bypass_5_open_record_comment_and_dead_branch_record_id_too_large(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
+        for label, body in (
+            ("comment only", "pub fn open_record(id: &[u8]) -> Result<(), ()> { // RecordIdTooLarge\n Ok(()) }\n"),
+            ("dead branch", "pub fn open_record(id: &[u8]) -> Result<(), EnvelopeError> {\n    if false { return Err(EnvelopeError::RecordIdTooLarge); }\n    unwrap_dek()?;\n    Ok(())\n}\n"),
+        ):
+            md = f"# 9.2\n\n## ملحق: تحصين الإنتاج\n\n```rust\n{body}```\n"
+            errs = self._run_md_guard(rel, md, verify_level09_pedagogy_and_parity_guards)
+            self.assertTrue(any("level09-open-record-parity lint" in e for e in errs), f"{label}: {errs}")
+
+    def test_bypass_6_unwrap_variants_and_ufcs_in_level09(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+        for snippet in (
+            "fn f(r: Result<u8, u8>) -> u8 { r.unwrap_err() }",
+            'fn f(r: Result<u8, u8>) -> u8 { r.expect_err("boom") }',
+            "fn f(o: Option<u8>) -> u8 { unsafe { o.unwrap_unchecked() } }",
+            "fn f(o: Option<u8>) -> u8 { o.r#unwrap() }",
+            "fn f(o: Option<u8>) -> u8 { Option::unwrap(o) }",
+        ):
+            errs = self._run_md_guard(rel, f"```rust\n{snippet}\n```\n", verify_level09_security_helper_and_vm_invariants)
+            self.assertTrue(any("level09-no-unwrap lint" in e for e in errs), f"{snippet}: {errs}")
+
+    def test_bypass_7_and_8_run_sandbox_spoof_and_kek_handle_tuple_or_renamed_pub(self) -> None:
+        rel_05 = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+        for sig in (
+            "fn run_sandbox(raw: &[u8], _tag: NotVerifiedProgram) -> Result<(), ()> { Ok(()) }",
+            "fn run_sandbox(raw: &[u8], _opt: Option<VerifiedProgram>) -> Result<(), ()> { Ok(()) }",
+        ):
+            errs = self._run_md_guard(rel_05, f"```rust\n{sig}\n```\n", verify_level09_quic_varint_and_vm_guards)
+            self.assertTrue(any("level09-vm-typestate lint" in e for e in errs), f"{sig}: {errs}")
+
+        rel_02 = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
+        for decl in ("pub struct KekHandle(pub u32, pub u32);", "pub struct KekHandle { pub id: u32 }"):
+            errs = self._run_md_guard(rel_02, f"```rust\n{decl}\n```\n", verify_level09_security_helper_and_vm_invariants)
+            self.assertTrue(any("level09-kek-handle-privacy lint" in e for e in errs), f"{decl}: {errs}")
+        self.assertEqual(
+            self._run_md_guard(rel_02, "```rust\npub struct KekHandle(u32, u32);\n```\n", verify_level09_security_helper_and_vm_invariants),
+            [],
+        )
+
+    def test_bypass_9_and_10_vp_dead_branch_empty_range_and_free_fn_ctor(self) -> None:
+        rel = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+        cases = (
+            (
+                "dead branch decoy",
+                "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+                "impl<'a> VerifiedProgram<'a> {\n"
+                "    pub fn verify(code: &'a [u8]) -> Result<Self, ()> {\n"
+                "        if false { if code.len() > 1 { while false {} return Err(()); } }\n"
+                "        Ok(Self(code))\n    }\n}\n",
+            ),
+            (
+                "empty range decoy",
+                "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+                "impl<'a> VerifiedProgram<'a> {\n"
+                "    pub fn verify(code: &'a [u8]) -> Result<Self, ()> {\n"
+                "        for _ in 0..0 {}\n"
+                "        Ok(Self(code))\n    }\n}\n",
+            ),
+            (
+                "free-fn pub ctor",
+                "pub struct VerifiedProgram<'a>(&'a [u8]);\n"
+                "pub fn make_vp<'a>(raw: &'a [u8]) -> VerifiedProgram<'a> { VerifiedProgram(raw) }\n",
+            ),
+        )
+        for label, body in cases:
+            md = f"# Lesson 9.5\n\n```rust\n{body}```\n"
+            errs_md = self._run_md_guard(rel, md, verify_level09_security_helper_and_vm_invariants)
+            self.assertTrue(any("level09-vm-typestate lint" in e for e in errs_md), f"{label} md: {errs_md}")
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                _write(root / rel, md)
+                errs_anti: list[str] = []
+                verify_level09_structural_anti_spoilers(root, errs_anti)
+                self.assertTrue(any("level-09 typestate-bypass lint" in e for e in errs_anti), f"{label} anti: {errs_anti}")
 
 
 if __name__ == "__main__":
