@@ -1,7 +1,5 @@
 //! النزول داخل التعابير والكتل المتداخلة (`const`/`static`/`if`/`match`/`unsafe`/إغلاقات) أثناء بناء [`ExpandedFileIndex`].
 
-use std::rc::Rc;
-
 use syn::visit::{self, Visit};
 use syn::{Block, Expr, Item, Stmt};
 
@@ -144,6 +142,74 @@ impl<'ast> Visit<'ast> for NestedExprCollector<'ast> {
     fn visit_item(&mut self, _node: &'ast Item) {}
 }
 
+enum BlockLookupMode {
+    ByPtr(*const Block),
+    ByOrdinal(usize),
+}
+
+struct BlockOrdinalVisitor<'ast> {
+    mode: BlockLookupMode,
+    seen: usize,
+    found_ordinal: Option<usize>,
+    found_block: Option<&'ast Block>,
+    entered_root: bool,
+}
+
+impl<'ast> Visit<'ast> for BlockOrdinalVisitor<'ast> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if self.found_ordinal.is_some() || self.found_block.is_some() {
+            return;
+        }
+        if !self.entered_root {
+            self.entered_root = true;
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        if self.found_ordinal.is_some() || self.found_block.is_some() {
+            return;
+        }
+        match self.mode {
+            BlockLookupMode::ByPtr(ptr) if std::ptr::eq(block, ptr) => {
+                self.found_ordinal = Some(self.seen);
+                return;
+            }
+            BlockLookupMode::ByOrdinal(target) if self.seen == target => {
+                self.found_block = Some(block);
+                return;
+            }
+            _ => {}
+        }
+        self.seen += 1;
+        visit::visit_block(self, block);
+    }
+}
+
+fn find_block_ordinal_in_item(parent: &Item, target: &Block) -> Option<usize> {
+    let mut visitor = BlockOrdinalVisitor {
+        mode: BlockLookupMode::ByPtr(std::ptr::from_ref(target)),
+        seen: 0,
+        found_ordinal: None,
+        found_block: None,
+        entered_root: false,
+    };
+    visitor.visit_item(parent);
+    visitor.found_ordinal
+}
+
+pub(super) fn resolve_block_by_ordinal(parent: &Item, target_ordinal: usize) -> Option<&Block> {
+    let mut visitor = BlockOrdinalVisitor {
+        mode: BlockLookupMode::ByOrdinal(target_ordinal),
+        seen: 0,
+        found_ordinal: None,
+        found_block: None,
+        entered_root: false,
+    };
+    visitor.visit_item(parent);
+    visitor.found_block
+}
+
 pub(super) fn expr_has_items_or_macros(expr: &Expr) -> bool {
     let mut probe = ExprHasItemsOrMacros { found: false };
     probe.visit_expr(expr);
@@ -201,6 +267,28 @@ impl IndexBuilder<'_> {
         }
     }
 
+    fn find_enclosing_block_ref(&self, target: &Block) -> Option<(usize, usize)> {
+        let file = self.parsed.file();
+        for (entry_idx, entry) in self.entries.iter().enumerate().rev() {
+            let Some(item) = entry
+                .item_ref
+                .resolve(file, &self.entries, &self.owned_slices)
+            else {
+                continue;
+            };
+            if !matches!(
+                item,
+                Item::Fn(_) | Item::Const(_) | Item::Static(_) | Item::Impl(_) | Item::Trait(_)
+            ) {
+                continue;
+            }
+            if let Some(block_ordinal) = find_block_ordinal_in_item(item, target) {
+                return Some((entry_idx, block_ordinal));
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn walk_nested_block(
         &mut self,
@@ -230,36 +318,19 @@ impl IndexBuilder<'_> {
             in_fn_block: enclosing.in_fn_block,
         };
         let mod_id = self.mod_arena.intern_mod_path(&self.mod_dir_stack);
-        let mut owned_batch: Vec<Item> = Vec::new();
-        for stmt in &block.stmts {
-            if let Stmt::Item(item) = stmt
-                && !(self.skip_cfg_test && item_is_cfg_test(item))
-            {
-                owned_batch.push(item.clone());
-            }
-        }
-        let slab_info = if owned_batch.is_empty() {
-            None
-        } else {
-            let slab: Rc<[Item]> = Rc::from(owned_batch);
-            let slab_idx = self.owned_slices.len();
-            self.owned_slices.push(Rc::clone(&slab));
-            Some((slab_idx, slab))
-        };
-        let mut owned_cursor = 0usize;
-        for stmt in &block.stmts {
+        let block_ref = self.find_enclosing_block_ref(block);
+        for (stmt_idx, stmt) in block.stmts.iter().enumerate() {
             match stmt {
                 Stmt::Item(item) => {
                     if self.skip_cfg_test && item_is_cfg_test(item) {
                         continue;
                     }
-                    if let Some((slab_idx, ref slab)) = slab_info {
-                        let idx = owned_cursor;
-                        owned_cursor += 1;
+                    if let Some((parent_entry, block_ordinal)) = block_ref {
                         let entry_idx = self.push_entry(
-                            ItemRef::Owned {
-                                slab: slab_idx,
-                                idx,
+                            ItemRef::InNestedBlockStmt {
+                                parent_entry,
+                                block_ordinal,
+                                stmt_idx,
                             },
                             block_scope,
                             file_idx,
@@ -267,7 +338,7 @@ impl IndexBuilder<'_> {
                             alias_idx,
                         );
                         self.descend_into_item(
-                            &slab[idx],
+                            item,
                             entry_idx,
                             block_scope,
                             file_idx,

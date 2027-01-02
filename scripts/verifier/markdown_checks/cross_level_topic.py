@@ -352,6 +352,9 @@ HEADING_RE = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
+_MD_HEADING_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+
+
 def slugify_heading(heading_text: str) -> str:
     """Convert a Markdown heading to a GitHub-compatible anchor slug.
 
@@ -359,7 +362,7 @@ def slugify_heading(heading_text: str) -> str:
     hyphens, and underscores; converts spaces to hyphens and strips other
     punctuation/symbols.
     """
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
+    cleaned = _MD_HEADING_LINK_RE.sub(r"\1", heading_text)
     cleaned = HTML_TAG_RE.sub("", cleaned).strip().lower()
     out: List[str] = []
     for ch in cleaned:
