@@ -36,7 +36,7 @@ pub(super) fn parse_cfg_expr_bounded(input: ParseStream<'_>, depth: usize) -> sy
     }
 
     let ident: syn::Ident = input.parse()?;
-    let name = ident.to_string();
+    let name = crate::shared::ident_to_owned_stripped(&ident);
 
     if input.peek(syn::token::Paren) {
         let content;
@@ -81,6 +81,13 @@ pub(super) fn parse_cfg_expr_bounded(input: ParseStream<'_>, depth: usize) -> sy
             key: name,
             value: val.value(),
         });
+    }
+
+    if name == "true" {
+        return Ok(CfgExpr::True);
+    }
+    if name == "false" {
+        return Ok(CfgExpr::False);
     }
 
     Ok(CfgExpr::Ident(name))

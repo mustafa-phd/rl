@@ -146,3 +146,117 @@ fn macro_rules_mixed_metavar_and_deep_nesting_stay_bounded() {
     // Deeply nested macro beyond MAX_MACRO_RECURSION_DEPTH terminates safely without overflow.
     let _ = parsed.struct_has_derive("TooDeep", "Clone");
 }
+
+#[test]
+fn path_is_ident_raw_matches_plain_and_raw_single_segment_paths() {
+    use ex_ast_core::shared::path_is_ident_raw;
+
+    let plain: syn::Path = syn::parse_str("cfg").expect("parse plain path");
+    let raw: syn::Path = syn::parse_str("r#cfg").expect("parse raw path");
+    let qualified: syn::Path = syn::parse_str("core::cfg").expect("parse qualified path");
+    let leading: syn::Path = syn::parse_str("::cfg").expect("parse leading colon path");
+    let generic: syn::Path = syn::parse_str("Option<u8>").expect("parse generic path");
+
+    assert!(path_is_ident_raw(&plain, "cfg"));
+    assert!(path_is_ident_raw(&raw, "cfg"));
+    assert!(path_is_ident_raw(&raw, "r#cfg"));
+    assert!(!path_is_ident_raw(&raw, "cfg_attr"));
+    assert!(!path_is_ident_raw(&qualified, "cfg"));
+    assert!(!path_is_ident_raw(&leading, "cfg"));
+    assert!(!path_is_ident_raw(&generic, "Option"));
+}
+
+#[test]
+fn raw_ident_attrs_cfg_derive_lint_path_and_forbid_cannot_bypass_ast_core() {
+    use ex_ast_core::ast::attrs::attrs_derive_line_with_polarity;
+    use ex_ast_core::ast::cfg::CfgPolarity;
+    use ex_ast_core::ast::{
+        attrs_has_cfg_ident, attrs_has_effective_ident_in_prod, attrs_is_false_in_prod,
+        attrs_is_test_only,
+    };
+    use ex_ast_core::shared::{attrs_have_test_fn_attr, has_derive_attr};
+
+    let src = r#"#![r#forbid(r#unsafe_code)]
+#![r#cfg_attr(r#all(), r#no_std)]
+
+#[r#derive(r#Debug)]
+#[r#repr(r#C)]
+#[r#non_exhaustive]
+pub struct Token(u8);
+
+#[r#cfg(r#test)]
+fn only_in_test() {}
+
+#[r#cfg(r#false)]
+fn dead_in_prod() {}
+
+#[r#test]
+fn unit_test_fn() {}
+
+#[r#cfg(r#all(r#kani))]
+fn kani_proof() {}
+
+#[r#cfg_attr(r#all(), r#allow(r#unsafe_code))]
+pub fn sneaky_allow() {}
+
+#[r#path = "sneaky.rs"]
+mod external_mod;
+"#;
+
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("parse raw-ident attrs");
+    let file = parsed.file();
+
+    assert!(
+        parsed.has_inner_attr("#![forbid(unsafe_code)]"),
+        "#![r#forbid(r#unsafe_code)] must match #![forbid(unsafe_code)]"
+    );
+    assert!(
+        parsed.has_inner_attr("#![no_std]"),
+        "#![r#cfg_attr(r#all(), r#no_std)] must satisfy #![no_std]"
+    );
+    assert!(
+        attrs_has_effective_ident_in_prod(&file.attrs, "no_std"),
+        "attrs_has_effective_ident_in_prod must recognize r#cfg_attr/r#all/r#no_std"
+    );
+
+    assert!(parsed.struct_has_derive("Token", "Debug"));
+    assert!(parsed.struct_has_repr("Token", "C"));
+    assert!(parsed.type_has_non_exhaustive("Token"));
+    assert!(parsed.has_allow_lint("unsafe_code"));
+    assert_eq!(
+        parsed.forbidden_file_inclusion_directive(),
+        Some("#[path = ...]"),
+        "#[r#path = \"...\"] must be caught as forbidden file inclusion"
+    );
+
+    let syn::Item::Struct(token_st) = &file.items[0] else {
+        panic!("expected struct Token");
+    };
+    assert!(has_derive_attr(&token_st.attrs, "Debug"));
+    // Verify exact span line number preservation (`#[r#derive(r#Debug)]` is on line 4).
+    assert_eq!(
+        attrs_derive_line_with_polarity(&token_st.attrs, "Debug", CfgPolarity::MustHold),
+        Some(4)
+    );
+
+    let syn::Item::Fn(only_test) = &file.items[1] else {
+        panic!("expected fn only_in_test");
+    };
+    assert!(attrs_is_test_only(&only_test.attrs));
+    assert!(attrs_is_false_in_prod(&only_test.attrs));
+
+    let syn::Item::Fn(dead_fn) = &file.items[2] else {
+        panic!("expected fn dead_in_prod");
+    };
+    assert!(attrs_is_false_in_prod(&dead_fn.attrs));
+
+    let syn::Item::Fn(test_fn) = &file.items[3] else {
+        panic!("expected fn unit_test_fn");
+    };
+    assert!(attrs_have_test_fn_attr(&test_fn.attrs));
+
+    let syn::Item::Fn(kani_fn) = &file.items[4] else {
+        panic!("expected fn kani_proof");
+    };
+    assert!(attrs_has_cfg_ident(&kani_fn.attrs, "kani"));
+}

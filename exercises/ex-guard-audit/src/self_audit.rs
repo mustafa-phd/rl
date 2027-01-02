@@ -14,7 +14,7 @@ use syn::{Block, Expr, ImplItem, Item, Pat, TraitItem, Visibility};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_file_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_to_owned_stripped, path_last_ident_eq, with_stripped_ident,
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, path_last_ident_eq, with_stripped_ident,
 };
 
 use crate::audit_context::AuditContext;
@@ -440,4 +440,151 @@ impl ExprSpanLine for Expr {
         use syn::spanned::Spanned;
         Some(self.span().start().line.max(1))
     }
+}
+
+const RAW_IDENT_SENSITIVE_ATTR_NAMES: &[&str] = &[
+    "cfg",
+    "cfg_attr",
+    "derive",
+    "allow",
+    "expect",
+    "forbid",
+    "deny",
+    "path",
+    "test",
+    "repr",
+    "non_exhaustive",
+    "unsafe",
+    "unsafe_code",
+    "no_std",
+    "proc_macro",
+    "proc_macro_derive",
+    "proc_macro_attribute",
+    "kani",
+    "deprecated",
+    "target_feature",
+];
+
+const LEGACY_RAW_IDENT_ATTR_ALLOWLIST: &[&str] = &[
+    "shared/type_resolver.rs",
+    "ast/fn_body.rs",
+    "ffi_audit/outbound.rs",
+    "ffi_audit/collect.rs",
+    "exercise_inspect.rs",
+    "safety.rs",
+    "security_audit/async_blocking.rs",
+    "security_audit/extra_guards/rules.rs",
+    "security_audit/guard_hygiene_extra.rs",
+    "security_audit/past_and_hygiene.rs",
+    "verifier_audit/drop_audit/helpers.rs",
+    "verifier_audit/guarded.rs",
+];
+
+fn expr_str_lit_value(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+        }) => Some(s.value()),
+        Expr::Group(g) => expr_str_lit_value(&g.expr),
+        Expr::Paren(p) => expr_str_lit_value(&p.expr),
+        _ => None,
+    }
+}
+
+fn expr_is_ident_field(expr: &Expr) -> bool {
+    match expr {
+        Expr::Field(ef) => {
+            matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, "ident"))
+        }
+        Expr::Group(g) => expr_is_ident_field(&g.expr),
+        Expr::Paren(p) => expr_is_ident_field(&p.expr),
+        _ => false,
+    }
+}
+
+fn expr_is_attr_or_meta_path(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall(mc) if ident_eq_raw(&mc.method, "path") && mc.args.is_empty() => true,
+        Expr::Field(ef) if matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, "path")) =>
+        {
+            matches!(
+                ef.base.as_ref(),
+                Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
+                    ident_in_raw(&s.ident, &["list", "nested", "nv", "meta", "attr", "inner"])
+                })
+            )
+        }
+        Expr::Group(g) => expr_is_attr_or_meta_path(&g.expr),
+        Expr::Paren(p) => expr_is_attr_or_meta_path(&p.expr),
+        _ => false,
+    }
+}
+
+/// يرصد استدعاءات `.is_ident(...)` المباشرة أو مقارنات `.ident == "..."` على مسارات السمات و`cfg`
+/// في ملفات الإنتاج داخل `ex-ast-core` و`ex-guard-audit` لمنع تجاوز الحراس عبر المعرّفات الخام `r#...`.
+#[must_use]
+pub fn audit_no_raw_ident_attr_bypasses(
+    files: &[(&str, &ParsedSource)],
+) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    let mut sink = FindingSink::new("self_audit", &mut findings);
+
+    for &(rel_path, parsed) in files {
+        if LEGACY_RAW_IDENT_ATTR_ALLOWLIST.contains(&rel_path) {
+            continue;
+        }
+        let _ = walk_file_prunable(parsed.file(), true, |ev, _| {
+            match ev {
+                AstEvent::Expr(Expr::MethodCall(mc))
+                    if ident_eq_raw(&mc.method, "is_ident") && mc.args.len() == 1 =>
+                {
+                    let arg = &mc.args[0];
+                    let flagged = expr_str_lit_value(arg).map_or_else(
+                        || expr_is_attr_or_meta_path(&mc.receiver) && matches!(arg, Expr::Path(_)),
+                        |lit| RAW_IDENT_SENSITIVE_ATTR_NAMES.contains(&lit.as_str()),
+                    );
+                    if flagged {
+                        let line = mc.method.span().start().line.max(1);
+                        sink.push(
+                            "raw_ident_attr_bypass",
+                            line,
+                            rel_path,
+                            format!(
+                                "self-audit: `{rel_path}:{line}` calls `.is_ident(...)` directly on an attribute/`cfg` path; use `ex_ast_core::shared::path_is_ident_raw` instead"
+                            ),
+                        );
+                    }
+                }
+                AstEvent::Expr(Expr::Binary(bin))
+                    if matches!(bin.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) =>
+                {
+                    let pair = if expr_is_ident_field(&bin.left) {
+                        expr_str_lit_value(&bin.right)
+                    } else if expr_is_ident_field(&bin.right) {
+                        expr_str_lit_value(&bin.left)
+                    } else {
+                        None
+                    };
+                    if let Some(lit) = pair
+                        && RAW_IDENT_SENSITIVE_ATTR_NAMES.contains(&lit.as_str())
+                    {
+                        let line = bin.left.span_line_fallback().unwrap_or(1);
+                        sink.push(
+                            "raw_ident_attr_bypass",
+                            line,
+                            rel_path,
+                            format!(
+                                "self-audit: `{rel_path}:{line}` compares `.ident` directly against `\"{lit}\"`; use `ident_eq_raw` or `path_last_ident_eq` instead"
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            WalkAction::Continue
+        });
+    }
+
+    findings
 }

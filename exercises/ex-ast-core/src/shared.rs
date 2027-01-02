@@ -13,8 +13,8 @@ pub use ident::{
 pub use predicates::format_tokens_display;
 pub use predicates::{
     expr_has_method_chain, has_derive_attr, is_method_chain_on_ident, is_self_field_expr,
-    is_single_ident_expr, macro_has_zero_arg_method, pat_mentions_any_ident, path_last_ident,
-    path_last_ident_eq, sig_mentions_any_ident, type_has_borrowed_lifetime,
+    is_single_ident_expr, macro_has_zero_arg_method, pat_mentions_any_ident, path_is_ident_raw,
+    path_last_ident, path_last_ident_eq, sig_mentions_any_ident, type_has_borrowed_lifetime,
     type_has_ident_matching, type_mentions_any_ident, type_mentions_ident,
     use_tree_mentions_any_ident, use_tree_mentions_ident,
 };
@@ -56,12 +56,9 @@ pub fn item_attrs(item: &Item) -> &[Attribute] {
 /// يتحقق مما إذا كانت السمات تحتوي سمة اختبار مثل `#[test]` أو `#[tokio::test]`.
 #[must_use]
 pub fn attrs_have_test_fn_attr(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path()
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "test")
-    })
+    attrs
+        .iter()
+        .any(|attr| path_last_ident_eq(attr.path(), "test"))
 }
 
 /// يعيد رقم السطر (1-based) لعقدة `proc_macro2::Span` بحد أدنى 1.
@@ -244,17 +241,12 @@ pub fn strip_raw_ident(ident: &syn::Ident) -> String {
 
 fn attrs_have_derive_ident(attrs: &[Attribute], target: &str) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("derive") {
+        if !path_is_ident_raw(attr.path(), "derive") {
             return false;
         }
         let mut found = false;
         let _ = attr.parse_nested_meta(|nested| {
-            if nested
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == target)
-            {
+            if path_last_ident_eq(&nested.path, target) {
                 found = true;
             }
             Ok(())
@@ -322,9 +314,11 @@ pub fn unwrap_expr_transparent_block(mut expr: &syn::Expr) -> &syn::Expr {
 /// يتحقق مما إذا كان النوع يطابق `Option<...>` بعد فك الأسماء المستعارة المحلية عبر [`LocalTypeResolver`].
 #[must_use]
 pub fn type_is_option(ty: &Type, resolver: &LocalTypeResolver<'_>) -> bool {
-    resolver.type_matches_resolved(ty, &mut HashSet::new(), &mut |t, _| {
-        matches!(t, Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Option"))
-    })
+    resolver.type_matches_resolved(
+        ty,
+        &mut HashSet::new(),
+        &mut |t, _| matches!(t, Type::Path(tp) if path_last_ident_eq(&tp.path, "Option")),
+    )
 }
 
 /// يتحقق مما إذا كان النوع يطابق `Option<T>` (مع وسائط عامة) مراعيًا أسماء `use` المستعارة.

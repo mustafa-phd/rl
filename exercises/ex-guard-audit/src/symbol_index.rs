@@ -15,6 +15,7 @@ use syn::spanned::Spanned;
 use syn::{AttrStyle, Attribute, Block, Fields, Item, Stmt, TraitItem};
 
 use ex_ast_core::ast::ParsedSource;
+use ex_ast_core::shared::{ident_to_owned_stripped, path_is_ident_raw};
 
 /// يستخرج [`SymbolIndex`] حتميًا من [`ParsedSource`] دون إعادة تحليل الملف.
 #[must_use]
@@ -60,26 +61,26 @@ fn extract_crate_attrs(attrs: &[Attribute]) -> CrateAttrs {
         if !matches!(attr.style, AttrStyle::Inner(_)) {
             continue;
         }
-        if attr.path().is_ident("no_std") {
+        if path_is_ident_raw(attr.path(), "no_std") {
             ca.no_std = true;
-        } else if attr.path().is_ident("forbid") {
+        } else if path_is_ident_raw(attr.path(), "forbid") {
             for lint in attrs_extract_list_idents(std::slice::from_ref(attr), "forbid") {
                 if lint == "unsafe_code" {
                     ca.forbid_unsafe_code = true;
                 }
                 ca.forbid.push(lint);
             }
-        } else if attr.path().is_ident("deny") {
+        } else if path_is_ident_raw(attr.path(), "deny") {
             ca.deny.extend(attrs_extract_list_idents(
                 std::slice::from_ref(attr),
                 "deny",
             ));
-        } else if attr.path().is_ident("allow") {
+        } else if path_is_ident_raw(attr.path(), "allow") {
             ca.allow.extend(attrs_extract_list_idents(
                 std::slice::from_ref(attr),
                 "allow",
             ));
-        } else if attr.path().is_ident("cfg_attr") {
+        } else if path_is_ident_raw(attr.path(), "cfg_attr") {
             inspect_cfg_attr_inner(attr, &mut ca);
         }
     }
@@ -103,14 +104,14 @@ fn inspect_cfg_attr_inner(attr: &Attribute, ca: &mut CrateAttrs) {
         ));
         while !input.is_empty() {
             let meta = input.parse::<syn::Meta>()?;
-            if meta.path().is_ident("no_std") {
+            if path_is_ident_raw(meta.path(), "no_std") {
                 ca.cfg_attr_no_std = true;
-            } else if meta.path().is_ident("forbid")
+            } else if path_is_ident_raw(meta.path(), "forbid")
                 && let syn::Meta::List(ml) = &meta
             {
                 let mut has_unsafe_code = false;
                 let _ = ml.parse_nested_meta(|nested| {
-                    if nested.path.is_ident("unsafe_code") {
+                    if path_is_ident_raw(&nested.path, "unsafe_code") {
                         has_unsafe_code = true;
                     }
                     Ok(())
@@ -150,7 +151,7 @@ fn build_fn_symbol(
             .map_or_else(|| "C".to_owned(), syn::LitStr::value)
     });
     FnSymbol {
-        name: ex_ast_core::shared::ident_to_owned(&sig.ident),
+        name: ident_to_owned_stripped(&sig.ident),
         kind,
         owner,
         in_trait_impl,
@@ -229,7 +230,7 @@ fn collect_struct_item(
             nf.named
                 .iter()
                 .map(|f| StructFieldSymbol {
-                    name: f.ident.as_ref().map(ToString::to_string),
+                    name: f.ident.as_ref().map(ident_to_owned_stripped),
                     visibility: format_visibility(&f.vis),
                     ty: format_type(&f.ty),
                 })
@@ -249,7 +250,7 @@ fn collect_struct_item(
         Fields::Unit => ("unit", Vec::new()),
     };
     out.structs.push(StructSymbol {
-        name: ex_ast_core::shared::ident_to_owned(&st.ident),
+        name: ident_to_owned_stripped(&st.ident),
         visibility: format_visibility(&st.vis),
         start_line: adjust_line(span.start().line, line_offset),
         end_line: adjust_line(span.end().line, line_offset),
@@ -274,7 +275,7 @@ fn collect_trait_item(
 ) {
     let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&tr.attrs);
     let span = tr.span();
-    let tr_name: Arc<str> = Arc::from(ex_ast_core::shared::ident_to_owned(&tr.ident));
+    let tr_name: Arc<str> = Arc::from(ident_to_owned_stripped(&tr.ident));
     let tr_is_pub = matches!(tr.vis, syn::Visibility::Public(_));
     out.traits.push(TraitSymbol {
         name: Arc::clone(&tr_name),
@@ -311,7 +312,7 @@ fn collect_trait_item(
             TraitItem::Type(t) => {
                 let ts = t.span();
                 out.type_aliases.push(TypeAliasSymbol {
-                    name: ex_ast_core::shared::ident_to_owned(&t.ident),
+                    name: ident_to_owned_stripped(&t.ident),
                     visibility: "private".to_owned(),
                     start_line: adjust_line(ts.start().line, line_offset),
                     end_line: adjust_line(ts.end().line, line_offset),
@@ -324,7 +325,7 @@ fn collect_trait_item(
             TraitItem::Const(c) => {
                 let cs = c.span();
                 out.consts.push(ConstSymbol {
-                    name: ex_ast_core::shared::ident_to_owned(&c.ident),
+                    name: ident_to_owned_stripped(&c.ident),
                     kind: "const",
                     visibility: "private".to_owned(),
                     ty: format_type(&c.ty),

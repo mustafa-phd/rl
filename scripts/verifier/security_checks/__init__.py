@@ -109,7 +109,8 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.shared_primitive_deduplication': (
         '_L09_AEAD_LESSON_REL', '_L09_VM_LESSON_REL',
         'verify_canonical_encoder_no_panics', 'verify_durable_persistent_honesty',
-        'verify_level09_security_parity', 'verify_shared_primitive_deduplication',
+        'verify_level09_security_parity', 'verify_rust_fn_length_budget',
+        'verify_shared_primitive_deduplication',
     ),
     '.no_hardcoded_past': (
         'verify_concurrency_limit_per_route_guardrail',

@@ -125,7 +125,7 @@ pub(crate) fn eval_const_include_path(
 pub(crate) fn extract_path_attr(attrs: &[Attribute]) -> Option<String> {
     for attr in attrs {
         if let Meta::NameValue(nv) = &attr.meta
-            && nv.path.is_ident("path")
+            && crate::shared::path_is_ident_raw(&nv.path, "path")
             && let Expr::Lit(ExprLit {
                 lit: Lit::Str(lit_str),
                 ..

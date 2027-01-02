@@ -190,6 +190,7 @@ def _check_rust_fn_length_budget(
         effective_masked = masked_code if masked_code is not None else lex_rust2024_via_audit(raw).masked_code
         _check_ex_guard_audit_dedup(effective_masked, rel_posix, idx, errors)
 
+verify_rust_fn_length_budget = _check_rust_fn_length_budget
 
 def verify_shared_primitive_deduplication(
     filtered_raw: str,

@@ -10,7 +10,10 @@ use syn::{
 };
 
 use ex_ast_core::ast::attrs_is_test_only;
-use ex_ast_core::shared::format_tokens_display;
+use ex_ast_core::shared::{
+    format_tokens_display, ident_to_owned_stripped, path_is_ident_raw, path_last_ident_eq,
+    push_stripped_ident,
+};
 
 pub(super) fn adjust_line(line: usize, offset: usize) -> usize {
     line.saturating_sub(offset).max(1)
@@ -110,10 +113,11 @@ pub(super) fn extract_type_name(ty: &Type) -> String {
         Type::Group(g) => extract_type_name(&g.elem),
         Type::Paren(p) => extract_type_name(&p.elem),
         Type::Reference(r) => extract_type_name(&r.elem),
-        Type::Path(tp) => tp.path.segments.last().map_or_else(
-            || format_type(ty),
-            |s| ex_ast_core::shared::ident_to_owned(&s.ident),
-        ),
+        Type::Path(tp) => tp
+            .path
+            .segments
+            .last()
+            .map_or_else(|| format_type(ty), |s| ident_to_owned_stripped(&s.ident)),
         _ => format_type(ty),
     }
 }
@@ -123,12 +127,12 @@ pub(super) fn attrs_is_cfg_test_or_kani(attrs: &[Attribute]) -> bool {
         return true;
     }
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !path_is_ident_raw(attr.path(), "cfg") {
             return false;
         }
         let mut has_kani = false;
         let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("kani") {
+            if path_is_ident_raw(&meta.path, "kani") {
                 has_kani = true;
             }
             Ok(())
@@ -139,14 +143,14 @@ pub(super) fn attrs_is_cfg_test_or_kani(attrs: &[Attribute]) -> bool {
 
 pub(super) fn attrs_has_cfg_not_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !path_is_ident_raw(attr.path(), "cfg") {
             return false;
         }
         let mut found = false;
         let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("not") {
+            if path_is_ident_raw(&meta.path, "not") {
                 let _ = meta.parse_nested_meta(|inner| {
-                    if inner.path.is_ident("test") {
+                    if path_is_ident_raw(&inner.path, "test") {
                         found = true;
                     }
                     Ok(())
@@ -159,31 +163,38 @@ pub(super) fn attrs_has_cfg_not_test(attrs: &[Attribute]) -> bool {
 }
 
 pub(super) fn attrs_has_ident(attrs: &[Attribute], ident: &str) -> bool {
-    attrs.iter().any(|a| a.path().is_ident(ident))
+    attrs.iter().any(|a| path_is_ident_raw(a.path(), ident))
 }
 
 pub(super) fn attrs_has_test(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|a| a.path().segments.last().is_some_and(|s| s.ident == "test"))
+    attrs.iter().any(|a| path_last_ident_eq(a.path(), "test"))
 }
 
 pub(super) fn attrs_is_proc_macro(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
-        a.path().is_ident("proc_macro")
-            || a.path().is_ident("proc_macro_derive")
-            || a.path().is_ident("proc_macro_attribute")
+        path_is_ident_raw(a.path(), "proc_macro")
+            || path_is_ident_raw(a.path(), "proc_macro_derive")
+            || path_is_ident_raw(a.path(), "proc_macro_attribute")
     })
 }
 
 pub(super) fn attrs_extract_list_idents(attrs: &[Attribute], attr_name: &str) -> Vec<String> {
     let mut out = Vec::new();
     for attr in attrs {
-        if !attr.path().is_ident(attr_name) {
+        if !path_is_ident_raw(attr.path(), attr_name) {
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
-            let p = normalize_tokens(&format_tokens_display(&meta.path));
+            let mut p = String::new();
+            if meta.path.leading_colon.is_some() {
+                p.push_str("::");
+            }
+            for (idx, seg) in meta.path.segments.iter().enumerate() {
+                if idx > 0 {
+                    p.push_str("::");
+                }
+                push_stripped_ident(&seg.ident, &mut p);
+            }
             if !p.is_empty() {
                 out.push(p);
             }
@@ -207,7 +218,7 @@ pub(super) fn attrs_has_lint(attrs: &[Attribute], attr_name: &str, lint: &str) -
 
 pub(super) fn attrs_extract_path_value(attrs: &[Attribute]) -> Option<String> {
     for attr in attrs {
-        if !attr.path().is_ident("path") {
+        if !path_is_ident_raw(attr.path(), "path") {
             continue;
         }
         if let Meta::NameValue(nv) = &attr.meta
@@ -239,11 +250,11 @@ fn collect_use_tree_names_inner(tree: &UseTree, parent: Option<&str>, out: &mut 
                     out.push(p.to_owned());
                 }
             } else {
-                out.push(ex_ast_core::shared::ident_to_owned(&n.ident));
+                out.push(ident_to_owned_stripped(&n.ident));
             }
         }
         UseTree::Rename(r) => {
-            let name = r.rename.to_string();
+            let name = ident_to_owned_stripped(&r.rename);
             if name != "_" && name != "self" {
                 out.push(name);
             }
@@ -263,8 +274,8 @@ pub(super) fn collect_generic_param_names(generics: &Generics) -> Vec<String> {
         .iter()
         .map(|p| match p {
             GenericParam::Lifetime(lt) => lt.lifetime.to_string(),
-            GenericParam::Type(tp) => ex_ast_core::shared::ident_to_owned(&tp.ident),
-            GenericParam::Const(cp) => ex_ast_core::shared::ident_to_owned(&cp.ident),
+            GenericParam::Type(tp) => ident_to_owned_stripped(&tp.ident),
+            GenericParam::Const(cp) => ident_to_owned_stripped(&cp.ident),
         })
         .collect()
 }
