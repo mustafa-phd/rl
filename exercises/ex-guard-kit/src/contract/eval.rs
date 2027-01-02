@@ -330,9 +330,9 @@ fn eval_module_and_path_rule(
             }
         }
         ContractRule::ForbidCall { callee } => {
-            if parsed.contains_call(callee) {
+            if parsed.contains_callable_ref(callee) {
                 return Err(format!(
-                    "انتهاك ثابت التدريب في `{label}`: يُمنع استدعاء `{callee}` في الشيفرة الإنتاجية."
+                    "انتهاك ثابت التدريب في `{label}`: يُمنع استدعاء `{callee}` أو ربطه كقيمة قابلة للاستدعاء في الشيفرة الإنتاجية."
                 ));
             }
         }
@@ -536,9 +536,9 @@ fn eval_fn_body_rule(
         }
         ContractRule::ForbidCallInFn { fn_name, callee } => {
             let body = parsed.unique_fn_body(label, fn_name)?;
-            if body.contains_call(callee) {
+            if body.contains_callable_ref_in_source(parsed, callee) {
                 return Err(format!(
-                    "انتهاك ثابت `{fn_name}` في `{label}`: يُمنع استدعاء `{callee}` داخل `{fn_name}`."
+                    "انتهاك ثابت `{fn_name}` في `{label}`: يُمنع استدعاء `{callee}` أو ربطه كقيمة قابلة للاستدعاء داخل `{fn_name}`."
                 ));
             }
         }

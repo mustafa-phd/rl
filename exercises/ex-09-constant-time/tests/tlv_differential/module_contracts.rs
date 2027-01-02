@@ -1,178 +1,51 @@
 //! عقود `DrillContract` والفحوص الذاتية السلبية لملفات `src/framing.rs` و`src/fuzzing.rs` و`src/binary_vm.rs`.
 
-use ex_guard_kit::{DrillContract, FnBody, ParsedSource, reachable_local_helper_bodies};
-
-const ROOT_FORBIDDEN_PANIC_MACROS: &[&str] = &[
-    "panic",
-    "unreachable",
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "unimplemented",
-];
-
-const HELPER_FORBIDDEN_PANIC_MACROS: &[&str] = &[
-    "panic",
-    "unreachable",
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "unimplemented",
-    "todo",
-];
-
-fn check_single_body_panic_free_and_checked(
-    parsed: &ParsedSource,
-    body: &FnBody<'_>,
-    label: &str,
-    owner: &str,
-    forbid_todo: bool,
-) -> Result<(), String> {
-    let forbidden_macros = if forbid_todo {
-        HELPER_FORBIDDEN_PANIC_MACROS
-    } else {
-        ROOT_FORBIDDEN_PANIC_MACROS
-    };
-    if body.contains_any_macro_call(forbidden_macros) {
-        return Err(format!(
-            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء ماكروز الانهيار (`panic!`/`unreachable!`/`assert*!`/`debug_assert*!`/`unimplemented!`) داخل `{owner}`."
-        ));
-    }
-    if body.contains_call("split_at") || body.contains_call("copy_from_slice") {
-        return Err(format!(
-            "انتهاك انعدام الانهيارات في `{label}`: يُمنع استدعاء `split_at` أو `copy_from_slice` القابلتين للانهيار داخل `{owner}`؛ استخدم `split_at_checked(...)` أو `.get(...)` مع فحص الطول."
-        ));
-    }
-    if body.has_index_expr() {
-        return Err(format!(
-            "انتهاك الفهرسة الآمنة في `{label}`: تُمنع الفهرسة المباشرة `[...]` القابلة للانهيار داخل `{owner}`؛ استخدم `.get(...)` أو `split_at_checked(...)`."
-        ));
-    }
-    if body.has_as_cast_to_in_source(parsed, "usize") {
-        return Err(format!(
-            "انتهاك تحويل الإزاحات في `{label}`: يُمنع اقتطاع `as usize` (مباشرةً أو عبر مسار/اسم مستعار) داخل `{owner}`؛ استخدم `usize::try_from` أو `usize::from`."
-        ));
-    }
-    if body.has_unchecked_arith_op() {
-        return Err(format!(
-            "انتهاك الحساب الآمن في `{label}`: يُمنع الحساب أو الإزاحة غير المفحوصة (`+`/`-`/`*`/`/`/`%`/`<<`/`>>`) داخل `{owner}`؛ استخدم `checked_*` أو `saturating_*`."
-        ));
-    }
-    Ok(())
-}
-
-fn check_body_and_reachable_helpers(
-    parsed: &ParsedSource,
-    body: &FnBody<'_>,
-    label: &str,
-    owner: &str,
-    exempt_helpers: &[&str],
-) -> Result<(), String> {
-    check_single_body_panic_free_and_checked(parsed, body, label, owner, false)?;
-    for (helper_name, helper_body) in reachable_local_helper_bodies(parsed, body) {
-        if exempt_helpers.contains(&helper_name.as_str()) {
-            continue;
-        }
-        let helper_owner = format!("{owner} -> {helper_name}");
-        check_single_body_panic_free_and_checked(parsed, &helper_body, label, &helper_owner, true)?;
-    }
-    Ok(())
-}
-
-pub(super) fn check_fn_panic_free_and_checked_excluding(
-    parsed: &ParsedSource,
-    label: &str,
-    fn_names: &[&str],
-    method_targets: &[(&str, &str)],
-    exempt_helpers: &[&str],
-) -> Result<(), String> {
-    for &fn_name in fn_names {
-        let body = parsed.unique_fn_body(label, fn_name)?;
-        check_body_and_reachable_helpers(parsed, &body, label, fn_name, exempt_helpers)?;
-    }
-    for &(type_name, method_name) in method_targets {
-        let body = parsed.unique_method_body(label, type_name, method_name)?;
-        let owner = format!("{type_name}::{method_name}");
-        check_body_and_reachable_helpers(parsed, &body, label, &owner, exempt_helpers)?;
-    }
-    Ok(())
-}
-
-fn check_fn_panic_free_and_checked(
-    parsed: &ParsedSource,
-    label: &str,
-    fn_names: &[&str],
-    method_targets: &[(&str, &str)],
-) -> Result<(), String> {
-    check_fn_panic_free_and_checked_excluding(parsed, label, fn_names, method_targets, &[])
-}
+use ex_guard_kit::DrillContract;
 
 pub(crate) fn framing_contract() -> DrillContract {
     DrillContract::new("src/framing.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
         .require_all_fields_private("FrameHeader", &["version", "flags", "payload_len"])
         .require_all_fields_private("BoundedFrame", &["header", "payload"])
-        .custom(|parsed, _| {
-            check_fn_panic_free_and_checked(
-                parsed,
-                "src/framing.rs",
-                &[
-                    "parse_bounded_frame",
-                    "decode_quic_varint_raw",
-                    "decode_quic_varint_canonical",
-                    "parse_frame_stream",
-                ],
-                &[("BoundedFrame", "new")],
-            )
-        })
+        .panic_free_checked_module(
+            &[
+                "parse_bounded_frame",
+                "decode_quic_varint_raw",
+                "decode_quic_varint_canonical",
+                "parse_frame_stream",
+            ],
+            &[("BoundedFrame", "new")],
+            &[],
+        )
 }
 
 pub(crate) fn fuzzing_contract() -> DrillContract {
-    DrillContract::new("src/fuzzing.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
-        .custom(|parsed, _| {
-            check_fn_panic_free_and_checked(
-                parsed,
-                "src/fuzzing.rs",
-                &["fuzz_parse_tlv", "parse_crate_denylist"],
-                &[
-                    ("UnstructuredCursor", "take_u8"),
-                    ("UnstructuredCursor", "take_u16_be"),
-                    ("UnstructuredCursor", "take_bounded_bytes"),
-                ],
-            )
-        })
+    DrillContract::new("src/fuzzing.rs").panic_free_checked_module(
+        &["fuzz_parse_tlv", "parse_crate_denylist"],
+        &[
+            ("UnstructuredCursor", "take_u8"),
+            ("UnstructuredCursor", "take_u16_be"),
+            ("UnstructuredCursor", "take_bounded_bytes"),
+        ],
+        &[],
+    )
 }
 
 pub(crate) fn binary_vm_contract() -> DrillContract {
     DrillContract::new("src/binary_vm.rs")
-        .forbid_call("unwrap")
-        .forbid_call("expect")
         .require_all_fields_private("CheckedProgram", &["0"])
         .custom(|parsed, _| parsed.assert_newtype_private("src/binary_vm.rs", "CheckedProgram"))
-        .custom(|parsed, _| {
-            check_fn_panic_free_and_checked(
-                parsed,
-                "src/binary_vm.rs",
-                &[
-                    "parse_elf64_magic_and_class",
-                    "validate_elf64_program_headers",
-                ],
-                &[
-                    ("CheckedProgram", "verify"),
-                    ("Vm", "exec_bounded"),
-                    ("Vm", "exec_verified"),
-                ],
-            )
-        })
+        .panic_free_checked_module(
+            &[
+                "parse_elf64_magic_and_class",
+                "validate_elf64_program_headers",
+            ],
+            &[
+                ("CheckedProgram", "verify"),
+                ("Vm", "exec_bounded"),
+                ("Vm", "exec_verified"),
+            ],
+            &[],
+        )
 }
 
 pub(super) fn assert_module_contract_self_checks() {
@@ -340,7 +213,58 @@ pub fn parse_frame_stream<'a>(_i: &'a [u8], _m: usize) -> Result<Vec<BoundedFram
             "todo! hidden inside helper",
             &format!("fn helper_todo() {{ todo!() }}\n{}", with_stream("helper_todo(); todo!()")),
         ),
+        (
+            "unsafe block in parse_frame_stream",
+            &with_stream("let _ = unsafe { _i.get_unchecked(0) }; todo!()"),
+        ),
+        (
+            "unwrap_unchecked in parse_frame_stream",
+            &with_stream("let _ = _i.first().unwrap_unchecked(); todo!()"),
+        ),
+        (
+            "unwrap_err in parse_frame_stream",
+            &with_stream("let r: Result<u8, u8> = Err(1); let _ = r.unwrap_err(); todo!()"),
+        ),
+        (
+            "expect_err in parse_frame_stream",
+            &with_stream("let r: Result<u8, u8> = Err(1); let _ = r.expect_err(\"e\"); todo!()"),
+        ),
+        (
+            "panic_any in parse_frame_stream",
+            &with_stream("std::panic::panic_any(1u8);"),
+        ),
+        (
+            "split_at_mut in parse_frame_stream",
+            &with_stream("let mut b = [0u8; 4]; let _ = b.split_at_mut(1); todo!()"),
+        ),
+        (
+            "indirect value binding Option::unwrap in parse_frame_stream",
+            &with_stream("let g = Option::unwrap; let _ = g(_i.first()); todo!()"),
+        ),
+        (
+            "aliased value binding use core::option::Option as O; O::unwrap",
+            &format!(
+                "use core::option::Option as O;\n{}",
+                with_stream("let g = O::unwrap; let _ = g(_i.first()); todo!()")
+            ),
+        ),
+        (
+            "core::ops::Index::index UFCS in parse_frame_stream",
+            &with_stream("let _ = core::ops::Index::index(_i, 0); todo!()"),
+        ),
+        (
+            "core::ops::Add::add UFCS in parse_frame_stream",
+            &with_stream("let _ = core::ops::Add::add(_m, 1usize); todo!()"),
+        ),
     ]);
+
+    let benign_locals = with_stream(
+        "let index = 0usize; let add = 1usize; let _ = _i.get(index); let _ = add.checked_add(_m); todo!()",
+    );
+    assert!(
+        contract.verify(&benign_locals).is_ok(),
+        "benign local variables named `index` and `add` must not trigger false positives"
+    );
 }
 
 fn assert_fuzzing_self_checks() {

@@ -1,18 +1,173 @@
 //! استعلامات التعبيرات والاستدعاءات والمصفوفات على `FnBody<'a>` المستخرجة من `ast/fn_body.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use syn::{BinOp, Expr, ExprLit, GenericArgument, Lit, Type};
+use proc_macro2::{Delimiter, TokenTree};
+use syn::{BinOp, Expr, ExprCall, ExprLit, ExprPath, GenericArgument, Lit, Type, UseTree};
 
 use super::FnBody;
-use crate::ast::aliases::{alias_resolves_to, ident_eq};
+use crate::ast::aliases::{alias_resolves_to, ident_eq, ident_matches_with_aliases};
 use crate::ast::pat_expr::{
     expr_int_literal, pat_binds_ident, path_args_have_const_int, type_root_ident,
-    unwrap_parens_and_groups,
+    unwrap_parens_and_groups, unwrap_transparent_expr,
 };
 use crate::ast::source::ParsedSource;
-use crate::ast::walker::{AstEvent, any_in_block, count_calls_in_block};
+use crate::ast::walker::{
+    AstEvent, WalkAction, any_in_block, any_in_file, count_calls_in_block, walk_block_prunable,
+};
 use crate::shared::{unwrap_type_parens_groups, with_stripped_ident};
+
+const INDEX_OPS_TRAIT_METHODS: &[(&str, &str)] = &[("Index", "index"), ("IndexMut", "index_mut")];
+
+const UNCHECKED_ARITH_OPS_TRAIT_METHODS: &[(&str, &str)] = &[
+    ("Add", "add"),
+    ("Sub", "sub"),
+    ("Mul", "mul"),
+    ("Div", "div"),
+    ("Rem", "rem"),
+    ("Shl", "shl"),
+    ("Shr", "shr"),
+    ("AddAssign", "add_assign"),
+    ("SubAssign", "sub_assign"),
+    ("MulAssign", "mul_assign"),
+    ("DivAssign", "div_assign"),
+    ("RemAssign", "rem_assign"),
+    ("ShlAssign", "shl_assign"),
+    ("ShrAssign", "shr_assign"),
+];
+
+fn ident_matches_opt_aliases(
+    ident: &proc_macro2::Ident,
+    target: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    if ident_eq(ident, target) {
+        return true;
+    }
+    aliases.is_some_and(|map| ident_matches_with_aliases(ident, target, map))
+}
+
+fn expr_call_matches_opt_aliases(
+    node: &ExprCall,
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    let Expr::Path(ep) = unwrap_transparent_expr(node.func.as_ref()) else {
+        return false;
+    };
+    ep.path
+        .segments
+        .last()
+        .is_some_and(|seg| ident_matches_opt_aliases(&seg.ident, callee, aliases))
+}
+
+fn expr_path_is_callable_ref(
+    ep: &ExprPath,
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+    is_local_binding: impl FnOnce() -> bool,
+) -> bool {
+    let Some(last) = ep.path.segments.last() else {
+        return false;
+    };
+    let is_qualified =
+        ep.qself.is_some() || ep.path.leading_colon.is_some() || ep.path.segments.len() >= 2;
+    if is_qualified {
+        return ident_matches_opt_aliases(&last.ident, callee, aliases);
+    }
+    if !ident_eq(&last.ident, callee) {
+        return aliases.is_some_and(|map| ident_matches_with_aliases(&last.ident, callee, map));
+    }
+    !is_local_binding()
+}
+
+fn token_trees_have_callable_ref(
+    trees: &[TokenTree],
+    callee: &str,
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    for (idx, tt) in trees.iter().enumerate() {
+        let TokenTree::Ident(ident) = tt else {
+            continue;
+        };
+        let direct = ident_eq(ident, callee);
+        let aliased =
+            !direct && aliases.is_some_and(|map| ident_matches_with_aliases(ident, callee, map));
+        if !direct && !aliased {
+            continue;
+        }
+        let preceded_by_fn =
+            idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+        if preceded_by_fn {
+            continue;
+        }
+        let followed_by_parens = matches!(
+            trees.get(idx + 1),
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+        );
+        let preceded_by_path_sep = idx >= 2
+            && matches!(&trees[idx - 1], TokenTree::Punct(p) if p.as_char() == ':')
+            && matches!(&trees[idx - 2], TokenTree::Punct(p) if p.as_char() == ':');
+        if followed_by_parens || preceded_by_path_sep || aliased {
+            return true;
+        }
+    }
+    false
+}
+
+fn expr_path_matches_ops_trait_method(
+    ep: &ExprPath,
+    pairs: &[(&str, &str)],
+    aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    let segs = &ep.path.segments;
+    if segs.len() < 2 {
+        return false;
+    }
+    let trait_seg = &segs[segs.len() - 2];
+    let method_seg = &segs[segs.len() - 1];
+    pairs.iter().any(|&(trait_name, method_name)| {
+        ident_matches_opt_aliases(&trait_seg.ident, trait_name, aliases)
+            && ident_matches_opt_aliases(&method_seg.ident, method_name, aliases)
+    })
+}
+
+fn use_tree_imports_ops_trait(
+    tree: &UseTree,
+    trait_name: &str,
+    root_ok: bool,
+    in_ops: bool,
+) -> bool {
+    match tree {
+        UseTree::Path(p) => {
+            if !root_ok {
+                let is_core_or_std = ident_eq(&p.ident, "core") || ident_eq(&p.ident, "std");
+                is_core_or_std && use_tree_imports_ops_trait(&p.tree, trait_name, true, false)
+            } else if !in_ops {
+                ident_eq(&p.ident, "ops")
+                    && use_tree_imports_ops_trait(&p.tree, trait_name, true, true)
+            } else {
+                ident_eq(&p.ident, trait_name)
+            }
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|item| use_tree_imports_ops_trait(item, trait_name, root_ok, in_ops)),
+        UseTree::Name(n) => root_ok && in_ops && ident_eq(&n.ident, trait_name),
+        UseTree::Rename(r) => root_ok && in_ops && ident_eq(&r.ident, trait_name),
+        UseTree::Glob(_) => root_ok && in_ops,
+    }
+}
+
+fn source_imports_ops_trait(parsed: &ParsedSource, trait_name: &str) -> bool {
+    any_in_file(parsed.file(), |ev| {
+        let AstEvent::ItemUse(node) = ev else {
+            return false;
+        };
+        use_tree_imports_ops_trait(&node.tree, trait_name, false, false)
+    })
+}
 
 pub(crate) fn type_matches_cast_target(ty: &Type, target: &str) -> bool {
     match (target, unwrap_type_parens_groups(ty)) {
@@ -87,6 +242,43 @@ impl<'a> FnBody<'a> {
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي داخل جسم الدالة.
     pub fn contains_call(&self, callee: &str) -> bool {
         self.count_calls(callee) > 0
+    }
+
+    /// يتحقق من وجود استدعاء أو مرجع قيمة قابل للاستدعاء لـ `callee` داخل جسم الدالة
+    /// (في `ExprCall` أو `ExprMethodCall` أو `ExprPath` في موضع القيمة أو الماكروز التنفيذية).
+    pub fn contains_callable_ref(&self, callee: &str) -> bool {
+        self.contains_callable_ref_with_aliases(callee, None)
+    }
+
+    /// نسخة واعية بالمصدر من [`Self::contains_callable_ref`] تحلّ الأسماء المستعارة `use ... as`
+    /// عبر [`ParsedSource::use_aliases`].
+    pub fn contains_callable_ref_in_source(&self, parsed: &ParsedSource, callee: &str) -> bool {
+        self.contains_callable_ref_with_aliases(callee, Some(parsed.use_aliases()))
+    }
+
+    fn contains_callable_ref_with_aliases(
+        &self,
+        callee: &str,
+        aliases: Option<&HashMap<String, Vec<String>>>,
+    ) -> bool {
+        walk_block_prunable(self.block, true, |ev, _| {
+            let matched = match ev {
+                AstEvent::ExprCall(ec) => expr_call_matches_opt_aliases(ec, callee, aliases),
+                AstEvent::ExprMethodCall(mc) => ident_eq(&mc.method, callee),
+                AstEvent::ExprPath(ep) => expr_path_is_callable_ref(ep, callee, aliases, || {
+                    self.has_local_binding(callee)
+                }),
+                AstEvent::TokenTrees(trees) => {
+                    token_trees_have_callable_ref(trees, callee, aliases)
+                }
+                _ => false,
+            };
+            if matched {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
+            }
+        })
     }
 
     /// يتحقق من وجود استدعاء حقيقي لدالة بمسار (`callee(...)` أو `Mod::callee(...)`)
@@ -227,9 +419,32 @@ impl<'a> FnBody<'a> {
         })
     }
 
-    /// يتحقق من وجود تعبير فهرسة `[...]` (`Expr::Index`) حقيقي داخل جسم الدالة.
+    /// يتحقق من وجود تعبير فهرسة `[...]` (`Expr::Index`) أو استدعاء/مرجع لسمات الفهرسة
+    /// (`Index::index`, `IndexMut::index_mut`) داخل جسم الدالة.
     pub fn has_index_expr(&self) -> bool {
-        any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprIndex(_)))
+        self.has_index_expr_with_source(None)
+    }
+
+    /// نسخة واعية بالمصدر من [`Self::has_index_expr`] تحلّ الأسماء المستعارة `use ... as`
+    /// واستيرادات `core::ops` / `std::ops` دون إيجابيات كاذبة على المتغيرات المحلية المسماة `index`.
+    pub fn has_index_expr_in_source(&self, parsed: &ParsedSource) -> bool {
+        self.has_index_expr_with_source(Some(parsed))
+    }
+
+    fn has_index_expr_with_source(&self, parsed: Option<&ParsedSource>) -> bool {
+        let aliases = parsed.map(ParsedSource::use_aliases);
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprIndex(_) => true,
+            AstEvent::ExprPath(ep) => {
+                expr_path_matches_ops_trait_method(ep, INDEX_OPS_TRAIT_METHODS, aliases)
+            }
+            AstEvent::ExprMethodCall(mc) => parsed.is_some_and(|src| {
+                INDEX_OPS_TRAIT_METHODS.iter().any(|&(trait_name, method)| {
+                    ident_eq(&mc.method, method) && source_imports_ops_trait(src, trait_name)
+                })
+            }),
+            _ => false,
+        })
     }
 
     /// يتحقق في تمريرة AST واحدة من وجود أي استدعاء ماكرو يطابق أحد الأسماء في `macro_names`.
@@ -253,30 +468,49 @@ impl<'a> FnBody<'a> {
         self.contains_any_macro_call(&[macro_name])
     }
 
-    /// يتحقق من وجود عملية حسابية أو إزاحة بتّية غير مفحوصة (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`) داخل جسم الدالة.
+    /// يتحقق من وجود عملية حسابية أو إزاحة بتّية غير مفحوصة (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`)
+    /// أو استدعاء/مرجع لسمات `core::ops` / `std::ops` المقابلة داخل جسم الدالة.
     pub fn has_unchecked_arith_op(&self) -> bool {
-        any_in_block(self.block, |ev| {
-            matches!(
-                ev,
-                AstEvent::ExprBinary(node)
-                    if matches!(
-                        node.op,
-                        BinOp::Add(_)
-                            | BinOp::Sub(_)
-                            | BinOp::Mul(_)
-                            | BinOp::Div(_)
-                            | BinOp::Rem(_)
-                            | BinOp::Shl(_)
-                            | BinOp::Shr(_)
-                            | BinOp::AddAssign(_)
-                            | BinOp::SubAssign(_)
-                            | BinOp::MulAssign(_)
-                            | BinOp::DivAssign(_)
-                            | BinOp::RemAssign(_)
-                            | BinOp::ShlAssign(_)
-                            | BinOp::ShrAssign(_)
-                    )
-            )
+        self.has_unchecked_arith_op_with_source(None)
+    }
+
+    /// نسخة واعية بالمصدر من [`Self::has_unchecked_arith_op`] تحلّ الأسماء المستعارة `use ... as`
+    /// واستيرادات `core::ops` / `std::ops` دون إيجابيات كاذبة على المتغيرات المحلية المسماة `add` أو `sub`.
+    pub fn has_unchecked_arith_op_in_source(&self, parsed: &ParsedSource) -> bool {
+        self.has_unchecked_arith_op_with_source(Some(parsed))
+    }
+
+    fn has_unchecked_arith_op_with_source(&self, parsed: Option<&ParsedSource>) -> bool {
+        let aliases = parsed.map(ParsedSource::use_aliases);
+        any_in_block(self.block, |ev| match ev {
+            AstEvent::ExprBinary(node) => matches!(
+                node.op,
+                BinOp::Add(_)
+                    | BinOp::Sub(_)
+                    | BinOp::Mul(_)
+                    | BinOp::Div(_)
+                    | BinOp::Rem(_)
+                    | BinOp::Shl(_)
+                    | BinOp::Shr(_)
+                    | BinOp::AddAssign(_)
+                    | BinOp::SubAssign(_)
+                    | BinOp::MulAssign(_)
+                    | BinOp::DivAssign(_)
+                    | BinOp::RemAssign(_)
+                    | BinOp::ShlAssign(_)
+                    | BinOp::ShrAssign(_)
+            ),
+            AstEvent::ExprPath(ep) => {
+                expr_path_matches_ops_trait_method(ep, UNCHECKED_ARITH_OPS_TRAIT_METHODS, aliases)
+            }
+            AstEvent::ExprMethodCall(mc) => parsed.is_some_and(|src| {
+                UNCHECKED_ARITH_OPS_TRAIT_METHODS
+                    .iter()
+                    .any(|&(trait_name, method)| {
+                        ident_eq(&mc.method, method) && source_imports_ops_trait(src, trait_name)
+                    })
+            }),
+            _ => false,
         })
     }
 }
