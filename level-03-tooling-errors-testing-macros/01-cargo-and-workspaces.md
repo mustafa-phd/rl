@@ -131,9 +131,18 @@ let _k = internal::create_key();
 تخيّل إدارة مساحة العمل كدستور مركزي وقائمة جرد مختومة لمصنع متكامل: يثبّت `Cargo.lock` أرقام القطع بالضبط لكل عملية تجميع، وتُعمّم `[workspace.lints]` قواعد السلامة على كل خط إنتاج من مصدر واحد؛ ومع ذلك لا تُورَّث القواعد المركزية تلقائيًا إلا للحزم التي تُعلن `[lints] workspace = true` صراحةً، ولا يضمن البناء اختيار تبعيات خارجية متوافقة مع إصدار مترجمك إلا بوجود `resolver = "3"`.
 
 - **`Cargo.lock` في Git:** يُحفظ في Git للتطبيقات ومساحات العمل والمكتبات الحديثة لضمان حتمية التكامل المستمر (`CI`) وحماية أدنى إصدار مدعوم للمترجم (`MSRV`)، ويتجاهله Cargo تلقائيًا عند استيراد مكتبتك كتبعية. شغّل `cargo test --locked` في `CI`.
-- **وراثة قواعد التدقيق المركزية (`[workspace.lints]`):** تجمع سياسة `rustc` و `clippy` في `Cargo.toml` الجذر ثم ترثها كل حزمة عبر `[lints] workspace = true` (مع `priority = -1` لمجموعة `pedantic` لتعديل قواعد فردية داخلها دون تعارض):
+- **محلّل التبعيات `resolver = "3"` (Edition 2024):** يفصل ميزات `build`/`dev` عن التبعيات العادية (كما في `"2"`) ويضيف حلّ تبعيات واعٍ بـ **MSRV (`package.rust-version`)**؛ ولا تنسَ كتابته صراحةً داخل `[workspace]` في مساحات العمل الافتراضية. افحص توحيد الميزات عبر **`cargo tree -e features`**.
+
+### الذعر كثغرة حجب خدمة (`Panic-as-DoS`) ووراثة `[workspace.lints]`
+
+قبل ضبط أي قاعدة في `Clippy`، لنفهم **لماذا يُعدّ الذعر (`panic`) خطرًا على توافر الخدمة لا مجرد خطأ برمجي عابر**. عندما تستقبل خدمة إنتاجية مدخلًا غير موثوق من الشبكة أو ملف إعدادات، يكفي استدعاء واحد غير محروس لـ `unwrap()` أو `expect()` أو `panic!()` أو فهرسة مباشرة مثل `slice[i]` لإسقاط الخيط أو المهمة العاملة فورًا.
+
+ويزداد الخطر تحت `panic = "abort"` حيث تتوقف العملية بأكملها؛ هذا ما يُسمّى **حجب الخدمة بالذعر (`Panic-as-DoS` — `Denial of Service`)**. لا يحتاج المهاجم إلى إغراق الخادم بآلاف الطلبات، بل يكفيه إدخال فارغ أو فهرس خارج الحدود لإسقاط الخدمة بأقل كلفة.
+
+تخيّل كل حزمة في مساحة العمل كحجرة داخل غواصة: يكفي صمّام واحد يترك `unwrap()` على مدخل خارجي ليغرق النظام كله. لذلك نكتب سياسة المنع مركزيًا في `Cargo.toml` الجذر تحت `[workspace.lints.clippy]` بتفعيل قواعد مجموعة `clippy::restriction` الأربع (`unwrap_used` و`expect_used` و`panic` و`indexing_slicing`) على مستوى `"deny"`:
 
 ```toml
+# في Cargo.toml الجذر لمساحة العمل
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
@@ -141,9 +150,63 @@ unsafe_code = "forbid"
 pedantic = { level = "warn", priority = -1 }
 missing_errors_doc = "allow"
 unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
 ```
 
-- **محلّل التبعيات `resolver = "3"` (Edition 2024):** يفصل ميزات `build`/`dev` عن التبعيات العادية (كما في `"2"`) ويضيف حلّ تبعيات واعٍ بـ **MSRV (`package.rust-version`)**؛ ولا تنسَ كتابته صراحةً داخل `[workspace]` في مساحات العمل الافتراضية. افحص توحيد الميزات عبر **`cargo tree -e features`**.
+يسمح `priority = -1` لمجموعة `pedantic` بتخصيص قواعد فردية مثل `missing_errors_doc = "allow"` دون تعارض، بينما تمنع قواعد `clippy::restriction` الأربع أي مسار ذعر غير مقصود في الإنتاج.
+
+وبما أن Cargo لا يفرض قواعد الجذر تلقائيًا على الحزم الأعضاء، تُعلن كل حزمة عضو وراثة السياسة صراحةً في ملف `Cargo.toml` الخاص بها:
+
+```toml
+# داخل crates/core-lib/Cargo.toml (وكل حزمة عضو أخرى)
+[lints]
+workspace = true
+```
+
+قد تتساءل الآن: *إذا منعنا `unwrap_used` و`expect_used` و`panic` و`indexing_slicing` في كامل مساحة العمل، ألن تصبح كتابة اختبارات الوحدة والتكامل مرهقة ومثقلة بمعالجة الأخطاء؟* هنا يأتي دور ملف `clippy.toml` في جذر مساحة العمل؛ فهو يستثني شيفرة الاختبارات (`#[test]` و`#[cfg(test)]`) فقط لتبقى الاختبارات مريحة وواضحة، دون أي تهاون في شيفرة الإنتاج:
+
+```toml
+# في clippy.toml بجذر مساحة العمل
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+```
+
+عمليًا، كيف نستبدل الفهرسة المباشرة و`unwrap()` في شيفرة الإنتاج؟ بدل افتراض أن الشريحة تحتوي عددًا كافيًا من العناصر، نستخدم **مطابقة أنماط الشرائح (`Slice Pattern Matching`)** لاستخراج البادئة بأمان، ثم `.get(...)` للفهرسة المحمية، ثم تمرير الخطأ عبر `Result` وعامل `?`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum RecordError {
+    EmptyInput,
+    MissingField,
+    InvalidPort,
+}
+
+fn parse_service_record<'a>(
+    fields: &'a [&'a str],
+    port_index: usize,
+) -> Result<(&'a str, u16), RecordError> {
+    let [service_name, rest @ ..] = fields else {
+        return Err(RecordError::EmptyInput);
+    };
+    let port_text = rest.get(port_index).ok_or(RecordError::MissingField)?;
+    let port = port_text.parse::<u16>().map_err(|_| RecordError::InvalidPort)?;
+    Ok((service_name, port))
+}
+
+let record = ["billing-api", "prod", "8443"];
+println!("{:?}", parse_service_record(&record, 1));
+// Ok(("billing-api", 8443))
+println!("{:?}", parse_service_record(&record, 5));
+// Err(MissingField)
+println!("{:?}", parse_service_record(&[], 0));
+// Err(EmptyInput)
+```
+
+عند وصول شريحة فارغة أو فهرس خارج الحدود (`5`) لا ينهار البرنامج ولا يتوقف العامل؛ بل يتحوّل كل إدخال شاذ إلى قيمة `Err(...)` واضحة يعالجها المستدعي بهدوء، وتضمن بوابة `[workspace.lints.clippy]` أن يلتزم كل عضو في مساحة العمل بهذا الانضباط تلقائيًا وقت الترجمة.
 
 ## مقارنة عناصر إدارة البناء في Cargo
 
