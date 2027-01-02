@@ -238,6 +238,7 @@ println!("same={}", pae(&[b"ab", b"c"]) == pae(&[b"a", b"bc"]));
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`same=false`**؛ لأن `PAE` يسبق كل قطعة بطولها الصريح (`2:"ab", 1:"c"` مقابل `1:"a", 2:"bc"`) فيمنع غموض اللصق بالكامل.
+
 </details>
 
 ## تحدي

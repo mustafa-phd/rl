@@ -355,6 +355,7 @@ println!("{:?}", CString::new("abc\0def").is_err());
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`true`** (`Err(NulError)`). لأن C تعتبر أول بايت `\0` نهاية النص؛ وجود `\0` داخلي يقصّ النص بصمت ويفتح ثغرات حقن (`Null-Byte Injection`).
+
 </details>
 
 ## تحدي

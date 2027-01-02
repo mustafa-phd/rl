@@ -449,6 +449,7 @@ println!("{} | {}", Plain.label(), Custom.label());
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`default | custom`**؛ `Plain` ورث الدالة الافتراضية، بينما أعاد `Custom` تعريفها فأُخذت نسخته عند التخصيص الأحادي.
+
 </details>
 
 ## تحدي

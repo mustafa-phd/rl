@@ -242,6 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 يرفض الخادم أي مسار غير `SAY_HELLO_PATH` برمز `Status::unimplemented` قبل استدعاء `GreeterUnary`، بينما يتحقق العميل من جاهزية القناة عبر `client.ready().await?` (التي تستدعي `poll_ready` داخليًا) قبل إرسال الإطار الثنائي فوق `HTTP/2`.
+
 </details>
 
 ## 4. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
@@ -593,6 +594,7 @@ println!("calls={}", run_retries(2, 1));
 <details><summary>تحقق من توقعك</summary>
 
 سيطبع **`calls=2`**؛ المحاولة الأولى تفشل (`calls = 1 <= 1`) فتُعاد المحاولة مرة واحدة وتنجح (`calls = 2 > 1`) وتخرج الحلقة فورًا دون استهلاك الإعادة الثانية.
+
 </details>
 
 ## تحدي
@@ -636,6 +638,7 @@ println!("budget ok");
 عندما تترك حقول `GrpcWebDecodeLimits` عامة (`pub`)، يمكن لأي مستدعٍ تجاوز التحقق وتمرير حدود صفرية أو `usize::MAX` عبر قالب الهيكل المباشر، مما يعرّض مفكّك الإطارات لهجوم حجب الخدمة عبر نفاد الذاكرة (`OOM DoS` — Out-of-Memory Denial of Service).
 
 تعمل الحقول الخاصة مع الباني المحقَّق مثل **بوابة فحص أوزان الحقائب في المطار** التي ترفض أي حقيبة بوزن صفري أو لا نهائي قبل صعودها للحزام؛ ويتوقف التشبيه عند التعديلات اللاحقة لأن القيم في Rust تبقى ثابتة للقراءة فقط بعد اجتياز الباني. لاحظ كيف يفرض الباني الثابت `new` هذه الحدود قبل السماح ببناء أي سياسة فك ترميز:
+
 ```rust
 mod grpc_limits {
     #[derive(Debug, PartialEq, Eq)]
@@ -664,6 +667,7 @@ mod grpc_limits {
 assert_eq!(grpc_limits::limits(&grpc_limits::new(1024, 4096).unwrap()), (1024, 4096));
 assert_eq!(grpc_limits::new(0, 4096).err(), Some(grpc_limits::DecodeLimitError::OutOfBounds));
 ```
+
 إخفاء الحقلين `max_frame` و`max_total` داخل `mod grpc_limits` يجعل تجاوز التحقق عبر قالب هيكل مباشر خطأ ترجمة (`E0451`)، بينما يرفض `grpc_limits::new` القيم الصفرية أو المتجاوزة للسقف (`64 << 20` و`256 << 20`) دون أي ذعر، وتقرأ `grpc_limits::limits` القيم المحقَّقة بأمان.
 
 راجع التنفيذ المرجعي (`GrpcWebCorsPolicy` وثوابت `GRPC_WEB_DATA_FLAG` و`GRPC_WEB_TRAILER_FLAG` و`MAX_ALLOWED_FRAMES` و`MAX_ALLOWED_FRAME_BYTES` و`MAX_ALLOWED_TOTAL_BYTES`) في [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs).

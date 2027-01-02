@@ -280,6 +280,7 @@ println!(
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`is_null=true | opt_is_none=true | same_size=true`** دون أي `unsafe`! إنشاء المؤشّرات الخام وفحصها و`NonNull::new(null_mut())` آمنة تمامًا، وبفضل **تحسين الفجوة الصفرية (`NPO` — Null Pointer Optimization)** يطابق `Option<NonNull<i32>>` حجم مؤشّر واحد.
+
 </details>
 
 ## تحدي

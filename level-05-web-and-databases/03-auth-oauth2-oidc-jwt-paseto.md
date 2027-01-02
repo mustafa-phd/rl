@@ -544,6 +544,7 @@ println!("{} | {} | {}", rotate("forged", "rt_x"), rotate("rt_1", "rt_2"), rotat
 1. في الاستدعاء الأول `rotate("forged", "rt_x")` لا تكون العائلة ملغاة ولا الرمز في `used`، فيلتقطه الشرط `p != cur` ويعيد `"invalid_token"` دون تعديل `cur` أو `used`.
 2. في الاستدعاء الثاني `rotate("rt_1", "rt_2")` يطابق الرمز `cur`، فتسجّل الدالة `"rt_1"` في `used` وتستبدل `cur` بـ `"rt_2"` عبر `std::mem::replace` وتعيد `"rotated"`.
 3. في الاستدعاء الثالث `rotate("rt_1", "rt_3")` يجد الشرط `used.contains(p)` الرمز القديم المستهلك، فيضبط `revoked = true` ويعيد `"reuse_detected_revoked_all"`؛ وأي استدعاء لاحق مثل `rotate("rt_2", "rt_4")` سيعيد `"family_revoked"`.
+
 </details>
 
 ## تحدي

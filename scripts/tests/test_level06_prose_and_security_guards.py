@@ -164,6 +164,26 @@ class TestUncitedCveGuard(unittest.TestCase):
             verify_source_urls(lesson, text, root, errors)
             self.assertEqual(errors, [])
 
+    def test_legacy_uncited_cve_allowlist_removed(self) -> None:
+        from verifier.markdown_checks import source_urls
+
+        self.assertFalse(hasattr(source_urls, "_LEGACY_UNCITED_CVE_ALLOWLIST"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "05-cli-streams-files-and-processes.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "ثغرة `CVE-2024-24576`.\n\n"
+                "**المصادر:** [RustSec](https://rustsec.org/) | **الدليل:** [README](./README.md)\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+            errors: list[str] = []
+            verify_source_urls(lesson, text, root, errors, strict_all=True)
+            self.assertTrue(
+                any("uncited-cve lint" in err and "CVE-2024-24576" in err for err in errors),
+                f"expected uncited-cve lint error, got {errors}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

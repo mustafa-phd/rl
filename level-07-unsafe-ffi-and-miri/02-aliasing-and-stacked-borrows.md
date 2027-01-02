@@ -356,6 +356,7 @@ println!("tag={tag}, len={len_val}");
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`tag=1, len=200`** بأمان تام وتحت Miri! لأن `&raw mut`/`&raw const` يشتقّان مؤشّرًا خامًا دون إنشاء مرجع وسيط غير محاذٍ (الذي يسبّب UB فوريًا)، وتؤدّي `write_unaligned`/`read_unaligned` الوصول دون افتراض محاذاة.
+
 </details>
 
 ## تحدي

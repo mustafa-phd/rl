@@ -311,6 +311,7 @@ println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 <summary>تحقق من توقعك</summary>
 
 سيطبع **`wrapped_ok=true, checked_ok=false`**! لأن `wrapping_add` (ومثله `+` في `--release`) يلتفّ إلى `0 <= 4` خداعًا، بينما ترفض `checked_add` الفيضان فورًا وتعيد `None`.
+
 </details>
 
 ## تحدي
