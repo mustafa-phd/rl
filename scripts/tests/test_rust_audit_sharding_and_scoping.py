@@ -33,7 +33,9 @@ class RustAuditScopingAndShardingTests(unittest.TestCase):
             "pub fn audit() {}\n",
             _RS_BATCH_CHECKS,
         )
-        self.assertEqual(internal_checks, ["lex", "exercise_inspect", "symbol_index"])
+        self.assertEqual(
+            internal_checks, ["lex", "exercise_inspect", "symbol_index", "fn_length_budget"]
+        )
 
         test_file_checks = resolve_rs_batch_checks(
             "exercises/ex-05-web-db/tests/drills.rs",

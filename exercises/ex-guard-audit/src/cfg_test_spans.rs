@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 
 use ex_ast_core::ast::cfg::{CfgPolarity, any_effective_meta_with_polarity};
 use ex_ast_core::ast::{attrs_has_cfg_ident, attrs_is_test_only, ident_eq};
-use ex_ast_core::shared::{attrs_have_test_fn_attr, item_attrs as item_attrs_slice};
+use ex_ast_core::shared::{
+    attrs_have_test_fn_attr, item_attrs as item_attrs_slice, path_is_ident_raw,
+};
 use proc_macro2::TokenTree;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -31,7 +33,7 @@ fn parse_stream_mentions_test_ident(input: syn::parse::ParseStream<'_>) -> syn::
 }
 
 fn cfg_attr_pred_mentions_test(attr: &Attribute) -> bool {
-    if !attr.path().is_ident("cfg_attr") {
+    if !path_is_ident_raw(attr.path(), "cfg_attr") {
         return false;
     }
     attr.parse_args_with(|input: syn::parse::ParseStream<'_>| {
@@ -69,7 +71,7 @@ fn meta_is_leaf_test_or_cfg_test(meta: &Meta) -> bool {
     if meta_is_leaf_test_attr(meta) {
         return true;
     }
-    if meta.path().is_ident("cfg")
+    if path_is_ident_raw(meta.path(), "cfg")
         && let Meta::List(ml) = meta
     {
         return ml
@@ -81,7 +83,7 @@ fn meta_is_leaf_test_or_cfg_test(meta: &Meta) -> bool {
 
 fn attrs_is_unconditional_cfg_attr_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg_attr")
+        path_is_ident_raw(attr.path(), "cfg_attr")
             && any_effective_meta_with_polarity(
                 &attr.meta,
                 CfgPolarity::MustHold,
@@ -94,7 +96,7 @@ fn attrs_have_any_test_or_cfg_test(attrs: &[Attribute]) -> bool {
     attrs_is_test_only(attrs)
         || attrs_have_test_fn_attr(attrs)
         || attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg_attr")
+            path_is_ident_raw(attr.path(), "cfg_attr")
                 && (cfg_attr_pred_mentions_test(attr)
                     || any_effective_meta_with_polarity(
                         &attr.meta,

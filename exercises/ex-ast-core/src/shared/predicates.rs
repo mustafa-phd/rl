@@ -18,6 +18,15 @@ pub fn path_last_ident(path: &Path) -> Option<&syn::Ident> {
     path.segments.last().map(|s| &s.ident)
 }
 
+/// يتحقق مما إذا كان المسار `syn::Path` معرّفًا مفردًا غير مؤهَّل وبلا وسائط يطابق `target` (مع تجريد `r#`).
+#[must_use]
+pub fn path_is_ident_raw(path: &Path, target: &str) -> bool {
+    path.leading_colon.is_none()
+        && path.segments.len() == 1
+        && matches!(path.segments[0].arguments, PathArguments::None)
+        && ident_eq_raw(&path.segments[0].ident, target)
+}
+
 /// يتحقق مما إذا كان آخر معرّف في مسار `syn::Path` يطابق `target` (مع تجريد `r#`).
 #[must_use]
 pub fn path_last_ident_eq(path: &Path, target: &str) -> bool {
@@ -135,7 +144,7 @@ fn meta_has_derive_ident(meta: &Meta, target: &str) -> bool {
     let Meta::List(list) = meta else {
         return false;
     };
-    if list.path.is_ident("derive") {
+    if path_is_ident_raw(&list.path, "derive") {
         let mut found = false;
         let _ = list.parse_nested_meta(|nested| {
             if path_last_ident_eq(&nested.path, target) {
@@ -145,7 +154,7 @@ fn meta_has_derive_ident(meta: &Meta, target: &str) -> bool {
         });
         return found;
     }
-    if list.path.is_ident("cfg_attr") {
+    if path_is_ident_raw(&list.path, "cfg_attr") {
         let Ok(metas) = list
             .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
         else {

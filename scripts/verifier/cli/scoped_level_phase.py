@@ -37,7 +37,12 @@ from verifier.markdown_checks import (
     verify_let_underscore_drop_myth,
 )
 from verifier.markdown_checks.parity_rules import verify_rust_file_binding_clarity
-from verifier.rust_audit import crate_id_for_rs_path, is_structural_only_rs_file
+from verifier.rust_audit import (
+    crate_id_for_rs_path,
+    is_internal_tooling_crate,
+    is_structural_only_rs_file,
+    lex_rust2024_via_audit,
+)
 from verifier.security_checks import (
     verify_json_redaction_validity,
     verify_no_option_unwrap_or_default_in_typestate_builders,
@@ -45,6 +50,7 @@ from verifier.security_checks import (
     verify_rust_file_concurrency_limit_per_route,
     verify_rust_file_security_drift_guardrails,
     verify_rust_file_typestate_compliance,
+    verify_rust_fn_length_budget,
 )
 from verifier.snapshot import (
     RUST_POLICY_WORKSPACE_ROOTS,
@@ -247,12 +253,20 @@ def run_rust_file_static_guards(
         verify_bincode_ban_markdown(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
     verify_let_underscore_drop_myth(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
     verify_arabic_terminology_hygiene(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
-    if not is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_file, repo_root)):
+    crate_id = crate_id_for_rs_path(rs_file, repo_root)
+    if not is_structural_only_rs_file(rel_posix, crate_id):
         verify_rust_file_typestate_compliance(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
         verify_rust_file_security_drift_guardrails(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
         rel_extra = pathlib.PurePosixPath(rel_posix)
         if rel_extra.parts and rel_extra.parts[0] in RUST_POLICY_WORKSPACE_ROOTS:
             verify_policy_struct_encapsulation_guardrails(rs_text, rel_posix, errors)
+    elif is_internal_tooling_crate(crate_id):
+        verify_rust_fn_length_budget(
+            rs_text,
+            rel_posix,
+            errors,
+            masked_code=lex_rust2024_via_audit(rs_text).masked_code,
+        )
     verify_rust_file_binding_clarity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
     verify_rust_file_concurrency_limit_per_route(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)
     verify_json_redaction_validity(rs_file, rs_text, repo_root, errors, rel_posix=rel_posix)

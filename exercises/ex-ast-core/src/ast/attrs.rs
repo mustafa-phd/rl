@@ -10,6 +10,7 @@ use syn::{Attribute, Expr, ExprLit, Lit, Meta, Path, Signature, Token, Visibilit
 
 use super::aliases::ident_matches_with_aliases;
 use super::cfg::{CfgPolarity, any_effective_meta_with_polarity, attrs_cfg_is_false_in_prod};
+use crate::shared::{ident_eq_raw, path_is_ident_raw, path_last_ident_eq, with_stripped_ident};
 
 fn path_args_structurally_eq(a: &syn::PathArguments, b: &syn::PathArguments) -> bool {
     #[cfg(feature = "extra-traits")]
@@ -78,7 +79,8 @@ pub(super) fn paths_structurally_eq(a: &Path, b: &Path) -> bool {
     a.leading_colon.is_some() == b.leading_colon.is_some()
         && a.segments.len() == b.segments.len()
         && a.segments.iter().zip(b.segments.iter()).all(|(sa, sb)| {
-            sa.ident == sb.ident && path_args_structurally_eq(&sa.arguments, &sb.arguments)
+            with_stripped_ident(&sa.ident, |a_name| ident_eq_raw(&sb.ident, a_name))
+                && path_args_structurally_eq(&sa.arguments, &sb.arguments)
         })
 }
 
@@ -92,7 +94,7 @@ fn cursors_structurally_eq(mut ca: Cursor<'_>, mut cb: Cursor<'_>) -> bool {
             return false;
         }
         if let (Some((ia, na)), Some((ib, nb))) = (ca.ident(), cb.ident()) {
-            if ia != ib {
+            if !with_stripped_ident(&ia, |a_name| ident_eq_raw(&ib, a_name)) {
                 return false;
             }
             ca = na;
@@ -222,13 +224,13 @@ pub fn attrs_derive_line_with_polarity(
             let Meta::List(list) = meta else {
                 return false;
             };
-            if !list.path.is_ident("derive") {
+            if !path_is_ident_raw(&list.path, "derive") {
                 return false;
             }
             let _ = list.parse_nested_meta(|nested| {
                 if found_line.is_none()
                     && let Some(seg) = nested.path.segments.last()
-                    && crate::shared::ident_eq_raw(&seg.ident, trait_name)
+                    && ident_eq_raw(&seg.ident, trait_name)
                 {
                     found_line = Some(seg.ident.span().start().line.max(1));
                 }
@@ -278,7 +280,7 @@ fn attrs_have_derive_with_aliases_polarity(
             let Meta::List(list) = meta else {
                 return false;
             };
-            if !list.path.is_ident("derive") {
+            if !path_is_ident_raw(&list.path, "derive") {
                 return false;
             }
             let mut matched = false;
@@ -301,7 +303,7 @@ pub(super) fn attrs_have_non_exhaustive(attrs: &[Attribute]) -> bool {
         any_effective_meta_with_polarity(
             &attr.meta,
             CfgPolarity::MustHold,
-            &mut |meta| matches!(meta, Meta::Path(path) if path.is_ident("non_exhaustive")),
+            &mut |meta| matches!(meta, Meta::Path(path) if path_is_ident_raw(path, "non_exhaustive")),
         )
     })
 }
@@ -314,7 +316,7 @@ pub(super) fn attrs_have_repr(attrs: &[Attribute], expected_meta: &Meta) -> bool
             let Meta::List(list) = meta else {
                 return false;
             };
-            if !list.path.is_ident("repr") {
+            if !path_is_ident_raw(&list.path, "repr") {
                 return false;
             }
             let mut matched = false;
@@ -362,11 +364,8 @@ pub(super) fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
         let Meta::List(list) = effective else {
             return false;
         };
-        let is_allow_or_expect = list
-            .path
-            .segments
-            .last()
-            .is_some_and(|seg| seg.ident == "allow" || seg.ident == "expect");
+        let is_allow_or_expect =
+            path_last_ident_eq(&list.path, "allow") || path_last_ident_eq(&list.path, "expect");
         if !is_allow_or_expect {
             return false;
         }
@@ -383,12 +382,7 @@ pub(super) fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
                 let _: TokenStream = content.parse()?;
                 return Ok(());
             }
-            if nested
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == lint_name)
-            {
+            if path_last_ident_eq(&nested.path, lint_name) {
                 matched = true;
             }
             Ok(())
@@ -402,7 +396,7 @@ pub(super) fn attr_matches_unsafe(
     attr_name: &str,
     expected_value: Option<&str>,
 ) -> bool {
-    if !attr.path().is_ident("unsafe") {
+    if !path_is_ident_raw(attr.path(), "unsafe") {
         return false;
     }
     let Meta::List(list) = &attr.meta else {
@@ -412,9 +406,9 @@ pub(super) fn attr_matches_unsafe(
         return false;
     };
     match (&inner, expected_value) {
-        (Meta::Path(p), None) => p.is_ident(attr_name),
+        (Meta::Path(p), None) => path_is_ident_raw(p, attr_name),
         (Meta::NameValue(nv), Some(expected)) => {
-            nv.path.is_ident(attr_name)
+            path_is_ident_raw(&nv.path, attr_name)
                 && matches!(
                     &nv.value,
                     Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) if s.value() == expected
@@ -435,7 +429,7 @@ pub(super) fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bo
         }
         let _vis: Visibility = input.parse()?;
         let safe_kw: syn::Ident = input.parse()?;
-        if safe_kw != "safe" {
+        if !ident_eq_raw(&safe_kw, "safe") {
             return Ok(false);
         }
         let sig: Signature = input.parse()?;
@@ -443,7 +437,7 @@ pub(super) fn foreign_verbatim_is_safe_fn(ts: &TokenStream, fn_name: &str) -> bo
         if !input.is_empty() {
             return Ok(false);
         }
-        Ok(sig.unsafety.is_none() && sig.ident == fn_name)
+        Ok(sig.unsafety.is_none() && ident_eq_raw(&sig.ident, fn_name))
     };
     parser.parse_str(&ts.to_string()).unwrap_or(false)
 }

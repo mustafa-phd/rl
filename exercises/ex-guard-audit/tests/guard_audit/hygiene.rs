@@ -8,7 +8,8 @@ mod hygiene_support;
 
 use ex_guard_audit::self_audit::{
     audit_guard_audit_dedup, audit_no_duplicate_ast_walkers,
-    audit_no_parallel_cfg_shadowing_evaluators, collect_shared_pub_fns,
+    audit_no_parallel_cfg_shadowing_evaluators, audit_no_raw_ident_attr_bypasses,
+    collect_shared_pub_fns,
 };
 use ex_guard_audit::{
     AuditContext, AuditRule, FnAuditRule, ParsedSource, audit_ast_core_pure_kernel,
@@ -282,6 +283,44 @@ fn assert_guard_audit_dedup_gates(src_dir: &Path, owned_parsed: &[(String, Parse
     assert!(
         kinds.contains(&"unapproved_security_audit_file_walk"),
         "expected unapproved_security_audit_file_walk: {synth_dedup:?}"
+    );
+
+    // Live scan: zero raw `.is_ident(...)` or direct `.ident == "..."` bypasses on attr/cfg paths.
+    let ast_core_refs: Vec<(&str, &ParsedSource)> = owned_parsed
+        .iter()
+        .map(|(rel, parsed)| (rel.as_str(), parsed))
+        .collect();
+    let ast_core_raw_ident = audit_no_raw_ident_attr_bypasses(&ast_core_refs);
+    assert!(
+        ast_core_raw_ident.is_empty(),
+        "ex-ast-core/src must not bypass r# normalization on attr/cfg paths: {ast_core_raw_ident:?}"
+    );
+    let guard_raw_ident = audit_no_raw_ident_attr_bypasses(&guard_refs);
+    assert!(
+        guard_raw_ident.is_empty(),
+        "ex-guard-audit/src must not bypass r# normalization on attr/cfg paths: {guard_raw_ident:?}"
+    );
+
+    // Negative synthetic test: injected `.is_ident("cfg")` and `seg.ident == "test"` must fail.
+    let bad_raw_ident = ParsedSource::parse_preserving_tests(
+        r#"
+        fn check_bad(attr: &syn::Attribute, seg: &syn::PathSegment) -> bool {
+            attr.path().is_ident("cfg") || seg.ident == "test"
+        }
+        "#,
+    )
+    .expect("parse synthetic raw-ident bypass");
+    let synth_raw_ident =
+        audit_no_raw_ident_attr_bypasses(&[("ast/cfg/synthetic_bad.rs", &bad_raw_ident)]);
+    assert_eq!(
+        synth_raw_ident.len(),
+        2,
+        "expected both `.is_ident(\"cfg\")` and `seg.ident == \"test\"` to be caught: {synth_raw_ident:?}"
+    );
+    assert!(
+        synth_raw_ident
+            .iter()
+            .all(|f| f.kind == "raw_ident_attr_bypass")
     );
 }
 

@@ -92,7 +92,8 @@ pub use security_audit::{
 };
 #[cfg(feature = "cli")]
 pub use self_audit::{
-    ALLOWED_AST_CORE_MODULES, audit_ast_core_pure_kernel, audit_no_with_cfg_wrappers,
+    ALLOWED_AST_CORE_MODULES, audit_ast_core_pure_kernel, audit_no_raw_ident_attr_bypasses,
+    audit_no_with_cfg_wrappers,
 };
 #[cfg(feature = "cli")]
 pub use symbol_index::{

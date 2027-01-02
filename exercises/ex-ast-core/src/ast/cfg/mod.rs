@@ -43,6 +43,7 @@ use syn::parse::{ParseStream, Parser};
 use syn::{Attribute, ForeignItem, Meta};
 
 use super::MAX_ATTR_UNWRAP_DEPTH;
+use crate::shared::path_is_ident_raw;
 
 const MAX_CFG_EXPR_DEPTH: usize = 32;
 
@@ -231,7 +232,7 @@ impl CfgExpr {
 #[must_use]
 pub fn attrs_has_cfg_ident(attrs: &[Attribute], target: &str) -> bool {
     attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
+        if !path_is_ident_raw(attr.path(), "cfg") {
             return false;
         }
         let Meta::List(list) = &attr.meta else {
@@ -246,7 +247,7 @@ pub fn attrs_has_cfg_ident(attrs: &[Attribute], target: &str) -> bool {
 pub(super) fn validate_single_cfg_or_cfg_attr(
     attr: &Attribute,
 ) -> Result<Option<CfgOutcome>, String> {
-    if attr.path().is_ident("cfg") {
+    if path_is_ident_raw(attr.path(), "cfg") {
         let Meta::List(list) = &attr.meta else {
             return Err(
                 "انتهاك صياغة `#[cfg(...)]`: يجب أن تكون السمة على صورة قائمة `#[cfg(predicate)]`."
@@ -257,7 +258,7 @@ pub(super) fn validate_single_cfg_or_cfg_attr(
         return Ok(Some(expr.eval_both()));
     }
 
-    if attr.path().is_ident("cfg_attr") {
+    if path_is_ident_raw(attr.path(), "cfg_attr") {
         let outcome = validate_cfg_attr_meta(&attr.meta, CfgOutcome::ALWAYS_TRUE, 0)?;
         return Ok(Some(outcome));
     }
@@ -286,10 +287,10 @@ fn validate_cfg_attr_meta(
     let mut combined = CfgOutcome::ALWAYS_TRUE;
 
     for nested in &nested_metas {
-        if nested.path().is_ident("cfg_attr") {
+        if path_is_ident_raw(nested.path(), "cfg_attr") {
             let nested_outcome = validate_cfg_attr_meta(nested, next_pred, depth + 1)?;
             combined = combined.and(nested_outcome);
-        } else if nested.path().is_ident("cfg") {
+        } else if path_is_ident_raw(nested.path(), "cfg") {
             let Meta::List(cfg_list) = nested else {
                 return Err(
                     "انتهاك صياغة `cfg(...)` داخل `cfg_attr`: يجب أن تكون على صورة `cfg(predicate)`."
@@ -384,7 +385,7 @@ pub fn attrs_has_effective_ident_in_prod(attrs: &[Attribute], ident: &str) -> bo
     attrs_any_effective_meta(
         attrs,
         CfgPolarity::MustHoldInProd,
-        &mut |meta| matches!(meta, Meta::Path(path) if path.is_ident(ident)),
+        &mut |meta| matches!(meta, Meta::Path(path) if path_is_ident_raw(path, ident)),
     )
 }
 
@@ -399,7 +400,7 @@ fn any_effective_meta_polarity_bounded(
         return false;
     }
     if let Meta::List(list) = meta
-        && list.path.is_ident("cfg_attr")
+        && path_is_ident_raw(&list.path, "cfg_attr")
     {
         let Ok((cfg_expr, nested_metas)) = parse_cfg_attr_meta_list(list) else {
             return false;

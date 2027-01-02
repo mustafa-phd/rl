@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prod_prunable};
 use ex_ast_core::shared::{
     attrs_is_skipped_in_prod, ident_eq_raw, ident_to_owned_stripped, is_single_ident_expr,
-    item_attrs, line_of,
+    item_attrs, line_of, path_is_ident_raw,
 };
 use syn::spanned::Spanned;
 use syn::{
@@ -134,12 +134,12 @@ pub(super) fn eval_usize_expr(expr: &Expr, resolved: &HashMap<String, usize>) ->
 }
 
 pub(super) fn is_allow_unsafe_code_attr(attr: &syn::Attribute) -> bool {
-    if !attr.path().is_ident("allow") {
+    if !path_is_ident_raw(attr.path(), "allow") {
         return false;
     }
     let mut found = false;
     let _ = attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("unsafe_code") {
+        if path_is_ident_raw(&meta.path, "unsafe_code") {
             found = true;
         }
         Ok(())
@@ -170,7 +170,7 @@ pub(super) fn check_type_u8_8(
     match ty {
         Type::Array(arr) => {
             if let Type::Path(elem) = arr.elem.as_ref()
-                && elem.path.is_ident("u8")
+                && path_is_ident_raw(&elem.path, "u8")
                 && eval_usize_expr(&arr.len, usize_consts) == Some(8)
             {
                 sink.push("u8_array_len_8", line_of(arr.span()), "[u8; 8]", "");

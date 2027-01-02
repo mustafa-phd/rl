@@ -8,6 +8,7 @@ mod ast_bypass_regressions {
     pub mod guardrail_consolidation;
     pub mod level06_audit_hardening;
     pub mod macros_and_hygiene;
+    pub mod raw_ident_guards;
     pub mod typestate_and_stubs;
     pub mod unbounded_capacity_and_sealing_regressions;
     pub mod unified_ast_and_clock_guards;

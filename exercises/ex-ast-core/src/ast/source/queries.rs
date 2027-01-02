@@ -111,7 +111,7 @@ impl ParsedSource {
         let Some(expected) = parse_expected_inner_attr(expected_attr) else {
             return false;
         };
-        let expected_is_cfg_attr = expected.path().is_ident("cfg_attr");
+        let expected_is_cfg_attr = crate::shared::path_is_ident_raw(expected.path(), "cfg_attr");
         self.file().attrs.iter().any(|attr| {
             if attr_structurally_eq(attr, &expected) {
                 return true;
@@ -295,7 +295,7 @@ impl ParsedSource {
                 let has_path = any_effective_meta_with_polarity(
                     &attr.meta,
                     CfgPolarity::MayHold,
-                    &mut |meta| matches!(meta, Meta::NameValue(nv) if nv.path.is_ident("path")),
+                    &mut |meta| matches!(meta, Meta::NameValue(nv) if crate::shared::path_is_ident_raw(&nv.path, "path")),
                 );
                 if has_path {
                     found = Some("#[path = ...]");
