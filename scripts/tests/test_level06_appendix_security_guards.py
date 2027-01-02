@@ -187,19 +187,38 @@ class TestLevel06AppendixSecurityGuards(unittest.TestCase):
         self.assertTrue(any("string literals" in e for e in errs), errs)
 
     def test_l06_06_requires_classify_route_to_call_decode_ascii_path(self) -> None:
-        bad = (
+        bad_no_decode = (
             "## ملحق\n\n```rust\n"
             "fn classify_route(p: &str) -> bool { p.starts_with(\"/metrics\") }\n"
             "```\n"
         )
-        errs = _check("06-infrastructure-dos-and-patch-bypass.md", bad)
+        errs = _check("06-infrastructure-dos-and-patch-bypass.md", bad_no_decode)
         self.assertTrue(any("decode_ascii_path" in e for e in errs), errs)
+        self.assertTrue(any("RouteClass::InternalOnly" in e for e in errs), errs)
+
+        bad_order = (
+            "## ملحق\n\n```rust\n"
+            "enum RouteClass { Internal, Public }\n"
+            "fn decode_ascii_path(p: &str) -> Result<String, &'static str> { Ok(p.into()) }\n"
+            "fn classify_route(p: &str) -> Result<RouteClass, &'static str> {\n"
+            "    let d = decode_ascii_path(p)?;\n"
+            "    let _ = d.split(['?', '#']).next();\n"
+            "    Ok(RouteClass::Internal)\n"
+            "}\n```\n"
+        )
+        errs_order = _check("06-infrastructure-dos-and-patch-bypass.md", bad_order)
+        self.assertTrue(any("strip `?` and `#` before calling `decode_ascii_path" in e for e in errs_order), errs_order)
+        self.assertTrue(any("RouteClass::InternalOnly" in e for e in errs_order), errs_order)
 
         good = (
             "## ملحق\n\n```rust\n"
+            "enum RouteClass { InternalOnly, Public }\n"
             "fn decode_ascii_path(p: &str) -> Result<String, &'static str> { Ok(p.into()) }\n"
-            "fn classify_route(p: &str) -> bool { decode_ascii_path(p).is_ok() }\n"
-            "```\n"
+            "fn classify_route(p: &str) -> Result<RouteClass, &'static str> {\n"
+            "    let path = p.split(['?', '#']).next().unwrap_or(\"\");\n"
+            "    let _ = decode_ascii_path(path)?;\n"
+            "    Ok(RouteClass::InternalOnly)\n"
+            "}\n```\n"
         )
         self.assertEqual(_check("06-infrastructure-dos-and-patch-bypass.md", good), [])
 

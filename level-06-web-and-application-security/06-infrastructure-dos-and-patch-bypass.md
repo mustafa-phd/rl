@@ -408,15 +408,17 @@ assert_eq!(guard.record_chunk(10, 60), Ok(()));
 
 ## 6. هزيمة `Patch Bypass`: فكّ الترميز وتطبيع المقاطع قبل تصنيف المسار (`classify_route`)
 
-**لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من كلمة `"metrics"` قبل فكّ الترميز النِّسبي وطيّ `Fullwidth Unicode` وتطبيع مقاطع `.`/`..`، فسيُصنَّف كلٌّ من `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` و`/ｍｅｔｒｉｃｓ` خطأً بوصفه `Route::Public`!
+**لماذا تفشل الترقيعات السطحية للمسارات؟** إذا تحقّقت البوابة من `"metrics"` قبل عزل الاستعلام والجزء (`?` و`#`) وفكّ الترميز وتطبيع `.` و`..`، فسيُصنَّف `/%6detrics` و`/%4detrics` و`/health/%2e%2e/metrics` خطأً بوصفه مسارًا عامًّا! وعلى النقيض، إذا فكّت البوابة الترميز على الرابط كاملًا قبل فصل `?` و`#`، فسترفض روابط عامة سليمة مثل `/public?next=%2fhome` و`/search?q=a%20b`.
 
-نوحّد طيّ أحرف `Fullwidth ASCII` (`U+FF01..=U+FF5E`) وفكّ الترميز النِّسبي الصارم (`decode_ascii_path`) وحظر الترميزات الخطرة (`%25`, `%00`, `%2e`, `%2f`, `%5c`, `%3b`) وتطبيع المقاطع داخل خط أنابيب واحد `classify_route` يضمن أن المسار الداخلي لا يُصنَّف `Public` أبدًا:
+**ماذا عن متجه التجاوز بـ `Fullwidth Unicode`؟** قد يُرسل المهاجم `/ｍｅｔｒｉｃｓ` أو صورته المرمَّزة `/%ef%bd%8detrics` على أمل أن يطويها خادم خلفي إلى `/metrics` بينما تتجاهلها البوابة. بدل طيّ محارف `Fullwidth` إلى `ASCII` — ما يفتح فجوة عدم تطابق مع الوسطاء — يعتمد التصنيف مبدأ **الفشل المغلق**: أي بايت خام أو مفكوك `<= 0x20` أو `>= 0x7F` (بما فيها كل محارف غير `ASCII`) يُرفَض فورًا بـ `RouteError::EncodedDelimiterOrControl`.
+
+لذا نفصل جزء المسار عند `?` و`#` أولًا، ثم نمرّره إلى `decode_ascii_path` التي تحظر `\` خامًا والترميزات المزدوجة والخطرة (`%25/%2f/%5c/%3f/%23/%3b/%00`) وتسمح بفكّ `%2e` إلى `.` كي يلتقط تطبيع المقاطع كل تنقّل `..` بـ `RouteError::TraversalSegment`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum RouteClass {
+    InternalOnly,
     Public,
-    Internal,
 }
 #[derive(Debug, PartialEq, Eq)]
 enum RouteError {
@@ -424,63 +426,63 @@ enum RouteError {
     EncodedDelimiterOrControl,
     TraversalSegment,
 }
-fn decode_ascii_path(raw: &str) -> Result<String, RouteError> {
-    let folded: String = raw.chars().map(|ch| match ch {
-        '\u{FF01}'..='\u{FF5E}' => Ok(char::from((ch as u32 - 0xFEE0) as u8)),
-        ch if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f => Ok(ch),
-        _ => Err(RouteError::EncodedDelimiterOrControl),
-    }).collect::<Result<_, _>>()?;
-    let lower = folded.to_ascii_lowercase();
-    let bad = ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"];
-    let has_ctl = folded.bytes().any(|byte| byte <= 0x20 || byte == 0x7f);
-    if has_ctl || bad.iter().any(|pat| lower.contains(pat)) {
-        return Err(RouteError::EncodedDelimiterOrControl);
-    }
-    let mut out = Vec::with_capacity(lower.len());
-    let mut bytes = lower.bytes();
+fn decode_ascii_path(path: &str) -> Result<String, RouteError> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut bytes = path.bytes();
     while let Some(byte) = bytes.next() {
-        let value = if byte != b'%' {
-            byte
-        } else {
+        let value = if byte == b'%' {
             let hex = |opt: Option<u8>| opt.and_then(|digit| (digit as char).to_digit(16));
-            match (hex(bytes.next()), hex(bytes.next())) {
-                (Some(hi), Some(lo)) if (0x21..0x7f).contains(&(hi * 16 + lo)) => {
-                    (hi * 16 + lo) as u8
-                }
+            let val = match (hex(bytes.next()), hex(bytes.next())) {
+                (Some(hi), Some(lo)) => ((hi << 4) | lo) as u8,
                 _ => return Err(RouteError::EncodedDelimiterOrControl),
+            };
+            if val <= 0x20 || val >= 0x7F || b"%/\\?#;".contains(&val) {
+                return Err(RouteError::EncodedDelimiterOrControl);
             }
+            val
+        } else if byte <= 0x20 || byte >= 0x7F || byte == b'\\' {
+            return Err(RouteError::EncodedDelimiterOrControl);
+        } else {
+            byte
         };
         out.push(value);
     }
-    Ok(String::from_utf8(out).map_err(|_| RouteError::InvalidPath)?.to_ascii_lowercase())
+    String::from_utf8(out).map_err(|_| RouteError::EncodedDelimiterOrControl)
 }
 fn classify_route(raw_path: &str) -> Result<RouteClass, RouteError> {
-    if raw_path.is_empty() || !raw_path.starts_with('/') {
+    let path_only = raw_path.split(['?', '#']).next().unwrap_or("");
+    if path_only.is_empty() || !path_only.starts_with('/') {
         return Err(RouteError::InvalidPath);
     }
-    let canonical = decode_ascii_path(raw_path)?;
-    let segs: Vec<&str> = canonical.split(['?', '#']).next().unwrap_or("")
-        .split(['/', '\\']).map(|seg| seg.split(';').next().unwrap_or(""))
-        .filter(|seg| !seg.is_empty() && *seg != ".").collect();
-    match (segs.contains(&".."), segs.first().copied()) {
-        (true, _) => Err(RouteError::TraversalSegment),
-        (false, Some("metrics" | "debug")) => Ok(RouteClass::Internal),
-        (false, _) => Ok(RouteClass::Public),
+    let decoded = decode_ascii_path(path_only)?;
+    let mut first_seg: Option<&str> = None;
+    for part in decoded.split('/') {
+        match part.split(';').next().unwrap_or("") {
+            "" | "." => {}
+            ".." => return Err(RouteError::TraversalSegment),
+            seg if first_seg.is_none() => first_seg = Some(seg),
+            _ => {}
+        }
     }
+    let internal = first_seg.is_some_and(|seg| {
+        seg.eq_ignore_ascii_case("metrics") || seg.eq_ignore_ascii_case("debug")
+    });
+    Ok(if internal { RouteClass::InternalOnly } else { RouteClass::Public })
 }
-assert_eq!(classify_route("/%6detrics"), Ok(RouteClass::Internal));
-assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), Ok(RouteClass::Internal));
-assert_eq!(classify_route("/health/%2e%2e/metrics"), Err(RouteError::EncodedDelimiterOrControl));
-assert_eq!(classify_route("/health/../metrics"), Err(RouteError::TraversalSegment));
-assert_eq!(classify_route("/health"), Ok(RouteClass::Public));
+assert_eq!(classify_route("/%6detrics"), Ok(RouteClass::InternalOnly));
+assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), Err(RouteError::EncodedDelimiterOrControl));
+assert_eq!(classify_route("/%ef%bd%8detrics"), Err(RouteError::EncodedDelimiterOrControl));
+assert_eq!(classify_route("/health/%2e%2e/metrics"), Err(RouteError::TraversalSegment));
+assert_eq!(classify_route("/public?next=%2fhome"), Ok(RouteClass::Public));
+assert_eq!(classify_route("/search?q=a%20b#top"), Ok(RouteClass::Public));
 ```
 
-لأن `decode_ascii_path` تطوي أحرف `Fullwidth` وتفكّ الترميز النِّسبي أولًا قبل تقسيم المقاطع، تُحسم جميع الحالات بدقة:
+بهذا الترتيب الصارم تُحسم جميع الحالات بدقة دون كسر الروابط العامة المشروعة:
 
-- يتحوّل كلٌّ من `/%6detrics` و`/%4detrics` و`/ｍｅｔｒｉｃｓ` إلى `"metrics"` فيُصنَّف `Ok(RouteClass::Internal)` حتمًا.
-- يُرفَض أي ترميز مزدوج (`%25`) أو نقاط مشفّرة (`%2e`) أو فواصل مسار مشفّرة (`%2f`/`%5c`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)` أو `Err(RouteError::TraversalSegment)`.
+- تُعزَل `?` و`#` قبل فكّ الترميز، فتمرّ الروابط العامة مثل `/public?next=%2fhome` و`/search?q=a%20b#top` بوصفها `Ok(RouteClass::Public)`، بينما يتحوّل `/%6detrics` و`/%4detrics` إلى `Ok(RouteClass::InternalOnly)`.
+- يُرفَض `Fullwidth Unicode` (`/ｍｅｔｒｉｃｓ` و`/%ef%bd%8detrics`) والترميز المزدوج (`%25`) والفواصل المرمَّزة (`%2f/%5c/%3f/%23/%3b/%00`) فورًا بـ `Err(RouteError::EncodedDelimiterOrControl)`، بينما يُرفَض `/health/%2e%2e/metrics` و`/health/../metrics` بـ `Err(RouteError::TraversalSegment)`.
 
-في التطبيق الإنتاجي الصفر-تخصيص في [`examples/level-06-web-security/src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs)، تنقل الدالة `classify_route` هذا النموذج الذهني إلى مسحة واحدة بلا أي تخصيص على الكومة: تفرض حدّ الطول `DEFAULT_MAX_ROUTE_PATH_BYTES` (2 KiB)، وتهيّئ مخزنًا كسولًا على المكدس بسعة 2 KiB فقط عند ظهور `%`.
+في التطبيق الإنتاجي الصفر-تخصيص في [`examples/level-06-web-security/src/protocol/route.rs`](../examples/level-06-web-security/src/protocol/route.rs)، تنقل الدالة `classify_route` هذا العقد نفسه إلى مسحة واحدة بلا أي تخصيص على الكومة: تفرض حدّ الطول `DEFAULT_MAX_ROUTE_PATH_BYTES` (2 KiB)، وتهيّئ مخزنًا كسولًا على المكدس بسعة 2 KiB فقط عند ظهور `%`.
 
 ---
 

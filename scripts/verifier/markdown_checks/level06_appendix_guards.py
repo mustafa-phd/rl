@@ -556,15 +556,23 @@ def verify_l06_02_actor_no_raw_admin(
 def verify_l06_06_classify_route_decode(
     rel_posix: str, rust_blocks: Sequence[CodeBlock], has_headings: bool, errors: List[str],
 ) -> None:
-    """Require `classify_route` in Lesson 6.6 to normalize paths via `decode_ascii_path`."""
+    """Require `classify_route` in Lesson 6.6 to strip `?`/`#` before `decode_ascii_path` and use `RouteClass::InternalOnly`."""
     found_classify = False
     for block in rust_blocks:
-        code = lex_rust2024_via_audit(block.body).masked_code
+        lex = lex_rust2024_via_audit(block.body)
+        code = lex.masked_code
         if "fn classify_route(" not in code:
             continue
         found_classify = True
-        if "decode_ascii_path(" not in code:
+        nocmt = _mask_comment_spans(block.body, lex.comment_spans)
+        body = (extract_all_fn_bodies(nocmt, "classify_route") or [nocmt])[0]
+        dec_pos = body.find("decode_ascii_path(")
+        if dec_pos < 0:
             errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `classify_route` must call `decode_ascii_path(...)` so `/%6detrics` never resolves to `Public`")
+        elif not (m := re.search(r"\.split(?:_once)?\(\s*\[\s*(?:'\?'\s*,\s*'#'|'#'\s*,\s*'\?')\s*\]\s*\)", body)) or m.start() > dec_pos:
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `classify_route` must strip `?` and `#` before calling `decode_ascii_path(...)`")
+        if "RouteClass::InternalOnly" not in code:
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `classify_route` must use `RouteClass::InternalOnly` to match `protocol::route`")
     if has_headings and not found_classify:
         errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `classify_route` snippet")
 
@@ -581,16 +589,11 @@ def verify_l06_07_owasp_proofs(
             for sname, _kind, _body in find_struct_pub_fields(code, set(_L06_07_PROOF_STRUCT_SET)):
                 errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: Lesson 6.7 `{sname}` must keep fields private; do not expose `pub` fields")
         for name in _L06_07_PROOF_STRUCTS:
-            if re.search(rf"\bstruct\s+{name}\b", code):
-                found_structs[name] = True
-        if "enum RootFsPolicy" in code or "RootFsPolicy::" in code:
-            found_rootfs_policy = True
-        if "impl NonRootContainer" in code and re.search(r"\bfn\s+verify\b", code):
-            if _fn_has_bool_param(code, _VERIFY_FN_RE) or "RootFsPolicy" not in code:
-                errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`")
+            found_structs[name] = found_structs[name] or bool(re.search(rf"\bstruct\s+{name}\b", code))
+        found_rootfs_policy = found_rootfs_policy or "enum RootFsPolicy" in code or "RootFsPolicy::" in code
+        if "impl NonRootContainer" in code and re.search(r"\bfn\s+verify\b", code) and (_fn_has_bool_param(code, _VERIFY_FN_RE) or "RootFsPolicy" not in code):
+            errors.append(f"{rel_posix}:{block.line_no}: level06-snippet-security lint: `NonRootContainer::verify` must accept typed `RootFsPolicy` instead of raw `bool`")
     if has_headings:
-        for name, present in found_structs.items():
-            if not present:
-                errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `{name}` snippet")
+        errors.extend(f"{rel_posix}:1: level06-snippet-security lint: missing hardened `{n}` snippet" for n, ok in found_structs.items() if not ok)
         if not found_rootfs_policy:
             errors.append(f"{rel_posix}:1: level06-snippet-security lint: missing typed `RootFsPolicy` snippet")
