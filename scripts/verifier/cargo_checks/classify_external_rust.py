@@ -18,6 +18,7 @@ from verifier.core import (
 )
 from verifier.rust_audit import (
     extract_block_expected_error_codes,
+    has_rust_item_keyword_token,
     lex_rust2024_via_audit,
     should_skip_block,
     symbol_index_via_audit,
@@ -32,7 +33,7 @@ from .externs_features import collect_ws_dep_versions
 from .rust_block import (
     LEVEL10_HOST_EXTERNAL_CRATES, PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST,
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
-    _EXT_NIGHTLY_FEATURE_RE, _EXT_PKG_VER_RE, _EXT_PROC_MACRO_RE, _EXT_TOP_LEVEL_ITEM_RE,
+    _EXT_NIGHTLY_FEATURE_RE, _EXT_PKG_VER_RE, _EXT_PROC_MACRO_RE,
     _extract_crate_root_refs, _has_unavailable_external_crate, _snippet_sha256_prefix,
     extract_expected_stdout_lines, has_nondeterministic_stdout_marker, verify_captured_stdout,
 )
@@ -162,7 +163,7 @@ def classify_external_rust_block(
         return "bin"
     if _EXT_PROC_MACRO_RE.search(masked):
         return "proc-macro"
-    if _EXT_TOP_LEVEL_ITEM_RE.search(masked):
+    if has_rust_item_keyword_token(masked):
         return "lib"
     return None
 

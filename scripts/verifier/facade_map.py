@@ -4,6 +4,20 @@ from __future__ import annotations
 
 from typing import Dict, Tuple
 
+from verifier.rust_audit import dump_audit_registry
+
+
+def _registry_security_facade_exports() -> Tuple[str, ...]:
+    names = [
+        str(entry["repo_guard_name"])
+        for entry in dump_audit_registry().values()
+        if isinstance(entry.get("repo_guard_name"), str)
+        and entry["repo_guard_name"]
+        and bool(entry.get("facade_export", False))
+    ]
+    return tuple(sorted(set(names)))
+
+
 VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
     'verifier.core': (
         'ALL_COURSE_LEVELS', 'REBUILT_APPLIED_LEVELS',
@@ -31,9 +45,9 @@ VERIFY_COURSE_EXPORTS: Dict[str, Tuple[str, ...]] = {
         'verify_durable_persistent_honesty', 'verify_level09_security_parity',
         'verify_concurrency_limit_per_route_guardrail',
         'verify_level05_pedagogical_security_parity',
-        'verify_no_hardcoded_past_clock_timestamps', 'verify_bft_no_hardcoded_safety_preserved',
+        'verify_no_hardcoded_past_clock_timestamps',
         'verify_level11_vault_guard',
-    ),
+    ) + _registry_security_facade_exports(),
     'verifier.cargo_checks': (
         'ALLOWED_UNSAFE_CRATES', 'resolve_block_edition', 'prepare_rust_block_source',
         'verify_rust_block', 'classify_external_rust_block', 'verify_all_features_flag_usage',

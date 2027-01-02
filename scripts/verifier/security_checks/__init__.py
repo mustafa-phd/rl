@@ -141,11 +141,39 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
     '.bounded_security_maps': ('verify_bounded_security_maps_guard',),
     '.csp_policy_guard': ('verify_csp_policy_guard',),
     '.encapsulation_and_ctor_guard': ('verify_encapsulation_and_ctor_guard',),
+    '.ast_policy_dispatcher': (
+        'format_audit_finding',
+        'get_registry_guard_fn',
+        'get_registry_repo_guard_specs',
+        'matches_audit_policy',
+        'run_registry_audit_guard',
+        'run_shared_ast_policy_pass',
+        'run_shared_ast_policy_pass_by_guard',
+    ),
     '.capstone_safety_guard': ('verify_capstone_safety_guard',),
     '.poisoned_lock_guard': ('verify_poisoned_lock_guard',),
     '.provenance_hygiene': ('check_provenance_hygiene',),
 }
 _STDLIB_EXPORTS = frozenset({'json', 'os', 'pathlib', 're', 'shutil', 'subprocess', 'sys', 'tempfile'})
-_SYMBOL_TO_MODULE, __getattr__, __dir__ = make_lazy_facade(
+_SYMBOL_TO_MODULE, _base_getattr, _base_dir = make_lazy_facade(
     __name__, globals(), _EXPORTS, stdlib_exports=_STDLIB_EXPORTS
 )
+
+
+def __getattr__(name: str):
+    try:
+        return _base_getattr(name)
+    except AttributeError:
+        from .ast_policy_dispatcher import get_registry_guard_fn
+
+        fn = get_registry_guard_fn(name)
+        if fn is not None:
+            globals()[name] = fn
+            return fn
+        raise
+
+
+def __dir__():
+    from .ast_policy_dispatcher import get_registry_repo_guard_specs
+
+    return sorted(set(_base_dir()) | set(get_registry_repo_guard_specs()))

@@ -20,7 +20,7 @@ _C_FN_DEF_RE = re.compile(
     re.M,
 )
 _EXTERN_C_BLOCK_RE = re.compile(r'(?:unsafe\s+)?extern\s+"C"\s*\{([^}]*)\}', re.S)
-_EXTERN_C_FN_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)\s*\(")
+_IDENT_TOKEN_RE = re.compile(r"[A-Za-z_]\w*|\(")
 _REPR_C_RE = re.compile(r"#\[\s*repr\s*\(\s*C\b")
 _EXTERN_C_ANY_RE = re.compile(r'\bextern\s+"C"')
 
@@ -59,8 +59,10 @@ def _collect_extern_c_fn_decls(src_dir: pathlib.Path) -> Set[str]:
             if "extern" not in masked[block_m.start() : block_m.start() + 16]:
                 continue
             body = masked[block_m.start(1) : block_m.end(1)]
-            for fn_m in _EXTERN_C_FN_RE.finditer(body):
-                decls.add(fn_m.group(1))
+            tokens = _IDENT_TOKEN_RE.findall(body)
+            for idx in range(len(tokens) - 2):
+                if tokens[idx] == "fn" and tokens[idx + 2] == "(" and tokens[idx + 1] != "(":
+                    decls.add(tokens[idx + 1])
     return decls
 
 

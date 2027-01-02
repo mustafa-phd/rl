@@ -450,11 +450,6 @@ _EXT_PROC_MACRO_RE = re.compile(
 )
 
 
-_EXT_TOP_LEVEL_ITEM_RE = re.compile(
-    r"\b(?:fn|struct|enum|trait|impl|const|static|type|mod|macro_rules!)\b"
-)
-
-
 _EXT_IDENT_RE = re.compile(r"\b([a-z][a-z0-9_]*)\b")
 
 

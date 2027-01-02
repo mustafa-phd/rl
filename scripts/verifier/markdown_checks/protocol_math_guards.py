@@ -13,7 +13,7 @@ import pathlib
 import re
 from typing import List, Optional
 
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import find_ast_fns, lex_rust2024_via_audit, normalize_rust_type
 from verifier.snapshot import (
     get_active_snapshot,
     get_parsed_markdown_doc,
@@ -32,9 +32,7 @@ _BODY_LINE_RE = re.compile(r"^\s*Body:\s*(.+?)\s*$")
 _TE_CL_CHUNK_PREFIX_RE = re.compile(r"`([0-9a-fA-F]+\\r\\n)")
 
 _FLETCHER16_DIAGRAM_TYPE_RE = re.compile(r"Fletcher-16\s+([ui]\d+)", re.IGNORECASE)
-_FLETCHER16_RS_FN_RE = re.compile(r"pub\s+fn\s+fletcher16\s*\([^)]*\)\s*->\s*([ui]\d+)")
 
-_LITTLE_MM1_DEF_RE = re.compile(r"fn\s+little_mm1\s*\(([^)]*)\)")
 _LITTLE_MM1_CALL_RE = re.compile(r"\blittle_mm1\s*\(([^)]*)\)")
 _RUST_FLOAT_LIT_RE = re.compile(r"^\s*([0-9][0-9_]*(?:\.[0-9_]+)?)\s*$")
 
@@ -111,10 +109,11 @@ def _check_fletcher16_wire_width(
     expected_type = "u16"
     protocol_rs = repo_root / "examples" / "level-12-verification" / "src" / "protocol.rs"
     if snapshot_is_file(protocol_rs):
-        rs_masked = lex_rust2024_via_audit(snapshot_read_text(protocol_rs)).masked_code
-        m_fn = _FLETCHER16_RS_FN_RE.search(rs_masked)
-        if m_fn:
-            expected_type = m_fn.group(1)
+        fns = find_ast_fns(snapshot_read_text(protocol_rs), name="fletcher16", public_only=True)
+        if fns and fns[0].return_type:
+            ret = normalize_rust_type(fns[0].return_type)
+            if len(ret) >= 2 and ret[0] in ("u", "i") and ret[1:].isdigit():
+                expected_type = ret
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         for m in _FLETCHER16_DIAGRAM_TYPE_RE.finditer(raw_line):
@@ -152,14 +151,19 @@ def _check_mm1_queueing_math(
         if "little_mm1" not in masked_body:
             continue
 
-        for m_def in _LITTLE_MM1_DEF_RE.finditer(masked_body):
-            params = [p.strip() for p in m_def.group(1).split(",") if p.strip()]
-            param_names = [p.split(":", 1)[0].strip() for p in params]
-            if "rho" in param_names or len(params) != 2:
+        def_lines: set[int] = set()
+        raw_lines = masked_body.splitlines()
+        for fn in find_ast_fns(block.body, name="little_mm1"):
+            def_lines.add(fn.start_line)
+            sig_window = "\n".join(raw_lines[max(0, fn.start_line - 1) : min(len(raw_lines), fn.start_line + 2)])
+            m_paren = _LITTLE_MM1_CALL_RE.search(sig_window)
+            raw_params = m_paren.group(1).strip() if m_paren else ", ".join(fn.param_types)
+            param_names = [p.split(":", 1)[0].strip() for p in raw_params.split(",") if p.strip()]
+            if "rho" in param_names or len(fn.param_types) != 2:
                 errors.append(
                     f"{rel}:{block.line_no}: protocol-math lint: `little_mm1` must take "
                     "`(lambda_rps, service_s)` and derive `rho = lambda_rps * service_s` "
-                    f"(found parameters: `{m_def.group(1).strip()}`)"
+                    f"(found parameters: `{raw_params}`)"
                 )
             if "lambda_rps * service_s" not in masked_body:
                 errors.append(
@@ -172,8 +176,8 @@ def _check_mm1_queueing_math(
                     "the M/M/1 stability invariant `rho < 1.0`"
                 )
 
-        for offset, raw_line in enumerate(masked_body.splitlines(), start=1):
-            if _LITTLE_MM1_DEF_RE.search(raw_line):
+        for offset, raw_line in enumerate(raw_lines, start=1):
+            if offset in def_lines:
                 continue
             line_no = block.line_no + offset
             expects_unstable = ".is_none()" in raw_line or ".is_err()" in raw_line

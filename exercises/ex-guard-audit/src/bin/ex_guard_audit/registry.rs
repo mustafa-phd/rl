@@ -26,6 +26,10 @@ use ex_guard_audit::{
     audit_transport_typestate, audit_typestate_extra, audit_unbounded_capacity,
 };
 
+use super::registry_policy::{
+    AuditPolicyMeta, CSP_PREFILTER_MARKERS, TOOLING_CRATE_PREFIXES, push_policy_json_fields,
+    push_prewarm_contracts_json,
+};
 use super::{CrateAuditContexts, JsonFinding, PreparedRequest};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +79,7 @@ pub(super) struct AuditDescriptor {
     pub(super) in_snippet_profile: bool,
     pub(super) in_test_file_profile: bool,
     pub(super) in_rs_profile: bool,
+    pub(super) policy: AuditPolicyMeta,
     pub(super) kind: AuditKind,
 }
 
@@ -110,6 +115,81 @@ impl AuditDescriptor {
         self.check_sealed_unit_markers_sensitive = sensitive;
         self
     }
+
+    const fn with_repo_guard(mut self, name: &'static str) -> Self {
+        self.policy.repo_guard_name = Some(name);
+        self
+    }
+
+    const fn with_path_prefixes(mut self, prefixes: &'static [&'static str]) -> Self {
+        self.policy.path_prefixes = prefixes;
+        self
+    }
+
+    const fn with_exclude_path_parts(mut self, parts: &'static [&'static str]) -> Self {
+        self.policy.exclude_path_parts = parts;
+        self
+    }
+
+    const fn with_exclude_path_prefixes(mut self, prefixes: &'static [&'static str]) -> Self {
+        self.policy.exclude_path_prefixes = prefixes;
+        self
+    }
+
+    const fn with_exclude_test_filenames(mut self, exclude: bool) -> Self {
+        self.policy.exclude_test_filenames = exclude;
+        self
+    }
+
+    const fn with_require_src_segment(mut self, req: bool) -> Self {
+        self.policy.require_src_segment = req;
+        self
+    }
+
+    const fn with_source_any(mut self, markers: &'static [&'static str]) -> Self {
+        self.policy.source_any_substrings = markers;
+        self
+    }
+
+    const fn with_case_insensitive_substrings(mut self, ci: bool) -> Self {
+        self.policy.case_insensitive_substrings = ci;
+        self
+    }
+
+    const fn with_level_tags(mut self, tags: &'static [&'static str]) -> Self {
+        self.policy.level_tags = tags;
+        self
+    }
+
+    const fn with_allowed_kinds(mut self, kinds: &'static [&'static str]) -> Self {
+        self.policy.allowed_kinds = kinds;
+        self
+    }
+
+    const fn with_message_template(mut self, tpl: &'static str) -> Self {
+        self.policy.message_template = tpl;
+        self
+    }
+
+    const fn with_fallback_detail(mut self, detail: &'static str) -> Self {
+        self.policy.fallback_detail = detail;
+        self
+    }
+
+    const fn with_facade_export(mut self, export: bool) -> Self {
+        self.policy.facade_export = export;
+        self
+    }
+
+    const fn with_strip_file_exemptions(mut self, strip: bool) -> Self {
+        self.policy.strip_file_exemptions = strip;
+        self
+    }
+
+    const fn with_include_line_in_loc(mut self, include: bool) -> Self {
+        self.policy.include_line_in_loc = include;
+        self
+    }
 }
 
 macro_rules! ast_pass_audit {
@@ -126,6 +206,7 @@ macro_rules! ast_pass_audit {
             in_snippet_profile: true,
             in_test_file_profile: true,
             in_rs_profile: true,
+            policy: AuditPolicyMeta::empty(),
             kind: AuditKind::AstPass(RULE),
         }
     }};
@@ -162,6 +243,7 @@ const fn custom_audit(
         in_snippet_profile: true,
         in_test_file_profile: false,
         in_rs_profile: true,
+        policy: AuditPolicyMeta::empty(),
         kind: AuditKind::CustomFindings(func),
     }
 }
@@ -212,21 +294,39 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     ast_pass_audit!("auth_boundary", AuthBoundaryRule),
     context_pass_audit!("auth_extractor", audit_auth_extractor_encapsulation),
     ast_pass_audit!("blocking_in_async", BLOCKING_IN_ASYNC_RULE),
-    ast_pass_audit!("canonical_ed25519_key", CANONICAL_ED25519_KEY_RULE),
+    ast_pass_audit!("canonical_ed25519_key", CANONICAL_ED25519_KEY_RULE)
+        .with_default_skip_cfg_test(true)
+        .with_repo_guard("verify_canonical_ed25519_key_guardrails")
+        .with_path_prefixes(&["examples/"])
+        .with_require_src_segment(true)
+        .with_exclude_path_parts(&[".git", "target", "ui"])
+        .with_source_any(&["eddsa", "ed25519"])
+        .with_case_insensitive_substrings(true)
+        .with_strip_file_exemptions(true),
     ast_pass_audit!(
         "contains_key_before_insert",
         CONTAINS_KEY_BEFORE_INSERT_RULE
     )
     .with_default_skip_cfg_test(true)
     .with_profiles(false, false, true),
-    ast_pass_audit!("csp_policy", CspPolicyRule).with_profiles(true, false, true),
+    ast_pass_audit!("csp_policy", CspPolicyRule)
+        .with_default_skip_cfg_test(true)
+        .with_profiles(true, false, true)
+        .with_repo_guard("verify_csp_policy_guard")
+        .with_path_prefixes(&["examples/", "exercises/", "capstones/"])
+        .with_exclude_path_parts(&["tests", "benches", "drills", "ui"])
+        .with_exclude_path_prefixes(TOOLING_CRATE_PREFIXES)
+        .with_exclude_test_filenames(true)
+        .with_source_any(CSP_PREFILTER_MARKERS)
+        .with_case_insensitive_substrings(true),
     ast_pass_audit!("ct_helpers", CONSTANT_TIME_HELPERS_RULE),
     ast_pass_audit!("ctor_safety", CTOR_SAFETY_RULE)
         .with_default_skip_cfg_test(true)
         .with_profiles(false, false, true),
     ast_pass_audit!("discarded_audit_log", DISCARDED_AUDIT_LOG_RULE),
     ast_pass_audit!("ebpf_unchecked_data_add", EbpfUncheckedDataAddRule)
-        .with_profiles(true, false, true),
+        .with_profiles(true, false, true)
+        .with_level_tags(&["level-10", "level-11"]),
     AuditDescriptor {
         name: "exercise_inspect",
         crate_context: CrateContextKind::None,
@@ -238,29 +338,47 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         in_snippet_profile: false,
         in_test_file_profile: false,
         in_rs_profile: false,
+        policy: AuditPolicyMeta::empty(),
         kind: AuditKind::ExerciseInspect,
     },
     ast_pass_audit!("extern_c_catch_unwind", ExternCCatchUnwindRule)
-        .with_profiles(true, false, true),
+        .with_profiles(true, false, true)
+        .with_level_tags(&["level-07", "level-11"]),
     ast_pass_audit!("fail_closed_clock", FailClosedClockRule),
-    context_pass_audit!("ffi_audit", audit_foreign_mod_ffi).with_profiles(true, false, true),
+    context_pass_audit!("ffi_audit", audit_foreign_mod_ffi)
+        .with_profiles(true, false, true)
+        .with_level_tags(&["level-07"]),
     ast_pass_audit!("fn_length_budget", FnLengthBudgetRule)
         .with_skip_cfg_test_sensitive(false)
         .with_profiles(false, true, true),
-    ast_pass_audit!("from_request_parts", FROM_REQUEST_PARTS_RAW_HEADERS_RULE),
+    ast_pass_audit!("from_request_parts", FROM_REQUEST_PARTS_RAW_HEADERS_RULE)
+        .with_level_tags(&["level-05", "level-06"]),
     ast_pass_audit!("generic_zeroize_on_drop", GENERIC_ZEROIZE_ON_DROP_RULE)
         .with_default_skip_cfg_test(true)
         .with_profiles(false, false, true),
     ast_pass_audit!("guard_hygiene_extra", GuardHygieneExtraRule),
-    ast_pass_audit!("hardcoded_past_and_router", HardcodedPastAndRouterRule),
+    ast_pass_audit!("hardcoded_past_and_router", HardcodedPastAndRouterRule)
+        .with_default_skip_cfg_test(true)
+        .with_repo_guard("verify_bft_no_hardcoded_safety_preserved")
+        .with_path_prefixes(&["examples/", "exercises/"])
+        .with_exclude_path_parts(&["tests"])
+        .with_exclude_path_prefixes(&["exercises/ex-guard-audit/"])
+        .with_exclude_test_filenames(true)
+        .with_source_any(&["safety_preserved"])
+        .with_allowed_kinds(&["bft_hardcoded_safety_preserved"])
+        .with_message_template(
+            "{rel}:{line}: bft-safety-honesty lint: hardcoded literal `safety_preserved: true` in non-test production code; compute safety via a real invariant check (e.g. `self.check_safety(...)`) instead",
+        )
+        .with_facade_export(true),
     ast_pass_audit!("invariant_zeroize_guard", INVARIANT_ZEROIZE_GUARD_RULE)
         .with_crate_context(CrateContextKind::StringAliases)
         .with_profiles(true, false, true),
-    context_pass_audit!("jwt", audit_jwt_claims),
-    ast_pass_audit!("level11_empty_signer", LEVEL11_EMPTY_SIGNER_RULE),
-    ast_pass_audit!("level11_slsa_gate", LEVEL11_SLSA_GATE_RULE),
-    ast_pass_audit!("level11_traceparent", LEVEL11_TRACEPARENT_RULE),
-    ast_pass_audit!("level11_vault_xor", LEVEL11_VAULT_XOR_RULE),
+    context_pass_audit!("jwt", audit_jwt_claims).with_level_tags(&["level-05", "level-06"]),
+    ast_pass_audit!("level11_empty_signer", LEVEL11_EMPTY_SIGNER_RULE)
+        .with_level_tags(&["level-11"]),
+    ast_pass_audit!("level11_slsa_gate", LEVEL11_SLSA_GATE_RULE).with_level_tags(&["level-11"]),
+    ast_pass_audit!("level11_traceparent", LEVEL11_TRACEPARENT_RULE).with_level_tags(&["level-11"]),
+    ast_pass_audit!("level11_vault_xor", LEVEL11_VAULT_XOR_RULE).with_level_tags(&["level-11"]),
     ast_pass_audit!("level_hygiene", LevelHygieneRule),
     ast_pass_audit!("mac_verifier_ct", MAC_VERIFIER_CT_RULE),
     ast_pass_audit!("monotonic_replay", MonotonicReplayRule),
@@ -270,7 +388,15 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     ast_pass_audit!("plaintext_and_ssrf", PlaintextAndSsrfRule),
     ast_pass_audit!("poisoned_lock_guard", PoisonedLockGuardRule)
         .with_default_skip_cfg_test(true)
-        .with_profiles(false, false, true),
+        .with_profiles(false, false, true)
+        .with_repo_guard("verify_poisoned_lock_guard")
+        .with_path_prefixes(&["examples/", "capstones/"])
+        .with_exclude_path_parts(&["tests", "unit_tests", "benches", "target"])
+        .with_exclude_test_filenames(true)
+        .with_require_src_segment(true)
+        .with_fallback_detail(
+            "poisoned-lock-guard lint: production lock path swallows `PoisonError`; fail closed with a typed `StatePoisoned` error",
+        ),
     ast_pass_audit!("primitive_facade", PrimitiveFacadeRule),
     ast_pass_audit!("primitive_policy_enums", PrimitivePolicyEnumsRule)
         .with_profiles(true, false, true),
@@ -279,13 +405,33 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
     ast_pass_audit!("prod_panics", PROD_PANICS_RULE)
         .with_default_skip_cfg_test(true)
         .with_profiles(true, false, true),
-    context_pass_audit!("provenance", audit_provenance_structs),
-    ast_pass_audit!("safe_raw_ptr_write", SAFE_RAW_PTR_WRITE_RULE),
+    context_pass_audit!("provenance", audit_provenance_structs)
+        .with_default_skip_cfg_test(true)
+        .with_path_prefixes(&["exercises/"])
+        .with_exclude_path_parts(&["tests", "drills"])
+        .with_exclude_test_filenames(true)
+        .with_require_src_segment(true)
+        .with_allowed_kinds(&[
+            "secret_struct_leaky_derive",
+            "symmetric_verifying_key_misnamed",
+        ])
+        .with_fallback_detail("provenance hygiene violation"),
+    ast_pass_audit!("safe_raw_ptr_write", SAFE_RAW_PTR_WRITE_RULE)
+        .with_default_skip_cfg_test(true)
+        .with_repo_guard("verify_safe_raw_ptr_write_repo_guard")
+        .with_path_prefixes(&["examples/", "exercises/"])
+        .with_exclude_path_parts(&["tests", "benches", "drills", "ui"])
+        .with_exclude_path_prefixes(TOOLING_CRATE_PREFIXES)
+        .with_exclude_test_filenames(true)
+        .with_source_any(&["unsafe"])
+        .with_include_line_in_loc(false)
+        .with_message_template("{rel}: {detail}"),
     context_pass_audit!("safe_unsafe_fn_trampoline", audit_safe_unsafe_fn_trampoline)
         .with_profiles(false, true, true),
     context_pass_audit!("safety", audit_safety_rule).with_skip_cfg_test_sensitive(false),
     ast_pass_audit!("security_drift", SecurityDriftRule),
-    context_pass_audit!("session_auth", audit_session_auth_drift),
+    context_pass_audit!("session_auth", audit_session_auth_drift)
+        .with_level_tags(&["level-05", "level-06"]),
     ast_pass_audit!("stack_buf_zeroize", STACK_BUF_ZEROIZE_RULE).with_profiles(true, false, true),
     AuditDescriptor {
         name: "symbol_index",
@@ -298,6 +444,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         in_snippet_profile: false,
         in_test_file_profile: false,
         in_rs_profile: false,
+        policy: AuditPolicyMeta::empty(),
         kind: AuditKind::SymbolIndex,
     },
     ast_pass_audit!("token_issuer_secret", TOKEN_ISSUER_SECRET_RULE)
@@ -323,6 +470,7 @@ pub(super) const AUDIT_REGISTRY: &[AuditDescriptor] = &[
         in_snippet_profile: false,
         in_test_file_profile: false,
         in_rs_profile: false,
+        policy: AuditPolicyMeta::empty(),
         kind: AuditKind::ContextOnly,
     },
     context_pass_audit!("typestate_extra", audit_typestate_extra),
@@ -377,6 +525,12 @@ pub(super) fn render_registry_json() -> String {
         } else {
             "false"
         });
+        out.push_str(r#","default_skip_cfg_test":"#);
+        out.push_str(if desc.default_skip_cfg_test {
+            "true"
+        } else {
+            "false"
+        });
         out.push_str(r#","require_inline_mod_sensitive":"#);
         out.push_str(if desc.require_inline_mod_sensitive {
             "true"
@@ -403,9 +557,12 @@ pub(super) fn render_registry_json() -> String {
         });
         out.push_str(r#","in_rs_profile":"#);
         out.push_str(if desc.in_rs_profile { "true" } else { "false" });
+        push_policy_json_fields(&mut out, &desc.policy);
         out.push('}');
     }
-    out.push_str("]}");
+    out.push(']');
+    push_prewarm_contracts_json(&mut out);
+    out.push('}');
     out
 }
 

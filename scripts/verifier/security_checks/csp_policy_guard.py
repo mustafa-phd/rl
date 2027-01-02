@@ -3,37 +3,19 @@
 from __future__ import annotations
 
 import pathlib
-from typing import List
+from typing import List, Tuple
 
-from verifier.core.path_helpers import is_test_file_name
-from verifier.rust_audit import (
-    audit_ast_checks_via_audit,
-    crate_id_for_rs_path,
-    is_structural_only_rs_file,
-)
-from verifier.snapshot import (
-    RUST_POLICY_WORKSPACE_ROOTS,
-    snapshot_is_dir,
-    snapshot_iter_rs_files,
-    snapshot_read_text,
-    snapshot_rel_posix,
-)
+from verifier.rust_audit import audit_ast_checks_via_audit, dump_audit_registry
 
-__all__ = ("verify_csp_policy_guard",)
+from .ast_policy_dispatcher import run_registry_audit_guard
 
-_CSP_PREFILTER_MARKERS = (
-    "content-security-policy",
-    "default-src",
-    "script-src",
-    "style-src",
-    "frame-ancestors",
-    "object-src",
-    "base-uri",
-    "connect-src",
-    "img-src",
-    "'unsafe-inline'",
-    "'unsafe-eval'",
-    "nonce-",
+__all__ = ("_CSP_PREFILTER_MARKERS", "verify_csp_policy_guard")
+
+_CSP_ENTRY = dump_audit_registry().get("csp_policy", {})
+_CSP_PREFILTER_MARKERS: Tuple[str, ...] = tuple(
+    str(x)
+    for x in (_CSP_ENTRY.get("source_any_substrings") or ())
+    if isinstance(x, str)
 )
 
 
@@ -42,30 +24,6 @@ def verify_csp_policy_guard(
     errors: List[str],
 ) -> None:
     """Enforce AST-level CSP nonce validation and directive-injection guardrails repo-wide."""
-    for root_name in RUST_POLICY_WORKSPACE_ROOTS:
-        root_dir = repo_root / root_name
-        if not snapshot_is_dir(root_dir):
-            continue
-        for rs_path in snapshot_iter_rs_files(root_dir):
-            if is_test_file_name(rs_path.name):
-                continue
-            rel_posix = snapshot_rel_posix(rs_path, repo_root)
-            if "/tests/" in f"/{rel_posix}" or "/benches/" in f"/{rel_posix}":
-                continue
-            if is_structural_only_rs_file(rel_posix, crate_id_for_rs_path(rs_path, repo_root)):
-                continue
-            raw_text = snapshot_read_text(rs_path)
-            lower = raw_text.lower()
-            if not any(marker in lower for marker in _CSP_PREFILTER_MARKERS):
-                continue
-            findings = audit_ast_checks_via_audit(
-                raw_text,
-                ("csp_policy",),
-                skip_cfg_test=True,
-                repo_root=repo_root,
-            )
-            for finding in findings:
-                if finding.get("audit") == "csp_policy":
-                    line_no = int(finding.get("line", 1))
-                    detail = str(finding.get("detail", ""))
-                    errors.append(f"{rel_posix}:{line_no}: {detail}")
+    run_registry_audit_guard(
+        "csp_policy", repo_root, errors, audit_fn=audit_ast_checks_via_audit
+    )

@@ -8,9 +8,11 @@ from typing import List, Sequence, Optional
 
 from verifier.core import CodeBlock, find_struct_pub_fields, mask_spans
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import (
+    find_ast_fns, find_ast_structs, has_ast_fn, is_forgeable_pub_struct,
+    lex_rust2024_via_audit, normalize_rust_type, symbol_index_via_audit,
+)
 from verifier.security_checks import is_unvalidated_pending_order_input
-
 from .level06_appendix_guards import (
     validate_upload_uses_sof_result, verify_l06_01_auth_machine, verify_l06_01b_passkey_status,
     verify_l06_01c_cookie_octet, verify_l06_01c_rotate_ok_part, verify_l06_02_actor_no_raw_admin,
@@ -25,23 +27,12 @@ from .short_fn_main import _compute_details_line_flags
 from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 _LEVEL_06_DIR = "level-06-web-and-application-security"
-_L06_01_NAME = "01-authentication-identity-and-ato.md"
-_L06_01B_NAME = "01b-passkeys-argon2id-and-mfa-hardening.md"
-_L06_01C_NAME = "01c-account-recovery-and-enterprise-identity.md"
-_L06_02_NAME = "02-authorization-idor-and-data-exposure.md"
-_L06_02B_NAME = "02b-rbac-abac-rebac-and-policy-engines.md"
-_L06_03_NAME = "03-csrf-clickjacking-cors-and-cswsh.md"
-_L06_04_NAME = "04-injection-xss-file-upload-and-parsing.md"
-_L06_05_NAME = "05-protocol-ssrf-and-request-smuggling.md"
-_L06_05B_NAME = "05b-cache-poisoning-and-race-conditions.md"
-_L06_05C_NAME = "05c-routing-webhooks-and-graphql-security.md"
-_L06_06_NAME = "06-infrastructure-dos-and-patch-bypass.md"
-_L06_07_NAME = "07-owasp-2020-2026-matrix-and-rust-defenses.md"
+_L06_01_NAME, _L06_01B_NAME, _L06_01C_NAME = "01-authentication-identity-and-ato.md", "01b-passkeys-argon2id-and-mfa-hardening.md", "01c-account-recovery-and-enterprise-identity.md"
+_L06_02_NAME, _L06_02B_NAME, _L06_03_NAME = "02-authorization-idor-and-data-exposure.md", "02b-rbac-abac-rebac-and-policy-engines.md", "03-csrf-clickjacking-cors-and-cswsh.md"
+_L06_04_NAME, _L06_05_NAME, _L06_05B_NAME = "04-injection-xss-file-upload-and-parsing.md", "05-protocol-ssrf-and-request-smuggling.md", "05b-cache-poisoning-and-race-conditions.md"
+_L06_05C_NAME, _L06_06_NAME, _L06_07_NAME = "05c-routing-webhooks-and-graphql-security.md", "06-infrastructure-dos-and-patch-bypass.md", "07-owasp-2020-2026-matrix-and-rust-defenses.md"
 
 _VULNERABLE_MARKER_RE = VULNERABLE_DEMO_MARKER_RE
-_VERIFY_FAIL_CLOSED_SIG_RE = re.compile(
-    r"\bfn\s+verify\s*\([^)]*\)\s*->\s*(?:Result|Option)\s*<"
-)
 _DEFAULT_MEMBER_FALLBACK_RE = re.compile(
     r"_\s*=>\s*(?:Role::Member\b|(?:Ok|Some)\s*\([^)]*Role::Member\b)"
 )
@@ -59,10 +50,6 @@ _ORDER_PROOF_STRUCTS = frozenset({"PendingOrder", "PaidOrder", "ShippedOrder"})
 _CR_CHAR_RE = re.compile(r"b?'\\r'")
 _LF_CHAR_RE = re.compile(r"b?'\\n'")
 _HEADING_RE = re.compile(r"^#+\s+", re.M)
-_FORGEABLE_UNIT_ISSUER_RE = re.compile(
-    r"\bpub\s+struct\s+(?:AuthIssuer|StaticIssuer)\s*(?:<[^>]*>\s*)?"
-    r"(?:;|\{\s*\}|\(\s*\)|\{[^}]*\bpub(?:\s*\([^)]*\))?\b|\([^)]*\bpub(?:\s*\([^)]*\))?\b)"
-)
 _JPEG_SOF_SKIP_TRUNCATED_RE = re.compile(r"\bif\s+sof\s*&&\s*[A-Za-z_]\w*\s*>=\s*[78]\b")
 _JPEG_SOF_LEN_CHECK_RE = re.compile(r"\b[A-Za-z_]\w*\s*(?:<\s*8|>=\s*8)\b")
 _STR_TRIM_RE = re.compile(r"\.trim(?:_start|_end)?\s*\(\s*\)")
@@ -72,8 +59,6 @@ _H1_CTRL_DEL_RE = re.compile(r"(?:==|>=|\|)\s*(?:0x7[Ff]|127)\b")
 _H1_IS_CTRL_RE = re.compile(r"\bis_(?:ascii_)?control\b")
 _H2_CONNECT_PORT_RE = re.compile(r"(?:!\s*ap\b|\b(?:explicit_)?port\b)")
 _H2_CTRL_LOW_RE = re.compile(r"(?:<=?\s*(?:0x20|32)\b|0\.\.=(?:0x1[Ff]|31)\b)")
-_H1_FRAMING_FN_RE = re.compile(r"\bfn\s+(?:check_h1_framing|check_smuggling_headers)\s*(?:<[^(){};]*>)?\s*\(")
-_VALIDATE_H2_FINAL_FN_RE = re.compile(r"\bfn\s+validate_h2_final\s*(?:<[^(){};]*>)?\s*\(")
 
 
 def _has_block_level_vulnerable_marker(body: str) -> bool:
@@ -111,21 +96,30 @@ def _verify_l06_02_actor_verify(
     found_issuer = False
     for block in rust_blocks:
         code = lex_rust2024_via_audit(block.body).masked_code
-        if _FORGEABLE_UNIT_ISSUER_RE.search(code):
+        sym = symbol_index_via_audit(block.body)
+        if any(
+            is_forgeable_pub_struct(st)
+            for st in find_ast_structs(block.body, idx=sym, names=("AuthIssuer", "StaticIssuer"), public_only=True)
+        ):
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`AuthIssuer` / `StaticIssuer` must not be a forgeable unit struct; "
                 "seal with a private field `(())`"
             )
-        is_actor = "impl Actor" in code and "fn verify(" in code
-        is_issuer = "impl AuthIssuer" in code and "fn verify(" in code
+        verify_fns = find_ast_fns(block.body, idx=sym, name="verify")
+        is_actor = any(fn.owner == "Actor" for fn in verify_fns) or ("impl Actor" in code and "fn verify(" in code)
+        is_issuer = any(fn.owner == "AuthIssuer" for fn in verify_fns) or ("impl AuthIssuer" in code and "fn verify(" in code)
         if not (is_actor or is_issuer):
             continue
         if is_actor:
             found_actor = True
         if is_issuer:
             found_issuer = True
-        if not _VERIFY_FAIL_CLOSED_SIG_RE.search(code):
+        has_fail_closed = any(
+            normalize_rust_type(fn.return_type).startswith(("Result<", "Option<"))
+            for fn in verify_fns
+        )
+        if not has_fail_closed:
             errors.append(
                 f"{rel_posix}:{block.line_no}: level06-snippet-security lint: "
                 "`Actor::verify` / `AuthIssuer::verify` must fail closed returning `Result` or `Option`"
@@ -213,7 +207,7 @@ def _verify_l06_05_ssrf_and_h2(
                         f"`is_safe_h2_pair` must block hop-by-hop header `{hop_hdr}`"
                     )
 
-        if _VALIDATE_H2_FINAL_FN_RE.search(code):
+        if has_ast_fn(block.body, name="validate_h2_final"):
             found_h2_final = True
             if '"proxy-connection"' not in raw:
                 errors.append(
@@ -423,7 +417,7 @@ def _verify_l06_05_h1_tchar(
     found_h1 = False
     for block in rust_blocks:
         code, raw = _lex_masked_and_raw(block.body)
-        if _H1_FRAMING_FN_RE.search(code):
+        if has_ast_fn(block.body, names=("check_h1_framing", "check_smuggling_headers")):
             found_h1 = True
             pfx = f"{rel_posix}:{block.line_no}: level06-snippet-security lint:"
             if not _TCHAR_CHECK_RE.search(code):

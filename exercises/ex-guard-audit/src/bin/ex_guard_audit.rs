@@ -15,6 +15,8 @@ mod parallel;
 mod prepare;
 #[path = "ex_guard_audit/registry.rs"]
 mod registry;
+#[path = "ex_guard_audit/registry_policy.rs"]
+mod registry_policy;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
 use batch::{

@@ -5,9 +5,14 @@ from __future__ import annotations
 import dataclasses
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from verifier.snapshot import RUST_WORKSPACE_ROOTS, RepoSnapshot, snapshot_read_text
+from verifier.snapshot import RepoSnapshot, snapshot_read_text
 
-from .ast_cache import _AstFindingsCacheEntry, canonical_ast_cache_key_for_check
+from .ast_cache import (
+    _AstFindingsCacheEntry,
+    canonical_ast_cache_key_for_check,
+    dump_audit_registry_payload,
+    registry_str_tuple,
+)
 from .lazy_variants import _canonical_cache_key
 
 __all__ = [
@@ -20,6 +25,16 @@ __all__ = [
     "register_lex_prewarm_collector",
 ]
 
+_TEST_FILE_SUFFIXES = ("_tests.rs", "_test.rs")
+
+
+def _is_test_filename(filename: str) -> bool:
+    return (
+        filename == "tests.rs"
+        or filename.endswith(_TEST_FILE_SUFFIXES)
+        or filename.startswith("tests_")
+    )
+
 
 @dataclasses.dataclass(frozen=True)
 class AstPrewarmContract:
@@ -31,9 +46,15 @@ class AstPrewarmContract:
     path_prefixes: Tuple[str, ...] = ()
     exact_paths: Tuple[str, ...] = ()
     exclude_path_parts: Tuple[str, ...] = ()
+    exclude_path_prefixes: Tuple[str, ...] = ()
+    exclude_test_filenames: bool = False
+    require_src_segment: bool = False
+    src_at_index_2: bool = False
+    src_or_tests_at_index_2: bool = False
     filename_prefixes: Tuple[str, ...] = ()
     source_any_substrings: Tuple[str, ...] = ()
     source_all_substrings: Tuple[str, ...] = ()
+    case_insensitive_substrings: bool = False
     predicate: Optional[Callable[[str, str], bool]] = None
 
     def matches(self, rel_posix: str, filename: str, text: str) -> bool:
@@ -44,18 +65,27 @@ class AstPrewarmContract:
         elif self.path_prefixes:
             if not rel_posix.startswith(self.path_prefixes):
                 return False
-        if self.exclude_path_parts:
-            parts = rel_posix.split("/")
-            if any(p in parts for p in self.exclude_path_parts):
-                return False
-        if self.filename_prefixes:
-            if not filename.startswith(self.filename_prefixes):
-                return False
+        if self.exclude_path_prefixes and rel_posix.startswith(self.exclude_path_prefixes):
+            return False
+        parts = rel_posix.split("/")
+        if self.exclude_path_parts and any(p in parts for p in self.exclude_path_parts):
+            return False
+        if self.exclude_test_filenames and _is_test_filename(filename):
+            return False
+        if self.require_src_segment and "src" not in parts[2:]:
+            return False
+        if self.src_at_index_2 and (len(parts) < 4 or parts[2] != "src"):
+            return False
+        if self.src_or_tests_at_index_2 and (len(parts) < 4 or parts[2] not in ("src", "tests")):
+            return False
+        if self.filename_prefixes and not filename.startswith(self.filename_prefixes):
+            return False
+        haystack = text.lower() if self.case_insensitive_substrings else text
         if self.source_any_substrings:
-            if not any(tok in text for tok in self.source_any_substrings):
+            if not any(tok in haystack for tok in self.source_any_substrings):
                 return False
         if self.source_all_substrings:
-            if not all(tok in text for tok in self.source_all_substrings):
+            if not all(tok in haystack for tok in self.source_all_substrings):
                 return False
         if self.predicate is not None and not self.predicate(rel_posix, text):
             return False
@@ -85,181 +115,67 @@ def register_lex_prewarm_collector(
     _LEX_PREWARM_COLLECTORS[name] = collector
 
 
-def _is_non_tooling_exercise_crate(parts: Sequence[str]) -> bool:
-    return (
-        len(parts) >= 4
-        and parts[0] == "exercises"
-        and parts[1].startswith("ex-")
-        and not parts[1].startswith("ex-guard-")
-        and parts[1] != "ex-ast-core"
-    )
+def _register_contracts_from_rust_registry() -> None:
+    payload = dump_audit_registry_payload()
+    raw_contracts = payload.get("prewarm_contracts")
+    if isinstance(raw_contracts, list):
+        for spec in raw_contracts:
+            if not isinstance(spec, dict):
+                continue
+            name = spec.get("name")
+            checks = registry_str_tuple(spec.get("checks"))
+            if not isinstance(name, str) or not checks:
+                continue
+            register_ast_prewarm_contract(
+                AstPrewarmContract(
+                    name=name,
+                    checks=checks,
+                    skip_cfg_test=bool(spec.get("skip_cfg_test", False)),
+                    path_prefixes=registry_str_tuple(spec.get("path_prefixes")),
+                    exact_paths=registry_str_tuple(spec.get("exact_paths")),
+                    exclude_path_parts=registry_str_tuple(spec.get("exclude_path_parts")),
+                    exclude_path_prefixes=registry_str_tuple(spec.get("exclude_path_prefixes")),
+                    exclude_test_filenames=bool(spec.get("exclude_test_filenames", False)),
+                    require_src_segment=bool(spec.get("require_src_segment", False)),
+                    src_at_index_2=bool(spec.get("src_at_index_2", False)),
+                    src_or_tests_at_index_2=bool(spec.get("src_or_tests_at_index_2", False)),
+                    filename_prefixes=registry_str_tuple(spec.get("filename_prefixes")),
+                    source_any_substrings=registry_str_tuple(spec.get("source_any_substrings")),
+                    source_all_substrings=registry_str_tuple(spec.get("source_all_substrings")),
+                )
+            )
+    raw_audits = payload.get("audits")
+    if isinstance(raw_audits, list):
+        for entry in raw_audits:
+            if not isinstance(entry, dict):
+                continue
+            name = entry.get("name")
+            repo_guard = entry.get("repo_guard_name")
+            if not isinstance(name, str) or not isinstance(repo_guard, str) or not repo_guard:
+                continue
+            contract_name = f"registry:{name}"
+            if contract_name in _AST_PREWARM_CONTRACTS:
+                continue
+            register_ast_prewarm_contract(
+                AstPrewarmContract(
+                    name=contract_name,
+                    checks=(name,),
+                    skip_cfg_test=bool(entry.get("default_skip_cfg_test", False)),
+                    path_prefixes=registry_str_tuple(entry.get("path_prefixes")),
+                    exact_paths=registry_str_tuple(entry.get("exact_paths")),
+                    exclude_path_parts=registry_str_tuple(entry.get("exclude_path_parts")),
+                    exclude_path_prefixes=registry_str_tuple(entry.get("exclude_path_prefixes")),
+                    exclude_test_filenames=bool(entry.get("exclude_test_filenames", False)),
+                    require_src_segment=bool(entry.get("require_src_segment", False)),
+                    filename_prefixes=registry_str_tuple(entry.get("filename_prefixes")),
+                    source_any_substrings=registry_str_tuple(entry.get("source_any_substrings")),
+                    source_all_substrings=registry_str_tuple(entry.get("source_all_substrings")),
+                    case_insensitive_substrings=bool(entry.get("case_insensitive_substrings", False)),
+                )
+            )
 
 
-def _is_newtype_privacy_path(rel_posix: str, _text: str) -> bool:
-    parts = rel_posix.split("/")
-    return len(parts) >= 4 and parts[2] == "src" and (
-        parts[0] == "examples" or _is_non_tooling_exercise_crate(parts)
-    )
-
-
-def _is_api_guard_calls_path(rel_posix: str, _text: str) -> bool:
-    parts = rel_posix.split("/")
-    return _is_non_tooling_exercise_crate(parts) and parts[2] in ("src", "tests") and "ui" not in parts
-
-
-def _is_primitives_boilerplate_target(rel_posix: str, text: str) -> bool:
-    filename = rel_posix.rsplit("/", 1)[-1]
-    return (
-        (filename.startswith("allocation_budgets") and filename.endswith(".rs"))
-        or "HEX" in text
-        or "hex_nibble" in text
-        or "global_allocator" in text
-    )
-
-
-def _is_ctor_safety_target(rel_posix: str, _text: str) -> bool:
-    if not rel_posix.startswith(("examples/", "exercises/", "capstones/")):
-        return False
-    if "/src/" not in f"/{rel_posix}" or "/tests/" in f"/{rel_posix}" or "/benches/" in f"/{rel_posix}":
-        return False
-    filename = rel_posix.rsplit("/", 1)[-1]
-    return not (
-        filename == "tests.rs"
-        or filename.endswith("_tests.rs")
-        or filename.startswith("tests_")
-    )
-
-
-def _register_core_contracts() -> None:
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="core:newtype_privacy",
-            checks=("newtype_privacy",),
-            skip_cfg_test=False,
-            predicate=_is_newtype_privacy_path,
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="core:api_guard_calls",
-            checks=("api_guard_calls",),
-            skip_cfg_test=False,
-            predicate=_is_api_guard_calls_path,
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="core:primitives_boilerplate",
-            checks=("primitives_boilerplate",),
-            skip_cfg_test=False,
-            predicate=_is_primitives_boilerplate_target,
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="core:generic_zeroize_on_drop",
-            checks=("generic_zeroize_on_drop",),
-            skip_cfg_test=True,
-            source_any_substrings=("ZeroizeOnDrop",),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="core:ctor_safety",
-            checks=("ctor_safety",),
-            skip_cfg_test=True,
-            predicate=_is_ctor_safety_target,
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="guard_hygiene_extra:json_redaction",
-            checks=("guard_hygiene_extra",),
-            skip_cfg_test=False,
-            path_prefixes=tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS),
-            source_any_substrings=("[REDACTED]",),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="guard_hygiene_extra:redact_primitives",
-            checks=("guard_hygiene_extra",),
-            skip_cfg_test=False,
-            exact_paths=("examples/redact-primitives/src/lib.rs",),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="guard_hygiene_extra:scope_tokens",
-            checks=("guard_hygiene_extra",),
-            skip_cfg_test=False,
-            path_prefixes=("exercises/",),
-            source_any_substrings=("enter_scope", "leave_scope"),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="guard_hygiene_extra:ident_to_string",
-            checks=("guard_hygiene_extra",),
-            skip_cfg_test=False,
-            path_prefixes=("exercises/ex-ast-core/src/", "exercises/ex-guard-audit/src/"),
-            source_all_substrings=("ident", "to_string"),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="guard_hygiene_extra:alloc_budgets",
-            checks=("guard_hygiene_extra",),
-            skip_cfg_test=False,
-            filename_prefixes=("allocation_budgets",),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="plaintext_and_ssrf:ex05_parity",
-            checks=("plaintext_and_ssrf",),
-            skip_cfg_test=False,
-            exact_paths=(
-                "exercises/ex-05-web-db/src/web_forms.rs",
-                "exercises/ex-05-web-db/src/api_keys.rs",
-            ),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="plaintext_and_ssrf:addr_of",
-            checks=("plaintext_and_ssrf",),
-            skip_cfg_test=False,
-            path_prefixes=tuple(f"{r}/" for r in RUST_WORKSPACE_ROOTS),
-            source_any_substrings=("addr_of",),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="parity_and_bounds:targeted_parity",
-            checks=("parity_and_bounds",),
-            skip_cfg_test=False,
-            exact_paths=(
-                "examples/level-20-network-edge/src/cloud_primitives/multipart.rs",
-                "examples/level-20-network-edge/src/cloud_primitives.rs",
-                "exercises/ex-04-atomics/src/durable_queue.rs",
-                "exercises/ex-06-web-security/src/auth_access.rs",
-                "exercises/ex-05-web-db/src/web_forms.rs",
-            ),
-        )
-    )
-    register_ast_prewarm_contract(
-        AstPrewarmContract(
-            name="level_hygiene:jwt_strict_doctest",
-            checks=("level_hygiene",),
-            skip_cfg_test=False,
-            path_prefixes=("examples/",),
-            source_any_substrings=("JwtValidationPolicy::strict",),
-        )
-    )
-
-
-_register_core_contracts()
+_register_contracts_from_rust_registry()
 
 
 def collect_prewarm_contract_requests(

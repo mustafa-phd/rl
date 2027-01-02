@@ -939,6 +939,13 @@ class TestRealRepoSmoke(unittest.TestCase):
         )
         self.assertLess(counts.get(routes_pair, 0), 10)
 
+    def test_real_repo_passes_poisoned_lock_guard(self) -> None:
+        from verifier.security_checks import verify_poisoned_lock_guard
+
+        errors: list[str] = []
+        verify_poisoned_lock_guard(REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

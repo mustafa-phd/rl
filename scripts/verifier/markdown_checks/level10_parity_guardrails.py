@@ -17,7 +17,7 @@ from verifier.core import (
 )
 from verifier.core.shared_patterns import ARABIC_WORD_RE
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit, strip_line_comments
+from verifier.rust_audit import find_ast_structs, lex_rust2024_via_audit, strip_line_comments
 from verifier.snapshot import ParsedMarkdownDoc, snapshot_glob_files, snapshot_is_dir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, get_parsed_markdown_doc
 
 from .let_underscore_drop import (
@@ -81,10 +81,6 @@ _L10_02_MMIO_COPY_RES = (
     re.compile(r"\bimpl\s*<[^>]*\bT\s*:\s*(?:[^,>]*\+\s*)?Copy\b[^>]*>\s*(?:[A-Za-z_]\w*\s+for\s+)?(MmioReg|HwCell)\b"),
     re.compile(r"\bimpl\s*<[^>]*>\s*(?:[A-Za-z_]\w*\s+for\s+)?(MmioReg|HwCell)\b[^{]*\bwhere\b[^{]*\bT\s*:\s*(?:[^,{]*\+\s*)?Copy\b"),
 )
-_L10_02_HWCELL_STRUCT_RE = re.compile(r"\bstruct\s+HwCell\b")
-_L10_02_HWCELL_REPR_RE = re.compile(
-    r"#\[\s*repr\s*\(\s*transparent\s*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+HwCell\b"
-)
 
 
 def _verify_level10_02_guardrails(
@@ -119,7 +115,8 @@ def _verify_level10_02_guardrails(
                     if (name := m_copy.group(1)) not in seen_copy:
                         seen_copy.add(name)
                         errors.append(f"{rel_posix}:{block.line_no}: level10-mmio-bound lint: `{name}` must bind `T: MmioWord` instead of `T: Copy`")
-            if _L10_02_HWCELL_STRUCT_RE.search(code_clean) and not _L10_02_HWCELL_REPR_RE.search(code_clean):
+            hw_cells = find_ast_structs(block.body, name="HwCell")
+            if hw_cells and not all("transparent" in st.reprs for st in hw_cells):
                 errors.append(f"{rel_posix}:{block.line_no}: level10-mmio-bound lint: `HwCell` definition must carry `#[repr(transparent)]`")
     if has_h2 and not found_hwreg_update:
         errors.append(f"{rel_posix}:1: level10-hwreg-parity lint: Lesson 10.2 is missing required `struct HwReg` with `fn update` snippet")

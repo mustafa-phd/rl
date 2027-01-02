@@ -18,7 +18,7 @@ from verifier.core import (
     MARKDOWN_LIST_ITEM_RE, RUST_IDENT_WORD_RE, extract_fenced_blocks,
 )
 from verifier.core.shared_patterns import NONEMPTY_BACKTICK_SPAN_RE
-from verifier.rust_audit import classify_block, lex_rust2024_via_audit
+from verifier.rust_audit import classify_block, find_ast_enums, find_ast_structs, lex_rust2024_via_audit
 from verifier.snapshot import snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_iterdir, snapshot_read_text, get_active_snapshot, snapshot_rel_posix, snapshot_resolve
 
 from .drill_comment_spoilers import discover_anti_spoiler_level_mappings
@@ -480,7 +480,6 @@ def verify_drill_stub_rejection(repo_root: pathlib.Path, errors: List[str], verb
     """Verify drill stub rejection across all `exercises/ex-*` crates."""
     verify_drill_stub_rejection_for_crates(repo_root, errors, selected_crate_names=None, verbose=verbose)
 
-_PROSE_DRIFT_PUB_TYPE_RE = re.compile(r"^\s*pub\s+(?:struct|enum)\s+([A-Z][A-Za-z0-9_]*)\b", re.MULTILINE)
 _PROSE_DRIFT_BACKTICK_SPAN_RE = NONEMPTY_BACKTICK_SPAN_RE
 _PROSE_DRIFT_LAB_MENTION_RE = re.compile(
     r"(?:Starter\s+Lab|المختبر|بالمختبر|مختبره|التمارين|تمرين|exercises/|examples/)", re.IGNORECASE
@@ -520,9 +519,12 @@ def _collect_exercise_public_types(
                 rel_src = rs_file.as_posix()
         else:
             rel_src = rs_file.as_posix()
-        masked_source = lex_rust2024_via_audit(source).masked_code
-        for match in _PROSE_DRIFT_PUB_TYPE_RE.finditer(masked_source):
-            type_name = match.group(1)
+        for item in (*find_ast_structs(source, public_only=True), *find_ast_enums(source, public_only=True)):
+            if item.visibility != "pub":
+                continue
+            type_name = item.name
+            if not type_name or not type_name[0].isupper():
+                continue
             if type_name in exempt or type_name.endswith("Error"):
                 continue
             result.setdefault(type_name, rel_src)

@@ -46,7 +46,13 @@ _EXPORTS: Dict[str, Tuple[str, ...]] = {
         'register_doc_exemption_variant',
     ),
     '.run_ex_guard': ('run_ex_guard_audit_files',),
-    '.ast_cache': ('dump_audit_registry',),
+    '.ast_cache': ('dump_audit_registry', 'dump_audit_registry_payload', 'registry_str_tuple'),
+    '.ast_queries': (
+        'extract_rust_type_decl_names', 'find_ast_enums', 'find_ast_fns', 'find_ast_impls',
+        'find_ast_structs', 'has_ast_enum', 'has_ast_fn', 'has_ast_fn_main', 'has_ast_impl',
+        'has_ast_item_decl', 'has_ast_struct', 'has_rust_item_keyword_token',
+        'is_forgeable_pub_struct', 'normalize_rust_type',
+    ),
     '.check_profiles': (
         'is_internal_tooling_crate', 'is_structural_only_rs_file',
         'projection_options_for_rs_request', 'projection_options_for_snippet',

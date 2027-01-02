@@ -12,7 +12,7 @@ from verifier.core import (
     DETAILS_CLOSE_TAG_RE, RUST_IDENT_WORD_RE,
 )
 from verifier.rust_audit import (
-    get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
+    extract_rust_type_decl_names, get_rust_symbol_index, lex_rust2024_via_audit, symbol_index_via_audit,
 )
 from verifier.snapshot import TOMLDecodeError, get_active_snapshot, get_parsed_markdown_view_for_text, is_course_lesson_path, load_manifest, snapshot_glob_files, snapshot_is_dir, snapshot_is_file, snapshot_iter_rs_entries, snapshot_read_text, snapshot_rel_posix, snapshot_resolve, snapshot_resolved_root
 
@@ -178,11 +178,6 @@ def _collect_formal_file_symbols(
     return index
 
 
-_FORMAL_DECL_TYPE_RE = re.compile(
-    r"\b(?:struct|enum|trait)\s+([A-Z][A-Za-z0-9_]*)\b"
-)
-
-
 _FORMAL_BLOCK_REF_RE = re.compile(
     r"(?:examples/[A-Za-z0-9_-]+/)?formal/([A-Za-z0-9_-]+\.rs)\b"
 )
@@ -236,7 +231,7 @@ def verify_example_link_symbol_parity(
             cleaned_line = _MARKDOWN_LINK_SPAN_RE.sub("", line)
             for m in INLINE_CODE_RE.finditer(cleaned_line):
                 span = m.group(0)[1:-1]
-                for decl_type in _FORMAL_DECL_TYPE_RE.findall(span):
+                for _, decl_type in extract_rust_type_decl_names(span):
                     if decl_type not in formal_syms.all_tokens:
                         errors.append(
                             f"{rel}:{line_no}: example-symbol-drift lint: inline declaration "
@@ -295,40 +290,17 @@ def verify_example_link_symbol_parity(
             formal_label = ", ".join(
                 snapshot_rel_posix(f, repo_root) for f in matching_files
             )
-            sym_idx = symbol_index_via_audit(block.body)
             seen_types: Set[str] = set()
-            if sym_idx.parse_ok:
-                declared_items = sorted(
-                    (
-                        (item.start_line, item.name)
-                        for item in (*sym_idx.structs, *sym_idx.enums, *sym_idx.traits)
-                        if item.name and item.name[0].isupper()
-                    ),
-                    key=lambda pair: pair[0],
-                )
-                for start_line, decl_type in declared_items:
-                    if decl_type in seen_types:
-                        continue
-                    seen_types.add(decl_type)
-                    if decl_type not in formal_syms.all_tokens:
-                        line_no = block.line_no + start_line
-                        errors.append(
-                            f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
-                            f"`{decl_type}` which was not found in `{formal_label}`"
-                        )
-            else:
-                masked_body = lex_rust2024_via_audit(block.body).masked_code
-                for tm in _FORMAL_DECL_TYPE_RE.finditer(masked_body):
-                    decl_type = tm.group(1)
-                    if decl_type in seen_types:
-                        continue
-                    seen_types.add(decl_type)
-                    if decl_type not in formal_syms.all_tokens:
-                        line_no = block.line_no + block.body.count("\n", 0, tm.start(1)) + 1
-                        errors.append(
-                            f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
-                            f"`{decl_type}` which was not found in `{formal_label}`"
-                        )
+            for start_line, decl_type in extract_rust_type_decl_names(block.body):
+                if decl_type in seen_types:
+                    continue
+                seen_types.add(decl_type)
+                if decl_type not in formal_syms.all_tokens:
+                    line_no = block.line_no + start_line
+                    errors.append(
+                        f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
+                        f"`{decl_type}` which was not found in `{formal_label}`"
+                    )
 
 
 def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:

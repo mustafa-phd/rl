@@ -18,6 +18,7 @@ from verifier.core import (
     find_disallowed_block_editions,
     find_redundant_block_editions,
 )
+from verifier.rust_audit import has_ast_fn_main
 from verifier.snapshot import (
     TOMLDecodeError,
     load_toml_text,
@@ -32,7 +33,6 @@ from verifier.snapshot import (
 _LIB_AUTO_VERIFIED_WRAPPERS = frozenset(
     {"run_fn", "run_fn_return", "module_and_run_from", "auto_module_and_run"}
 )
-_FN_MAIN_DECL_RE = re.compile(r"\b(?:async\s+)?fn\s+main\s*\(")
 _HARNESS_STDOUT_CAPTURE_RE = re.compile(
     r"\b(?:capture_stdout(?:_spawned)?(?:_async)?|run_captured(?:_async)?)\b"
 )
@@ -126,7 +126,7 @@ def verify_lib_block_stdout_coverage(
             f"{list(expected_stdout)!r} but is not exercised in "
             f"`examples/{crate_dir.name}/tests/lesson_snippets`"
         )
-    if wrapper in _LIB_AUTO_VERIFIED_WRAPPERS or _FN_MAIN_DECL_RE.search(block.body):
+    if wrapper in _LIB_AUTO_VERIFIED_WRAPPERS or has_ast_fn_main(block.body):
         return None
 
     for stmt in tests_text.split(";"):

@@ -7,7 +7,7 @@ import re
 from typing import Dict, List, Optional
 
 from verifier.parsers import is_rust_fence_info
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import has_ast_fn, lex_rust2024_via_audit
 from verifier.security_checks import is_vulnerable_demo_block
 from verifier.snapshot import snapshot_rel_posix, get_parsed_markdown_doc
 
@@ -174,7 +174,6 @@ _KV_SPEC_DEF_RE = re.compile(r"\bmacro_rules!\s+kv_spec\b")
 _BARE_KV_SPEC_MUNCH_RE = re.compile(r"(?<!\$crate::)\bkv_spec!\s*\(\s*@munch\b")
 _DOLLAR_CRATE_KV_SPEC_RE = re.compile(r"\$crate::kv_spec!\s*\(\s*@munch\b")
 _QUALIFIED_STD_CORE_PATH_RE = re.compile(r"::(?:core|std)::")
-_ROUTE_TABLE_FN_RE = re.compile(r"\bpub\s+fn\s+route_table\b")
 _ROUTE_TABLE_QUALIFIED_SOME_CALL_RE = re.compile(
     r"::core::option::Option::Some\s*\(\s*#handler\s*\(\s*\)\s*\)"
 )
@@ -221,7 +220,7 @@ def verify_level03_macro_hygiene_and_route_table_parity(
                     f"{rel}:{block.line_no}: level03-macro-hygiene lint: `kv_spec!` must use "
                     "fully qualified `::core::`/`::std::` paths for `#![no_implicit_prelude]` safety"
                 )
-        elif rel == _L3_04B_REL and _ROUTE_TABLE_FN_RE.search(masked):
+        elif rel == _L3_04B_REL and has_ast_fn(block.body, name="route_table", public_only=True):
             if not _ROUTE_TABLE_QUALIFIED_SOME_CALL_RE.search(masked):
                 errors.append(
                     f"{rel}:{block.line_no}: level03-route-table-parity lint: `route_table!` must "

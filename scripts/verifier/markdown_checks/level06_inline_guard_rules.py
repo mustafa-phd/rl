@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from verifier.core import CodeBlock, DETAILS_CLOSE_LINE_RE, DETAILS_OPEN_LINE_RE
 from verifier.core.shared_patterns import VULNERABLE_DEMO_MARKER_RE
-from verifier.rust_audit import lex_rust2024_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import ParsedMarkdownDoc, get_parsed_markdown_doc, snapshot_rel_posix
 
 from .short_fn_main import _compute_details_line_flags
@@ -16,9 +16,6 @@ from .short_fn_main import _compute_details_line_flags
 _LEVEL_06_DIR = "level-06-web-and-application-security"
 _SUMMARY_RE = re.compile(r"<summary\b[^>]*>(.*?)</summary>", re.IGNORECASE | re.DOTALL)
 _ALLOWED_SPOILER_SUMMARY_RE = re.compile(r"(?:تحقق من توقعك|الحل المقترح)")
-_DEFINED_SYMBOL_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|mod)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
 _FALSE_SUBTLE_CLAIM_RE = re.compile(
     r"(?:مقارنة\s+ثابتة\s+الزمن[^.\n]*مكافئة\s+لـ\s*`?subtle::ConstantTimeEq"
     r"|black_box[^.\n]*مكافئة\s+لـ\s*`?subtle::ConstantTimeEq)"
@@ -92,6 +89,16 @@ def _non_trivial_code_lines(body: str) -> Set[str]:
     return result
 
 
+def _ast_defined_symbols(code: str) -> Set[str]:
+    sym = symbol_index_via_audit(code)
+    return (
+        {fn.name for fn in sym.functions}
+        | {st.name for st in sym.structs}
+        | {en.name for en in sym.enums}
+        | {m.name for m in sym.mods}
+    )
+
+
 def _check_details_rust_blocks(
     rel_posix: str,
     lines: Sequence[str],
@@ -102,8 +109,7 @@ def _check_details_rust_blocks(
     visible_symbols: Set[str] = set()
     visible_lines: Set[str] = set()
     for blk in visible_positive:
-        masked = lex_rust2024_via_audit(blk.body).masked_code
-        visible_symbols.update(_DEFINED_SYMBOL_RE.findall(masked))
+        visible_symbols.update(_ast_defined_symbols(blk.body))
         visible_lines.update(_non_trivial_code_lines(blk.body))
 
     for start_line, end_line, summary in _extract_details_sections(lines):
@@ -118,8 +124,7 @@ def _check_details_rust_blocks(
             )
             continue
         for blk in nested_rust:
-            masked = lex_rust2024_via_audit(blk.body).masked_code
-            shared_syms = visible_symbols.intersection(_DEFINED_SYMBOL_RE.findall(masked))
+            shared_syms = visible_symbols.intersection(_ast_defined_symbols(blk.body))
             shared_lines = visible_lines.intersection(_non_trivial_code_lines(blk.body))
             if len(shared_syms) >= 2 or len(shared_lines) >= 3:
                 errors.append(

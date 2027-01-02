@@ -48,8 +48,8 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 # Strict topological layer ranks for `scripts/verifier/` packages.
 # Lower-ranked layers must never import higher-ranked layers.
 _PACKAGE_LAYER_RANK: Dict[str, int] = {
-    "snapshot": 0, "snapshot_helpers": 0, "concept_manifest": 0, "facade_map": 0, "lazy_facade": 0,
-    "parsers": 1, "core": 2, "rust_audit": 3, "cargo_checks": 4, "security_checks": 4,
+    "snapshot": 0, "snapshot_helpers": 0, "concept_manifest": 0, "lazy_facade": 0,
+    "parsers": 1, "core": 2, "rust_audit": 3, "facade_map": 4, "cargo_checks": 4, "security_checks": 4,
     "exercise_checks": 5, "markdown_checks": 5, "meta_lint": 5, "meta_lint_cache": 5, "meta_lint_hygiene": 5, "cli": 6,
 }
 _PARSE_FENCE_OPEN_ALLOWED_FILES: frozenset[str] = frozenset({
@@ -401,17 +401,11 @@ class _SinglePassMetaVisitor(ast.NodeVisitor):
                 for kw in node.keywords:
                     if kw.arg == "checks":
                         self.consumed_checks.update(_extract_str_sequence_constants(kw.value))
+            elif fn_name == "run_registry_audit_guard" and node.args and (c := _extract_constant_str(node.args[0])) is not None:
+                self.consumed_checks.add(c)
             elif fn_name == "run_ex_guard_audit_files":
-                mode_val = "all"
-                for kw in node.keywords:
-                    if kw.arg == "mode":
-                        extracted = _extract_constant_str(kw.value)
-                        if extracted is not None:
-                            mode_val = extracted
-                if mode_val == "all":
-                    self.consumed_checks.update({"safety", "verifier"})
-                elif mode_val in ("safety", "verifier"):
-                    self.consumed_checks.add(mode_val)
+                mode_val = next((v for kw in node.keywords if kw.arg == "mode" and (v := _extract_constant_str(kw.value)) is not None), "all")
+                self.consumed_checks.update({"safety", "verifier"} if mode_val == "all" else ({mode_val} if mode_val in ("safety", "verifier") else ()))
         self.generic_visit(node)
 
     def visit_module_tree(self, tree: ast.Module, *, is_init: bool) -> Set[str]:
@@ -583,6 +577,10 @@ def verify_verifier_meta_lint(
                     repo_md_wired = True
 
     declared_checks.update(_extract_rust_ast_checks(repo_root))
+    from verifier.rust_audit import dump_audit_registry as _dump_reg
+    prod_refs.update(
+        str(e["repo_guard_name"]) for e in _dump_reg(repo_root).values() if isinstance(e.get("repo_guard_name"), str) and e["repo_guard_name"]
+    )
     for unconsumed in sorted(declared_checks - consumed_checks):
         errors.append(f"{crate_id_rel}:1: verifier-meta-lint: computed `ex-guard-audit` check `{unconsumed}` has no consumer calling `audit_ast_checks_via_audit` in `scripts/verifier/**`")
     check_package_dag_cycles(package_edges, errors)
@@ -591,7 +589,7 @@ def verify_verifier_meta_lint(
     check_markdown_rule_registry_completeness(verifier_dir, repo_root, errors, cached_registry=md_registry_facts)
     check_repo_markdown_dispatcher_wired(verifier_dir, repo_root, errors, cached_wired=repo_md_wired)
     check_security_guards_wired_in_cli(verifier_dir, repo_root, errors, cached_wiring=(sec_exported, sec_fn_refs, sec_cli_roots))
-    if run_meta_lint_hygiene_checks(verifier_dir, repo_root, errors, ast_cache=ast_cache):
+    if run_meta_lint_hygiene_checks(verifier_dir, repo_root, errors, ast_cache=ast_cache, verifier_re_literals=verifier_re_literals):
         cache_dirty = True
     if cache_dirty:
         save_meta_lint_cache(ast_cache, cache_path)
