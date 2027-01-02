@@ -14,7 +14,8 @@ use syn::{Block, Expr, ImplItem, Item, Pat, TraitItem, Visibility};
 use ex_ast_core::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_file_prunable};
 use ex_ast_core::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use ex_ast_core::shared::{
-    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, path_last_ident_eq, with_stripped_ident,
+    ident_eq_raw, ident_in_raw, ident_to_owned_stripped, path_last_ident_eq,
+    unwrap_expr_parens_groups, with_stripped_ident,
 };
 
 use crate::audit_context::AuditContext;
@@ -442,72 +443,89 @@ impl ExprSpanLine for Expr {
     }
 }
 
-const RAW_IDENT_SENSITIVE_ATTR_NAMES: &[&str] = &[
-    "cfg",
-    "cfg_attr",
-    "derive",
-    "allow",
-    "expect",
-    "forbid",
-    "deny",
-    "path",
-    "test",
-    "repr",
-    "non_exhaustive",
-    "unsafe",
-    "unsafe_code",
-    "no_std",
-    "proc_macro",
-    "proc_macro_derive",
-    "proc_macro_attribute",
-    "kani",
-    "deprecated",
-    "target_feature",
-];
+const RAW_IDENT_SENSITIVE_LIST: &str = "\
+cfg,cfg_attr,derive,allow,expect,forbid,deny,path,test,repr,\
+non_exhaustive,unsafe,unsafe_code,no_std,proc_macro,proc_macro_derive,\
+proc_macro_attribute,kani,deprecated,target_feature,black_box,wrapping_neg,\
+wrapping_sub,wrapping_add,wrapping_mul,bitand,bitor,bitxor,not,eq,ne,\
+Signer,vec,Vec,Default,to_vec,sign,saturating_add,append_audit_log,\
+drop,ok,is_ok,is_err,clone,ttl_store,keyed,KeyedTtlStore,KeyBlinder";
+
+fn is_flagged_raw_ident(rel_path: &str, lit: &str) -> bool {
+    let exempt = matches!(
+        lit,
+        "self" | "Self" | "super" | "crate" | "fn" | "struct" | "as" | "_"
+    ) || (rel_path.ends_with("verifier_audit/drop_audit.rs") && lit == "drop")
+        || (rel_path.ends_with("ast/taint/expr_taint.rs")
+            && matches!(lit, "black_box" | "bitor" | "bitxor"))
+        || (rel_path.ends_with("ast/taint/provenance.rs") && lit == "expect");
+    !exempt && RAW_IDENT_SENSITIVE_LIST.split(',').any(|n| n == lit)
+}
 
 fn expr_str_lit_value(expr: &Expr) -> Option<String> {
-    match expr {
+    match unwrap_expr_parens_groups(expr) {
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Str(s),
             ..
         }) => Some(s.value()),
-        Expr::Group(g) => expr_str_lit_value(&g.expr),
-        Expr::Paren(p) => expr_str_lit_value(&p.expr),
         _ => None,
     }
 }
 
 fn expr_is_ident_field(expr: &Expr) -> bool {
-    match expr {
-        Expr::Field(ef) => {
-            matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, "ident"))
-        }
-        Expr::Group(g) => expr_is_ident_field(&g.expr),
-        Expr::Paren(p) => expr_is_ident_field(&p.expr),
-        _ => false,
-    }
+    matches!(
+        unwrap_expr_parens_groups(expr),
+        Expr::Field(ef) if matches!(&ef.member, syn::Member::Named(id) if ident_in_raw(id, &["ident", "method", "rename"]))
+    )
 }
 
 fn expr_is_attr_or_meta_path(expr: &Expr) -> bool {
-    match expr {
+    match unwrap_expr_parens_groups(expr) {
         Expr::MethodCall(mc) if ident_eq_raw(&mc.method, "path") && mc.args.is_empty() => true,
         Expr::Field(ef) if matches!(&ef.member, syn::Member::Named(id) if ident_eq_raw(id, "path")) =>
         {
-            matches!(
-                ef.base.as_ref(),
-                Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
-                    ident_in_raw(&s.ident, &["list", "nested", "nv", "meta", "attr", "inner"])
-                })
-            )
+            matches!(ef.base.as_ref(), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| {
+                ident_in_raw(&s.ident, &["list", "nested", "nv", "meta", "attr", "inner"])
+            }))
         }
-        Expr::Group(g) => expr_is_attr_or_meta_path(&g.expr),
-        Expr::Paren(p) => expr_is_attr_or_meta_path(&p.expr),
         _ => false,
     }
 }
 
-/// يرصد استدعاءات `.is_ident(...)` المباشرة أو مقارنات `.ident == "..."` على مسارات السمات و`cfg`
-/// في ملفات الإنتاج داخل `ex-ast-core` و`ex-guard-audit` لمنع تجاوز الحراس عبر المعرّفات الخام `r#...`.
+fn pat_matches_use_tree_glob(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(pts) => {
+            pts.path
+                .segments
+                .last()
+                .is_some_and(|s| ident_eq_raw(&s.ident, "Glob"))
+                && pts
+                    .path
+                    .segments
+                    .iter()
+                    .any(|s| ident_eq_raw(&s.ident, "UseTree"))
+        }
+        Pat::Or(po) => po.cases.iter().any(pat_matches_use_tree_glob),
+        Pat::Paren(pp) => pat_matches_use_tree_glob(&pp.pat),
+        _ => false,
+    }
+}
+
+fn expr_is_bool_false(expr: &Expr) -> bool {
+    match unwrap_expr_parens_groups(expr) {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Bool(b),
+            ..
+        }) => !b.value,
+        Expr::Block(eb) if eb.block.stmts.len() == 1 => {
+            matches!(&eb.block.stmts[0], syn::Stmt::Expr(e, None) if expr_is_bool_false(e))
+        }
+        _ => false,
+    }
+}
+
+/// يرصد استدعاءات `.is_ident(...)` المباشرة ومقارنات `.ident`/`.method`/`.rename` غير المطبّعة
+/// وأذرع `UseTree::Glob(_) => false` المفتوحة عند الفشل عبر حزم `ex-ast-core` و`ex-guard-kit` و`ex-guard-audit`.
 #[must_use]
 pub fn audit_no_raw_ident_attr_bypasses(
     files: &[(&str, &ParsedSource)],
@@ -524,7 +542,7 @@ pub fn audit_no_raw_ident_attr_bypasses(
                     let arg = &mc.args[0];
                     let flagged = expr_str_lit_value(arg).map_or_else(
                         || expr_is_attr_or_meta_path(&mc.receiver) && matches!(arg, Expr::Path(_)),
-                        |lit| RAW_IDENT_SENSITIVE_ATTR_NAMES.contains(&lit.as_str()),
+                        |lit| is_flagged_raw_ident(rel_path, &lit),
                     );
                     if flagged {
                         let line = mc.method.span().start().line.max(1);
@@ -532,9 +550,7 @@ pub fn audit_no_raw_ident_attr_bypasses(
                             "raw_ident_attr_bypass",
                             line,
                             rel_path,
-                            format!(
-                                "self-audit: `{rel_path}:{line}` calls `.is_ident(...)` directly on an attribute/`cfg` path; use `ex_ast_core::shared::path_is_ident_raw` instead"
-                            ),
+                            format!("self-audit: `{rel_path}:{line}` calls `.is_ident(...)` directly; use `ex_ast_core::shared::path_is_ident_raw` instead"),
                         );
                     }
                 }
@@ -549,18 +565,29 @@ pub fn audit_no_raw_ident_attr_bypasses(
                         None
                     };
                     if let Some(lit) = pair
-                        && RAW_IDENT_SENSITIVE_ATTR_NAMES.contains(&lit.as_str())
+                        && is_flagged_raw_ident(rel_path, &lit)
                     {
                         let line = bin.left.span_line_fallback().unwrap_or(1);
                         sink.push(
                             "raw_ident_attr_bypass",
                             line,
                             rel_path,
-                            format!(
-                                "self-audit: `{rel_path}:{line}` compares `.ident` directly against `\"{lit}\"`; use `ident_eq_raw` or `path_last_ident_eq` instead"
-                            ),
+                            format!("self-audit: `{rel_path}:{line}` compares `.ident`/`.method`/`.rename` directly against `\"{lit}\"`; use `ident_eq_raw` or `ident_in_raw` instead"),
                         );
                     }
+                }
+                AstEvent::Arm(arm)
+                    if !rel_path.ends_with("shared/predicates.rs")
+                        && pat_matches_use_tree_glob(&arm.pat)
+                        && expr_is_bool_false(&arm.body) =>
+                {
+                    let line = arm.body.span_line_fallback().unwrap_or(1);
+                    sink.push(
+                        "fail_open_use_tree_glob",
+                        line,
+                        rel_path,
+                        format!("self-audit: `{rel_path}:{line}` has fail-open `UseTree::Glob(_) => false`; use `use_tree_shadows_ident` or fail closed"),
+                    );
                 }
                 _ => {}
             }

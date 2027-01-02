@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use ex_ast_core::ast::walker::{
     AstEvent, WalkAction, walk_block_prod_prunable, walk_expr_prod_prunable,
 };
-use ex_ast_core::shared::{ident_in_raw, ident_to_owned_stripped};
+use ex_ast_core::shared::{ident_eq_raw, ident_in_raw, ident_to_owned_stripped};
 use syn::{BinOp, Block, Expr, Stmt};
 
 use super::helpers::pat_ident_name;
@@ -64,10 +64,7 @@ fn is_clock_method_call(expr: &Expr) -> bool {
     match expr {
         Expr::Paren(p) => is_clock_method_call(&p.expr),
         Expr::Group(g) => is_clock_method_call(&g.expr),
-        Expr::MethodCall(mc) => matches!(
-            ident_to_owned_stripped(&mc.method).as_str(),
-            "observe" | "effective_now" | "current"
-        ),
+        Expr::MethodCall(mc) => ident_in_raw(&mc.method, &["observe", "effective_now", "current"]),
         _ => false,
     }
 }
@@ -76,7 +73,7 @@ fn expr_contains_saturating_add(expr: &Expr) -> bool {
     let mut found = false;
     let _ = walk_expr_prod_prunable(expr, false, |ev, _| {
         match ev {
-            AstEvent::Expr(Expr::MethodCall(n)) if n.method == "saturating_add" => {
+            AstEvent::Expr(Expr::MethodCall(n)) if ident_eq_raw(&n.method, "saturating_add") => {
                 found = true;
                 return WalkAction::Break;
             }
@@ -86,7 +83,7 @@ fn expr_contains_saturating_add(expr: &Expr) -> bool {
                         .path
                         .segments
                         .last()
-                        .is_some_and(|s| s.ident == "saturating_add")
+                        .is_some_and(|s| ident_eq_raw(&s.ident, "saturating_add"))
                 {
                     found = true;
                     return WalkAction::Break;
@@ -232,30 +229,30 @@ pub(super) fn inspect_monotonic_body(
             AstEvent::Expr(Expr::Call(node)) => {
                 if let Expr::Path(ep) = node.func.as_ref() {
                     let segs = &ep.path.segments;
-                    if segs.len() >= 2 && segs[segs.len() - 1].ident == "saturating_add" {
-                        let ty = ident_to_owned_stripped(&segs[segs.len() - 2].ident);
-                        if SATURATING_UFCS_TYPES.contains(&ty.as_str()) {
-                            let arg0_clock = node.args.first().is_some_and(|a| {
-                                is_clock_method_call(a)
-                                    || expr_ident_or_field(a).is_some_and(|id| {
-                                        is_clock_ident(&id) || clock_locals.contains(&id)
-                                    })
-                                    || expr_contains_clock_call(a)
-                            });
-                            let arg1_dur = node
-                                .args
-                                .iter()
-                                .nth(1)
-                                .and_then(expr_ident_or_field)
-                                .is_some_and(|a| is_duration_ident(&a));
-                            let any_clock_local = node
-                                .args
-                                .iter()
-                                .filter_map(expr_ident_or_field)
-                                .any(|a| clock_locals.contains(&a));
-                            if arg0_clock || arg1_dur || any_clock_local {
-                                out.has_saturating_deadline = true;
-                            }
+                    if segs.len() >= 2
+                        && ident_eq_raw(&segs[segs.len() - 1].ident, "saturating_add")
+                        && ident_in_raw(&segs[segs.len() - 2].ident, SATURATING_UFCS_TYPES)
+                    {
+                        let arg0_clock = node.args.first().is_some_and(|a| {
+                            is_clock_method_call(a)
+                                || expr_ident_or_field(a).is_some_and(|id| {
+                                    is_clock_ident(&id) || clock_locals.contains(&id)
+                                })
+                                || expr_contains_clock_call(a)
+                        });
+                        let arg1_dur = node
+                            .args
+                            .iter()
+                            .nth(1)
+                            .and_then(expr_ident_or_field)
+                            .is_some_and(|a| is_duration_ident(&a));
+                        let any_clock_local = node
+                            .args
+                            .iter()
+                            .filter_map(expr_ident_or_field)
+                            .any(|a| clock_locals.contains(&a));
+                        if arg0_clock || arg1_dur || any_clock_local {
+                            out.has_saturating_deadline = true;
                         }
                     }
                 }

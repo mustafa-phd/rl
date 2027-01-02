@@ -1,11 +1,13 @@
 //! فحص الاختيار ثابت الزمن الخالي من التفرّع (`is_branchless_integer_select`)
 //! مع رفض تظليل `black_box` أو `hint` أو سمات العمليات البتّية عبر `AstWalker`.
 
-use syn::{BinOp, Block, Expr, ExprLit, File, ForeignItem, Lit, Pat, Type, UnOp, UseTree};
+use syn::{BinOp, Block, Expr, ExprLit, File, ForeignItem, Lit, Pat, Type, UnOp};
 
 use super::pat_expr::{unwrap_parens_and_groups, unwrap_transparent_type};
 use super::source::ParsedSource;
 use super::walker::{AstEvent, WalkAction, any_in_file, walk_block_prunable, walk_expr_prunable};
+use crate::index::{GlobAllowPolicy, use_tree_shadows_ident};
+use crate::shared::{ident_eq_raw, ident_in_raw, ident_to_owned_stripped, with_stripped_ident};
 
 const PRIMITIVE_INT_IDENTS: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
@@ -20,7 +22,7 @@ fn type_is_primitive_int(ty: &Type) -> bool {
                 && tp
                     .path
                     .get_ident()
-                    .is_some_and(|id| PRIMITIVE_INT_IDENTS.iter().any(|&want| id == want))
+                    .is_some_and(|id| ident_in_raw(id, PRIMITIVE_INT_IDENTS))
         }
         _ => false,
     }
@@ -37,15 +39,19 @@ fn pat_is_simple_select_binding(pat: &Pat) -> bool {
 }
 
 fn expected_branchless_method_call_arity(method: &proc_macro2::Ident) -> Option<usize> {
-    if method == "wrapping_neg" || method == "not" {
+    if ident_in_raw(method, &["wrapping_neg", "not"]) {
         Some(0)
-    } else if method == "wrapping_sub"
-        || method == "wrapping_add"
-        || method == "wrapping_mul"
-        || method == "bitand"
-        || method == "bitor"
-        || method == "bitxor"
-    {
+    } else if ident_in_raw(
+        method,
+        &[
+            "wrapping_sub",
+            "wrapping_add",
+            "wrapping_mul",
+            "bitand",
+            "bitor",
+            "bitxor",
+        ],
+    ) {
         Some(1)
     } else {
         None
@@ -53,73 +59,13 @@ fn expected_branchless_method_call_arity(method: &proc_macro2::Ident) -> Option<
 }
 
 fn bitwise_trait_for_method(method: &proc_macro2::Ident) -> Option<&'static str> {
-    if method == "bitand" {
-        Some("BitAnd")
-    } else if method == "bitor" {
-        Some("BitOr")
-    } else if method == "bitxor" {
-        Some("BitXor")
-    } else if method == "not" {
-        Some("Not")
-    } else {
-        None
-    }
-}
-
-fn use_tree_shadows_ident(
-    tree: &UseTree,
-    target_ident: &str,
-    allowed_std_paths: &[&[&str]],
-    prefix: &mut Vec<String>,
-) -> bool {
-    let path_is_allowed = |segs: &[String]| {
-        allowed_std_paths.iter().any(|allowed| {
-            segs.len() == allowed.len()
-                && segs
-                    .iter()
-                    .zip(allowed.iter())
-                    .all(|(seg, want)| seg == want)
-        })
-    };
-
-    match tree {
-        UseTree::Path(p) => {
-            prefix.push(crate::shared::ident_to_owned(&p.ident));
-            let shadowed = use_tree_shadows_ident(&p.tree, target_ident, allowed_std_paths, prefix);
-            prefix.pop();
-            shadowed
-        }
-        UseTree::Group(g) => g
-            .items
-            .iter()
-            .any(|item| use_tree_shadows_ident(item, target_ident, allowed_std_paths, prefix)),
-        UseTree::Name(n) => {
-            if n.ident == "self" {
-                prefix.last().is_some_and(|last| last == target_ident) && !path_is_allowed(prefix)
-            } else if n.ident == target_ident {
-                prefix.push(crate::shared::ident_to_owned(&n.ident));
-                let shadowed = !path_is_allowed(prefix);
-                prefix.pop();
-                shadowed
-            } else {
-                false
-            }
-        }
-        UseTree::Rename(r) => {
-            if r.rename != target_ident {
-                return false;
-            }
-            if r.ident == "self" {
-                !path_is_allowed(prefix)
-            } else {
-                prefix.push(crate::shared::ident_to_owned(&r.ident));
-                let shadowed = !path_is_allowed(prefix);
-                prefix.pop();
-                shadowed
-            }
-        }
-        UseTree::Glob(_) => false,
-    }
+    with_stripped_ident(method, |m| match m {
+        "bitand" => Some("BitAnd"),
+        "bitor" => Some("BitOr"),
+        "bitxor" => Some("BitXor"),
+        "not" => Some("Not"),
+        _ => None,
+    })
 }
 
 fn file_shadows_branchless_ident(
@@ -128,26 +74,28 @@ fn file_shadows_branchless_ident(
     allowed_std_paths: &[&[&str]],
 ) -> bool {
     any_in_file(file, |ev| match ev {
-        AstEvent::ItemFn(i) => i.sig.ident == target_ident,
-        AstEvent::ItemStruct(i) => i.ident == target_ident,
-        AstEvent::ItemEnum(i) => i.ident == target_ident,
-        AstEvent::ItemTrait(i) => i.ident == target_ident,
-        AstEvent::ItemTraitAlias(i) => i.ident == target_ident,
-        AstEvent::ItemType(i) => i.ident == target_ident,
-        AstEvent::ItemMod(i) => i.ident == target_ident,
-        AstEvent::ItemConst(i) => i.ident == target_ident,
-        AstEvent::ItemStatic(i) => i.ident == target_ident,
-        AstEvent::ItemUnion(i) => i.ident == target_ident,
+        AstEvent::ItemFn(i) => ident_eq_raw(&i.sig.ident, target_ident),
+        AstEvent::ItemStruct(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemEnum(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemTrait(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemTraitAlias(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemType(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemMod(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemConst(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemStatic(i) => ident_eq_raw(&i.ident, target_ident),
+        AstEvent::ItemUnion(i) => ident_eq_raw(&i.ident, target_ident),
         AstEvent::ItemForeignMod(fm) => fm.items.iter().any(|fi| match fi {
-            ForeignItem::Fn(f) => f.sig.ident == target_ident,
-            ForeignItem::Static(s) => s.ident == target_ident,
-            ForeignItem::Type(t) => t.ident == target_ident,
+            ForeignItem::Fn(f) => ident_eq_raw(&f.sig.ident, target_ident),
+            ForeignItem::Static(s) => ident_eq_raw(&s.ident, target_ident),
+            ForeignItem::Type(t) => ident_eq_raw(&t.ident, target_ident),
             _ => false,
         }),
-        AstEvent::ItemUse(u) => {
-            let mut prefix = Vec::new();
-            use_tree_shadows_ident(&u.tree, target_ident, allowed_std_paths, &mut prefix)
-        }
+        AstEvent::ItemUse(u) => use_tree_shadows_ident(
+            &u.tree,
+            target_ident,
+            allowed_std_paths,
+            GlobAllowPolicy::StartsWith(&["std", "core"]),
+        ),
         _ => false,
     })
 }
@@ -348,11 +296,11 @@ fn is_branchless_select_call(call: &syn::ExprCall, source: Option<&ParsedSource>
         .path
         .segments
         .iter()
-        .map(|s| crate::shared::ident_to_owned(&s.ident))
+        .map(|s| ident_to_owned_stripped(&s.ident))
         .collect();
     let seg_refs: Vec<&str> = segs.iter().map(String::as_str).collect();
 
-    if last.ident == "black_box" && ep.qself.is_none() {
+    if ident_eq_raw(&last.ident, "black_box") && ep.qself.is_none() {
         let valid_black_box_path = match seg_refs.as_slice() {
             ["black_box"] => !source_shadows_branchless_ident(
                 source,

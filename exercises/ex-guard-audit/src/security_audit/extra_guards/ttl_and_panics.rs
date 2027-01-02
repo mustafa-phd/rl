@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use ex_ast_core::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 use ex_ast_core::shared::{
-    LocalTypeResolver, attrs_have_derive_zeroize_on_drop, ident_in_raw, with_raw_ident,
-    with_stripped_ident,
+    LocalTypeResolver, attrs_have_derive_zeroize_on_drop, ident_eq_raw, ident_in_raw,
+    with_raw_ident, with_stripped_ident,
 };
 use syn::spanned::Spanned;
 use syn::{Expr, Item};
@@ -28,30 +28,26 @@ const PANIC_MACROS: &[&str] = &[
 fn use_tree_mentions_ttl_consumer(tree: &syn::UseTree, under_ttl_store: bool) -> bool {
     match tree {
         syn::UseTree::Path(p) => {
-            let is_ttl = p.ident == "ttl_store";
-            let hit_keyed = under_ttl_store && p.ident == "keyed";
+            let is_ttl = ident_eq_raw(&p.ident, "ttl_store");
+            let hit_keyed = under_ttl_store && ident_eq_raw(&p.ident, "keyed");
             hit_keyed
-                || p.ident == "KeyedTtlStore"
-                || p.ident == "KeyBlinder"
+                || ident_in_raw(&p.ident, &["KeyedTtlStore", "KeyBlinder"])
                 || use_tree_mentions_ttl_consumer(&p.tree, is_ttl)
         }
         syn::UseTree::Name(n) => {
-            n.ident == "KeyedTtlStore"
-                || n.ident == "KeyBlinder"
-                || (under_ttl_store && n.ident == "keyed")
+            ident_in_raw(&n.ident, &["KeyedTtlStore", "KeyBlinder"])
+                || (under_ttl_store && ident_eq_raw(&n.ident, "keyed"))
         }
         syn::UseTree::Rename(r) => {
-            r.ident == "KeyedTtlStore"
-                || r.ident == "KeyBlinder"
-                || r.rename == "KeyedTtlStore"
-                || r.rename == "KeyBlinder"
-                || (under_ttl_store && r.ident == "keyed")
+            ident_in_raw(&r.ident, &["KeyedTtlStore", "KeyBlinder"])
+                || ident_in_raw(&r.rename, &["KeyedTtlStore", "KeyBlinder"])
+                || (under_ttl_store && ident_eq_raw(&r.ident, "keyed"))
         }
         syn::UseTree::Group(g) => g
             .items
             .iter()
             .any(|it| use_tree_mentions_ttl_consumer(it, under_ttl_store)),
-        syn::UseTree::Glob(_) => false,
+        syn::UseTree::Glob(_) => under_ttl_store,
     }
 }
 
